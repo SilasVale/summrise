@@ -123,7 +123,7 @@ mod registry_launch_mode_tests {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
+mod managed_pack {
 
     /// The installer owns the pack; a machine with no Chrome must use it before falling back.
     #[test]

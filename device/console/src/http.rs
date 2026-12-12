@@ -38,7 +38,6 @@ use crate::auth::{
 };
 use crate::channels::{
     ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied, MAX_PRESENCE_ROWS,
-    PRESENCE_WINDOW,
 };
 use crate::codes::{
     ConsumeError, EnrollmentCodes, EnrollmentStatus, IssueError, ENROLLMENT_TTL_MS,
@@ -70,16 +69,28 @@ use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token
 use capture::remember_capture;
 use enrollment::{enroll, enroll_status};
 use fleet::{list_connections, remove_connection, rename_device, save_connection};
+use fleet_views::list_devices;
+use health::health;
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use registration::{device_channel, register_device};
-use reply::{reply_detail, tool_failure, TOOL_REFUSED_STATUS};
-use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
+use reply::{
+    error_code, error_message, reply_detail, tool_failure,
+    TOOL_REFUSED_STATUS,
+};
+use runs::{merge_run_evidence, run_detail, run_verdict, NO_ERROR_KIND};
 use tools::{live_tool_catalogue, tool_catalogue};
 
 use self::forwarded::{
     clear_session_cookie, csrf_origin_ok, login_link_cross_site, parse_allowed_origins,
     parse_secure_cookie, secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
+};
+use self::mcp_wire::{
+    bearer_unauthorized, bounded_detail, device_door, ensure_registered, invalid_bearer,
+    invalid_protocol_request, jsonrpc_error, live_token, mint_aggregate_scope_from,
+    mint_token_scope_from, operator_scope, owned_address, refuse_token, requested_arguments,
+    requested_tool, resolve_device, short_device_id, token_door, unknown_device, verify_presented,
+    TokenRefusal,
 };
 use self::proxy::{access_sign_in, origin_gate, proxy_reply};
 use self::transport::{failure_for, LinkRefusal};
@@ -91,23 +102,32 @@ mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
-/// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
-mod enrollment;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
+/// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
+mod enrollment;
 /// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
 /// `http/fleet.rs`.
 mod fleet;
+/// The fleet listing views (`GET /fleet`): `http/fleet_views.rs`.
+mod fleet_views;
 /// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
 /// The forwarded-request metadata and CSRF-1 gate (`forwarded_https` .. `clear_session_cookie`):
 /// `http/forwarded.rs`.
 mod forwarded;
+/// The unauthenticated status route (`/health`) and the C4 delivery counts it reports:
+/// `http/health.rs`.
+mod health;
+/// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
 mod installer;
 /// The MCP transports (`/mcp`, `/mcp/all`, `/mcp/:id`): `http/mcp.rs`.
 mod mcp;
+/// The MCP request/answer plumbing and the door/token vocabulary it refuses with:
+/// `http/mcp_wire.rs`.
+mod mcp_wire;
 /// The mesh routes (`/mesh`, `/fleet/:id/mesh`): `http/mesh.rs`.
 mod mesh;
 /// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
@@ -147,7 +167,7 @@ use txn::{
 };
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
-use wait::{call_wait, RUNS_MAX_PROXY_WAIT};
+use wait::{call_wait, poll_is_silent, RUNS_MAX_PROXY_WAIT};
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -1966,73 +1986,6 @@ struct RegisterResponse {
     mesh: Option<StoredMesh>,
 }
 
-#[derive(Serialize)]
-struct Health {
-    status: &'static str,
-    devices: usize,
-    /// The devices whose channel is open right now. `devices` is how many the console knows; the
-    /// difference is the answer to "is anything connected", which a count of known devices cannot
-    /// give — on 2026-10-29 this field said 3 while the one device an agent talked to had been
-    /// reconnecting for twenty minutes.
-    online: usize,
-    /// The window every `online` above was judged by. The page and the operator read the same
-    /// number the console used, so "seen 2m ago" and an offline row mean the same thing on both
-    /// sides.
-    presence_window_ms: u64,
-    /// The longest life an epoch-bearing credential may have. A revocation is only as prompt as
-    /// this bound, so it is stated with the counts rather than buried in the code.
-    max_epoch_credential_age_ms: u64,
-    /// Epoch facts still owed to a device: a bump reached fewer devices than it should have and
-    /// the console is still retrying them. Aggregate only - the per-device answer is `/fleet`.
-    control_pending: usize,
-    /// Owed facts that have waited past the 60 s gate. Non-zero is the one number that says a
-    /// connected device is not applying its workspace's epoch, and it is never silently dropped.
-    control_stuck: usize,
-    uptime_s: u64,
-    /// Whether Cloudflare Access is configured as an operator identity. The first thing to check when
-    /// the sign-in asks for a token: with this false, it always will.
-    access_configured: bool,
-    /// The deepest any per-device outbound queue has been since the console started. It is a bound
-    /// an operator can see, not a secret.
-    max_queued_frames: usize,
-    /// The label the deploy passed, or the crate version for a development start.
-    version: String,
-    /// What the page may rely on, as versioned capability numbers. A page reads the capability it
-    /// knows and ignores the rest; absence means the console predates it, so the page takes its
-    /// older path. Adding a member here is the compatible direction: an older client ignores it.
-    features: HealthFeatures,
-}
-
-/// The page's capabilities, each a version number rather than a flag: a page that knows version 2
-/// can still talk to a console that answers 1.
-#[derive(Serialize)]
-struct HealthFeatures {
-    /// `1` = the aggregate `device` argument accepts `mcp://<service>` (ADR
-    /// `arch-a3-namespace-design.md` N3).
-    service_uri: u32,
-    /// `1` = the aggregate MCP door resolves a `mcp://<service>` argument through the P4
-    /// router (the default; absent only when `SUMMRISE_P4_ROUTER=0`): the member is
-    /// additive, so a page that does not see it keeps today's behavior (P4-4).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    resolve: Option<u32>,
-    /// The staged data-plane cutover: `0` legacy (the relay, and the rollback), `1` shadow
-    /// (the relay answers, a route is observed), `2` cutover.
-    cutover: u32,
-    /// The plane a routable node-to-node call takes now: `0` the console relay, `1` the mesh
-    /// route. It is `0` whenever no route can be issued, whatever the stage asks for.
-    data_plane: u32,
-    /// `1` = a device may be asked for its applied epoch and the console keeps a retried delivery
-    /// ledger for it (C4-4/C4-6). A page that does not see it draws no epoch column.
-    presence_view: u32,
-    /// `1` = the delivery ledger acknowledges applied epochs and retries owed facts (C4-4).
-    control_ack: u32,
-    /// `1` = the console mints principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so a page may
-    /// start its holder key and prove its requests. Absent when the flag is off: the member is
-    /// additive, so a page that does not see it keeps today's cookie path.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    assertion: Option<u32>,
-}
-
 #[derive(Deserialize)]
 struct LoginLinkQuery {
     /// The one-time code `--login-link` put in the URL; spent, never displayed.
@@ -2352,49 +2305,6 @@ async fn not_found(uri: axum::http::Uri) -> Response {
     }
 }
 
-/// `GET /health`: unauthenticated, and deliberately so — a supervisor and a human need one route
-/// that answers before any credential has been presented. It reads only counts, never a secret.
-///
-/// It is control, not page: it reports the registry's count, each channel's liveness, the peak
-/// outbound queue and whether Access is configured — facts the page role must not hold.
-async fn health(State(app): State<AppState>) -> Json<Health> {
-    let devices = lock(&app.devices);
-    let online = devices
-        .list()
-        .iter()
-        .filter(|device| app.channels.online_for(&device.owner, &device.id))
-        .count();
-    let stage = crate::cutover::reported_stage();
-    Json(Health {
-        status: "ok",
-        devices: devices.len(),
-        online,
-        presence_window_ms: PRESENCE_WINDOW.as_millis() as u64,
-        max_epoch_credential_age_ms: summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS,
-        control_pending: app.channels.control_pending(),
-        control_stuck: app.channels.control_stuck((app.now)()),
-        uptime_s: app.started.elapsed().as_secs(),
-        access_configured: app.access.is_some(),
-        max_queued_frames: app.channels.peak_queued_frames(),
-        version: app.version.clone(),
-        features: HealthFeatures {
-            service_uri: 1,
-            resolve: crate::router::enabled().then_some(1),
-            cutover: stage.version(),
-            // With no route issuer in this build a call always takes the relay; a stage that
-            // asks for the mesh is reported as requested, never served as if it were.
-            data_plane: stage
-                .data_plane(crate::cutover::ROUTE_ISSUER_AVAILABLE)
-                .version(),
-            presence_view: 1,
-            control_ack: 1,
-            // The mint route is mounted exactly when this is set; the page asks only when it sees
-            // the capability, so a console without it never receives a holder start.
-            assertion: app.c1_assertions.then_some(1),
-        },
-    })
-}
-
 /// `POST /auth`: exchange the operator token for a session token.
 /// `GET /session`: whether this request already carries an operator identity — an Access
 /// assertion, a bearer session, or the page's own cookie.
@@ -2696,7 +2606,6 @@ fn cookie_session(app: &Inner, headers: &HeaderMap) -> Option<Session> {
         .cloned()
 }
 
-
 /// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
 ///
 /// The workspace comes from the verified record, never the request; the signature is over the
@@ -2748,421 +2657,6 @@ struct McpProxy {
     #[serde(default)]
     poll: bool,
     request: Value,
-}
-
-/// The tool a JSON-RPC request names, when it is a `tools/call`.
-///
-/// `Ok(None)` is any other method; `Err(())` is a `tools/call` whose `params.name` is missing or not
-/// a non-empty string, which is a malformed JSON-RPC request rather than an authorization decision.
-/// The arguments object of a `tools/call`, or null for any other method. The live stream describes
-/// a call from these; nothing here is written to the audit file.
-fn requested_arguments(request: &Value) -> &Value {
-    request
-        .get("params")
-        .and_then(|params| params.get("arguments"))
-        .unwrap_or(&Value::Null)
-}
-
-fn requested_tool(request: &Value) -> Result<Option<&str>, ()> {
-    if request.get("method").and_then(Value::as_str) != Some("tools/call") {
-        return Ok(None);
-    }
-    match request.get("params").and_then(|params| params.get("name")) {
-        Some(Value::String(name)) if !name.is_empty() => Ok(Some(name)),
-        _ => Err(()),
-    }
-}
-
-/// Whether a tool's answer is the screen or facts the console already shows.
-///
-/// A poll of one of these is not a new fact about the machine: the terminal stream already draws
-/// the same bytes, the Session card the same list, and the System page the same facts. The five are
-/// the read-only tools the page polls; a call that a person makes with the same tool is recorded
-/// because the page does not mark it `poll`. `terminal.create`, `terminal.write`, `terminal.close`
-/// and every other tool stay work even when they come from the page.
-fn is_poll_read(tool: Option<&str>) -> bool {
-    matches!(
-        tool,
-        Some("terminal.read" | "terminal.screen" | "terminal.list" | "state.get" | "host.facts")
-    )
-}
-
-/// A JSON-RPC 2.0 error answer, with the request's own id when it has one.
-fn jsonrpc_error(
-    status: StatusCode,
-    id: Value,
-    code: i64,
-    message: &str,
-    data: Option<Value>,
-) -> Response {
-    let error = match data {
-        Some(data) => json!({ "code": code, "message": message, "data": data }),
-        None => json!({ "code": code, "message": message }),
-    };
-    (
-        status,
-        Json(json!({ "jsonrpc": "2.0", "id": id, "error": error })),
-    )
-        .into_response()
-}
-
-/// Verify a presented grant: its signature, the device it names and its expiry.
-///
-/// It records nothing on purpose. The custom route's caller has already proved an operator session,
-/// so its refusals are audited; the standard route has no session, so a refusal before a verified
-/// grant is a denial. Which log a refusal belongs to is the caller's decision, not this function's.
-fn verify_presented(
-    app: &AppState,
-    device_id: &str,
-    grant: &GrantEnvelope,
-) -> Result<(), ApiError> {
-    match grants::verify(
-        &app.grant_key,
-        grant,
-        device_id,
-        (app.now)(),
-        app.workspace().grant_epoch,
-    ) {
-        Ok(()) => Ok(()),
-        Err(VerifyError::BadSignature) => Err(ApiError::forbidden("invalid_grant_signature")),
-        Err(VerifyError::DeviceMismatch) => Err(ApiError::forbidden("grant_device_mismatch")),
-        Err(VerifyError::Expired) => Err(ApiError::forbidden("grant_expired")),
-        // A revocation happened after this grant was signed. The code is the whole answer: it
-        // names no workspace, device or epoch.
-        Err(VerifyError::StaleEpoch) => Err(ApiError::forbidden("stale_epoch")),
-    }
-}
-
-/// Whether this console has the device, separate from the signature check so each route can decide
-/// which refusal is a denial and which is an audited action.
-fn ensure_registered(app: &AppState, device_id: &str) -> Result<(), ApiError> {
-    app.device_for(&app.principal(), device_id, WS_DEVICE_DENIED)
-        .map(|_| ())
-}
-
-/// The address-shaped guard for a stream or journal cursor: a missing id keeps the existing 404,
-/// while an id owned by another workspace maps the module's denial enum to `forbidden(code)` — the
-/// same wire shape `subscribe_for`/`events_after_for` use at the store level. No B content crosses.
-fn owned_address(app: &AppState, device_id: &str, code: &'static str) -> Result<(), ApiError> {
-    match app.device_for(&app.principal(), device_id, code) {
-        Ok(_) => Ok(()),
-        Err(error) if error.code == code => Err(ApiError::forbidden(code)),
-        Err(error) => Err(error),
-    }
-}
-
-/// Resolve an MCP call target through the registry-backed gate, before a scope is minted or a frame
-/// is forwarded. A foreign device yields only `WS_MCP_DENIED`; no device or workspace content travels.
-fn resolve_device(app: &AppState, device_id: &str) -> Result<DeviceRef, ApiError> {
-    let principal = app.principal();
-    crate::mcp::device_ref_for(&lock(&app.devices), device_id, &principal.workspace)
-        .map_err(|McpWorkspaceDenied::WorkspaceDenied(code)| ApiError::forbidden(code))
-}
-
-/// The 404 for a door that names no machine: a wrong id, not a credential problem.
-fn unknown_device(device_id: &str) -> ApiError {
-    ApiError::not_found("unknown_device").saying(format!(
-        "there is no machine {} in this console's fleet; check the id on the Machines page",
-        short_device_id(device_id)
-    ))
-}
-
-/// The operator's own scope on one device: every tool, destructive allowed.
-///
-/// The operator session is the credential on `/mcp`, and the live catalogue is the same operator
-/// asking the same device a read-only question. One shape, built once, so the catalogue cannot
-/// become a second authorization path with weaker rules than the proxy.
-fn operator_scope(device_id: &str) -> crate::channels::TokenScope {
-    crate::channels::TokenScope {
-        token_id: "operator".to_owned(),
-        device_id: device_id.to_owned(),
-        scopes: vec!["*".to_owned()],
-        allow_destructive: true,
-        expires_at_ms: None,
-        claims: None,
-    }
-}
-
-/// Mint the grant one token authorizes for this request.
-///
-/// The scope is the token's, never the request's: the record's device, tools and destructive consent
-/// are what get signed, for [`crate::tokens::MINTED_GRANT_LIFETIME_S`] seconds. The caller of this
-/// route therefore cannot widen what the token may reach, and the device verifies this grant as it
-/// verifies any other.
-///
-/// Why a presented API token did not become a grant.
-enum TokenRefusal {
-    /// The credential itself does not resolve: unknown, revoked, expired, or not mintable. The
-    /// caller is not authenticated, so this is a denial-log line, never the operator's audit. No
-    /// door is named: an unauthenticated caller does not get the token's scope.
-    Unauthenticated(&'static str),
-    /// A live token presented at the other kind of endpoint. Carries the endpoint the token opens
-    /// (e.g. `/mcp/all` or `/mcp/4c718d6e44c8…`), so the 401 can name the door instead of saying
-    /// only "unauthorized".
-    WrongDoor(String),
-    /// A live device token for another machine. The caller *is* authenticated, so the operator's
-    /// audit gets the refusal — a credential used against the wrong machine is what an audit is for.
-    /// Carries the endpoint the token does open.
-    ForeignDevice(String),
-}
-
-/// A device id as the page writes it: the first twelve characters and an ellipsis when cut.
-///
-/// The 401 names the endpoint a presented token opens; a 64-hex id in a sentence is unreadable, and
-/// this is the same short form the token list's Scope cell prints.
-fn short_device_id(device_id: &str) -> String {
-    let mut chars = device_id.chars();
-    let short: String = chars.by_ref().take(12).collect();
-    if chars.next().is_some() {
-        format!("{short}…")
-    } else {
-        short
-    }
-}
-
-/// The endpoint a token opens, as a 401 names it.
-fn token_door(record: &Token) -> String {
-    match record.kind() {
-        TokenKind::Fleet => "/mcp/all".to_owned(),
-        TokenKind::Device => device_door(&record.device_id),
-    }
-}
-
-/// One device's MCP door, as a refusal names it.
-fn device_door(device_id: &str) -> String {
-    format!("/mcp/{}", short_device_id(device_id))
-}
-
-/// The 401 a bearer door gives a request whose header is missing or not a bearer.
-///
-/// The door and the credential it wants are in the sentence; the challenge is the HTTP half of the
-/// same fact. A malformed bearer gets `invalid_token`; an absent one gets the bare challenge,
-/// because no credential was presented.
-fn bearer_unauthorized(
-    door: &str,
-    problem: crate::mcp::BearerProblem,
-    credential: &str,
-) -> ApiError {
-    match problem {
-        crate::mcp::BearerProblem::Missing => ApiError::unauthorized()
-            .saying(format!(
-                "this is the MCP door at {door}; the request carried no bearer token. Send \
-                 {credential} as \"Authorization: Bearer …\""
-            ))
-            .challenging(),
-        crate::mcp::BearerProblem::NotBearer => ApiError::unauthorized()
-            .saying(format!(
-                "this is the MCP door at {door}; the Authorization header is not a Bearer token. \
-                 Send {credential} as \"Authorization: Bearer …\""
-            ))
-            .challenging(),
-        crate::mcp::BearerProblem::Unreadable => ApiError::unauthorized()
-            .saying(format!(
-                "this is the MCP door at {door}; the bearer value is neither a grant nor a token \
-                 this console issued. Send {credential} as \"Authorization: Bearer …\""
-            ))
-            .with_invalid_bearer(),
-    }
-}
-
-/// The 401 for a bearer that named itself but was not accepted.
-fn invalid_bearer(door: &str, reason: &str) -> ApiError {
-    ApiError::unauthorized()
-        .saying(format!("this is the MCP door at {door}; {reason}"))
-        .with_invalid_bearer()
-}
-
-/// The one wire answer for an aggregate token that failed lookup or minting: 401, with the denial
-/// detail the refusal names. A wrong, foreign or revoked credential is not distinguished on the
-/// wire; a live token of the other kind is, because the caller already proved that credential and
-/// needs to know the door it opens.
-async fn refuse_token(
-    app: &AppState,
-    refusal: TokenRefusal,
-    headers: &HeaderMap,
-    peer: Option<IpAddr>,
-) -> Response {
-    let (detail, error) = match refusal {
-        TokenRefusal::Unauthenticated(detail) => {
-            let reason = match detail {
-                "expired_api_token" => {
-                    "the bearer token has expired; mint a new fleet token for /mcp/all"
-                }
-                "stale_epoch" => {
-                    "the bearer token is stale: the workspace's grants were rotated after it \
-                     was minted; mint a new fleet token for /mcp/all"
-                }
-                "member_api_token" => {
-                    "this token's role is read-only; mint a fleet token with the operator role"
-                }
-                _ => {
-                    "the bearer token is not one this console issued, or it was revoked; mint a \
-                     new fleet token for /mcp/all"
-                }
-            };
-            (detail, invalid_bearer("/mcp/all", reason))
-        }
-        TokenRefusal::WrongDoor(door) => (
-            "not_an_aggregate_token",
-            invalid_bearer(
-                "/mcp/all",
-                &format!("this token is for {door}; /mcp/all takes a fleet token"),
-            ),
-        ),
-        // The aggregate route reaches this only for a token whose list no longer contains the
-        // requested device. That is not a wrong door, so it stays in the fleet's own words.
-        TokenRefusal::ForeignDevice(door) => (
-            "foreign_api_token",
-            invalid_bearer(
-                "/mcp/all",
-                &format!(
-                    "this token is for {door}; the requested machine is not in its fleet. Mint a \
-                     token that includes it"
-                ),
-            ),
-        ),
-    };
-    app.refuse_attributed(headers, "/mcp/all", peer, None, error, detail)
-        .await
-        .into_response()
-}
-
-/// The scope one token request is answered with, and the record that authenticated it.
-struct MintedScope {
-    scope: crate::channels::TokenScope,
-    /// The token record's id: the audit names this, never the `srm_` secret.
-    token_id: String,
-}
-
-/// `Err` is the refusal kind. The wire answer is always `unauthorized`: a caller holding a wrong,
-/// foreign or revoked token learns only that it was refused.
-///
-/// A successful signing also marks the token used, best-effort: the in-memory last use moves on
-/// every exchange, the file at the store's own throttle, and a failed write does not fail this call.
-fn live_token(app: &AppState, token: &str) -> Result<Token, TokenRefusal> {
-    let hash = crate::tokens::hash_token(token);
-    let Some(record) = lock(&app.tokens).find_by_hash_for(&hash, &app.principal().workspace) else {
-        return Err(TokenRefusal::Unauthenticated("unknown_api_token"));
-    };
-    // An expired token is a credential failure, checked before the scope: a caller cannot learn
-    // which device it belongs to with a credential that is no longer valid.
-    let now = (app.now)();
-    if record
-        .expires_at_ms
-        .is_some_and(|expires_at| now >= expires_at)
-    {
-        return Err(TokenRefusal::Unauthenticated("expired_api_token"));
-    }
-    // A revocation event moved the workspace's epoch after this record was minted: the bearer is
-    // stale even though it has not expired. A record with no epoch is legacy and is admitted.
-    if record
-        .grant_epoch
-        .is_some_and(|epoch| epoch != app.workspace().grant_epoch)
-    {
-        return Err(TokenRefusal::Unauthenticated("stale_epoch"));
-    }
-    // The role claim is this bearer's ceiling: a member token is read-only and may not call a
-    // service. An absent claim is a row written before roles existed and keeps today's behavior.
-    if record.role == Some(Role::Member) {
-        return Err(TokenRefusal::Unauthenticated("member_api_token"));
-    }
-    Ok(record)
-}
-
-/// Sign a grant from the record's own scope and mark the token used.
-/// The token record's own scope, as the console forwards it: no signature, because the channel is
-/// the authentication. Marking the token used happens here, after the device check.
-fn token_scope(app: &AppState, record: &Token, device_id: &str) -> MintedScope {
-    lock(&app.tokens).mark_used_for(&record.hash, (app.now)(), &app.principal().workspace);
-
-    MintedScope {
-        scope: crate::channels::TokenScope {
-            token_id: record.id.clone(),
-            device_id: device_id.to_owned(),
-            scopes: record.tools.clone(),
-            allow_destructive: record.allow_destructive,
-            expires_at_ms: record.expires_at_ms,
-            claims: None,
-        },
-        token_id: record.id.clone(),
-    }
-}
-
-/// A device token on `/mcp/:id`: one device only, never a fleet record.
-///
-/// The caller has already looked the record up. This decision is made from the record alone, before
-/// the registry: a token for another machine is a wrong door, and the answer must not say whether
-/// the machine it was pointed at exists.
-fn mint_token_scope_from(
-    app: &AppState,
-    device_id: &str,
-    record: Token,
-) -> Result<MintedScope, TokenRefusal> {
-    match record.kind() {
-        // The token authenticated; it is simply the wrong kind for this URL. Naming its own door
-        // makes the first failing call say where the credential belongs.
-        TokenKind::Fleet => Err(TokenRefusal::WrongDoor(token_door(&record))),
-        TokenKind::Device if record.device_id != device_id => {
-            Err(TokenRefusal::ForeignDevice(token_door(&record)))
-        }
-        TokenKind::Device => Ok(token_scope(app, &record, device_id)),
-    }
-}
-
-/// An aggregate token on `/mcp/all`: the path is not a device, so the requested device is checked
-/// against the record's list before anything is signed.
-fn mint_aggregate_scope_from(
-    app: &AppState,
-    device_id: &str,
-    record: &Token,
-) -> Result<MintedScope, TokenRefusal> {
-    let Some(allowed) = record.device_ids.as_ref() else {
-        return Err(TokenRefusal::WrongDoor(token_door(record)));
-    };
-    if !allowed.iter().any(|id| id == device_id) {
-        return Err(TokenRefusal::ForeignDevice(token_door(record)));
-    }
-    Ok(token_scope(app, record, device_id))
-}
-
-/// The JSON-RPC code a device's error envelope carries, when it is one.
-fn error_code(reply: &Reply) -> Option<i64> {
-    match reply {
-        Reply::Error(error) => error
-            .get("error")
-            .and_then(|body| body.get("code"))
-            .and_then(Value::as_i64),
-        Reply::Result(_) => None,
-    }
-}
-
-/// The message a device's JSON-RPC error carries, when it is one.
-///
-/// The console forwards the error envelope whole, so the message sits under `error`; the direct
-/// shape is accepted too, because a caller reading only the message should not depend on the wrap.
-fn error_message(reply: &Reply) -> Option<&str> {
-    let Reply::Error(error) = reply else {
-        return None;
-    };
-    error
-        .get("error")
-        .and_then(|body| body.get("message"))
-        .or_else(|| error.get("message"))
-        .and_then(Value::as_str)
-}
-
-/// A device's message, bounded for one row's evidence: a panel is not a log.
-fn bounded_detail(message: &str) -> String {
-    message.chars().take(64).collect()
-}
-
-/// The 400 every malformed JSON-RPC request gets.
-fn invalid_protocol_request(id: Value, message: &str) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(crate::mcp::jsonrpc_error_body(id, -32600, message)),
-    )
-        .into_response()
 }
 
 /// `DELETE /devices/:id`: revoke a machine. The operator's answer to a stolen or retired box.
@@ -3276,283 +2770,6 @@ fn is_canonical_peer_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-/// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
-/// call, and the boundary maps and day counts are built after the read returns, so the writer is not
-/// held while the answer is serialised.
-async fn device_views(app: &AppState) -> Vec<DeviceView> {
-    let window = app.audit.fleet_window().await;
-    let last_outages = last_outages_with_claims(&window.boundaries.last_outages, app);
-    // `today` is the day read, not the window read: the newest 2,000 lines are still the absence
-    // read and the timeline's window, but a count that shrinks while the day runs is not a day.
-    let day = app.audit.day((app.now)()).await;
-    let workspace = app.principal().workspace;
-    let workspace_epoch = app.workspace().grant_epoch;
-    // One presence read for the whole answer: a row's online state, services and moments come
-    // from the authority's view, never from a second walk of the live channel map.
-    let presence = app
-        .channels
-        .presence_view(&workspace)
-        .with_last_lefts(&window.boundaries.last_lefts);
-    if presence.truncated {
-        eprintln!(
-            "summrise-console: presence view truncated at {MAX_PRESENCE_ROWS} rows; the fleet answer is incomplete"
-        );
-    }
-    lock(&app.devices)
-        .list_for(&workspace)
-        .into_iter()
-        .map(|device| {
-            // One row read per device: every presence-derived member below is that row's, never a
-            // second walk of the authority.
-            let row = presence.row(&device.id);
-            // The applied epoch is the delivery ledger's, not the presence row's: the row's copy
-            // is rebuilt on reconnect while the ledger remembers the last ack.
-            let epoch = app.channels.applied_epoch(&device.id);
-            let epoch_confirmed_at_ms = row.and_then(|row| row.epoch_confirmed_at_ms);
-            // The ledger owes a capable device the workspace's epoch until it reports applying
-            // it (or a newer one); a device that never advertised control state is never sent one.
-            let control_pending = app.channels.supports_control(&device.id)
-                && epoch.is_none_or(|applied| applied < workspace_epoch);
-            DeviceView {
-                online: row.is_some_and(|row| row.online),
-                services: row
-                    .map(|row| {
-                        row.services
-                            .iter()
-                            .map(|name| name.as_str().to_owned())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                // The live channel wins; the registry's last announced version is the offline answer.
-                version: app
-                    .channels
-                    .version(&device.id)
-                    .or_else(|| device.last_version.clone()),
-                host: app.channels.host(&device.id),
-                update: app.channels.update(&device.id),
-                last_attempt: app.channels.retry(&device.id).map(|note| RetryView {
-                    attempts: note.attempts,
-                    reason: note.reason,
-                }),
-                today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
-                last_outage: outage_view(last_outages.get(&device.id).copied()),
-                // The view owns a known device's silence start; for one it does not know (a registry
-                // restarted since the channel last left) the audit's durable pair is the only evidence.
-                last_left_ms: row
-                    .and_then(|row| row.last_left_ms)
-                    .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
-                channel_activity: channel_activity_view(
-                    window.boundaries.activity.get(&device.id).copied(),
-                    window.read,
-                ),
-                last_frame_ms: row.and_then(|row| row.last_frame_ms),
-                // The applied epoch is the ledger's; the confirmation moment is the presence
-                // row's, and stays absent until something records one.
-                epoch,
-                epoch_confirmed_at_ms,
-                control_pending,
-                // A name given at registration wins; the machine's own name is a fallback for the
-                // devices that never gave one, which is all of them so far.
-                name: device.name.or_else(|| app.channels.name(&device.id)),
-                id: device.id,
-                public_key: device.public_key,
-                registered_at_ms: device.registered_at_ms,
-                last_seen_ms: device.last_seen_ms,
-            }
-        })
-        .collect()
-}
-
-async fn list_devices(State(app): State<AppState>, _: OperatorSession) -> Json<Vec<DeviceView>> {
-    Json(device_views(&app).await)
-}
-
-/// A registered device as the operator's list sees it: the registry's facts plus the channel's.
-#[derive(serde::Serialize)]
-struct RetryView {
-    attempts: u8,
-    reason: String,
-}
-
-/// One machine's day as `/fleet` serves it: the AI's calls in the local calendar day, how many of
-/// them failed, and where the day's coverage starts when the file cannot prove all of it.
-#[derive(serde::Serialize)]
-struct DayView {
-    client_calls: u64,
-    failed: u64,
-    /// The local time the read's coverage starts at, when a rotation (or the scan bound) means the
-    /// file does not hold the whole day. Omitted for a whole day.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    since_ms: Option<u64>,
-    /// The scan hit its line bound before midnight: the numbers are the newest lines only.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    bounded: bool,
-    /// The line bound, when it was hit. The page states how many lines the count covers.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    scan_limit: Option<usize>,
-}
-
-/// The day of one machine, or `None` when today's read names it nowhere.
-fn day_view(
-    day: Option<&crate::audit::DayBuckets>,
-    since_ms: Option<u64>,
-    bounded: bool,
-) -> Option<DayView> {
-    day.map(|day| DayView {
-        client_calls: day.client_calls,
-        failed: day.failed,
-        since_ms,
-        bounded,
-        scan_limit: bounded.then_some(crate::audit::DAY_SCAN_LIMIT),
-    })
-}
-
-#[derive(serde::Serialize)]
-struct DeviceView {
-    id: String,
-    public_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    registered_at_ms: u64,
-    last_seen_ms: u64,
-    /// The AI's calls this machine made in the local calendar day, and how many of them failed:
-    /// the fleet's comparison line. Omitted when the day holds no line naming the machine, so a
-    /// page draws nothing rather than a zero the read cannot prove. A partial day says `since_ms`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    today: Option<DayView>,
-    /// When the console last saw any frame from this device, in Unix milliseconds. `online` is this
-    /// moment inside the presence window; a channel that exists but has been silent past it is
-    /// offline. Omitted when the console has seen no frame since it started: a device it never heard
-    /// has no moment to serve, and a zero or a socket's open time would be an invented one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_frame_ms: Option<u64>,
-    /// When the current silence started: the newest `device.left` that no `device.joined` closed.
-    ///
-    /// The measured DESKTOP-14RJCR8 case: a console restarted mid-outage has no `last_frame_ms`, and
-    /// the registry's `last_seen_ms` is the previous channel's open (08:06:04), older than the close
-    /// the dead process wrote (08:18:06). This is the newest evidence the console has, so an offline
-    /// row can be aged from it. Omitted when the newest boundary for this device is a join (the
-    /// silence ended) or when the window holds no boundary at all.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_left_ms: Option<u64>,
-    /// Whether a frame arrived on a live channel inside the presence window.
-    online: bool,
-    /// The service names this device's live channel registered, sorted. Omitted when it registered
-    /// none — an older device sends no registration — or when its channel is not online.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    services: Vec<String>,
-    /// The version the device announced on its channel, when it announced one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    version: Option<String>,
-    /// How the attempt before the last one ended, when the device has said since.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_attempt: Option<RetryView>,
-    /// The last time this device's channel went away and came back, when the audit proves both ends.
-    /// `online` answers "is it up now"; this answers "was it away, and for how long" — the question
-    /// an operator asks when they come back to a fleet where nothing looks wrong any more. It is
-    /// derived from the audit, so a console restarted mid-outage still has the pair.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_outage: Option<OutageView>,
-    /// The joins and leaves the audit's newest window holds for this machine, with the lines it
-    /// read and the span those lines cover. `last_attempt` is the device's own retry note, and only
-    /// this console process has it — a console restarted since the device last connected has
-    /// forgotten it. The audit file has not, so this is the durable half of the same link-health
-    /// story, read from the window the absence pair above comes from.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    channel_activity: Option<ChannelActivityView>,
-    /// The machine facts the device last sent over its channel: the operator reads what the device is,
-    /// including which sessions are disconnected, without minting a grant to ask.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    host: Option<serde_json::Value>,
-    /// The epoch the device reported applying, once it reports one. Omitted when it never said: a
-    /// device that sent nothing has no epoch, and zero would be an invented one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    epoch: Option<u64>,
-    /// When that epoch was confirmed, when the console knows it. Omitted for the same reason.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    epoch_confirmed_at_ms: Option<u64>,
-    /// Whether the console still owes this device an epoch fact: it advertised control state and
-    /// has not reported applying the workspace's current epoch. `/health` carries the aggregate
-    /// counts; this is the per-device answer, and it is always a boolean, never a name.
-    control_pending: bool,
-    /// The device's own update story, as the last frame carried it: the version it runs, the verdict
-    /// of its last start and the updater's last answer. Opaque here — the page reads the device's
-    /// fields and words — and omitted for a device that never sent one, so "never said" is not an
-    /// empty section the page would render as a fact.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    update: Option<serde_json::Value>,
-}
-
-/// One finished outage, as a page reads it.
-///
-/// Only a pair the audit proves is a view: a device that has dropped and not come back has no
-/// `back_at_ms`, and a window with no join is no absence at all. The two names are the two a menu
-/// line compares: how long it was gone, and when it came back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct OutageView {
-    pub(crate) away_ms: u64,
-    pub(crate) back_at_ms: u64,
-    /// Which proof supplied the absence: `console` for a frame-to-frame pair, `device` for the
-    /// device's own measurement of a gap this console never paired.
-    pub(crate) source: &'static str,
-}
-
-/// The audit's paired absences with this process's device claims merged in.
-///
-/// The merge happens once per fleet read, not once per row: every device in one answer sees the same
-/// claims, and a console pair still outranks a device gap for the same machine.
-fn last_outages_with_claims(
-    paired: &HashMap<String, Absence>,
-    app: &AppState,
-) -> HashMap<String, Absence> {
-    let mut absences = paired.clone();
-    crate::audit::merge_device_gaps(&mut absences, &app.channels.device_gaps());
-    absences
-}
-
-/// The fleet's view of an audit absence: `None` when the newest lines hold no join with a left
-/// before it, so the page never renders a duration that is still running (or a zero standing in for
-/// "never dropped").
-fn outage_view(absence: Option<Absence>) -> Option<OutageView> {
-    absence.map(|absence| OutageView {
-        away_ms: absence.away_ms,
-        back_at_ms: absence.back_at_ms,
-        source: absence.source,
-    })
-}
-
-/// One machine's join/leave tally, and the window of lines it covers.
-///
-/// The window is served with the counts because a number without its window would read as all
-/// time: 24 joins is a different link on a 1,000-line window than on a 2,000,000-line file, and the
-/// page must be able to say which one it drew. `window` is the read's own length — never the cap it
-/// asked for — and `span_ms` is the distance between the window's newest and oldest moments, so the
-/// tally can be read as a rate. A window whose ends carry no moment carries no `span_ms`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct ChannelActivityView {
-    pub(crate) joined: u64,
-    pub(crate) left: u64,
-    pub(crate) window: usize,
-    /// The window's newest-to-oldest span in milliseconds. Omitted when an end carries no `ts_ms`,
-    /// so the page states the lines it read and invents no duration.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) span_ms: Option<u64>,
-}
-
-/// The wire view of [`crate::audit::ChannelActivity`]: `None` for a device the window holds no
-/// boundary for, so a page draws no count rather than a zero. `read` is the window the counts came
-/// from, and both its facts travel with them so the sentence cannot pair a count with another read.
-fn channel_activity_view(
-    activity: Option<crate::audit::ChannelActivity>,
-    read: crate::audit::WindowFacts,
-) -> Option<ChannelActivityView> {
-    activity.map(|activity| ChannelActivityView {
-        joined: activity.joined,
-        left: activity.left,
-        window: read.lines,
-        span_ms: read.span_ms,
-    })
-}
 
 /// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
 /// the rest, and every value guarded here is replaced rather than repaired.
@@ -3571,7 +2788,7 @@ fn system_now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::runs::run_body;
+    use super::runs::{run_body, run_evidence};
     use super::tools::catalogue_from_tools;
     use super::transport::{age_sentence, LinkState};
     use super::*;
@@ -7455,14 +6672,76 @@ mod ops_http_tests {
             let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
                 .await
                 .unwrap();
-            let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{method} {uri}: a JSON refusal, not axum's plain text"));
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                panic!("{method} {uri}: a JSON refusal, not axum's plain text")
+            });
             assert!(
-                body["error"].as_str().is_some_and(|error| !error.is_empty()),
+                body["error"]
+                    .as_str()
+                    .is_some_and(|error| !error.is_empty()),
                 "{method} {uri}: the refusal is named"
             );
             assert_eq!(body, expected, "{method} {uri}: the exact contract body");
         }
+    }
+
+    /// The refusals before any handler runs share one shape too: an unauthenticated ops call is
+    /// the bare `unauthorized`, and a signed-in operator without the server policy's grant is
+    /// refused by name and told exactly which grant is missing.
+    #[tokio::test]
+    async fn ops_refusal_bodies_share_one_wire_contract() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let request = |method: &str, uri: &str, auth: Option<HeaderValue>| {
+            let builder = Request::builder().method(method).uri(uri);
+            let builder = match auth {
+                Some(auth) => builder.header("authorization", auth),
+                None => builder,
+            };
+            builder.body(Body::empty()).unwrap()
+        };
+        let json_body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).expect("a refusal is JSON")
+        };
+
+        for (method, uri) in [
+            ("GET", "/ops/query"),
+            ("GET", "/ops/replay"),
+            ("GET", "/ops/frames/pack"),
+            ("POST", "/ops/heartbeat"),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(method, uri, None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{method} {uri}");
+            assert_eq!(
+                json_body(response).await,
+                json!({ "error": "unauthorized" }),
+                "{method} {uri}"
+            );
+        }
+
+        // Takeover is an action: the policy default grants no operator the takeover door, and the
+        // refusal names the exact grant instead of a generic forbidden.
+        let response = router
+            .oneshot(request("POST", "/ops/takeover", Some(operator)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            json_body(response).await,
+            json!({ "error": "capability_refused", "required": "ops:takeover" })
+        );
     }
 
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,

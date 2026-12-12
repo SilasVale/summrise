@@ -81,3 +81,13 @@ Not pushed.
 - `cargo clippy -p summrise-device --all-targets -- -D warnings`: exit 0.
 
 verdict: DONE
+
+## Follow-up: `/api/activity` aligned with the panel (4d08abd1)
+
+The activity route now runs the same dual-read as the panel routes: this boot's
+panel token is checked first and short-circuits (a request carrying it never
+verifies, and so never burns, a principal proof), and otherwise only
+`Admission::Principal` is accepted. The legacy frames-only console grant is
+refused there: it exists for the ops frames door, and no `/api/activity` client
+presents it (the activity page polls with the panel token). With no device id
+the route refuses rather than building a malformed `panel:` target.

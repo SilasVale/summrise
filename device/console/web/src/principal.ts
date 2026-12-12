@@ -24,7 +24,10 @@
 import {
   canonicalJson as canonicalJsonWasm,
   holderProofMessage as holderProofMessageWasm,
+  principalAcceptAssertion,
   principalAssertionMessage as principalAssertionMessageWasm,
+  principalAssertionStale,
+  principalCredentialGate,
 } from "./logic";
 
 /// The one header a page request carries its principal credential in.
@@ -176,8 +179,8 @@ export function principalState(): PrincipalState {
 
 /// Whether the held assertion is close enough to expiry to be re-minted first.
 export function assertionStale(now = Date.now()): boolean {
-  const expires = assertion?.assertion.expires_at_ms;
-  return expires !== undefined && now >= expires - ASSERTION_REFRESH_SKEW_MS;
+  // The window arithmetic is the wasm's; only the held expiry crosses.
+  return principalAssertionStale(assertion?.assertion.expires_at_ms ?? null, now, ASSERTION_REFRESH_SKEW_MS);
 }
 
 /// Wipe the holder key, the assertion and the page id.
@@ -303,15 +306,17 @@ function pageTarget(): string {
 /// The console signs the holder key the mint request named; if that is not this
 /// page's key the assertion can never be proven, so it is refused instead of kept.
 export async function acceptAssertion(envelope: AssertionEnvelope): Promise<HolderRefusal | null> {
-  const key = holder;
-  if (key.kind !== "ready") {
-    return refuse("holder_mismatch", "the page has no holder key to match the assertion against");
-  }
-  if (envelope.assertion?.holder !== key.publicHex) {
-    return refuse("holder_mismatch", "the assertion names a different holder key");
-  }
-  if (Date.now() >= envelope.assertion.expires_at_ms) {
-    return refuse("assertion_expired", "the console answered with an assertion that has expired");
+  // The chain (ready holder, named holder, unexpired window) is the wasm's decision.
+  const decision = principalAcceptAssertion(
+    holder.kind === "ready",
+    holder.kind === "ready" ? holder.publicHex : "",
+    envelope.assertion?.holder ?? null,
+    envelope.assertion?.expires_at_ms ?? null,
+    Date.now()
+  );
+  if (decision.kind === "refused") {
+    // The wasm's codes are exactly HolderRefusalCode's closed set.
+    return { kind: "refused", code: decision.code as HolderRefusalCode, reason: decision.reason };
   }
   assertion = envelope;
   assertionHash = await assertionHashHex(envelope);
@@ -327,15 +332,26 @@ export async function credentialFor(request: {
   path: string;
   body?: unknown;
 }): Promise<CredentialOutcome> {
-  if (holder.kind === "refused") return holder;
-  if (holder.kind === "absent") return { kind: "none" };
-  if (assertion === null || assertionHash === null) {
-    return refuse("no_assertion", "the page has a holder key but no assertion to present");
+  // The state gate is the wasm's decision; the shell still owns the state writes it asks for.
+  const gate = principalCredentialGate(
+    holder.kind,
+    assertion !== null && assertionHash !== null,
+    assertion?.assertion.expires_at_ms ?? null,
+    Date.now()
+  );
+  if (gate.kind === "holder_refused") return holder as HolderRefusal;
+  if (gate.kind === "none") return { kind: "none" };
+  if (gate.kind === "refused") {
+    if (gate.clear) {
+      assertion = null;
+      assertionHash = null;
+    }
+    return refuse(gate.code as HolderRefusalCode, gate.reason);
   }
-  if (Date.now() >= assertion.assertion.expires_at_ms) {
-    assertion = null;
-    assertionHash = null;
-    return refuse("assertion_expired", "the assertion expired; the page must ask for another");
+  // `proceed` is only answered for a ready holder with a present, unexpired assertion. This
+  // guard restates that for the type system; the old code's own checks already returned here.
+  if (holder.kind !== "ready" || assertion === null || assertionHash === null) {
+    return refuse("no_assertion", "the page has a holder key but no assertion to present");
   }
   const proof: HolderProof = {
     v: 1,

@@ -18,6 +18,7 @@ import init, {
   activity_is_poll,
   activity_is_unattributed,
   age as wasmAge,
+  cap_activity_json,
   entry_identity_canonical_message,
   live_activity_as_device_event_json,
   live_activity_as_line_json,
@@ -28,6 +29,12 @@ import init, {
   live_activity_dropped_count_json,
   live_activity_finished_id_json,
   live_activity_running_not_outlived,
+  session_activity_actor_json,
+  session_activity_holder_label_json,
+  session_activity_outcome_json,
+  session_activity_session_of_json,
+  session_activity_tone_json,
+  session_activity_write_actor_key_json,
   session_spine_build_json,
   session_spine_drift_json,
   session_spine_group_end_json,
@@ -55,8 +62,11 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
+  principal_accept_assertion_json,
   principal_assertion_message_json,
+  principal_assertion_stale,
   principal_canonical_json,
+  principal_credential_gate_json,
   principal_holder_proof_message_json,
   api_audit_day_guard_json,
   api_audit_export_error_json,
@@ -72,6 +82,8 @@ import init, {
   join_kind,
   join_sentence_json,
   join_traces_json,
+  merge_activity_report_json,
+  merge_activity_window_json,
   process_start_ms_json,
   recovery_story_json,
   started_story_json,
@@ -335,6 +347,61 @@ export function activityCountsDecision(
   startMs: number,
 ): ActivityCountsData {
   return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs));
+}
+
+// ── Activity window decisions ────────────────────────────────────────────────────────────────
+//
+// The Rust side merges the fetched window with the live stream, caps it and counts what the cap
+// sentence names; this seam parses its JSON. `activityMerge.ts` keeps the public types and the
+// sentences.
+
+/** The merged window and the repeats it dropped (structural copy of `activityMerge.ts`'s). */
+export interface MergedActivityData<T> {
+  lines: T[];
+  repeats: number;
+}
+
+/** The rows a cap left, and whether it cut any (structural copy of `activityMerge.ts`'s). */
+export interface CappedActivityData<T> {
+  lines: T[];
+  capped: boolean;
+}
+
+/** The merged, capped window with the fetch's facts (structural copy of `activityMerge.ts`'s). */
+export interface ActivityWindowData<T> extends CappedActivityData<T> {
+  atLimit: boolean;
+  fetched: number;
+  boundaries: number;
+  repeats: number;
+}
+
+/** The merged window: live lines first, then the fetched ones, one line per identity. */
+export function mergeActivityReportDecision<T>(
+  audit: readonly T[],
+  live: readonly T[],
+): MergedActivityData<T> {
+  return json<MergedActivityData<T>>(
+    merge_activity_report_json(JSON.stringify(audit), JSON.stringify(live)),
+  );
+}
+
+/** The newest `limit` rows, and whether anything older was dropped. */
+export function capActivityDecision<T>(
+  lines: readonly T[],
+  limit: number,
+): CappedActivityData<T> {
+  return json<CappedActivityData<T>>(cap_activity_json(JSON.stringify(lines), limit));
+}
+
+/** The merged list, capped, with the fetched window's own facts. */
+export function mergeActivityWindowDecision<T>(
+  audit: readonly T[],
+  live: readonly T[],
+  limit: number,
+): ActivityWindowData<T> {
+  return json<ActivityWindowData<T>>(
+    merge_activity_window_json(JSON.stringify(audit), JSON.stringify(live), limit),
+  );
 }
 
 // ── Join marks decisions ──────────────────────────────────────────────────────────────────
@@ -1035,4 +1102,119 @@ export function liveActivityDeviceLine(
   event: unknown,
   tsMs: number,
 ): LiveLineData | null {
-  return json<LiveLineData | null>(live_activity_device_line_json(device, frameJson(event), tsMs));}
+  return json<LiveLineData | null>(live_activity_device_line_json(device, frameJson(event), tsMs));
+}
+
+/** An actor as the wasm reports it (structural copy of sessionActivity's `Actor`). */
+export interface ActorData {
+  label: string;
+  kind: "you" | "client" | "session" | "unknown";
+  title: string;
+}
+
+/** The closed outcome vocabulary (structural copy of sessionSpine's `SpineOutcome`). */
+export type SessionOutcomeData =
+  | "working"
+  | "ok"
+  | "failed"
+  | "refused"
+  | "committed"
+  | "aborted"
+  | "session"
+  | "unknown"
+  | "unknown_result";
+
+/** The token-name map as the JSON object the wasm reads. */
+function namesJson(names: ReadonlyMap<string, string>): string {
+  return JSON.stringify(Object.fromEntries(names));
+}
+
+/** The session a row names: its own field first, then the call's evidence. */
+export function sessionActivitySessionOf(value: unknown): string | null {
+  return json<string | null>(session_activity_session_of_json(frameJson(value)));
+}
+
+/** The actor a call's record proves, named by the operator's token map. */
+export function sessionActivityActor(
+  line: unknown,
+  names: ReadonlyMap<string, string>,
+): ActorData {
+  return json<ActorData>(session_activity_actor_json(frameJson(line), namesJson(names)));
+}
+
+/** The identity two writes must share to be one typed line. */
+export function sessionActivityWriteActorKey(line: unknown): string | null {
+  return json<string | null>(session_activity_write_actor_key_json(frameJson(line)));
+}
+
+/** A finished row's tone: session event, device verdict, then the transport answer. */
+export function sessionActivityTone(
+  line: unknown,
+): "running" | "ok" | "failed" | "unknown" | "session" {
+  return json(session_activity_tone_json(frameJson(line)));
+}
+
+/** What a row says happened, in the spine's closed vocabulary. */
+export function sessionActivityOutcome(line: unknown): SessionOutcomeData {
+  return json<SessionOutcomeData>(session_activity_outcome_json(frameJson(line)));
+}
+
+/** A door in words a person reads beside a goal, never proof of a person or a model. */
+export function sessionActivityHolderLabel(
+  holder: unknown,
+  names: ReadonlyMap<string, string>,
+): string {
+  return json<string>(session_activity_holder_label_json(frameJson(holder), namesJson(names)));
+}
+
+// ── Principal gating ─────────────────────────────────────────────────────────────────────────
+//
+// The Rust side (`principal_*` in device/console-logic) decides which refusal a holder/assertion
+// state deserves, whether the held assertion is stale, and whether a minted one may be kept. The
+// shell keeps the module state and every side effect (WebCrypto generation/signing/hashing,
+// randomness, the state writes). The shapes below are structural copies of principal.ts's types
+// on purpose: logic.ts must not import from a module that imports it.
+
+/** The acceptance chain's answer: keep the envelope, or the typed refusal to show instead. */
+export type PrincipalAcceptDecision =
+  | { kind: "ok" }
+  | { kind: "refused"; code: string; reason: string };
+
+/** The per-request credential gate's answer. `clear` says an expired assertion must be dropped. */
+export type PrincipalCredentialGate =
+  | { kind: "proceed" }
+  | { kind: "none" }
+  | { kind: "holder_refused" }
+  | { kind: "refused"; code: string; reason: string; clear: boolean };
+
+/** Whether the held assertion is close enough to expiry to be re-minted first. */
+export function principalAssertionStale(
+  expiresAtMs: number | null,
+  now: number,
+  skewMs: number,
+): boolean {
+  return principal_assertion_stale(expiresAtMs, now, skewMs);
+}
+
+/** The acceptance chain: a ready holder, an assertion naming it, and an unexpired window. */
+export function principalAcceptAssertion(
+  holderReady: boolean,
+  holderPublicHex: string,
+  envelopeHolder: string | null,
+  expiresAtMs: number | null,
+  now: number,
+): PrincipalAcceptDecision {
+  return json(
+    principal_accept_assertion_json(holderReady, holderPublicHex, envelopeHolder, expiresAtMs, now),
+  );
+}
+
+/** The credential gate over (holder kind, assertion present, expiry, now). */
+export function principalCredentialGate(
+  holderKind: string,
+  assertionPresent: boolean,
+  expiresAtMs: number | null,
+  now: number,
+): PrincipalCredentialGate {
+  return json(principal_credential_gate_json(holderKind, assertionPresent, expiresAtMs, now));
+}

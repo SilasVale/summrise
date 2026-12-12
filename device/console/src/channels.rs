@@ -51,6 +51,7 @@ mod lifecycle;
 mod request;
 mod serve;
 mod status;
+mod subscribe;
 
 use control::{ControlDelivery, RevocationDelivery};
 use inbound::query_target;
