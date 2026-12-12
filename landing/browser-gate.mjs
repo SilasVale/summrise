@@ -539,6 +539,10 @@ async function browserGate() {
   if (shots) await mkdir(shots, { recursive: true });
   const browser = await chromium.launch({
     headless: true,
+    // THE FIRST LAUNCH ON A LOADED MACHINE IS SLOW, NOT BROKEN. The 30 s Playwright default
+    // ended the launch while Chrome was still building its profile caches on an IO-starved
+    // runner. Three minutes is the same budget the hand-driven gates now use.
+    timeout: 180_000,
     ...((process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || process.env.CHROME) ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || process.env.CHROME } : {}),
     args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-background-networking", "--no-proxy-server"],
   });

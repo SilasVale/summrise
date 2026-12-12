@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -339,6 +339,34 @@ test('an explicit unavailable browser exits 2 and cannot become a green skip', (
   assert.equal(result.status, 2);
   assert.match(result.stderr, /Chromium/);
   assert.equal(existsSync(out), false);
+});
+
+test('browser discovery keeps an explicit override authoritative and prefers the newest Playwright Chromium', () => {
+  const cacheRoot = join(cliOutput, 'ms-playwright');
+  for (const revision of ['chromium-1255', 'chromium-1300']) {
+    mkdirSync(join(cacheRoot, revision, 'chrome-linux64'), { recursive: true });
+    writeFileSync(join(cacheRoot, revision, 'chrome-linux64', 'chrome'), '');
+  }
+  const candidates = driver.browserCandidates({}, { cacheRoot });
+  assert.equal(candidates[0], join(cacheRoot, 'chromium-1300', 'chrome-linux64', 'chrome'), 'the newest cached revision is tried first');
+  assert.ok(candidates.indexOf(join(cacheRoot, 'chromium-1255', 'chrome-linux64', 'chrome')) < candidates.indexOf('google-chrome'), 'a cached Chromium is tried before the PATH browser');
+  assert.ok(candidates.includes('google-chrome'), 'the PATH candidates remain the portable fallback');
+  assert.deepEqual(driver.browserCandidates({ CHROME: '/explicit/chrome' }, { cacheRoot }), ['/explicit/chrome'],
+    'an explicit browser is never silently replaced, even when it is unavailable');
+  assert.deepEqual(driver.browserCandidates({}, { cacheRoot: join(cliOutput, 'absent-cache') }),
+    ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'], 'a host without Playwright keeps the PATH order');
+});
+
+test('the browser profile root uses roomy tmpfs and falls back to the temporary directory', () => {
+  const realTmp = realpathSync(tmpdir());
+  const roomy = () => ({ bavail: 1_000_000, bsize: 4096 });
+  assert.equal(driver.browserProfileRoot({ statfs: roomy, access: () => {} }), '/dev/shm');
+  assert.equal(driver.browserProfileRoot({ statfs: () => ({ bavail: 16_000, bsize: 4096 }), access: () => {} }), realTmp,
+    'a 64 MB container /dev/shm stays on the temporary directory');
+  assert.equal(driver.browserProfileRoot({ statfs: () => { throw new Error('ENOENT'); }, access: () => {} }), realTmp);
+  assert.equal(driver.browserProfileRoot({ statfs: roomy, access: () => { throw new Error('EACCES'); } }), realTmp);
+  assert.deepEqual(driver.browserSharedMemoryArgs('/dev/shm'), [], 'tmpfs shared memory needs no disk workaround');
+  assert.deepEqual(driver.browserSharedMemoryArgs(realTmp), ['--disable-dev-shm-usage'], 'a disk profile keeps the container workaround');
 });
 
 test('Files root fixture expectations include the Unix-only other row only where seeded', () => {

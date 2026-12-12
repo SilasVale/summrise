@@ -3,8 +3,8 @@
 // browser/runtime, never a successful skip. Reports contain geometry/status only, never tokens or
 // request/terminal payloads. Controlled failures are explicitly labelled in each interaction.
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
@@ -617,13 +617,63 @@ async function exerciseFilesFixtureKeyboard({ cdp, item, width, runDir, helper, 
     semantic: docsSemantic, layout: docsLayout.metrics, nestedLayout: nestedLayout.metrics };
 }
 
+// THE BROWSER THAT RUNS THE GATE IS NOT ALWAYS THE ONE ON PATH. A developer box can have a
+// Chromium from Playwright's cache while the PATH `google-chrome` is broken, and the gate used
+// to run the broken one. An explicit override stays authoritative - even a wrong one, so a
+// typo is reported instead of silently replaced - and otherwise the newest cached Playwright
+// Chromium is tried before the PATH names. CI pins CHROME for its browser gates, so its
+// resolution is unchanged; a CI job without a Playwright cache keeps the same PATH order.
+export function browserCandidates(env = process.env, {
+  cacheRoot = join(homedir(), '.cache', 'ms-playwright'), readdir = readdirSync, exists = existsSync,
+} = {}) {
+  if (env.CHROME) return [env.CHROME];
+  if (env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) return [env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH];
+  const candidates = [];
+  let entries = [];
+  try { entries = readdir(cacheRoot); } catch { /* no Playwright cache: the PATH decides */ }
+  // Every installed revision stays side by side; the newest one is the best intact candidate.
+  const revisions = entries.filter(name => /^chromium-\d+$/.test(name))
+    .sort((a, b) => Number(b.slice('chromium-'.length)) - Number(a.slice('chromium-'.length)));
+  for (const revision of revisions) {
+    for (const layout of ['chrome-linux64/chrome', 'chrome-linux/chrome', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-win/chrome.exe']) {
+      const candidate = join(cacheRoot, revision, layout);
+      if (exists(candidate)) candidates.push(candidate);
+    }
+  }
+  return [...candidates, 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
+}
+
 function findChrome() {
-  const candidates = process.env.CHROME ? [process.env.CHROME]
-    : ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
-  const chrome = candidates.find(name => spawnSync(name, ['--version'], { stdio: 'ignore', timeout: 5000 }).status === 0);
+  const chrome = browserCandidates().find(name => spawnSync(name, ['--version'], { stdio: 'ignore', timeout: 5000 }).status === 0);
   if (!chrome) throw new MissingBrowser('no Chromium found (set CHROME to an installed browser)');
   if (typeof WebSocket !== 'function' || typeof fetch !== 'function') throw new MissingBrowser('Node with built-in WebSocket and fetch is required');
   return chrome;
+}
+
+// THE PROFILE AND CHROME'S SHARED MEMORY BELONG ON tmpfs WHEN THERE IS ONE. The host's disk is
+// the bottleneck for a browser launch (a fresh profile is thousands of small writes), and a
+// tmpfs profile plus tmpfs shared memory is what makes the difference between a launch that
+// publishes its port in seconds and one that crawls for minutes. A container with a tiny
+// /dev/shm (64 MB on GitHub Actions) keeps the temporary directory and --disable-dev-shm-usage,
+// so the CI environment is unchanged.
+export const BROWSER_PROFILE_MIN_FREE_BYTES = 512 * 1024 * 1024;
+
+export function browserProfileRoot({ shm = '/dev/shm', statfs = statfsSync, access = accessSync } = {}) {
+  try {
+    const stats = statfs(shm);
+    if (stats.bavail * stats.bsize >= BROWSER_PROFILE_MIN_FREE_BYTES) {
+      access(shm, constants.W_OK);
+      return shm;
+    }
+  } catch { /* no usable tmpfs: the temporary directory is the portable answer */ }
+  return realpathSync(tmpdir());
+}
+
+// `--disable-dev-shm-usage` exists for containers whose /dev/shm is too small: Chrome then puts
+// shared memory on the same disk as the profile. With the profile already on a roomy tmpfs the
+// flag only moves shared memory back to the slow disk.
+export function browserSharedMemoryArgs(profileRoot) {
+  return profileRoot === '/dev/shm' ? [] : ['--disable-dev-shm-usage'];
 }
 
 // Bounded CDP commands reject on protocol errors, socket loss, and timeout. No error object from
@@ -770,14 +820,15 @@ export class Cdp {
 }
 
 export async function openBrowser(chrome = findChrome()) {
-  const profile = mkdtempSync(join(realpathSync(tmpdir()), 'device-ui-browser-'));
+  const profileRoot = browserProfileRoot();
+  const profile = mkdtempSync(join(profileRoot, 'device-ui-browser-'));
   // THE OWNED CHROME GETS ITS OWN PROCESS GROUP. Chrome's helpers - the zygote, the
   // renderers, the GPU process - outlive the launcher when the launcher is signalled, and an
   // orphan that still holds the profile keeps that directory busy, so the removal below fails
   // with a real ENOTEMPTY/EBUSY and the evidence says the cleanup failed for a reason nobody
   // can act on. A group of its own is what makes "end this invocation's Chrome" mean the whole
   // tree, and only this invocation's tree: the group is created by this spawn.
-  const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
+  const browser = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-sandbox', ...browserSharedMemoryArgs(profileRoot),
     '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check',
     '--no-proxy-server', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
     `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', detached: true });
@@ -842,7 +893,7 @@ export async function openBrowser(chrome = findChrome()) {
       for (let attempt = 0; attempt < 40 && ownedTreeAlive(); attempt += 1) await delay(50);
       // Delete only the unique profile created by THIS invocation, after verifying its absolute path.
       const actual = realpathSync(profile);
-      requireThat(dirname(actual) === realpathSync(tmpdir()) && basename(actual).startsWith('device-ui-browser-')
+      requireThat(dirname(actual) === realpathSync(profileRoot) && basename(actual).startsWith('device-ui-browser-')
         && actual === profile, 'refusing unexpected browser profile cleanup');
       // The removal retries for a bounded time: the kernel closes a dying process's handles a
       // moment after the signal, and a file written in that moment would otherwise be read as a
@@ -858,11 +909,12 @@ export async function openBrowser(chrome = findChrome()) {
   try {
     let port;
     let browserPath;
-    // CHROME'S FIRST LAUNCH ON A LOADED RUNNER CAN TAKE TWENTY SECONDS OR MORE. The old
-    // fifteen-second budget ended the wait while the browser was still building its caches,
-    // and the browser was then reported as one that had never started. The wait is thirty
-    // seconds now, and it still ends at once when the browser is gone.
-    for (let i = 0; i < 300; i += 1) {
+    // CHROME'S FIRST LAUNCH ON A LOADED RUNNER CAN TAKE MINUTES, NOT SECONDS. The measured
+    // launch on this host publishes the port after ~21 s with a tmpfs profile; the old
+    // thirty-second budget ended the wait while the browser was still building its caches,
+    // and the browser was then reported as one that had never started. The wait is three
+    // minutes now, and it still ends at once when the browser is gone.
+    for (let i = 0; i < 1800; i += 1) {
       if (spawnFailed || browser.exitCode !== null) throw new MissingBrowser('Chromium did not start');
       try { const lines = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); port = Number(lines[0]); browserPath = lines[1]; } catch {}
       if (port) break;
