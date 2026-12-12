@@ -20,6 +20,16 @@ storage. Equivalence is pinned three ways that must agree: the Rust unit tests, 
 `entryIdentity.test.ts` suite (now running through wasm), and `entryIdentityWasm.test.ts`, which
 runs the verbatim pre-migration logic as an oracle against the wasm over the same case tables.
 
+The third family is the rest of `format.ts`/`age.ts`: the `format_*` functions mirror the comma
+grouping (JS `String(number)` spelling and its grouping regex included), the local/UTC clock and
+date spellings, the coverage and calls clauses, `seenAgo`, `lastHeardMs`, `presenceText`,
+`shortDeviceName`, and the three duration spellings (`age`, `compactAge`, `spanText`). Reading a JS
+`Date`'s local and UTC components is the platform calendar conversion and stays at the `logic.ts`
+seam (with the invalid-time `RangeError` `toISOString()` threw); `getTimezoneOffset()` truncates to
+whole minutes, so local time is never reconstructed from an offset. Equivalence is pinned the same
+three ways: Rust unit tests, the pre-existing `format.test.ts`/`age.test.ts` suites now running
+through wasm, and `formatAgeWasm.test.ts` running the verbatim pre-migration logic as an oracle.
+
 ## Build
 
 ```bash
@@ -28,8 +38,8 @@ runs the verbatim pre-migration logic as an oracle against the wasm over the sam
 
 The artifact is **committed**: `device/console/web/src/wasm/console_logic.js`, `.d.ts`, the `.wasm`,
 and `console_logic_bg.ts` (the same bytes base64-encoded into the single HTML the console embeds).
-`build.sh` requires `wasm-opt`; an unoptimized module is 33 KB against 20.9 KB, and nothing downstream
-re-derives these bytes.
+`build.sh` requires `wasm-opt`; an unoptimized module is far larger than the optimized one, and
+nothing downstream re-derives these bytes.
 
 ## The gate
 

@@ -1,3 +1,16 @@
+// Duration spellings: how long ago something was, and how long a slice of the record is.
+//
+// The arithmetic is Rust (device/console-logic `format_duration_age`/`format_compact_age`/
+// `format_span_text`, via logic.ts); this file keeps the shared scale's one vocabulary and
+// forwards to it. Note this module's `age` is a duration spelling ("42s"), not the fleet's
+// `age` re-exported from format.ts ("42s ago").
+
+import {
+  compactAge as compactAgeFromWasm,
+  durationAge,
+  spanText as spanTextFromWasm,
+} from "./logic";
+
 /**
  * "42s", "3m 05s", "2h 10m", "3d 4h" — an age, not a timestamp.
  *
@@ -5,14 +18,7 @@
  * an hour old is noise. The scale is shared so the two pages cannot drift apart.
  */
 export function age(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ${hours % 24}h`;
+  return durationAge(ms);
 }
 
 /**
@@ -23,13 +29,7 @@ export function age(ms: number): string {
  * lived 59 seconds has not lived a minute yet.
  */
 export function compactAge(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
+  return compactAgeFromWasm(ms);
 }
 
 /**
@@ -42,12 +42,5 @@ export function compactAge(ms: number): string {
  * so the two durations on one page do not look like two different kinds of fact.
  */
 export function spanText(spanMs: number): string {
-  const total = Math.round(spanMs / 1000);
-  if (total < 60) return `${total}s`;
-  const minutes = Math.floor(total / 60);
-  const seconds = total % 60;
-  if (minutes < 60) return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
+  return spanTextFromWasm(spanMs);
 }

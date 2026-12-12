@@ -54,6 +54,79 @@ export function entry_identity_signature_decision(outcome: string, device_id: st
 export function entry_identity_validate_document_json(raw_json: string, expected_nonce: string, expected_host: string): string;
 
 /**
+ * The fleet's day sentence for a present day record, coverage clause already spelled.
+ */
+export function format_calls_line(client_calls: number, failed: number, coverage: string): string;
+
+/**
+ * `HH:MM` from local components (`Date#getHours`/`getMinutes` at the seam).
+ */
+export function format_clock_time(hours: number, minutes: number): string;
+
+/**
+ * `HH:MM:SS` from local components.
+ */
+export function format_clock_time_seconds(hours: number, minutes: number, seconds: number): string;
+
+/**
+ * `compactAge`: one unit, no remainder.
+ */
+export function format_compact_age(ms: number): string;
+
+/**
+ * The coverage clause for one day; `since_clock` is the spelled `HH:MM` when the read
+ * starts after the day's beginning, absent otherwise.
+ */
+export function format_coverage_clause(since_clock: string | null | undefined, bounded: boolean, scan_limit?: number | null): string;
+
+/**
+ * `age.ts`'s `age`: "42s", "3m 05s", "2h 10m", "3d 4h".
+ */
+export function format_duration_age(ms: number): string;
+
+/**
+ * The exact moment behind an ISO date, from local and UTC components (the seam supplies
+ * both from one `Date` and throws its `RangeError` for an invalid time before calling).
+ */
+export function format_exact_moment(year: number, month: number, day: number, hours: number, minutes: number, seconds: number, utc_year: number, utc_month: number, utc_day: number, utc_hours: number, utc_minutes: number, utc_seconds: number, utc_milliseconds: number): string;
+
+/**
+ * `1,000`: the comma grouping, without the host's locale deciding it.
+ */
+export function format_grouped(count: number): string;
+
+/**
+ * `YYYY-MM-DD` from local components; `month` is JS's zero-based `getMonth()`.
+ */
+export function format_iso_date(year: number, month: number, day: number): string;
+
+/**
+ * The moment the console last heard a device, newest evidence first; `None` (the seam's
+ * `undefined`) when there is none.
+ */
+export function format_last_heard_ms(last_frame_ms?: number | null, last_left_ms?: number | null, last_seen_ms?: number | null): number | undefined;
+
+/**
+ * The one reachability phrase a machine's row and Home's attention line both state.
+ */
+export function format_presence_text(online: boolean, last_frame_ms: number | null | undefined, last_left_ms: number | null | undefined, last_seen_ms: number | null | undefined, now_ms: number): string;
+
+/**
+ * How long ago a moment was, in the minutes-stating vocabulary of `seenAgo`.
+ */
+export function format_seen_ago(at_ms: number, now_ms: number): string;
+
+/**
+ * The part of a machine's name that tells it apart from the rest of the fleet.
+ */
+export function format_short_device_name(name: string, fleet_names: string[]): string;
+
+/**
+ * `spanText`: how long a slice of the record is.
+ */
+export function format_span_text(span_ms: number): string;
+
+/**
  * The one sentence both surfaces use for a link that came back.
  */
 export function retry_sentence(attempts: number, reason: string): string;
@@ -80,12 +153,27 @@ export interface InitOutput {
     readonly entry_identity_pin_key: (a: number, b: number) => [number, number];
     readonly entry_identity_signature_decision: (a: number, b: number, c: number, d: number) => [number, number];
     readonly entry_identity_validate_document_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly format_calls_line: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly format_clock_time: (a: number, b: number) => [number, number];
+    readonly format_clock_time_seconds: (a: number, b: number, c: number) => [number, number];
+    readonly format_compact_age: (a: number) => [number, number];
+    readonly format_coverage_clause: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly format_duration_age: (a: number) => [number, number];
+    readonly format_exact_moment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number];
+    readonly format_grouped: (a: number) => [number, number];
+    readonly format_iso_date: (a: number, b: number, c: number) => [number, number];
+    readonly format_last_heard_ms: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly format_presence_text: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly format_seen_ago: (a: number, b: number) => [number, number];
+    readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly format_span_text: (a: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
-    readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_externrefs: WebAssembly.Table;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __externref_table_alloc: () => number;
     readonly __wbindgen_start: () => void;
 }
 

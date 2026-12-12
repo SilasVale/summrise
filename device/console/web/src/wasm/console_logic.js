@@ -217,6 +217,290 @@ export function entry_identity_validate_document_json(raw_json, expected_nonce, 
 }
 
 /**
+ * The fleet's day sentence for a present day record, coverage clause already spelled.
+ * @param {number} client_calls
+ * @param {number} failed
+ * @param {string} coverage
+ * @returns {string}
+ */
+export function format_calls_line(client_calls, failed, coverage) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(coverage, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.format_calls_line(client_calls, failed, ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * `HH:MM` from local components (`Date#getHours`/`getMinutes` at the seam).
+ * @param {number} hours
+ * @param {number} minutes
+ * @returns {string}
+ */
+export function format_clock_time(hours, minutes) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_clock_time(hours, minutes);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * `HH:MM:SS` from local components.
+ * @param {number} hours
+ * @param {number} minutes
+ * @param {number} seconds
+ * @returns {string}
+ */
+export function format_clock_time_seconds(hours, minutes, seconds) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_clock_time_seconds(hours, minutes, seconds);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * `compactAge`: one unit, no remainder.
+ * @param {number} ms
+ * @returns {string}
+ */
+export function format_compact_age(ms) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_compact_age(ms);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The coverage clause for one day; `since_clock` is the spelled `HH:MM` when the read
+ * starts after the day's beginning, absent otherwise.
+ * @param {string | null | undefined} since_clock
+ * @param {boolean} bounded
+ * @param {number | null} [scan_limit]
+ * @returns {string}
+ */
+export function format_coverage_clause(since_clock, bounded, scan_limit) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        var ptr0 = isLikeNone(since_clock) ? 0 : passStringToWasm0(since_clock, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.format_coverage_clause(ptr0, len0, bounded, !isLikeNone(scan_limit), isLikeNone(scan_limit) ? 0 : scan_limit);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * `age.ts`'s `age`: "42s", "3m 05s", "2h 10m", "3d 4h".
+ * @param {number} ms
+ * @returns {string}
+ */
+export function format_duration_age(ms) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_duration_age(ms);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The exact moment behind an ISO date, from local and UTC components (the seam supplies
+ * both from one `Date` and throws its `RangeError` for an invalid time before calling).
+ * @param {number} year
+ * @param {number} month
+ * @param {number} day
+ * @param {number} hours
+ * @param {number} minutes
+ * @param {number} seconds
+ * @param {number} utc_year
+ * @param {number} utc_month
+ * @param {number} utc_day
+ * @param {number} utc_hours
+ * @param {number} utc_minutes
+ * @param {number} utc_seconds
+ * @param {number} utc_milliseconds
+ * @returns {string}
+ */
+export function format_exact_moment(year, month, day, hours, minutes, seconds, utc_year, utc_month, utc_day, utc_hours, utc_minutes, utc_seconds, utc_milliseconds) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_exact_moment(year, month, day, hours, minutes, seconds, utc_year, utc_month, utc_day, utc_hours, utc_minutes, utc_seconds, utc_milliseconds);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * `1,000`: the comma grouping, without the host's locale deciding it.
+ * @param {number} count
+ * @returns {string}
+ */
+export function format_grouped(count) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_grouped(count);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * `YYYY-MM-DD` from local components; `month` is JS's zero-based `getMonth()`.
+ * @param {number} year
+ * @param {number} month
+ * @param {number} day
+ * @returns {string}
+ */
+export function format_iso_date(year, month, day) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_iso_date(year, month, day);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The moment the console last heard a device, newest evidence first; `None` (the seam's
+ * `undefined`) when there is none.
+ * @param {number | null} [last_frame_ms]
+ * @param {number | null} [last_left_ms]
+ * @param {number | null} [last_seen_ms]
+ * @returns {number | undefined}
+ */
+export function format_last_heard_ms(last_frame_ms, last_left_ms, last_seen_ms) {
+    const ret = wasm.format_last_heard_ms(!isLikeNone(last_frame_ms), isLikeNone(last_frame_ms) ? 0 : last_frame_ms, !isLikeNone(last_left_ms), isLikeNone(last_left_ms) ? 0 : last_left_ms, !isLikeNone(last_seen_ms), isLikeNone(last_seen_ms) ? 0 : last_seen_ms);
+    return ret[0] === 0 ? undefined : ret[1];
+}
+
+/**
+ * The one reachability phrase a machine's row and Home's attention line both state.
+ * @param {boolean} online
+ * @param {number | null | undefined} last_frame_ms
+ * @param {number | null | undefined} last_left_ms
+ * @param {number | null | undefined} last_seen_ms
+ * @param {number} now_ms
+ * @returns {string}
+ */
+export function format_presence_text(online, last_frame_ms, last_left_ms, last_seen_ms, now_ms) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_presence_text(online, !isLikeNone(last_frame_ms), isLikeNone(last_frame_ms) ? 0 : last_frame_ms, !isLikeNone(last_left_ms), isLikeNone(last_left_ms) ? 0 : last_left_ms, !isLikeNone(last_seen_ms), isLikeNone(last_seen_ms) ? 0 : last_seen_ms, now_ms);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * How long ago a moment was, in the minutes-stating vocabulary of `seenAgo`.
+ * @param {number} at_ms
+ * @param {number} now_ms
+ * @returns {string}
+ */
+export function format_seen_ago(at_ms, now_ms) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_seen_ago(at_ms, now_ms);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The part of a machine's name that tells it apart from the rest of the fleet.
+ * @param {string} name
+ * @param {string[]} fleet_names
+ * @returns {string}
+ */
+export function format_short_device_name(name, fleet_names) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayJsValueToWasm0(fleet_names, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.format_short_device_name(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * `spanText`: how long a slice of the record is.
+ * @param {number} span_ms
+ * @returns {string}
+ */
+export function format_span_text(span_ms) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.format_span_text(span_ms);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * The one sentence both surfaces use for a link that came back.
  * @param {number} attempts
  * @param {string} reason
@@ -263,6 +547,17 @@ export function short_id(id) {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg___wbindgen_string_get_0380ccaa2f57f0d9: function(arg0, arg1) {
+            const obj = arg1;
+            const ret = typeof(obj) === 'string' ? obj : undefined;
+            var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            var len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
+        },
+        __wbg___wbindgen_throw_41e9ee4f547fc59a: function(arg0, arg1) {
+            throw new Error(getStringFromWasm0(arg0, arg1));
+        },
         __wbindgen_init_externref_table: function() {
             const table = wasm.__wbindgen_externrefs;
             const offset = table.grow(4);
@@ -279,6 +574,20 @@ function __wbg_get_imports() {
     };
 }
 
+function addToExternrefTable0(obj) {
+    const idx = wasm.__externref_table_alloc();
+    wasm.__wbindgen_externrefs.set(idx, obj);
+    return idx;
+}
+
+let cachedDataViewMemory0 = null;
+function getDataViewMemory0() {
+    if (cachedDataViewMemory0 === null || cachedDataViewMemory0.buffer.detached === true || (cachedDataViewMemory0.buffer.detached === undefined && cachedDataViewMemory0.buffer !== wasm.memory.buffer)) {
+        cachedDataViewMemory0 = new DataView(wasm.memory.buffer);
+    }
+    return cachedDataViewMemory0;
+}
+
 function getStringFromWasm0(ptr, len) {
     return decodeText(ptr >>> 0, len);
 }
@@ -293,6 +602,16 @@ function getUint8ArrayMemory0() {
 
 function isLikeNone(x) {
     return x === undefined || x === null;
+}
+
+function passArrayJsValueToWasm0(array, malloc) {
+    const ptr = malloc(array.length * 4, 4) >>> 0;
+    for (let i = 0; i < array.length; i++) {
+        const add = addToExternrefTable0(array[i]);
+        getDataViewMemory0().setUint32(ptr + 4 * i, add, true);
+    }
+    WASM_VECTOR_LEN = array.length;
+    return ptr;
 }
 
 function passStringToWasm0(arg, malloc, realloc) {
@@ -366,6 +685,7 @@ function __wbg_finalize_init(instance, module) {
     wasmInstance = instance;
     wasm = instance.exports;
     wasmModule = module;
+    cachedDataViewMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;

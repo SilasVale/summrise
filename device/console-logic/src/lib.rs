@@ -11,9 +11,18 @@
 //! clock of its own. Fetching the document, minting the nonce, WebCrypto verification, `URL`
 //! host parsing and storage all stay in the TypeScript shell; everything decided from those
 //! inputs is decided here, including the exact blocked sentences.
+//!
+//! The third family is the rest of `format.ts`/`age.ts`: comma grouping, the local/UTC clock
+//! and date spellings, the coverage and calls clauses, `seenAgo`, `lastHeardMs`, `presenceText`,
+//! `shortDeviceName` and the three duration spellings. JS `Date` getters (local components,
+//! UTC components, and the invalid-time throw) are the platform calendar conversion and stay
+//! at the `logic.ts` seam — `getTimezoneOffset` truncates to whole minutes, so reconstructing
+//! local time from an offset would misstate historical LMT instants by their seconds remainder.
+//! Everything the old code did with those components (padding, joins, ISO-year expansion,
+//! the grouping regex, `Math.round`/`Math.max` arithmetic, JS number spelling) is decided here.
 
-use wasm_bindgen::prelude::*;
 use serde_json::{json, Map, Value};
+use wasm_bindgen::prelude::*;
 
 /// The first twelve UTF-16 code units of an id, with an ellipsis only when something was cut.
 ///
@@ -66,6 +75,534 @@ pub fn retry_sentence(attempts: u32, reason: &str) -> String {
     } else {
         format!("{base} — {reason}")
     }
+}
+
+// ── Format & age (the pure halves of format.ts and age.ts) ────────────────────────────────────
+//
+// The TypeScript shells keep only what is platform or environment: `Date` local/UTC component
+// extraction and the invalid-time `RangeError` (logic.ts seam), `Date.now()` defaults, and
+// `instanceof Error` in `message`. Every spelling decision — pad widths, the grouping regex,
+// ISO expanded years, the coverage/calls clauses, the age scales — is here, branch for branch
+// with the pre-migration TypeScript, including non-finite inputs: `Math.max(0, NaN)` is NaN in
+// JS (Rust `f64::max` would drop it), `Math.round` rounds halves toward +Infinity, and template
+// interpolation spells numbers with JS `String(number)`, whose exponential thresholds differ
+// from Rust's `Display`. Those JS semantics are spelled out below rather than approximated.
+
+/// JS `String(value)` for a number (radix 10): shortest digits, decimal notation for
+/// `1e-6 <= |value| < 1e21`, exponential (`1e+21`, `1.5e-7`) outside it, `NaN`/`Infinity`
+/// words, and `-0` spelled `0`.
+fn js_number_string(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let magnitude = value.abs();
+    if magnitude >= 1e21 || magnitude < 1e-6 {
+        // Rust's LowerExp gives the same shortest mantissa digits JS uses; only the
+        // exponent's sign and padding differ (`1e21` here, `1e+21` in JS).
+        let exponential = format!("{magnitude:e}");
+        let (mantissa, exponent) = exponential
+            .split_once('e')
+            .expect("LowerExp has an exponent");
+        let exponent: i32 = exponent.parse().expect("LowerExp exponent is an integer");
+        let exponent_sign = if exponent >= 0 { "+" } else { "-" };
+        return format!("{sign}{mantissa}e{exponent_sign}{}", exponent.abs());
+    }
+    format!("{value}")
+}
+
+/// JS `String(value).padStart(width, "0")` for the number strings above (ASCII: bytes are
+/// UTF-16 units, so width counts characters exactly as JS counts them here).
+fn js_pad_start(value: f64, width: usize) -> String {
+    let text = js_number_string(value);
+    if text.len() >= width {
+        text
+    } else {
+        format!("{}{text}", "0".repeat(width - text.len()))
+    }
+}
+
+/// JS `Math.round`: the nearest integer, halves toward +Infinity, non-finite passed through.
+fn js_round(value: f64) -> f64 {
+    if value.is_finite() {
+        (value + 0.5).floor()
+    } else {
+        value
+    }
+}
+
+/// JS `Math.max(0, value)`, keeping NaN (Rust `f64::max` would replace it with 0).
+fn js_max_zero(value: f64) -> f64 {
+    if value.is_nan() || value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn is_js_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// `String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ",")` simulated directly: a comma lands
+/// before position `i` when the position is not a word boundary and the digit run starting
+/// there is a positive multiple of three ending at a non-digit (or the string's end) — the
+/// only length for which the lookahead's `(\d{3})+(?!\d)` can match.
+fn grouped_value(count: f64) -> String {
+    let text = js_number_string(count);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + text.len() / 3);
+    for (index, c) in chars.iter().enumerate() {
+        if index > 0 && is_js_word_char(chars[index - 1]) == is_js_word_char(*c) {
+            let mut run = 0;
+            while index + run < chars.len() && chars[index + run].is_ascii_digit() {
+                run += 1;
+            }
+            if run >= 3 && run % 3 == 0 {
+                out.push(',');
+            }
+        }
+        out.push(*c);
+    }
+    out
+}
+
+/// `HH:MM` from local hour/minute components a JS `Date` supplied.
+fn clock_time_value(hours: f64, minutes: f64) -> String {
+    format!("{}:{}", js_pad_start(hours, 2), js_pad_start(minutes, 2))
+}
+
+/// `HH:MM:SS` from local hour/minute/second components.
+fn clock_time_seconds_value(hours: f64, minutes: f64, seconds: f64) -> String {
+    format!(
+        "{}:{}:{}",
+        js_pad_start(hours, 2),
+        js_pad_start(minutes, 2),
+        js_pad_start(seconds, 2)
+    )
+}
+
+/// `` `${year}-${pad(month0 + 1)}-${pad(day)}` `` — the year is never padded and never
+/// expanded; an invalid date's NaN components spell `NaN-NaN-NaN`, as JS produced.
+fn iso_date_value(year: f64, month0: f64, day: f64) -> String {
+    format!(
+        "{}-{}-{}",
+        js_number_string(year),
+        js_pad_start(month0 + 1.0, 2),
+        js_pad_start(day, 2)
+    )
+}
+
+/// `Date#toISOString()`'s UTC spelling from UTC components: four-digit years in
+/// `0..=9999`, otherwise a sign and six digits (`+010000`, `-000001`), always `.sssZ`.
+fn iso_utc_value(
+    year: f64,
+    month0: f64,
+    day: f64,
+    hours: f64,
+    minutes: f64,
+    seconds: f64,
+    milliseconds: f64,
+) -> String {
+    let year_text = if (0.0..=9999.0).contains(&year) {
+        format!("{:04}", year as i64)
+    } else {
+        let sign = if year < 0.0 { "-" } else { "+" };
+        format!("{sign}{:06}", (year as i64).abs())
+    };
+    format!(
+        "{year_text}-{}-{}T{}:{}:{}.{}Z",
+        js_pad_start(month0 + 1.0, 2),
+        js_pad_start(day, 2),
+        js_pad_start(hours, 2),
+        js_pad_start(minutes, 2),
+        js_pad_start(seconds, 2),
+        js_pad_start(milliseconds, 3),
+    )
+}
+
+/// The `title` spelling: local ISO date, local clock to the second, then the UTC instant.
+fn exact_moment_value(
+    year: f64,
+    month0: f64,
+    day: f64,
+    hours: f64,
+    minutes: f64,
+    seconds: f64,
+    utc_year: f64,
+    utc_month0: f64,
+    utc_day: f64,
+    utc_hours: f64,
+    utc_minutes: f64,
+    utc_seconds: f64,
+    utc_milliseconds: f64,
+) -> String {
+    format!(
+        "{} {}:{}:{} ({})",
+        iso_date_value(year, month0, day),
+        js_pad_start(hours, 2),
+        js_pad_start(minutes, 2),
+        js_pad_start(seconds, 2),
+        iso_utc_value(
+            utc_year,
+            utc_month0,
+            utc_day,
+            utc_hours,
+            utc_minutes,
+            utc_seconds,
+            utc_milliseconds
+        ),
+    )
+}
+
+/// The one coverage clause a day sentence appends, or nothing for a whole day. The `since`
+/// half arrives already spelled by `format_clock_time`; this decides presence and joins.
+fn coverage_clause_value(
+    since_clock: Option<&str>,
+    bounded: bool,
+    scan_limit: Option<f64>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(clock) = since_clock {
+        parts.push(format!("since {clock}"));
+    }
+    if bounded {
+        parts.push(match scan_limit {
+            Some(limit) => format!("first {} lines", grouped_value(limit)),
+            None => "line bound hit".to_string(),
+        });
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", parts.join(" · "))
+    }
+}
+
+/// The fleet's one sentence about a machine's day; the coverage clause arrives spelled
+/// by `format_coverage_clause`.
+fn calls_line_value(client_calls: f64, failed: f64, coverage: &str) -> String {
+    let noun = if client_calls == 1.0 {
+        "client call"
+    } else {
+        "client calls"
+    };
+    let calls = format!("{} {noun}", js_number_string(client_calls));
+    let base = if failed > 0.0 {
+        format!("{calls} · {} failed", js_number_string(failed))
+    } else {
+        calls
+    };
+    format!("{base}{coverage}")
+}
+
+/// `seenAgo`: seconds stay seconds, minutes under an hour stay minutes (rounded, not
+/// floored — `59.5`s reads `1m ago`), from an hour on the minutes are stated, past a day
+/// the hours are stated instead.
+fn seen_ago_value(at_ms: f64, now_ms: f64) -> String {
+    let elapsed = js_max_zero(now_ms - at_ms);
+    let seconds = js_round(elapsed / 1_000.0);
+    if seconds < 60.0 {
+        return format!("{}s ago", js_number_string(seconds));
+    }
+    let minutes = js_round(elapsed / 60_000.0);
+    if minutes < 60.0 {
+        return format!("{}m ago", js_number_string(minutes));
+    }
+    let hours = (minutes / 60.0).floor();
+    let rest = minutes % 60.0;
+    if hours < 24.0 {
+        return if rest == 0.0 {
+            format!("{}h ago", js_number_string(hours))
+        } else {
+            format!(
+                "{}h {}m ago",
+                js_number_string(hours),
+                js_pad_start(rest, 2)
+            )
+        };
+    }
+    let days = (hours / 24.0).floor();
+    format!(
+        "{}d {}h ago",
+        js_number_string(days),
+        js_number_string(hours % 24.0)
+    )
+}
+
+/// The newest evidence first: frame, then still-open close, then registry — `??` semantics,
+/// so a genuine `0` is a moment and only absence falls through.
+fn last_heard_value(
+    last_frame_ms: Option<f64>,
+    last_left_ms: Option<f64>,
+    last_seen_ms: Option<f64>,
+) -> Option<f64> {
+    last_frame_ms.or(last_left_ms).or(last_seen_ms)
+}
+
+/// One word, one age, one casing: `online · seen …`, `offline · last seen …`, or the
+/// bare word when the console has no evidence at all.
+fn presence_text_value(
+    online: bool,
+    last_frame_ms: Option<f64>,
+    last_left_ms: Option<f64>,
+    last_seen_ms: Option<f64>,
+    now_ms: f64,
+) -> String {
+    let word = if online { "online" } else { "offline" };
+    match last_heard_value(last_frame_ms, last_left_ms, last_seen_ms) {
+        None => word.to_string(),
+        Some(heard) => format!(
+            "{word} · {} {}",
+            if online { "seen" } else { "last seen" },
+            seen_ago_value(heard, now_ms)
+        ),
+    }
+}
+
+/// Drop the prefix every fleet entry shares, but only when it ends on a separator:
+/// `DESKTOP-…` shortens whole, `alpha1`/`alpha2` do not shorten inside a word. JS indexes
+/// strings by UTF-16 code unit; this walks chars, which agrees whenever the common prefix
+/// does not end by splitting a surrogate pair (a Rust `String` cannot hold the lone
+/// surrogate that split would leave — the same boundary `short_id` documents).
+fn short_device_name_value(name: &str, fleet_names: &[String]) -> String {
+    let names: Vec<&String> = fleet_names
+        .iter()
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    if names.len() < 2 || name.is_empty() {
+        return name.to_string();
+    }
+    let mut prefix: Vec<char> = names[0].chars().collect();
+    for other in names.iter().skip(1) {
+        let common = prefix
+            .iter()
+            .zip(other.chars())
+            .take_while(|(a, b)| *a == b)
+            .count();
+        prefix.truncate(common);
+        if prefix.is_empty() {
+            return name.to_string();
+        }
+    }
+    let separator = matches!(prefix.last(), Some(last) if !last.is_alphanumeric());
+    let prefix_text: String = prefix.iter().collect();
+    if !separator || !name.starts_with(&prefix_text) || name.chars().count() <= prefix.len() {
+        return name.to_string();
+    }
+    name[prefix_text.len()..].to_string()
+}
+
+/// `age` of `age.ts`: rounded seconds, then minutes+seconds, hours+minutes, days+hours.
+fn duration_age_value(ms: f64) -> String {
+    let seconds = js_max_zero(js_round(ms / 1000.0));
+    if seconds < 60.0 {
+        return format!("{}s", js_number_string(seconds));
+    }
+    let minutes = (seconds / 60.0).floor();
+    if minutes < 60.0 {
+        return format!(
+            "{}m {}s",
+            js_number_string(minutes),
+            js_pad_start(seconds % 60.0, 2)
+        );
+    }
+    let hours = (minutes / 60.0).floor();
+    if hours < 24.0 {
+        return format!(
+            "{}h {}m",
+            js_number_string(hours),
+            js_pad_start(minutes % 60.0, 2)
+        );
+    }
+    let days = (hours / 24.0).floor();
+    format!(
+        "{}d {}h",
+        js_number_string(days),
+        js_number_string(hours % 24.0)
+    )
+}
+
+/// `compactAge`: one floored unit, so a short age never claims the next unit.
+fn compact_age_value(ms: f64) -> String {
+    let seconds = js_max_zero((ms / 1000.0).floor());
+    if seconds < 60.0 {
+        return format!("{}s", js_number_string(seconds));
+    }
+    let minutes = (seconds / 60.0).floor();
+    if minutes < 60.0 {
+        return format!("{}m", js_number_string(minutes));
+    }
+    let hours = (minutes / 60.0).floor();
+    if hours < 24.0 {
+        return format!("{}h", js_number_string(hours));
+    }
+    format!("{}d", js_number_string((hours / 24.0).floor()))
+}
+
+/// `spanText`: a duration rounded to the nearest second, zero remainders dropped, and no
+/// day unit — a span past a day still reads in hours.
+fn span_text_value(span_ms: f64) -> String {
+    let total = js_round(span_ms / 1000.0);
+    if total < 60.0 {
+        return format!("{}s", js_number_string(total));
+    }
+    let minutes = (total / 60.0).floor();
+    let seconds = total % 60.0;
+    if minutes < 60.0 {
+        return if seconds == 0.0 {
+            format!("{}m", js_number_string(minutes))
+        } else {
+            format!(
+                "{}m {}s",
+                js_number_string(minutes),
+                js_number_string(seconds)
+            )
+        };
+    }
+    let hours = (minutes / 60.0).floor();
+    let rest = minutes % 60.0;
+    if rest == 0.0 {
+        format!("{}h", js_number_string(hours))
+    } else {
+        format!("{}h {}m", js_number_string(hours), js_number_string(rest))
+    }
+}
+
+/// `1,000`: the comma grouping, without the host's locale deciding it.
+#[wasm_bindgen]
+pub fn format_grouped(count: f64) -> String {
+    grouped_value(count)
+}
+
+/// `HH:MM` from local components (`Date#getHours`/`getMinutes` at the seam).
+#[wasm_bindgen]
+pub fn format_clock_time(hours: f64, minutes: f64) -> String {
+    clock_time_value(hours, minutes)
+}
+
+/// `HH:MM:SS` from local components.
+#[wasm_bindgen]
+pub fn format_clock_time_seconds(hours: f64, minutes: f64, seconds: f64) -> String {
+    clock_time_seconds_value(hours, minutes, seconds)
+}
+
+/// `YYYY-MM-DD` from local components; `month` is JS's zero-based `getMonth()`.
+#[wasm_bindgen]
+pub fn format_iso_date(year: f64, month: f64, day: f64) -> String {
+    iso_date_value(year, month, day)
+}
+
+/// The exact moment behind an ISO date, from local and UTC components (the seam supplies
+/// both from one `Date` and throws its `RangeError` for an invalid time before calling).
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn format_exact_moment(
+    year: f64,
+    month: f64,
+    day: f64,
+    hours: f64,
+    minutes: f64,
+    seconds: f64,
+    utc_year: f64,
+    utc_month: f64,
+    utc_day: f64,
+    utc_hours: f64,
+    utc_minutes: f64,
+    utc_seconds: f64,
+    utc_milliseconds: f64,
+) -> String {
+    exact_moment_value(
+        year,
+        month,
+        day,
+        hours,
+        minutes,
+        seconds,
+        utc_year,
+        utc_month,
+        utc_day,
+        utc_hours,
+        utc_minutes,
+        utc_seconds,
+        utc_milliseconds,
+    )
+}
+
+/// The coverage clause for one day; `since_clock` is the spelled `HH:MM` when the read
+/// starts after the day's beginning, absent otherwise.
+#[wasm_bindgen]
+pub fn format_coverage_clause(
+    since_clock: Option<String>,
+    bounded: bool,
+    scan_limit: Option<f64>,
+) -> String {
+    coverage_clause_value(since_clock.as_deref(), bounded, scan_limit)
+}
+
+/// The fleet's day sentence for a present day record, coverage clause already spelled.
+#[wasm_bindgen]
+pub fn format_calls_line(client_calls: f64, failed: f64, coverage: &str) -> String {
+    calls_line_value(client_calls, failed, coverage)
+}
+
+/// How long ago a moment was, in the minutes-stating vocabulary of `seenAgo`.
+#[wasm_bindgen]
+pub fn format_seen_ago(at_ms: f64, now_ms: f64) -> String {
+    seen_ago_value(at_ms, now_ms)
+}
+
+/// The moment the console last heard a device, newest evidence first; `None` (the seam's
+/// `undefined`) when there is none.
+#[wasm_bindgen]
+pub fn format_last_heard_ms(
+    last_frame_ms: Option<f64>,
+    last_left_ms: Option<f64>,
+    last_seen_ms: Option<f64>,
+) -> Option<f64> {
+    last_heard_value(last_frame_ms, last_left_ms, last_seen_ms)
+}
+
+/// The one reachability phrase a machine's row and Home's attention line both state.
+#[wasm_bindgen]
+pub fn format_presence_text(
+    online: bool,
+    last_frame_ms: Option<f64>,
+    last_left_ms: Option<f64>,
+    last_seen_ms: Option<f64>,
+    now_ms: f64,
+) -> String {
+    presence_text_value(online, last_frame_ms, last_left_ms, last_seen_ms, now_ms)
+}
+
+/// The part of a machine's name that tells it apart from the rest of the fleet.
+#[wasm_bindgen]
+pub fn format_short_device_name(name: &str, fleet_names: Vec<String>) -> String {
+    short_device_name_value(name, &fleet_names)
+}
+
+/// `age.ts`'s `age`: "42s", "3m 05s", "2h 10m", "3d 4h".
+#[wasm_bindgen]
+pub fn format_duration_age(ms: f64) -> String {
+    duration_age_value(ms)
+}
+
+/// `compactAge`: one unit, no remainder.
+#[wasm_bindgen]
+pub fn format_compact_age(ms: f64) -> String {
+    compact_age_value(ms)
+}
+
+/// `spanText`: how long a slice of the record is.
+#[wasm_bindgen]
+pub fn format_span_text(span_ms: f64) -> String {
+    span_text_value(span_ms)
 }
 
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
@@ -255,7 +792,10 @@ fn parse_pin_value(raw: &Value) -> Option<EntryPin> {
         Some(Value::String(s)) if is_hex64(s) => Some(s.clone()),
         _ => return None,
     };
-    Some(EntryPin { device_id, spki_sha256 })
+    Some(EntryPin {
+        device_id,
+        spki_sha256,
+    })
 }
 
 fn parse_pin_str(raw: &str) -> Option<EntryPin> {
@@ -274,7 +814,8 @@ fn validate_document(
     expected_nonce: &str,
     expected_host: &str,
 ) -> Result<ValidatedDocument, Value> {
-    let invalid = |sentence: &str, device_id: Option<&str>| blocked_value(CODE_INVALID, sentence, device_id);
+    let invalid =
+        |sentence: &str, device_id: Option<&str>| blocked_value(CODE_INVALID, sentence, device_id);
     let Some(candidate) = raw.as_object() else {
         return Err(invalid("the identity document is not an object", None));
     };
@@ -295,31 +836,46 @@ fn validate_document(
         ));
     };
     let Some(tls) = candidate.get("tls").and_then(Value::as_object) else {
-        return Err(invalid("the identity document has no tls block", Some(device_id)));
+        return Err(invalid(
+            "the identity document has no tls block",
+            Some(device_id),
+        ));
     };
     let mode = match tls.get("mode").and_then(Value::as_str) {
         Some(m @ ("direct" | "proxy")) => m,
-        _ => return Err(invalid("the tls mode is neither direct nor proxy", Some(device_id))),
+        _ => {
+            return Err(invalid(
+                "the tls mode is neither direct nor proxy",
+                Some(device_id),
+            ))
+        }
     };
     let spki_value = tls.get("spki_sha256");
-    let spki_sha256: Option<String> = if mode == "direct" {
-        match spki_value.and_then(Value::as_str).filter(|s| is_hex64(s)) {
-            Some(s) => Some(s.to_string()),
-            None => {
-                return Err(invalid(
+    let spki_sha256: Option<String> =
+        if mode == "direct" {
+            match spki_value.and_then(Value::as_str).filter(|s| is_hex64(s)) {
+                Some(s) => Some(s.to_string()),
+                None => return Err(invalid(
                     "a direct document must carry the certificate SPKI hash as 64 lowercase hex",
                     Some(device_id),
-                ))
+                )),
             }
-        }
-    } else if matches!(spki_value, Some(Value::Null)) {
-        None
-    } else {
-        return Err(invalid("a proxy document must not carry an SPKI hash", Some(device_id)));
-    };
+        } else if matches!(spki_value, Some(Value::Null)) {
+            None
+        } else {
+            return Err(invalid(
+                "a proxy document must not carry an SPKI hash",
+                Some(device_id),
+            ));
+        };
     let host = match candidate.get("host").and_then(Value::as_str) {
         Some(h) if !js_trim(h).is_empty() => h,
-        _ => return Err(invalid("the identity document has no host", Some(device_id))),
+        _ => {
+            return Err(invalid(
+                "the identity document has no host",
+                Some(device_id),
+            ))
+        }
     };
     if normalize_host(host) != expected_host {
         return Err(invalid(
@@ -373,7 +929,11 @@ fn validate_document(
         "issued_at_ms": issued_at_ms,
         "signature": signature,
     });
-    Ok(ValidatedDocument { document, pin, canonical_message: canonical })
+    Ok(ValidatedDocument {
+        document,
+        pin,
+        canonical_message: canonical,
+    })
 }
 
 /// The signature outcome gate: `verified`/`unavailable` proceed (the latter unverified, the
@@ -398,7 +958,11 @@ fn signature_decision(outcome: &str, device_id: &str) -> Result<bool, Value> {
 
 /// The TOFU decision against the stored raw pin: absent pins, matches, corruption and both
 /// mismatch halves (device id, SPKI) — in the old check's order.
-fn pin_decision(stored_raw: Option<&str>, device_id: &str, spki_sha256: Option<&str>) -> PinDecision {
+fn pin_decision(
+    stored_raw: Option<&str>,
+    device_id: &str,
+    spki_sha256: Option<&str>,
+) -> PinDecision {
     let Some(raw) = stored_raw else {
         return PinDecision::StoreFirstVisit;
     };
@@ -424,7 +988,9 @@ fn pin_decision(stored_raw: Option<&str>, device_id: &str, spki_sha256: Option<&
 fn nonce_decision(nonce: &str) -> Result<(), Value> {
     if nonce.len() >= 32
         && nonce.len() <= 128
-        && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && nonce
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         Ok(())
     } else {
@@ -467,7 +1033,14 @@ pub fn entry_identity_canonical_message(
     nonce: &str,
     issued_at_ms: &str,
 ) -> String {
-    canonical_message(device_id, mode, spki_sha256.as_deref(), host, nonce, issued_at_ms)
+    canonical_message(
+        device_id,
+        mode,
+        spki_sha256.as_deref(),
+        host,
+        nonce,
+        issued_at_ms,
+    )
 }
 
 /// Validate the identity document JSON text against the expected nonce and (already
@@ -516,9 +1089,7 @@ pub fn entry_identity_nonce_decision(nonce: &str) -> String {
 pub fn entry_identity_signature_decision(outcome: &str, device_id: &str) -> String {
     match signature_decision(outcome, device_id) {
         Ok(verified) => to_json_string(&json!({ "blocked": null, "signatureVerified": verified })),
-        Err(blocked) => {
-            to_json_string(&json!({ "blocked": blocked, "signatureVerified": false }))
-        }
+        Err(blocked) => to_json_string(&json!({ "blocked": blocked, "signatureVerified": false })),
     }
 }
 
@@ -578,6 +1149,375 @@ mod tests {
             retry_sentence(5, "timed out waiting for the channel"),
             "reconnected after 5 failed attempts — timed out waiting for the channel"
         );
+    }
+
+    // ── Format & age ─────────────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`formatAgeWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle: same inputs, same spellings. Clock
+    // tests pass JS-Date-style components directly; the timezone conversion that produces
+    // them is the seam's, so these tables are timezone-independent.
+
+    #[test]
+    fn grouped_matches_the_js_regex_including_its_quirks() {
+        // Expected values are JS's own: String(n) first (exponential outside
+        // [1e-6, 1e21)), then the comma regex over that spelling — fractional digit
+        // runs group too ("12.3,456"), as does a run after the decimal point.
+        let cases: &[(f64, &str)] = &[
+            (0.0, "0"),
+            (1.0, "1"),
+            (12.0, "12"),
+            (999.0, "999"),
+            (1000.0, "1,000"),
+            (50_000.0, "50,000"),
+            (1_234.0, "1,234"),
+            (1_234_567.0, "1,234,567"),
+            (-1.0, "-1"),
+            (-1000.0, "-1,000"),
+            (-1234.0, "-1,234"),
+            (1234.5, "1,234.5"),
+            (1_234_567.89, "1,234,567.89"),
+            (0.5, "0.5"),
+            (12.3456, "12.3,456"),
+            (0.000001, "0.000,001"),
+            (1e21, "1e+21"),
+            (1.5e21, "1.5e+21"),
+            (1e20, "100,000,000,000,000,000,000"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(&grouped_value(*input), expected, "input={input}");
+        }
+        assert_eq!(grouped_value(1e-7), "1e-7");
+        assert_eq!(grouped_value(f64::NAN), "NaN");
+        assert_eq!(grouped_value(f64::INFINITY), "Infinity");
+        assert_eq!(grouped_value(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(grouped_value(-0.0), "0");
+        assert_eq!(
+            grouped_value(9_007_199_254_740_991.0),
+            "9,007,199,254,740,991"
+        );
+    }
+
+    #[test]
+    fn js_number_string_uses_js_exponential_thresholds() {
+        assert_eq!(js_number_string(1e21), "1e+21");
+        assert_eq!(js_number_string(-1e21), "-1e+21");
+        assert_eq!(js_number_string(1.5e21), "1.5e+21");
+        assert_eq!(js_number_string(1e20), "100000000000000000000");
+        assert_eq!(js_number_string(1e-6), "0.000001");
+        assert_eq!(js_number_string(1e-7), "1e-7");
+        assert_eq!(js_number_string(1.5e-7), "1.5e-7");
+        assert_eq!(js_number_string(5e-324), "5e-324");
+        assert_eq!(js_number_string(0.0), "0");
+        assert_eq!(js_number_string(-0.0), "0");
+        assert_eq!(js_number_string(f64::NAN), "NaN");
+        assert_eq!(js_number_string(f64::INFINITY), "Infinity");
+    }
+
+    #[test]
+    fn clocks_and_dates_pad_components_and_keep_the_year_unpadded() {
+        assert_eq!(clock_time_value(9.0, 41.0), "09:41");
+        assert_eq!(clock_time_value(20.0, 5.0), "20:05");
+        assert_eq!(clock_time_value(0.0, 0.0), "00:00");
+        assert_eq!(clock_time_seconds_value(20.0, 55.0, 43.0), "20:55:43");
+        assert_eq!(clock_time_seconds_value(20.0, 55.0, 49.0), "20:55:49");
+        // An invalid JS Date hands NaN components; JS spelled those "NaN".
+        assert_eq!(clock_time_value(f64::NAN, f64::NAN), "NaN:NaN");
+        assert_eq!(
+            clock_time_seconds_value(f64::NAN, f64::NAN, f64::NAN),
+            "NaN:NaN:NaN"
+        );
+        assert_eq!(iso_date_value(2026.0, 10.0, 4.0), "2026-11-04");
+        assert_eq!(iso_date_value(2026.0, 0.0, 5.0), "2026-01-05");
+        assert_eq!(iso_date_value(999.0, 0.0, 5.0), "999-01-05");
+        assert_eq!(iso_date_value(10_000.0, 0.0, 5.0), "10000-01-05");
+        assert_eq!(iso_date_value(-1.0, 0.0, 5.0), "-1-01-05");
+        assert_eq!(iso_date_value(0.0, 0.0, 1.0), "0-01-01");
+        assert_eq!(iso_date_value(f64::NAN, f64::NAN, f64::NAN), "NaN-NaN-NaN");
+    }
+
+    #[test]
+    fn exact_moment_joins_local_clock_and_expanded_utc_year() {
+        assert_eq!(
+            exact_moment_value(
+                2026.0, 10.0, 4.0, 9.0, 41.0, 5.0, // local 2026-11-04 09:41:05
+                2026.0, 10.0, 4.0, 9.0, 41.0, 5.0, 123.0, // UTC same, 123 ms
+            ),
+            "2026-11-04 09:41:05 (2026-11-04T09:41:05.123Z)"
+        );
+        // Expanded years: sign + six digits; years 0..=9999 stay four-digit.
+        assert_eq!(
+            iso_utc_value(10_000.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0),
+            "+010000-01-01T00:00:00.000Z"
+        );
+        assert_eq!(
+            iso_utc_value(-1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0),
+            "-000001-01-01T00:00:00.000Z"
+        );
+        assert_eq!(
+            iso_utc_value(0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0),
+            "0000-01-01T00:00:00.005Z"
+        );
+        assert_eq!(
+            iso_utc_value(999.0, 11.0, 31.0, 23.0, 59.0, 59.0, 999.0),
+            "0999-12-31T23:59:59.999Z"
+        );
+    }
+
+    #[test]
+    fn coverage_and_calls_clauses_keep_their_omissions() {
+        assert_eq!(coverage_clause_value(None, false, None), "");
+        assert_eq!(
+            coverage_clause_value(Some("09:41"), false, None),
+            " · since 09:41"
+        );
+        assert_eq!(
+            coverage_clause_value(None, true, Some(50_000.0)),
+            " · first 50,000 lines"
+        );
+        assert_eq!(coverage_clause_value(None, true, None), " · line bound hit");
+        assert_eq!(
+            coverage_clause_value(Some("00:00"), true, Some(1000.0)),
+            " · since 00:00 · first 1,000 lines"
+        );
+        // A scan limit without the bound is not stated (the JS read the bound first).
+        assert_eq!(coverage_clause_value(None, false, Some(50_000.0)), "");
+        assert_eq!(
+            calls_line_value(141.0, 4.0, ""),
+            "141 client calls · 4 failed"
+        );
+        assert_eq!(calls_line_value(1.0, 0.0, ""), "1 client call");
+        assert_eq!(calls_line_value(0.0, 0.0, ""), "0 client calls");
+        assert_eq!(
+            calls_line_value(1.0, 1.0, " · line bound hit"),
+            "1 client call · 1 failed · line bound hit"
+        );
+        assert_eq!(
+            calls_line_value(2.0, 0.0, " · since 09:41"),
+            "2 client calls · since 09:41"
+        );
+    }
+
+    #[test]
+    fn seen_ago_states_minutes_past_an_hour_and_never_goes_negative() {
+        let now = 1_000_000_000_000.0;
+        let cases: &[(f64, &str)] = &[
+            (0.0, "0s ago"),
+            (499.0, "0s ago"),
+            (500.0, "1s ago"), // Math.round(0.5) is 1
+            (15_000.0, "15s ago"),
+            (59_499.0, "59s ago"),
+            (59_500.0, "1m ago"), // 60s rounded minutes: 1
+            ((7 as f64) * 60_000.0, "7m ago"),
+            ((89 as f64) * 60_000.0, "1h 29m ago"),
+            ((60 + 49) as f64 * 60_000.0, "1h 49m ago"),
+            (3_600_000.0, "1h ago"),
+            ((3 as f64) * 3_600_000.0, "3h ago"),
+            (
+                (23 as f64) * 3_600_000.0 + (59 as f64) * 60_000.0,
+                "23h 59m ago",
+            ),
+            ((24 as f64) * 3_600_000.0, "1d 0h ago"),
+            ((29 as f64) * 3_600_000.0, "1d 5h ago"),
+            ((49 as f64) * 3_600_000.0, "2d 1h ago"),
+        ];
+        for (elapsed, expected) in cases {
+            assert_eq!(
+                &seen_ago_value(now - elapsed, now),
+                expected,
+                "elapsed={elapsed}"
+            );
+        }
+        // A clock behind the moment clamps to zero; NaN/Infinity propagate as JS spelled them.
+        assert_eq!(seen_ago_value(now + 5_000.0, now), "0s ago");
+        assert_eq!(seen_ago_value(f64::NAN, now), "NaNd NaNh ago");
+        assert_eq!(seen_ago_value(now, f64::NAN), "NaNd NaNh ago");
+        assert_eq!(
+            seen_ago_value(now - f64::INFINITY, now),
+            "Infinityd NaNh ago"
+        );
+    }
+
+    #[test]
+    fn last_heard_reads_frame_then_left_then_seen() {
+        assert_eq!(
+            last_heard_value(Some(300.0), Some(200.0), Some(100.0)),
+            Some(300.0)
+        );
+        assert_eq!(
+            last_heard_value(None, Some(200.0), Some(100.0)),
+            Some(200.0)
+        );
+        assert_eq!(last_heard_value(None, None, Some(100.0)), Some(100.0));
+        assert_eq!(last_heard_value(None, None, None), None);
+        // 0 is a moment, not an absence.
+        assert_eq!(last_heard_value(Some(0.0), Some(200.0), None), Some(0.0));
+        assert_eq!(last_heard_value(None, Some(0.0), Some(100.0)), Some(0.0));
+    }
+
+    #[test]
+    fn presence_text_is_one_word_one_age_one_casing() {
+        let now = 1_000_000_000_000.0;
+        assert_eq!(
+            presence_text_value(true, Some(now - 15_000.0), None, None, now),
+            "online · seen 15s ago"
+        );
+        assert_eq!(
+            presence_text_value(false, Some(now - 53.0 * 3_600_000.0), None, None, now),
+            "offline · last seen 2d 5h ago"
+        );
+        assert_eq!(presence_text_value(true, None, None, None, now), "online");
+        assert_eq!(presence_text_value(false, None, None, None, now), "offline");
+        assert_eq!(
+            presence_text_value(
+                false,
+                None,
+                Some(now - (7 as f64) * 60_000.0),
+                Some(now - (3 as f64) * 3_600_000.0),
+                now
+            ),
+            "offline · last seen 7m ago"
+        );
+        assert_eq!(
+            presence_text_value(true, Some(0.0), None, None, now),
+            "online · seen 11574d 1h ago"
+        );
+    }
+
+    #[test]
+    fn short_device_name_drops_only_a_separator_prefix_every_name_shares() {
+        let desktops: Vec<String> = ["DESKTOP-9VH92BJ", "DESKTOP-14RJCR8", "DESKTOP-CPH4KB2"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            short_device_name_value("DESKTOP-9VH92BJ", &desktops),
+            "9VH92BJ"
+        );
+        assert_eq!(
+            short_device_name_value("DESKTOP-14RJCR8", &desktops),
+            "14RJCR8"
+        );
+        assert_eq!(
+            short_device_name_value("DESKTOP-CPH4KB2", &desktops),
+            "CPH4KB2"
+        );
+        let own = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            short_device_name_value("workshop", &own(&["workshop", "attic", "studio"])),
+            "workshop"
+        );
+        assert_eq!(
+            short_device_name_value("alpha1", &own(&["alpha1", "alpha2"])),
+            "alpha1"
+        );
+        assert_eq!(
+            short_device_name_value("alpha2", &own(&["alpha1", "alpha2"])),
+            "alpha2"
+        );
+        assert_eq!(
+            short_device_name_value("DESKTOP-9VH92BJ", &own(&["DESKTOP-9VH92BJ"])),
+            "DESKTOP-9VH92BJ"
+        );
+        // Empty fleet entries are filtered before the count; a name equal to the
+        // shared prefix — or not starting with it — stays whole.
+        assert_eq!(
+            short_device_name_value(
+                "DESKTOP-9VH92BJ",
+                &own(&["", "DESKTOP-9VH92BJ", "", "DESKTOP-CPH4KB2"])
+            ),
+            "9VH92BJ"
+        );
+        assert_eq!(
+            short_device_name_value("DESKTOP-", &own(&["DESKTOP-", "DESKTOP-X"])),
+            "DESKTOP-"
+        );
+        assert_eq!(
+            short_device_name_value("other", &own(&["DESKTOP-A", "DESKTOP-B"])),
+            "other"
+        );
+        assert_eq!(
+            short_device_name_value("", &own(&["DESKTOP-A", "DESKTOP-B"])),
+            ""
+        );
+        assert_eq!(short_device_name_value("DESKTOP-A", &own(&[])), "DESKTOP-A");
+        // Unicode letters are word characters for the separator test.
+        assert_eq!(
+            short_device_name_value("日本-1", &own(&["日本-1", "日本-2"])),
+            "1"
+        );
+        assert_eq!(
+            short_device_name_value("日本語1", &own(&["日本語1", "日本語2"])),
+            "日本語1"
+        );
+    }
+
+    #[test]
+    fn duration_age_keeps_the_shared_scale() {
+        let cases: &[(f64, &str)] = &[
+            (0.0, "0s"),
+            (499.0, "0s"),
+            (500.0, "1s"),
+            (42_000.0, "42s"),
+            (59_999.0, "1m 00s"), // rounds to 60 seconds
+            (185_000.0, "3m 05s"),
+            (3_599_999.0, "1h 00m"), // rounds up through the hour
+            (7_800_000.0, "2h 10m"),
+            (86_399_999.0, "1d 0h"),
+            (273_600_000.0, "3d 4h"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(&duration_age_value(*input), expected, "input={input}");
+        }
+        assert_eq!(duration_age_value(-5_000.0), "0s");
+        assert_eq!(duration_age_value(f64::NAN), "NaNd NaNh");
+        assert_eq!(duration_age_value(f64::INFINITY), "Infinityd NaNh");
+    }
+
+    #[test]
+    fn compact_age_floors_so_a_short_age_never_claims_the_next_unit() {
+        let cases: &[(f64, &str)] = &[
+            (0.0, "0s"),
+            (12_000.0, "12s"),
+            (59_999.0, "59s"),
+            (60_000.0, "1m"),
+            (61_000.0, "1m"),
+            ((5 as f64) * 60_000.0, "5m"),
+            ((59 as f64) * 60_000.0 + 59_000.0, "59m"),
+            ((2 as f64) * 3_600_000.0, "2h"),
+            ((23 as f64) * 3_600_000.0 + (59 as f64) * 60_000.0, "23h"),
+            ((24 as f64) * 3_600_000.0, "1d"),
+            ((3 as f64) * 86_400_000.0, "3d"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(&compact_age_value(*input), expected, "input={input}");
+        }
+        assert_eq!(compact_age_value(-5_000.0), "0s");
+        assert_eq!(compact_age_value(f64::NAN), "NaNd");
+        assert_eq!(compact_age_value(f64::INFINITY), "Infinityd");
+    }
+
+    #[test]
+    fn span_text_rounds_drops_zero_remainders_and_has_no_day_unit() {
+        let cases: &[(f64, &str)] = &[
+            (0.0, "0s"),
+            (45_000.0, "45s"),
+            (59_600.0, "1m"), // rounds to the minute; zero seconds drop
+            (60_000.0, "1m"),
+            (90_000.0, "1m 30s"),
+            (130_000.0, "2m 10s"),
+            ((65 as f64) * 60_000.0, "1h 5m"),
+            ((17 as f64) * 3_600_000.0, "17h"),
+            ((25 as f64) * 3_600_000.0, "25h"), // past a day is still hours here
+            (26.5 * 3_600_000.0, "26h 30m"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(&span_text_value(*input), expected, "input={input}");
+        }
+        assert_eq!(span_text_value(-45_000.0), "-45s");
+        assert_eq!(span_text_value(-90_000.0), "-90s");
+        assert_eq!(span_text_value(f64::NAN), "NaNh NaNm");
+        assert_eq!(span_text_value(f64::INFINITY), "Infinityh NaNm");
     }
 
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────
@@ -649,26 +1589,27 @@ mod tests {
         let direct = format!(r#"{{"device_id":"{}","spki_sha256":"{}"}}"#, dev(), spki());
         assert_eq!(
             parse_pin_str(&direct),
-            Some(EntryPin { device_id: dev(), spki_sha256: Some(spki()) })
+            Some(EntryPin {
+                device_id: dev(),
+                spki_sha256: Some(spki())
+            })
         );
         let proxy = format!(r#"{{"device_id":"{}","spki_sha256":null}}"#, dev());
         assert_eq!(
             parse_pin_str(&proxy),
-            Some(EntryPin { device_id: dev(), spki_sha256: None })
+            Some(EntryPin {
+                device_id: dev(),
+                spki_sha256: None
+            })
         );
         // Extra fields were ignored by the JS reader and stay ignored.
-        let extra = format!(r#"{{"device_id":"{}","spki_sha256":null,"note":"x"}}"#, dev());
+        let extra = format!(
+            r#"{{"device_id":"{}","spki_sha256":null,"note":"x"}}"#,
+            dev()
+        );
         assert_eq!(parse_pin_str(&extra).map(|p| p.device_id), Some(dev()));
         for raw in [
-            "",
-            " ",
-            "not json",
-            "null",
-            "[]",
-            "123",
-            "\"x\"",
-            "{}",
-            "{}",
+            "", " ", "not json", "null", "[]", "123", "\"x\"", "{}", "{}",
         ] {
             assert_eq!(parse_pin_str(raw), None, "raw={raw:?}");
         }
@@ -676,12 +1617,20 @@ mod tests {
         assert_eq!(parse_pin_str(&upper_dev), None);
         let short_dev = format!(r#"{{"device_id":"{}","spki_sha256":null}}"#, "a".repeat(63));
         assert_eq!(parse_pin_str(&short_dev), None);
-        let upper_spki = format!(r#"{{"device_id":"{}","spki_sha256":"{}"}}"#, dev(), "A".repeat(64));
+        let upper_spki = format!(
+            r#"{{"device_id":"{}","spki_sha256":"{}"}}"#,
+            dev(),
+            "A".repeat(64)
+        );
         assert_eq!(parse_pin_str(&upper_spki), None);
         let numeric_spki = format!(r#"{{"device_id":"{}","spki_sha256":123}}"#, dev());
         assert_eq!(parse_pin_str(&numeric_spki), None);
         let missing_spki = format!(r#"{{"device_id":"{}"}}"#, dev());
-        assert_eq!(parse_pin_str(&missing_spki), None, "missing spki is not null");
+        assert_eq!(
+            parse_pin_str(&missing_spki),
+            None,
+            "missing spki is not null"
+        );
         let numeric_dev = format!(r#"{{"device_id":123,"spki_sha256":null}}"#);
         assert_eq!(parse_pin_str(&numeric_dev), None);
     }
@@ -714,12 +1663,20 @@ mod tests {
     fn nonce_gate_bounds_the_lowercase_hex_length() {
         assert!(nonce_decision(&"a".repeat(32)).is_ok());
         assert!(nonce_decision(&"a".repeat(128)).is_ok());
-        for bad in ["a".repeat(31), "a".repeat(129), "A".repeat(32), "g".repeat(32), String::new()] {
+        for bad in [
+            "a".repeat(31),
+            "a".repeat(129),
+            "A".repeat(32),
+            "g".repeat(32),
+            String::new(),
+        ] {
             let blocked = nonce_decision(&bad).unwrap_err();
             assert_eq!(blocked["code"], CODE_INVALID);
             assert_eq!(
                 blocked["message"],
-                format!("{CODE_INVALID}: the request nonce is not 32 to 128 lowercase hex characters")
+                format!(
+                    "{CODE_INVALID}: the request nonce is not 32 to 128 lowercase hex characters"
+                )
             );
             assert_eq!(blocked["deviceId"], Value::Null);
         }
@@ -728,29 +1685,91 @@ mod tests {
     #[test]
     fn canonical_message_joins_the_signed_fields_in_order() {
         assert_eq!(
-            canonical_message(&dev(), "direct", Some(&spki()), "door.example", &nonce(), "1765000000000"),
-            ["entry.identity.v1", &dev(), "direct", &spki(), "door.example", &nonce(), "1765000000000"].join("\n")
+            canonical_message(
+                &dev(),
+                "direct",
+                Some(&spki()),
+                "door.example",
+                &nonce(),
+                "1765000000000"
+            ),
+            [
+                "entry.identity.v1",
+                &dev(),
+                "direct",
+                &spki(),
+                "door.example",
+                &nonce(),
+                "1765000000000"
+            ]
+            .join("\n")
         );
         assert_eq!(
             canonical_message(&dev(), "proxy", None, "door.example", &nonce(), "0"),
-            ["entry.identity.v1", &dev(), "proxy", "", "door.example", &nonce(), "0"].join("\n")
+            [
+                "entry.identity.v1",
+                &dev(),
+                "proxy",
+                "",
+                "door.example",
+                &nonce(),
+                "0"
+            ]
+            .join("\n")
         );
     }
 
     #[test]
     fn validate_accepts_direct_and_proxy_documents() {
-        let direct = validate_document(&valid_direct(), &nonce(), "door.example").ok().expect("direct");
-        assert_eq!(direct.pin, EntryPin { device_id: dev(), spki_sha256: Some(spki()) });
-        assert_eq!(direct.document["tls"], json!({ "mode": "direct", "spki_sha256": spki() }));
+        let direct = validate_document(&valid_direct(), &nonce(), "door.example")
+            .ok()
+            .expect("direct");
+        assert_eq!(
+            direct.pin,
+            EntryPin {
+                device_id: dev(),
+                spki_sha256: Some(spki())
+            }
+        );
+        assert_eq!(
+            direct.document["tls"],
+            json!({ "mode": "direct", "spki_sha256": spki() })
+        );
         assert_eq!(
             direct.canonical_message,
-            ["entry.identity.v1", &dev(), "direct", &spki(), "door.example", &nonce(), "1765000000000"].join("\n")
+            [
+                "entry.identity.v1",
+                &dev(),
+                "direct",
+                &spki(),
+                "door.example",
+                &nonce(),
+                "1765000000000"
+            ]
+            .join("\n")
         );
-        let proxy = validate_document(&valid_proxy(), &nonce(), "door.example").ok().expect("proxy");
-        assert_eq!(proxy.pin, EntryPin { device_id: dev(), spki_sha256: None });
+        let proxy = validate_document(&valid_proxy(), &nonce(), "door.example")
+            .ok()
+            .expect("proxy");
+        assert_eq!(
+            proxy.pin,
+            EntryPin {
+                device_id: dev(),
+                spki_sha256: None
+            }
+        );
         assert_eq!(
             proxy.canonical_message,
-            ["entry.identity.v1", &dev(), "proxy", "", "door.example", &nonce(), "1765000000000"].join("\n")
+            [
+                "entry.identity.v1",
+                &dev(),
+                "proxy",
+                "",
+                "door.example",
+                &nonce(),
+                "1765000000000"
+            ]
+            .join("\n")
         );
         // A presented host with a port or uppercase normalizes to the expected host.
         let mut ported = valid_direct();
@@ -767,8 +1786,14 @@ mod tests {
         ] {
             let mut doc = valid_direct();
             doc["issued_at_ms"] = issued;
-            let validated = validate_document(&doc, &nonce(), "door.example").ok().expect("boundary");
-            assert!(validated.canonical_message.ends_with(text), "{}", validated.canonical_message);
+            let validated = validate_document(&doc, &nonce(), "door.example")
+                .ok()
+                .expect("boundary");
+            assert!(
+                validated.canonical_message.ends_with(text),
+                "{}",
+                validated.canonical_message
+            );
         }
     }
 
@@ -776,12 +1801,20 @@ mod tests {
     fn validate_rejects_each_defect_with_the_first_sentence() {
         let d = dev();
         // Not an object (deviceId is always null here).
-        for raw in [json!("x"), json!([1, 2]), Value::Null, json!(42), json!(true)] {
+        for raw in [
+            json!("x"),
+            json!([1, 2]),
+            Value::Null,
+            json!(42),
+            json!(true),
+        ] {
             assert_blocked(&raw, "the identity document is not an object", None);
         }
         // Schema first; a valid-shaped device id still rides along, an invalid one does not.
         assert_blocked(
-            &mutated(&valid_direct(), |c| { c.insert("schema".into(), json!("entry.identity.v2")); }),
+            &mutated(&valid_direct(), |c| {
+                c.insert("schema".into(), json!("entry.identity.v2"));
+            }),
             "the identity document schema is not entry.identity.v1",
             Some(&d),
         );
@@ -794,9 +1827,17 @@ mod tests {
             None,
         );
         // Device id shape.
-        for bad_dev in [json!("A".repeat(64)), json!("a".repeat(63)), json!("a".repeat(65)), json!(123), Value::Null] {
+        for bad_dev in [
+            json!("A".repeat(64)),
+            json!("a".repeat(63)),
+            json!("a".repeat(65)),
+            json!(123),
+            Value::Null,
+        ] {
             assert_blocked(
-                &mutated(&valid_direct(), |c| { c.insert("device_id".into(), bad_dev); }),
+                &mutated(&valid_direct(), |c| {
+                    c.insert("device_id".into(), bad_dev);
+                }),
                 "the device id is not an Ed25519 public key in lowercase hex",
                 None,
             );
@@ -804,68 +1845,110 @@ mod tests {
         // tls block and mode.
         for bad_tls in [Value::Null, json!([1]), json!("direct"), json!(7)] {
             assert_blocked(
-                &mutated(&valid_direct(), |c| { c.insert("tls".into(), bad_tls); }),
+                &mutated(&valid_direct(), |c| {
+                    c.insert("tls".into(), bad_tls);
+                }),
                 "the identity document has no tls block",
                 Some(&d),
             );
         }
         assert_blocked(
-            &mutated(&valid_direct(), |c| { c.remove("tls"); }),
+            &mutated(&valid_direct(), |c| {
+                c.remove("tls");
+            }),
             "the identity document has no tls block",
             Some(&d),
         );
         for bad_mode in [json!("DIRECT"), json!(""), json!(7), Value::Null] {
             assert_blocked(
-                &mutated(&valid_direct(), |c| { c.insert("tls".into(), json!({ "mode": bad_mode, "spki_sha256": spki() })); }),
+                &mutated(&valid_direct(), |c| {
+                    c.insert(
+                        "tls".into(),
+                        json!({ "mode": bad_mode, "spki_sha256": spki() }),
+                    );
+                }),
                 "the tls mode is neither direct nor proxy",
                 Some(&d),
             );
         }
         // SPKI per mode.
-        for bad_spki in [Value::Null, json!("A".repeat(64)), json!("a".repeat(63)), json!(123)] {
+        for bad_spki in [
+            Value::Null,
+            json!("A".repeat(64)),
+            json!("a".repeat(63)),
+            json!(123),
+        ] {
             assert_blocked(
-                &mutated(&valid_direct(), |c| { c.insert("tls".into(), json!({ "mode": "direct", "spki_sha256": bad_spki })); }),
+                &mutated(&valid_direct(), |c| {
+                    c.insert(
+                        "tls".into(),
+                        json!({ "mode": "direct", "spki_sha256": bad_spki }),
+                    );
+                }),
                 "a direct document must carry the certificate SPKI hash as 64 lowercase hex",
                 Some(&d),
             );
         }
         assert_blocked(
-            &mutated(&valid_direct(), |c| { c.insert("tls".into(), json!({ "mode": "direct" })); }),
+            &mutated(&valid_direct(), |c| {
+                c.insert("tls".into(), json!({ "mode": "direct" }));
+            }),
             "a direct document must carry the certificate SPKI hash as 64 lowercase hex",
             Some(&d),
         );
         assert_blocked(
-            &mutated(&valid_proxy(), |c| { c.insert("tls".into(), json!({ "mode": "proxy", "spki_sha256": spki() })); }),
+            &mutated(&valid_proxy(), |c| {
+                c.insert(
+                    "tls".into(),
+                    json!({ "mode": "proxy", "spki_sha256": spki() }),
+                );
+            }),
             "a proxy document must not carry an SPKI hash",
             Some(&d),
         );
         assert_blocked(
-            &mutated(&valid_proxy(), |c| { c.insert("tls".into(), json!({ "mode": "proxy" })); }),
+            &mutated(&valid_proxy(), |c| {
+                c.insert("tls".into(), json!({ "mode": "proxy" }));
+            }),
             "a proxy document must not carry an SPKI hash",
             Some(&d),
         );
         // Host presence, then host binding.
-        for bad_host in [json!(""), json!("   "), json!("\t\n"), json!(443), Value::Null] {
+        for bad_host in [
+            json!(""),
+            json!("   "),
+            json!("\t\n"),
+            json!(443),
+            Value::Null,
+        ] {
             assert_blocked(
-                &mutated(&valid_direct(), |c| { c.insert("host".into(), bad_host); }),
+                &mutated(&valid_direct(), |c| {
+                    c.insert("host".into(), bad_host);
+                }),
                 "the identity document has no host",
                 Some(&d),
             );
         }
         assert_blocked(
-            &mutated(&valid_direct(), |c| { c.remove("host"); }),
+            &mutated(&valid_direct(), |c| {
+                c.remove("host");
+            }),
             "the identity document has no host",
             Some(&d),
         );
         assert_blocked(
-            &mutated(&valid_direct(), |c| { c.insert("host".into(), json!("other.example")); }),
+            &mutated(&valid_direct(), |c| {
+                c.insert("host".into(), json!("other.example"));
+            }),
             "the identity document was signed for a different host than this origin",
             Some(&d),
         );
         // Nonce echo.
         for bad_nonce in [json!("cd".repeat(16)), json!(42), Value::Null] {
             assert_blocked(
-                &mutated(&valid_direct(), |c| { c.insert("nonce".into(), bad_nonce); }),
+                &mutated(&valid_direct(), |c| {
+                    c.insert("nonce".into(), bad_nonce);
+                }),
                 "the identity document does not echo this page's nonce",
                 Some(&d),
             );
@@ -879,20 +1962,32 @@ mod tests {
             Value::Null,
         ] {
             assert_blocked(
-                &mutated(&valid_direct(), |c| { c.insert("issued_at_ms".into(), bad_issued); }),
+                &mutated(&valid_direct(), |c| {
+                    c.insert("issued_at_ms".into(), bad_issued);
+                }),
                 "the identity document's issued_at_ms is not a non-negative integer",
                 Some(&d),
             );
         }
         assert_blocked(
-            &mutated(&valid_direct(), |c| { c.remove("issued_at_ms"); }),
+            &mutated(&valid_direct(), |c| {
+                c.remove("issued_at_ms");
+            }),
             "the identity document's issued_at_ms is not a non-negative integer",
             Some(&d),
         );
         // Signature shape.
-        for bad_sig in [json!("b".repeat(127)), json!("B".repeat(128)), json!(""), json!(42), Value::Null] {
+        for bad_sig in [
+            json!("b".repeat(127)),
+            json!("B".repeat(128)),
+            json!(""),
+            json!(42),
+            Value::Null,
+        ] {
             assert_blocked(
-                &mutated(&valid_direct(), |c| { c.insert("signature".into(), bad_sig); }),
+                &mutated(&valid_direct(), |c| {
+                    c.insert("signature".into(), bad_sig);
+                }),
                 "the signature is not 128 lowercase hex characters",
                 Some(&d),
             );
@@ -900,7 +1995,10 @@ mod tests {
         // First defect wins: mode before host, nonce before issued_at_ms.
         assert_blocked(
             &mutated(&valid_direct(), |c| {
-                c.insert("tls".into(), json!({ "mode": "bogus", "spki_sha256": spki() }));
+                c.insert(
+                    "tls".into(),
+                    json!({ "mode": "bogus", "spki_sha256": spki() }),
+                );
                 c.insert("host".into(), json!("other.example"));
             }),
             "the tls mode is neither direct nor proxy",
@@ -921,13 +2019,18 @@ mod tests {
         assert_eq!(signature_decision("verified", &dev()), Ok(true));
         assert_eq!(signature_decision("unavailable", &dev()), Ok(false));
         let rejected = signature_decision("rejected", &dev()).unwrap_err();
-        assert_eq!(rejected["message"], format!("{CODE_INVALID}: the identity document's signature does not verify"));
+        assert_eq!(
+            rejected["message"],
+            format!("{CODE_INVALID}: the identity document's signature does not verify")
+        );
         assert_eq!(rejected["deviceId"], json!(dev()));
         for outcome in ["failed", "anything-else", ""] {
             let failed = signature_decision(outcome, &dev()).unwrap_err();
             assert_eq!(
                 failed["message"],
-                format!("{CODE_INVALID}: the signature verifier failed, so this door is not trusted"),
+                format!(
+                    "{CODE_INVALID}: the signature verifier failed, so this door is not trusted"
+                ),
                 "outcome={outcome:?}"
             );
         }
@@ -938,21 +2041,39 @@ mod tests {
         let stored_direct = format!(r#"{{"device_id":"{}","spki_sha256":"{}"}}"#, dev(), spki());
         let stored_proxy = format!(r#"{{"device_id":"{}","spki_sha256":null}}"#, dev());
         let other_dev = "c".repeat(64);
-        assert!(matches!(pin_decision(None, &dev(), Some(&spki())), PinDecision::StoreFirstVisit));
-        assert!(matches!(pin_decision(Some(&stored_direct), &dev(), Some(&spki())), PinDecision::OkExisting));
-        assert!(matches!(pin_decision(Some(&stored_proxy), &dev(), None), PinDecision::OkExisting));
+        assert!(matches!(
+            pin_decision(None, &dev(), Some(&spki())),
+            PinDecision::StoreFirstVisit
+        ));
+        assert!(matches!(
+            pin_decision(Some(&stored_direct), &dev(), Some(&spki())),
+            PinDecision::OkExisting
+        ));
+        assert!(matches!(
+            pin_decision(Some(&stored_proxy), &dev(), None),
+            PinDecision::OkExisting
+        ));
         for corrupt in ["", "garbage", "{}", "null"] {
             match pin_decision(Some(corrupt), &dev(), Some(&spki())) {
                 PinDecision::Blocked(b) => assert_eq!(
                     b["message"],
-                    format!("{CODE_INVALID}: the stored pin is corrupt, so this door is not trusted"),
+                    format!(
+                        "{CODE_INVALID}: the stored pin is corrupt, so this door is not trusted"
+                    ),
                     "stored={corrupt:?}"
                 ),
                 _ => panic!("corrupt stored pin must block: {corrupt:?}"),
             }
         }
         for (stored, spki_arg) in [
-            (format!(r#"{{"device_id":"{}","spki_sha256":"{}"}}"#, other_dev, spki()), Some(spki())),
+            (
+                format!(
+                    r#"{{"device_id":"{}","spki_sha256":"{}"}}"#,
+                    other_dev,
+                    spki()
+                ),
+                Some(spki()),
+            ),
             (stored_direct.clone(), Some("b".repeat(64))),
             (stored_proxy.clone(), Some(spki())),
             (stored_direct.clone(), None),

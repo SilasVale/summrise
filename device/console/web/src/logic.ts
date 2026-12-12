@@ -6,9 +6,8 @@
  * bytes once, instantiates them, and exports the functions the components import. There is no fetch
  * and no second artifact — the bytes are inlined into the single HTML the console binary embeds.
  *
- * Top-level await is deliberate: a component must never render with half-loaded logic. The module is
- * 21 KB and compiles in single-digit milliseconds; the bundle waits for it, as it waits for its own
- * code.
+ * Top-level await is deliberate: a component must never render with half-loaded logic. The module
+ * compiles once at startup; the bundle waits for it, as it waits for its own code.
  */
 import init, {
   age as wasmAge,
@@ -20,6 +19,20 @@ import init, {
   entry_identity_pin_key,
   entry_identity_signature_decision,
   entry_identity_validate_document_json,
+  format_calls_line,
+  format_clock_time,
+  format_clock_time_seconds,
+  format_compact_age,
+  format_coverage_clause,
+  format_duration_age,
+  format_exact_moment,
+  format_grouped,
+  format_iso_date,
+  format_last_heard_ms,
+  format_presence_text,
+  format_seen_ago,
+  format_short_device_name,
+  format_span_text,
   retry_sentence,
   short_id,
 } from "./wasm/console_logic";
@@ -58,6 +71,138 @@ export function ageAt(ms: number | null, nowMs: number): string {
 /** The one sentence both surfaces use for a link that came back. */
 export function retrySentence(attempts: number, reason: string): string {
   return retry_sentence(attempts, reason);
+}
+
+// ── Format & age spellings (format.ts / age.ts pure halves) ─────────────────────────────────────
+//
+// The Rust side (`format_*` in device/console-logic) decides every spelling. What stays at
+// this seam is only the platform conversion a wasm module cannot do: reading a JS `Date`'s
+// local and UTC components (the browser's timezone calendar, DST and historical offsets
+// included — reconstructing local time from `getTimezoneOffset()` would lose its sub-minute
+// remainder), throwing the `RangeError` an invalid time throws from `toISOString()`, and
+// mapping `undefined` fleet fields to the wasm's `Option`s. `format.ts`/`age.ts` keep the
+// public signatures and the `Date.now()` defaults; this file is the only place that knows
+// the wasm seam, as for entry identity below.
+
+/** `1,000`: the comma a person reads a count with, without the host's locale deciding it. */
+export function grouped(count: number): string {
+  return format_grouped(count);
+}
+
+/** A clock a person reads on a summary line: HH:MM in the console's own timezone. */
+export function clockTime(ts: number): string {
+  const at = new Date(ts);
+  return format_clock_time(at.getHours(), at.getMinutes());
+}
+
+/** A clock for two moments that must be told apart: HH:MM:SS in the console's own timezone. */
+export function clockTimeSeconds(ts: number): string {
+  const at = new Date(ts);
+  return format_clock_time_seconds(at.getHours(), at.getMinutes(), at.getSeconds());
+}
+
+/** `2026-11-04`: the console's one absolute date, in the operator's own timezone. */
+export function isoDate(ts: number): string {
+  const at = new Date(ts);
+  return format_iso_date(at.getFullYear(), at.getMonth(), at.getDate());
+}
+
+/**
+ * The exact moment behind an `isoDate`: local date and clock to the second, with the full
+ * UTC ISO instant beside it. An invalid time throws the same `RangeError` `toISOString()`
+ * threw when this spelling was TypeScript.
+ */
+export function exactMoment(ts: number): string {
+  const at = new Date(ts);
+  if (Number.isNaN(at.getTime())) throw new RangeError("Invalid time value");
+  return format_exact_moment(
+    at.getFullYear(),
+    at.getMonth(),
+    at.getDate(),
+    at.getHours(),
+    at.getMinutes(),
+    at.getSeconds(),
+    at.getUTCFullYear(),
+    at.getUTCMonth(),
+    at.getUTCDate(),
+    at.getUTCHours(),
+    at.getUTCMinutes(),
+    at.getUTCSeconds(),
+    at.getUTCMilliseconds(),
+  );
+}
+
+/** The coverage fields a day sentence may state (structural copy of format.ts's `DayCoverage`). */
+export interface DayCoverageData {
+  since_ms?: number | null;
+  bounded?: boolean;
+  scan_limit?: number | null;
+}
+
+/** The one coverage clause a day sentence appends, or nothing for a whole day. */
+export function coverageClause(day: DayCoverageData): string {
+  const sinceClock = day.since_ms != null ? clockTime(day.since_ms) : null;
+  return format_coverage_clause(sinceClock, Boolean(day.bounded), day.scan_limit);
+}
+
+/** A day record with its client-call counts (structural copy of format.ts's callsLine input). */
+export interface CallsLineData extends DayCoverageData {
+  client_calls: number;
+  failed: number;
+}
+
+/** The fleet's one sentence about a machine's day, or `null` when the day is absent. */
+export function callsLine(day: CallsLineData | null | undefined): string | null {
+  if (!day) return null;
+  return format_calls_line(day.client_calls, day.failed, coverageClause(day));
+}
+
+/** How long ago a moment was, with the clock supplied instead of read. */
+export function seenAgo(atMs: number, nowMs: number): string {
+  return format_seen_ago(atMs, nowMs);
+}
+
+/** The last-heard evidence fields (structural copy of format.ts's device shape). */
+export interface LastHeardData {
+  last_frame_ms?: number | null;
+  last_left_ms?: number | null;
+  last_seen_ms?: number | null;
+}
+
+/** The moment the console last heard a device, from the newest evidence it has. */
+export function lastHeardMs(device: LastHeardData): number | null {
+  return format_last_heard_ms(device.last_frame_ms, device.last_left_ms, device.last_seen_ms) ?? null;
+}
+
+/** The one reachability phrase a machine's row and Home's attention line both state. */
+export function presenceText(device: LastHeardData & { online: boolean }, nowMs: number): string {
+  return format_presence_text(
+    device.online,
+    device.last_frame_ms,
+    device.last_left_ms,
+    device.last_seen_ms,
+    nowMs,
+  );
+}
+
+/** The part of a machine's name that tells it apart from the rest of the fleet. */
+export function shortDeviceName(name: string, fleetNames: readonly string[]): string {
+  return format_short_device_name(name, [...fleetNames]);
+}
+
+/** `age.ts`'s `age`: "42s", "3m 05s", "2h 10m", "3d 4h" (not the fleet `age` above). */
+export function durationAge(ms: number): string {
+  return format_duration_age(ms);
+}
+
+/** `compactAge`: one unit, no remainder. */
+export function compactAge(ms: number): string {
+  return format_compact_age(ms);
+}
+
+/** `spanText`: how long a slice of the record is. */
+export function spanText(spanMs: number): string {
+  return format_span_text(spanMs);
 }
 
 // ── Entry identity decisions ────────────────────────────────────────────────────────────────

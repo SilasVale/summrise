@@ -1,8 +1,26 @@
+// The console's spellings: grouping, clocks, dates, ages and the day's sentences.
+//
+// The decisions are Rust (device/console-logic `format_*`, via logic.ts); this file is the
+// shell that keeps the public signatures, the rationale in the comments below, and the two
+// things only this side can do: reading `Date.now()` for the defaults and asking whether a
+// thrown value is an `Error` (`message`). The `Date` component extraction behind the local
+// clocks lives at the logic.ts seam, beside the wasm boundary it feeds.
+
 export { shortId, age, ageAt } from "./logic";
 
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
-}
+import {
+  callsLine as callsLineFromWasm,
+  clockTime as clockTimeFromWasm,
+  clockTimeSeconds as clockTimeSecondsFromWasm,
+  coverageClause as coverageClauseFromWasm,
+  exactMoment as exactMomentFromWasm,
+  grouped as groupedFromWasm,
+  isoDate as isoDateFromWasm,
+  lastHeardMs as lastHeardFromWasm,
+  presenceText as presenceTextFromWasm,
+  seenAgo as seenAgoFromWasm,
+  shortDeviceName as shortDeviceNameFromWasm,
+} from "./logic";
 
 /**
  * `1,000`: the comma a person reads a count with, without the host's locale deciding it.
@@ -11,13 +29,12 @@ function pad(value: number): string {
  * keeps the two sentences from writing the same thousand two ways.
  */
 export function grouped(count: number): string {
-  return String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return groupedFromWasm(count);
 }
 
 /** A clock a person reads on a summary line: HH:MM in the console's own timezone. */
 export function clockTime(ts: number): string {
-  const date = new Date(ts);
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return clockTimeFromWasm(ts);
 }
 
 /**
@@ -28,8 +45,7 @@ export function clockTime(ts: number): string {
  * the operator needs when asking which came first.
  */
 export function clockTimeSeconds(ts: number): string {
-  const date = new Date(ts);
-  return `${clockTime(ts)}:${pad(date.getSeconds())}`;
+  return clockTimeSecondsFromWasm(ts);
 }
 
 /**
@@ -42,8 +58,7 @@ export function clockTimeSeconds(ts: number): string {
  * states the time behind it.
  */
 export function isoDate(ts: number): string {
-  const at = new Date(ts);
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  return isoDateFromWasm(ts);
 }
 
 /**
@@ -54,11 +69,7 @@ export function isoDate(ts: number): string {
  * that names both lets an operator match a token to the export it appears in.
  */
 export function exactMoment(ts: number): string {
-  const at = new Date(ts);
-  return (
-    `${isoDate(ts)} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}` +
-    ` (${at.toISOString()})`
-  );
+  return exactMomentFromWasm(ts);
 }
 
 /**
@@ -76,12 +87,7 @@ export type DayCoverage = {
 
 /** The one coverage clause a day sentence appends, or nothing for a whole day. */
 export function coverageClause(day: DayCoverage): string {
-  const parts: string[] = [];
-  if (day.since_ms != null) parts.push(`since ${clockTime(day.since_ms)}`);
-  if (day.bounded) {
-    parts.push(day.scan_limit != null ? `first ${grouped(day.scan_limit)} lines` : "line bound hit");
-  }
-  return parts.length === 0 ? "" : ` · ${parts.join(" · ")}`;
+  return coverageClauseFromWasm(day);
 }
 
 /**
@@ -102,11 +108,7 @@ export function callsLine(
     | null
     | undefined
 ): string | null {
-  if (!day) return null;
-  const calls = `${day.client_calls} ${
-    day.client_calls === 1 ? "client call" : "client calls"
-  }`;
-  return (day.failed > 0 ? `${calls} · ${day.failed} failed` : calls) + coverageClause(day);
+  return callsLineFromWasm(day);
 }
 
 /** A failed call's sentence: an Error's message, or the value as a string. */
@@ -125,18 +127,7 @@ export function message(cause: unknown): string {
  * shorter spelling.
  */
 export function seenAgo(atMs: number, nowMs = Date.now()): string {
-  const elapsed = Math.max(0, nowMs - atMs);
-  const seconds = Math.round(elapsed / 1_000);
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.round(elapsed / 60_000);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  if (hours < 24) {
-    return rest === 0 ? `${hours}h ago` : `${hours}h ${String(rest).padStart(2, "0")}m ago`;
-  }
-  const days = Math.floor(hours / 24);
-  return `${days}d ${hours % 24}h ago`;
+  return seenAgoFromWasm(atMs, nowMs);
 }
 
 /**
@@ -153,7 +144,7 @@ export function lastHeardMs(device: {
   last_left_ms?: number | null;
   last_seen_ms?: number | null;
 }): number | null {
-  return device.last_frame_ms ?? device.last_left_ms ?? device.last_seen_ms ?? null;
+  return lastHeardFromWasm(device);
 }
 
 /**
@@ -176,10 +167,7 @@ export function presenceText(
   },
   nowMs = Date.now()
 ): string {
-  const heard = lastHeardMs(device);
-  const word = device.online ? "online" : "offline";
-  if (heard === null) return word;
-  return `${word} · ${device.online ? "seen" : "last seen"} ${seenAgo(heard, nowMs)}`;
+  return presenceTextFromWasm(device, nowMs);
 }
 
 /**
@@ -192,18 +180,5 @@ export function presenceText(
  * with no shared prefix, or a fleet of one, stays whole.
  */
 export function shortDeviceName(name: string, fleetNames: readonly string[]): string {
-  const names = fleetNames.filter((entry) => entry !== "");
-  if (names.length < 2 || name === "") return name;
-  let prefix = names[0];
-  for (const other of names.slice(1)) {
-    let index = 0;
-    while (index < prefix.length && index < other.length && prefix[index] === other[index]) {
-      index += 1;
-    }
-    prefix = prefix.slice(0, index);
-    if (prefix === "") return name;
-  }
-  const separator = prefix.length > 0 && !/[\p{L}\p{N}]$/u.test(prefix);
-  if (!separator || !name.startsWith(prefix) || name.length <= prefix.length) return name;
-  return name.slice(prefix.length);
+  return shortDeviceNameFromWasm(name, fleetNames);
 }
