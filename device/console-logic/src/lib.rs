@@ -3965,6 +3965,89 @@ pub fn api_audit_export_filename(disposition: &str) -> String {
     "summrise-audit.ndjson".to_string()
 }
 
+// ── Principal gating (the pure decisions of principal.ts) ────────────────────────────────────
+//
+// The shell keeps the holder key, the assertion and its hash in module memory and performs every
+// side effect (WebCrypto generation/signing/hashing, randomness, the state writes). Which
+// refusal a state deserves, whether the held assertion is stale, and whether an accepted one
+// may be kept are decided here. Typed edges are the contract: an `Option<f64>` treats a JSON
+// `null` like an absent value, where the old untyped `!== undefined` read would have coerced it.
+
+/// Whether the held assertion is close enough to expiry to be re-minted first:
+/// only an absent expiry is never stale (`expires !== undefined && now >= expires - skew`).
+#[wasm_bindgen]
+pub fn principal_assertion_stale(expires_at_ms: Option<f64>, now: f64, skew_ms: f64) -> bool {
+    matches!(expires_at_ms, Some(expires) if now >= expires - skew_ms)
+}
+
+/// The acceptance chain for a freshly minted assertion: the page must have a ready holder,
+/// the assertion must name it, and it must not already be expired.
+#[wasm_bindgen]
+pub fn principal_accept_assertion_json(
+    holder_ready: bool,
+    holder_public_hex: &str,
+    envelope_holder: Option<String>,
+    expires_at_ms: Option<f64>,
+    now: f64,
+) -> String {
+    let refusal = |code: &str, reason: &str| {
+        to_json_string(&json!({ "kind": "refused", "code": code, "reason": reason }))
+    };
+    if !holder_ready {
+        return refusal(
+            "holder_mismatch",
+            "the page has no holder key to match the assertion against",
+        );
+    }
+    // `envelope.assertion?.holder !== key.publicHex`: a missing holder is a mismatch, and a
+    // non-string one never equals a string.
+    if envelope_holder.as_deref() != Some(holder_public_hex) {
+        return refusal("holder_mismatch", "the assertion names a different holder key");
+    }
+    if matches!(expires_at_ms, Some(expires) if now >= expires) {
+        return refusal(
+            "assertion_expired",
+            "the console answered with an assertion that has expired",
+        );
+    }
+    to_json_string(&json!({ "kind": "ok" }))
+}
+
+/// The per-request credential gate: what the holder/assertion state allows right now.
+/// `holder_refused` and `none` are returned to the caller as its own typed states; a
+/// `refused` answer carries the code and sentence, and `clear` says the expired assertion
+/// must be dropped.
+#[wasm_bindgen]
+pub fn principal_credential_gate_json(
+    holder_kind: &str,
+    assertion_present: bool,
+    expires_at_ms: Option<f64>,
+    now: f64,
+) -> String {
+    match holder_kind {
+        "refused" => return to_json_string(&json!({ "kind": "holder_refused" })),
+        "absent" => return to_json_string(&json!({ "kind": "none" })),
+        _ => {}
+    }
+    if !assertion_present {
+        return to_json_string(&json!({
+            "kind": "refused",
+            "code": "no_assertion",
+            "reason": "the page has a holder key but no assertion to present",
+            "clear": false,
+        }));
+    }
+    if matches!(expires_at_ms, Some(expires) if now >= expires) {
+        return to_json_string(&json!({
+            "kind": "refused",
+            "code": "assertion_expired",
+            "reason": "the assertion expired; the page must ask for another",
+            "clear": true,
+        }));
+    }
+    to_json_string(&json!({ "kind": "proceed" }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6613,5 +6696,62 @@ mod tests {
             api_audit_export_filename(r#"filename="first.ndjson"; filename="second.ndjson""#),
             "first.ndjson"
         );
+    }
+
+    #[test]
+    fn principal_assertion_stale_only_when_an_expiry_is_known() {
+        let skew = 300_000.0;
+        assert!(!principal_assertion_stale(None, 1_000_000.0, skew));
+        assert!(!principal_assertion_stale(Some(1_000_000.0), 699_999.0, skew));
+        assert!(principal_assertion_stale(Some(1_000_000.0), 700_000.0, skew));
+        assert!(principal_assertion_stale(Some(1_000_000.0), 1_000_001.0, skew));
+    }
+
+    #[test]
+    fn principal_accept_assertion_keeps_the_order_of_the_chain() {
+        let accept = |ready: bool, holder: &str, envelope: Option<&str>, expires: Option<f64>, now: f64| {
+            serde_json::from_str::<Value>(&principal_accept_assertion_json(
+                ready,
+                holder,
+                envelope.map(str::to_string),
+                expires,
+                now,
+            ))
+            .expect("decision is JSON text")
+        };
+        let no_holder = accept(false, "aa", Some("aa"), Some(0.0), 1.0);
+        assert_eq!(no_holder["kind"], json!("refused"));
+        assert_eq!(no_holder["code"], json!("holder_mismatch"));
+        let other = accept(true, "aa", Some("bb"), Some(0.0), 1.0);
+        assert_eq!(other["code"], json!("holder_mismatch"));
+        // A missing holder is a mismatch even when the ready holder exists.
+        let missing = accept(true, "aa", None, Some(0.0), 1.0);
+        assert_eq!(missing["code"], json!("holder_mismatch"));
+        let expired = accept(true, "aa", Some("aa"), Some(10.0), 10.0);
+        assert_eq!(expired["code"], json!("assertion_expired"));
+        let fresh = accept(true, "aa", Some("aa"), Some(10.0), 9.0);
+        assert_eq!(fresh["kind"], json!("ok"));
+        // Typed edge: an absent expiry is never expired (`now >= undefined` is false).
+        let no_expiry = accept(true, "aa", Some("aa"), None, 10.0);
+        assert_eq!(no_expiry["kind"], json!("ok"));
+    }
+
+    #[test]
+    fn principal_credential_gate_answers_each_state() {
+        let gate = |kind: &str, present: bool, expires: Option<f64>, now: f64| {
+            serde_json::from_str::<Value>(&principal_credential_gate_json(kind, present, expires, now))
+                .expect("decision is JSON text")
+        };
+        assert_eq!(gate("refused", false, None, 0.0)["kind"], json!("holder_refused"));
+        assert_eq!(gate("absent", false, None, 0.0)["kind"], json!("none"));
+        let missing = gate("ready", false, None, 0.0);
+        assert_eq!(missing["code"], json!("no_assertion"));
+        assert_eq!(missing["clear"], json!(false));
+        let expired = gate("ready", true, Some(5.0), 5.0);
+        assert_eq!(expired["code"], json!("assertion_expired"));
+        assert_eq!(expired["clear"], json!(true));
+        assert_eq!(gate("ready", true, Some(5.0), 4.0)["kind"], json!("proceed"));
+        // A present assertion with no expiry proceeds (`now >= undefined` is false).
+        assert_eq!(gate("ready", true, None, 5.0)["kind"], json!("proceed"));
     }
 }
