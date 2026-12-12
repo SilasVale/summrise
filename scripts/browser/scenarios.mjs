@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSy
 import { join, resolve } from 'node:path';
 import { MissingBrowser, findChrome } from './chrome.mjs';
 import { applyVisualZoom, click, commandDiagnostic, delay, fulfill, installNetworkBoundary, key, keyboardStart, navigate, openBrowser, requireThat, shiftTabTo, screenshot, tabTo, viewport, waitForCurrentPageMarker, workspaceFixtureView } from './cdp.mjs';
-import { FILES_ROOT, assertFilesLayout, assertSettledSemantic, browserObservation, captureCaseSemantic, closedSemanticTree, exerciseFilesFixtureKeyboard, filesDiffObservation, filesDiffSemanticExpectation, filesObservation, filesPreviewObservation, filesRootExpectation, filesSemanticExpectation, panelSemanticExpectation, requireAudit, requireFilesListing, semanticExpectationForCase, snapshot, waitForFilesState, workspaceObservation } from './expectations.mjs';
+import { FILES_DOCS_ROWS, FILES_ROOT, assertFilesLayout, assertSettledSemantic, browserObservation, captureCaseSemantic, closedSemanticTree, exerciseFilesFixtureKeyboard, filesDiffObservation, filesDiffSemanticExpectation, filesObservation, filesPreviewObservation, filesRootExpectation, filesSemanticExpectation, openedPageLabelMatches, panelSemanticExpectation, requireAudit, requireFilesListing, semanticExpectationForCase, snapshot, waitForFilesState, workspaceObservation } from './expectations.mjs';
 
 const USAGE = 'usage: node scripts/device-ui-browser.mjs --base-url <loopback-url> --out <owned-dir> | --retry-reason <evidence-dir>';
 // Documented pre-existing fixture failures: the SAME 12 interaction names fail on the approved
