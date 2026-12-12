@@ -33,7 +33,7 @@ use sha2::Digest;
 use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
 use tower_http::compression::CompressionLayer;
 
-use crate::assertion::{self, DeviceScope, MintRequest};
+use crate::assertion::{self, MintRequest};
 use crate::audit::{Absence, Audit, Caller};
 use crate::auth::{
     bearer_secret, constant_time_eq, new_session_token, random_32, Session, SESSION_LIFETIME_MS,
@@ -102,6 +102,7 @@ use self::mcp_wire::{
     requested_tool, resolve_device, short_device_id, token_door, unknown_device, verify_presented,
     TokenRefusal,
 };
+use self::operator::{MintCaller, Operator, OperatorSession};
 use self::proxy::{access_sign_in, origin_gate, proxy_reply};
 use self::transport::{failure_for, LinkRefusal};
 
@@ -150,6 +151,9 @@ mod mcp_wire;
 mod mesh;
 /// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
 mod registration;
+// The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
+/// The operator identities every authenticated route extracts: `http/operator.rs`.
+mod operator;
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
 // router the single registration owner without adding a crate-root module another task might edit.
 #[path = "ops/mod.rs"]
@@ -1447,239 +1451,6 @@ impl Inner {
 /// something that is not a 32-byte id at all. The audit is not a place for an arbitrary string.
 fn audit_device_id(presented: &str) -> Option<String> {
     hex::decode_32(presented).map(|bytes| hex::encode(&bytes))
-}
-
-/// Who the console believes is asking: a session, or an Access identity.
-pub(crate) struct Operator {
-    /// The verified email, when Access answered.
-    email: Option<String>,
-    /// `"access"`, `"entry"`, `"proxy"` or `"session"`, for the probe and the audit.
-    pub(crate) via: &'static str,
-    /// The role the verified identity acts with: the session's stored role, or admin for the
-    /// edge/proxy identities that are the operator itself.
-    pub(crate) role: Role,
-    /// The member behind the identity: a session's stored principal, or the owner for an edge
-    /// identity that is the operator itself.
-    pub(crate) principal: PrincipalId,
-}
-
-impl Operator {
-    /// A bounded, server-derived label for the audit: who acted, never what the caller claimed.
-    ///
-    /// It is built from the verified identity alone (`via` and, for Access or the trusted proxy,
-    /// the identity that edge asserted), so no request header or body can choose it. The bound
-    /// keeps an overlong email or login from growing the audit line without limit.
-    pub(crate) fn label(&self) -> String {
-        const MAX_CHARS: usize = 128;
-        let label = match (self.via, self.email.as_deref()) {
-            ("access", Some(email)) => format!("access:{email}"),
-            ("proxy", Some(login)) => format!("proxy:{login}"),
-            ("access", None) => "access".to_owned(),
-            ("proxy", None) => "proxy".to_owned(),
-            ("entry", _) => "entry".to_owned(),
-            _ => "session".to_owned(),
-        };
-        label.chars().take(MAX_CHARS).collect()
-    }
-}
-
-/// An operator session, as an extractor: every route that takes this argument is authenticated
-/// before its body is read.
-pub(crate) struct OperatorSession {
-    /// The verified principal behind the credential: the workspace it belongs to and the role it
-    /// acts with. Authentication happened in the extractor; a route that needs more asks this.
-    pub(crate) principal: Principal,
-}
-
-#[axum::async_trait]
-impl axum::extract::FromRequestParts<AppState> for OperatorSession {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        // The peer address is what makes a proxy's claim believable. Axum's connect-info service
-        // inserts it; a request cannot carry it in its headers, which is the whole point.
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(address)| address.ip());
-        match state.operator_from(
-            &parts.headers,
-            peer,
-            parts.extensions.get::<crate::entry::EntryPrincipal>(),
-        ) {
-            Some(operator) => Ok(OperatorSession {
-                principal: Principal {
-                    workspace: state.workspace_id(),
-                    role: operator.role,
-                    principal: operator.principal,
-                },
-            }),
-            None => {
-                let route = parts
-                    .extensions
-                    .get::<MatchedPath>()
-                    .map(|matched| matched.as_str().to_owned());
-                Err(state
-                    .refuse_attributed(
-                        &parts.headers,
-                        route.as_deref().unwrap_or("unknown"),
-                        peer,
-                        None,
-                        ApiError::unauthorized(),
-                        "unauthorized",
-                    )
-                    .await)
-            }
-        }
-    }
-}
-
-/// The verified caller of the C1 mint: a live session, or a permanent API token.
-///
-/// Dual-read, one credential. A session - the cookie or a bearer session token - is the principal
-/// it names. An `srm_` bearer is its token record: its tool list is the assertion's `services`
-/// ceiling, its role claim the role, and its device scope the most the assertion may address. The
-/// two are never combined; one request presents one authority.
-pub(crate) struct MintCaller {
-    caller: assertion::Caller,
-    /// The credential the page presented, when it did; bound to the holder the mint names.
-    credential: Option<summrise_protocol::PrincipalCredential>,
-}
-
-#[axum::async_trait]
-impl axum::extract::FromRequestParts<AppState> for MintCaller {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        // One authority member per request, read before the session fallback: a page cannot send
-        // both a credential and a bearer record and ask two readers to choose between them.
-        // The C1 credential on a page API request. The console parses the shape and binds it to
-        // the mint; it never trusts its claims for authority - only the device pins the root key
-        // and verifies the proof.
-        let mut values = parts
-            .headers
-            .get_all(crate::mcp::PRINCIPAL_CREDENTIAL_HEADER)
-            .iter();
-        let presented = values.next();
-        let credential = if let Some(value) = presented {
-            if values.next().is_some() {
-                return Err(state
-                    .deny(None, ApiError::bad_request("multiple_authorities"))
-                    .await);
-            }
-            let Some(text) = value
-                .to_str()
-                .ok()
-                .filter(|text| text.len() <= summrise_protocol::MAX_CREDENTIAL_BYTES)
-            else {
-                return Err(state.deny(None, ApiError::bad_request("malformed")).await);
-            };
-            let Ok(body) = serde_json::from_str::<serde_json::Value>(text) else {
-                return Err(state.deny(None, ApiError::bad_request("malformed")).await);
-            };
-            match summrise_protocol::PrincipalCredential::from_value(&body) {
-                Ok(credential) => Some(credential),
-                Err(_) => return Err(state.deny(None, ApiError::bad_request("malformed")).await),
-            }
-        } else {
-            None
-        };
-        if let Some(token) = crate::mcp::bearer_value(&parts.headers) {
-            if credential.is_some() {
-                return Err(state
-                    .deny(None, ApiError::bad_request("multiple_authorities"))
-                    .await);
-            }
-            if token.starts_with(crate::tokens::TOKEN_PREFIX) {
-                // The same one decision the MCP doors make about a token bearer: unknown,
-                // expired, stale-epoch and member tokens are all refused here too.
-                let record = match live_token(state, token) {
-                    Ok(record) => record,
-                    Err(TokenRefusal::Unauthenticated(detail)) => {
-                        return Err(state
-                            .refuse_as(None, ApiError::unauthorized(), detail)
-                            .await)
-                    }
-                    Err(_) => {
-                        return Err(state
-                            .refuse_as(None, ApiError::unauthorized(), "unauthorized")
-                            .await)
-                    }
-                };
-                let services = match assertion::services_from_tools(&record.tools) {
-                    Ok(services) => services,
-                    Err(refusal) => {
-                        return Err(state
-                            .deny(None, ApiError::bad_request(refusal.code()))
-                            .await)
-                    }
-                };
-                let device_scope = match &record.device_ids {
-                    Some(ids) => DeviceScope::Devices(ids.clone()),
-                    None => DeviceScope::Device(record.device_id.clone()),
-                };
-                return Ok(MintCaller {
-                    caller: assertion::Caller {
-                        principal: Principal {
-                            workspace: state.workspace_id(),
-                            // A token row stores no principal id: it is a workspace-level
-                            // capability, so it carries the owner id the edge identities use.
-                            principal: PrincipalId::OWNER,
-                            // A row from before roles carried no claim and kept today's power;
-                            // the assertion gives it the narrowest role that may call a service,
-                            // never an admin the record did not say.
-                            role: record.role.unwrap_or(Role::Operator),
-                        },
-                        services: Some(services),
-                        allow_destructive: record.allow_destructive,
-                        device_scope: Some(device_scope),
-                        credential_expires_at_ms: record.expires_at_ms,
-                    },
-                    credential,
-                });
-            }
-        }
-        if let Some(session) = state.session_from(&parts.headers) {
-            return Ok(MintCaller {
-                caller: assertion::Caller {
-                    principal: Principal {
-                        workspace: session.workspace,
-                        role: session.role,
-                        principal: session.principal,
-                    },
-                    services: None,
-                    allow_destructive: false,
-                    device_scope: None,
-                    credential_expires_at_ms: Some(session.expires_at_ms),
-                },
-                credential,
-            });
-        }
-        let route = parts
-            .extensions
-            .get::<MatchedPath>()
-            .map(|matched| matched.as_str().to_owned());
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(address)| address.ip());
-        Err(state
-            .refuse_attributed(
-                &parts.headers,
-                route.as_deref().unwrap_or("unknown"),
-                peer,
-                None,
-                ApiError::unauthorized(),
-                "unauthorized",
-            )
-            .await)
-    }
 }
 
 /// `POST /principal/assertion`: one root-signed assertion for the verified caller.
