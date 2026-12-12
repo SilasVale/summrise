@@ -126,10 +126,9 @@ mod txn;
 mod workspace;
 
 use txn::{
-    add_refusal_next_hint, attach_one_shot_ids, close_session_txn, device_txn, exchange_tagged,
-    forget_console_txn, forget_session_txn, request_arguments_mut, tag_request,
-    terminal_close_reports_txn_cleanup, transaction_gone, TaggedExchange, TaggedFailure, TxnBook,
-    TxnUnavailable,
+    add_refusal_next_hint, attach_one_shot_ids, device_txn, exchange_tagged, finish_closed_session,
+    forget_console_txn, request_arguments_mut, tag_request, transaction_gone, TaggedExchange,
+    TaggedFailure, TxnBook, TxnUnavailable,
 };
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
