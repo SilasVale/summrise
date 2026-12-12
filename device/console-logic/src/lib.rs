@@ -4381,6 +4381,81 @@ pub fn principal_credential_gate_json(
     to_json_string(&json!({ "kind": "proceed" }))
 }
 
+// ── API route queries (the pure half of api.ts's URL building) ──────────────────────────────
+//
+// Every route path is a template of literal segments and `encodeURIComponent`d values, with the
+// numbers either spelled as they are (`limit`) or truncated first (`from`/`to`). These two
+// functions decide the encoding and the joins; the shell keeps the route literals and `fetch`.
+// JS's `encodeURIComponent` throws `URIError` on a lone surrogate; a JS string crosses into Rust
+// as UTF-8 (wasm-bindgen's TextEncoder replaces a lone surrogate with U+FFFD), so that throw has
+// no mirror here and the round-trip is documented as a typed edge instead.
+
+/// JS `encodeURIComponent`: everything except `A-Z a-z 0-9 - _ . ! ~ * ' ( )` is the UTF-8 byte
+/// percent-encoded with uppercase hex.
+#[wasm_bindgen]
+pub fn api_encode_component(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// One route's query string: `""` when nothing is left, else `?key=value&…`. Entries are
+/// `[key, value]` pairs: a `null` value is an omitted optional argument, a string is
+/// `encodeURIComponent`d, a number is `Math.trunc`ed and spelled as JS `String(number)` (the
+/// range bounds), and an array of strings is each encoded and joined with a literal comma (the
+/// traces). Keys are the literal route names. A caller that wants a number untruncated
+/// (`limit`, `before`) spells it first and passes the string.
+#[wasm_bindgen]
+pub fn api_query_json(entries_json: &str) -> String {
+    let entries: Value = serde_json::from_str(entries_json).unwrap_or(Value::Null);
+    let Value::Array(entries) = entries else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for entry in entries {
+        let Value::Array(pair) = entry else { continue };
+        let Some(key) = pair.first().and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(value) = pair.get(1) else { continue };
+        let spelled = match value {
+            Value::Null => continue,
+            Value::String(text) => api_encode_component(text),
+            Value::Number(number) => {
+                js_number_string(number.as_f64().unwrap_or(f64::NAN).trunc())
+            }
+            Value::Array(items) => items
+                .iter()
+                .map(|item| api_encode_component(item.as_str().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join(","),
+            _ => continue,
+        };
+        parts.push(format!("{key}={spelled}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7336,5 +7411,45 @@ mod tests {
         assert_eq!(gate("ready", true, Some(5.0), 4.0)["kind"], json!("proceed"));
         // A present assertion with no expiry proceeds (`now >= undefined` is false).
         assert_eq!(gate("ready", true, None, 5.0)["kind"], json!("proceed"));
+    }
+
+    #[test]
+    fn api_encode_component_matches_the_js_unreserved_set() {
+        // The full unreserved set is untouched.
+        assert_eq!(api_encode_component("AZaz09-_.!~*'()"), "AZaz09-_.!~*'()");
+        // Reserved and structural characters are percent-encoded, uppercase hex.
+        assert_eq!(api_encode_component(" /?&=#[]@:+,;$"), "%20%2F%3F%26%3D%23%5B%5D%40%3A%2B%2C%3B%24");
+        // Multi-byte scalars are their UTF-8 bytes, one %XX per byte.
+        assert_eq!(api_encode_component("中"), "%E4%B8%AD");
+        assert_eq!(api_encode_component("😀"), "%F0%9F%98%80");
+        assert_eq!(api_encode_component("\u{FEFF}"), "%EF%BB%BF");
+        assert_eq!(api_encode_component(""), "");
+    }
+
+    #[test]
+    fn api_query_json_joins_encodes_truncates_and_omits() {
+        let query = |entries: &str| api_query_json(entries);
+        assert_eq!(query("[]"), "");
+        assert_eq!(query(r#"[["limit",20]]"#), "?limit=20");
+        // A null value is an omitted optional argument; order is the caller's.
+        assert_eq!(query(r#"[["limit",20],["device",null]]"#), "?limit=20");
+        assert_eq!(
+            query(r#"[["limit",20],["device","dev one"]]"#),
+            "?limit=20&device=dev%20one"
+        );
+        // Numbers are truncated first, then spelled like JS (`-0` is "0", 1e21 is "1e+21").
+        assert_eq!(query(r#"[["from",1.9],["to",-0.5]]"#), "?from=1&to=0");
+        assert_eq!(query(r#"[["from",1e21]]"#), "?from=1e+21");
+        // An array is each element encoded, joined by a literal comma.
+        assert_eq!(
+            query(r#"[["traces",["a b","c/d"]]]"#),
+            "?traces=a%20b,c%2Fd"
+        );
+        assert_eq!(query(r#"[["traces",[]]]"#), "?traces=");
+        // Keys are literal route names, never encoded.
+        assert_eq!(query(r#"[["a b","x"]]"#), "?a b=x");
+        // Malformed input is no entries, never a panic.
+        assert_eq!(query("not json"), "");
+        assert_eq!(query("null"), "");
     }
 }
