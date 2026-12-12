@@ -1,11 +1,10 @@
 # Console HTTP routes
 
-The console's complete HTTP surface, one row per method and path: **73 pairs** (recounted
-2026-12-11) — 68 registered by the control role in `device/console/src/http.rs` (`router()`)
-and 5 by the page role in `device/console-page/src/lib.rs` (`router()`). Four of the 73 are
-flag-gated: the C1 mint row is mounted only when `SUMMRISE_C1_ASSERTIONS=1`, and the three
-Rust-shell rows only when `SUMMRISE_CONSOLE_RUST_PAGE=1` (none of them is a route at all when
-its flag is off).
+The console's complete HTTP surface, one row per method and path: **70 pairs** — 65 registered
+by the control role in `device/console/src/http.rs` (`router()`) and 5 by the page role in
+`device/console-page/src/lib.rs` (`router()`). One of the 70 is flag-gated: the C1 mint row is
+mounted only when `SUMMRISE_C1_ASSERTIONS=1` (it is not a route at all when its flag is off).
+The server-rendered Rust shell rows were removed; the React page is the only operator surface.
 
 This file is the map; the source is the contract. When a route is added, removed or re-gated,
 change the router and this table together. [ARCHITECTURE.md](ARCHITECTURE.md) keeps the short
@@ -58,21 +57,6 @@ authenticated principal and the server's ops policy, checked against the route
 | GET | `/next` | one-time code in query | Redeem the `--login-link` code, set the session cookie and land on `/`; no code just goes home. | 303 → `/` + `Set-Cookie`; 401 text for a spent/unknown code |
 | GET | `/session` | public | Identity probe for the sign-in UI: who, if anyone, this request is. | JSON `{authenticated, email?, via?, access:{configured, header, error?}}` |
 | POST | `/logout` | `OperatorSession` | End the session and clear the cookie. | JSON `{access_logout: url\|null}` + clearing `Set-Cookie` |
-
-### Rust shell (3, flag-gated)
-
-The shell is the script-free, server-rendered sign-in surface, mounted only when
-`SUMMRISE_CONSOLE_RUST_PAGE=1`; with the flag off none of its paths is a route (the page-shaped
-fallback answers instead, exactly like the C1 mint row). Its login speaks the same exchange as
-`/auth` — the operator token in a form body, the same session cookie out — behind the same
-sign-in origin check, and its logout is the one shell POST that also demands the session's own
-CSRF token, echoed by the signed-in shell in a hidden field.
-
-| Method | Path | Auth | Purpose | Response |
-|---|---|---|---|---|
-| GET | `/shell` | public | The shell document: the token sign-in form signed out; the session role, the CSRF-token sign-out form and the React link signed in. | HTML (no script) |
-| POST | `/shell/auth` | credential in body | Exchange the form's operator token for a session cookie, after the sign-in origin check. | 303 → `/shell` + `Set-Cookie: summrise_session=…`; 401 on a bad token, 403 `csrf_origin_refused` cross-origin |
-| POST | `/shell/logout` | `OperatorSession` | End the cookie session only when the form's `csrf` field is that session's token. | 303 → `/shell` + clearing `Set-Cookie`; 403 `csrf_token_refused` on a missing or wrong csrf, session untouched |
 
 ### Principal assertion (1, flag-gated)
 
@@ -221,11 +205,9 @@ bounded in what it may say:
 | `GET /health` | A supervisor and a person need one route that answers before any credential has been presented. | Counts, liveness, uptime, version, queue high-water mark, whether Access is configured, the page capabilities it advertises (`service_uri` always; `resolve` only while `SUMMRISE_P4_ROUTER=1`). No device details, no secrets. |
 | `GET /ops/health` | The ops diagnostic shape: the first question about a dark stream is "is it deliberately dark?" — so it must answer even at `off`. See [below](#opshealth). | Ops mode and state, buffer counts, configured frame target, uptime, source states. No viewer, no credential, no event payloads. |
 | `GET /session` | The sign-in UI must be able to ask "am I signed in?" before it can draw a login box; it reports `authenticated:false` rather than refusing. | The caller's own identity on this request, and Access configuration facts. Never another caller's data. |
-| `GET /shell` | The shell is where a browser with no session goes to get one by hand; it must render before any credential exists. | Signed out: only the token form. Signed in (cookie): the caller's own role and the CSRF token that session's sign-out form needs. Never a session token. |
 | `GET /next` | It *is* the credential exchange: the one-time code in the query is the secret, and it is spent atomically. | A session cookie on success, a 401 sentence on failure. |
 | `GET /`, `/app`, `/favicon.ico`, `/assets/icon.png` | The page shell and its assets are the same bytes for everyone and carry no data; every fact they display is fetched from an authenticated route. | Static HTML/PNG. |
 | `POST /auth` | A session cannot exist before this exchange; the credential is in the body. | A session token, only for a valid operator token or login code. |
-| `POST /shell/auth` | The shell form's half of the same exchange: no session exists before it, and the origin check runs before the credential is read. | A session cookie, only for a valid operator token from an unrefused origin. |
 | `POST /devices` | A machine has no session yet; it proves its key and spends a one-time code, in that order. | A channel token, only after the signature verifies and the code is consumed. |
 
 Everything else refuses an anonymous caller. The refusal is written to the denial log, never to
