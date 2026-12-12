@@ -630,7 +630,9 @@ pub(super) fn resolve_aggregate_device(
 /// `://` is the reserved marker (ADR D9): a value carrying it is a URI attempt, so a parse failure
 /// is refused as a URI and never re-read as a device id or name. Everything without the marker is
 /// the reviewed legacy path, unchanged.
-pub(super) fn aggregate_service_uri(requested: &str) -> Result<Option<ServiceUri>, ServiceUriError> {
+pub(super) fn aggregate_service_uri(
+    requested: &str,
+) -> Result<Option<ServiceUri>, ServiceUriError> {
     match ServiceUri::parse(requested) {
         Ok(uri) => Ok(Some(uri)),
         Err(ServiceUriError::NotAUri) => Ok(None),
@@ -747,7 +749,10 @@ pub(super) fn with_service_ref(mut data: Value, uri: Option<&ServiceUri>) -> Val
 /// as sent. When the value was merely ambiguous the data also carries a bounded
 /// [`crate::mcp::next_step`]: that refusal is the caller's to fix with the machine id. Every other
 /// resolution keeps its answer byte-identical.
-pub(super) fn device_resolution_refusal(requested: &str, resolution: &DeviceResolution) -> (String, Value) {
+pub(super) fn device_resolution_refusal(
+    requested: &str,
+    resolution: &DeviceResolution,
+) -> (String, Value) {
     let message = match resolution {
         DeviceResolution::Ambiguous => format!(
             "device name {requested} is ambiguous: it matches more than one \
@@ -999,7 +1004,10 @@ async fn refuse_service_uri(
 /// answered by the first allowed device that has a channel and its schemas gain the required
 /// `device` property, and `tools/call` resolves that property, strips it, and forwards an ordinary
 /// per-device grant. The device never sees the token.
-pub(super) async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Request) -> Response {
+pub(super) async fn aggregate_mcp(
+    State(app): State<AppState>,
+    request: axum::extract::Request,
+) -> Response {
     let (parts, body) = request.into_parts();
     let peer = parts
         .extensions
