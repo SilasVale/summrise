@@ -38,6 +38,10 @@ import init, {
   principal_holder_proof_message_json,
   retry_sentence,
   short_id,
+  terminal_classify_body_json,
+  terminal_default_delivery,
+  terminal_not_json,
+  terminal_tool_failure,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -371,4 +375,56 @@ export function holderProofMessage(proof: PrincipalHolderProofData): string {
 /** The canonical JSON both ends of a holder proof hash: keys sorted, arrays in order. */
 export function canonicalJson(value: unknown): string {
   return principal_canonical_json(JSON.stringify(value) ?? "null");
+}
+
+// ── Terminal delivery classification ─────────────────────────────────────────────────────────
+//
+// The Rust side (`terminal_*` in device/console-logic) decides every sentence and every delivery
+// certainty from (status, parsed body). This seam only crosses the parsed body as JSON text. The
+// shell keeps what only it can do: `fetch`, reading the body text, `JSON.parse` (it still needs the
+// parsed body to hand `structuredContent` over unrespelled, and to spell an object error's fallback
+// message with `JSON.stringify`), and `ToolError` identity. The shapes below are structural copies
+// of terminal.ts's types on purpose: logic.ts must not import from a module that imports it.
+
+/** Same three certainties terminal.ts's `ToolDelivery` names. */
+export type TerminalDelivery = "not_sent" | "outcome_unknown" | "answered";
+
+/** One classified `/mcp` answer: which kind, its sentence/code, and the delivery certainty. */
+export interface TerminalDecision {
+  kind: "result" | "device_error" | "string_error" | "object_error" | "http_error";
+  /** The sentence, or null where the caller derives one (a result's text, an object error's fallback). */
+  message: string | null;
+  /** A JSON-RPC code, or null when the answer carried no number. */
+  code: number | null;
+  delivery: TerminalDelivery;
+  /** A result's first content text, or null when the answer carried none. */
+  text: string | null;
+}
+
+/** Classify one parsed answer body (its JSON text; "null" for an empty body) at one HTTP status. */
+export function terminalClassifyBody(
+  status: number,
+  statusText: string,
+  bodyJson: string,
+): TerminalDecision {
+  return json(terminal_classify_body_json(status, statusText, bodyJson));
+}
+
+/** The bounded sentence for an answer that was not JSON at all. */
+export function terminalNotJson(text: string, status: number): string {
+  return terminal_not_json(text, status);
+}
+
+/** `ToolError`'s default delivery: a device refusal or a 4xx answer is definitive. */
+export function terminalDefaultDelivery(fromDevice: boolean, status: number): TerminalDelivery {
+  return terminal_default_delivery(fromDevice, status) as TerminalDelivery;
+}
+
+/** The operator sentence for a failed call: pre-send and unknown-outcome get their prefixes. */
+export function terminalToolFailure(
+  fromDevice: boolean,
+  delivery: TerminalDelivery,
+  sentence: string,
+): string {
+  return terminal_tool_failure(fromDevice, delivery, sentence);
 }
