@@ -36,6 +36,10 @@ import init, {
   principal_assertion_message_json,
   principal_canonical_json,
   principal_holder_proof_message_json,
+  api_audit_day_guard_json,
+  api_audit_export_error_json,
+  api_audit_export_filename,
+  api_call_decision_json,
   retry_sentence,
   short_id,
   terminal_classify_body_json,
@@ -427,4 +431,52 @@ export function terminalToolFailure(
   sentence: string,
 ): string {
   return terminal_tool_failure(fromDevice, delivery, sentence);
+}
+
+// ── API answer classification ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`api_*` in device/console-logic) decides what one `call` answer means: the
+// NoAnswer sentence for a body that is not JSON, HttpError's status/code/additive message, and the
+// two special reads' own facts (`/audit/day`'s counts guard, `/audit/export`'s error and filename).
+// The shell keeps `fetch`, the text read, JSON.parse of the generic success body, and the error
+// classes' identity. The shapes below are structural copies of api.ts's types on purpose:
+// logic.ts must not import from a module that imports it.
+
+/** `call`'s classification of one answer; `ok` still leaves the generic body parse to the shell. */
+export type ApiCallDecision =
+  | { kind: "ok" }
+  | { kind: "no_answer"; message: string }
+  | { kind: "http_error"; status: number; code: unknown; message: unknown };
+
+/** `/audit/day`'s counts guard: `ok` only when the body carried a numeric `client_calls`. */
+export interface ApiAuditDayGuard {
+  ok: boolean;
+  reason: string | null;
+}
+
+/** `/audit/export`'s refusal split: the console's code and additive sentence, as they arrived. */
+export interface ApiAuditExportError {
+  code: unknown;
+  message: unknown;
+}
+
+export function apiCallDecision(
+  status: number,
+  ok: boolean,
+  statusText: string,
+  text: string,
+): ApiCallDecision {
+  return json(api_call_decision_json(status, ok, statusText, text));
+}
+
+export function apiAuditDayGuard(dayJson: string): ApiAuditDayGuard {
+  return json(api_audit_day_guard_json(dayJson));
+}
+
+export function apiAuditExportError(statusText: string, body: string): ApiAuditExportError {
+  return json(api_audit_export_error_json(statusText, body));
+}
+
+export function apiAuditExportFilename(disposition: string): string {
+  return api_audit_export_filename(disposition);
 }
