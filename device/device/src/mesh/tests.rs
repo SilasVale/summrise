@@ -299,11 +299,7 @@ fn route_signed(key: &SigningKey, route_grant: RouteGrantV1) -> RouteGrantEnvelo
 }
 
 /// A well-formed v1 route from `caller` to `target`, signed by the pinned console key.
-fn route_for(
-    caller: &str,
-    target: &str,
-    candidates: Vec<RouteCandidate>,
-) -> RouteGrantEnvelope {
+fn route_for(caller: &str, target: &str, candidates: Vec<RouteCandidate>) -> RouteGrantEnvelope {
     let now = now_ms();
     route_signed(
         &signing(),
@@ -970,8 +966,7 @@ fn a_bad_pin_is_a_startup_refusal_named_by_its_flag() {
 
 #[test]
 fn a_pin_next_without_a_primary_pin_is_refused() {
-    let (_dir, mut config) =
-        device_config("mesh-pin-next", Some("http://127.0.0.1:8080"), None);
+    let (_dir, mut config) = device_config("mesh-pin-next", Some("http://127.0.0.1:8080"), None);
     config.mesh_broker_pin_next = Some(Identity::generate().public_hex());
     let error = MeshLink::from_config(&config).expect_err("a rotation pin needs a current pin");
     assert!(matches!(error, MeshError::BadPin(_)), "{error}");
@@ -983,8 +978,7 @@ fn a_pin_next_without_a_primary_pin_is_refused() {
 
 #[test]
 fn a_pin_with_a_plaintext_broker_is_refused() {
-    let (_dir, mut config) =
-        device_config("mesh-pin-http", Some("http://127.0.0.1:8080"), None);
+    let (_dir, mut config) = device_config("mesh-pin-http", Some("http://127.0.0.1:8080"), None);
     config.mesh_broker_pin = Some(Identity::generate().public_hex());
     let error = MeshLink::from_config(&config)
         .expect_err("a pin that can never be used is refused, not ignored");
@@ -1018,8 +1012,7 @@ fn an_https_broker_needs_a_pin_and_builds_the_trust() {
 
 #[test]
 fn a_public_plaintext_broker_needs_the_insecure_opt_in() {
-    let (_dir, mut config) =
-        device_config("mesh-public", Some("http://203.0.113.9:8080"), None);
+    let (_dir, mut config) = device_config("mesh-public", Some("http://203.0.113.9:8080"), None);
     let error = MeshLink::from_config(&config)
         .expect_err("plaintext to a public address is refused by default");
     assert!(matches!(error, MeshError::BadBroker { .. }), "{error}");
@@ -1098,8 +1091,7 @@ fn a_public_plaintext_broker_is_refused_at_startup() {
 
 #[test]
 fn the_stun_address_is_a_socket_address_or_a_typed_refusal() {
-    let (_dir, mut config) =
-        device_config("mesh-bad-stun", Some("http://127.0.0.1:8080"), None);
+    let (_dir, mut config) = device_config("mesh-bad-stun", Some("http://127.0.0.1:8080"), None);
     config.mesh_stun = Some("not-an-address".to_owned());
     let error = MeshLink::from_config(&config).expect_err("a STUN address must parse");
     assert!(
@@ -1124,8 +1116,7 @@ fn the_stun_address_is_a_socket_address_or_a_typed_refusal() {
 
 #[test]
 fn a_stun_reflector_moves_the_mesh_socket_off_loopback() {
-    let (_dir, mut config) =
-        device_config("mesh-stun-bind", Some("http://127.0.0.1:8080"), None);
+    let (_dir, mut config) = device_config("mesh-stun-bind", Some("http://127.0.0.1:8080"), None);
     let loopback_link = MeshLink::from_config(&config)
         .expect("the link builds")
         .expect("the broker flag is present");
@@ -2049,8 +2040,8 @@ const PRINCIPAL_HOLDER_SEED: [u8; 32] = [0x66; 32];
 /// admission pass verifies it exactly as it verifies a console-minted one.
 fn principal_for(target: &str, request: &Value) -> summrise_protocol::PrincipalCredential {
     use summrise_protocol::{
-        AssertionEnvelope, Audience, HolderProof, Policy, PrincipalAssertion,
-        PrincipalCredential, ProofEnvelope, Role, ASSERTION_VERSION, PROOF_VERSION,
+        AssertionEnvelope, Audience, HolderProof, Policy, PrincipalAssertion, PrincipalCredential,
+        ProofEnvelope, Role, ASSERTION_VERSION, PROOF_VERSION,
     };
     let root = signing();
     let holder = SigningKey::from_bytes(&PRINCIPAL_HOLDER_SEED);
