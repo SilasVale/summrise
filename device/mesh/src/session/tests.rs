@@ -12,9 +12,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use super::brokers::{poll_requests, should_log_failure, NoteDedupe, NOTE_DEDUPE_CAP};
-use super::connect::{
-    candidate_slice_ms, choose_relay, relay_session_id, relay_set_enabled_from, Lookup,
-};
+use super::connect::{candidate_slice_ms, Lookup};
+use super::relay::{choose_relay, relay_session_id, relay_set_enabled_from};
 use super::*;
 use crate::broker::Broker;
 use crate::frame::{self, Frame, Kind};
