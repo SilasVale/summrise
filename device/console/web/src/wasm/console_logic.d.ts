@@ -165,6 +165,29 @@ export function format_short_device_name(name: string, fleet_names: string[]): s
 export function format_span_text(span_ms: number): string;
 
 /**
+ * The window's join counts as JSON; `kinds_json` is the trace-to-kind map as an object.
+ */
+export function join_counts_json(traces_json: string, kinds_json: string): string;
+
+/**
+ * What one answer says about one trace: `"one"`, `"console"` or `"unknown"`.
+ */
+export function join_kind(answer_json: string, trace: string): string;
+
+/**
+ * The sentence under the window as JSON text (`null` when there is nothing to say).
+ *
+ * Text that is not an object says nothing: the page has no counts to describe, never a guessed
+ * sentence.
+ */
+export function join_sentence_json(counts_json: string, error?: string | null): string;
+
+/**
+ * The traces a window asks about, as a JSON array.
+ */
+export function join_traces_json(lines_json: string, cap: number): string;
+
+/**
  * The recovery line's decision as JSON text: `null` when no gap is proven, else
  * `{"kind":"restart"|"outage"|"journal","title_ms":N,"source":S,…}` with `away_ms` or `gap_ms`.
  *
@@ -223,6 +246,10 @@ export interface InitOutput {
     readonly format_seen_ago: (a: number, b: number) => [number, number];
     readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_span_text: (a: number) => [number, number];
+    readonly join_counts_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly join_kind: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly join_sentence_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly join_traces_json: (a: number, b: number, c: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];

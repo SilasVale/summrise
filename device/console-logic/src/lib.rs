@@ -1013,6 +1013,199 @@ pub fn activity_counts_json(lines_json: &str, start_ms: f64) -> String {
     }
 }
 
+// ── Join marks (the pure decisions of joinMarks.ts) ─────────────────────────────────────────
+//
+// THE JOIN, DECIDED. A proxied call is written twice — the console's audit line and the machine's
+// journal pair — and both carry one `trace.call`, so the records pair on that value instead of on
+// two clocks. This family decides which traces a window asks about, what one answer says about
+// one trace, the counts it adds up to and the one sentence under the window. `joinMarks.ts` keeps
+// the public types, the wording constants and the map lookup (`markOf`) the rows read per render;
+// `readFailureSentence` keeps the `HttpError` the platform sends.
+
+/// Whether a JSON value is truthy the way JavaScript's `if` reads it.
+fn js_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number
+            .as_f64()
+            .is_some_and(|number| number != 0.0 && !number.is_nan()),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// Whether a JSON array holds `needle` (JS `Array.prototype.includes` over strings).
+fn array_includes(value: Option<&Value>, needle: &str) -> bool {
+    value
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(needle)))
+}
+
+/// The traces in a window worth asking about: the calls' own, in draw order, deduplicated,
+/// capped.
+///
+/// Only `mcp` rows carry a trace: a grant, a token, a sign-in and a channel boundary proxy
+/// nothing, and a row written before the field existed has none either, so they are left unasked
+/// rather than guessed at. The cap is the console's bound, passed in so the page's constant is
+/// the only copy of it.
+fn join_traces(lines: &[Value], cap: usize) -> Vec<String> {
+    let mut traces: Vec<String> = Vec::new();
+    for line in lines {
+        if line_field(line, "kind") != Some("mcp") {
+            continue;
+        }
+        let Some(trace) = line_field(line, "trace").filter(|trace| !trace.is_empty()) else {
+            continue;
+        };
+        if !traces.iter().any(|seen| seen == trace) {
+            traces.push(trace.to_string());
+        }
+        // The old set's size, after the add: a cap of zero still keeps the first trace.
+        if traces.len() >= cap {
+            break;
+        }
+    }
+    traces
+}
+
+/// What one answer says about one trace: `one` (the journal holds it), `console` (the journal no
+/// longer holds it) or `unknown` (nothing was proven either way).
+///
+/// A bounded scan that did not find a trace is not evidence of absence, so the bound downgrades
+/// only the negative; a bounded scan that did find it is still proof of presence.
+fn join_kind_value(answer: &Value, trace: &str) -> &'static str {
+    if answer.is_null() {
+        return "unknown";
+    }
+    if js_truthy(json_field(answer, "unknown")) || !js_truthy(json_field(answer, "journal")) {
+        return "unknown";
+    }
+    if array_includes(answer.get("joined"), trace) {
+        return "one";
+    }
+    if array_includes(answer.get("missing"), trace) {
+        return if js_truthy(json_field(answer, "bounded")) {
+            "unknown"
+        } else {
+            "console"
+        };
+    }
+    "unknown"
+}
+
+/// The three counts a window's join adds up to, plus how many calls it asked about.
+fn join_counts(traces: &[Value], kinds: &Value) -> Value {
+    let mut one = 0u64;
+    let mut console = 0u64;
+    let mut unknown = 0u64;
+    for trace in traces {
+        // A trace the map does not mention was never answered: unknown, never `console`.
+        let kind = trace
+            .as_str()
+            .and_then(|trace| kinds.get(trace))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        match kind {
+            "one" => one += 1,
+            "console" => console += 1,
+            // The map is a JoinKind by type; an unreadable value claims nothing.
+            _ => unknown += 1,
+        }
+    }
+    json!({ "one": one, "console": console, "unknown": unknown, "asked": traces.len() })
+}
+
+/// The line under the window, or `None` when it has nothing to say.
+///
+/// Silence is the answer for a window every one of whose calls the machine still holds: the join
+/// worked, and the proof of it is that nothing needed saying. A window with nothing to ask about
+/// says nothing either. Both deviations can be true at once and the sentence then carries both,
+/// because a reader told only about the first would take the second for a join that worked.
+/// `error` is the console's own reason for an unchecked call, appended after a colon so the line
+/// stays one line.
+fn join_sentence(counts: &Value, error: Option<&str>) -> Option<String> {
+    let number = |key: &str| counts.get(key).and_then(Value::as_f64);
+    let asked = number("asked");
+    if asked == Some(0.0) {
+        return None;
+    }
+    let console = number("console");
+    let unknown = number("unknown");
+    if console == Some(0.0) && unknown == Some(0.0) {
+        return None;
+    }
+    if asked == Some(1.0) {
+        return Some(if console == Some(1.0) {
+            "This call is in this console's record only — the machine's journal no longer holds it."
+                .to_string()
+        } else {
+            format!(
+                "This call was not checked against the machine's journal{}.",
+                error.map(|error| format!(": {error}")).unwrap_or_default()
+            )
+        });
+    }
+    let mut clauses: Vec<String> = Vec::new();
+    if let Some(console) = console.filter(|console| *console > 0.0) {
+        let verb = if console == 1.0 { "is" } else { "are" };
+        let them = if console == 1.0 { "it" } else { "them" };
+        clauses.push(format!(
+            "{console} of these {} calls {verb} in this console's record only — the machine's journal no longer holds {them}",
+            asked.unwrap_or(f64::NAN)
+        ));
+    }
+    if let Some(unknown) = unknown.filter(|unknown| *unknown > 0.0) {
+        let why = error.map(|error| format!(": {error}")).unwrap_or_default();
+        clauses.push(format!(
+            "{unknown} {} not checked against the machine's journal{why}",
+            if unknown == 1.0 { "was" } else { "were" }
+        ));
+    }
+    Some(format!("{}.", clauses.join("; ")))
+}
+
+/// The traces a window asks about, as a JSON array.
+#[wasm_bindgen]
+pub fn join_traces_json(lines_json: &str, cap: usize) -> String {
+    let parsed: Value = serde_json::from_str(lines_json).unwrap_or(Value::Null);
+    let traces = match parsed.as_array() {
+        Some(lines) => join_traces(lines, cap),
+        None => Vec::new(),
+    };
+    to_json_string(&json!(traces))
+}
+
+/// What one answer says about one trace: `"one"`, `"console"` or `"unknown"`.
+#[wasm_bindgen]
+pub fn join_kind(answer_json: &str, trace: &str) -> String {
+    let answer: Value = serde_json::from_str(answer_json).unwrap_or(Value::Null);
+    join_kind_value(&answer, trace).to_string()
+}
+
+/// The window's join counts as JSON; `kinds_json` is the trace-to-kind map as an object.
+#[wasm_bindgen]
+pub fn join_counts_json(traces_json: &str, kinds_json: &str) -> String {
+    let traces: Value = serde_json::from_str(traces_json).unwrap_or(Value::Null);
+    let kinds: Value = serde_json::from_str(kinds_json).unwrap_or(Value::Null);
+    let empty: Vec<Value> = Vec::new();
+    let traces = traces.as_array().unwrap_or(&empty);
+    to_json_string(&join_counts(traces, &kinds))
+}
+
+/// The sentence under the window as JSON text (`null` when there is nothing to say).
+///
+/// Text that is not an object says nothing: the page has no counts to describe, never a guessed
+/// sentence.
+#[wasm_bindgen]
+pub fn join_sentence_json(counts_json: &str, error: Option<String>) -> String {
+    let counts: Value = serde_json::from_str(counts_json).unwrap_or(Value::Null);
+    if !counts.is_object() {
+        return "null".to_string();
+    }
+    to_json_string(&json!(join_sentence(&counts, error.as_deref())))
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -2329,6 +2522,182 @@ mod tests {
         .unwrap();
         assert_eq!(counted["unattributed"], json!(1));
         assert_eq!(counted["client"], json!(1));
+    }
+
+    // ── Join marks ───────────────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`joinMarksWasm.test.ts`) drives through the wasm boundary
+    // and the verbatim pre-migration oracle.
+
+    fn join_line(trace: Option<&str>, kind: &str) -> Value {
+        json!({ "ts_ms": 1, "kind": kind, "status": 200, "tool": "files.read", "trace": trace })
+    }
+
+    #[test]
+    fn join_traces_keeps_the_calls_own_traces_in_order_and_caps() {
+        let lines = vec![
+            join_line(Some("console-1"), "mcp"),
+            join_line(Some("console-2"), "mcp"),
+            join_line(Some("console-1"), "mcp"),
+            join_line(Some("console-1"), "grant"),
+            join_line(Some(""), "mcp"),
+            join_line(None, "mcp"),
+            join_line(Some("console-9"), "mcp"),
+        ];
+        assert_eq!(
+            join_traces(&lines, 128),
+            vec!["console-1", "console-2", "console-9"]
+        );
+        // The bound is the console's: the kept half is the half on screen, newest first.
+        let many: Vec<Value> = (0..150)
+            .map(|index| join_line(Some(&format!("t-{index}")), "mcp"))
+            .collect();
+        let capped = join_traces(&many, 128);
+        assert_eq!(capped.len(), 128);
+        assert_eq!(capped[0], "t-0");
+        assert_eq!(capped[127], "t-127");
+    }
+
+    #[test]
+    fn join_kind_never_turns_a_missing_answer_into_console() {
+        assert_eq!(join_kind_value(&Value::Null, "a"), "unknown");
+        assert_eq!(
+            join_kind_value(&json!({ "unknown": true, "journal": true }), "a"),
+            "unknown"
+        );
+        assert_eq!(join_kind_value(&json!({ "journal": false }), "a"), "unknown");
+        assert_eq!(
+            join_kind_value(&json!({ "journal": true, "joined": ["a"] }), "a"),
+            "one"
+        );
+        assert_eq!(
+            join_kind_value(&json!({ "journal": true, "missing": ["a"] }), "a"),
+            "console"
+        );
+        assert_eq!(
+            join_kind_value(&json!({ "journal": true, "missing": ["a"], "bounded": true }), "a"),
+            "unknown"
+        );
+        // Presence is proof wherever the scan met it; only the negative is weakened by the bound.
+        assert_eq!(
+            join_kind_value(&json!({ "journal": true, "joined": ["a"], "bounded": true }), "a"),
+            "one"
+        );
+        assert_eq!(join_kind_value(&json!({ "journal": true }), "a"), "unknown");
+    }
+
+    #[test]
+    fn join_counts_tallies_each_kind_and_the_asked_total() {
+        let traces = json!(["a", "b", "c", "d"]);
+        let kinds = json!({ "a": "one", "b": "console", "c": "unknown" });
+        assert_eq!(
+            join_counts(traces.as_array().unwrap(), &kinds),
+            json!({ "one": 1, "console": 1, "unknown": 2, "asked": 4 })
+        );
+    }
+
+    #[test]
+    fn join_sentence_states_only_what_deviated() {
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 12, "console": 0, "unknown": 0, "asked": 12 }),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 0, "unknown": 0, "asked": 0 }),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 9, "console": 3, "unknown": 0, "asked": 12 }),
+                None
+            )
+            .unwrap(),
+            "3 of these 12 calls are in this console's record only — the machine's journal no longer holds them."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 1, "console": 1, "unknown": 0, "asked": 2 }),
+                None
+            )
+            .unwrap(),
+            "1 of these 2 calls is in this console's record only — the machine's journal no longer holds it."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 4, "console": 0, "unknown": 2, "asked": 6 }),
+                None
+            )
+            .unwrap(),
+            "2 were not checked against the machine's journal."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 2, "console": 3, "unknown": 1, "asked": 6 }),
+                None
+            )
+            .unwrap(),
+            "3 of these 6 calls are in this console's record only — the machine's journal no longer holds them; 1 was not checked against the machine's journal."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 1, "unknown": 0, "asked": 1 }),
+                None
+            )
+            .unwrap(),
+            "This call is in this console's record only — the machine's journal no longer holds it."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 0, "unknown": 1, "asked": 1 }),
+                None
+            )
+            .unwrap(),
+            "This call was not checked against the machine's journal."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 0, "unknown": 3, "asked": 3 }),
+                Some("the machine is not connected")
+            )
+            .unwrap(),
+            "3 were not checked against the machine's journal: the machine is not connected."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 0, "unknown": 1, "asked": 1 }),
+                Some("the machine did not answer in time")
+            )
+            .unwrap(),
+            "This call was not checked against the machine's journal: the machine did not answer in time."
+        );
+        // The reason belongs to the unchecked rows, not the rotated ones.
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 2, "unknown": 0, "asked": 2 }),
+                Some("the machine is not connected")
+            )
+            .unwrap(),
+            "2 of these 2 calls are in this console's record only — the machine's journal no longer holds them."
+        );
+    }
+
+    #[test]
+    fn join_json_boundaries_fail_closed() {
+        assert_eq!(join_traces_json("not json", 128), "[]");
+        assert_eq!(join_kind("not json", "a"), "unknown");
+        assert_eq!(join_kind("null", "a"), "unknown");
+        assert_eq!(
+            join_counts_json("not json", "{}"),
+            json!({ "one": 0, "console": 0, "unknown": 0, "asked": 0 }).to_string()
+        );
+        assert_eq!(join_sentence_json("not json", None), "null");
+        assert_eq!(join_sentence_json(r#"{"asked":0}"#, None), "null");
     }
 
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────

@@ -40,6 +40,10 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
+  join_counts_json,
+  join_kind,
+  join_sentence_json,
+  join_traces_json,
   recovery_story_json,
   retry_sentence,
   short_id,
@@ -302,6 +306,66 @@ export function activityCountsDecision(
   startMs: number,
 ): ActivityCountsData {
   return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs));
+}
+
+// ── Join marks decisions ──────────────────────────────────────────────────────────────────
+//
+// The Rust side decides which traces a window asks about, what one answer says about one trace,
+// the counts and the sentence; this seam maps the page's shapes onto the wasm's JSON.
+// `joinMarks.ts` keeps the public types, the wording constants and the map lookup the rows read.
+
+/** The fields `joinTraces` reads from one audit line (structural copy of api.ts's AuditLine). */
+export interface JoinLineData {
+  kind?: string;
+  trace?: string | null;
+}
+
+/** One join answer as the decision reads it (structural copy of api.ts's JoinAnswer fields). */
+export interface JoinAnswerData {
+  joined?: readonly string[] | null;
+  missing?: readonly string[] | null;
+  unknown?: boolean;
+  journal?: boolean;
+  bounded?: boolean;
+}
+
+/** The join's three counts and how many calls were asked about. */
+export interface JoinCountsData {
+  one: number;
+  console: number;
+  unknown: number;
+  asked: number;
+}
+
+/** The traces a window asks about: `mcp` rows' own, in draw order, deduplicated, capped. */
+export function joinTracesDecision(lines: readonly JoinLineData[], cap: number): string[] {
+  return json<string[]>(join_traces_json(JSON.stringify(lines), cap));
+}
+
+/** What one answer says about one trace: `one`, `console` or `unknown`. */
+export function joinKindDecision(
+  answer: JoinAnswerData | null,
+  trace: string,
+): "one" | "console" | "unknown" {
+  return join_kind(JSON.stringify(answer), trace) as "one" | "console" | "unknown";
+}
+
+/** The window's counts from its traces and the trace-to-kind map. */
+export function joinCountsDecision(
+  traces: readonly string[],
+  kinds: ReadonlyMap<string, string>,
+): JoinCountsData {
+  return json<JoinCountsData>(
+    join_counts_json(JSON.stringify(traces), JSON.stringify(Object.fromEntries(kinds))),
+  );
+}
+
+/** The sentence under the window, or `null` when there is nothing to say. */
+export function joinSentenceDecision(
+  counts: JoinCountsData,
+  error: string | null = null,
+): string | null {
+  return json<string | null>(join_sentence_json(JSON.stringify(counts), error ?? undefined));
 }
 
 // ── Recovery line decisions ────────────────────────────────────────────────────────────────
