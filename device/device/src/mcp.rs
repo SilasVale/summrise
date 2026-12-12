@@ -17,10 +17,16 @@
 //! than an allocation. The per-tool caps (1 MiB file, 1 MiB serialized memory entry) then apply to a
 //! payload the process has already agreed to hold.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::capabilities::{browser, forward, memory, monitor, runs, terminal};
+use crate::config::{Config, Release};
+use crate::files_baseline::Baselines;
+use crate::plugins::host::PluginHost;
+use crate::restart;
+use crate::store::Store;
+use crate::txns::{Receipt, TxnRegistry, TXN_IDLE_TIMEOUT_MS, TXN_REAP_INTERVAL_MS};
 use axum::body::{Body, Bytes};
 use axum::http::{header, Request, StatusCode};
 use axum::middleware::Next;
@@ -35,26 +41,18 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData as McpError, ServerHandler};
 use serde::de::DeserializeOwned;
-use serde::Serialize;
 use serde_json::{json, Map, Value};
 use summrise_core::grant::Grant as ConsoleGrant;
 use summrise_core::{
     registry, Holder, HolderKind, RowKind, SessionRef, ToolDef, Transport, TxnId, TxnPolicy,
     WORKING_TXN_ARG,
 };
-use tokio::io::AsyncWriteExt;
 
-use crate::capabilities::{browser, forward, memory, monitor, runs, terminal};
-use crate::config::{Config, Release};
-use crate::files_baseline::Baselines;
-use crate::plugins::host::PluginHost;
-use crate::restart;
-use crate::store::Store;
-use crate::txns::{Receipt, TxnRegistry, TXN_IDLE_TIMEOUT_MS, TXN_REAP_INTERVAL_MS};
-
+mod audit;
 mod audit_summary;
 mod dispatch;
 
+pub(crate) use audit::Audit;
 use audit_summary::audit_tool;
 #[cfg(test)]
 use audit_summary::forward_list_keys;
@@ -76,11 +74,6 @@ pub(crate) const MAX_FILE_BYTES: usize = 1024 * 1024;
 /// per-tool caps admit fits. A 10 GB `Content-Length` is refused from the header, and an oversized
 /// chunked body fails while it is collected; neither reaches serde or a capability.
 pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
-
-/// How many trailing lines `terminal.screen` returns when the caller names no count.
-/// The terminal size `terminal.create` uses when the caller names none.
-/// The largest the audit file may become before it is rotated to `events.1.jsonl`.
-const AUDIT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The exact declaration an idle reap writes on the receipt and its owner-abort audit pair.
 const TXN_IDLE_REASON: &str = "the transaction was idle for 24 hours";
@@ -1598,332 +1591,6 @@ fn named_field(error: &serde_json::Error) -> Option<String> {
         "(expected {})",
         rest.split("expected ").nth(1)?.trim()
     ))
-}
-
-/// Refuse the serial framing fields on a kind that has no serial line.
-///
-/// Ignoring them would make `{"kind":"pty","baud":9600}` look like a successful create while the
-/// caller believes it configured something; every kind-specific field is checked rather than
-/// silently dropped.
-/// A capability error as the tool-level refusal the client sees.
-/// Parse the session id a client sent back, refusing a spelling this device never mints.
-///
-/// The id is not echoed in the refusal for the same reason no other argument value is: a client can
-/// put anything in the field, and the response must not become a reflection.
-/// One `begin` line: the authorization decision was made and the capability is about to run.
-#[derive(Serialize)]
-struct AuditBegin<'a> {
-    id: u64,
-    ts_ms: i64,
-    event: &'static str,
-    tool: &'a str,
-    decision: &'a str,
-    transport: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    peer: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    token_id: Option<&'a str>,
-    /// A redacted, length-capped summary of what the call asked for (the command for `runs.exec`).
-    /// Never a credential: `summarize_args` scrubs by key name and by value shape before this field
-    /// is built, and the journal is a file an operator reads, not a place to keep secrets.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    args: Option<&'a str>,
-    /// The transaction this call rides; absent when it rides none. A reader groups on this field,
-    /// never on an argument.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    txn: Option<&'a str>,
-    /// The wire alias of `trace.call`: the per-call join key shared by this begin and its end.
-    /// Additive only — omitted entirely when the caller minted none, so every legacy reader sees
-    /// the exact line it saw before this field existed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    call: Option<&'a str>,
-    /// `Some(true)` on the one call that makes a transaction possible (`terminal.create`; a browser
-    /// page is not a session a transaction binds to, so `browser.open` is `Required`), so a reader
-    /// can tell an exemption from a missing id.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bootstrap: Option<bool>,
-    /// The closed reason a call was refused before dispatch; absent on every row that ran.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    refused: Option<&'a str>,
-}
-
-/// One `end` line: the call returned. `error_kind` is a closed set of names, never a message and
-/// never an argument value.
-#[derive(Serialize)]
-struct AuditEnd<'a> {
-    id: u64,
-    ts_ms: i64,
-    event: &'static str,
-    ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error_kind: Option<&'a str>,
-    transport: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    peer: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    token_id: Option<&'a str>,
-    /// The outcome in one line: an exit code, a state, or the first words of the answer. Capped by
-    /// `summarize_outcome`, so a chatty tool cannot turn the audit into its own log.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    outcome: Option<&'a str>,
-    /// The run `runs.exec` produced. An id is not a value: it lets the transcript's expand read the
-    /// full command line and the exit facts from the runs history while the audit still holds no
-    /// argument values.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    run_id: Option<&'a str>,
-    /// The transaction this call rode, when it rode one. Spelled on the `end` line too, so a
-    /// reader never has to pair the halves to learn it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    txn: Option<&'a str>,
-}
-
-/// The append-only event log at `<data>/events.jsonl`.
-///
-/// Two lines per call: `begin` is written before dispatch, `end` after. Each line is one
-/// `write_all` on an append handle while this lock is held, so two sessions cannot interleave halves
-/// of a line. It is also the lock `terminal` takes when it writes `state.sessions`: the
-/// session table and the side-effect record have one writer, so a create's row and its audit line
-/// cannot be reordered by a concurrent close.
-///
-/// A failed write goes to stderr and never fails the call: after dispatch the capability
-/// has already run, and a lost audit line must not turn a completed side effect into a request the
-/// client retries.
-///
-/// The file is capped at [`AUDIT_MAX_BYTES`]. When the next line would cross the cap, the current
-/// file is renamed to `events.1.jsonl` (replacing any previous `.1`) and a new `events.jsonl`
-/// starts. One generation is kept, so disk use is at most about twice the cap; lines older than the
-/// previous generation are discarded by design. If rotation fails, the line is still appended: a
-/// growing audit is a worse warning than a missing one. A failed `begin` returns `false` and the
-/// caller refuses the call; a failed `end` is reported and the call still returns, because after
-/// dispatch the capability has already run.
-pub(crate) struct Audit {
-    path: PathBuf,
-    rotated: PathBuf,
-    max_bytes: u64,
-    next_id: AtomicU64,
-    append: Arc<tokio::sync::Mutex<()>>,
-}
-
-impl Audit {
-    pub(crate) fn new(data: &Path) -> Audit {
-        Audit::with_cap(data.join("events.jsonl"), AUDIT_MAX_BYTES)
-    }
-
-    fn with_cap(path: PathBuf, max_bytes: u64) -> Audit {
-        Audit {
-            rotated: path.with_extension("1.jsonl"),
-            path,
-            max_bytes,
-            next_id: AtomicU64::new(1),
-            append: Arc::new(tokio::sync::Mutex::new(())),
-        }
-    }
-
-    /// The lock a capability that writes the state document shares with this log.
-    fn write_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(&self.append)
-    }
-
-    pub(crate) fn next_id(&self) -> u64 {
-        self.next_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    /// Append one entry ingress row - the entry's only audit line for a relayed call.
-    ///
-    /// The row's schema lives in [`crate::entry::audit`]; this is the narrow sink because the
-    /// append handle and the rotation are private to this module. It is deliberately not a
-    /// `begin`/`end` pair: the entry is not the decision point, so there is no decision to open or
-    /// close, and the row carries no `decision` field at all.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) async fn record_entry_route(
-        &self,
-        row: &crate::entry::audit::EntryRouteRow<'_>,
-    ) -> bool {
-        self.append_line(row).await
-    }
-
-    /// Legacy spelling. Callers outside the MCP dispatch keep this signature and their
-    /// byte-identical begin line: no `call` key is written when none was minted.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn begin(
-        &self,
-        id: u64,
-        ts_ms: i64,
-        tool: &str,
-        decision: &str,
-        arrival: Arrival,
-        peer: Option<&str>,
-        token_id: Option<&str>,
-        args: Option<&str>,
-        txn: Option<&str>,
-        bootstrap: bool,
-    ) -> bool {
-        self.begin_traced(
-            id, ts_ms, tool, decision, arrival, peer, token_id, args, txn, None, bootstrap,
-        )
-        .await
-    }
-
-    /// The ops crosswalk spelling: one extra optional `call` join key on the begin line. It is
-    /// `skip_serializing_if = None`, so adding it cannot break a reader of the old ten-field line.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn begin_traced(
-        &self,
-        id: u64,
-        ts_ms: i64,
-        tool: &str,
-        decision: &str,
-        arrival: Arrival,
-        peer: Option<&str>,
-        token_id: Option<&str>,
-        args: Option<&str>,
-        txn: Option<&str>,
-        call: Option<&str>,
-        bootstrap: bool,
-    ) -> bool {
-        self.append_line(&AuditBegin {
-            id,
-            ts_ms,
-            event: "begin",
-            tool: audit_tool(tool),
-            decision,
-            transport: arrival.as_str(),
-            peer,
-            token_id,
-            args,
-            txn,
-            call,
-            bootstrap: bootstrap.then_some(true),
-            refused: None,
-        })
-        .await
-    }
-
-    /// One begin row for a call that was refused before it ran: the closed reason is recorded and
-    /// there is no end row, because nothing was dispatched.
-    pub(crate) async fn begin_refused(
-        &self,
-        tool: &str,
-        reason: &'static str,
-        arrival: Arrival,
-        peer: Option<&str>,
-        call: Option<&str>,
-    ) -> bool {
-        self.append_line(&AuditBegin {
-            id: self.next_id(),
-            ts_ms: crate::http::now_ms(),
-            event: "begin",
-            tool: audit_tool(tool),
-            decision: "refuse",
-            transport: arrival.as_str(),
-            peer,
-            token_id: None,
-            args: None,
-            txn: None,
-            call,
-            bootstrap: None,
-            refused: Some(reason),
-        })
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn end(
-        &self,
-        id: u64,
-        ts_ms: i64,
-        ok: bool,
-        error_kind: Option<&str>,
-        arrival: Arrival,
-        peer: Option<&str>,
-        token_id: Option<&str>,
-        outcome: Option<&str>,
-        run_id: Option<&str>,
-        txn: Option<&str>,
-    ) {
-        let _written = self
-            .append_line(&AuditEnd {
-                id,
-                ts_ms,
-                event: "end",
-                ok,
-                error_kind,
-                run_id,
-                transport: arrival.as_str(),
-                peer,
-                token_id,
-                outcome,
-                txn,
-            })
-            .await;
-    }
-
-    async fn append_line<T: Serialize>(&self, entry: &T) -> bool {
-        let mut line = match serde_json::to_string(entry) {
-            Ok(line) => line,
-            Err(error) => {
-                eprintln!("summrise-device: could not serialize an audit line: {error}");
-                return false;
-            }
-        };
-        line.push('\n');
-
-        let _writing = self.append.lock().await;
-        if let Some(parent) = self.path.parent() {
-            if let Err(error) = tokio::fs::create_dir_all(parent).await {
-                eprintln!(
-                    "summrise-device: could not create the audit directory {}: {error}",
-                    parent.display()
-                );
-                return false;
-            }
-        }
-        if let Err(error) = self.rotate_if_needed(line.len() as u64).await {
-            eprintln!(
-                "summrise-device: could not rotate {}: {error}",
-                self.path.display()
-            );
-        }
-        let result = async {
-            let mut file = tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
-                .await?;
-            file.write_all(line.as_bytes()).await?;
-            // `tokio::fs::File::write_all` returns once the bytes are in its blocking task's
-            // buffer, not once the OS write has completed. `flush` waits for that operation, so an
-            // awaited `begin` really is a line on the file before dispatch can run.
-            file.flush().await
-        }
-        .await;
-        if let Err(error) = result {
-            eprintln!(
-                "summrise-device: could not append to {}: {error}",
-                self.path.display()
-            );
-            return false;
-        }
-        true
-    }
-
-    async fn rotate_if_needed(&self, incoming: u64) -> std::io::Result<()> {
-        let current = match tokio::fs::metadata(&self.path).await {
-            Ok(metadata) => metadata.len(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        if current == 0 || current.saturating_add(incoming) <= self.max_bytes {
-            return Ok(());
-        }
-
-        match tokio::fs::remove_file(&self.rotated).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        tokio::fs::rename(&self.path, &self.rotated).await
-    }
 }
 
 #[cfg(test)]
