@@ -2186,6 +2186,12 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .activity-layout { grid-template-columns: minmax(0, 1fr); }
   .activity-inspector { position: relative; }
 }
+@media (max-width: 720px) {
+  /* Narrow topbar: the chip's notify toggle yields before the machine label is flexed to
+     zero width. The meta span stays whole: the gate's phone rule keeps the build version
+     beside the machine at 390, and the status word already drops at 639. */
+  .monitor-chip-notify { display: none; }
+}
 @media (max-width: 639px) {
   .account-label { display: none; }
   .machine-menu { min-width: 0; }
@@ -2403,7 +2409,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .tab-close, .session-menu-row button { min-width: 40px; min-height: 40px; }
   .workspace-nav-backdrop { display: block; position: fixed; inset: 0; z-index: 44; background: var(--scrim); border: 0; border-radius: 0; }
   .topbar-inner { height: 64px; padding: 0 var(--sp-4); gap: var(--sp-2); }
-  .workspace-breadcrumb > span { display: none; }
+  .workspace-breadcrumb { display: none; }
   .page { padding: var(--sp-4); gap: var(--sp-5); }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
   .metric-card { padding: var(--sp-4); }
