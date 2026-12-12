@@ -66,13 +66,13 @@ use summrise_protocol::{
     AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceUri, UriScheme,
 };
 
-use capture::remember_capture;
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
+use capture::remember_capture;
 use enrollment::{enroll, enroll_status};
 use fleet::{list_connections, remove_connection, rename_device, save_connection};
-use registration::{device_channel, register_device};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
+use registration::{device_channel, register_device};
 use reply::{reply_detail, tool_failure, tool_text, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 use tools::{live_tool_catalogue, tool_catalogue};
@@ -88,21 +88,19 @@ use self::transport::{failure_for, LinkRefusal};
 mod access;
 /// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
 mod aggregate_resolution;
-/// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
-mod registration;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
 /// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
 mod enrollment;
-/// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
-/// `http/fleet.rs`.
-mod fleet;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
+/// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
+/// `http/fleet.rs`.
+mod fleet;
 /// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
 /// The forwarded-request metadata and CSRF-1 gate (`forwarded_https` .. `clear_session_cookie`):
 /// `http/forwarded.rs`.
@@ -112,6 +110,8 @@ mod installer;
 mod mcp;
 /// The mesh routes (`/mesh`, `/fleet/:id/mesh`): `http/mesh.rs`.
 mod mesh;
+/// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
+mod registration;
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
 // router the single registration owner without adding a crate-root module another task might edit.
 #[path = "ops/mod.rs"]
@@ -3301,8 +3301,6 @@ fn is_canonical_peer_id(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
-
-
 
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
 /// call, and the boundary maps and day counts are built after the read returns, so the writer is not

@@ -175,7 +175,6 @@ pub(super) async fn register_device(
     }))
 }
 
-
 /// `GET /devices/{id}/channel`: the device dials in, and this socket becomes its one live channel.
 ///
 /// Authentication is the token registration returned. An unregistered id and a wrong token are the
