@@ -107,7 +107,10 @@ pub(super) struct CreatedToken {
 }
 
 /// `GET /tokens`: the operator's tokens, newest first, without hashes or secrets.
-pub(super) async fn list_tokens(State(app): State<AppState>, _: OperatorSession) -> Json<Vec<TokenMeta>> {
+pub(super) async fn list_tokens(
+    State(app): State<AppState>,
+    _: OperatorSession,
+) -> Json<Vec<TokenMeta>> {
     Json(lock(&app.tokens).list_for(&app.principal().workspace))
 }
 
