@@ -127,6 +127,17 @@ export function format_short_device_name(name: string, fleet_names: string[]): s
 export function format_span_text(span_ms: number): string;
 
 /**
+ * The recovery line's decision as JSON text: `null` when no gap is proven, else
+ * `{"kind":"restart"|"outage"|"journal","title_ms":N,"source":S,…}` with `away_ms` or `gap_ms`.
+ *
+ * `device_json` is `JSON.stringify` of the fleet row's recovery fields (`null` for no row):
+ * `last_outage`, `last_frame_ms` and `host.{restarts,uptime_s}`. `console_started_at` is
+ * `/health`'s uptime turned into the moment the console process began, absent when that read
+ * failed; `now_ms` is the shell's clock, used only when the row carries no frame moment.
+ */
+export function recovery_story_json(device_json: string, console_started_at: number | null | undefined, now_ms: number): string;
+
+/**
  * The one sentence both surfaces use for a link that came back.
  */
 export function retry_sentence(attempts: number, reason: string): string;
@@ -167,6 +178,7 @@ export interface InitOutput {
     readonly format_seen_ago: (a: number, b: number) => [number, number];
     readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_span_text: (a: number) => [number, number];
+    readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;

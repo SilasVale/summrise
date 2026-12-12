@@ -33,6 +33,7 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
+  recovery_story_json,
   retry_sentence,
   short_id,
 } from "./wasm/console_logic";
@@ -203,6 +204,48 @@ export function compactAge(ms: number): string {
 /** `spanText`: how long a slice of the record is. */
 export function spanText(spanMs: number): string {
   return format_span_text(spanMs);
+}
+
+// ── Recovery line decisions ────────────────────────────────────────────────────────────────
+//
+// The Rust side (`recovery_story_json`) decides which record proves a machine's absence and how
+// long it was; this seam parses its JSON. The sentence's time spellings are the wasm-backed
+// exports above (`spanText`, `clockTime`, `exactMoment`), so recovery.ts keeps only the assembly
+// and `Date.now()`'s default.
+
+/** The recovery fields of a fleet row (structural copy of recovery.ts's `RecoveryDevice`). */
+export interface RecoveryDeviceData {
+  last_outage?:
+    | { away_ms: number; back_at_ms: number; source?: "console" | "device" | null }
+    | null;
+  last_frame_ms?: number | null;
+  host?: {
+    restarts?: Array<{ at_ms?: number } | null> | null;
+    uptime_s?: number | null;
+  } | null;
+}
+
+/** The recovery decision as the wasm reports it: no gap, a restart, an outage pair or a journal gap. */
+export type RecoveryDecisionData =
+  | null
+  | { kind: "restart"; title_ms: number; source: "console" | "device" | "journal" }
+  | { kind: "outage"; title_ms: number; source: "console" | "device"; away_ms: number }
+  | { kind: "journal"; title_ms: number; source: "journal"; gap_ms: number };
+
+/**
+ * Which record proves a machine's absence, and how long it was: the pure half of `recoveryStory`.
+ *
+ * `consoleStartedAt` is the moment this console process began (from `/health`'s uptime); `nowMs`
+ * is the shell's clock, used only when the row carries no frame moment.
+ */
+export function recoveryStoryDecision(
+  device: RecoveryDeviceData | null | undefined,
+  consoleStartedAt: number | null | undefined,
+  nowMs: number,
+): RecoveryDecisionData {
+  return json<RecoveryDecisionData>(
+    recovery_story_json(JSON.stringify(device ?? null), consoleStartedAt ?? undefined, nowMs),
+  );
 }
 
 // ── Entry identity decisions ────────────────────────────────────────────────────────────────

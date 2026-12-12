@@ -501,6 +501,34 @@ export function format_span_text(span_ms) {
 }
 
 /**
+ * The recovery line's decision as JSON text: `null` when no gap is proven, else
+ * `{"kind":"restart"|"outage"|"journal","title_ms":N,"source":S,…}` with `away_ms` or `gap_ms`.
+ *
+ * `device_json` is `JSON.stringify` of the fleet row's recovery fields (`null` for no row):
+ * `last_outage`, `last_frame_ms` and `host.{restarts,uptime_s}`. `console_started_at` is
+ * `/health`'s uptime turned into the moment the console process began, absent when that read
+ * failed; `now_ms` is the shell's clock, used only when the row carries no frame moment.
+ * @param {string} device_json
+ * @param {number | null | undefined} console_started_at
+ * @param {number} now_ms
+ * @returns {string}
+ */
+export function recovery_story_json(device_json, console_started_at, now_ms) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(device_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.recovery_story_json(ptr0, len0, !isLikeNone(console_started_at), isLikeNone(console_started_at) ? 0 : console_started_at, now_ms);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The one sentence both surfaces use for a link that came back.
  * @param {number} attempts
  * @param {string} reason
