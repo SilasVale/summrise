@@ -123,6 +123,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::super::capability::{authorize, Refusal};
+    use super::super::{GapEvent, OPS_REPLAY_CAPACITY};
     use super::*;
 
     fn row(seq: u64, device: &str) -> Value {
@@ -158,6 +159,20 @@ mod tests {
             .iter()
             .map(|frame| frame["event"]["seq"].as_u64().unwrap())
             .collect()
+    }
+
+    fn gap(from: u64, to: u64) -> GapEvent {
+        GapEvent {
+            from,
+            to,
+            count: (to - from + 1) as usize,
+            reason: "broadcast_lag",
+            source: "device_journal".to_owned(),
+            boot: None,
+            reread: None,
+            coalesced: 0,
+            prior_reasons: Vec::new(),
+        }
     }
 
     #[tokio::test]
@@ -276,6 +291,172 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn limit_is_clamped_to_one_and_to_the_query_maximum() {
+        let buffer = buffer_with(&[1, 2, 3], "dev-a");
+        // A zero limit is one frame, not an empty pack: paging never stalls on a page of nothing.
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                device: Some("dev-a".to_owned()),
+                limit: Some(0),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame_seqs(&value), vec![1]);
+        assert_eq!(value["count"], 1);
+        assert_eq!(value["more"], true);
+
+        // An oversized limit is the same maximum `/ops/query` honours, never an unbounded pack.
+        let mut oversized = OpsBuffer::new();
+        for seq in 1..=(MAX_QUERY_LIMIT as u64 + 5) {
+            oversized.push(&row(seq, "dev-a"));
+        }
+        let (status, value) = body(answer(
+            &oversized,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                limit: Some(usize::MAX),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame_seqs(&value).len(), MAX_QUERY_LIMIT);
+        assert_eq!(value["count"], MAX_QUERY_LIMIT);
+        assert_eq!(value["more"], true);
+    }
+
+    #[tokio::test]
+    async fn equal_bounds_pack_exactly_one_frame() {
+        let buffer = buffer_with(&[1, 2, 3], "dev-a");
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                from_seq: Some(2),
+                to_seq: Some(2),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame_seqs(&value), vec![2]);
+        assert_eq!(value["more"], false);
+    }
+
+    #[tokio::test]
+    async fn an_open_lower_bound_packs_up_to_to_seq_without_inventing_a_gap() {
+        let buffer = buffer_with(&[1, 2, 3], "dev-a");
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                to_seq: Some(2),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame_seqs(&value), vec![1, 2]);
+        // The boundary gap is a fact about a named lower bound; with none, there is nothing to
+        // call missing before the window.
+        assert_eq!(value["gaps"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unscoped_pack_keeps_every_device_in_buffer_order() {
+        let mut buffer = OpsBuffer::new();
+        buffer.push(&row(1, "dev-a"));
+        buffer.push(&row(1, "dev-b"));
+        buffer.push(&row(2, "dev-a"));
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams::default(),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame_seqs(&value), vec![1, 1, 2]);
+        let devices: Vec<&str> = value["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|frame| frame["event"]["device"].as_str().unwrap())
+            .collect();
+        assert_eq!(devices, vec!["dev-a", "dev-b", "dev-a"]);
+    }
+
+    #[tokio::test]
+    async fn remembered_gaps_ride_along_only_when_they_overlap_the_slice() {
+        let mut buffer = buffer_with(&[1, 2, 3], "dev-a");
+        buffer.push_gap(gap(1, 2));
+        buffer.push_gap(gap(40, 42));
+        let gap_ranges = |value: &Value| -> Vec<(u64, u64)> {
+            value["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|gap| (gap["from"].as_u64().unwrap(), gap["to"].as_u64().unwrap()))
+                .collect()
+        };
+
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                from_seq: Some(2),
+                to_seq: Some(3),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(gap_ranges(&value), vec![(1, 2)]);
+
+        let (_, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams::default(),
+        ))
+        .await;
+        assert_eq!(gap_ranges(&value), vec![(1, 2), (40, 42)]);
+    }
+
+    #[tokio::test]
+    async fn dropped_and_retained_describe_the_buffer_not_the_pack() {
+        let mut buffer = OpsBuffer::new();
+        for seq in 1..=(OPS_REPLAY_CAPACITY as u64 + 1) {
+            buffer.push(&row(seq, "dev-a"));
+        }
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                limit: Some(1),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        // The evicted head is gone, so the pack starts at the oldest retained seq.
+        assert_eq!(frame_seqs(&value), vec![2]);
+        assert_eq!(value["count"], 1);
+        assert_eq!(value["retained"], OPS_REPLAY_CAPACITY);
+        assert_eq!(value["dropped"], 1);
+    }
+
+    #[tokio::test]
     async fn device_scope_never_packs_another_devices_frames() {
         let mut buffer = OpsBuffer::new();
         for seq in 1..=3 {
@@ -344,6 +525,23 @@ mod tests {
         assert_eq!(value["gaps"][0]["from"], 5);
         assert_eq!(value["gaps"][0]["to"], 7);
         assert!(value["gaps"][0]["reread"].as_str().is_some());
+
+        // With no upper bound the boundary gap still stops at the last missing seq, never at the
+        // newest retained one.
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                from_seq: Some(5),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame_seqs(&value), vec![8, 9, 10]);
+        assert_eq!(value["gaps"][0]["from"], 5);
+        assert_eq!(value["gaps"][0]["to"], 7);
     }
 
     #[tokio::test]
@@ -364,6 +562,79 @@ mod tests {
         let (_, value) = body(answer(&buffer, OpsMode::Relay, &full, &params)).await;
         assert_eq!(value["redacted"], false);
         assert_eq!(value["frames"][0]["event"]["args"], "srm_secret");
+    }
+
+    #[tokio::test]
+    async fn a_window_entirely_before_the_buffer_is_the_exact_gap_and_no_frames() {
+        let buffer = buffer_with(&[8, 9, 10], "dev-a");
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                from_seq: Some(2),
+                to_seq: Some(3),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame_seqs(&value), Vec::<u64>::new());
+        assert_eq!(value["count"], 0);
+        assert!(value["last_cursor"].is_null());
+        // The whole named window is missing: the gap is exactly the window, never widened to the
+        // retained rows behind it.
+        assert_eq!(value["gaps"].as_array().unwrap().len(), 1);
+        assert_eq!(value["gaps"][0]["from"], 2);
+        assert_eq!(value["gaps"][0]["to"], 3);
+    }
+
+    #[tokio::test]
+    async fn the_boundary_gap_is_measured_against_the_scoped_stream() {
+        let mut buffer = OpsBuffer::new();
+        buffer.push(&row(5, "dev-b"));
+        buffer.push(&row(8, "dev-a"));
+        buffer.push(&row(9, "dev-a"));
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                device: Some("dev-a".to_owned()),
+                from_seq: Some(6),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame_seqs(&value), vec![8, 9]);
+        // dev-b's seq 5 is not dev-a's stream: the gap stops at dev-a's first retained seq - 1.
+        assert_eq!(value["gaps"][0]["from"], 6);
+        assert_eq!(value["gaps"][0]["to"], 7);
+    }
+
+    #[tokio::test]
+    async fn more_is_false_when_the_slice_exactly_fills_the_limit() {
+        let mut buffer = buffer_with(&[1, 2, 3], "dev-a");
+        buffer.push_gap(gap(40, 42));
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &PackParams {
+                limit: Some(3),
+                ..PackParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame_seqs(&value), vec![1, 2, 3]);
+        // `more` is a strict cut, not "the limit was reached".
+        assert_eq!(value["more"], false);
+        // A gap that sorts after the last frame never moves the paging cursor.
+        assert_eq!(value["last_cursor"], "ops:device_journal:-:b1:dev-a:3");
+        assert_eq!(value["retained"], 3);
+        assert_eq!(value["dropped"], 0);
     }
 
     #[tokio::test]

@@ -43,7 +43,7 @@ const FORWARDS_FILE: &str = "forwards.json";
 /// The device's audit log; a rule's own events land here beside the call records.
 const EVENTS_FILE: &str = "events.jsonl";
 
-/// The same 64 MB the device's audit rotates `events.jsonl` at (`mcp::AUDIT_MAX_BYTES`). Stated
+/// The same 64 MB the device's audit rotates `events.jsonl` at (`mcp/audit.rs`). Stated
 /// here rather than referenced because the audit's constant is private to that module: a rule and
 /// the audit writing one file must agree on the number, and this is the copy that says so.
 pub const EVENTS_MAX_BYTES: u64 = 64 * 1024 * 1024;
