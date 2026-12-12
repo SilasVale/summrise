@@ -291,6 +291,11 @@ export function live_activity_finished_id_json(frame_json: string): string;
 export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
 
 /**
+ * The machine rows the console's window does not already hold, as a JSON array.
+ */
+export function machine_contribution_json(console_json: string, rows_json: string): string;
+
+/**
  * The filter's count beside the window's as JSON text (`null` when every line matches).
  */
 export function match_clause_json(match_json: string): string;
@@ -304,6 +309,11 @@ export function merge_activity_report_json(audit_json: string, live_json: string
  * The merged, capped window as JSON (the shape of `activityMerge.ts`'s `ActivityWindow`).
  */
 export function merge_activity_window_json(audit_json: string, live_json: string, limit: number): string;
+
+/**
+ * The merged window as a JSON array, or `null` when nothing contributed.
+ */
+export function merge_machine_rows_json(console_json: string, rows_json: string): string;
 
 /**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
@@ -580,9 +590,11 @@ export interface InitOutput {
     readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
     readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
     readonly live_activity_running_not_outlived: (a: number, b: number) => number;
+    readonly machine_contribution_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly match_clause_json: (a: number, b: number) => [number, number];
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly merge_machine_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;

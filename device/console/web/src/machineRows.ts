@@ -1,5 +1,6 @@
 import type { AuditLine, MachineReadAnswer, MachineRow } from "./api";
 import { callSentence } from "./liveActivity";
+import { machineContributionDecision, mergeMachineRowsDecision } from "./logic";
 
 /**
  * **THE MACHINE'S OWN RECORD ON THE PAGE (round 8).**
@@ -169,17 +170,6 @@ export function machineRowLines(
 }
 
 /**
- * The key the live merge uses for a row with no trace: `ts-tool-status`.
- *
- * It is only a fallback. Two records' clocks are not the same clock, so a proxied call's two rows
- * rarely land on the same millisecond; the trace is the join key that actually works, and this key
- * catches the rows written before the trace existed.
- */
-function fallbackKey(line: AuditLine): string {
-  return `${line.ts_ms}-${line.tool ?? ""}-${line.status}`;
-}
-
-/**
  * The console's rows and the machine's, with the same call drawn once.
  *
  * The console's row always wins when both records hold a call: it is the richer one, and it is the
@@ -197,43 +187,16 @@ export function machineContribution(
   consoleLines: AuditLine[],
   machineRows: readonly AuditLine[]
 ): AuditLine[] {
-  if (machineRows.length === 0) return [];
-  // **ONLY AN UNTRACED CONSOLE ROW CAN MATCH ON THE COMPOSITE KEY.** If both records carry a trace,
-  // the trace is the join — two different traces name two different calls, whatever their clocks or
-  // tools say. The composite key is the fallback for the half that has no trace to offer, so it is
-  // kept for the console rows that wrote none, and for every console row when the machine's row is
-  // the one without one.
-  const traces = new Set<string>();
-  const untracedConsoleKeys = new Set<string>();
-  const everyConsoleKey = new Set<string>();
-  for (const line of consoleLines) {
-    const traced = line.kind === "mcp" && typeof line.trace === "string" && line.trace !== "";
-    if (traced) traces.add(line.trace as string);
-    everyConsoleKey.add(fallbackKey(line));
-    if (!traced) untracedConsoleKeys.add(fallbackKey(line));
-  }
-  return machineRows.filter((row) => {
-    const traced = typeof row.trace === "string" && row.trace !== "";
-    if (!traced) return !everyConsoleKey.has(fallbackKey(row));
-    // **THE TRACE IS THE JOIN, NOT THE CLOCK.** Both records write one `trace.call` for a proxied
-    // call; comparing the machine's `ts` with the console's would be comparing two clocks.
-    if (traces.has(row.trace as string)) return false;
-    return !untracedConsoleKeys.has(fallbackKey(row));
-  });
+  return machineContributionDecision(consoleLines, machineRows);
 }
 
 export function mergeMachineRows(
   consoleLines: AuditLine[],
   machineRows: readonly AuditLine[]
 ): AuditLine[] {
-  if (machineRows.length === 0) return consoleLines;
-  // The merge's own filter, named so the header can count the same set: see `machineContribution`.
-  const contributed = machineContribution(consoleLines, machineRows);
-  if (contributed.length === 0) return consoleLines;
-  const merged = [...consoleLines, ...contributed];
-  // Stable, so rows that share a millisecond keep the order the console drew them in. The days are
-  // composed by walking this list; an out-of-order row would open a second day heading.
-  return merged.sort((left, right) => right.ts_ms - left.ts_ms);
+  const merged = mergeMachineRowsDecision(consoleLines, machineRows);
+  // Nothing was added: the console's own array is kept, as its identity is what callers had.
+  return merged === null ? consoleLines : merged;
 }
 
 /** The footer's counts, from the read and how many of its rows the merge kept. */

@@ -101,6 +101,8 @@ import init, {
   hub_window_sentence,
   match_clause_json,
   window_loading_sentence,
+  machine_contribution_json,
+  merge_machine_rows_json,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -477,6 +479,32 @@ export function hubWindowSentenceDecision(counts: HubWindowCountsData): string {
 /** The line shown while a scope change's window is being read. */
 export function windowLoadingSentenceDecision(machine: string | null): string {
   return window_loading_sentence(machine ?? undefined);
+}
+
+// ── Machine rows decisions ───────────────────────────────────────────────────────────────────
+//
+// The Rust side decides which of the machine's journal rows the console's window does not
+// already hold, and the merged newest-first order; this seam parses its JSON. `machineRows.ts`
+// keeps the public signature and the console array's identity when nothing was added.
+
+/** The machine rows the console's window does not already hold. */
+export function machineContributionDecision<T>(
+  consoleLines: readonly T[],
+  machineRows: readonly T[],
+): T[] {
+  return json<T[]>(
+    machine_contribution_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)),
+  );
+}
+
+/** The merged window, or `null` when nothing contributed (the shell keeps the console's array). */
+export function mergeMachineRowsDecision<T>(
+  consoleLines: readonly T[],
+  machineRows: readonly T[],
+): T[] | null {
+  return json<T[] | null>(
+    merge_machine_rows_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)),
+  );
 }
 
 // ── Join marks decisions ──────────────────────────────────────────────────────────────────

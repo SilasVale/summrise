@@ -1811,6 +1811,103 @@ pub fn window_loading_sentence(machine: Option<String>) -> String {
     window_loading_sentence_value(machine.as_deref())
 }
 
+// ── The machine's own rows (the merge decisions of machineRows.ts) ──────────────────────────
+//
+// A CALL THE CONSOLE PROXIED IS WRITTEN TWICE, and a call the console never saw is written only in
+// the machine's journal. The page draws the console's window and adds the journal rows the console
+// does not already hold: the console's row is the richer one and always wins a duplicate. This
+// family decides which machine rows contribute and the merged newest-first order;
+// `machineRows.ts` keeps the public signature (and the console array's identity when nothing was
+// added).
+
+/// The machine rows this window does not already hold.
+///
+/// **ONLY AN UNTRACED CONSOLE ROW CAN MATCH ON THE COMPOSITE KEY.** If both records carry a trace,
+/// the trace is the join: two different traces name two different calls, whatever their clocks or
+/// tools say. The composite key is the fallback for the half that has no trace to offer.
+fn machine_contribution(console_lines: &[Value], machine_rows: &[Value]) -> Vec<Value> {
+    if machine_rows.is_empty() {
+        return Vec::new();
+    }
+    let mut traces: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut untraced_console_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut every_console_key: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in console_lines {
+        let trace = line_field(line, "trace").filter(|trace| !trace.is_empty());
+        let traced = line_field(line, "kind") == Some("mcp") && trace.is_some();
+        if let (true, Some(trace)) = (traced, trace) {
+            traces.insert(trace.to_string());
+        }
+        let key = activity_key(line);
+        every_console_key.insert(key.clone());
+        if !traced {
+            untraced_console_keys.insert(key);
+        }
+    }
+    machine_rows
+        .iter()
+        .filter(|row| {
+            let trace = line_field(row, "trace").filter(|trace| !trace.is_empty());
+            let Some(trace) = trace else {
+                return !every_console_key.contains(&activity_key(row));
+            };
+            if traces.contains(trace) {
+                return false;
+            }
+            !untraced_console_keys.contains(&activity_key(row))
+        })
+        .cloned()
+        .collect()
+}
+
+/// JS's `sort((left, right) => right.ts_ms - left.ts_ms)`: a NaN difference is a tie, and the
+/// sort is stable, so rows sharing a millisecond keep the order they were drawn in.
+fn compare_newest_first(left: &Value, right: &Value) -> std::cmp::Ordering {
+    let diff = number_field(right, "ts_ms") - number_field(left, "ts_ms");
+    if diff.is_nan() || diff == 0.0 {
+        std::cmp::Ordering::Equal
+    } else if diff < 0.0 {
+        std::cmp::Ordering::Less
+    } else {
+        std::cmp::Ordering::Greater
+    }
+}
+
+/// The console's window with the machine's contribution merged in, newest first; `None` when
+/// nothing contributed (so the shell keeps the console's own array).
+fn merge_machine_rows(console_lines: &[Value], machine_rows: &[Value]) -> Option<Vec<Value>> {
+    if machine_rows.is_empty() {
+        return None;
+    }
+    let contributed = machine_contribution(console_lines, machine_rows);
+    if contributed.is_empty() {
+        return None;
+    }
+    let mut merged: Vec<Value> = console_lines
+        .iter()
+        .chain(contributed.iter())
+        .cloned()
+        .collect();
+    merged.sort_by(compare_newest_first);
+    Some(merged)
+}
+
+/// The machine rows the console's window does not already hold, as a JSON array.
+#[wasm_bindgen]
+pub fn machine_contribution_json(console_json: &str, rows_json: &str) -> String {
+    let console = parse_line_array(console_json);
+    let rows = parse_line_array(rows_json);
+    to_json_string(&json!(machine_contribution(&console, &rows)))
+}
+
+/// The merged window as a JSON array, or `null` when nothing contributed.
+#[wasm_bindgen]
+pub fn merge_machine_rows_json(console_json: &str, rows_json: &str) -> String {
+    let console = parse_line_array(console_json);
+    let rows = parse_line_array(rows_json);
+    to_json_string(&json!(merge_machine_rows(&console, &rows)))
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -7085,6 +7182,102 @@ mod tests {
         assert_eq!(
             cap_sentence(1000.0, None, "capped", "not json", "not json"),
             cap_sentence_value(1000.0, None, "capped", &Value::Null, &Value::Null)
+        );
+    }
+
+    // ── The machine's own rows ───────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`machineRowsWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    fn console_row(ts_ms: f64, tool: &str, trace: Option<&str>) -> Value {
+        match trace {
+            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "tool": tool, "status": 200, "trace": trace }),
+            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "tool": tool, "status": 200 }),
+        }
+    }
+
+    fn machine_row(ts_ms: f64, tool: &str, trace: Option<&str>) -> Value {
+        match trace {
+            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "tool": tool, "status": 200, "trace": trace, "machine_seq": 9, "door": "panel" }),
+            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "tool": tool, "status": 200, "machine_seq": 9, "door": "panel" }),
+        }
+    }
+
+    #[test]
+    fn machine_contribution_keeps_what_the_console_does_not_hold() {
+        // A machine-only call: different trace.
+        let console = vec![console_row(5.0, "files.read", Some("console-1"))];
+        let rows = vec![machine_row(3.0, "screen.capture", Some("machine-9"))];
+        assert_eq!(machine_contribution(&console, &rows), rows);
+
+        // The machine's copy of a proxied call: same trace.
+        let copy = machine_row(6.0, "files.read", Some("console-1"));
+        assert!(machine_contribution(&console, &[copy]).is_empty());
+
+        // Two different traces name two different calls, whatever the clocks say.
+        let machine_call = machine_row(5.0, "files.read", Some("machine-1"));
+        assert_eq!(
+            machine_contribution(&console, &[machine_call.clone()]),
+            vec![machine_call]
+        );
+
+        // A machine row with no trace against a traced console row on the same key.
+        let untraced_copy = machine_row(5.0, "files.read", None);
+        assert!(machine_contribution(&console, &[untraced_copy]).is_empty());
+
+        // Only the machine's row carries a trace: the composite key is the fallback.
+        let untraced_console = vec![console_row(5.0, "files.read", None)];
+        let traced_copy = machine_row(5.0, "files.read", Some("machine-8"));
+        assert!(machine_contribution(&untraced_console, &[traced_copy]).is_empty());
+
+        // A row written before traces: the composite key catches it.
+        let untraced_copy = machine_row(5.0, "files.read", None);
+        assert!(machine_contribution(&untraced_console, &[untraced_copy]).is_empty());
+
+        // No machine rows, no contribution.
+        assert!(machine_contribution(&console, &[]).is_empty());
+    }
+
+    #[test]
+    fn machine_rows_merge_newest_first_and_only_when_something_was_added() {
+        let newer = console_row(3_000.0, "b", Some("c-2"));
+        let older = machine_row(1_000.0, "a", Some("m-1"));
+        let middle = machine_row(2_000.0, "c", Some("m-2"));
+        let merged = merge_machine_rows(&[newer], &[older, middle]).unwrap();
+        let moments: Vec<f64> = merged
+            .iter()
+            .map(|line| line["ts_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(moments, vec![3_000.0, 2_000.0, 1_000.0]);
+
+        // Nothing added: None, so the shell keeps the console's own array.
+        assert_eq!(merge_machine_rows(&[console_row(5.0, "a", Some("c"))], &[]), None);
+        assert_eq!(
+            merge_machine_rows(
+                &[console_row(5.0, "a", Some("c"))],
+                &[machine_row(5.0, "a", Some("c"))]
+            ),
+            None
+        );
+
+        // A NaN moment is a tie, and the stable sort keeps the drawn order.
+        let nan = json!({ "ts_ms": null, "kind": "mcp", "tool": "z", "status": 200, "trace": "z" });
+        let merged = merge_machine_rows(&[console_row(10.0, "a", Some("a"))], &[nan]).unwrap();
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0]["tool"], json!("a"));
+    }
+
+    #[test]
+    fn machine_rows_json_boundaries_fail_closed() {
+        assert_eq!(machine_contribution_json("not json", "not json"), "[]");
+        assert_eq!(merge_machine_rows_json("not json", "not json"), "null");
+        assert_eq!(
+            merge_machine_rows_json(
+                &json!([console_row(5.0, "a", Some("c"))]).to_string(),
+                &json!([machine_row(3.0, "b", Some("m"))]).to_string()
+            ),
+            json!([console_row(5.0, "a", Some("c")), machine_row(3.0, "b", Some("m"))]).to_string()
         );
     }
 
