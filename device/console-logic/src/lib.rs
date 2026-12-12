@@ -4954,6 +4954,322 @@ pub fn versions_release_target_json(devices_json: &str, installer_json: &str) ->
     ))
 }
 
+// ── Machine rows (machineRows.ts) ──────────────────────────────────────────────────────────
+//
+// The shell resolves `Date.parse(row.ts)` and `Date.now()` (the platform's clock); these
+// functions decide everything else: which summary rows are drawable, what they read like, and
+// how the console's record and the machine's merge.
+
+/// The doors that prove the console never proxied a call.
+fn machine_device_door(door: &str) -> bool {
+    matches!(door, "panel" | "mesh" | "loopback")
+}
+
+/// The key the live merge uses for a row with no trace (`fallbackKey`).
+fn machine_fallback_key(line: &Value) -> String {
+    format!(
+        "{}-{}-{}",
+        js_value_string(line.get("ts_ms")),
+        js_or_empty(line.get("tool")),
+        js_value_string(line.get("status")),
+    )
+}
+
+/// A call row as the timeline draws it (`callRow`); `ts_ms` is the shell's parsed moment.
+fn machine_call_row(row: &Value, device_id: &str, device_name: &str, ts_ms: f64) -> Value {
+    let ok = matches!(row.get("ok"), Some(Value::Bool(true)));
+    let ty = match str_field(row, "type") {
+        Some(ty @ ("call.finished" | "call.denied")) => ty,
+        _ => return Value::Null,
+    };
+    let Some(tool) = str_field(row, "tool").filter(|tool| !tool.is_empty()) else {
+        return Value::Null;
+    };
+    // A door the console does not own, or no door at all: the row cannot prove the console never
+    // had it, and drawing it would guess at the one fact it exists to state.
+    let door = match row.get("door") {
+        Some(Value::String(door)) => door.as_str(),
+        _ => "",
+    };
+    if !machine_device_door(door) {
+        return Value::Null;
+    }
+    let mut line = Map::new();
+    line.insert("ts_ms".to_string(), num_value(ts_ms));
+    line.insert("kind".to_string(), json!("mcp"));
+    line.insert("status".to_string(), num_value(if ok { 200.0 } else { 424.0 }));
+    line.insert("ok".to_string(), Value::Bool(ok));
+    line.insert("device_id".to_string(), json!(device_id));
+    line.insert("tool".to_string(), json!(tool));
+    if let Some(trace) = str_field(row, "trace").filter(|trace| !trace.is_empty()) {
+        line.insert("trace".to_string(), json!(trace));
+    }
+    if !door.is_empty() {
+        line.insert("door".to_string(), json!(door));
+    }
+    if let Some(seq) = row.get("seq") {
+        line.insert("machine_seq".to_string(), seq.clone());
+    }
+    // The same function the live rows use: one call reads one way whichever record drew it.
+    line.insert(
+        "sentence".to_string(),
+        json!(live_call_sentence(
+            device_name,
+            ty,
+            tool,
+            str_field(row, "reason")
+        )),
+    );
+    Value::Object(line)
+}
+
+/// The drawable rows of summary pairs (`machineRowLines`); each item is `{row, tsMs}` where
+/// `tsMs` is the shell's `Date.parse` or `null` when it is not a moment.
+fn machine_row_lines(pairs: &Value, device_id: &str, device_name: &str, now_ms: f64) -> Value {
+    let mut lines = Vec::new();
+    for pair in pairs.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let row = pair.get("row").unwrap_or(&Value::Null);
+        // The machine's clock, or this page's when the row's time cannot be read.
+        let ts_ms = pair
+            .get("tsMs")
+            .and_then(Value::as_f64)
+            .filter(|ts| ts.is_finite())
+            .unwrap_or(now_ms);
+        let line = machine_call_row(row, device_id, device_name, ts_ms);
+        if !line.is_null() {
+            lines.push(line);
+        }
+    }
+    Value::Array(lines)
+}
+
+/// The machine's window as rows (`machineCallRows`), where the answer's rows arrive as pairs.
+fn machine_call_rows(
+    answer: &Value,
+    pairs: &Value,
+    device_id: &str,
+    device_name: &str,
+    now_ms: f64,
+) -> Value {
+    if answer.is_null() || js_truthy(answer.get("unknown")) || !js_truthy(answer.get("journal")) {
+        return json!([]);
+    }
+    machine_row_lines(pairs, device_id, device_name, now_ms)
+}
+
+/// The machine rows this window does not already hold (`machineContribution`). The console's row
+/// always wins a duplicate: by `trace.call` when both have one, by the composite key otherwise.
+fn machine_contribution(console_lines: &Value, machine_rows: &Value) -> Vec<Value> {
+    let console_lines = console_lines.as_array().map(Vec::as_slice).unwrap_or_default();
+    let machine_rows = machine_rows.as_array().map(Vec::as_slice).unwrap_or_default();
+    if machine_rows.is_empty() {
+        return Vec::new();
+    }
+    let mut traces: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut untraced_console_keys: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut every_console_key: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in console_lines {
+        let traced = str_field(line, "kind") == Some("mcp")
+            && str_field(line, "trace").is_some_and(|trace| !trace.is_empty());
+        if traced {
+            if let Some(trace) = str_field(line, "trace") {
+                traces.insert(trace.to_string());
+            }
+        }
+        let key = machine_fallback_key(line);
+        if !traced {
+            untraced_console_keys.insert(key.clone());
+        }
+        every_console_key.insert(key);
+    }
+    machine_rows
+        .iter()
+        .filter(|row| match str_field(row, "trace").filter(|trace| !trace.is_empty()) {
+            None => !every_console_key.contains(&machine_fallback_key(row)),
+            Some(trace) => {
+                if traces.contains(trace) {
+                    return false;
+                }
+                !untraced_console_keys.contains(&machine_fallback_key(row))
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+/// The console's rows and the machine's, with the same call drawn once (`mergeMachineRows`).
+fn merge_machine_rows(console_lines: &Value, machine_rows: &Value) -> Value {
+    let console_rows: Vec<Value> = console_lines.as_array().cloned().unwrap_or_default();
+    let machine_rows_arr: Vec<Value> = machine_rows.as_array().cloned().unwrap_or_default();
+    if machine_rows_arr.is_empty() {
+        return Value::Array(console_rows);
+    }
+    let contributed = machine_contribution(console_lines, machine_rows);
+    if contributed.is_empty() {
+        return Value::Array(console_rows);
+    }
+    let mut merged: Vec<Value> = console_rows.into_iter().chain(contributed).collect();
+    // Stable, so rows that share a millisecond keep the order the console drew them in.
+    merged.sort_by(|left, right| {
+        match right
+            .get("ts_ms")
+            .and_then(Value::as_f64)
+            .partial_cmp(&left.get("ts_ms").and_then(Value::as_f64))
+        {
+            Some(order) => order,
+            None => std::cmp::Ordering::Equal,
+        }
+    });
+    Value::Array(merged)
+}
+
+/// The footer's counts, from the read and how many of its rows the merge kept (`machineCounts`).
+fn machine_counts(read: &Value, contributed: f64) -> Value {
+    let answer = read.get("answer").unwrap_or(&Value::Null);
+    let unknown = matches!(answer.get("unknown"), Some(Value::Bool(true)));
+    let journal = str_field(read, "state") == Some("read")
+        && !answer.is_null()
+        && js_truthy(answer.get("journal"))
+        && !js_truthy(answer.get("unknown"));
+    let mut counts = Map::new();
+    counts.insert("contributed".to_string(), num_value(contributed));
+    if let Some(state) = read.get("state") {
+        counts.insert("state".to_string(), state.clone());
+    }
+    counts.insert("unknown".to_string(), Value::Bool(unknown));
+    counts.insert("journal".to_string(), Value::Bool(journal));
+    if let Some(error) = read.get("error") {
+        counts.insert("error".to_string(), error.clone());
+    }
+    for (key, field) in [
+        ("more", "more"),
+        ("paged", "paged"),
+        ("readingOlder", "readingOlder"),
+    ] {
+        counts.insert(
+            key.to_string(),
+            Value::Bool(matches!(read.get(field), Some(Value::Bool(true)))),
+        );
+    }
+    counts.insert(
+        "olderError".to_string(),
+        read.get("olderError").cloned().unwrap_or(Value::Null),
+    );
+    Value::Object(counts)
+}
+
+/// The line under the timeline, or `null` when there is nothing to say (`machineSentence`).
+fn machine_sentence(counts: &Value) -> Value {
+    if str_field(counts, "state") == Some("failed") {
+        let reason = match counts.get("error") {
+            Some(Value::String(error)) => error.clone(),
+            Some(Value::Null) | None => "the console could not read it".to_string(),
+            other => js_value_string(other),
+        };
+        let reason = reason.strip_suffix('.').unwrap_or(&reason);
+        return json!(format!("The machine's own journal was not read: {reason}."));
+    }
+    if js_truthy(counts.get("unknown")) {
+        return json!("The machine's own journal was not read: this machine does not offer it.");
+    }
+    let contributed_value = counts.get("contributed");
+    let contributed = contributed_value.and_then(Value::as_f64).unwrap_or(f64::NAN);
+    if contributed <= 0.0 {
+        return Value::Null;
+    }
+    let verb = if contributed == 1.0 { "is" } else { "are" };
+    json!(format!(
+        "{} of these calls {verb} on the machine's record, not this console's.",
+        js_value_string(contributed_value)
+    ))
+}
+
+/// What the opened record says about a row only the machine holds (`machineRecordSentence`).
+fn machine_record_sentence(row: &Value) -> Value {
+    if !matches!(row.get("machine_seq"), Some(Value::Number(_))) || row.get("door").is_none() {
+        return Value::Null;
+    }
+    let base = "This call is only in the machine's own journal; the console never proxied it.";
+    match row.get("door") {
+        Some(Value::String(door)) if !door.is_empty() => {
+            json!(format!("{base} It arrived through the {door}."))
+        }
+        _ => json!(base),
+    }
+}
+
+/// The machine's window as timeline rows (`machineCallRows`), from the answer JSON (its rows as
+/// `{row, tsMs}` pairs), the two ids and the shell's clock.
+#[wasm_bindgen]
+pub fn machine_call_rows_json(
+    answer_json: &str,
+    pairs_json: &str,
+    device_id: &str,
+    device_name: &str,
+    now_ms: f64,
+) -> String {
+    to_json_string(&machine_call_rows(
+        &parse_json_or_null(answer_json),
+        &parse_json_or_null(pairs_json),
+        device_id,
+        device_name,
+        now_ms,
+    ))
+}
+
+/// The drawable rows of summary pairs (`machineRowLines`), from the pairs JSON and the two ids.
+#[wasm_bindgen]
+pub fn machine_row_lines_json(
+    pairs_json: &str,
+    device_id: &str,
+    device_name: &str,
+    now_ms: f64,
+) -> String {
+    to_json_string(&machine_row_lines(
+        &parse_json_or_null(pairs_json),
+        device_id,
+        device_name,
+        now_ms,
+    ))
+}
+
+/// The machine rows this window does not already hold (`machineContribution`).
+#[wasm_bindgen]
+pub fn machine_contribution_json(console_lines_json: &str, machine_rows_json: &str) -> String {
+    to_json_string(&Value::Array(machine_contribution(
+        &parse_json_or_null(console_lines_json),
+        &parse_json_or_null(machine_rows_json),
+    )))
+}
+
+/// The console's rows and the machine's, one newest-first list (`mergeMachineRows`).
+#[wasm_bindgen]
+pub fn machine_merge_rows_json(console_lines_json: &str, machine_rows_json: &str) -> String {
+    to_json_string(&merge_machine_rows(
+        &parse_json_or_null(console_lines_json),
+        &parse_json_or_null(machine_rows_json),
+    ))
+}
+
+/// The footer's counts (`machineCounts`), from the read JSON and the merged contribution count.
+#[wasm_bindgen]
+pub fn machine_counts_json(read_json: &str, contributed: f64) -> String {
+    to_json_string(&machine_counts(&parse_json_or_null(read_json), contributed))
+}
+
+/// The line under the timeline (`machineSentence`), from the counts JSON.
+#[wasm_bindgen]
+pub fn machine_sentence_json(counts_json: &str) -> String {
+    to_json_string(&machine_sentence(&parse_json_or_null(counts_json)))
+}
+
+/// What the opened record says about a machine-only row (`machineRecordSentence`).
+#[wasm_bindgen]
+pub fn machine_record_sentence_json(row_json: &str) -> String {
+    to_json_string(&machine_record_sentence(&parse_json_or_null(row_json)))
+}
+
 // ── Principal canonical bytes (the pure half of principal.ts) ─────────────────────────────────
 //
 // The TypeScript shell stringifies the typed claims/proof/value (the same JSON-text seam as
@@ -9101,6 +9417,145 @@ mod tests {
                 r#"{"available":false,"version":"0.3.292"}"#
             ),
             json!({"version":"0.3.290","from":"fleet"})
+        );
+    }
+
+    fn machine_json(text: &str) -> Value {
+        serde_json::from_str(text).expect("test machine value is JSON")
+    }
+
+    #[test]
+    fn machine_rows_draw_only_outcome_rows_from_foreign_doors() {
+        let pairs = machine_json(
+            r#"[
+              {"row":{"seq":1,"ts":"2026-01-01T00:00:00Z","type":"call.finished","tool":"files.read","ok":true,"door":"panel"},"tsMs":1000},
+              {"row":{"seq":2,"ts":"x","type":"call.denied","tool":"runs.exec","ok":false,"door":"mesh","reason":"nope"},"tsMs":null},
+              {"row":{"seq":3,"ts":"x","type":"call.started","tool":"files.read","door":"panel"},"tsMs":1000},
+              {"row":{"seq":4,"ts":"x","type":"call.finished","tool":"files.read","door":"console"},"tsMs":1000},
+              {"row":{"seq":5,"ts":"x","type":"call.finished","tool":"files.read"},"tsMs":1000},
+              {"row":{"seq":6,"ts":"x","type":"call.finished","door":"panel"},"tsMs":1000}
+            ]"#,
+        );
+        let lines = machine_row_lines(&pairs, "dev", "Machine", 5000.0);
+        let lines = lines.as_array().expect("rows");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["ts_ms"].as_f64(), Some(1000.0));
+        assert_eq!(lines[0]["status"].as_f64(), Some(200.0));
+        assert_eq!(lines[0]["machine_seq"], json!(1));
+        assert_eq!(lines[0]["door"], json!("panel"));
+        assert_eq!(lines[0]["device_id"], json!("dev"));
+        // An unreadable moment falls back to this page's clock, never to a guessed one.
+        assert_eq!(lines[1]["ts_ms"].as_f64(), Some(5000.0));
+        assert_eq!(lines[1]["status"].as_f64(), Some(424.0));
+        assert_eq!(
+            lines[1]["sentence"],
+            json!(live_call_sentence(
+                "Machine",
+                "call.denied",
+                "runs.exec",
+                Some("nope")
+            ))
+        );
+    }
+
+    #[test]
+    fn machine_merge_keeps_the_consoles_row_and_orders_the_rest() {
+        let console = machine_json(
+            r#"[
+              {"ts_ms":300,"kind":"mcp","tool":"a","status":200,"trace":"t1"},
+              {"ts_ms":100,"kind":"mcp","tool":"b","status":200}
+            ]"#,
+        );
+        let machine = machine_json(
+            r#"[
+              {"ts_ms":300,"tool":"a","status":200,"trace":"t1"},
+              {"ts_ms":100,"tool":"b","status":200},
+              {"ts_ms":200,"tool":"c","status":200},
+              {"ts_ms":50,"tool":"d","status":200}
+            ]"#,
+        );
+        // The trace joins the proxied call; the composite key catches the untraced half.
+        let contributed = machine_contribution(&console, &machine);
+        assert_eq!(contributed.len(), 2);
+        let merged = merge_machine_rows(&console, &machine);
+        let merged = merged.as_array().expect("merged");
+        let moments: Vec<f64> = merged
+            .iter()
+            .map(|line| line["ts_ms"].as_f64().expect("moment"))
+            .collect();
+        assert_eq!(moments, vec![300.0, 200.0, 100.0, 50.0]);
+        // Nothing to add: the console's own list comes back as it was.
+        assert_eq!(
+            merge_machine_rows(&console, &json!([])),
+            Value::Array(console.as_array().unwrap().clone())
+        );
+    }
+
+    #[test]
+    fn machine_counts_and_sentence_state_what_was_read() {
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"failed","error":"boom.","answer":null}"#),
+            0.0,
+        );
+        assert_eq!(counts["journal"], json!(false));
+        assert_eq!(counts["unknown"], json!(false));
+        assert_eq!(
+            machine_sentence(&counts),
+            json!("The machine's own journal was not read: boom.")
+        );
+        // An answer that names no journal is not a record the page read.
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"read","answer":{"journal":true,"unknown":true}}"#),
+            0.0,
+        );
+        assert_eq!(counts["journal"], json!(false));
+        assert_eq!(
+            machine_sentence(&counts),
+            json!("The machine's own journal was not read: this machine does not offer it.")
+        );
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"read","answer":{"journal":true,"unknown":false}}"#),
+            2.0,
+        );
+        assert_eq!(counts["journal"], json!(true));
+        assert_eq!(
+            machine_sentence(&counts),
+            json!("2 of these calls are on the machine's record, not this console's.")
+        );
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"read","answer":{"journal":true}}"#),
+            1.0,
+        );
+        assert_eq!(
+            machine_sentence(&counts),
+            json!("1 of these calls is on the machine's record, not this console's.")
+        );
+        // Nothing to say when the console's own record already holds the calls.
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"read","answer":{"journal":true}}"#),
+            0.0,
+        );
+        assert_eq!(machine_sentence(&counts), Value::Null);
+    }
+
+    #[test]
+    fn machine_record_sentence_explains_the_missing_console_line() {
+        assert_eq!(
+            machine_record_sentence(&machine_json(r#"{"machine_seq":3,"door":"panel"}"#)),
+            json!("This call is only in the machine's own journal; the console never proxied it. It arrived through the panel.")
+        );
+        // An audit row that now carries a machine_seq is still the console's row.
+        assert_eq!(
+            machine_record_sentence(&machine_json(r#"{"machine_seq":3}"#)),
+            Value::Null
+        );
+        assert_eq!(
+            machine_record_sentence(&machine_json(r#"{"machine_seq":3,"door":null}"#)),
+            json!("This call is only in the machine's own journal; the console never proxied it.")
+        );
+        assert_eq!(
+            machine_record_sentence(&machine_json(r#"{"door":"panel"}"#)),
+            Value::Null
         );
     }
 }

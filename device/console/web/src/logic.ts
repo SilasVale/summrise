@@ -29,6 +29,13 @@ import init, {
   live_activity_dropped_count_json,
   live_activity_finished_id_json,
   live_activity_running_not_outlived,
+  machine_call_rows_json,
+  machine_contribution_json,
+  machine_counts_json,
+  machine_merge_rows_json,
+  machine_record_sentence_json,
+  machine_row_lines_json,
+  machine_sentence_json,
   session_activity_actor_json,
   session_activity_derive_json,
   session_activity_holder_label_json,
@@ -1422,4 +1429,80 @@ export function versionsReleaseTarget(
   return json<ReleaseData | null>(
     versions_release_target_json(frameJson(devices), frameJson(installer)),
   );
+}
+
+/** One machine summary prepared for the seam: the row, and its parsed moment or null. */
+export interface MachineRowPairData {
+  row: unknown;
+  /** `Date.parse(row.ts)` when finite; the shell owns that platform conversion. */
+  tsMs: number | null;
+}
+
+/** The footer's counts (structural copy of machineRows' `MachineCounts`). */
+export interface MachineCountsData {
+  contributed: number;
+  state: "idle" | "reading" | "read" | "failed";
+  unknown: boolean;
+  more: boolean;
+  paged: boolean;
+  readingOlder: boolean;
+  olderError: string | null;
+  journal: boolean;
+  error: string | null;
+}
+
+/** The machine's window as timeline rows, when the answer offers a journal. */
+export function machineCallRowsDecision<T>(
+  answer: unknown,
+  pairs: readonly MachineRowPairData[],
+  deviceId: string,
+  deviceName: string,
+  nowMs: number,
+): T[] {
+  return json<T[]>(
+    machine_call_rows_json(frameJson(answer), frameJson(pairs), deviceId, deviceName, nowMs),
+  );
+}
+
+/** The drawable rows of summary pairs, in the order given. */
+export function machineRowLinesDecision<T>(
+  pairs: readonly MachineRowPairData[],
+  deviceId: string,
+  deviceName: string,
+  nowMs: number,
+): T[] {
+  return json<T[]>(machine_row_lines_json(frameJson(pairs), deviceId, deviceName, nowMs));
+}
+
+/** The machine rows this window does not already hold. */
+export function machineContributionDecision<T>(
+  consoleLines: readonly T[],
+  machineRows: readonly T[],
+): T[] {
+  return json<T[]>(
+    machine_contribution_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)),
+  );
+}
+
+/** The console's rows and the machine's, one newest-first list. */
+export function machineMergeRowsDecision<T>(
+  consoleLines: readonly T[],
+  machineRows: readonly T[],
+): T[] {
+  return json<T[]>(machine_merge_rows_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)));
+}
+
+/** The footer's counts from the read and the merged contribution. */
+export function machineCountsDecision(read: unknown, contributed: number): MachineCountsData {
+  return json<MachineCountsData>(machine_counts_json(frameJson(read), contributed));
+}
+
+/** The line under the timeline, or null when there is nothing to say. */
+export function machineSentenceDecision(counts: unknown): string | null {
+  return json<string | null>(machine_sentence_json(frameJson(counts)));
+}
+
+/** What the opened record says about a machine-only row, or null for any other row. */
+export function machineRecordSentenceDecision(row: unknown): string | null {
+  return json<string | null>(machine_record_sentence_json(frameJson(row)));
 }
