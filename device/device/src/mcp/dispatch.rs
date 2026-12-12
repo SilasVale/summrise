@@ -19,8 +19,8 @@ use summrise_core::{
 use super::record_authorize_call;
 use super::{
     alias_target, close_browser_session_on_end, end_line_facts, jsonrpc_error, jsonrpc_result,
-    row_kind_name, summarize_args, token_id_of, Answer, Call, CallFailure, Caller, DeviceServer,
-    ToolError,
+    row_kind_name, summarize_args, token_id_of, Answer, Arrival, Call, CallFailure, Caller,
+    DeviceServer, ToolError,
 };
 
 impl DeviceServer {
@@ -164,15 +164,7 @@ impl DeviceServer {
         mut arguments: Map<String, Value>,
         caller: Caller<'_>,
     ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
-        // **A STABLE ALIAS IS THE SAME TOOL.** A harness registers a dotted MCP name under a
-        // normalized name plus a hash (`runs_exec_<12 hex>`); the underscore form is advertised
-        // beside it, and this is where it becomes the registry's own name. An exact name always
-        // wins, and an unknown name is left alone so the ordinary unknown-tool refusal answers it.
-        let name = if self.plugins.destructive(name).is_some() {
-            name
-        } else {
-            alias_target(name).unwrap_or(name)
-        };
+        let name = self.resolve_tool_name(name);
         let now_ms = crate::http::now_ms();
         let id = self.next_call_id();
         let arrival = caller.arrival();
@@ -282,85 +274,8 @@ impl DeviceServer {
             },
         };
 
-        // The policy grant is built here, beside the `Ctx` that borrows it, so the signed wire type
-        // is never mistaken for the decision's narrow view of it.
-        let policy = match caller {
-            Caller::Owner => None,
-            Caller::Granted { grant, .. } => Some(summrise_core::Grant::from(grant)),
-            // The token record is the permission; the device's view of it is the same `Grant` shape
-            // `authorize` already reads, without a signature to verify because the console's
-            // authenticated channel carried it. The expiry is the console's to enforce: a token has
-            // no console-side frame deadline, and the device has no clock for it.
-            Caller::Console {
-                scopes,
-                allow_destructive,
-                ..
-            } => Some(summrise_core::Grant {
-                tool_patterns: scopes.to_vec(),
-                expires_at_ms: i64::MAX,
-                auto_for_destructive: allow_destructive,
-            }),
-            // The verification pass already checked the signed facts. One synthesized grant feeds
-            // the same `authorize` rules 2-4 every other credential uses; there is no second gate.
-            Caller::Principal { principal, .. } => Some(summrise_core::Grant {
-                tool_patterns: vec!["*".to_owned()],
-                expires_at_ms: i64::try_from(principal.expires_at_ms).unwrap_or(i64::MAX),
-                auto_for_destructive: principal.allow_destructive,
-            }),
-        };
-        let context = match caller {
-            Caller::Owner => Ctx {
-                subject: Subject::Owner,
-                grant: None,
-                transport: arrival.transport(),
-                approval: ApprovalState::NotRequired,
-                now_ms,
-            },
-            Caller::Granted { grant, .. } => Ctx {
-                subject: Subject::Key {
-                    // `authorize` reads the grant, not this. The id is the honest name of the door
-                    // the call came through, so a surface that renders the subject cannot report a
-                    // mesh peer as the console.
-                    id: arrival.as_str().to_owned(),
-                    scopes: grant.tools.clone(),
-                },
-                grant: policy.as_ref(),
-                transport: arrival.transport(),
-                approval: ApprovalState::NotRequired,
-                now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
-            },
-            Caller::Console {
-                token_id, scopes, ..
-            } => Ctx {
-                subject: Subject::Key {
-                    id: (*token_id).to_owned(),
-                    scopes: scopes.to_vec(),
-                },
-                grant: policy.as_ref(),
-                transport: arrival.transport(),
-                approval: ApprovalState::NotRequired,
-                now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
-            },
-            Caller::Principal { principal, .. } => Ctx {
-                subject: Subject::Key {
-                    id: principal.principal.clone(),
-                    scopes: principal
-                        .services
-                        .as_ref()
-                        .map(|services| {
-                            services
-                                .iter()
-                                .map(|service| service.as_str().to_owned())
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                },
-                grant: policy.as_ref(),
-                transport: arrival.transport(),
-                approval: ApprovalState::NotRequired,
-                now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
-            },
-        };
+        let policy = Self::caller_grant(caller);
+        let context = Self::caller_context(caller, &policy, arrival, now_ms);
         let call = ToolCall::new(name.to_owned(), destructive);
         #[cfg(test)]
         record_authorize_call();
@@ -403,24 +318,7 @@ impl DeviceServer {
                         subject,
                     )
                     .await;
-                // Through the console there is no interactive approval yet, so the only way to
-                // consent is the signature. Say that in the refusal rather than leaving the
-                // operator with a prompt no surface can answer.
-                let prompt = match caller {
-                    Caller::Granted { .. } => format!(
-                        "{prompt}; this grant did not consent to destructive tools, so mint a \
-                         grant with allow_destructive=true"
-                    ),
-                    Caller::Console { .. } => format!(
-                        "{prompt}; this token did not consent to destructive tools, so mark it \
-                         allow_destructive"
-                    ),
-                    Caller::Principal { .. } => format!(
-                        "{prompt}; this assertion did not consent to destructive tools, so mint \
-                         one with allow_destructive=true"
-                    ),
-                    Caller::Owner => prompt,
-                };
+                let prompt = Self::approval_prompt(caller, prompt);
                 return (Err(CallFailure::Approval(prompt)), seq);
             }
         }
@@ -497,14 +395,13 @@ impl DeviceServer {
                 "call.denied",
                 &trace,
                 subject,
-                json!({
-                    "tool": name,
-                    "door": arrival.as_str(),
-                    "ok": false,
-                    "reason": "audit_unwritable",
-                    "txn": resolution.carried.as_ref().map(TxnId::as_str),
-                    "row_kind": row_kind_name(RowKind::of_row(name, action.as_deref(), "call.denied")),
-                }),
+                Self::denied_payload(
+                    name,
+                    action.as_deref(),
+                    arrival,
+                    "audit_unwritable",
+                    resolution.carried.as_ref(),
+                ),
             );
             return (
                 Err(CallFailure::Internal(
@@ -604,34 +501,27 @@ impl DeviceServer {
                 message,
                 data,
             }) => {
-                if let Some(txn) = &admitted {
-                    self.txns.touch(txn, crate::http::now_ms());
-                    self.txns.record_failure(txn);
-                }
-                self.audit_end(
+                self.record_failed_call(
                     id,
-                    false,
-                    Some(kind),
+                    kind,
                     arrival,
                     peer,
                     token_id,
-                    None,
-                    None,
                     resolution.carried.as_ref(),
+                    admitted.as_ref(),
                 )
                 .await;
                 let seq = self.publish_call_event(
                     "call.denied",
                     &trace,
                     subject,
-                    json!({
-                        "tool": name,
-                        "door": arrival.as_str(),
-                        "ok": false,
-                        "reason": kind,
-                        "txn": resolution.carried.as_ref().map(TxnId::as_str),
-                        "row_kind": row_kind_name(RowKind::of_row(name, action.as_deref(), "call.denied")),
-                    }),
+                    Self::denied_payload(
+                        name,
+                        action.as_deref(),
+                        arrival,
+                        kind,
+                        resolution.carried.as_ref(),
+                    ),
                 );
                 let failure = match data {
                     Some(data) => CallFailure::RefusedNamed(message, data),
@@ -662,34 +552,27 @@ impl DeviceServer {
                     }
                     ToolError::Declined { .. } => unreachable!("handled above"),
                 };
-                if let Some(txn) = &admitted {
-                    self.txns.touch(txn, crate::http::now_ms());
-                    self.txns.record_failure(txn);
-                }
-                self.audit_end(
+                self.record_failed_call(
                     id,
-                    false,
-                    Some(kind),
+                    kind,
                     arrival,
                     peer,
                     token_id,
-                    None,
-                    None,
                     resolution.carried.as_ref(),
+                    admitted.as_ref(),
                 )
                 .await;
                 let seq = self.publish_call_event(
                     "call.denied",
                     &trace,
                     subject,
-                    json!({
-                        "tool": name,
-                        "door": arrival.as_str(),
-                        "ok": false,
-                        "reason": kind,
-                        "txn": resolution.carried.as_ref().map(TxnId::as_str),
-                        "row_kind": row_kind_name(RowKind::of_row(name, action.as_deref(), "call.denied")),
-                    }),
+                    Self::denied_payload(
+                        name,
+                        action.as_deref(),
+                        arrival,
+                        kind,
+                        resolution.carried.as_ref(),
+                    ),
                 );
                 let failure = match data {
                     Some(data) => CallFailure::RefusedNamed(message, data),
@@ -698,6 +581,182 @@ impl DeviceServer {
                 (Err(failure), seq)
             }
         }
+    }
+
+    /// **A STABLE ALIAS IS THE SAME TOOL.** A harness registers a dotted MCP name under a
+    /// normalized name plus a hash (`runs_exec_<12 hex>`); the underscore form is advertised
+    /// beside it, and this is where it becomes the registry's own name. An exact name always
+    /// wins, and an unknown name is left alone so the ordinary unknown-tool refusal answers it.
+    fn resolve_tool_name<'a>(&self, name: &'a str) -> &'a str {
+        if self.plugins.destructive(name).is_some() {
+            name
+        } else {
+            alias_target(name).unwrap_or(name)
+        }
+    }
+
+    /// The policy grant a caller's credentials stand for.
+    ///
+    /// It is built here, beside the `Ctx` that borrows it, so the signed wire type is never
+    /// mistaken for the decision's narrow view of it.
+    fn caller_grant(caller: Caller<'_>) -> Option<summrise_core::Grant> {
+        match caller {
+            Caller::Owner => None,
+            Caller::Granted { grant, .. } => Some(summrise_core::Grant::from(grant)),
+            // The token record is the permission; the device's view of it is the same `Grant` shape
+            // `authorize` already reads, without a signature to verify because the console's
+            // authenticated channel carried it. The expiry is the console's to enforce: a token has
+            // no console-side frame deadline, and the device has no clock for it.
+            Caller::Console {
+                scopes,
+                allow_destructive,
+                ..
+            } => Some(summrise_core::Grant {
+                tool_patterns: scopes.to_vec(),
+                expires_at_ms: i64::MAX,
+                auto_for_destructive: allow_destructive,
+            }),
+            // The verification pass already checked the signed facts. One synthesized grant feeds
+            // the same `authorize` rules 2-4 every other credential uses; there is no second gate.
+            Caller::Principal { principal, .. } => Some(summrise_core::Grant {
+                tool_patterns: vec!["*".to_owned()],
+                expires_at_ms: i64::try_from(principal.expires_at_ms).unwrap_or(i64::MAX),
+                auto_for_destructive: principal.allow_destructive,
+            }),
+        }
+    }
+
+    /// The `authorize` context one caller presents, borrowing the policy grant it carries.
+    fn caller_context<'a>(
+        caller: Caller<'_>,
+        policy: &'a Option<summrise_core::Grant>,
+        arrival: Arrival,
+        now_ms: i64,
+    ) -> Ctx<'a> {
+        match caller {
+            Caller::Owner => Ctx {
+                subject: Subject::Owner,
+                grant: None,
+                transport: arrival.transport(),
+                approval: ApprovalState::NotRequired,
+                now_ms,
+            },
+            Caller::Granted { grant, .. } => Ctx {
+                subject: Subject::Key {
+                    // `authorize` reads the grant, not this. The id is the honest name of the door
+                    // the call came through, so a surface that renders the subject cannot report a
+                    // mesh peer as the console.
+                    id: arrival.as_str().to_owned(),
+                    scopes: grant.tools.clone(),
+                },
+                grant: policy.as_ref(),
+                transport: arrival.transport(),
+                approval: ApprovalState::NotRequired,
+                now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
+            },
+            Caller::Console {
+                token_id, scopes, ..
+            } => Ctx {
+                subject: Subject::Key {
+                    id: (*token_id).to_owned(),
+                    scopes: scopes.to_vec(),
+                },
+                grant: policy.as_ref(),
+                transport: arrival.transport(),
+                approval: ApprovalState::NotRequired,
+                now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
+            },
+            Caller::Principal { principal, .. } => Ctx {
+                subject: Subject::Key {
+                    id: principal.principal.clone(),
+                    scopes: principal
+                        .services
+                        .as_ref()
+                        .map(|services| {
+                            services
+                                .iter()
+                                .map(|service| service.as_str().to_owned())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                },
+                grant: policy.as_ref(),
+                transport: arrival.transport(),
+                approval: ApprovalState::NotRequired,
+                now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
+            },
+        }
+    }
+
+    /// The approval refusal as the sentence the caller can act on.
+    ///
+    /// Through the console there is no interactive approval yet, so the only way to consent is the
+    /// signature. Say that in the refusal rather than leaving the operator with a prompt no surface
+    /// can answer.
+    fn approval_prompt(caller: Caller<'_>, prompt: String) -> String {
+        match caller {
+            Caller::Granted { .. } => format!(
+                "{prompt}; this grant did not consent to destructive tools, so mint a \
+                 grant with allow_destructive=true"
+            ),
+            Caller::Console { .. } => format!(
+                "{prompt}; this token did not consent to destructive tools, so mark it \
+                 allow_destructive"
+            ),
+            Caller::Principal { .. } => format!(
+                "{prompt}; this assertion did not consent to destructive tools, so mint \
+                 one with allow_destructive=true"
+            ),
+            Caller::Owner => prompt,
+        }
+    }
+
+    /// The journal row a denied call publishes: closed-set facts, never an argument value.
+    fn denied_payload(
+        name: &str,
+        action: Option<&str>,
+        arrival: Arrival,
+        kind: &str,
+        txn: Option<&TxnId>,
+    ) -> Value {
+        json!({
+            "tool": name,
+            "door": arrival.as_str(),
+            "ok": false,
+            "reason": kind,
+            "txn": txn.map(TxnId::as_str),
+            "row_kind": row_kind_name(RowKind::of_row(name, action, "call.denied")),
+        })
+    }
+
+    /// The audit end line and transaction bookkeeping one failed capability call shares.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_failed_call(
+        &self,
+        id: u64,
+        kind: &'static str,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        carried: Option<&TxnId>,
+        admitted: Option<&TxnId>,
+    ) {
+        if let Some(txn) = admitted {
+            self.txns.touch(txn, crate::http::now_ms());
+            self.txns.record_failure(txn);
+        }
+        self.audit_end(
+            id,
+            false,
+            Some(kind),
+            arrival,
+            peer,
+            token_id,
+            None,
+            None,
+            carried,
+        )
+        .await;
     }
 
     async fn invoke(
