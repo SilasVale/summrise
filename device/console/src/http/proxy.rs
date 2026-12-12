@@ -517,16 +517,11 @@ pub(super) async fn proxy_reply(
                 ),
             },
         };
-        // A session that closed successfully ends its transaction. New devices abort the
-        // session-bound record themselves and say so in the first text JSON; old devices omit that
-        // fact and retain the legacy post-close commit.
+        // A session that closed successfully ends its transaction: the book's own helper decides
+        // whether the device already ended the record or the console still has to.
         if ok && tool.as_deref() == Some("terminal.close") {
             if let Some(session) = call_session.as_deref() {
-                if terminal_close_reports_txn_cleanup(&reply) {
-                    forget_session_txn(app, device_id, session).await;
-                } else {
-                    close_session_txn(app, device_id, session).await;
-                }
+                finish_closed_session(app, device_id, session, &reply).await;
             }
         }
         // The row's words match the form's for the one failure a person causes by typing a
