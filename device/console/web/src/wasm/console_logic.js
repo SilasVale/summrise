@@ -1735,6 +1735,32 @@ export function terminal_tool_failure(from_device, delivery, sentence) {
 }
 
 /**
+ * The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
+ * the release JSON and whether the release was read at all (`undefined` vs `null`).
+ * @param {string} device_json
+ * @param {number} now_ms
+ * @param {string} release_json
+ * @param {boolean} release_read
+ * @returns {string}
+ */
+export function update_card_rows_json(device_json, now_ms, release_json, release_read) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(device_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(release_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.update_card_rows_json(ptr0, len0, now_ms, ptr1, len1, release_read);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The channel the running process started from as JSON (`null` when neither fact names one).
  * @param {string} device_json
  * @returns {string}

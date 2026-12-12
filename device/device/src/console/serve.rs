@@ -143,19 +143,7 @@ where
                 }
             }
             answer = answers.recv() => {
-                // `outgoing` is held by this loop, so the channel closes only when the loop does.
-                let Some(answer) = answer else {
-                    break;
-                };
-                let (value, written) = answer.release();
-                let sent = socket.send(Message::text(value.to_string())).await;
-                // Release the follow's next chunk only once this frame is on the wire (or failed):
-                // this ack is the write bound, and a follow may have at most one frame in the queue.
-                if let Some(written) = written {
-                    let _ = written.send(());
-                }
-                if let Err(error) = sent {
-                    eprintln!("summrise-device: the console channel write failed: {error}");
+                if !write_answer(&mut socket, answer).await {
                     break;
                 }
             }
@@ -387,6 +375,32 @@ where
         }
         Err(error) => {
             eprintln!("summrise-device: the host report could not be sent: {error}");
+            false
+        }
+    }
+}
+
+/// Write one queued answer to the socket; false means the loop must end.
+///
+/// `outgoing` is held by the serve loop, so the channel closes only when the loop does.
+/// The follow's next chunk is released only once this frame is on the wire (or failed): this
+/// ack is the write bound, and a follow may have at most one frame in the queue.
+async fn write_answer<S>(socket: &mut S, answer: Option<Outbound>) -> bool
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let Some(answer) = answer else {
+        return false;
+    };
+    let (value, written) = answer.release();
+    let sent = socket.send(Message::text(value.to_string())).await;
+    if let Some(written) = written {
+        let _ = written.send(());
+    }
+    match sent {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("summrise-device: the console channel write failed: {error}");
             false
         }
     }
