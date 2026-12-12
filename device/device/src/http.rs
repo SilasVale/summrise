@@ -1056,26 +1056,30 @@ async fn activity_api(
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    // The panel token is this boot's credential; a console may instead present a short-lived,
-    // frames-only grant. The answer stays the generic `unauthorized` so a caller learns nothing
-    // about which check refused it.
-    // Dual-read, assertion first: one authority is enough, and a proof admitted here cannot be
-    // replayed at another door because the replay log is shared across the process.
-    let target = format!(
-        "panel:{}",
-        app.console_auth.device_id.as_deref().unwrap_or("")
-    );
-    let principal = app.principal_door(&target);
-    let request = page_api_binding(&method, &uri);
-    let admitted = authorize_page_api(
-        app.console_auth.c1_verify.then_some(&principal),
-        &app.console_auth,
-        &headers,
-        &request,
-        now_ms().max(0) as u64,
-    );
-    if !app.panel_authorized(&headers) && admitted.is_err() {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+    // The same dual-read as the panel routes: this boot's panel token first, so a request that
+    // carries it never verifies (and so never burns) a principal proof; otherwise only a
+    // verified C1 principal, bound to exactly this request, is an authority. A proof admitted
+    // here cannot be replayed at another door because the replay log is shared across the
+    // process. The legacy frames-only console grant is not a panel credential: it belongs to
+    // the ops frames door, and no `/api/activity` client presents it. The answer stays the
+    // generic `unauthorized` so a caller learns nothing about which check refused it.
+    if !app.panel_authorized(&headers) {
+        let Some(device_id) = app.console_auth.device_id.as_deref() else {
+            return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+        };
+        let target = format!("panel:{device_id}");
+        let principal = app.principal_door(&target);
+        let request = page_api_binding(&method, &uri);
+        let admitted = authorize_page_api(
+            app.console_auth.c1_verify.then_some(&principal),
+            &app.console_auth,
+            &headers,
+            &request,
+            now_ms().max(0) as u64,
+        );
+        if !matches!(admitted, Ok(crate::ops_console::Admission::Principal(_))) {
+            return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+        }
     }
 
     let facts = activity_facts(&app, None, None);
@@ -12616,6 +12620,131 @@ mod tests {
             StatusCode::FORBIDDEN,
             "a correctly bound proof passes the panel gate: {value}"
         );
+    }
+
+    /// `/api/activity` follows the panel's dual-read: this boot's token first (short-circuit),
+    /// then only a verified C1 principal - never the legacy frames-only console grant.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_activity_route_prefers_the_panel_token_and_admits_only_a_principal() {
+        use crate::principal::RequestBinding;
+        use ed25519_dalek::Signer;
+        use summrise_protocol::Role;
+
+        let _guard = crate::node::EPOCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
+            &"07".repeat(16),
+            1,
+        ));
+        let fixture = fixture("activity-principal", None);
+        fixture.store.save(&fixture.store.initial()).expect("state");
+        let app = principal_panel_app(&fixture);
+
+        let (status, html) = send_raw(
+            app.clone(),
+            principal_panel_request("GET", "/activity", None, None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let panel_token = panel_meta(&html).expect("the activity page carries the panel token");
+
+        let binding = RequestBinding::PageApi {
+            method: "GET",
+            path: "/api/activity",
+            body: None,
+        };
+        let credential = principal_panel_credential(Role::Admin, &binding);
+
+        // Both credentials: the token answers, and the proof is left unconsumed.
+        let (status, _) = send(
+            app.clone(),
+            principal_panel_request(
+                "GET",
+                "/api/activity",
+                Some(&credential),
+                Some(&panel_token),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the token admits the call");
+
+        // The same proof, now alone, still verifies: the token short-circuit spent no nonce.
+        let (status, value) = send(
+            app.clone(),
+            principal_panel_request("GET", "/api/activity", Some(&credential), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the proof was not burned: {value}");
+
+        // And now it is spent.
+        let (status, _) = send(
+            app.clone(),
+            principal_panel_request("GET", "/api/activity", Some(&credential), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a replayed proof is refused");
+
+        // A grant the door itself admits as a legacy frames-only credential is still not a
+        // panel credential: the route refuses it.
+        let console_key = ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]);
+        let grant = summrise_core::grant::Grant {
+            device_id: principal_panel_device(),
+            tools: vec![crate::ops_console::OPS_FRAMES_TOOL.to_owned()],
+            expires_at_ms: now_ms().max(0) as u64 + 60_000,
+            allow_destructive: false,
+            nonce: "22".repeat(16),
+            grant_epoch: 0,
+        };
+        let signature =
+            console_key.sign(summrise_core::grant::canonical_message(&grant).as_bytes());
+        let grant_text = serde_json::to_string(&summrise_core::grant::GrantEnvelope {
+            grant,
+            signature: signature
+                .to_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        })
+        .expect("a grant envelope");
+        let auth = crate::ops_console::ConsoleAuth {
+            device_id: Some(principal_panel_device()),
+            key: Some(console_key.verifying_key()),
+            c1_verify: true,
+            ..crate::ops_console::ConsoleAuth::default()
+        };
+        let target = format!("panel:{}", principal_panel_device());
+        let door = crate::remote::PrincipalDoor::new(&target, &auth.principal_replay, auth.key);
+        let mut grant_headers = HeaderMap::new();
+        grant_headers.insert(
+            crate::ops_console::CONSOLE_GRANT_HEADER,
+            grant_text.parse().expect("a header value"),
+        );
+        let admitted = authorize_page_api(
+            Some(&door),
+            &auth,
+            &grant_headers,
+            &binding,
+            now_ms().max(0) as u64,
+        );
+        assert!(
+            matches!(admitted, Ok(crate::ops_console::Admission::Legacy)),
+            "the grant is a valid legacy admission: {admitted:?}"
+        );
+        let mut request = Request::builder()
+            .method("GET")
+            .uri("/api/activity")
+            .header(crate::ops_console::CONSOLE_GRANT_HEADER, &grant_text)
+            .body(Body::empty())
+            .expect("the request builds");
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
+        let (status, value) = send(app, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(value["error"], "unauthorized");
     }
 
     async fn activity_query(

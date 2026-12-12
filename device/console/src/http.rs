@@ -68,11 +68,12 @@ use summrise_protocol::{
 
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
 use capture::remember_capture;
+use enrollment::{enroll, enroll_status};
 use fleet::{list_connections, remove_connection, rename_device, save_connection};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use registration::{device_channel, register_device};
-use reply::{reply_detail, tool_failure, tool_text, TOOL_REFUSED_STATUS};
+use reply::{reply_detail, tool_failure, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 use tools::{live_tool_catalogue, tool_catalogue};
 
@@ -90,6 +91,8 @@ mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
+/// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
+mod enrollment;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
@@ -138,9 +141,9 @@ mod wait;
 mod workspace;
 
 use txn::{
-    add_refusal_next_hint, attach_one_shot_ids, device_txn, exchange_tagged, finish_closed_session,
-    forget_console_txn, request_arguments_mut, tag_request, transaction_gone, TaggedExchange,
-    TaggedFailure, TxnBook, TxnUnavailable,
+    add_refusal_next_hint, attach_one_shot_ids, copy_transaction_answer, device_txn,
+    exchange_tagged, finish_closed_session, forget_console_txn, request_arguments_mut, tag_request,
+    transaction_gone, TaggedExchange, TaggedFailure, TxnBook, TxnUnavailable,
 };
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
@@ -2693,70 +2696,6 @@ fn cookie_session(app: &Inner, headers: &HeaderMap) -> Option<Session> {
         .cloned()
 }
 
-/// The refusal for a console that already holds [`crate::codes::MAX_OUTSTANDING_CODES`] pairing codes.
-///
-/// The machine code stays `too_many_codes`; what changes is that a person reading the answer is
-/// told **when a slot frees**. The wait is the earliest live code's expiry, rounded up to whole
-/// minutes in the sentence and carried exactly in `retry_after_ms` / `Retry-After`.
-///
-/// The expiry is the fact the codes module found when it refused to mint: there is always a live
-/// code at that point, so the sentence always names a real moment rather than a fallback.
-fn too_many_codes(now_ms: u64, status: EnrollmentStatus) -> ApiError {
-    let wait_ms = status
-        .earliest_expires_at_ms
-        .map_or(ENROLLMENT_TTL_MS, |earliest| {
-            earliest.saturating_sub(now_ms).max(1)
-        });
-    let minutes = wait_ms.div_ceil(60_000).max(1);
-    let unit = if minutes == 1 { "minute" } else { "minutes" };
-    ApiError::too_many("too_many_codes")
-        .saying(format!(
-            "the console already holds {} pairing codes that no machine has spent; it keeps only their hashes, so a reloaded page cannot list or release them; the next one frees in about {minutes} {unit}, or sooner if a machine spends one",
-            status.outstanding_codes
-        ))
-        .with_enrollment_status(status)
-        // Nothing was issued, so waiting and asking again is safe.
-        .retrying(wait_ms)
-}
-
-/// `POST /enroll`: the operator mints one one-time code for a device.
-async fn enroll(
-    State(app): State<AppState>,
-    _: OperatorSession,
-) -> Result<Json<EnrollResponse>, ApiError> {
-    // The code carries the verified principal's issuer workspace, never anything from the request.
-    let principal = app.principal();
-    let now = (app.now)();
-    let (issued, status) = {
-        let mut codes = lock(&app.codes);
-        let issued = codes.issue_for(now, &principal.workspace);
-        let status = codes.status(now);
-        (issued, status)
-    };
-    let (code, expires_at_ms) = match issued {
-        Ok(issued) => issued,
-        Err(IssueError::TooMany) => {
-            // The cap is not a fault the operator can fix by pressing again; the sentence says when
-            // a slot frees, so the page can offer a wait instead of a dead end.
-            return Err(app.deny(None, too_many_codes(now, status)).await);
-        }
-        Err(IssueError::Storage) => return Err(app.deny(None, ApiError::internal()).await),
-    };
-
-    app.record("enroll", None, StatusCode::OK, None).await;
-
-    Ok(Json(EnrollResponse {
-        code,
-        expires_at_ms,
-        status,
-    }))
-}
-
-/// `GET /enroll/status`: the live, non-secret capacity facts for an authenticated operator.
-async fn enroll_status(State(app): State<AppState>, _: OperatorSession) -> Json<EnrollmentStatus> {
-    let now = (app.now)();
-    Json(lock(&app.codes).status(now))
-}
 
 /// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
 ///
@@ -2942,32 +2881,6 @@ fn operator_scope(device_id: &str) -> crate::channels::TokenScope {
         expires_at_ms: None,
         claims: None,
     }
-}
-
-/// Copy the fields only a transaction's own answer knows into the row the page draws: the id a
-/// `txn.begin` minted, and the receipt a `commit`/`abort` answered. Returns the id the row joins.
-fn copy_transaction_answer(
-    tool: Option<&str>,
-    reply: &Reply,
-    evidence: &mut Option<Value>,
-) -> Option<String> {
-    let tool = tool?;
-    if !tool.starts_with("txn.") {
-        return None;
-    }
-    let answer: Value = serde_json::from_str(tool_text(reply)?).ok()?;
-    let txn = answer
-        .get("txn")
-        .and_then(Value::as_str)
-        .map(str::to_owned)?;
-    let evidence = evidence.get_or_insert_with(|| json!({}));
-    if let Some(object) = evidence.as_object_mut() {
-        object.insert("txn".to_owned(), json!(txn));
-        if matches!(tool, "txn.commit" | "txn.abort") {
-            object.insert("receipt".to_owned(), answer);
-        }
-    }
-    Some(txn)
 }
 
 /// Mint the grant one token authorizes for this request.
@@ -7403,114 +7316,152 @@ mod ops_http_tests {
         assert_eq!(reversed["error"], "invalid_range");
     }
 
-    /// A query string that does not deserialize is a named JSON 400 on both slice doors, never
-    /// axum's plain-text extractor rejection: the parameter shape is part of the route contract.
+    /// Every ops door refuses a malformed input with one wire shape: a 400 JSON object carrying a
+    /// named `error`. The exact body is the contract per door — a plain refusal is only the name,
+    /// `invalid_range` is the one that echoes the bounds it rejected, and no serde detail leaks.
+    /// A present body is never silently read as an absent one.
     #[tokio::test]
-    async fn malformed_slice_query_params_are_an_explicit_json_400() {
-        let mut console = real_console();
-        Arc::get_mut(&mut console.inner)
-            .expect("the test owns the only console handle")
-            .ops
-            .mode = ops::OpsMode::Relay;
-        let router = console.router();
-        let operator = session_bearer(&console).await;
-        let get = |uri: &str| {
-            Request::builder()
-                .method("GET")
-                .uri(uri)
-                .header("authorization", operator.clone())
-                .body(Body::empty())
-                .unwrap()
-        };
-
-        for uri in [
-            "/ops/replay?from_seq=abc",
-            "/ops/replay?to_seq=-1",
-            "/ops/replay?limit=1.5",
-            "/ops/frames/pack?from_seq=abc",
-            "/ops/frames/pack?to_seq=-1",
-            "/ops/frames/pack?limit=1.5",
-        ] {
-            let response = router.clone().oneshot(get(uri)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(body["error"], "invalid_query", "{uri}");
-        }
-    }
-
-    /// The same named JSON 400 covers the snapshot doors: a typed field that does not parse and a
-    /// parameter repeated where the shape names it once are refusals, not axum's plain text.
-    #[tokio::test]
-    async fn malformed_query_and_event_params_are_an_explicit_json_400() {
-        let mut console = real_console();
-        Arc::get_mut(&mut console.inner)
-            .expect("the test owns the only console handle")
-            .ops
-            .mode = ops::OpsMode::Relay;
-        let router = console.router();
-        let operator = session_bearer(&console).await;
-        let get = |uri: &str| {
-            Request::builder()
-                .method("GET")
-                .uri(uri)
-                .header("authorization", operator.clone())
-                .body(Body::empty())
-                .unwrap()
-        };
-
-        for uri in [
-            "/ops/query?limit=abc",
-            "/ops/query?limit=-1",
-            "/ops/query?limit=1&limit=2",
-            "/ops/events?device=a&device=b",
-        ] {
-            let response = router.clone().oneshot(get(uri)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(body["error"], "invalid_query", "{uri}");
-        }
-    }
-
-    /// A present body that does not deserialize is the same named JSON 400 on the three POST
-    /// doors, never axum's plain text and never a silent read-only report.
-    #[tokio::test]
-    async fn malformed_post_bodies_are_an_explicit_json_400() {
+    async fn ops_error_bodies_share_one_wire_contract() {
         let mut console = real_console();
         {
             let inner =
                 Arc::get_mut(&mut console.inner).expect("the test owns the only console handle");
+            // Local enables every stream door; the takeover policy grants the action it gates.
             inner.ops.mode = ops::OpsMode::Local;
             inner.ops_policy.takeover = true;
         }
         let router = console.router();
         let operator = session_bearer(&console).await;
-        let post = |uri: &str| {
-            Request::builder()
-                .method("POST")
+        let request = |method: &str, uri: &str, payload: Option<&str>| {
+            let builder = Request::builder()
+                .method(method)
                 .uri(uri)
-                .header("authorization", operator.clone())
-                .header("content-type", "application/json")
-                .body(Body::from("not-json"))
-                .unwrap()
+                .header("authorization", operator.clone());
+            match payload {
+                Some(payload) => builder
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_owned()))
+                    .unwrap(),
+                None => builder.body(Body::empty()).unwrap(),
+            }
         };
 
-        for uri in ["/ops/capability", "/ops/heartbeat", "/ops/takeover"] {
-            let response = router.clone().oneshot(post(uri)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        for (method, uri, payload, expected) in [
+            (
+                "GET",
+                "/ops/query?limit=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/query?limit=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/query?limit=1&limit=2",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/events?device=a&device=b",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?from_seq=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?to_seq=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?limit=1.5",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?from_seq=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?to_seq=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?limit=1.5",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?from_seq=3&to_seq=2",
+                None,
+                json!({ "error": "invalid_range", "from_seq": 3, "to_seq": 2 }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?from_seq=3&to_seq=2",
+                None,
+                json!({ "error": "invalid_range", "from_seq": 3, "to_seq": 2 }),
+            ),
+            (
+                "POST",
+                "/ops/capability",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+            (
+                "POST",
+                "/ops/heartbeat",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+            (
+                "POST",
+                "/ops/takeover",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(method, uri, payload))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok()),
+                Some("application/json"),
+                "{method} {uri}"
+            );
             let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
                 .await
                 .unwrap();
             let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(body["error"], "invalid_body", "{uri}");
+                .unwrap_or_else(|_| panic!("{method} {uri}: a JSON refusal, not axum's plain text"));
+            assert!(
+                body["error"].as_str().is_some_and(|error| !error.is_empty()),
+                "{method} {uri}: the refusal is named"
+            );
+            assert_eq!(body, expected, "{method} {uri}: the exact contract body");
         }
     }
 

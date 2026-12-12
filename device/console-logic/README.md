@@ -44,7 +44,36 @@ pre-existing `sessionSpine.test.ts`/`liveActivity.test.ts` suites now running th
 `sessionSpineWasm.test.ts`/`liveActivityWasm.test.ts` running the verbatim pre-migration logic
 as an oracle over the same tables.
 
-The fifth family is the session-activity vocabulary: the `session_activity_*` functions mirror the
+The fifth family is the principal canonical bytes (the pure half of
+`device/console/web/src/principal.ts`): `principal_assertion_message_json`,
+`principal_holder_proof_message_json` and `principal_canonical_json` mirror the exact bytes the
+workspace root signs and the holder signs/hashes — field joins, JS `String(number)` spellings,
+canonical-JSON key sorting by UTF-16 code units and `JSON.stringify` string escaping. The shell
+stringifies its typed input across the seam and keeps every side effect: WebCrypto key
+generation, signing and SHA-256, randomness, and the holder/assertion module state. Equivalence
+is pinned the same three ways: Rust unit tests, the pre-existing `principal.test.ts` suite now
+running through wasm (its Ed25519 verification signs the wasm's holder-proof message), and
+`principalWasm.test.ts` running the verbatim pre-migration logic as an oracle.
+
+The sixth family is the terminal delivery classification (the pure half of
+`device/console/web/src/terminal.ts`): `terminal_classify_body_json`, `terminal_not_json`,
+`terminal_default_delivery` and `terminal_tool_failure` mirror every sentence and delivery
+certainty for a `/mcp` answer, with JS truthiness, trim and UTF-16 length semantics included.
+The shell keeps `fetch`, the text read, `JSON.parse` and `ToolError` identity. Equivalence is
+pinned the same three ways: Rust unit tests, the pre-existing `terminal.test.ts` suite now
+running through wasm, and `terminalWasm.test.ts` running the verbatim pre-migration logic as an
+oracle over the same tables.
+
+The seventh family is the API answer classification (the pure half of `api.ts`'s `call`):
+`api_call_decision_json` decides `NoAnswer`'s sentence and `HttpError`'s status/code/additive
+message, and `api_audit_day_guard_json`, `api_audit_export_error_json` and
+`api_audit_export_filename` decide the two special reads' own facts. The shell keeps `fetch`,
+the text read, the generic success body's `JSON.parse` and the error classes' identity.
+Equivalence is pinned the same three ways: Rust unit tests, the pre-existing
+`api.test.ts`/`audit-export.test.ts` suites now running through wasm, and `apiWasm.test.ts`
+running the verbatim pre-migration logic as an oracle over the same tables.
+
+The eighth family is the session-activity vocabulary: the `session_activity_*` functions mirror the
 attribution and outcome decisions of `sessionActivity.ts` — the session a row names (its own field
 first, then the call's evidence), the actor a record proves (the console is You, a client is its
 token or a bare Client, an absent caller is Unattributed), the identity two writes must share to be
