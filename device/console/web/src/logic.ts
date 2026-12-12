@@ -55,14 +55,25 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
+  principal_assertion_message_json,
+  principal_canonical_json,
+  principal_holder_proof_message_json,
+  api_audit_day_guard_json,
+  api_audit_export_error_json,
+  api_audit_export_filename,
+  api_call_decision_json,
+  retry_sentence,
+  short_id,
+  terminal_classify_body_json,
+  terminal_default_delivery,
+  terminal_not_json,
+  terminal_tool_failure,
   join_counts_json,
   join_kind,
   join_sentence_json,
   join_traces_json,
   process_start_ms_json,
   recovery_story_json,
-  retry_sentence,
-  short_id,
   started_story_json,
   update_channel_json,
 } from "./wasm/console_logic";
@@ -601,6 +612,160 @@ export function entryIdentityPinDecision(
   return json(entry_identity_pin_decision(storedRaw, deviceId, spkiSha256));
 }
 
+// ── Principal canonical bytes ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`principal_*` in device/console-logic) decides every byte of the two signed
+// messages and of canonical JSON. This seam only stringifies its (typed, JSON-shaped) input —
+// the same JSON-text crossing as entry identity above. `canonicalJson`'s domain is JSON values
+// (its one caller hashes a request body `JSON.parse` produced); `JSON.stringify`'s spelling of
+// a value JSON.stringify cannot spell at all (`undefined`, a function, a symbol) is `undefined`,
+// which crosses as `"null"`, exactly the pre-migration `?? "null"` fallback. The shapes below
+// are structural copies of principal.ts's types on purpose: logic.ts must not import from a
+// module that imports it. principal.ts keeps its public API and every side effect (WebCrypto
+// keys/signatures/digests, randomness, module state) on the TypeScript side.
+
+/** An assertion's claims as the wasm reads them (structural copy of principal.ts's `AssertionClaims`). */
+export interface PrincipalAssertionClaimsData {
+  v: number;
+  workspace: string;
+  principal: string;
+  role: string;
+  services?: string[];
+  grant_epoch: number;
+  issued_at_ms: number;
+  expires_at_ms: number;
+  audience: string;
+  policy: string;
+  holder: string;
+  allow_destructive: boolean;
+  nonce: string;
+}
+
+/** A holder proof as the wasm reads it (structural copy of principal.ts's `HolderProof`). */
+export interface PrincipalHolderProofData {
+  v: number;
+  assertion_hash: string;
+  nonce: string;
+  issued_at_ms: number;
+  target: string;
+  request_hash: string;
+}
+
+/** The exact bytes the workspace root signs for an assertion: one field per line. */
+export function principalAssertionMessage(claims: PrincipalAssertionClaimsData): string {
+  return principal_assertion_message_json(JSON.stringify(claims));
+}
+
+/** The exact bytes the holder key signs for a proof. */
+export function holderProofMessage(proof: PrincipalHolderProofData): string {
+  return principal_holder_proof_message_json(JSON.stringify(proof));
+}
+
+/** The canonical JSON both ends of a holder proof hash: keys sorted, arrays in order. */
+export function canonicalJson(value: unknown): string {
+  return principal_canonical_json(JSON.stringify(value) ?? "null");
+}
+
+// ── Terminal delivery classification ─────────────────────────────────────────────────────────
+//
+// The Rust side (`terminal_*` in device/console-logic) decides every sentence and every delivery
+// certainty from (status, parsed body). This seam only crosses the parsed body as JSON text. The
+// shell keeps what only it can do: `fetch`, reading the body text, `JSON.parse` (it still needs the
+// parsed body to hand `structuredContent` over unrespelled, and to spell an object error's fallback
+// message with `JSON.stringify`), and `ToolError` identity. The shapes below are structural copies
+// of terminal.ts's types on purpose: logic.ts must not import from a module that imports it.
+
+/** Same three certainties terminal.ts's `ToolDelivery` names. */
+export type TerminalDelivery = "not_sent" | "outcome_unknown" | "answered";
+
+/** One classified `/mcp` answer: which kind, its sentence/code, and the delivery certainty. */
+export interface TerminalDecision {
+  kind: "result" | "device_error" | "string_error" | "object_error" | "http_error";
+  /** The sentence, or null where the caller derives one (a result's text, an object error's fallback). */
+  message: string | null;
+  /** A JSON-RPC code, or null when the answer carried no number. */
+  code: number | null;
+  delivery: TerminalDelivery;
+  /** A result's first content text, or null when the answer carried none. */
+  text: string | null;
+}
+
+/** Classify one parsed answer body (its JSON text; "null" for an empty body) at one HTTP status. */
+export function terminalClassifyBody(
+  status: number,
+  statusText: string,
+  bodyJson: string,
+): TerminalDecision {
+  return json(terminal_classify_body_json(status, statusText, bodyJson));
+}
+
+/** The bounded sentence for an answer that was not JSON at all. */
+export function terminalNotJson(text: string, status: number): string {
+  return terminal_not_json(text, status);
+}
+
+/** `ToolError`'s default delivery: a device refusal or a 4xx answer is definitive. */
+export function terminalDefaultDelivery(fromDevice: boolean, status: number): TerminalDelivery {
+  return terminal_default_delivery(fromDevice, status) as TerminalDelivery;
+}
+
+/** The operator sentence for a failed call: pre-send and unknown-outcome get their prefixes. */
+export function terminalToolFailure(
+  fromDevice: boolean,
+  delivery: TerminalDelivery,
+  sentence: string,
+): string {
+  return terminal_tool_failure(fromDevice, delivery, sentence);
+}
+
+// ── API answer classification ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`api_*` in device/console-logic) decides what one `call` answer means: the
+// NoAnswer sentence for a body that is not JSON, HttpError's status/code/additive message, and the
+// two special reads' own facts (`/audit/day`'s counts guard, `/audit/export`'s error and filename).
+// The shell keeps `fetch`, the text read, JSON.parse of the generic success body, and the error
+// classes' identity. The shapes below are structural copies of api.ts's types on purpose:
+// logic.ts must not import from a module that imports it.
+
+/** `call`'s classification of one answer; `ok` still leaves the generic body parse to the shell. */
+export type ApiCallDecision =
+  | { kind: "ok" }
+  | { kind: "no_answer"; message: string }
+  | { kind: "http_error"; status: number; code: unknown; message: unknown };
+
+/** `/audit/day`'s counts guard: `ok` only when the body carried a numeric `client_calls`. */
+export interface ApiAuditDayGuard {
+  ok: boolean;
+  reason: string | null;
+}
+
+/** `/audit/export`'s refusal split: the console's code and additive sentence, as they arrived. */
+export interface ApiAuditExportError {
+  code: unknown;
+  message: unknown;
+}
+
+export function apiCallDecision(
+  status: number,
+  ok: boolean,
+  statusText: string,
+  text: string,
+): ApiCallDecision {
+  return json(api_call_decision_json(status, ok, statusText, text));
+}
+
+export function apiAuditDayGuard(dayJson: string): ApiAuditDayGuard {
+  return json(api_audit_day_guard_json(dayJson));
+}
+
+export function apiAuditExportError(statusText: string, body: string): ApiAuditExportError {
+  return json(api_audit_export_error_json(statusText, body));
+}
+
+export function apiAuditExportFilename(disposition: string): string {
+  return api_audit_export_filename(disposition);
+}
+
 // ── Session spine & live activity merges ───────────────────────────────────────────────────
 //
 // The Rust side (`session_spine_*` / `live_activity_*` in device/console-logic) decides the
@@ -870,5 +1035,4 @@ export function liveActivityDeviceLine(
   event: unknown,
   tsMs: number,
 ): LiveLineData | null {
-  return json<LiveLineData | null>(live_activity_device_line_json(device, frameJson(event), tsMs));
-}
+  return json<LiveLineData | null>(live_activity_device_line_json(device, frameJson(event), tsMs));}

@@ -15,6 +15,12 @@ import {
   type HolderRefusal,
   type PrincipalState
 } from "./principal";
+import {
+  apiAuditDayGuard,
+  apiAuditExportError,
+  apiAuditExportFilename,
+  apiCallDecision
+} from "./logic";
 
 export type Session = {
   authenticated: boolean;
@@ -724,18 +730,20 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   // for a retry the server already refused.
   if (response.status === 401) forgetPrincipal();
   const text = await response.text();
-  let body: T | { error?: string } | null;
-  try {
-    body = text ? (JSON.parse(text) as T | { error?: string }) : null;
-  } catch {
-    throw new NoAnswer(path, response.status);
+  // What the answer MEANS is the wasm's decision; the shell keeps the generic body parse below.
+  const decision = apiCallDecision(response.status, response.ok, response.statusText, text);
+  if (decision.kind === "no_answer") {
+    throw new NoAnswer(path, response.status, decision.message);
   }
-  if (!response.ok) {
-    const failure = body as { error?: string; message?: string } | null;
-    const code = failure?.error ?? response.statusText;
-    throw new HttpError(response.status, code, failure?.message);
+  if (decision.kind === "http_error") {
+    // The decision keeps whatever the body carried, as the old `??` did; the TS types say string.
+    throw new HttpError(
+      decision.status,
+      decision.code as string,
+      (decision.message ?? undefined) as string | undefined
+    );
   }
-  return body as T;
+  return (text ? (JSON.parse(text) as T) : null) as T;
 }
 
 /// The route the console mints a principal assertion on (mounted only under its flag).
@@ -868,19 +876,15 @@ export const api = {
     const response = await fetch(path);
     const body = await response.text();
     if (!response.ok) {
-      let code = response.statusText;
-      let message: string | undefined;
-      try {
-        const failure = JSON.parse(body) as { error?: string; message?: string };
-        code = failure.error ?? code;
-        message = failure.message;
-      } catch {
-        // A proxy's non-JSON refusal keeps the status text as its code.
-      }
-      throw new HttpError(response.status, code, message);
+      const failure = apiAuditExportError(response.statusText, body);
+      throw new HttpError(
+        response.status,
+        failure.code as string,
+        (failure.message ?? undefined) as string | undefined
+      );
     }
     const disposition = response.headers.get("content-disposition") ?? "";
-    const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "summrise-audit.ndjson";
+    const filename = apiAuditExportFilename(disposition);
     return { body, filename };
   },
   // The local calendar day, counted from the file rather than from the newest window. `device`
@@ -898,8 +902,10 @@ export const api = {
     const day = await call<AuditDay>(
       `/audit/day${device ? `?device=${encodeURIComponent(device)}` : ""}`
     );
-    if (day === null || typeof day !== "object" || typeof day.client_calls !== "number") {
-      throw new NoAnswer("/audit/day", 0, "the day's answer carried no counts");
+    // The guard is the wasm's: a 200 carrying no counts is not an answer.
+    const guard = apiAuditDayGuard(JSON.stringify(day));
+    if (!guard.ok) {
+      throw new NoAnswer("/audit/day", 0, guard.reason ?? undefined);
     }
     return day;
   },
