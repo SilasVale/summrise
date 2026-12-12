@@ -17,11 +17,23 @@
  * A row is a fact, not a progress bar. The console never measures a running call's percentage or
  * output, so the only running fact is that it is running; a finished call's rows come from its
  * bounded evidence and the sentence the console wrote.
+ *
+ * The attribution and outcome decisions are Rust (`session_activity_*` in `device/console-logic`,
+ * reached through `./logic`): the session a row names, the actor a record proves, the write-coalescing
+ * identity, the row's tone and outcome, and a holder's label. The row derivation itself and the
+ * coalescing stay here for now.
  */
 import type { LiveLine, StartedCall, TxnReceipt } from "./liveActivity";
 import type { SpineOutcome } from "./sessionSpine";
 import { typedText, WRITE_BURST_MS } from "./terminalInput";
-import { tokenLabel } from "./tokenFact";
+import {
+  sessionActivityActor,
+  sessionActivityHolderLabel,
+  sessionActivityOutcome,
+  sessionActivitySessionOf,
+  sessionActivityTone,
+  sessionActivityWriteActorKey
+} from "./logic";
 
 /**
  * Who a row belongs to, in the record's own terms.
@@ -66,35 +78,11 @@ export type SessionRow = {
   outcome: SpineOutcome;
 };
 
-const YOU: Actor = {
-  label: "You",
-  kind: "you",
-  title: "This console made the call on your operator session."
-};
-
 const SESSION_ACTOR: Actor = {
   label: "Session",
   kind: "session",
   title: "The machine's own session event; it is not a call made by you or a client."
 };
-
-const UNATTRIBUTED: Actor = {
-  label: "Not recorded",
-  kind: "unknown",
-  title: "Attribution is not recorded for this call; the record names no caller."
-};
-
-/** A client whose token the page does not know, or a client with no token record at all. */
-function clientActor(label: string | null): Actor {
-  return {
-    label: label ?? "Client",
-    kind: "client",
-    title:
-      label === null
-        ? "A client made this call with a signed grant; the record names no token, so it is not proof of a person or a model."
-        : `A client made this call with the token ${label}; a token is not proof of a person or a model.`
-  };
-}
 
 /**
  * The session a row names: its own `session` field first (a session event's payload is the
@@ -107,11 +95,7 @@ export function sessionOf(v: {
   session?: string;
   evidence?: Record<string, unknown>;
 }): string | null {
-  if (typeof v.session === "string" && v.session !== "") return v.session;
-  const evidence = v.evidence;
-  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) return null;
-  const session = evidence.session;
-  return typeof session === "string" && session !== "" ? session : null;
+  return sessionActivitySessionOf(v);
 }
 
 /**
@@ -126,11 +110,7 @@ export function actorOf(
   line: Pick<LiveLine, "caller" | "token_id">,
   names: ReadonlyMap<string, string>
 ): Actor {
-  if (line.caller === "console") return YOU;
-  if (line.caller === "client") {
-    return clientActor(line.token_id ? tokenLabel(line.token_id, names) : null);
-  }
-  return UNATTRIBUTED;
+  return sessionActivityActor(line, names);
 }
 
 /** Whether a line is a call, which is what a sessionless row is counted as. */
@@ -208,14 +188,7 @@ function factsOf(line: LiveLine): string[] {
 
 /** A finished row's tone: the machine's own session event, the device's verdict, or an answer. */
 export function toneOf(line: LiveLine): SessionRow["tone"] {
-  if (line.kind === "session") return "session";
-  // The device's verdict is checked BEFORE the transport facts. An honest unknown still answered
-  // (`ok` true, 200), so reading `ok` first would paint a not-confirmed run green; reading status
-  // first would paint it failed. Only a `runs.exec` answer carries a verdict, so every other tool's
-  // row is still drawn from `ok`/`status` exactly as before.
-  if (line.error_kind === "unknown_result") return "unknown";
-  if (line.error_kind === "run_failed" || line.error_kind === "executed_failure") return "failed";
-  return line.ok === false || line.status >= 400 ? "failed" : "ok";
+  return sessionActivityTone(line);
 }
 
 /**
@@ -228,45 +201,7 @@ export function toneOf(line: LiveLine): SessionRow["tone"] {
  * neutrally and counts.
  */
 export function outcomeOf(line: LiveLine): SpineOutcome {
-  if (line.kind === "session") return "session";
-  // Same guard, same order as `toneOf`: the rail and the spine must name one verdict the same way.
-  // `unknown_result` is its own neutral outcome, distinct from the spine's "cannot place this"
-  // `unknown` and from a `failed` call.
-  if (line.error_kind === "unknown_result") return "unknown_result";
-  if (line.error_kind === "run_failed" || line.error_kind === "executed_failure") return "failed";
-  const kind = line.row_kind;
-  if (kind !== undefined) {
-    switch (kind) {
-      case "txn.started":
-        return "working";
-      case "txn.committed":
-        return "committed";
-      case "txn.aborted":
-        return "aborted";
-      case "call.denied":
-        return "refused";
-      case "goal.set":
-      case "goal.cleared":
-      case "call":
-      case "call.started":
-      case "call.finished":
-      case "session.opened":
-      case "session.closed":
-        return line.ok === false || line.status >= 400 ? "failed" : "ok";
-      default:
-        return "unknown";
-    }
-  }
-  switch (line.tool) {
-    case "txn.begin":
-      return "working";
-    case "txn.commit":
-      return "committed";
-    case "txn.abort":
-      return "aborted";
-    default:
-      return line.ok === false || line.status >= 400 ? "failed" : "ok";
-  }
+  return sessionActivityOutcome(line);
 }
 
 /** The goal a row records, when the row carries one: a set sentence, or `null` for a clear. */
@@ -288,15 +223,7 @@ function goalOfLine(line: LiveLine): { text: string } | null | undefined {
  * two in the other.
  */
 export function writeActorKey(line: Pick<LiveLine, "caller" | "token_id">): string | null {
-  if (line.caller === "console") return "console";
-  if (
-    line.caller === "client" &&
-    typeof line.token_id === "string" &&
-    line.token_id !== ""
-  ) {
-    return `client\u0000${line.token_id}`;
-  }
-  return null;
+  return sessionActivityWriteActorKey(line);
 }
 
 /** One row from a finished line, or null when the line is a control-only write with nothing to show. */
@@ -504,25 +431,5 @@ export function holderLabel(
   holder: SessionHolder | undefined,
   names: ReadonlyMap<string, string>
 ): string {
-  if (!holder || typeof holder.kind !== "string" || holder.kind === "") {
-    return "an unrecorded author";
-  }
-  const id = typeof holder.token_id === "string" && holder.token_id !== "" ? holder.token_id : null;
-  switch (holder.kind) {
-    case "console":
-      // The console's own operator session is the one caller the page can name as the reader.
-      return id === null || id === "operator" ? "you" : tokenLabel(id, names);
-    case "token":
-      return id === null ? "a client" : tokenLabel(id, names);
-    case "install":
-      return "the install door";
-    case "panel":
-      return "the panel";
-    case "grant":
-      return "a grant";
-    case "mesh":
-      return "a paired machine";
-    default:
-      return "an unrecorded author";
-  }
+  return sessionActivityHolderLabel(holder, names);
 }

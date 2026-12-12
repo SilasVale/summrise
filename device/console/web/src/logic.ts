@@ -29,6 +29,12 @@ import init, {
   live_activity_dropped_count_json,
   live_activity_finished_id_json,
   live_activity_running_not_outlived,
+  session_activity_actor_json,
+  session_activity_holder_label_json,
+  session_activity_outcome_json,
+  session_activity_session_of_json,
+  session_activity_tone_json,
+  session_activity_write_actor_key_json,
   session_spine_build_json,
   session_spine_drift_json,
   session_spine_group_end_json,
@@ -1093,4 +1099,67 @@ export function liveActivityDeviceLine(
   event: unknown,
   tsMs: number,
 ): LiveLineData | null {
-  return json<LiveLineData | null>(live_activity_device_line_json(device, frameJson(event), tsMs));}
+  return json<LiveLineData | null>(live_activity_device_line_json(device, frameJson(event), tsMs));
+}
+
+/** An actor as the wasm reports it (structural copy of sessionActivity's `Actor`). */
+export interface ActorData {
+  label: string;
+  kind: "you" | "client" | "session" | "unknown";
+  title: string;
+}
+
+/** The closed outcome vocabulary (structural copy of sessionSpine's `SpineOutcome`). */
+export type SessionOutcomeData =
+  | "working"
+  | "ok"
+  | "failed"
+  | "refused"
+  | "committed"
+  | "aborted"
+  | "session"
+  | "unknown"
+  | "unknown_result";
+
+/** The token-name map as the JSON object the wasm reads. */
+function namesJson(names: ReadonlyMap<string, string>): string {
+  return JSON.stringify(Object.fromEntries(names));
+}
+
+/** The session a row names: its own field first, then the call's evidence. */
+export function sessionActivitySessionOf(value: unknown): string | null {
+  return json<string | null>(session_activity_session_of_json(frameJson(value)));
+}
+
+/** The actor a call's record proves, named by the operator's token map. */
+export function sessionActivityActor(
+  line: unknown,
+  names: ReadonlyMap<string, string>,
+): ActorData {
+  return json<ActorData>(session_activity_actor_json(frameJson(line), namesJson(names)));
+}
+
+/** The identity two writes must share to be one typed line. */
+export function sessionActivityWriteActorKey(line: unknown): string | null {
+  return json<string | null>(session_activity_write_actor_key_json(frameJson(line)));
+}
+
+/** A finished row's tone: session event, device verdict, then the transport answer. */
+export function sessionActivityTone(
+  line: unknown,
+): "running" | "ok" | "failed" | "unknown" | "session" {
+  return json(session_activity_tone_json(frameJson(line)));
+}
+
+/** What a row says happened, in the spine's closed vocabulary. */
+export function sessionActivityOutcome(line: unknown): SessionOutcomeData {
+  return json<SessionOutcomeData>(session_activity_outcome_json(frameJson(line)));
+}
+
+/** A door in words a person reads beside a goal, never proof of a person or a model. */
+export function sessionActivityHolderLabel(
+  holder: unknown,
+  names: ReadonlyMap<string, string>,
+): string {
+  return json<string>(session_activity_holder_label_json(frameJson(holder), namesJson(names)));
+}

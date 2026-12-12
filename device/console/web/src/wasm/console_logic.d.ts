@@ -311,6 +311,36 @@ export function recovery_story_json(device_json: string, console_started_at: num
 export function retry_sentence(attempts: number, reason: string): string;
 
 /**
+ * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
+ */
+export function session_activity_actor_json(line_json: string, names_json: string): string;
+
+/**
+ * A holder in words a person reads (`holderLabel`), from the holder JSON and the name map JSON.
+ */
+export function session_activity_holder_label_json(holder_json: string, names_json: string): string;
+
+/**
+ * What a row says happened (`outcomeOf`), from the line JSON.
+ */
+export function session_activity_outcome_json(line_json: string): string;
+
+/**
+ * The session a row names (`sessionOf`), from the row JSON.
+ */
+export function session_activity_session_of_json(value_json: string): string;
+
+/**
+ * A finished row's tone (`toneOf`), from the line JSON.
+ */
+export function session_activity_tone_json(line_json: string): string;
+
+/**
+ * The identity two writes must share to be one typed line (`writeActorKey`).
+ */
+export function session_activity_write_actor_key_json(line_json: string): string;
+
+/**
  * Build the session document from the rows JSON text. Answers the `buildSessionSpine`
  * result with rows and groups referenced by index (see `spine_build`).
  */
@@ -458,6 +488,12 @@ export interface InitOutput {
     readonly process_start_ms_json: (a: number, b: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
+    readonly session_activity_actor_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly session_activity_holder_label_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly session_activity_outcome_json: (a: number, b: number) => [number, number];
+    readonly session_activity_session_of_json: (a: number, b: number) => [number, number];
+    readonly session_activity_tone_json: (a: number, b: number) => [number, number];
+    readonly session_activity_write_actor_key_json: (a: number, b: number) => [number, number];
     readonly session_spine_build_json: (a: number, b: number) => [number, number];
     readonly session_spine_drift_json: (a: number, b: number) => [number, number];
     readonly session_spine_group_end_json: (a: number, b: number) => [number, number];
