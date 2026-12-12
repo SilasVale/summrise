@@ -2,7 +2,7 @@
 //!
 //! Moved out of `broker::tests` as a pure move.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use serde_json::Map;
