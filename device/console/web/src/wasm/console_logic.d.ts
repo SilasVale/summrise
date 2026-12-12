@@ -10,6 +10,30 @@
 export function age(ms: number, now_ms: number): string;
 
 /**
+ * `/audit/day`'s guard: a 200 whose body carries no `client_calls` number is not an answer.
+ */
+export function api_audit_day_guard_json(day_json: string): string;
+
+/**
+ * `/audit/export`'s error split: the console's code and additive sentence when the refusal body is
+ * JSON, the status text alone when it is not. A JSON `null` body is the catch branch too, because
+ * the TS read `failure.error` on null and threw inside its own try.
+ */
+export function api_audit_export_error_json(status_text: string, body: string): string;
+
+/**
+ * `/audit/export`'s filename: the first `filename="…"` with a non-empty value, else the default.
+ */
+export function api_audit_export_filename(disposition: string): string;
+
+/**
+ * Classify one `call` answer: `ok` (the shell parses the body for `T`), `no_answer` (the body was
+ * not JSON; the shell raises `NoAnswer` with this sentence), or `http_error` (the shell raises
+ * `HttpError` with this status, code and additive message).
+ */
+export function api_call_decision_json(status: number, ok: boolean, status_text: string, text: string): string;
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  */
 export function entry_identity_canonical_message(device_id: string, mode: string, spki_sha256: string | null | undefined, host: string, nonce: string, issued_at_ms: string): string;
@@ -197,6 +221,10 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly age: (a: number, b: number) => [number, number];
+    readonly api_audit_day_guard_json: (a: number, b: number) => [number, number];
+    readonly api_audit_export_error_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly api_audit_export_filename: (a: number, b: number) => [number, number];
+    readonly api_call_decision_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];

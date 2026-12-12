@@ -23,6 +23,98 @@ export function age(ms, now_ms) {
 }
 
 /**
+ * `/audit/day`'s guard: a 200 whose body carries no `client_calls` number is not an answer.
+ * @param {string} day_json
+ * @returns {string}
+ */
+export function api_audit_day_guard_json(day_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(day_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.api_audit_day_guard_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * `/audit/export`'s error split: the console's code and additive sentence when the refusal body is
+ * JSON, the status text alone when it is not. A JSON `null` body is the catch branch too, because
+ * the TS read `failure.error` on null and threw inside its own try.
+ * @param {string} status_text
+ * @param {string} body
+ * @returns {string}
+ */
+export function api_audit_export_error_json(status_text, body) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(status_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(body, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.api_audit_export_error_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * `/audit/export`'s filename: the first `filename="…"` with a non-empty value, else the default.
+ * @param {string} disposition
+ * @returns {string}
+ */
+export function api_audit_export_filename(disposition) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(disposition, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.api_audit_export_filename(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Classify one `call` answer: `ok` (the shell parses the body for `T`), `no_answer` (the body was
+ * not JSON; the shell raises `NoAnswer` with this sentence), or `http_error` (the shell raises
+ * `HttpError` with this status, code and additive message).
+ * @param {number} status
+ * @param {boolean} ok
+ * @param {string} status_text
+ * @param {string} text
+ * @returns {string}
+ */
+export function api_call_decision_json(status, ok, status_text, text) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(status_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.api_call_decision_json(status, ok, ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  * @param {string} device_id
  * @param {string} mode
