@@ -37,6 +37,7 @@ use summrise_protocol::enrollment::EnrollmentError;
 mod attempt;
 mod endpoint;
 mod follow;
+mod frames;
 mod serve;
 
 #[cfg(test)]
@@ -59,6 +60,8 @@ use follow::{lock_streams, spawn_events};
 #[cfg(test)]
 use follow::{utf8_chunks, FOLLOW_CHUNK};
 #[cfg(test)]
+use frames::{handle_control, status_frame, DEVICE_BUSY_CODE, DEVICE_BUSY_MESSAGE};
+#[cfg(test)]
 use futures_util::SinkExt;
 #[cfg(test)]
 use futures_util::StreamExt;
@@ -67,10 +70,7 @@ use serde_json::Value;
 use serve::serve;
 pub(crate) use serve::Outbound;
 #[cfg(test)]
-use serve::{
-    handle_control, serve_with_in_flight, status_frame, DEVICE_BUSY_CODE, DEVICE_BUSY_MESSAGE,
-    MAX_IN_FLIGHT_FRAMES,
-};
+use serve::{serve_with_in_flight, MAX_IN_FLIGHT_FRAMES};
 #[cfg(test)]
 use std::collections::HashMap;
 #[cfg(test)]
