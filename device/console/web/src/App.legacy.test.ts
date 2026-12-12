@@ -48,6 +48,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "87b472dcce268c653a9b4fb1e452637bd5d11abf909993bdd8ac0a9cee278016",
     why: "R48 a11y (b8200966) merged over R48 C4-6 console web (bfd745eb): the activity tab panel is not a tab stop of its own, and the machine page draws the epoch",
   },
+  {
+    sha: "d4231aa023d581def211b4078614a479e428fd7aec0b9aa2ae667ea13605d7ad",
+    why: "Global MonitorChip mounts in the topbar and browserNotify opt-in alerts (3d2dbbc9)",
+  },
 ];
 
 describe("flag-off legacy page", () => {
