@@ -38,7 +38,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Notify};
 
-use crate::audit::{self, Audit, Caller, DeviceGapClaim};
+use crate::audit::{Audit, DeviceGapClaim};
 use crate::directory::ServiceDirectory;
 use crate::grants::GrantEnvelope;
 use crate::workspace::WorkspaceId;
