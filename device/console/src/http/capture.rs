@@ -52,9 +52,9 @@ pub(super) fn remember_capture(
         return;
     };
     let captured_at_ms = (app.now)();
-    let Some(image_id) =
-        app.captures
-            .remember_for(device, &encoded, &app.principal().workspace)
+    let Some(image_id) = app
+        .captures
+        .remember_for(device, &encoded, &app.principal().workspace)
     else {
         return;
     };

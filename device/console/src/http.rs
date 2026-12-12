@@ -5690,7 +5690,6 @@ async fn proxy_reply(
     }
 }
 
-
 /// The 400 every malformed JSON-RPC request gets.
 fn invalid_protocol_request(id: Value, message: &str) -> Response {
     (
@@ -6166,7 +6165,6 @@ fn plugin_tool_destructive(tool: &Value) -> bool {
         .and_then(Value::as_bool)
         .unwrap_or(true)
 }
-
 
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
 /// call, and the boundary maps and day counts are built after the read returns, so the writer is not
@@ -6983,7 +6981,10 @@ mod tests {
         }));
         assert_eq!(capture::screen_png(&nested).as_deref(), Some("QUJD"));
 
-        assert_eq!(capture::screen_png(&Reply::Error(json!({ "error": {} }))), None);
+        assert_eq!(
+            capture::screen_png(&Reply::Error(json!({ "error": {} }))),
+            None
+        );
         let failed = Reply::Result(json!({
             "content": [{ "type": "image", "data": "QUJD" }],
             "isError": true,

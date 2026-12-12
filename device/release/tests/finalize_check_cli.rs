@@ -391,7 +391,10 @@ fn python_path_pin(source: &str, name: &str, root: &str) -> String {
 
 #[test]
 fn trusted_pins_match_python_finalizer() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/finalize-release.py");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/finalize-release.py"
+    );
     let source = fs::read_to_string(path).expect("the Python finalizer is present");
     let root = python_trusted_root(&source);
 
