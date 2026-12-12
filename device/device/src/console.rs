@@ -52,7 +52,9 @@ use crate::node::WorkspacePin;
 use endpoint::percent_encode;
 #[cfg(test)]
 use endpoint::{channel_url, parse_console_key, parse_enrollment};
-pub(crate) use endpoint::{host_name, pinned_console_key, ConsoleEndpoint};
+#[cfg(test)]
+pub(crate) use endpoint::host_name;
+pub(crate) use endpoint::{pinned_console_key, ConsoleEndpoint};
 use follow::{lock_streams, spawn_events, spawn_follow, MAX_SUBSCRIPTIONS};
 #[cfg(test)]
 use follow::{utf8_chunks, FOLLOW_CHUNK};
