@@ -63,10 +63,11 @@ use summrise_console_page::Page;
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
-    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri,
-    ServiceUriError, UriScheme,
+    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri, UriScheme,
 };
 
+/// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
+mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
@@ -80,6 +81,11 @@ mod ops;
 mod page_host;
 /// The workspace routes (`/workspace*`, `/peer/resolve`, `/members*`, `/join`): `http/workspace.rs`.
 mod workspace;
+
+use self::aggregate_resolution::{
+    aggregate_service_uri, device_resolution_refusal, inline_aggregate_resolution,
+    unknown_device_refusal, with_service_ref, workspace_policy_refusal, DeviceResolution,
+};
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -942,7 +948,7 @@ impl Inner {
     /// Sessions, enrollment codes and device tokens are all minted into the one workspace persisted
     /// in `<data>/workspace.json`; that id is therefore the workspace behind a verified credential.
     /// It is never read from a request body, a header or a self-reported email.
-    fn principal(&self) -> Principal {
+    pub(super) fn principal(&self) -> Principal {
         // The verified session is the workspace's admin: it is the one credential that can change
         // the workspace profile. Token and device edges still only use the workspace id.
         Principal::admin(self.workspace_id())
@@ -7217,216 +7223,6 @@ async fn standard_mcp(
     }
 }
 
-/// Where one `device` argument points inside an aggregate token's scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum DeviceResolution {
-    Resolved(String),
-    /// The machine resolved, but its identity is revoked: answered exactly like [`Unknown`],
-    /// with one denial row that says `revoked_peer`.
-    Revoked,
-    /// A registered machine, but not one this token lists.
-    OutOfScope,
-    /// A name or id no machine in the fleet has: a typo or a removed machine, not a scope refusal.
-    Unknown,
-    Ambiguous,
-    /// A service name several in-scope machines registered: the caller must pick one.
-    AmbiguousService(Vec<DeviceRef>),
-}
-
-/// Resolve the `device` argument against the token's allowed ids and the registered names.
-///
-/// An exact id wins. A name is matched only among the **allowed** devices, so a name that exists
-/// outside the scope is an out-of-scope request, not a hint; a name shared by two allowed devices is
-/// ambiguous rather than resolved by order. A value that names no machine at all is [`Unknown`]:
-/// the operator needs to check the id, not mint another token.
-///
-/// A value that names no machine may still name a service. `offering` is the in-scope devices that
-/// registered it (computed by the caller from the workspace-scoped directory, so it can never hold
-/// another workspace's device): one is that machine, several are [`AmbiguousService`], none stays
-/// [`Unknown`]. A service never overrides a device id or name - the explicit paths are unchanged.
-fn resolve_aggregate_device(
-    allowed: &[String],
-    in_scope: &[DeviceRef],
-    fleet: &[DeviceRef],
-    requested: &str,
-    offering: &[DeviceRef],
-) -> DeviceResolution {
-    if allowed.iter().any(|id| id == requested) {
-        return DeviceResolution::Resolved(requested.to_owned());
-    }
-    let matches: Vec<&String> = in_scope
-        .iter()
-        .filter(|device| device.name.as_deref() == Some(requested))
-        .map(|device| &device.id)
-        .collect();
-    match matches.as_slice() {
-        [id] => DeviceResolution::Resolved((*id).clone()),
-        [] => {
-            let exists = fleet
-                .iter()
-                .any(|device| device.id == requested || device.name.as_deref() == Some(requested));
-            if exists {
-                DeviceResolution::OutOfScope
-            } else {
-                resolve_service_uri(offering)
-            }
-        }
-        _ => DeviceResolution::Ambiguous,
-    }
-}
-
-/// The URI a `device` argument spells, or `None` when it is the legacy bare value.
-///
-/// `://` is the reserved marker (ADR D9): a value carrying it is a URI attempt, so a parse failure
-/// is refused as a URI and never re-read as a device id or name. Everything without the marker is
-/// the reviewed legacy path, unchanged.
-fn aggregate_service_uri(requested: &str) -> Result<Option<ServiceUri>, ServiceUriError> {
-    match ServiceUri::parse(requested) {
-        Ok(uri) => Ok(Some(uri)),
-        Err(ServiceUriError::NotAUri) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// Decide a service URI's target: a URI names a service, never a device id or name.
-///
-/// `offering` is already the workspace-scoped holders narrowed by the token's allow-list, so this
-/// is the same three answers the legacy service fallback gives - and no id/name fallback, which is
-/// what makes the URI unambiguous about the namespace it addresses.
-fn resolve_service_uri(offering: &[DeviceRef]) -> DeviceResolution {
-    match offering {
-        [] => DeviceResolution::Unknown,
-        [only] => DeviceResolution::Resolved(only.id.clone()),
-        several => DeviceResolution::AmbiguousService(several.to_vec()),
-    }
-}
-
-/// The one unknown-device answer: a machine that does not exist is not a scope refusal.
-fn unknown_device_refusal(requested: &str, uri: Option<&ServiceUri>) -> (String, Value) {
-    (
-        format!(
-            "unknown device: {requested} is not in this console's fleet; check the id on \
-             the Machines page"
-        ),
-        with_service_ref(json!({ "device": requested }), uri),
-    )
-}
-
-/// The one workspace-profile refusal: the device resolved, the profile did not admit it.
-fn workspace_policy_refusal(device_id: &str) -> (String, Value) {
-    (
-        format!(
-            "device {device_id} is not permitted by this workspace's policy; an admin can grant \
-             it on the workspace page"
-        ),
-        json!({ "device": device_id }),
-    )
-}
-
-/// The legacy resolution arm, unchanged: id -> unique device name -> service for a bare value,
-/// and holders only for a URI. P4-3's flag-off path calls exactly this, so the reviewed
-/// precedence keeps one home.
-fn inline_aggregate_resolution(
-    app: &AppState,
-    service_uri: &Option<ServiceUri>,
-    devices: &[DeviceRef],
-    fleet: &[DeviceRef],
-    allowed: &[String],
-    requested: &str,
-) -> DeviceResolution {
-    let resolution = match service_uri {
-        None => {
-            // A `device` value that names no machine may still name a service. Routing is
-            // workspace-scoped and then narrowed to this token's devices: the directory knows
-            // only the caller's workspace, and the token's list is the one authorization rule.
-            let offering: Vec<DeviceRef> = match summrise_protocol::ServiceName::parse(requested) {
-                Ok(name) => {
-                    let holders = app
-                        .channels
-                        .route_service(&app.principal().workspace, &name);
-                    devices
-                        .iter()
-                        .filter(|device| holders.contains(&device.id))
-                        .cloned()
-                        .collect()
-                }
-                Err(_) => Vec::new(),
-            };
-            resolve_aggregate_device(allowed, devices, fleet, requested, &offering)
-        }
-        Some(uri) => {
-            // A URI addresses the service namespace only: the id/name paths are not consulted
-            // for it. The holders come from the caller's workspace and are narrowed by the same
-            // token allow-list as the bare path, so a URI adds no reach.
-            let holders = app
-                .channels
-                .route_service(&app.principal().workspace, uri.authority());
-            let offering: Vec<DeviceRef> = devices
-                .iter()
-                .filter(|device| holders.contains(&device.id))
-                .cloned()
-                .collect();
-            resolve_service_uri(&offering)
-        }
-    };
-    // The legacy door is not a revocation bypass: a resolved device whose identity is in the
-    // signed snapshot collapses to the same Revoked outcome (Unknown on the wire, one denial
-    // row) the router gives, so flag-off and bare-name calls cannot reach a revoked peer.
-    if let DeviceResolution::Resolved(id) = &resolution {
-        if app.revocations().is_revoked(id) {
-            return DeviceResolution::Revoked;
-        }
-    }
-    resolution
-}
-
-/// Add the versioned `service` member to a refusal's data when the argument was a URI.
-///
-/// The member is additive beside `device`, which an old reader still reads unchanged (ADR §6); a
-/// bare argument's data is returned exactly as it was.
-fn with_service_ref(mut data: Value, uri: Option<&ServiceUri>) -> Value {
-    if let Some(uri) = uri {
-        data["service"] = json!(ServiceRef::new(uri.scheme(), uri.authority().clone()));
-    }
-    data
-}
-
-/// The sentence and data an unresolved device argument is refused with.
-///
-/// The wire code stays the plan's one scope refusal, so the data always names the `device` value
-/// as sent. When the value was merely ambiguous the data also carries a bounded
-/// [`crate::mcp::next_step`]: that refusal is the caller's to fix with the machine id. Every other
-/// resolution keeps its answer byte-identical.
-fn device_resolution_refusal(requested: &str, resolution: &DeviceResolution) -> (String, Value) {
-    let message = match resolution {
-        DeviceResolution::Ambiguous => format!(
-            "device name {requested} is ambiguous: it matches more than one \
-             machine in this token's fleet; use the machine id instead"
-        ),
-        DeviceResolution::AmbiguousService(candidates) => format!(
-            "device {requested} is ambiguous: it names a service offered by more \
-             than one machine in this token's fleet: {}; use the machine id instead",
-            crate::mcp::device_list_bounded(candidates)
-        ),
-        _ => format!(
-            "device {requested} is not permitted by this token; it is not in the \
-             token's fleet. Mint a token that includes it, or call a machine the \
-             token lists"
-        ),
-    };
-    let mut data = json!({ "device": requested });
-    if matches!(
-        resolution,
-        DeviceResolution::Ambiguous | DeviceResolution::AmbiguousService(_)
-    ) {
-        data["next"] = crate::mcp::next_step(
-            "use_machine_id",
-            "the name matches more than one machine; retry with the machine id from the Machines page",
-        );
-    }
-    (message, data)
-}
-
 /// What an aggregate `tools/call` carried as `params.arguments.device`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum AggregateDeviceArgument {
@@ -9447,6 +9243,7 @@ fn system_now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::aggregate_resolution::resolve_aggregate_device;
     use super::*;
 
     /// The workspace write guard is a role AND a workspace check, driven through the real guard
@@ -9990,190 +9787,6 @@ mod tests {
             id: id.to_owned(),
             name: name.map(str::to_owned),
         }
-    }
-
-    #[test]
-    fn a_device_name_resolves_only_within_the_scope() {
-        let fleet = vec![
-            device("a", Some("ALPHA")),
-            device("b", Some("BETA")),
-            device("c", Some("GAMMA")),
-        ];
-        let allowed = vec!["a".to_string(), "b".to_string()];
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "b", &[]),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "BETA", &[]),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "GAMMA", &[]),
-            DeviceResolution::OutOfScope
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "nope", &[]),
-            DeviceResolution::Unknown
-        );
-    }
-
-    #[test]
-    fn an_unknown_machine_is_not_a_scope_refusal() {
-        let fleet = vec![device("a", Some("ALPHA"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet, &fleet, "deadbeef", &[]),
-            DeviceResolution::Unknown
-        );
-        // A machine that exists outside the token is the scope's refusal, not a typo.
-        let fleet = vec![device("a", Some("ALPHA")), device("b", Some("BETA"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "BETA", &[]),
-            DeviceResolution::OutOfScope
-        );
-    }
-
-    #[test]
-    fn a_shared_device_name_is_ambiguous() {
-        let fleet = vec![device("a", Some("SAME")), device("b", Some("SAME"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "SAME", &[]),
-            DeviceResolution::Ambiguous
-        );
-        // The same name outside the scope is not a match at all.
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "SAME", &[]),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-    }
-
-    /// A service name is a routing hint only after ids and device names: one in-scope device that
-    /// registered it is the answer, and none stays the unknown-device refusal.
-    #[test]
-    fn a_service_name_routes_to_the_one_machine_offering_it() {
-        let fleet = vec![device("a", Some("ALPHA")), device("b", None)];
-        let offering = vec![fleet[1].clone()];
-
-        assert_eq!(
-            resolve_aggregate_device(
-                &["a".into(), "b".into()],
-                &fleet,
-                &fleet,
-                "files",
-                &offering
-            ),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "files", &[]),
-            DeviceResolution::Unknown,
-            "no machine registered it, so it is the unknown-device refusal"
-        );
-        // An explicit id or device name wins over a service with the same spelling.
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "a", &offering),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(
-                &["a".into(), "b".into()],
-                &fleet,
-                &fleet,
-                "ALPHA",
-                &offering
-            ),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-    }
-
-    /// Several machines offering one service are never resolved by order: the candidates are
-    /// carried back so the refusal can name them, and the sentence stays bounded.
-    #[test]
-    fn a_service_offered_by_several_machines_is_ambiguous_and_bounded() {
-        let fleet: Vec<DeviceRef> = (0..12)
-            .map(|index| device(&format!("d{index:02}"), None))
-            .collect();
-        let offering = fleet.clone();
-
-        let DeviceResolution::AmbiguousService(candidates) =
-            resolve_aggregate_device(&[], &fleet, &fleet, "files", &offering)
-        else {
-            panic!("twelve machines offering one name is ambiguous");
-        };
-        assert_eq!(candidates.len(), 12);
-        let listed = crate::mcp::device_list_bounded(&candidates);
-        assert!(listed.contains("d00") && listed.contains("d09"), "{listed}");
-        assert!(
-            !listed.contains("d10") && listed.contains("and 2 more"),
-            "the list is capped and the rest counted: {listed}"
-        );
-    }
-
-    #[test]
-    fn a_device_argument_without_the_marker_stays_the_legacy_path() {
-        assert_eq!(aggregate_service_uri("files"), Ok(None));
-        assert_eq!(aggregate_service_uri("ALPHA"), Ok(None));
-        assert_eq!(aggregate_service_uri(&"ab".repeat(32)), Ok(None));
-    }
-
-    #[test]
-    fn a_device_argument_with_the_marker_is_a_uri_or_a_refusal() {
-        let mcp = aggregate_service_uri("mcp://files")
-            .expect("parses")
-            .expect("a URI");
-        assert_eq!(mcp.scheme(), UriScheme::Mcp);
-        assert_eq!(mcp.authority().as_str(), "files");
-        let panel = aggregate_service_uri("panel://deadbeef")
-            .expect("parses")
-            .expect("a URI");
-        assert_eq!(panel.scheme(), UriScheme::Panel);
-
-        assert_eq!(
-            aggregate_service_uri("http://files"),
-            Err(ServiceUriError::UnknownScheme {
-                scheme: "http".to_owned()
-            })
-        );
-        assert_eq!(
-            aggregate_service_uri("mcp://"),
-            Err(ServiceUriError::MissingAuthority)
-        );
-        assert_eq!(
-            aggregate_service_uri("mcp://files/read"),
-            Err(ServiceUriError::ReservedPart { part: '/' })
-        );
-    }
-
-    #[test]
-    fn a_service_uri_resolves_only_the_holders() {
-        assert_eq!(resolve_service_uri(&[]), DeviceResolution::Unknown);
-        let one = vec![device("a", None)];
-        assert_eq!(
-            resolve_service_uri(&one),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-        let two = vec![device("a", None), device("b", None)];
-        assert_eq!(
-            resolve_service_uri(&two),
-            DeviceResolution::AmbiguousService(two.clone())
-        );
-    }
-
-    #[test]
-    fn a_uri_refusal_carries_the_versioned_service_ref() {
-        let uri = ServiceUri::parse("mcp://files").expect("parses");
-        assert_eq!(
-            with_service_ref(json!({ "device": "mcp://files" }), Some(&uri)),
-            json!({
-                "device": "mcp://files",
-                "service": { "v": 1, "scheme": "mcp", "name": "files" }
-            })
-        );
-        // A bare argument's data is unchanged: no member is invented for it.
-        assert_eq!(
-            with_service_ref(json!({ "device": "files" }), None),
-            json!({ "device": "files" })
-        );
     }
 
     #[test]
