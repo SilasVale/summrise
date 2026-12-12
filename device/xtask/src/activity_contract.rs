@@ -90,71 +90,30 @@
 //! - File reads decode lossy UTF-8 like Node's `readFileSync(.., "utf8")`
 //!   (Slice 1 D3 / run-limits D-RL-2 precedent).
 
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
 use serde_json::Value;
 
-// Split cuts: the `pattern` subset matcher, the production source guard
-// and the JSON-Schema subset validator live in their own submodules (see
-// `activity_contract/{pattern,source_guard,schema_check}.rs`); the parent
-// keeps the register and the manifest/fixture checks.
+// Split cuts: the `pattern` matcher, the source guard, the JSON-Schema
+// validator, the manifest/fixture checks and the tool-verb parity live in
+// their own submodules (see
+// `activity_contract/{pattern,source_guard,schema_check,fixture_check,tool_verb}.rs`);
+// the parent keeps the register and the entry points.
 mod fixture_check;
 mod pattern;
 mod schema_check;
 mod source_guard;
+mod tool_verb;
 
 use fixture_check::check_fixtures;
-use source_guard::{check_imports, skip_ws};
+use source_guard::check_imports;
+use tool_verb::check_tool_verb_parity;
 
 const SOURCE_REL: &str = "device/device/src/activity_contract.rs";
 const CONTRACT_REL: &str = "device/activity-contract/v1";
 const GROUPS: [&str; 5] = ["terminal", "browser", "files", "runs", "other"];
 const STATUSES: [&str; 5] = ["running", "ok", "failed", "refused", "unknown"];
-const TOOL_VERBS: [(&str, &str); 24] = [
-    ("runs.exec", "run a command"),
-    ("runs.get", "read a run"),
-    ("runs.list", "list runs"),
-    ("runs.status", "check a run's status"),
-    ("forward.add", "add a forward rule"),
-    ("forward.remove", "remove a forward rule"),
-    ("forward.list", "list forward rules"),
-    ("terminal.open", "open a terminal"),
-    ("terminal.create", "open a terminal"),
-    ("terminal.write", "type into a terminal"),
-    ("terminal.read", "read a terminal"),
-    ("terminal.close", "close a terminal"),
-    ("files.read", "read a file"),
-    ("files.write", "write a file"),
-    ("files.list", "list files"),
-    ("screen.capture", "look at the screen"),
-    ("state.get", "read device state"),
-    ("browser.open", "open a browser"),
-    ("browser.navigate", "navigate a browser"),
-    ("monitor.add", "watch an endpoint"),
-    ("monitor.list", "list watches"),
-    ("monitor.probe", "probe an endpoint"),
-    ("monitor.remove", "stop watching an endpoint"),
-    ("monitor.status", "read a watch's status"),
-];
-// Exact strings shared byte-for-byte with activity_contract.rs::tool_verb.
-const REQUIRED_TOOL_VERBS: [(&str, &str); 14] = [
-    ("runs.exec", "run a command"),
-    ("runs.list", "list runs"),
-    ("runs.get", "read a run"),
-    ("runs.status", "check a run's status"),
-    ("forward.add", "add a forward rule"),
-    ("forward.remove", "remove a forward rule"),
-    ("forward.list", "list forward rules"),
-    ("monitor.add", "watch an endpoint"),
-    ("monitor.remove", "stop watching an endpoint"),
-    ("monitor.list", "list watches"),
-    ("monitor.probe", "probe an endpoint"),
-    ("monitor.status", "read a watch's status"),
-    ("screen.capture", "look at the screen"),
-    ("state.get", "read device state"),
-];
 
 const NULL_VALUE: Value = Value::Null;
 
@@ -367,122 +326,6 @@ fn array_items(value: &Value) -> Vec<&Value> {
     }
 }
 
-fn rust_tool_verb_map(source: &str) -> Result<HashMap<String, String>, String> {
-    let Some(start) = source.find("fn tool_verb(") else {
-        return Err(fail(
-            "activity_contract.rs",
-            "tool_verb function is missing",
-        ));
-    };
-    let chars: Vec<char> = source.chars().collect();
-    // Byte index of `start` converted to a char index.
-    let start_char = source[..start].chars().count();
-    let Some(open) = (start_char..chars.len()).find(|&i| chars[i] == '{') else {
-        return Err(fail("activity_contract.rs", "unclosed tool_verb function"));
-    };
-    // C-S5-6: naive brace counting on the unstripped source.
-    let mut depth: i64 = 0;
-    let mut end: Option<usize> = None;
-    for (index, &ch) in chars.iter().enumerate().skip(open) {
-        if ch == '{' {
-            depth += 1;
-        } else if ch == '}' {
-            depth -= 1;
-            if depth == 0 {
-                end = Some(index);
-                break;
-            }
-        }
-    }
-    let Some(end) = end else {
-        return Err(fail("activity_contract.rs", "unclosed tool_verb function"));
-    };
-    let body: Vec<char> = chars[open..=end].to_vec();
-    let mut verbs: HashMap<String, String> = HashMap::new();
-    let mut i = 0usize;
-    while i < body.len() {
-        if body[i] != '"' {
-            i += 1;
-            continue;
-        }
-        match parse_verb_arm(&body, i) {
-            Some((names, value, next)) => {
-                for name in names {
-                    verbs.insert(name, value.clone());
-                }
-                i = next;
-            }
-            None => i += 1,
-        }
-    }
-    Ok(verbs)
-}
-
-fn parse_verb_arm(body: &[char], start: usize) -> Option<(Vec<String>, String, usize)> {
-    let mut i = start;
-    let mut names: Vec<String> = Vec::new();
-    loop {
-        if body.get(i) != Some(&'"') {
-            return None;
-        }
-        let content_start = i + 1;
-        let mut j = content_start;
-        while j < body.len() && body[j] != '"' {
-            j += 1;
-        }
-        if j >= body.len() || j == content_start {
-            return None;
-        }
-        names.push(body[content_start..j].iter().collect());
-        i = j + 1;
-        i = skip_ws(body, i);
-        if body.get(i) == Some(&'|') {
-            i += 1;
-            i = skip_ws(body, i);
-            continue;
-        }
-        break;
-    }
-    if !body[i..].starts_with(&['=', '>']) {
-        return None;
-    }
-    i += 2;
-    i = skip_ws(body, i);
-    if body.get(i) != Some(&'"') {
-        return None;
-    }
-    let value_start = i + 1;
-    let mut j = value_start;
-    while j < body.len() && body[j] != '"' {
-        j += 1;
-    }
-    if j >= body.len() {
-        return None;
-    }
-    let value: String = body[value_start..j].iter().collect();
-    Some((names, value, j + 1))
-}
-
-fn check_tool_verb_parity(source: &str) -> Result<usize, String> {
-    let rust_verbs = rust_tool_verb_map(source)?;
-    let js_verbs: HashMap<&str, &str> = TOOL_VERBS.iter().copied().collect();
-    for (tool, expected) in REQUIRED_TOOL_VERBS {
-        if js_verbs.get(tool) != Some(&expected) {
-            return Err(fail(
-                "check-activity-contract.mjs",
-                &format!("toolVerbs '{tool}' must be '{expected}'"),
-            ));
-        }
-        if rust_verbs.get(tool).map(String::as_str) != Some(expected) {
-            return Err(fail(
-                "activity_contract.rs",
-                &format!("tool_verb '{tool}' must be '{expected}'"),
-            ));
-        }
-    }
-    Ok(REQUIRED_TOOL_VERBS.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::fixture_check::{
@@ -494,7 +337,9 @@ mod tests {
     use super::source_guard::{
         reader_writer_methods_hit, ALLOWED_STD_MODULES, FORBIDDEN_IDENTIFIERS,
     };
+    use super::tool_verb::{check_tool_verb_parity, rust_tool_verb_map, REQUIRED_TOOL_VERBS};
     use super::*;
+    use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
