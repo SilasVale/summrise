@@ -68,7 +68,10 @@ pub(super) async fn enroll(
 }
 
 /// `GET /enroll/status`: the live, non-secret capacity facts for an authenticated operator.
-pub(super) async fn enroll_status(State(app): State<AppState>, _: OperatorSession) -> Json<EnrollmentStatus> {
+pub(super) async fn enroll_status(
+    State(app): State<AppState>,
+    _: OperatorSession,
+) -> Json<EnrollmentStatus> {
     let now = (app.now)();
     Json(lock(&app.codes).status(now))
 }

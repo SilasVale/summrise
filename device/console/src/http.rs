@@ -91,13 +91,13 @@ mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
-/// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
-mod enrollment;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
+/// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
+mod enrollment;
 /// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
 /// `http/fleet.rs`.
 mod fleet;
@@ -2695,7 +2695,6 @@ fn cookie_session(app: &Inner, headers: &HeaderMap) -> Option<Session> {
         })
         .cloned()
 }
-
 
 /// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
 ///
@@ -7455,10 +7454,13 @@ mod ops_http_tests {
             let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
                 .await
                 .unwrap();
-            let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{method} {uri}: a JSON refusal, not axum's plain text"));
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                panic!("{method} {uri}: a JSON refusal, not axum's plain text")
+            });
             assert!(
-                body["error"].as_str().is_some_and(|error| !error.is_empty()),
+                body["error"]
+                    .as_str()
+                    .is_some_and(|error| !error.is_empty()),
                 "{method} {uri}: the refusal is named"
             );
             assert_eq!(body, expected, "{method} {uri}: the exact contract body");
