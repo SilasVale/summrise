@@ -137,6 +137,37 @@ export function entry_identity_signature_decision(outcome: string, device_id: st
 export function entry_identity_validate_document_json(raw_json: string, expected_nonce: string, expected_host: string): string;
 
 /**
+ * The aggregate control counts as one sentence each; zero and absent draw nothing, and a stuck
+ * count wins over a pending one because stuck is a subset of it.
+ */
+export function epoch_aggregate_control_json(counts_json?: string | null): string;
+
+/**
+ * How long ago an epoch was confirmed, bounded by the credential's life when one is given.
+ */
+export function epoch_confirmed_text(at_ms: number | null | undefined, now_ms: number, bound_ms?: number | null): string | undefined;
+
+/**
+ * Whether the console still owes this machine an epoch fact: only `true` is owed.
+ */
+export function epoch_control_pending_json(view_json: string): boolean;
+
+/**
+ * A positive duration in the page's one age spelling, or null (zero and negative draw nothing).
+ */
+export function epoch_duration_text(ms?: number | null): string | undefined;
+
+/**
+ * `#12 · confirmed 8s ago`, `#12`, or null when the machine never reported an epoch.
+ */
+export function epoch_line(view_json: string, now_ms: number, bound_ms?: number | null): string | undefined;
+
+/**
+ * A whole, non-negative epoch, or null.
+ */
+export function epoch_number(epoch?: number | null): number | undefined;
+
+/**
  * The fleet's day sentence for a present day record, coverage clause already spelled.
  */
 export function format_calls_line(client_calls: number, failed: number, coverage: string): string;
@@ -557,6 +588,12 @@ export interface InitOutput {
     readonly entry_identity_pin_key: (a: number, b: number) => [number, number];
     readonly entry_identity_signature_decision: (a: number, b: number, c: number, d: number) => [number, number];
     readonly entry_identity_validate_document_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly epoch_aggregate_control_json: (a: number, b: number) => [number, number];
+    readonly epoch_confirmed_text: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly epoch_control_pending_json: (a: number, b: number) => number;
+    readonly epoch_duration_text: (a: number, b: number) => [number, number];
+    readonly epoch_line: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly epoch_number: (a: number, b: number) => [number, number];
     readonly format_calls_line: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_clock_time: (a: number, b: number) => [number, number];
     readonly format_clock_time_seconds: (a: number, b: number, c: number) => [number, number];

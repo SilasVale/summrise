@@ -500,6 +500,100 @@ export function entry_identity_validate_document_json(raw_json, expected_nonce, 
 }
 
 /**
+ * The aggregate control counts as one sentence each; zero and absent draw nothing, and a stuck
+ * count wins over a pending one because stuck is a subset of it.
+ * @param {string | null} [counts_json]
+ * @returns {string}
+ */
+export function epoch_aggregate_control_json(counts_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        var ptr0 = isLikeNone(counts_json) ? 0 : passStringToWasm0(counts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.epoch_aggregate_control_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * How long ago an epoch was confirmed, bounded by the credential's life when one is given.
+ * @param {number | null | undefined} at_ms
+ * @param {number} now_ms
+ * @param {number | null} [bound_ms]
+ * @returns {string | undefined}
+ */
+export function epoch_confirmed_text(at_ms, now_ms, bound_ms) {
+    const ret = wasm.epoch_confirmed_text(!isLikeNone(at_ms), isLikeNone(at_ms) ? 0 : at_ms, now_ms, !isLikeNone(bound_ms), isLikeNone(bound_ms) ? 0 : bound_ms);
+    let v1;
+    if (ret[0] !== 0) {
+        v1 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v1;
+}
+
+/**
+ * Whether the console still owes this machine an epoch fact: only `true` is owed.
+ * @param {string} view_json
+ * @returns {boolean}
+ */
+export function epoch_control_pending_json(view_json) {
+    const ptr0 = passStringToWasm0(view_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.epoch_control_pending_json(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * A positive duration in the page's one age spelling, or null (zero and negative draw nothing).
+ * @param {number | null} [ms]
+ * @returns {string | undefined}
+ */
+export function epoch_duration_text(ms) {
+    const ret = wasm.epoch_duration_text(!isLikeNone(ms), isLikeNone(ms) ? 0 : ms);
+    let v1;
+    if (ret[0] !== 0) {
+        v1 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v1;
+}
+
+/**
+ * `#12 · confirmed 8s ago`, `#12`, or null when the machine never reported an epoch.
+ * @param {string} view_json
+ * @param {number} now_ms
+ * @param {number | null} [bound_ms]
+ * @returns {string | undefined}
+ */
+export function epoch_line(view_json, now_ms, bound_ms) {
+    const ptr0 = passStringToWasm0(view_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.epoch_line(ptr0, len0, now_ms, !isLikeNone(bound_ms), isLikeNone(bound_ms) ? 0 : bound_ms);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * A whole, non-negative epoch, or null.
+ * @param {number | null} [epoch]
+ * @returns {number | undefined}
+ */
+export function epoch_number(epoch) {
+    const ret = wasm.epoch_number(!isLikeNone(epoch), isLikeNone(epoch) ? 0 : epoch);
+    return ret[0] === 0 ? undefined : ret[1];
+}
+
+/**
  * The fleet's day sentence for a present day record, coverage clause already spelled.
  * @param {number} client_calls
  * @param {number} failed
