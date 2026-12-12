@@ -20,6 +20,14 @@
 //! local time from an offset would misstate historical LMT instants by their seconds remainder.
 //! Everything the old code did with those components (padding, joins, ISO-year expansion,
 //! the grouping regex, `Math.round`/`Math.max` arithmetic, JS number spelling) is decided here.
+//!
+//! The fourth family is the principal canonical bytes (the pure half of `principal.ts`): the
+//! assertion message, the holder-proof message and `canonicalJson` — the exact bytes the
+//! workspace root signs and the holder signs/hashes, mirrored byte for byte. Key generation,
+//! signing, hashing, randomness and all module state stay in the TypeScript shell; the shell
+//! `JSON.stringify`s the typed claims/proof/value and passes the text across, as it does for
+//! entry identity. Object keys sort by UTF-16 code units (JS default `sort`), numbers spell
+//! with JS `String(number)`, and string escaping is `JSON.stringify`'s, via serde_json.
 
 use serde_json::{json, Map, Value};
 use wasm_bindgen::prelude::*;
@@ -1112,6 +1120,170 @@ pub fn entry_identity_pin_decision(
     }
 }
 
+// ── Principal canonical bytes (the pure half of principal.ts) ─────────────────────────────────
+//
+// The TypeScript shell stringifies the typed claims/proof/value (the same JSON-text seam as
+// entry identity) and these functions decide every byte: field order, `String(number)` and
+// `String(boolean)` spellings, the `services` join, canonical-JSON key sorting and escaping.
+// For typed inputs a missing field cannot occur except `services` (optional); the
+// missing/null handling below still mirrors JS for the untyped edges — a field read through
+// the array join spells missing/null as empty, a field read through `String(...)` spells
+// them `undefined`/`null`, and an array spells itself comma-joined with null/undefined empty.
+
+/// JS `String(value)` for a JSON value; `None` is a missing member (`undefined`).
+fn js_string_value(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => js_number_string(n.as_f64().unwrap_or(f64::NAN)),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| js_join_element(item))
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::Object(_)) => "[object Object]".to_string(),
+    }
+}
+
+/// One element inside a JS array-to-string join: null spells empty.
+fn js_join_element(value: &Value) -> String {
+    if value.is_null() {
+        String::new()
+    } else {
+        js_string_value(Some(value))
+    }
+}
+
+/// A field read through the canonical-message array join: missing/null spell empty.
+fn js_join_field(object: &Map<String, Value>, key: &str) -> String {
+    match object.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(value) => js_string_value(Some(value)),
+    }
+}
+
+fn parse_json_object(text: &str) -> Map<String, Value> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
+}
+
+/// The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
+/// JSON text): one field per line, no trailing newline.
+#[wasm_bindgen]
+pub fn principal_assertion_message_json(claims_json: &str) -> String {
+    let claims = parse_json_object(claims_json);
+    let services = match claims.get("services") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(js_join_element)
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(other) => js_string_value(Some(other)),
+    };
+    [
+        "principal-assertion".to_string(),
+        js_string_value(claims.get("v")),
+        js_join_field(&claims, "workspace"),
+        js_join_field(&claims, "principal"),
+        js_join_field(&claims, "role"),
+        services,
+        js_string_value(claims.get("grant_epoch")),
+        js_string_value(claims.get("issued_at_ms")),
+        js_string_value(claims.get("expires_at_ms")),
+        js_join_field(&claims, "audience"),
+        js_join_field(&claims, "policy"),
+        js_join_field(&claims, "holder"),
+        js_string_value(claims.get("allow_destructive")),
+        js_join_field(&claims, "nonce"),
+    ]
+    .join("\n")
+}
+
+/// The exact bytes the holder key signs for a proof (`HolderProof` as JSON text).
+#[wasm_bindgen]
+pub fn principal_holder_proof_message_json(proof_json: &str) -> String {
+    let proof = parse_json_object(proof_json);
+    [
+        "holder-proof".to_string(),
+        js_string_value(proof.get("v")),
+        js_join_field(&proof, "assertion_hash"),
+        js_join_field(&proof, "nonce"),
+        js_string_value(proof.get("issued_at_ms")),
+        js_join_field(&proof, "target"),
+        js_join_field(&proof, "request_hash"),
+    ]
+    .join("\n")
+}
+
+fn push_json_string(text: &str, out: &mut String) {
+    // serde_json's string escaping is JSON.stringify's for every scalar a Rust String can
+    // hold: quote/backslash and controls escaped (`\b\f\n\r\t`, `\u00xx` otherwise), all
+    // else raw. A lone surrogate cannot exist in a Rust String (or in the JSON text the
+    // shell produced from a JS string that held one — serde would have rejected the parse).
+    match serde_json::to_string(text) {
+        Ok(quoted) => out.push_str(&quoted),
+        Err(_) => out.push_str("\"\""),
+    }
+}
+
+fn canonical_json_value(value: &Value, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(&b.to_string()),
+        Value::Number(n) => out.push_str(&js_number_string(n.as_f64().unwrap_or(f64::NAN))),
+        Value::String(s) => push_json_string(s, out),
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                canonical_json_value(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            // JS `Object.keys().sort()`: UTF-16 code-unit order. Rust's str order is by
+            // Unicode scalar, which puts every astral key after U+E000..U+FFFF; JS puts a
+            // high surrogate (D800..DBFF) before them. Sort by the UTF-16 units explicitly.
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            out.push('{');
+            for (index, key) in keys.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                push_json_string(key, out);
+                out.push(':');
+                canonical_json_value(&map[*key], out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// The canonical JSON both ends of a holder proof hash, for a JSON value supplied as text
+/// (the shell's `JSON.stringify` output, `"null"` for a value JSON.stringify cannot spell).
+/// Object keys sort, arrays keep their order, no whitespace is written.
+#[wasm_bindgen]
+pub fn principal_canonical_json(value_json: &str) -> String {
+    match serde_json::from_str::<Value>(value_json) {
+        Ok(value) => {
+            let mut out = String::new();
+            canonical_json_value(&value, &mut out);
+            out
+        }
+        // The shell only ever sends JSON.stringify output; an unparseable text (a lone
+        // surrogate escape serde rejects and JS accepted) fails closed to "null".
+        Err(_) => "null".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2086,5 +2258,91 @@ mod tests {
                 _ => panic!("mismatched pin must block: {stored}"),
             }
         }
+    }
+
+    #[test]
+    fn principal_assertion_message_matches_the_typed_join() {
+        let claims = r#"{"v":1,"workspace":"ws","principal":"op","role":"admin","services":["files","runs"],"grant_epoch":7,"issued_at_ms":1700000000000,"expires_at_ms":1700003600000,"audience":"workspace","policy":"p1","holder":"ab12","allow_destructive":true,"nonce":"n-1"}"#;
+        assert_eq!(
+            principal_assertion_message_json(claims),
+            "principal-assertion\n1\nws\nop\nadmin\nfiles,runs\n7\n1700000000000\n1700003600000\nworkspace\np1\nab12\ntrue\nn-1"
+        );
+        // `services` is the one optional member: absent spells the empty line.
+        let no_services = r#"{"v":1,"workspace":"ws","principal":"op","role":"admin","grant_epoch":0,"issued_at_ms":0,"expires_at_ms":1,"audience":"workspace","policy":"p1","holder":"ab12","allow_destructive":false,"nonce":"n-1"}"#;
+        assert_eq!(
+            principal_assertion_message_json(no_services),
+            "principal-assertion\n1\nws\nop\nadmin\n\n0\n0\n1\nworkspace\np1\nab12\nfalse\nn-1"
+        );
+        // JS number spelling behind String(...): exponential at 1e21, plain below it.
+        let big = r#"{"v":1,"workspace":"ws","principal":"op","role":"admin","services":[],"grant_epoch":1e21,"issued_at_ms":9007199254740991,"expires_at_ms":2,"audience":"workspace","policy":"p1","holder":"ab12","allow_destructive":false,"nonce":"n-1"}"#;
+        assert_eq!(
+            principal_assertion_message_json(big),
+            "principal-assertion\n1\nws\nop\nadmin\n\n1e+21\n9007199254740991\n2\nworkspace\np1\nab12\nfalse\nn-1"
+        );
+    }
+
+    #[test]
+    fn principal_holder_proof_message_matches_the_typed_join() {
+        let proof = r#"{"v":1,"assertion_hash":"hash","nonce":"deadbeef","issued_at_ms":1700000000000,"target":"page:0123","request_hash":"req"}"#;
+        assert_eq!(
+            principal_holder_proof_message_json(proof),
+            "holder-proof\n1\nhash\ndeadbeef\n1700000000000\npage:0123\nreq"
+        );
+        let zero = r#"{"v":0,"assertion_hash":"","nonce":"","issued_at_ms":0,"target":"","request_hash":""}"#;
+        assert_eq!(
+            principal_holder_proof_message_json(zero),
+            "holder-proof\n0\n\n\n0\n\n"
+        );
+    }
+
+    #[test]
+    fn principal_canonical_json_sorts_keys_and_spells_scalars_like_js() {
+        // The pre-existing principal.test.ts expectation, verbatim.
+        assert_eq!(
+            principal_canonical_json(r#"{"b":[2,1],"a":{"d":null,"c":true}}"#),
+            r#"{"a":{"c":true,"d":null},"b":[2,1]}"#
+        );
+        // Arrays keep order; nested objects sort at every depth.
+        assert_eq!(
+            principal_canonical_json(r#"[{"y":1,"x":[3,{"b":0,"a":0}]},null]"#),
+            r#"[{"x":[3,{"a":0,"b":0}],"y":1},null]"#
+        );
+        // Scalars: JSON.stringify spellings, including -0, exponential thresholds, escapes.
+        for (input, expected) in [
+            ("null", "null"),
+            ("true", "true"),
+            ("false", "false"),
+            ("0", "0"),
+            ("-0", "0"),
+            ("123.5", "123.5"),
+            ("1e21", "1e+21"),
+            ("1e-7", "1e-7"),
+            ("0.000001", "0.000001"),
+            ("9007199254740991", "9007199254740991"),
+            (r#""a\"b\\c\nd""#, r#""a\"b\\c\nd""#),
+            (r#""é""#, "\"é\""),
+            ("[]", "[]"),
+            ("{}", "{}"),
+            ("[[null]]", "[[null]]"),
+        ] {
+            assert_eq!(principal_canonical_json(input), expected, "input={input}");
+        }
+        // An unparseable text fails closed to "null" (the seam never sends one).
+        assert_eq!(principal_canonical_json(""), "null");
+        assert_eq!(principal_canonical_json("{"), "null");
+    }
+
+    #[test]
+    fn principal_canonical_json_sorts_keys_by_utf16_code_units() {
+        // JS Object.keys().sort() compares UTF-16 units: an astral key (high surrogate
+        // U+D83D) sorts before U+E000, where Unicode-scalar order would put it last.
+        let input = "{\"\\uE000\":1,\"\\uD83D\\uDE00\":2,\"a\":3}";
+        assert_eq!(
+            principal_canonical_json(input),
+            "{\"a\":3,\"\u{1F600}\":2,\"\u{E000}\":1}"
+        );
+        // Duplicate keys in the JSON text collapse exactly as JSON.parse collapses them
+        // (last wins) before the shell could ever see the value.
+        assert_eq!(principal_canonical_json(r#"{"a":1,"a":2}"#), r#"{"a":2}"#);
     }
 }

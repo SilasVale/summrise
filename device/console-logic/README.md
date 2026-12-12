@@ -30,6 +30,17 @@ whole minutes, so local time is never reconstructed from an offset. Equivalence 
 three ways: Rust unit tests, the pre-existing `format.test.ts`/`age.test.ts` suites now running
 through wasm, and `formatAgeWasm.test.ts` running the verbatim pre-migration logic as an oracle.
 
+The fourth family is the principal canonical bytes (the pure half of
+`device/console/web/src/principal.ts`): `principal_assertion_message_json`,
+`principal_holder_proof_message_json` and `principal_canonical_json` mirror the exact bytes the
+workspace root signs and the holder signs/hashes — field joins, JS `String(number)` spellings,
+canonical-JSON key sorting by UTF-16 code units and `JSON.stringify` string escaping. The shell
+stringifies its typed input across the seam and keeps every side effect: WebCrypto key
+generation, signing and SHA-256, randomness, and the holder/assertion module state. Equivalence
+is pinned the same three ways: Rust unit tests, the pre-existing `principal.test.ts` suite now
+running through wasm (its Ed25519 verification signs the wasm's holder-proof message), and
+`principalWasm.test.ts` running the verbatim pre-migration logic as an oracle.
+
 ## Build
 
 ```bash

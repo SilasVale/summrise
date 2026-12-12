@@ -127,6 +127,24 @@ export function format_short_device_name(name: string, fleet_names: string[]): s
 export function format_span_text(span_ms: number): string;
 
 /**
+ * The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
+ * JSON text): one field per line, no trailing newline.
+ */
+export function principal_assertion_message_json(claims_json: string): string;
+
+/**
+ * The canonical JSON both ends of a holder proof hash, for a JSON value supplied as text
+ * (the shell's `JSON.stringify` output, `"null"` for a value JSON.stringify cannot spell).
+ * Object keys sort, arrays keep their order, no whitespace is written.
+ */
+export function principal_canonical_json(value_json: string): string;
+
+/**
+ * The exact bytes the holder key signs for a proof (`HolderProof` as JSON text).
+ */
+export function principal_holder_proof_message_json(proof_json: string): string;
+
+/**
  * The one sentence both surfaces use for a link that came back.
  */
 export function retry_sentence(attempts: number, reason: string): string;
@@ -167,6 +185,9 @@ export interface InitOutput {
     readonly format_seen_ago: (a: number, b: number) => [number, number];
     readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_span_text: (a: number) => [number, number];
+    readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
+    readonly principal_canonical_json: (a: number, b: number) => [number, number];
+    readonly principal_holder_proof_message_json: (a: number, b: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;

@@ -501,6 +501,69 @@ export function format_span_text(span_ms) {
 }
 
 /**
+ * The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
+ * JSON text): one field per line, no trailing newline.
+ * @param {string} claims_json
+ * @returns {string}
+ */
+export function principal_assertion_message_json(claims_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(claims_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.principal_assertion_message_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The canonical JSON both ends of a holder proof hash, for a JSON value supplied as text
+ * (the shell's `JSON.stringify` output, `"null"` for a value JSON.stringify cannot spell).
+ * Object keys sort, arrays keep their order, no whitespace is written.
+ * @param {string} value_json
+ * @returns {string}
+ */
+export function principal_canonical_json(value_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.principal_canonical_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The exact bytes the holder key signs for a proof (`HolderProof` as JSON text).
+ * @param {string} proof_json
+ * @returns {string}
+ */
+export function principal_holder_proof_message_json(proof_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(proof_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.principal_holder_proof_message_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The one sentence both surfaces use for a link that came back.
  * @param {number} attempts
  * @param {string} reason

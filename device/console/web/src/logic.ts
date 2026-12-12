@@ -33,6 +33,9 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
+  principal_assertion_message_json,
+  principal_canonical_json,
+  principal_holder_proof_message_json,
   retry_sentence,
   short_id,
 } from "./wasm/console_logic";
@@ -314,4 +317,58 @@ export function entryIdentityPinDecision(
   spkiSha256: string | null,
 ): EntryIdentityPinDecisionData {
   return json(entry_identity_pin_decision(storedRaw, deviceId, spkiSha256));
+}
+
+// ── Principal canonical bytes ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`principal_*` in device/console-logic) decides every byte of the two signed
+// messages and of canonical JSON. This seam only stringifies its (typed, JSON-shaped) input —
+// the same JSON-text crossing as entry identity above. `canonicalJson`'s domain is JSON values
+// (its one caller hashes a request body `JSON.parse` produced); `JSON.stringify`'s spelling of
+// a value JSON.stringify cannot spell at all (`undefined`, a function, a symbol) is `undefined`,
+// which crosses as `"null"`, exactly the pre-migration `?? "null"` fallback. The shapes below
+// are structural copies of principal.ts's types on purpose: logic.ts must not import from a
+// module that imports it. principal.ts keeps its public API and every side effect (WebCrypto
+// keys/signatures/digests, randomness, module state) on the TypeScript side.
+
+/** An assertion's claims as the wasm reads them (structural copy of principal.ts's `AssertionClaims`). */
+export interface PrincipalAssertionClaimsData {
+  v: number;
+  workspace: string;
+  principal: string;
+  role: string;
+  services?: string[];
+  grant_epoch: number;
+  issued_at_ms: number;
+  expires_at_ms: number;
+  audience: string;
+  policy: string;
+  holder: string;
+  allow_destructive: boolean;
+  nonce: string;
+}
+
+/** A holder proof as the wasm reads it (structural copy of principal.ts's `HolderProof`). */
+export interface PrincipalHolderProofData {
+  v: number;
+  assertion_hash: string;
+  nonce: string;
+  issued_at_ms: number;
+  target: string;
+  request_hash: string;
+}
+
+/** The exact bytes the workspace root signs for an assertion: one field per line. */
+export function principalAssertionMessage(claims: PrincipalAssertionClaimsData): string {
+  return principal_assertion_message_json(JSON.stringify(claims));
+}
+
+/** The exact bytes the holder key signs for a proof. */
+export function holderProofMessage(proof: PrincipalHolderProofData): string {
+  return principal_holder_proof_message_json(JSON.stringify(proof));
+}
+
+/** The canonical JSON both ends of a holder proof hash: keys sorted, arrays in order. */
+export function canonicalJson(value: unknown): string {
+  return principal_canonical_json(JSON.stringify(value) ?? "null");
 }
