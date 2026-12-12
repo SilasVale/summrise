@@ -45,6 +45,7 @@ use crate::workspace::WorkspaceId;
 use summrise_protocol::{EntryStreamFrame, EntryStreamUp, PrincipalCredential, ServiceName};
 
 mod control;
+mod guards;
 mod inbound;
 mod lifecycle;
 mod request;
@@ -809,82 +810,11 @@ impl ChannelRegistry {
     }
 }
 
-/// Counts one device's in-flight requests and releases the slot when dropped.
-struct InFlight<'a> {
-    registry: &'a ChannelRegistry,
-    device_id: String,
-}
-
-impl<'a> InFlight<'a> {
-    fn begin(registry: &'a ChannelRegistry, device_id: &str) -> Result<Self, RequestError> {
-        let mut counts = lock(&registry.in_flight);
-        let count = counts.entry(device_id.to_owned()).or_insert(0);
-        if *count >= MAX_IN_FLIGHT_PER_DEVICE {
-            return Err(RequestError::Busy);
-        }
-        *count += 1;
-        Ok(Self {
-            registry,
-            device_id: device_id.to_owned(),
-        })
-    }
-}
-
-impl Drop for InFlight<'_> {
-    fn drop(&mut self) {
-        let mut counts = lock(&self.registry.in_flight);
-        let empty = match counts.get_mut(&self.device_id) {
-            Some(count) => {
-                *count -= 1;
-                *count == 0
-            }
-            None => false,
-        };
-        if empty {
-            counts.remove(&self.device_id);
-        }
-    }
-}
-
 /// The receiver half a serving task keeps while its socket is live.
 struct OpenChannel {
     generation: u64,
     commands: mpsc::Receiver<Outbound>,
     pending: Pending,
-}
-
-/// Removes a timed-out (or disconnected) request from the pending map. Without it, every timeout
-/// would leave a sender behind until the channel closed.
-struct PendingGuard {
-    pending: Pending,
-    id: u64,
-}
-
-/// Removes a subscription's sink when the subscription is not handed to its caller.
-struct StreamSubscription<'a> {
-    streams: &'a Mutex<HashMap<u64, mpsc::Sender<Value>>>,
-    id: u64,
-    armed: bool,
-}
-
-impl<'a> StreamSubscription<'a> {
-    fn disarm(mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for StreamSubscription<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            lock(self.streams).remove(&self.id);
-        }
-    }
-}
-
-impl Drop for PendingGuard {
-    fn drop(&mut self) {
-        lock(&self.pending).remove(&self.id);
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
