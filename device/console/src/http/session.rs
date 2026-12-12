@@ -103,7 +103,11 @@ pub(crate) fn end_session(app: &AppState, token_hash: &[u8; 32]) -> Result<(), S
 /// edge's session; a request that arrived with a token or a cookie alone gets `null`, because there
 /// is no edge session to end. The page clears regardless of the answer. No audit line on purpose —
 /// session lifecycle is not a device action.
-pub(crate) async fn logout(State(app): State<AppState>, _: OperatorSession, headers: HeaderMap) -> Response {
+pub(crate) async fn logout(
+    State(app): State<AppState>,
+    _: OperatorSession,
+    headers: HeaderMap,
+) -> Response {
     // Either credential identifies the session to end; the cookie is also cleared so the browser
     // stops presenting a session the console has already forgotten.
     let token_hash = bearer_secret(&headers)

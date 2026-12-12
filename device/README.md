@@ -5,7 +5,7 @@ The two-runtime architecture
 through the phase-5 cutover: the supervisor, the app, the capability layer, the console and the
 update path. The legacy `agent/` tree is gone.
 
-The workspace has eighteen members (`device/Cargo.toml`), six of which own decisions and files:
+The workspace has twenty members (`device/Cargo.toml`), six of which own decisions and files:
 
 | crate | what it owns | what it may write |
 |---|---|---|
@@ -17,9 +17,13 @@ The workspace has eighteen members (`device/Cargo.toml`), six of which own decis
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
-and its change feed), `console-page` and `console-logic` (the page role and its decisions),
-`plugin-host` and `plugin-sdk` (the plugin subsystem), `kiln` (remote compile), `shell` (the tray and
-window), `ui` (the design tokens), `winsec` and `winsys` (the Windows platform).
+and its change feed), `console-page` (the page role), `plugin-host` and `plugin-sdk` (the plugin
+subsystem), `kiln` (remote compile), `shell` (the tray and window), `ui` (the design tokens),
+`winsec` and `winsys` (the Windows platform), `summrise-shell-policy` and `summrise-url-policy`
+(the Electron shell's wasm policy), and `xtask` (the build and contract commands).
+
+`console-logic` is not a member: it has its own manifest (`device/console-logic/Cargo.toml`) and
+holds the operator page's pure decisions, built to wasm for `device/console/web`.
 
 **The two one-writer rules are the design.** Only the serving `device` app writes the state document
 (the stager writes files, never the document); only `launch` writes the app binary. If a change needs
