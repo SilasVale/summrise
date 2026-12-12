@@ -249,6 +249,26 @@ export function format_short_device_name(name: string, fleet_names: string[]): s
 export function format_span_text(span_ms: number): string;
 
 /**
+ * `{"control":"target","applied":true,...}` -> a typed control ack, or nothing.
+ */
+export function frame_parse_control_json(raw_json: string): string | undefined;
+
+/**
+ * The envelope as the stream reads it, or nothing when the message is not an object at all.
+ */
+export function frame_parse_envelope_json(raw_json: string): string | undefined;
+
+/**
+ * `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal, or nothing.
+ */
+export function frame_parse_error_json(raw_json: string): string | undefined;
+
+/**
+ * A target list: a redacted viewer's entries keep their id and gain no fabricated title or url.
+ */
+export function frame_parse_targets_json(raw_json: string): string | undefined;
+
+/**
  * The hub's one window sentence from its bucket counts.
  */
 export function hub_window_sentence(counts_json: string): string;
@@ -657,6 +677,10 @@ export interface InitOutput {
     readonly format_seen_ago: (a: number, b: number) => [number, number];
     readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_span_text: (a: number) => [number, number];
+    readonly frame_parse_control_json: (a: number, b: number) => [number, number];
+    readonly frame_parse_envelope_json: (a: number, b: number) => [number, number];
+    readonly frame_parse_error_json: (a: number, b: number) => [number, number];
+    readonly frame_parse_targets_json: (a: number, b: number) => [number, number];
     readonly hub_window_sentence: (a: number, b: number) => [number, number];
     readonly join_counts_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly join_kind: (a: number, b: number, c: number, d: number) => [number, number];

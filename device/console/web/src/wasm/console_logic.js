@@ -911,6 +911,74 @@ export function format_span_text(span_ms) {
 }
 
 /**
+ * `{"control":"target","applied":true,...}` -> a typed control ack, or nothing.
+ * @param {string} raw_json
+ * @returns {string | undefined}
+ */
+export function frame_parse_control_json(raw_json) {
+    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.frame_parse_control_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * The envelope as the stream reads it, or nothing when the message is not an object at all.
+ * @param {string} raw_json
+ * @returns {string | undefined}
+ */
+export function frame_parse_envelope_json(raw_json) {
+    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.frame_parse_envelope_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal, or nothing.
+ * @param {string} raw_json
+ * @returns {string | undefined}
+ */
+export function frame_parse_error_json(raw_json) {
+    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.frame_parse_error_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * A target list: a redacted viewer's entries keep their id and gain no fabricated title or url.
+ * @param {string} raw_json
+ * @returns {string | undefined}
+ */
+export function frame_parse_targets_json(raw_json) {
+    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.frame_parse_targets_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
  * The hub's one window sentence from its bucket counts.
  * @param {string} counts_json
  * @returns {string}
