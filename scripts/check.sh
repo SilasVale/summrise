@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The local gate: the commands ci.yml's `device` job runs, read out of that file instead of copied
-# beside it. A change to CI cannot leave this script testing yesterday's commands.
+# The local gate: the single-line cargo and script steps ci.yml's `device` job runs, read out of that
+# file instead of copied beside it. Multi-line `run: |` blocks are not replayed.
 #
 #   scripts/check.sh              # the same portable steps CI runs, from the repository root
-#   scripts/check.sh --fast       # skip the test run and the smokes (format and lints only)
+#   scripts/check.sh --fast       # skip the cargo test run and the smokes; the other gates still run
 #   scripts/check.sh --windows    # also cross-compile the Windows target (needs cargo-xwin)
 #
 # It is the *portable* half. The Windows lifecycle suite only runs on Windows, in CI's

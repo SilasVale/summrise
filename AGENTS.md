@@ -15,14 +15,15 @@ the tree, plus one-line pointers to the files that now own the rest.
 
 **READ THE EXIT CODE, NOT THE OUTPUT.** Pass lines differ per suite — cargo: `test result: ok. N passed`;
 npm/vitest have their own lines — and grepping for the wrong line returns nothing, which looks exactly
-like a suite that passed silently. `.github/workflows/ci.yml` (header, lines 1–3) owns this fact; the
+like a suite that passed silently. `.github/workflows/ci.yml` (header, lines 2–3) owns this fact; the
 `console-web` job also runs the classification test for `device/console/web/scripts/test-guard.mjs`
 because a vitest summary can print pass counts and still exit 1.
 
 **RUN THE COMMAND THE OTHER END RUNS.** A local check that is not CI's check is not the same check.
-`scripts/check.sh` reads the `device` job's commands out of `ci.yml` instead of copying them, so it
-cannot drift behind CI; for the console page the other end is the `console-web` job, including its
-real-browser gate (`npm run gate:browser`), not a jsdom run alone.
+`scripts/check.sh` reads the `device` job's single-line cargo and script steps out of `ci.yml` instead
+of copying them, so those cannot drift behind CI (multi-line `run: |` blocks are not replayed); for
+the console page the other end is the `console-web` job, including its real-browser gate
+(`npm run gate:browser`), not a jsdom run alone.
 
 **PREFER RUST.** The runtime is Rust (`device/` workspace); a change that adds another language needs
 a reason, not a habit. The deliberate exceptions are the console page (`device/console/web`, React/TypeScript),
@@ -32,7 +33,8 @@ optional Electron shell (`device/desktop-electron/`).
 **WINDOWS IS THE TARGET.** The lifecycle suite runs on `windows-latest` only (the `device-windows` job
 in `.github/workflows/ci.yml`). `cargo xwin check --workspace --target x86_64-pc-windows-msvc` is the
 Linux-side compile check (see `device/README.md`), not execution proof. Full statement: `ci.yml` header
-and `docs/OPERATIONS.md`.
+and `docs/OPERATIONS.md`. A provisional `device-macos` job (`continue-on-error: true`) reports macOS
+smoke evidence without blocking a merge.
 
 **THE DISK IS THE CONSTRAINT, NOT THE CPU.** `device/target` grows after a full run; clean it. Owned
 by the `.github/workflows/ci.yml` header.
@@ -52,10 +54,12 @@ workspace) are separate.
 **THE PAGE'S LOOK IS TESTED, NOT ARGUED.** A styling change that skips these is a guess:
 
 - `cd device/console/web && npm ci && npm run typecheck && npm test && npm run build` — CI's
-  `console-web` job gates the typecheck, the jsdom suite (a required gate, guarded by the test-guard
+  `console-web` job gates the typecheck, the jsdom suite (a blocking gate, guarded by the test-guard
   classification test), the freshness check and the browser gate. jsdom alone is not a browser proof.
 - `npm run gate:browser` (in `device/console/web`) — the Playwright browser gate CI runs: sign in,
-  open a pty in a real Chromium, read the marker back, count the token rows.
+  open a pty in a real Chromium, read the marker back, count the token rows. The page's `npm ci`
+  installs no browser: install the locked tooling and a Chromium first, as CI does
+  (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`).
 - `node device/console/web/scripts/screenshot.mjs <tag>` — the rendered gallery in
   `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in light and dark
   (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). Look at it; a change that moves a

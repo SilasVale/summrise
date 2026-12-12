@@ -4,7 +4,7 @@
 #   · WINDOWS IS THE TARGET. The lifecycle suite runs on `windows-latest` only; on Linux
 #     `cargo xwin check --workspace --target x86_64-pc-windows-msvc` is a compile check, not execution proof.
 #   · THE PAGE'S LOOK IS CHECKED BY EYE AS WELL AS BY GATE: `node device/console/web/scripts/screenshot.mjs <tag>`
-#     writes light/dark/390 renders to /tmp/console-react-shot/<tag>/ — look at them.
+#     writes light and dark renders at 360/390/800/1280 to /tmp/console-react-shot/<tag>/ — look at them.
 #   · THE DISK IS THE CONSTRAINT (one HDD). `device/target` grows after a full run; clean it.
 #   · THE PAGE'S PURE DECISIONS ARE RUST-RUN. `cargo test --manifest-path device/console-logic/Cargo.toml` and
 #     `cargo run --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic` (device job) — the wasm artifact is committed and the check fails when it is stale.
