@@ -388,6 +388,29 @@ fn router_with_browser(
         .merge(mcp)
         .with_state(state);
 
+    // C1 (L3033): the device-hosted console page, behind `SUMMRISE_DEVICE_CONSOLE_PAGE=1`.
+    // The public entry door already serves this same static page at its root; on the loopback
+    // surface it is an opt-in extra under `/console-app`, stamped with this release's version
+    // exactly as the door stamps its copy. The nest's inner `/` answers the bare prefix, so the
+    // trailing slash is a redirect to it rather than a second page. With the flag off (the
+    // default) nothing here is constructed and the route table above is the whole surface,
+    // byte for byte.
+    let app = if device_console_page_enabled() {
+        app.nest(
+            "/console-app",
+            summrise_console_page::static_router(Arc::new(summrise_console_page::StaticPage::new(
+                &config.release().version,
+                "",
+            ))),
+        )
+        .route(
+            "/console-app/",
+            get(|| async { Redirect::permanent("/console-app") }),
+        )
+    } else {
+        app
+    };
+
     (app, browser, txns, runs)
 }
 
@@ -1061,6 +1084,22 @@ fn ops_frames_enabled() -> bool {
 
 fn ops_frames_enabled_for(value: Option<&str>) -> bool {
     OpsStreamMode::parse(value).opens_frames()
+}
+
+/// The device-hosted console page on the loopback surface (C1/L3033): `SUMMRISE_DEVICE_CONSOLE_PAGE=1`
+/// mounts the console-page static router under `/console-app`. Literal match, like
+/// [`ops_stream_from`]: unset, empty, `0`, `off` and every other value keep the flag-off route
+/// table, so no off-path byte can change.
+fn device_console_page_enabled_for(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+fn device_console_page_enabled() -> bool {
+    device_console_page_enabled_for(
+        std::env::var("SUMMRISE_DEVICE_CONSOLE_PAGE")
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// The wire page mirrors `ActivityPage`'s declaration order exactly, so the `off` answer is the
@@ -9951,6 +9990,145 @@ mod tests {
             .await
             .expect("the body is readable");
         (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    // ---- C1/L3033: the device-hosted console page under `/console-app` ----
+
+    /// The env gate is read when the router is built; the tests that flip it hold this async lock
+    /// for the whole window (built router and requests alike), like the ops-stream gate's lock.
+    static CONSOLE_PAGE_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct ConsolePageEnvGuard;
+
+    impl Drop for ConsolePageEnvGuard {
+        fn drop(&mut self) {
+            std::env::remove_var("SUMMRISE_DEVICE_CONSOLE_PAGE");
+        }
+    }
+
+    #[test]
+    fn device_console_page_opens_only_on_the_literal_1() {
+        assert!(device_console_page_enabled_for(Some("1")));
+        for value in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("off"),
+            Some("ON"),
+            Some("true"),
+            Some(" 1"),
+            Some("1 "),
+            Some("10"),
+        ] {
+            assert!(
+                !device_console_page_enabled_for(value),
+                "{value:?} must keep the flag-off route table"
+            );
+        }
+    }
+
+    /// One oneshot GET returning status, headers and the whole body: the embedded page is larger
+    /// than `send_raw`'s 1 MiB cap, so this read is unbounded like the door tests' reads.
+    async fn get_path(app: Router, path: &str) -> (StatusCode, HeaderMap, String) {
+        let response = app
+            .oneshot(get(path, None))
+            .await
+            .expect("the router answers");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("the body is readable");
+        (
+            status,
+            headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
+    /// The `console-version` meta content the served page carries, extracted the way the page's
+    /// own script reads it.
+    fn console_version_meta(body: &str) -> Option<String> {
+        const OPEN: &str = r#"<meta name="console-version" content=""#;
+        let start = body.find(OPEN)? + OPEN.len();
+        let rest = &body[start..];
+        let end = rest.find('"')?;
+        Some(rest[..end].to_owned())
+    }
+
+    /// **C1: THE LOOPBACK SURFACE SERVES THE CONSOLE PAGE ONLY WHEN THE FLAG IS ON.** With
+    /// `SUMMRISE_DEVICE_CONSOLE_PAGE=1` the router built in this test mounts the console-page
+    /// static router at `/console-app`: the bare prefix and `/app` answer the stamped page, the
+    /// trailing slash redirects to the bare prefix (axum's nest matches the bare prefix for the
+    /// inner `/`), and there is no `/events` (the static router owns no page source). With the
+    /// flag unset the same paths are 404 and no page is constructed.
+    ///
+    /// The stamped value is this fixture's release version, except that the stamp is a
+    /// process-wide one-time claim (`summrise-console-page`'s `PAGE_VERSION`): in a full-suite
+    /// run an entry-door fixture that built a `StaticPage` first has already stamped its empty
+    /// version, and a later construction is a no-op by that crate's contract. A run filtered to
+    /// this test stamps exactly the fixture version asserted below.
+    #[tokio::test]
+    async fn the_console_page_mounts_at_console_app_only_when_the_flag_is_on() {
+        let _guard = CONSOLE_PAGE_ENV_LOCK.lock().await;
+        let _env = ConsolePageEnvGuard;
+
+        std::env::set_var("SUMMRISE_DEVICE_CONSOLE_PAGE", "1");
+        let fixture = fixture_with_release("console-app-on", None, Some("9.9.9-l3033"), None, None);
+        let app_on = fixture.app();
+
+        let (status, _headers, body) = get_path(app_on.clone(), "/console-app").await;
+        assert_eq!(status, StatusCode::OK, "flag on: GET /console-app");
+        let stamped =
+            console_version_meta(&body).expect("the served page carries its version meta");
+        assert_ne!(
+            stamped, "__CONSOLE_VERSION__",
+            "the served meta is stamped, not the build placeholder: {stamped}"
+        );
+        assert!(
+            stamped == "9.9.9-l3033" || stamped.is_empty(),
+            "the stamped version is this release's (or the empty stamp an earlier \
+             entry-door fixture claimed first in this process): {stamped:?}"
+        );
+        assert!(
+            !body.contains("summrise-panel"),
+            "the static page carries no panel token"
+        );
+
+        let (status, _, app_body) = get_path(app_on.clone(), "/console-app/app").await;
+        assert_eq!(status, StatusCode::OK, "flag on: GET /console-app/app");
+        assert_eq!(
+            console_version_meta(&app_body).as_deref(),
+            Some(stamped.as_str()),
+            "/app serves the same stamped page"
+        );
+
+        let (status, headers, _) = get_path(app_on.clone(), "/console-app/").await;
+        assert_eq!(
+            status,
+            StatusCode::PERMANENT_REDIRECT,
+            "flag on: GET /console-app/ redirects to the bare prefix"
+        );
+        assert_eq!(
+            headers
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("/console-app")
+        );
+
+        let (status, _, _) = get_path(app_on.clone(), "/console-app/events").await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "the static router owns no /events stream"
+        );
+
+        std::env::remove_var("SUMMRISE_DEVICE_CONSOLE_PAGE");
+        let app_off = fixture.app();
+        for path in ["/console-app", "/console-app/app"] {
+            let (status, _, _) = get_path(app_off.clone(), path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "flag off: GET {path}");
+        }
     }
 
     fn authorize_body(tool: &str) -> Value {
