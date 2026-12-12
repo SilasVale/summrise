@@ -44,7 +44,7 @@ async fn revocation_device(
 }
 
 /// The persisted revocation snapshot under a fixture's data directory.
-fn stored_revocations(fixture: &Fixture) -> Value {
+pub(crate) fn stored_revocations(fixture: &Fixture) -> Value {
     let text = fs::read_to_string(fixture.config.data.join("peer-revocations.json"))
         .expect("the revocation snapshot is persisted");
     serde_json::from_str(&text).expect("the snapshot is JSON")
@@ -217,7 +217,7 @@ async fn a_revoked_identity_cannot_re_register_under_the_same_key() {
 /// Seed a signed snapshot naming `peers` into the fixture's data directory and reload the
 /// console over it: after the reload the snapshot is the console's own loaded fact, while the
 /// registrations and tokens written before the reload are still on disk.
-fn seed_revoked_snapshot(fixture: &mut Fixture, peers: &[String]) {
+pub(crate) fn seed_revoked_snapshot(fixture: &mut Fixture, peers: &[String]) {
     let stored: Value = serde_json::from_slice(
         &fs::read(fixture.config.data.join("workspace.json")).expect("the workspace file"),
     )

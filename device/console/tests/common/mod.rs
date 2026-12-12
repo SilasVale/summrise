@@ -1450,7 +1450,7 @@ impl RouterEnv {
         if on {
             std::env::set_var("SUMMRISE_P4_ROUTER", "1");
         } else {
-            std::env::remove_var("SUMMRISE_P4_ROUTER");
+            std::env::set_var("SUMMRISE_P4_ROUTER", "0");
         }
     }
 }
@@ -1465,7 +1465,7 @@ pub(crate) fn router_env() -> RouterEnv {
     let lock = ROUTER_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    std::env::remove_var("SUMMRISE_P4_ROUTER");
+    std::env::set_var("SUMMRISE_P4_ROUTER", "0");
     RouterEnv { _lock: lock }
 }
 

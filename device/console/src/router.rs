@@ -7,7 +7,8 @@
 //! P4-2 adds [`route`] on top of [`resolve`]: the same holders and allow-list, plus the workspace
 //! profile's one answer for the one device they leave, and a closed decision set the MCP door maps
 //! to its wire answer and its one console row. It is still pure - no I/O, no await, no audit, no
-//! grant, no second authorization pass - and [`ROUTER_FLAG`] (off by default) gates the door.
+//! grant, no second authorization pass - and [`ROUTER_FLAG`] (on by default; only an explicit
+//! `0` turns it off) gates the door.
 
 use std::ffi::OsStr;
 
@@ -165,15 +166,15 @@ pub fn resolve(
 
 /// The flag that gates the MCP door's call into [`route`].
 ///
-/// Off is the default: the door keeps its inline arm byte for byte (D7). P4-3 reads it.
+/// On is the default: only an explicit `0` keeps the door on its inline arm (D7).
 pub const ROUTER_FLAG: &str = "SUMMRISE_P4_ROUTER";
 
-/// Whether one flag value enables the router: exactly `1`, and nothing else.
+/// Whether one flag value enables the router: anything but exactly `0`.
 fn router_enabled(value: Option<&OsStr>) -> bool {
-    value == Some(OsStr::new("1"))
+    value != Some(OsStr::new("0"))
 }
 
-/// Whether this process should route through [`route`].
+/// Whether this process should route through [`route`] (the default).
 ///
 /// The pure parse beside it is what the tests pin, without mutating the process env.
 pub fn enabled() -> bool {
@@ -1109,12 +1110,15 @@ mod route_tests {
     }
 
     #[test]
-    fn the_router_flag_is_off_unless_it_is_exactly_one() {
+    fn the_router_flag_is_on_unless_it_is_exactly_zero() {
         assert_eq!(ROUTER_FLAG, "SUMMRISE_P4_ROUTER");
-        assert!(!router_enabled(None));
+        assert!(router_enabled(None), "unset is the default-on state");
         assert!(!router_enabled(Some(OsStr::new("0"))));
-        assert!(!router_enabled(Some(OsStr::new("true"))));
         assert!(router_enabled(Some(OsStr::new("1"))));
+        assert!(
+            router_enabled(Some(OsStr::new("true"))),
+            "anything but exactly `0` is on"
+        );
     }
 
     // ---------------------------------------------------------------------------------------

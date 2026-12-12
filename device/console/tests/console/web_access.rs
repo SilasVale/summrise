@@ -471,7 +471,7 @@ async fn health_advertises_the_service_uri_capability() {
 /// `1` only while `SUMMRISE_P4_ROUTER` is exactly `1`, absent otherwise. A page that does not see
 /// it keeps today's behavior, and `service_uri` is unaffected either way.
 #[tokio::test]
-async fn the_health_capability_is_absent_when_the_flag_is_off() {
+async fn the_health_capability_is_absent_only_when_the_flag_is_explicitly_zero() {
     let env = router_env();
     let fixture = Fixture::new("health-resolve-feature");
     let features = || async {
@@ -484,7 +484,7 @@ async fn the_health_capability_is_absent_when_the_flag_is_off() {
     let off = features().await;
     assert!(
         off.get("resolve").is_none(),
-        "the flag off advertises no router capability: {off}"
+        "an explicit `0` advertises no router capability: {off}"
     );
     assert_eq!(off["service_uri"], json!(1));
 
@@ -493,12 +493,15 @@ async fn the_health_capability_is_absent_when_the_flag_is_off() {
     assert_eq!(on["resolve"], json!(1), "the flag on advertises it: {on}");
     assert_eq!(on["service_uri"], json!(1));
 
-    // Exactly `1`, like the door's own parse: a truthy spelling is not the flag.
+    // The door's own parse: anything but exactly `0` is on, unset included.
     std::env::set_var("SUMMRISE_P4_ROUTER", "true");
     let truthy = features().await;
+    assert_eq!(truthy["resolve"], json!(1), "\"true\" is not `0`: {truthy}");
+    std::env::remove_var("SUMMRISE_P4_ROUTER");
+    let unset = features().await;
     assert!(
-        truthy.get("resolve").is_none(),
-        "\"true\" does not enable the router: {truthy}"
+        unset.get("resolve") == Some(&json!(1)),
+        "unset is the default-on state: {unset}"
     );
 }
 

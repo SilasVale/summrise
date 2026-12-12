@@ -53,7 +53,7 @@ page is the story.
 These are the flags a rollout turns on one at a time. Off is the legacy path, byte for byte. The
 round that added the last group of them also added `SUMMRISE_CONSOLE_PAGE_DIR`, `SUMMRISE_NODE`,
 `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_C1_VERIFY`, `SUMMRISE_C4_MAX_AGE`,
-`SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_P4_ROUTER`, `SUMMRISE_P5_DIAL`,
+`SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_P5_DIAL`,
 `SUMMRISE_P3_PRINCIPALS` and `SUMMRISE_OPS_STREAM`.
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
@@ -68,17 +68,17 @@ round that added the last group of them also added `SUMMRISE_CONSOLE_PAGE_DIR`, 
 | `SUMMRISE_C1_VERIFY` | `device/device/src/remote.rs:34` | off | `1` | The device reads and verifies the principal credential carried in a frame. | operator-gate | unset |
 | `SUMMRISE_C4_MAX_AGE` | `device/device/src/remote.rs:52` | off | `1` | Bounds the remaining life of every epoch-bearing credential this device admits to the console's maximum age plus the clock skew. | operator-gate | unset |
 | `SUMMRISE_C4_EPOCH_CONFIRM` | `device/device/src/remote.rs:90` | off | `1` | Refuses an equal-epoch credential while the device's epoch pin has not been confirmed by a signed fact. | operator-gate | unset |
-| `SUMMRISE_P4_ROUTER` | `device/console/src/router.rs:169,180` | off | `1` | The MCP door resolves `device` through the service router instead of its inline arm. | operator-gate | unset |
 | `SUMMRISE_P5_DIAL` | `device/device/src/config.rs:115,126` | off | `1` | The device may dial a peer over the mesh on a second session; off joins no session and reads no route. | operator-gate | unset |
-| `SUMMRISE_P5_ROUTE` | `device/console/src/router.rs:188` (`ROUTE_GRANT_FLAG`) | off | `1` | The console's peer door answers a signed `RouteGrant` naming the target's broker candidates, so an entry node can dial instead of answering `unavailable`; off answers exactly the pre-route resolution and device id. | operator-gate | unset |
+| `SUMMRISE_P5_ROUTE` | `device/console/src/router.rs:189` (`ROUTE_GRANT_FLAG`) | off | `1` | The console's peer door answers a signed `RouteGrant` naming the target's broker candidates, so an entry node can dial instead of answering `unavailable`; off answers exactly the pre-route resolution and device id. | operator-gate | unset |
 | `SUMMRISE_P5_MESH` | `device/device/src/remote.rs:41`; `device/device/src/mesh.rs:116` (doc) | off | `1` | The P5 callee: a served frame's optional `route` member is read and bound inside the one admission pass; off ignores the member exactly as a device that predates P5. | operator-gate | unset |
 | `SUMMRISE_P5_ENTRY` | `device/device/src/entry/browser.rs:31` (const), `:44` (read), `:158` (armed at startup) | off | `1` | Mounts the browser call door (`POST /entry/mcp`) on the public entry: the entry verifies the page's assertion as a fact, writes one ingress/routing row, forwards the call over the mesh and relays the answer. Off serves only the page and the identity document. | operator-gate | unset |
 
-## Mesh relay set (default on)
+## Default-on gates
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_C2_RELAY_SET` | `device/mesh/src/session.rs:1760` (read in `relay_channel`; the name is the const at `:1963`, predicate `:1969-1971`) | on | `0` = off; anything else (including unset) = on | The relay-set path: a pair meets on a relay chosen from the configured set and the session id carries it (`<32 hex>@<relay>`), so a target refuses a relay it does not configure. `0` restores the legacy random session id and the primary relay. | operator-gate | set `0` |
+| `SUMMRISE_P4_ROUTER` | `device/console/src/router.rs:170,181`; `device/console/src/http.rs:9187` | on | `0` = off; anything else (including unset) = on | The MCP door resolves a `mcp://` `device` argument through the service router instead of its inline arm. `0` restores the inline arm byte for byte; a bare device id or name is unaffected either way. | operator-gate | set `0` |
 
 ## Console delivery and data-plane stage
 
@@ -254,7 +254,7 @@ the value is read:
   accepts an unmeasured browser tree when the memory ceiling cannot be enforced.
 - **Never enable the default-off gates in production as a default.** `SUMMRISE_C1_VERIFY`,
   `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`,
-  `SUMMRISE_P3_CLAIMS`, `SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_P4_ROUTER`, `SUMMRISE_P5_DIAL`,
+  `SUMMRISE_P3_CLAIMS`, `SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_P5_DIAL`,
   `SUMMRISE_P5_MESH`, `SUMMRISE_P5_ENTRY` and `SUMMRISE_NODE` change admission or authority. They
   are rollout gates: enable one in a recorded operator window, watch it, and keep the rollback
   (unset) one restart away.

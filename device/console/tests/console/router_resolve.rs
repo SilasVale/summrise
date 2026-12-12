@@ -1,5 +1,6 @@
 //! router resolve: workspace-scoped service routing.
 
+use crate::revocation::{seed_revoked_snapshot, stored_revocations};
 use crate::common::{
     aggregate_call, aggregate_request, aggregate_token_for, answer, audit_lines, connected_device,
     frame_tool, get, next_json, next_json_raw, open_channel, ping_request, post_json_bearer,
@@ -806,4 +807,119 @@ async fn an_ambiguous_route_names_at_most_ten_candidates() {
     for (label, socket) in &mut devices {
         assert_no_forwarded_call(socket, label.as_str()).await;
     }
+}
+
+/// **A REVOKED HOLDER IS UNKNOWN THROUGH THE ROUTER, ON OR OFF.** The missing flag-on
+/// `mcp://` case: the one in-scope holder of `files` is in the signed revocation
+/// snapshot, so the routed call answers the unknown-device 404, writes exactly one
+/// denial row saying `revoked_peer`, and forwards nothing - with the flag unset (the
+/// default-on state), set to `1`, and set to `0` (the inline rollback, same answer).
+/// A revoked holder the token does not list is the router's `OutOfScope` arm instead:
+/// same 404 wire answer, one row saying `device_not_permitted`, which is also what
+/// proves the router took the call (the inline arm would say `unknown_device`).
+#[tokio::test]
+async fn a_revoked_holder_is_unknown_through_the_router_default_on() {
+    let env = router_env();
+    let mut fixture = Fixture::new("router-door-revoked-holder");
+    let session = fixture.authenticate().await;
+    let (victim, victim_token) = fixture.register(&signing_key(0xd3)).await;
+    let (other, other_token) = fixture.register(&signing_key(0xd4)).await;
+    // The token lists only the victim; `other` stays outside it, revoked or not.
+    let (token_id, token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&victim),
+        &["files.read"],
+    )
+    .await;
+
+    // Snapshot peers are strictly ascending on the wire; seed them sorted.
+    let mut revoked_peers = vec![victim.clone(), other.clone()];
+    revoked_peers.sort();
+    seed_revoked_snapshot(&mut fixture, &revoked_peers);
+    assert_eq!(
+        stored_revocations(&fixture)["peers"],
+        json!(revoked_peers),
+        "the seeded snapshot is the console's list"
+    );
+    let session = fixture.authenticate().await;
+    let server = TestServer::start(&fixture.console).await;
+    let mut victim_socket = open_channel(&server, &victim, &victim_token)
+        .await
+        .expect("the revoked peer's already-registered channel still opens");
+    register_services(&mut victim_socket, &["files"]).await;
+    wait_for_services(&fixture, &session, &victim, Some(&["files"])).await;
+    let mut other_socket = open_channel(&server, &other, &other_token)
+        .await
+        .expect("the other revoked peer's channel still opens");
+    register_services(&mut other_socket, &["terminal"]).await;
+    wait_for_services(&fixture, &session, &other, Some(&["terminal"])).await;
+
+    let assert_revoked_row = |fixture: &Fixture, before: usize| {
+        let rows: Vec<Value> = audit_lines(fixture)[before..].to_vec();
+        assert_eq!(rows.len(), 1, "exactly one console row: {rows:?}");
+        assert_eq!(rows[0]["kind"], json!("denied"));
+        assert_eq!(rows[0]["detail"], json!("revoked_peer"));
+        assert_eq!(rows[0]["device_id"], json!("mcp://files"));
+        assert_eq!(rows[0]["token_id"], json!(token_id));
+    };
+
+    // Unset is on: `/health` advertises the router, and the revoked holder is unknown.
+    std::env::remove_var("SUMMRISE_P4_ROUTER");
+    let (status, health) = send(fixture.app(), get("/health", None)).await;
+    assert_eq!(status, StatusCode::OK, "{health}");
+    assert_eq!(
+        health["features"]["resolve"],
+        json!(1),
+        "unset advertises the router: {health}"
+    );
+    for (label, id) in [("unset", 81u64), ("explicit 1", 82)] {
+        if label == "explicit 1" {
+            env.set(true);
+        }
+        let before = audit_lines(&fixture).len();
+        let (status, body) = send(fixture.app(), aggregate_call(&token, id, "mcp://files")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{label}: {body}");
+        assert_eq!(body["error"]["code"], json!(-32602), "{label}: {body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("unknown device")),
+            "{label}: {body}"
+        );
+        assert!(
+            !body.to_string().contains(&victim),
+            "{label}: the revoked id is never named on the wire: {body}"
+        );
+        assert_revoked_row(&fixture, before);
+        assert_no_forwarded_call(&mut victim_socket, "victim").await;
+    }
+
+    // Explicit `0`: the inline rollback answers and audits the revoked holder alike.
+    env.set(false);
+    let before = audit_lines(&fixture).len();
+    let (status, body) = send(fixture.app(), aggregate_call(&token, 83, "mcp://files")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_revoked_row(&fixture, before);
+    assert_no_forwarded_call(&mut victim_socket, "victim").await;
+
+    // The revoked holder outside the token: same 404 wire answer, and the row names
+    // the scope (`device_not_permitted`) instead of the inline `unknown_device`.
+    env.set(true);
+    let before = audit_lines(&fixture).len();
+    let (status, body) = send(fixture.app(), aggregate_call(&token, 84, "mcp://terminal")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    assert!(
+        !body.to_string().contains(&other),
+        "the out-of-scope revoked id is never named on the wire: {body}"
+    );
+    let rows: Vec<Value> = audit_lines(&fixture)[before..].to_vec();
+    assert_eq!(rows.len(), 1, "exactly one console row: {rows:?}");
+    assert_eq!(rows[0]["kind"], json!("denied"));
+    assert_eq!(rows[0]["detail"], json!("device_not_permitted"));
+    assert_eq!(rows[0]["device_id"], json!("mcp://terminal"));
+    assert_eq!(rows[0]["token_id"], json!(token_id));
+    assert_no_forwarded_call(&mut other_socket, "other").await;
+    assert_no_forwarded_call(&mut victim_socket, "victim").await;
 }

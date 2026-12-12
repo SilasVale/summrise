@@ -3431,6 +3431,7 @@ impl RouterFlag {
 
 impl Drop for RouterFlag {
     fn drop(&mut self) {
+        // Unset is the default-on state now; clearing restores it.
         std::env::remove_var("SUMMRISE_P4_ROUTER");
     }
 }

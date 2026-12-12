@@ -2266,7 +2266,7 @@ struct HealthFeatures {
     /// `arch-a3-namespace-design.md` N3).
     service_uri: u32,
     /// `1` = the aggregate MCP door resolves a `mcp://<service>` argument through the P4
-    /// router (`SUMMRISE_P4_ROUTER=1`). Absent when the flag is off: the member is
+    /// router (the default; absent only when `SUMMRISE_P4_ROUTER=0`): the member is
     /// additive, so a page that does not see it keeps today's behavior (P4-4).
     #[serde(skip_serializing_if = "Option::is_none")]
     resolve: Option<u32>,
@@ -9005,7 +9005,7 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
             }
             // P4-3: with the router enabled, a parsed `mcp://` argument is the §2.1 request and
             // the router decides it once. A bare value keeps the legacy inline path (D4), and the
-            // flag off leaves this arm byte for byte as it was.
+            // only an explicit `SUMMRISE_P4_ROUTER=0` leaves this arm byte for byte as it was.
             let routed = match (&service_uri, crate::router::enabled()) {
                 (Some(uri), true) => Some(route_aggregate_device(
                     &app,
