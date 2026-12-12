@@ -27,7 +27,7 @@ TRUSTED_HELPER_SHA='6931397262940d2b86dc348c16cc25c2462b484858e1dea3d73f16ab3059
 # SummriseSetup-2.0.39-canary.exe. copy-2 is built from released tag v2.0.39 (27cb4839),
 # whose MAX_ARTIFACT_BYTES is 512 MiB; copy-1 stays untouched as read-only historical evidence.
 TRUSTED_CLI=E/'trusted-cli-copy-2/summrise-release'
-TRUSTED_CLI_SHA='5188ef9832a28474e181962c235d6ffb6e493edf31f63eeed39af5b37c6117f3'
+TRUSTED_CLI_SHA='699b07634285d39cb17d9d27b5bfe44b2182a125622bdedcc5f70fbf45f89764'
 TRUSTED_CLI_BYTES=1229752
 ADAPTER_MODULE=E/'release-bundle-prep/revision-8/adapter/mirror_adapter.py'
 ADAPTER_MODULE_SHA='8d1014eec130856a1cec361b87f1844f3f8411f7f2163e8b525ce202acae4ed5'
