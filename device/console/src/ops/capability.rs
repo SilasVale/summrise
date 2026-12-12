@@ -139,11 +139,16 @@ pub(crate) async fn handle(
     Extension(actor): Extension<Actor>,
     body: Bytes,
 ) -> Response {
-    // An empty or malformed body is a read-only report, never an elevation.
-    let requested_full = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|value| value.get("full").and_then(Value::as_bool))
-        .unwrap_or(false);
+    // An absent body is a read-only report, never an elevation; a present body that is not JSON
+    // is refused by name rather than silently read as "not full".
+    let requested_full = if body.is_empty() {
+        false
+    } else {
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(value) => value.get("full").and_then(Value::as_bool).unwrap_or(false),
+            Err(_) => return super::invalid_body(),
+        }
+    };
     let now_ms = (app.now)();
     let result = answer(&viewer, now_ms, requested_full);
     let status = match &result {

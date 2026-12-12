@@ -39,6 +39,7 @@ enum Denial {
     NoGrant,
     NoConfirm,
     Invalid(&'static str),
+    InvalidBody,
     AuditFailed,
 }
 
@@ -47,6 +48,7 @@ impl Denial {
         match self {
             Self::Disabled => StatusCode::SERVICE_UNAVAILABLE,
             Self::AuditFailed => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::InvalidBody => StatusCode::BAD_REQUEST,
             Self::NoGrant | Self::NoConfirm | Self::Invalid(_) => StatusCode::FORBIDDEN,
         }
     }
@@ -57,6 +59,7 @@ impl Denial {
             Self::NoGrant => "capability_refused",
             Self::NoConfirm => "confirmation_required",
             Self::Invalid(_) => "invalid_takeover",
+            Self::InvalidBody => "invalid_body",
             Self::AuditFailed => "audit_unavailable",
         }
     }
@@ -201,13 +204,7 @@ pub(crate) async fn handle(
 ) -> Response {
     let now_ms = (app.now)();
     let Some(params) = parse_body(&body) else {
-        return refusal(
-            &app.audit,
-            now_ms,
-            Denial::Invalid("invalid_body"),
-            actor.as_deref(),
-        )
-        .await;
+        return refusal(&app.audit, now_ms, Denial::InvalidBody, actor.as_deref()).await;
     };
     // `target` is a device id, so it must name a device this console knows. A poisoned registry
     // admits nothing: an unknown target is a refusal, never an unchecked audit row.
