@@ -590,7 +590,7 @@ describe("S5 light layout contract", () => {
     expect(tokenPx(tokens(), "control-pad-y")).toBe(contract.space.controlPadY);
     expect(valueFor(css(), "button", "min-height")).toBe("var(--control-h)");
     expect(valueFor(css(), ".check", "min-height")).toBe("var(--control-h)");
-    for (const selector of ["main button", 'main input:not([type="checkbox"]):not([type="radio"])', ".machine-menu > summary", ".machine-pop button", ".account-pop button", ".account-pop a", ".account > summary"])
+    for (const selector of ["main button", 'main input:not([type="checkbox"]):not([type="radio"])', ".machine-menu > summary", ".machine-pop button", ".account-pop button", ".account-pop a", ".account > summary", ".topbar .monitor-chip"])
       expect(lengthFor(css(), selector, "min-height", PHONE), selector).toBe(contract.space.targetTouch);
     expect(contract.space.target).toBe(32);
   });
