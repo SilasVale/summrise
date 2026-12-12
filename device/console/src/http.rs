@@ -67,12 +67,16 @@ use summrise_protocol::{
     ServiceUriError, UriScheme,
 };
 
+use capture::remember_capture;
 use reply::{reply_detail, tool_failure, tool_result, tool_text, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
+/// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
+/// `/activity/shot`: `http/capture.rs`.
+mod capture;
 /// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
 mod installer;
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
@@ -723,33 +727,6 @@ impl Console {
         );
         router
     }
-}
-
-/// The base64 PNG a `screen.capture` answer carries, if it carries one at all.
-///
-/// The device's own tool answers a text content item holding `{format, data, width, height}`; an MCP
-/// image content item (`content[0].data`) is accepted too, because that is the shape the protocol
-/// names for an image and a future device may use it. The base64 is not decoded here: the capture
-/// store validates it against the PNG signature before the image gets an id or a URL.
-fn screen_png(reply: &Reply) -> Option<String> {
-    let Reply::Result(result) = reply else {
-        return None;
-    };
-    let body = result.get("result").unwrap_or(result);
-    if body
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    let first = body.get("content")?.as_array()?.first()?;
-    if let Some(data) = first.get("data").and_then(Value::as_str) {
-        return Some(data.to_owned());
-    }
-    let text = first.get("text")?.as_str()?;
-    let parsed: Value = serde_json::from_str(text).ok()?;
-    parsed.get("data")?.as_str().map(str::to_owned)
 }
 
 /// The facts one audit line names. One shape, named at the call site: the `Option`s are different
@@ -6310,21 +6287,8 @@ async fn proxy_reply(
         // in the console's memory, and the event names the path and the moment. A device answer
         // that is not a PNG is still the device's result, but it gets no `shot` it cannot serve.
         if ok && tool.as_deref() == Some("screen.capture") {
-            if let (Some(device), Some(encoded)) = (audit_id.as_deref(), screen_png(&reply)) {
-                let captured_at_ms = (app.now)();
-                if let Some(image_id) =
-                    app.captures
-                        .remember_for(device, &encoded, &app.principal().workspace)
-                {
-                    let evidence = evidence.get_or_insert_with(|| json!({}));
-                    if let Some(object) = evidence.as_object_mut() {
-                        object.insert(
-                            "shot".to_owned(),
-                            json!(format!("/activity/shot/{device}/{image_id}")),
-                        );
-                        object.insert("captured_at_ms".to_owned(), json!(captured_at_ms));
-                    }
-                }
+            if let Some(device) = audit_id.as_deref() {
+                remember_capture(app, device, &reply, &mut evidence);
             }
         }
         // **THE DEVICE'S VERDICT IS NOT THE TRANSPORT'S `ok`.** An `unknown` replay still answered,
@@ -9491,26 +9455,26 @@ mod tests {
             }],
             "isError": false,
         }));
-        assert_eq!(screen_png(&text).as_deref(), Some("QUJD"));
+        assert_eq!(capture::screen_png(&text).as_deref(), Some("QUJD"));
 
         let image = Reply::Result(json!({
             "content": [{ "type": "image", "data": "QUJD", "mimeType": "image/png" }],
         }));
-        assert_eq!(screen_png(&image).as_deref(), Some("QUJD"));
+        assert_eq!(capture::screen_png(&image).as_deref(), Some("QUJD"));
 
         let nested = Reply::Result(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": { "content": [{ "type": "image", "data": "QUJD" }] },
         }));
-        assert_eq!(screen_png(&nested).as_deref(), Some("QUJD"));
+        assert_eq!(capture::screen_png(&nested).as_deref(), Some("QUJD"));
 
-        assert_eq!(screen_png(&Reply::Error(json!({ "error": {} }))), None);
+        assert_eq!(capture::screen_png(&Reply::Error(json!({ "error": {} }))), None);
         let failed = Reply::Result(json!({
             "content": [{ "type": "image", "data": "QUJD" }],
             "isError": true,
         }));
-        assert_eq!(screen_png(&failed), None);
+        assert_eq!(capture::screen_png(&failed), None);
     }
 
     #[tokio::test]
