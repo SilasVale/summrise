@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Cdp, openBrowser, validateManifest } from './device-ui-browser.mjs';
 import * as driver from './device-ui-browser.mjs';
 import * as semantic from './device-ui-semantic.mjs';
@@ -13,19 +13,40 @@ import { adaptPanelSemanticExpectation } from './device-ui-browser.mjs';
 import { auditNoteNames, panelMissingSessionExpectation, panelNormalExpectation, panelOperationsExpectation } from './device-ui-semantic.mjs';
 
 const driverUrl = new URL('./device-ui-browser.mjs', import.meta.url);
-const driverSource = readFileSync(driverUrl, 'utf8');
+// Architecture refactor R5 split scripts/device-ui-browser.mjs into
+// scripts/browser/{chrome,cdp,expectations,scenarios}.mjs. Source-text checks
+// below read the identical production bodies from their new homes.
+const driverSource = ['./browser/chrome.mjs', './browser/cdp.mjs', './browser/expectations.mjs', './browser/scenarios.mjs']
+  .map(relative => readFileSync(new URL(relative, import.meta.url), 'utf8')).join('\n');
 const workspaceSource = readFileSync(new URL('../device/device/assets/panel-workspace.js', import.meta.url), 'utf8');
 const cliOutput = mkdtempSync(join(tmpdir(), 'device-ui-browser-cli-tests-'));
 
-// Test boundary: expose existing private helpers in memory by adding exports only.
-// Their bodies and the public CDP/browser implementation remain production code.
+// Test boundary after the R5 split: the helpers that used to be private to the
+// single driver file are exported by their owning scripts/browser/* module
+// (never by the entry re-export surface). Assemble the same `actions` namespace
+// from those production modules; bodies are the production code, unchanged.
 // No alternate driver, baseline source, or product page is supplied by these tests.
-const privateSource = driverSource
-  .replace(/(?<!export )async function (click|executeInteraction|key|keyboardStart|tabTo|installNetworkBoundary|resetInteraction|navigate|viewport|waitForDiffHold)\(/g, 'export async function $1(')
-  .replace('function inspectEnrollmentContract(', 'export function inspectEnrollmentContract(')
-  .replace('function workspaceFixtureView(', 'export function workspaceFixtureView(')
-  .replace('const requireThat =', 'export const requireThat =');
-const actions = await import('data:text/javascript;base64,' + Buffer.from(privateSource).toString('base64'));
+const actions = {
+  ...(await import('./browser/cdp.mjs')),
+  ...(await import('./browser/expectations.mjs')),
+  ...(await import('./browser/scenarios.mjs')),
+};
+
+// The owned-Chrome shutdown tests below need this invocation's browser/profile
+// handles. Formerly they rewrote the single-file source in memory; now the same
+// one-line rewrite is applied to scripts/browser/cdp.mjs (openBrowser's home),
+// written beside it so its './chrome.mjs' import resolves, imported, and removed.
+let exposedCounter = 0;
+async function importExposedOpenBrowser() {
+  const cdpSource = readFileSync(new URL('./browser/cdp.mjs', import.meta.url), 'utf8');
+  const exposedSource = cdpSource.replace('return { cdp, stop };', 'return { cdp, stop, browser, profile };');
+  assert.notEqual(exposedSource, cdpSource, 'production openBrowser return must be exposable');
+  const exposedPath = join(fileURLToPath(new URL('./browser/', import.meta.url)),
+    `.exposed-openbrowser-${process.pid}-${++exposedCounter}.mjs`);
+  writeFileSync(exposedPath, exposedSource);
+  try { return await import(pathToFileURL(exposedPath).href); }
+  finally { rmSync(exposedPath, { force: true }); }
+}
 
 // Execute the exact production disclosure acceptance block, including its focused
 // remote-object checks, connected/focus wait, exception checks and finally release.
@@ -1139,8 +1160,7 @@ test('a genuine invalid native Fetch release keeps cleanup failed with bounded d
 test('a failed polite close still exits owned Chrome and removes its profile while staying fatal', async () => {
   // Expose only this invocation's owned handles in memory. The production shutdown
   // body is unchanged; only Browser.close rejects with the controlled error below.
-  const exposedSource = driverSource.replace('return { cdp, stop };', 'return { cdp, stop, browser, profile };');
-  const exposed = await import('data:text/javascript;base64,' + Buffer.from(exposedSource).toString('base64'));
+  const exposed = await importExposedOpenBrowser();
   const owned = await exposed.openBrowser();
   const send = owned.cdp.send.bind(owned.cdp);
   const failure = Object.assign(new Error('controlled polite close rejection'), {
@@ -1158,8 +1178,7 @@ test('a failed polite close still exits owned Chrome and removes its profile whi
 });
 
 test('owned browser control acknowledges close while its page connection disappears', async () => {
-  const exposedSource = driverSource.replace('return { cdp, stop };', 'return { cdp, stop, browser, profile };');
-  const exposed = await import('data:text/javascript;base64,' + Buffer.from(exposedSource).toString('base64'));
+  const exposed = await importExposedOpenBrowser();
   const owned = await exposed.openBrowser();
   const send = owned.cdp.send.bind(owned.cdp);
   let acknowledged = false;
@@ -1182,8 +1201,7 @@ test('owned browser control acknowledges close while its page connection disappe
 });
 
 test('an ordinary page disconnect while owned Chrome lives stays fatal after fallback cleanup', async () => {
-  const exposedSource = driverSource.replace('return { cdp, stop };', 'return { cdp, stop, browser, profile };');
-  const exposed = await import('data:text/javascript;base64,' + Buffer.from(exposedSource).toString('base64'));
+  const exposed = await importExposedOpenBrowser();
   const owned = await exposed.openBrowser();
   owned.cdp.socket.close();
   await new Promise(resolve => owned.cdp.socket.addEventListener('close', resolve, { once: true }));
@@ -1193,8 +1211,7 @@ test('an ordinary page disconnect while owned Chrome lives stays fatal after fal
 });
 
 test('a close acknowledgement cannot hide the exact owned launcher exiting by signal', async () => {
-  const exposedSource = driverSource.replace('return { cdp, stop };', 'return { cdp, stop, browser, profile };');
-  const exposed = await import('data:text/javascript;base64,' + Buffer.from(exposedSource).toString('base64'));
+  const exposed = await importExposedOpenBrowser();
   const owned = await exposed.openBrowser();
   const send = owned.cdp.send.bind(owned.cdp);
   // Negative CDP boundary: supply a false close ACK while actually terminating only
@@ -1215,8 +1232,7 @@ test('a close acknowledgement cannot hide the exact owned launcher exiting by si
 });
 
 test('signal fallback after a false close acknowledgement always stays fatal', async () => {
-  const exposedSource = driverSource.replace('return { cdp, stop };', 'return { cdp, stop, browser, profile };');
-  const exposed = await import('data:text/javascript;base64,' + Buffer.from(exposedSource).toString('base64'));
+  const exposed = await importExposedOpenBrowser();
   const owned = await exposed.openBrowser();
   const send = owned.cdp.send.bind(owned.cdp);
   owned.cdp.send = (method, params) => method === 'Browser.close' ? Promise.resolve({}) : send(method, params);
@@ -1244,8 +1260,7 @@ test('signal fallback after a false close acknowledgement always stays fatal', a
 });
 
 test('already exited owned Chrome cannot bypass this stop acknowledgement', async () => {
-  const exposedSource = driverSource.replace('return { cdp, stop };', 'return { cdp, stop, browser, profile };');
-  const exposed = await import('data:text/javascript;base64,' + Buffer.from(exposedSource).toString('base64'));
+  const exposed = await importExposedOpenBrowser();
   const owned = await exposed.openBrowser();
   const exited = new Promise(resolve => owned.browser.once('exit', resolve));
   await owned.cdp.browserControl.send('Browser.close');
