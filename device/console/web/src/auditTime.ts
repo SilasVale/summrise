@@ -8,6 +8,8 @@
  * and a local day is read with `Date`'s local methods, the same cut the browser draws.
  */
 
+import { grouped } from "./format";
+
 /** A half-open local interval, `[from, to)`, in Unix milliseconds. */
 export type AuditRange = { from: number; to: number };
 
@@ -109,11 +111,6 @@ export function rangeText(range: AuditRange): string {
     return `${clock(range.from)}–${clock(range.to)} of ${monthDay(range.from)}`;
   }
   return `${monthDay(range.from)} ${clock(range.from)} – ${monthDay(range.to)} ${clock(range.to)}`;
-}
-
-/** `1,000`: the comma a person reads a count with, without the host's locale deciding it. */
-function grouped(count: number): string {
-  return String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
 function records(count: number): string {
