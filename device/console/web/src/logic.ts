@@ -75,6 +75,10 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
+  frame_parse_control_json,
+  frame_parse_envelope_json,
+  frame_parse_error_json,
+  frame_parse_targets_json,
   principal_accept_assertion_json,
   principal_assertion_message_json,
   principal_assertion_stale,
@@ -1547,4 +1551,70 @@ export function versionsReleaseTarget(
   return json<ReleaseData | null>(
     versions_release_target_json(frameJson(devices), frameJson(installer)),
   );
+}
+
+// ── Frame parsing ───────────────────────────────────────────────────────────────────────────
+//
+// The Rust side (`frame_parse_*` in device/console-logic) recognises the `/ops/frames` wire
+// shapes and copies only the fields the viewport reads. The shell keeps the socket, the object
+// URL and the DOM. The shapes below are structural copies of frame.ts's types on purpose:
+// logic.ts must not import from a module that imports it.
+
+/** The wasm's JSON answer as a value, or null when it recognised nothing. */
+function wasmJsonOrNull(text: string | undefined): unknown {
+  return text === undefined ? null : JSON.parse(text);
+}
+
+/** The envelope as the stream reads it, or null when the message is not an object. */
+export function frameParseEnvelope(raw: unknown): Record<string, unknown> | null {
+  return wasmJsonOrNull(frame_parse_envelope_json(JSON.stringify(raw) ?? "null")) as Record<
+    string,
+    unknown
+  > | null;
+}
+
+/** One selectable target: a redacted viewer gets the id only. */
+export interface FrameTargetData {
+  id: string;
+  title?: string;
+  url?: string;
+}
+
+/** A target list; `error` names a failed device list fetch, never an empty success. */
+export interface FrameTargetsData {
+  available: FrameTargetData[];
+  current?: string;
+  error?: string;
+}
+
+/** A server refusal or transport failure, with the code a user can act on. */
+export interface FrameStreamErrorData {
+  code: string;
+  required?: string;
+}
+
+/** The answer to an in-band `{target}` bind/switch. */
+export interface FrameTargetControlData {
+  applied: boolean;
+  target?: string;
+  gen?: number;
+  reason?: string;
+}
+
+export function frameParseTargets(raw: unknown): FrameTargetsData | null {
+  return wasmJsonOrNull(frame_parse_targets_json(JSON.stringify(raw) ?? "null")) as
+    | FrameTargetsData
+    | null;
+}
+
+export function frameParseError(raw: unknown): FrameStreamErrorData | null {
+  return wasmJsonOrNull(frame_parse_error_json(JSON.stringify(raw) ?? "null")) as
+    | FrameStreamErrorData
+    | null;
+}
+
+export function frameParseControl(raw: unknown): FrameTargetControlData | null {
+  return wasmJsonOrNull(frame_parse_control_json(JSON.stringify(raw) ?? "null")) as
+    | FrameTargetControlData
+    | null;
 }
