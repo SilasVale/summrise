@@ -227,14 +227,6 @@ export async function browserObservation(cdp) {
   })()`);
 }
 
-// Chromium's own targets are not pages the panel can drive. Newer builds add auxiliary kinds
-// (`service_worker`, `browser_ui`, ...); a browser-control page is only useful when it has a page
-// socket and is not one of Chrome's internal UI schemes. Keep about: acceptable: a fresh browser
-// often exposes only about:blank, and older Chromium did too.
-const INTERNAL_PAGE_SCHEMES = ['devtools://', 'chrome://', 'chrome-untrusted://', 'edge://'];
-const isRealPageTarget = target => !!target && target.type === 'page' && target.type !== 'browser_ui' && target.type !== 'service_worker'
-  && typeof target.webSocketDebuggerUrl === 'string' && target.webSocketDebuggerUrl.startsWith('ws')
-  && !INTERNAL_PAGE_SCHEMES.some(scheme => String(target.url || '').toLowerCase().startsWith(scheme));
 
 // A target label is `${title} — ${url}`. Chrome can report the URL before the document title
 // reaches /json/list, and data: URLs carry the title percent-encoded. Match the marker in either
