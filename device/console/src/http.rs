@@ -63,8 +63,7 @@ use summrise_console_page::Page;
 use summrise_core::session_arg;
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
-    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri,
-    ServiceUriError, UriScheme,
+    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceUri, UriScheme,
 };
 
 use capture::remember_capture;
@@ -83,6 +82,8 @@ use self::proxy::{access_sign_in, origin_gate, proxy_reply};
 
 /// The access credential routes (`/grants`, `/tokens*`): `http/access.rs`.
 mod access;
+/// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
+mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
@@ -4434,11 +4435,6 @@ fn system_now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::mcp::{
-        aggregate_call_device, aggregate_service_uri, resolve_aggregate_device,
-        resolve_service_uri, take_aggregate_device, with_service_ref, AggregateDeviceArgument,
-        DeviceResolution,
-    };
     use super::runs::run_body;
     use super::*;
 
@@ -4981,268 +4977,10 @@ mod tests {
         assert_eq!(age_sentence((24 + 5) * 3_600_000), "1d 5h");
     }
 
-    fn device(id: &str, name: Option<&str>) -> DeviceRef {
-        DeviceRef {
-            id: id.to_owned(),
-            name: name.map(str::to_owned),
-        }
-    }
-
-    #[test]
-    fn a_device_name_resolves_only_within_the_scope() {
-        let fleet = vec![
-            device("a", Some("ALPHA")),
-            device("b", Some("BETA")),
-            device("c", Some("GAMMA")),
-        ];
-        let allowed = vec!["a".to_string(), "b".to_string()];
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "b", &[]),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "BETA", &[]),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "GAMMA", &[]),
-            DeviceResolution::OutOfScope
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "nope", &[]),
-            DeviceResolution::Unknown
-        );
-    }
-
-    #[test]
-    fn an_unknown_machine_is_not_a_scope_refusal() {
-        let fleet = vec![device("a", Some("ALPHA"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet, &fleet, "deadbeef", &[]),
-            DeviceResolution::Unknown
-        );
-        // A machine that exists outside the token is the scope's refusal, not a typo.
-        let fleet = vec![device("a", Some("ALPHA")), device("b", Some("BETA"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "BETA", &[]),
-            DeviceResolution::OutOfScope
-        );
-    }
-
-    #[test]
-    fn a_shared_device_name_is_ambiguous() {
-        let fleet = vec![device("a", Some("SAME")), device("b", Some("SAME"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "SAME", &[]),
-            DeviceResolution::Ambiguous
-        );
-        // The same name outside the scope is not a match at all.
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "SAME", &[]),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-    }
-
     /// A service name is a routing hint only after ids and device names: one in-scope device that
     /// registered it is the answer, and none stays the unknown-device refusal.
-    #[test]
-    fn a_service_name_routes_to_the_one_machine_offering_it() {
-        let fleet = vec![device("a", Some("ALPHA")), device("b", None)];
-        let offering = vec![fleet[1].clone()];
-
-        assert_eq!(
-            resolve_aggregate_device(
-                &["a".into(), "b".into()],
-                &fleet,
-                &fleet,
-                "files",
-                &offering
-            ),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "files", &[]),
-            DeviceResolution::Unknown,
-            "no machine registered it, so it is the unknown-device refusal"
-        );
-        // An explicit id or device name wins over a service with the same spelling.
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "a", &offering),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(
-                &["a".into(), "b".into()],
-                &fleet,
-                &fleet,
-                "ALPHA",
-                &offering
-            ),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-    }
-
     /// Several machines offering one service are never resolved by order: the candidates are
     /// carried back so the refusal can name them, and the sentence stays bounded.
-    #[test]
-    fn a_service_offered_by_several_machines_is_ambiguous_and_bounded() {
-        let fleet: Vec<DeviceRef> = (0..12)
-            .map(|index| device(&format!("d{index:02}"), None))
-            .collect();
-        let offering = fleet.clone();
-
-        let DeviceResolution::AmbiguousService(candidates) =
-            resolve_aggregate_device(&[], &fleet, &fleet, "files", &offering)
-        else {
-            panic!("twelve machines offering one name is ambiguous");
-        };
-        assert_eq!(candidates.len(), 12);
-        let listed = crate::mcp::device_list_bounded(&candidates);
-        assert!(listed.contains("d00") && listed.contains("d09"), "{listed}");
-        assert!(
-            !listed.contains("d10") && listed.contains("and 2 more"),
-            "the list is capped and the rest counted: {listed}"
-        );
-    }
-
-    #[test]
-    fn a_device_argument_without_the_marker_stays_the_legacy_path() {
-        assert_eq!(aggregate_service_uri("files"), Ok(None));
-        assert_eq!(aggregate_service_uri("ALPHA"), Ok(None));
-        assert_eq!(aggregate_service_uri(&"ab".repeat(32)), Ok(None));
-    }
-
-    #[test]
-    fn a_device_argument_with_the_marker_is_a_uri_or_a_refusal() {
-        let mcp = aggregate_service_uri("mcp://files")
-            .expect("parses")
-            .expect("a URI");
-        assert_eq!(mcp.scheme(), UriScheme::Mcp);
-        assert_eq!(mcp.authority().as_str(), "files");
-        let panel = aggregate_service_uri("panel://deadbeef")
-            .expect("parses")
-            .expect("a URI");
-        assert_eq!(panel.scheme(), UriScheme::Panel);
-
-        assert_eq!(
-            aggregate_service_uri("http://files"),
-            Err(ServiceUriError::UnknownScheme {
-                scheme: "http".to_owned()
-            })
-        );
-        assert_eq!(
-            aggregate_service_uri("mcp://"),
-            Err(ServiceUriError::MissingAuthority)
-        );
-        assert_eq!(
-            aggregate_service_uri("mcp://files/read"),
-            Err(ServiceUriError::ReservedPart { part: '/' })
-        );
-    }
-
-    #[test]
-    fn a_service_uri_resolves_only_the_holders() {
-        assert_eq!(resolve_service_uri(&[]), DeviceResolution::Unknown);
-        let one = vec![device("a", None)];
-        assert_eq!(
-            resolve_service_uri(&one),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-        let two = vec![device("a", None), device("b", None)];
-        assert_eq!(
-            resolve_service_uri(&two),
-            DeviceResolution::AmbiguousService(two.clone())
-        );
-    }
-
-    #[test]
-    fn a_uri_refusal_carries_the_versioned_service_ref() {
-        let uri = ServiceUri::parse("mcp://files").expect("parses");
-        assert_eq!(
-            with_service_ref(json!({ "device": "mcp://files" }), Some(&uri)),
-            json!({
-                "device": "mcp://files",
-                "service": { "v": 1, "scheme": "mcp", "name": "files" }
-            })
-        );
-        // A bare argument's data is unchanged: no member is invented for it.
-        assert_eq!(
-            with_service_ref(json!({ "device": "files" }), None),
-            json!({ "device": "files" })
-        );
-    }
-
-    #[test]
-    fn the_aggregate_strips_the_device_before_forwarding() {
-        let mut request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "files.read", "arguments": {"path": "C:\\x", "device": "a"}}});
-        assert_eq!(
-            take_aggregate_device(&mut request),
-            AggregateDeviceArgument::Named("a".to_owned())
-        );
-        assert!(request["params"]["arguments"].get("device").is_none());
-        assert_eq!(request["params"]["arguments"]["path"], json!("C:\\x"));
-    }
-
-    #[test]
-    fn a_malformed_device_is_refused_and_an_absent_one_is_told_apart() {
-        let mut request = json!({"method": "tools/call", "params": {"name": "x"}});
-        assert_eq!(
-            take_aggregate_device(&mut request),
-            AggregateDeviceArgument::Absent
-        );
-        let mut request = json!({"method": "tools/call", "params": {"name": "x", "arguments": {}}});
-        assert_eq!(
-            take_aggregate_device(&mut request),
-            AggregateDeviceArgument::Absent
-        );
-        for arguments in [json!({"device": ""}), json!({"device": 7})] {
-            let mut request =
-                json!({"method": "tools/call", "params": {"name": "x", "arguments": arguments}});
-            assert_eq!(
-                take_aggregate_device(&mut request),
-                AggregateDeviceArgument::Invalid
-            );
-        }
-    }
-
-    #[test]
-    fn an_omitted_device_defaults_only_when_one_is_in_scope() {
-        let fleet = vec![device("a", Some("ALPHA")), device("b", Some("BETA"))];
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Absent, &fleet[..1]),
-            Ok("a".to_owned())
-        );
-        let none = aggregate_call_device(AggregateDeviceArgument::Absent, &[])
-            .expect_err("no device is not a default");
-        assert!(none.contains("no device"), "{none}");
-        assert!(none.contains("params.arguments.device"), "{none}");
-        let several = aggregate_call_device(AggregateDeviceArgument::Absent, &fleet)
-            .expect_err("several devices are not a default");
-        assert!(several.contains("a (ALPHA)"), "{several}");
-        assert!(several.contains("b (BETA)"), "{several}");
-        assert!(several.contains("2 devices"), "{several}");
-        // An explicit value is used exactly as sent, known or not: the existing resolution owns
-        // the rest of the story.
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Named("b".to_owned()), &fleet),
-            Ok("b".to_owned())
-        );
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Named("nope".to_owned()), &fleet),
-            Ok("nope".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "nope", &[]),
-            DeviceResolution::Unknown
-        );
-        // A malformed argument is still the old refusal even when a default exists.
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Invalid, &fleet[..1]),
-            Err("invalid params: tools/call requires params.arguments.device".to_owned())
-        );
-    }
-
     #[test]
     fn a_run_records_its_outcome_in_the_audit_detail() {
         // The wire shape: the tool result is inside the device's JSON-RPC response.
@@ -7113,7 +6851,7 @@ mod tests {
 /// declared handler, and the capability layer leaves legacy paths alone.
 #[cfg(test)]
 mod ops_http_tests {
-    use super::mcp::{device_resolution_refusal, DeviceResolution};
+    use super::aggregate_resolution::{device_resolution_refusal, DeviceResolution};
     use super::mesh::{join_in_order, readiness_body, Readiness};
     use super::ops::{self, capability::Refusal};
     use super::*;
