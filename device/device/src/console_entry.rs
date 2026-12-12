@@ -1209,6 +1209,57 @@ mod tests {
         assert_eq!(viewer.next().await, Some(FeedEvent::End(StreamEnd::Budget)));
     }
 
+    /// R11/D3b: the N2 frame shape the console actually sends, taken through `route_stream` into
+    /// the source. It passes the protocol's `validate()` and decodes to its payload, and under a
+    /// relay `max_frame` below its length it ends the feed with the relay's own `Budget` - exactly
+    /// once at the return and once at the viewer - not a second copy of the protocol gate.
+    #[tokio::test]
+    async fn an_n2_chunk_routed_to_the_source_ends_the_feed_with_budget_once() {
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+
+        // The N2 frame: a chunk carrying its payload as base64, inside the protocol's bound.
+        let frame = EntryStreamFrame {
+            v: ENTRY_CALL_VERSION,
+            kind: StreamKind::Chunk,
+            seq: 0,
+            body_b64: Some(crate::mcp::BASE64.encode(vec![7u8; 9])),
+            code: None,
+        };
+        assert!(
+            frame.validate().is_ok(),
+            "the N2 frame is within the protocol bound"
+        );
+
+        // Through the route: the frame reaches the source and decodes to its 9-byte payload.
+        let (opened, mut decoded) = open_stream(&link, &mut written, "cdp-1").await;
+        let id = opened["id"].as_u64().expect("an id");
+        assert!(route_stream(Some(&link), &wire(id, &frame)));
+        let Some(Ok(bytes)) = decoded.next_chunk().await else {
+            panic!("the routed N2 frame decodes");
+        };
+        assert_eq!(bytes.len(), 9, "the N2 payload, not its base64 text");
+
+        // Through the relay: the same validated frame shape again, now under a `max_frame`
+        // below its length, so only the relay's ceiling can end it.
+        let (opened, mut source) = open_stream(&link, &mut written, "cdp-1").await;
+        let id = opened["id"].as_u64().expect("an id");
+        assert!(route_stream(Some(&link), &wire(id, &frame)));
+        let feed = Feed::new(RelayLimits {
+            max_frame: 8,
+            ..relay_limits()
+        });
+        let caps = Arc::new(ViewerCaps::new(16));
+        let mut viewer = feed.subscribe(&caps).expect("a viewer fits");
+        assert_eq!(fanout(&feed, &mut source).await, StreamEnd::Budget);
+        assert_eq!(viewer.next().await, Some(FeedEvent::End(StreamEnd::Budget)));
+        assert_eq!(viewer.next().await, None, "the end event is delivered once");
+
+        drop(decoded);
+        drop(source);
+        assert_eq!(stream_count(&link), 0, "both opened streams deregister");
+    }
+
     /// R12: the serve route takes a stream frame once; a malformed frame carrying both members
     /// is never delivered twice, and a pure reply frame is declined with no side effect.
     #[tokio::test]
