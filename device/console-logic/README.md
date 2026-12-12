@@ -44,6 +44,17 @@ pre-existing `sessionSpine.test.ts`/`liveActivity.test.ts` suites now running th
 `sessionSpineWasm.test.ts`/`liveActivityWasm.test.ts` running the verbatim pre-migration logic
 as an oracle over the same tables.
 
+The fifth family is the session-activity vocabulary: the `session_activity_*` functions mirror the
+attribution and outcome decisions of `sessionActivity.ts` — the session a row names (its own field
+first, then the call's evidence), the actor a record proves (the console is You, a client is its
+token or a bare Client, an absent caller is Unattributed), the identity two writes must share to be
+one typed line, a finished row's tone, its outcome in the spine's closed vocabulary, and a holder's
+label. They speak JSON text across the seam and take the token-name map as a JSON object; the
+TypeScript keeps the row derivation and the typed-write coalescing for now. Equivalence is pinned
+the same three ways: Rust unit tests, the pre-existing `sessionActivity.test.ts` suite now running
+through wasm, and `sessionActivityWasm.test.ts` running the verbatim pre-migration logic as an
+oracle.
+
 ## Build
 
 ```bash

@@ -3483,6 +3483,222 @@ pub fn live_activity_device_line_json(device: &str, event_json: &str, ts_ms: f64
     ))
 }
 
+// ── Session activity (sessionActivity.ts) ───────────────────────────────────────────────────
+
+/// `tokenLabel`: the operator's name for a token id, else the id's short form.
+fn token_label(id: &str, names: &Value) -> String {
+    match names.get(id).and_then(Value::as_str) {
+        Some(name) if !name.is_empty() => name.to_string(),
+        _ => short_id(id),
+    }
+}
+
+fn actor_value(label: &str, kind: &str, title: String) -> Value {
+    json!({ "label": label, "kind": kind, "title": title })
+}
+
+/// The actor a call's record proves (`actorOf`): the console is You, a client is its token or a
+/// bare Client, and an absent caller is Unattributed rather than a guessed side.
+fn actor_of(line: &Value, names: &Value) -> Value {
+    match str_field(line, "caller") {
+        Some("console") => actor_value(
+            "You",
+            "you",
+            "This console made the call on your operator session.".to_string(),
+        ),
+        Some("client") => {
+            let label = str_field(line, "token_id")
+                .filter(|token| !token.is_empty())
+                .map(|token| token_label(token, names));
+            match &label {
+                Some(label) => actor_value(
+                    label,
+                    "client",
+                    format!(
+                        "A client made this call with the token {label}; a token is not proof of a person or a model."
+                    ),
+                ),
+                None => actor_value(
+                    "Client",
+                    "client",
+                    "A client made this call with a signed grant; the record names no token, so it is not proof of a person or a model."
+                        .to_string(),
+                ),
+            }
+        }
+        _ => actor_value(
+            "Not recorded",
+            "unknown",
+            "Attribution is not recorded for this call; the record names no caller.".to_string(),
+        ),
+    }
+}
+
+/// The session a row names (`sessionOf`): its own field first, then the call's evidence.
+fn session_of(value: &Value) -> Value {
+    if let Some(session) = str_field(value, "session") {
+        if !session.is_empty() {
+            return Value::String(session.to_string());
+        }
+    }
+    let Some(evidence) = value.get("evidence").filter(|item| is_record(item)) else {
+        return Value::Null;
+    };
+    match str_field(evidence, "session") {
+        Some(session) if !session.is_empty() => Value::String(session.to_string()),
+        _ => Value::Null,
+    }
+}
+
+/// The actor identity two writes must share to be one typed line (`writeActorKey`).
+fn write_actor_key(line: &Value) -> Value {
+    match str_field(line, "caller") {
+        Some("console") => json!("console"),
+        Some("client") => match str_field(line, "token_id") {
+            Some(token) if !token.is_empty() => json!(format!("client\u{0}{token}")),
+            _ => Value::Null,
+        },
+        _ => Value::Null,
+    }
+}
+
+/// The transport's own failed test, shared by `toneOf` and `outcomeOf`.
+fn answered_failed(line: &Value) -> bool {
+    matches!(line.get("ok"), Some(Value::Bool(false)))
+        || num_field(line, "status").is_some_and(|status| status >= 400.0)
+}
+
+/// A finished row's tone (`toneOf`): session event, device verdict, then the transport answer.
+fn tone_of(line: &Value) -> &'static str {
+    if str_field(line, "kind") == Some("session") {
+        return "session";
+    }
+    match str_field(line, "error_kind") {
+        Some("unknown_result") => return "unknown",
+        Some("run_failed" | "executed_failure") => return "failed",
+        _ => {}
+    }
+    if answered_failed(line) {
+        "failed"
+    } else {
+        "ok"
+    }
+}
+
+/// What a row says happened, in the spine's closed vocabulary (`outcomeOf`).
+fn outcome_of(line: &Value) -> &'static str {
+    if str_field(line, "kind") == Some("session") {
+        return "session";
+    }
+    match str_field(line, "error_kind") {
+        Some("unknown_result") => return "unknown_result",
+        Some("run_failed" | "executed_failure") => return "failed",
+        _ => {}
+    }
+    // A kind that is present but cannot be placed is `unknown`; only an absent one falls through.
+    if let Some(kind) = line.get("row_kind") {
+        return match kind.as_str() {
+            Some("txn.started") => "working",
+            Some("txn.committed") => "committed",
+            Some("txn.aborted") => "aborted",
+            Some("call.denied") => "refused",
+            Some(
+                "goal.set" | "goal.cleared" | "call" | "call.started" | "call.finished"
+                | "session.opened" | "session.closed",
+            ) => {
+                if answered_failed(line) {
+                    "failed"
+                } else {
+                    "ok"
+                }
+            }
+            _ => "unknown",
+        };
+    }
+    match str_field(line, "tool") {
+        Some("txn.begin") => "working",
+        Some("txn.commit") => "committed",
+        Some("txn.abort") => "aborted",
+        _ => {
+            if answered_failed(line) {
+                "failed"
+            } else {
+                "ok"
+            }
+        }
+    }
+}
+
+/// A door in words a person reads beside a goal (`holderLabel`), never proof of a person.
+fn holder_label(holder: &Value, names: &Value) -> String {
+    let Some(kind) = str_field(holder, "kind").filter(|kind| !kind.is_empty()) else {
+        return "an unrecorded author".to_string();
+    };
+    let id = str_field(holder, "token_id").filter(|token| !token.is_empty());
+    match kind {
+        // The console's own operator session is the one caller the page can name as the reader.
+        "console" => match id {
+            None | Some("operator") => "you".to_string(),
+            Some(id) => token_label(id, names),
+        },
+        "token" => match id {
+            None => "a client".to_string(),
+            Some(id) => token_label(id, names),
+        },
+        "install" => "the install door".to_string(),
+        "panel" => "the panel".to_string(),
+        "grant" => "a grant".to_string(),
+        "mesh" => "a paired machine".to_string(),
+        _ => "an unrecorded author".to_string(),
+    }
+}
+
+/// The session a row names (`sessionOf`), from the row JSON.
+#[wasm_bindgen]
+pub fn session_activity_session_of_json(value_json: &str) -> String {
+    to_json_string(&session_of(&parse_json_or_null(value_json)))
+}
+
+/// The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
+#[wasm_bindgen]
+pub fn session_activity_actor_json(line_json: &str, names_json: &str) -> String {
+    to_json_string(&actor_of(
+        &parse_json_or_null(line_json),
+        &parse_json_or_null(names_json),
+    ))
+}
+
+/// The identity two writes must share to be one typed line (`writeActorKey`).
+#[wasm_bindgen]
+pub fn session_activity_write_actor_key_json(line_json: &str) -> String {
+    to_json_string(&write_actor_key(&parse_json_or_null(line_json)))
+}
+
+/// A finished row's tone (`toneOf`), from the line JSON.
+#[wasm_bindgen]
+pub fn session_activity_tone_json(line_json: &str) -> String {
+    to_json_string(&Value::String(
+        tone_of(&parse_json_or_null(line_json)).to_string(),
+    ))
+}
+
+/// What a row says happened (`outcomeOf`), from the line JSON.
+#[wasm_bindgen]
+pub fn session_activity_outcome_json(line_json: &str) -> String {
+    to_json_string(&Value::String(
+        outcome_of(&parse_json_or_null(line_json)).to_string(),
+    ))
+}
+
+/// A holder in words a person reads (`holderLabel`), from the holder JSON and the name map JSON.
+#[wasm_bindgen]
+pub fn session_activity_holder_label_json(holder_json: &str, names_json: &str) -> String {
+    to_json_string(&Value::String(holder_label(
+        &parse_json_or_null(holder_json),
+        &parse_json_or_null(names_json),
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5697,5 +5913,138 @@ mod tests {
         assert!(!live_activity_running_not_outlived(1000.0, 91_001.0));
         assert!(!live_activity_running_not_outlived(f64::NAN, 0.0));
         assert!(!live_activity_running_not_outlived(0.0, f64::NAN));
+    }
+
+    fn session_json(text: &str) -> Value {
+        serde_json::from_str(text).expect("test session value is JSON")
+    }
+
+    #[test]
+    fn session_activity_actor_names_the_proven_caller_only() {
+        let names = session_json(r#"{"tok":"Token Name"}"#);
+        let actor = |line: &str| actor_of(&session_json(line), &names);
+        assert_eq!(actor(r#"{"caller":"console"}"#)["label"], json!("You"));
+        assert_eq!(actor(r#"{"caller":"console"}"#)["kind"], json!("you"));
+        assert_eq!(
+            actor(r#"{"caller":"client","token_id":"tok"}"#)["label"],
+            json!("Token Name")
+        );
+        // An unknown token is its short id, never a guess at a person.
+        assert_eq!(
+            actor(r#"{"caller":"client","token_id":"abcdefghijklmnop"}"#)["label"],
+            json!("abcdefghijkl…")
+        );
+        assert_eq!(
+            actor(r#"{"caller":"client"}"#)["title"],
+            json!("A client made this call with a signed grant; the record names no token, so it is not proof of a person or a model.")
+        );
+        assert_eq!(
+            actor(r#"{"caller":"client","token_id":""}"#)["label"],
+            json!("Client")
+        );
+        assert_eq!(actor("{}")["label"], json!("Not recorded"));
+    }
+
+    #[test]
+    fn session_activity_session_reads_the_row_then_its_evidence() {
+        let session = |value: &str| session_of(&session_json(value));
+        assert_eq!(session(r#"{"session":"s1"}"#), json!("s1"));
+        assert_eq!(
+            session(r#"{"session":"","evidence":{"session":"s2"}}"#),
+            json!("s2")
+        );
+        assert_eq!(session(r#"{"evidence":{"session":""}}"#), Value::Null);
+        assert_eq!(session(r#"{"evidence":[]}"#), Value::Null);
+        assert_eq!(session("{}"), Value::Null);
+    }
+
+    #[test]
+    fn session_activity_write_key_coalesces_only_a_proven_identity() {
+        let key = |line: &str| write_actor_key(&session_json(line));
+        assert_eq!(key(r#"{"caller":"console"}"#), json!("console"));
+        assert_eq!(
+            key(r#"{"caller":"client","token_id":"t"}"#),
+            json!("client\u{0}t")
+        );
+        assert_eq!(key(r#"{"caller":"client"}"#), Value::Null);
+        assert_eq!(key("{}"), Value::Null);
+    }
+
+    #[test]
+    fn session_activity_tone_reads_the_verdict_before_the_transport() {
+        let tone = |line: &str| tone_of(&session_json(line));
+        assert_eq!(tone(r#"{"kind":"session"}"#), "session");
+        assert_eq!(
+            tone(r#"{"kind":"mcp","error_kind":"unknown_result","ok":true,"status":200}"#),
+            "unknown"
+        );
+        assert_eq!(
+            tone(r#"{"kind":"mcp","error_kind":"run_failed","ok":true,"status":200}"#),
+            "failed"
+        );
+        assert_eq!(
+            tone(r#"{"kind":"mcp","error_kind":"executed_failure","ok":true,"status":200}"#),
+            "failed"
+        );
+        assert_eq!(tone(r#"{"kind":"mcp","ok":false,"status":200}"#), "failed");
+        assert_eq!(tone(r#"{"kind":"mcp","ok":true,"status":500}"#), "failed");
+        assert_eq!(tone(r#"{"kind":"mcp","ok":true,"status":200}"#), "ok");
+        assert_eq!(tone(r#"{"kind":"mcp"}"#), "ok");
+    }
+
+    #[test]
+    fn session_activity_outcome_places_the_published_kind_first() {
+        let outcome = |line: &str| outcome_of(&session_json(line));
+        assert_eq!(outcome(r#"{"kind":"session"}"#), "session");
+        assert_eq!(
+            outcome(r#"{"kind":"mcp","error_kind":"unknown_result","ok":true,"status":200}"#),
+            "unknown_result"
+        );
+        assert_eq!(outcome(r#"{"row_kind":"txn.started"}"#), "working");
+        assert_eq!(outcome(r#"{"row_kind":"txn.committed"}"#), "committed");
+        assert_eq!(outcome(r#"{"row_kind":"txn.aborted"}"#), "aborted");
+        assert_eq!(outcome(r#"{"row_kind":"call.denied"}"#), "refused");
+        assert_eq!(
+            outcome(r#"{"row_kind":"call","ok":false,"status":200}"#),
+            "failed"
+        );
+        assert_eq!(outcome(r#"{"row_kind":"goal.set","status":500}"#), "failed");
+        assert_eq!(outcome(r#"{"row_kind":"call.finished"}"#), "ok");
+        assert_eq!(outcome(r#"{"row_kind":"future.kind"}"#), "unknown");
+        // A present-but-null kind is present: the switch ran and placed nothing.
+        assert_eq!(
+            outcome(r#"{"row_kind":null,"tool":"txn.begin"}"#),
+            "unknown"
+        );
+        // With no published kind, the transaction's own tools answer their declaration.
+        assert_eq!(outcome(r#"{"tool":"txn.begin"}"#), "working");
+        assert_eq!(outcome(r#"{"tool":"txn.commit"}"#), "committed");
+        assert_eq!(outcome(r#"{"tool":"txn.abort"}"#), "aborted");
+        assert_eq!(outcome(r#"{"tool":"files.read","ok":false}"#), "failed");
+        assert_eq!(outcome(r#"{"tool":"files.read"}"#), "ok");
+    }
+
+    #[test]
+    fn session_activity_holder_label_names_the_door_not_a_person() {
+        let names = session_json(r#"{"tok":"Token Name"}"#);
+        let label = |holder: &str| holder_label(&session_json(holder), &names);
+        assert_eq!(label("null"), "an unrecorded author");
+        assert_eq!(label(r#"{"kind":""}"#), "an unrecorded author");
+        assert_eq!(label(r#"{"kind":"console"}"#), "you");
+        assert_eq!(label(r#"{"kind":"console","token_id":"operator"}"#), "you");
+        assert_eq!(
+            label(r#"{"kind":"console","token_id":"tok"}"#),
+            "Token Name"
+        );
+        assert_eq!(label(r#"{"kind":"token"}"#), "a client");
+        assert_eq!(
+            label(r#"{"kind":"token","token_id":"abcdefghijklmnop"}"#),
+            "abcdefghijkl…"
+        );
+        assert_eq!(label(r#"{"kind":"install"}"#), "the install door");
+        assert_eq!(label(r#"{"kind":"panel"}"#), "the panel");
+        assert_eq!(label(r#"{"kind":"grant"}"#), "a grant");
+        assert_eq!(label(r#"{"kind":"mesh"}"#), "a paired machine");
+        assert_eq!(label(r#"{"kind":"future"}"#), "an unrecorded author");
     }
 }
