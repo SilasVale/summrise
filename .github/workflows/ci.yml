@@ -153,7 +153,7 @@ jobs:
       # be the authority for a forwarded channel's byte order (measured: with the fixture dialling
       # nothing and replying nothing, a client still read its own bytes back, which a real sshd does
       # not do). This step starts the runner's own sshd on a throwaway port with its own host key and
-      # its own authorized_keys, and drives `device/tests/forward_wire.rs` against it — the rule
+      # its own authorized_keys, and drives `device/device/tests/forward_wire.rs` against it — the rule
       # binds, `forward.list` reports it listening, an HTTP answer crosses the SSH connection byte for
       # byte, and `forward.remove` closes the listener.
       #
