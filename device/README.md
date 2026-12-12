@@ -39,6 +39,10 @@ The baseline is three generation directories, never a flat pair:
 
 ## Run it
 
+The full local sweep over every workspace member. CI's `device` job runs an explicit `-p` list
+instead (`.github/workflows/ci.yml`), so this is wider than CI and heavier on a small machine; for
+the CI-equal gate run `scripts/check.sh` from the repository root.
+
 ```bash
 cd device
 cargo test --workspace          # the Linux suite; the Windows lifecycle test is a no-op here
