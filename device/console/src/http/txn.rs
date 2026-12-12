@@ -20,9 +20,9 @@ use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 
 use super::begin::{begin_answer, begin_refusal, BeginAnswer};
 use super::reply::{tool_failure, tool_result, tool_text};
+use super::wait::WAIT_BACKSTOP_GRACE;
 use super::{
     lock, operator_scope, requested_arguments, requested_tool, short_device_id, ApiError, AppState,
-    WAIT_BACKSTOP_GRACE,
 };
 
 /// How long the console's own transaction may sit unused before the next call ends it.
