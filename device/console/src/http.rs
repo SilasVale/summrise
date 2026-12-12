@@ -7316,114 +7316,152 @@ mod ops_http_tests {
         assert_eq!(reversed["error"], "invalid_range");
     }
 
-    /// A query string that does not deserialize is a named JSON 400 on both slice doors, never
-    /// axum's plain-text extractor rejection: the parameter shape is part of the route contract.
+    /// Every ops door refuses a malformed input with one wire shape: a 400 JSON object carrying a
+    /// named `error`. The exact body is the contract per door — a plain refusal is only the name,
+    /// `invalid_range` is the one that echoes the bounds it rejected, and no serde detail leaks.
+    /// A present body is never silently read as an absent one.
     #[tokio::test]
-    async fn malformed_slice_query_params_are_an_explicit_json_400() {
-        let mut console = real_console();
-        Arc::get_mut(&mut console.inner)
-            .expect("the test owns the only console handle")
-            .ops
-            .mode = ops::OpsMode::Relay;
-        let router = console.router();
-        let operator = session_bearer(&console).await;
-        let get = |uri: &str| {
-            Request::builder()
-                .method("GET")
-                .uri(uri)
-                .header("authorization", operator.clone())
-                .body(Body::empty())
-                .unwrap()
-        };
-
-        for uri in [
-            "/ops/replay?from_seq=abc",
-            "/ops/replay?to_seq=-1",
-            "/ops/replay?limit=1.5",
-            "/ops/frames/pack?from_seq=abc",
-            "/ops/frames/pack?to_seq=-1",
-            "/ops/frames/pack?limit=1.5",
-        ] {
-            let response = router.clone().oneshot(get(uri)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(body["error"], "invalid_query", "{uri}");
-        }
-    }
-
-    /// The same named JSON 400 covers the snapshot doors: a typed field that does not parse and a
-    /// parameter repeated where the shape names it once are refusals, not axum's plain text.
-    #[tokio::test]
-    async fn malformed_query_and_event_params_are_an_explicit_json_400() {
-        let mut console = real_console();
-        Arc::get_mut(&mut console.inner)
-            .expect("the test owns the only console handle")
-            .ops
-            .mode = ops::OpsMode::Relay;
-        let router = console.router();
-        let operator = session_bearer(&console).await;
-        let get = |uri: &str| {
-            Request::builder()
-                .method("GET")
-                .uri(uri)
-                .header("authorization", operator.clone())
-                .body(Body::empty())
-                .unwrap()
-        };
-
-        for uri in [
-            "/ops/query?limit=abc",
-            "/ops/query?limit=-1",
-            "/ops/query?limit=1&limit=2",
-            "/ops/events?device=a&device=b",
-        ] {
-            let response = router.clone().oneshot(get(uri)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(body["error"], "invalid_query", "{uri}");
-        }
-    }
-
-    /// A present body that does not deserialize is the same named JSON 400 on the three POST
-    /// doors, never axum's plain text and never a silent read-only report.
-    #[tokio::test]
-    async fn malformed_post_bodies_are_an_explicit_json_400() {
+    async fn ops_error_bodies_share_one_wire_contract() {
         let mut console = real_console();
         {
             let inner =
                 Arc::get_mut(&mut console.inner).expect("the test owns the only console handle");
+            // Local enables every stream door; the takeover policy grants the action it gates.
             inner.ops.mode = ops::OpsMode::Local;
             inner.ops_policy.takeover = true;
         }
         let router = console.router();
         let operator = session_bearer(&console).await;
-        let post = |uri: &str| {
-            Request::builder()
-                .method("POST")
+        let request = |method: &str, uri: &str, payload: Option<&str>| {
+            let builder = Request::builder()
+                .method(method)
                 .uri(uri)
-                .header("authorization", operator.clone())
-                .header("content-type", "application/json")
-                .body(Body::from("not-json"))
-                .unwrap()
+                .header("authorization", operator.clone());
+            match payload {
+                Some(payload) => builder
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_owned()))
+                    .unwrap(),
+                None => builder.body(Body::empty()).unwrap(),
+            }
         };
 
-        for uri in ["/ops/capability", "/ops/heartbeat", "/ops/takeover"] {
-            let response = router.clone().oneshot(post(uri)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        for (method, uri, payload, expected) in [
+            (
+                "GET",
+                "/ops/query?limit=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/query?limit=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/query?limit=1&limit=2",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/events?device=a&device=b",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?from_seq=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?to_seq=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?limit=1.5",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?from_seq=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?to_seq=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?limit=1.5",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?from_seq=3&to_seq=2",
+                None,
+                json!({ "error": "invalid_range", "from_seq": 3, "to_seq": 2 }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?from_seq=3&to_seq=2",
+                None,
+                json!({ "error": "invalid_range", "from_seq": 3, "to_seq": 2 }),
+            ),
+            (
+                "POST",
+                "/ops/capability",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+            (
+                "POST",
+                "/ops/heartbeat",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+            (
+                "POST",
+                "/ops/takeover",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(method, uri, payload))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok()),
+                Some("application/json"),
+                "{method} {uri}"
+            );
             let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
                 .await
                 .unwrap();
             let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(body["error"], "invalid_body", "{uri}");
+                .unwrap_or_else(|_| panic!("{method} {uri}: a JSON refusal, not axum's plain text"));
+            assert!(
+                body["error"].as_str().is_some_and(|error| !error.is_empty()),
+                "{method} {uri}: the refusal is named"
+            );
+            assert_eq!(body, expected, "{method} {uri}: the exact contract body");
         }
     }
 
