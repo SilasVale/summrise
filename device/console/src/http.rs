@@ -24,7 +24,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ed25519_dalek::{Signature, Signer, SigningKey};
+use ed25519_dalek::{Signature, SigningKey};
+#[cfg(test)]
+use ed25519_dalek::Signer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -62,10 +64,11 @@ use summrise_console_page::Page;
 use summrise_core::session_arg;
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
-    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceUri, UriScheme,
+    AssertionEnvelope, ServiceUri, UriScheme,
 };
 
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
+use c4::broadcast_epoch;
 use capture::remember_capture;
 use enrollment::{enroll, enroll_status};
 use fleet::{list_connections, remove_connection, rename_device, save_connection};
@@ -107,6 +110,8 @@ mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
+/// The C4 control fact on the wire (the signed epoch frame and its broadcast): `http/c4.rs`.
+mod c4;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
@@ -2250,44 +2255,6 @@ async fn not_found(uri: axum::http::Uri) -> Response {
     }
 }
 
-
-/// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
-///
-/// The workspace comes from the verified record, never the request; the signature is over the
-/// wire's canonical message with the grant key the devices already pin.
-fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<String> {
-    let mut control = ControlStateV1::new(workspace, epoch, (app.now)(), &"00".repeat(64)).ok()?;
-    let signature = app.grant_key.sign(control.canonical_message().as_bytes());
-    control.signature = crate::hex::encode(&signature.to_bytes());
-    serde_json::to_string(&ProtocolFrame {
-        id: 0,
-        mcp: None,
-        subscribe: None,
-        events: None,
-        unsubscribe: None,
-        grant: None,
-        token: None,
-        principal: None,
-        trace: None,
-        control: Some(control),
-        entry: None,
-        revocations: None,
-        entry_stream: None,
-        entry_stream_up: None,
-    })
-    .ok()
-}
-
-/// Tell every connected device about the workspace's new epoch.
-///
-/// Every bump site calls this right after it persists the bump: the bump is the revocation and the
-/// broadcast is how a connected device learns it inside the 60 s gate instead of at a reconnect.
-fn broadcast_epoch(app: &AppState, workspace_id: &str, epoch: u64) {
-    if let Some(frame) = signed_control_frame(app, workspace_id, epoch) {
-        app.channels
-            .broadcast_epoch(&app.workspace_id(), epoch, frame);
-    }
-}
 
 #[derive(Deserialize)]
 struct McpProxy {
@@ -6386,6 +6353,144 @@ mod ops_http_tests {
         assert_eq!(
             json_body(response).await,
             json!({ "error": "capability_refused", "required": "ops:takeover" })
+        );
+    }
+
+    /// The doors outside `/ops/*` keep their refusals on the wire too: the MCP transport names
+    /// its door and asks for a bearer, and the page's own doors keep their shapes (the legacy
+    /// stream is the bare JSON 401; a sign-in link the store does not accept is the page's
+    /// plain-text sentence, because it is a browser navigation).
+    #[tokio::test]
+    async fn mcp_and_page_door_refusals_keep_their_wire_shape() {
+        let console = real_console();
+        let router = console.router();
+        let answer = |response: Response| async move {
+            let status = response.status();
+            let challenge = response.headers().get("www-authenticate").cloned();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, challenge, String::from_utf8(bytes.to_vec()).unwrap())
+        };
+
+        // No bearer at the MCP transport: 401, the door and the wanted credential in the
+        // sentence, and the HTTP challenge beside it.
+        let (status, challenge, text) = answer(
+            router
+                .clone()
+                .oneshot(mcp_request("/mcp/all", None, Some(peer())))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(challenge.is_some(), "a bearer door carries its challenge");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["error"], "unauthorized");
+        let message = body["message"].as_str().expect("the refusal says why");
+        assert!(message.contains("/mcp/all"), "{message}");
+        assert!(message.contains("bearer token"), "{message}");
+
+        // A body the transport cannot read is refused by name before auth or parsing.
+        let (status, _, text) = answer(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp/all")
+                        .header("content-type", "text/plain")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({ "error": "unsupported_media_type" })
+        );
+
+        // A client that cannot accept JSON is refused by name too.
+        let (status, _, text) = answer(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp/all")
+                        .header("content-type", "application/json")
+                        .header("accept", "text/event-stream")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({ "error": "not_acceptable" })
+        );
+
+        // The page door's legacy stream is the bare JSON 401.
+        let (status, _, text) = answer(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/events")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({ "error": "unauthorized" })
+        );
+
+        // A sign-in link the store does not accept is the page's own sentence, not JSON.
+        let (status, _, text) = answer(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/next?code=not-a-code")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(text, "That sign-in link was not accepted.");
+
+        // A cross-site fetch of that link is refused before the code is spent, as JSON.
+        let (status, _, text) = answer(
+            router
+                .oneshot(
+                    Request::builder()
+                        .uri("/next?code=not-a-code")
+                        .header("sec-fetch-site", "cross-site")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({ "error": "csrf_origin_refused" })
         );
     }
 

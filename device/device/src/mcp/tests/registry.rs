@@ -1,5 +1,6 @@
 use super::super::*;
-use super::*;
+use super::fixture::*;
+use super::helpers::*;
 
 #[test]
 fn every_registry_tool_is_advertised_with_its_description_and_a_schema() {

@@ -72,6 +72,22 @@ export function api_audit_export_filename(disposition: string): string;
 export function api_call_decision_json(status: number, ok: boolean, status_text: string, text: string): string;
 
 /**
+ * JS `encodeURIComponent`: everything except `A-Z a-z 0-9 - _ . ! ~ * ' ( )` is the UTF-8 byte
+ * percent-encoded with uppercase hex.
+ */
+export function api_encode_component(value: string): string;
+
+/**
+ * One route's query string: `""` when nothing is left, else `?key=value&…`. Entries are
+ * `[key, value]` pairs: a `null` value is an omitted optional argument, a string is
+ * `encodeURIComponent`d, a number is `Math.trunc`ed and spelled as JS `String(number)` (the
+ * range bounds), and an array of strings is each encoded and joined with a literal comma (the
+ * traces). Keys are the literal route names. A caller that wants a number untruncated
+ * (`limit`, `before`) spells it first and passes the string.
+ */
+export function api_query_json(entries_json: string): string;
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  */
 export function cap_activity_json(lines_json: string, limit: number): string;
@@ -464,6 +480,8 @@ export interface InitOutput {
     readonly api_audit_export_error_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly api_audit_export_filename: (a: number, b: number) => [number, number];
     readonly api_call_decision_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly api_encode_component: (a: number, b: number) => [number, number];
+    readonly api_query_json: (a: number, b: number) => [number, number];
     readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
