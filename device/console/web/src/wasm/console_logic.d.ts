@@ -257,10 +257,22 @@ export function live_activity_finished_id_json(frame_json: string): string;
 export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
 
 /**
+ * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
+ * the assertion must name it, and it must not already be expired.
+ */
+export function principal_accept_assertion_json(holder_ready: boolean, holder_public_hex: string, envelope_holder: string | null | undefined, expires_at_ms: number | null | undefined, now: number): string;
+
+/**
  * The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
  * JSON text): one field per line, no trailing newline.
  */
 export function principal_assertion_message_json(claims_json: string): string;
+
+/**
+ * Whether the held assertion is close enough to expiry to be re-minted first:
+ * only an absent expiry is never stale (`expires !== undefined && now >= expires - skew`).
+ */
+export function principal_assertion_stale(expires_at_ms: number | null | undefined, now: number, skew_ms: number): boolean;
 
 /**
  * The canonical JSON both ends of a holder proof hash, for a JSON value supplied as text
@@ -268,6 +280,14 @@ export function principal_assertion_message_json(claims_json: string): string;
  * Object keys sort, arrays keep their order, no whitespace is written.
  */
 export function principal_canonical_json(value_json: string): string;
+
+/**
+ * The per-request credential gate: what the holder/assertion state allows right now.
+ * `holder_refused` and `none` are returned to the caller as its own typed states; a
+ * `refused` answer carries the code and sentence, and `clear` says the expired assertion
+ * must be dropped.
+ */
+export function principal_credential_gate_json(holder_kind: string, assertion_present: boolean, expires_at_ms: number | null | undefined, now: number): string;
 
 /**
  * The exact bytes the holder key signs for a proof (`HolderProof` as JSON text).
@@ -434,8 +454,11 @@ export interface InitOutput {
     readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
     readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
     readonly live_activity_running_not_outlived: (a: number, b: number) => number;
+    readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
+    readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;
     readonly principal_canonical_json: (a: number, b: number) => [number, number];
+    readonly principal_credential_gate_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly principal_holder_proof_message_json: (a: number, b: number) => [number, number];
     readonly process_start_ms_json: (a: number, b: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
