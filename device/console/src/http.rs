@@ -153,7 +153,7 @@ use txn::{
 };
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
-use wait::{call_wait, RUNS_MAX_PROXY_WAIT};
+use wait::{call_wait, poll_is_silent, RUNS_MAX_PROXY_WAIT};
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -2776,20 +2776,6 @@ fn requested_tool(request: &Value) -> Result<Option<&str>, ()> {
         Some(Value::String(name)) if !name.is_empty() => Ok(Some(name)),
         _ => Err(()),
     }
-}
-
-/// Whether a tool's answer is the screen or facts the console already shows.
-///
-/// A poll of one of these is not a new fact about the machine: the terminal stream already draws
-/// the same bytes, the Session card the same list, and the System page the same facts. The five are
-/// the read-only tools the page polls; a call that a person makes with the same tool is recorded
-/// because the page does not mark it `poll`. `terminal.create`, `terminal.write`, `terminal.close`
-/// and every other tool stay work even when they come from the page.
-fn is_poll_read(tool: Option<&str>) -> bool {
-    matches!(
-        tool,
-        Some("terminal.read" | "terminal.screen" | "terminal.list" | "state.get" | "host.facts")
-    )
 }
 
 /// A JSON-RPC 2.0 error answer, with the request's own id when it has one.
