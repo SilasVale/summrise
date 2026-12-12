@@ -2494,9 +2494,15 @@ mod tests {
             elapsed >= Duration::from_millis(1_900),
             "the join must wait out the reflector's two-second deadline, took {elapsed:?}"
         );
+        // The upper bound was 2.5 s and flaked under full-workspace parallel
+        // load (L2832 observed 2.79 s in an otherwise passing join): the
+        // wall clock wraps the whole join, so scheduler delays anywhere in
+        // it inflate the total past the STUN timeout itself. 5 s still
+        // catches a join that hangs far past the reflector's 2 s deadline
+        // (STUN_TIMEOUT) without punishing a merely loaded machine.
         assert!(
-            elapsed < Duration::from_millis(2_500),
-            "the STUN wait must stay near two seconds, took {elapsed:?}"
+            elapsed < Duration::from_millis(5_000),
+            "the STUN wait must not run far past two seconds, took {elapsed:?}"
         );
         assert_eq!(
             session.candidates.len(),
@@ -4054,13 +4060,29 @@ mod tests {
         // refresh period old.
         tokio::time::sleep(Duration::from_millis(350)).await;
 
-        let lookup = Rendezvous::new(Identity::generate(), Vec::new(), REGISTRATION_TTL_MS)
-            .lookup(&broker, &listener_peer)
-            .await;
-        assert!(
-            lookup.is_ok(),
-            "the refresh task must keep the registration findable: {lookup:?}"
-        );
+        // Poll instead of a one-shot lookup (L3021): under full-workspace
+        // parallel load the 50 ms refresh tick can be starved past the
+        // 200 ms ttl, so a single lookup can land in the gap and answer 404
+        // even though the refresh task is alive (the L2832 flake). The
+        // refresh re-registers on every tick, so a live task republishes
+        // within a tick or two and the poll sees it; a dead one never
+        // republishes and the deadline below still fails the test. The
+        // 350 ms sleep stays load-bearing: it puts us past the initial
+        // registration's ttl, so an early Ok cannot be that registration.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let lookup = Rendezvous::new(Identity::generate(), Vec::new(), REGISTRATION_TTL_MS)
+                .lookup(&broker, &listener_peer)
+                .await;
+            if lookup.is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the refresh task must keep the registration findable: {lookup:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     // ---- C2-1: endpoint sets ----------------------------------------------------------------
@@ -4596,13 +4618,26 @@ mod tests {
         // the registration findable.
         tokio::time::sleep(Duration::from_millis(350)).await;
 
-        let lookup = Rendezvous::new(Identity::generate(), Vec::new(), REGISTRATION_TTL_MS)
-            .lookup(&live, &peer)
-            .await;
-        assert!(
-            lookup.is_ok(),
-            "one failing endpoint must not stop the refresh at the others: {lookup:?}"
-        );
+        // Poll as in a_joined_session_keeps_its_registration_fresh (L3021):
+        // a starved refresh tick can let the 200 ms ttl lapse momentarily
+        // under load, and a one-shot lookup in that gap flakes even though
+        // the live endpoint's refresh is running. The deadline keeps the
+        // failure mode: if the dead endpoint stopped the refresh at the
+        // live one, the registration never becomes findable again.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let lookup = Rendezvous::new(Identity::generate(), Vec::new(), REGISTRATION_TTL_MS)
+                .lookup(&live, &peer)
+                .await;
+            if lookup.is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "one failing endpoint must not stop the refresh at the others: {lookup:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[test]
