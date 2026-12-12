@@ -6,6 +6,9 @@
 //! the parent is the shared seams every operator route uses: `AppState`, the `OperatorSession`
 //! gate and the channel/audit vocabulary.
 
+use super::fleet_views::{
+    channel_activity_view, day_view, last_outages_with_claims, outage_view, DeviceView, RetryView,
+};
 use super::*;
 
 /// `POST /fleet/:id/name`: the operator's label for a machine, or `null` to clear it.

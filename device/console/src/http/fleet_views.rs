@@ -101,15 +101,15 @@ pub(super) async fn list_devices(State(app): State<AppState>, _: OperatorSession
 
 /// A registered device as the operator's list sees it: the registry's facts plus the channel's.
 #[derive(serde::Serialize)]
-struct RetryView {
-    attempts: u8,
-    reason: String,
+pub(super) struct RetryView {
+    pub(super) attempts: u8,
+    pub(super) reason: String,
 }
 
 /// One machine's day as `/fleet` serves it: the AI's calls in the local calendar day, how many of
 /// them failed, and where the day's coverage starts when the file cannot prove all of it.
 #[derive(serde::Serialize)]
-struct DayView {
+pub(super) struct DayView {
     client_calls: u64,
     failed: u64,
     /// The local time the read's coverage starts at, when a rotation (or the scan bound) means the
@@ -125,7 +125,7 @@ struct DayView {
 }
 
 /// The day of one machine, or `None` when today's read names it nowhere.
-fn day_view(
+pub(super) fn day_view(
     day: Option<&crate::audit::DayBuckets>,
     since_ms: Option<u64>,
     bounded: bool,
@@ -140,24 +140,24 @@ fn day_view(
 }
 
 #[derive(serde::Serialize)]
-struct DeviceView {
-    id: String,
-    public_key: String,
+pub(super) struct DeviceView {
+    pub(super) id: String,
+    pub(super) public_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    registered_at_ms: u64,
-    last_seen_ms: u64,
+    pub(super) name: Option<String>,
+    pub(super) registered_at_ms: u64,
+    pub(super) last_seen_ms: u64,
     /// The AI's calls this machine made in the local calendar day, and how many of them failed:
     /// the fleet's comparison line. Omitted when the day holds no line naming the machine, so a
     /// page draws nothing rather than a zero the read cannot prove. A partial day says `since_ms`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    today: Option<DayView>,
+    pub(super) today: Option<DayView>,
     /// When the console last saw any frame from this device, in Unix milliseconds. `online` is this
     /// moment inside the presence window; a channel that exists but has been silent past it is
     /// offline. Omitted when the console has seen no frame since it started: a device it never heard
     /// has no moment to serve, and a zero or a socket's open time would be an invented one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_frame_ms: Option<u64>,
+    pub(super) last_frame_ms: Option<u64>,
     /// When the current silence started: the newest `device.left` that no `device.joined` closed.
     ///
     /// The measured DESKTOP-14RJCR8 case: a console restarted mid-outage has no `last_frame_ms`, and
@@ -166,53 +166,53 @@ struct DeviceView {
     /// row can be aged from it. Omitted when the newest boundary for this device is a join (the
     /// silence ended) or when the window holds no boundary at all.
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_left_ms: Option<u64>,
+    pub(super) last_left_ms: Option<u64>,
     /// Whether a frame arrived on a live channel inside the presence window.
-    online: bool,
+    pub(super) online: bool,
     /// The service names this device's live channel registered, sorted. Omitted when it registered
     /// none — an older device sends no registration — or when its channel is not online.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    services: Vec<String>,
+    pub(super) services: Vec<String>,
     /// The version the device announced on its channel, when it announced one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    version: Option<String>,
+    pub(super) version: Option<String>,
     /// How the attempt before the last one ended, when the device has said since.
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_attempt: Option<RetryView>,
+    pub(super) last_attempt: Option<RetryView>,
     /// The last time this device's channel went away and came back, when the audit proves both ends.
     /// `online` answers "is it up now"; this answers "was it away, and for how long" — the question
     /// an operator asks when they come back to a fleet where nothing looks wrong any more. It is
     /// derived from the audit, so a console restarted mid-outage still has the pair.
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_outage: Option<OutageView>,
+    pub(super) last_outage: Option<OutageView>,
     /// The joins and leaves the audit's newest window holds for this machine, with the lines it
     /// read and the span those lines cover. `last_attempt` is the device's own retry note, and only
     /// this console process has it — a console restarted since the device last connected has
     /// forgotten it. The audit file has not, so this is the durable half of the same link-health
     /// story, read from the window the absence pair above comes from.
     #[serde(skip_serializing_if = "Option::is_none")]
-    channel_activity: Option<ChannelActivityView>,
+    pub(super) channel_activity: Option<ChannelActivityView>,
     /// The machine facts the device last sent over its channel: the operator reads what the device is,
     /// including which sessions are disconnected, without minting a grant to ask.
     #[serde(skip_serializing_if = "Option::is_none")]
-    host: Option<serde_json::Value>,
+    pub(super) host: Option<serde_json::Value>,
     /// The epoch the device reported applying, once it reports one. Omitted when it never said: a
     /// device that sent nothing has no epoch, and zero would be an invented one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    epoch: Option<u64>,
+    pub(super) epoch: Option<u64>,
     /// When that epoch was confirmed, when the console knows it. Omitted for the same reason.
     #[serde(skip_serializing_if = "Option::is_none")]
-    epoch_confirmed_at_ms: Option<u64>,
+    pub(super) epoch_confirmed_at_ms: Option<u64>,
     /// Whether the console still owes this device an epoch fact: it advertised control state and
     /// has not reported applying the workspace's current epoch. `/health` carries the aggregate
     /// counts; this is the per-device answer, and it is always a boolean, never a name.
-    control_pending: bool,
+    pub(super) control_pending: bool,
     /// The device's own update story, as the last frame carried it: the version it runs, the verdict
     /// of its last start and the updater's last answer. Opaque here — the page reads the device's
     /// fields and words — and omitted for a device that never sent one, so "never said" is not an
     /// empty section the page would render as a fact.
     #[serde(skip_serializing_if = "Option::is_none")]
-    update: Option<serde_json::Value>,
+    pub(super) update: Option<serde_json::Value>,
 }
 
 /// One finished outage, as a page reads it.
@@ -233,7 +233,7 @@ pub(crate) struct OutageView {
 ///
 /// The merge happens once per fleet read, not once per row: every device in one answer sees the same
 /// claims, and a console pair still outranks a device gap for the same machine.
-fn last_outages_with_claims(
+pub(super) fn last_outages_with_claims(
     paired: &HashMap<String, Absence>,
     app: &AppState,
 ) -> HashMap<String, Absence> {
@@ -245,7 +245,7 @@ fn last_outages_with_claims(
 /// The fleet's view of an audit absence: `None` when the newest lines hold no join with a left
 /// before it, so the page never renders a duration that is still running (or a zero standing in for
 /// "never dropped").
-fn outage_view(absence: Option<Absence>) -> Option<OutageView> {
+pub(super) fn outage_view(absence: Option<Absence>) -> Option<OutageView> {
     absence.map(|absence| OutageView {
         away_ms: absence.away_ms,
         back_at_ms: absence.back_at_ms,
@@ -274,7 +274,7 @@ pub(crate) struct ChannelActivityView {
 /// The wire view of [`crate::audit::ChannelActivity`]: `None` for a device the window holds no
 /// boundary for, so a page draws no count rather than a zero. `read` is the window the counts came
 /// from, and both its facts travel with them so the sentence cannot pair a count with another read.
-fn channel_activity_view(
+pub(super) fn channel_activity_view(
     activity: Option<crate::audit::ChannelActivity>,
     read: crate::audit::WindowFacts,
 ) -> Option<ChannelActivityView> {

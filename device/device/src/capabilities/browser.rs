@@ -96,7 +96,7 @@ mod types;
 use broker::BrokerSupervisor;
 pub use broker::{BrowseHealth, BrowseMode};
 use cast::{now_unix_ms, run_cast, CAST_POLL_MS, CAST_WAIT_MS};
-use cdp::{commit_of, event_name, CdpClient, Commit};
+use cdp::{commit_of, event_name, navigation_error, wait_for_ready_state, CdpClient, Commit};
 pub use chrome::discover_chrome;
 #[cfg(test)]
 use chrome::{managed_chrome, CHROME_CANDIDATES};
@@ -115,6 +115,7 @@ pub(crate) use tests::{chrome_or_skip, launch_gate};
 pub use tools::names;
 pub use tools::{call, owns};
 use tools::{BrowserEvalArgs, BrowserNavigateArgs, BrowserOpenArgs, BrowserTargetArgs};
+use types::TargetEntry;
 pub use types::{BrowserError, CastFrame, EvalValue, Screenshot, TargetInfo};
 
 /// The flag that selects the browse path. Absent or unrecognized values mean `off`.
@@ -208,91 +209,6 @@ const MAX_URL_IN_ERROR_BYTES: usize = 512;
 /// Chrome says `format: "png"` in the request, and this checks the reply is what was asked for.
 /// Comparing the encoded prefix avoids decoding a megabyte only to throw it away.
 const PNG_BASE64_PREFIX: &str = "iVBORw0KGgo";
-
-/// One target as `/json/list` spells it.
-#[derive(Clone, Debug, Deserialize)]
-struct TargetEntry {
-    id: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    url: String,
-    #[serde(rename = "type", default)]
-    kind: String,
-    #[serde(rename = "webSocketDebuggerUrl", default)]
-    web_socket_url: String,
-}
-
-impl From<TargetEntry> for TargetInfo {
-    fn from(entry: TargetEntry) -> TargetInfo {
-        TargetInfo {
-            id: entry.id,
-            title: entry.title,
-            url: entry.url,
-            kind: entry.kind,
-        }
-    }
-}
-
-/// A navigation refusal that names the URL it was asked for.
-fn navigation_error(url: &str, message: &str) -> BrowserError {
-    BrowserError::Navigation {
-        url: truncate(url, MAX_URL_IN_ERROR_BYTES),
-        message: truncate(message, MAX_ERROR_BYTES),
-    }
-}
-
-/// Whether a document's `readyState` means its markup has been parsed.
-fn parsed(state: &str) -> bool {
-    state == "interactive" || state == "complete"
-}
-
-/// Poll `document.readyState` until the committed document has finished parsing.
-///
-/// The commit event says the document exists; the parser may still be waiting on a script, in which
-/// case the title is not in the DOM yet. Polling the document itself is the only answer Chrome
-/// gives to "has the parser finished". A protocol error is retried (the document can be replaced
-/// mid-poll); a transport failure is returned as itself; the deadline is a navigation refusal.
-async fn wait_for_ready_state(
-    page: &mut CdpClient,
-    deadline: Instant,
-    url: &str,
-) -> Result<(), BrowserError> {
-    let expired = || {
-        navigation_error(
-            url,
-            &format!("the document did not finish parsing within {COMMAND_TIMEOUT_MS} ms"),
-        )
-    };
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(expired());
-        }
-        let evaluate = page.command(
-            "Runtime.evaluate",
-            json!({ "expression": "document.readyState", "returnByValue": true }),
-        );
-        match tokio::time::timeout(remaining, evaluate).await {
-            Ok(Ok(reply)) => {
-                let state = reply
-                    .get("result")
-                    .and_then(|result| result.get("value"))
-                    .and_then(Value::as_str);
-                if state.is_some_and(parsed) {
-                    return Ok(());
-                }
-            }
-            Ok(Err(BrowserError::Protocol { .. })) => {}
-            Ok(Err(BrowserError::Timeout { .. })) | Err(_) => return Err(expired()),
-            Ok(Err(error)) => return Err(error),
-        }
-        if Instant::now() >= deadline {
-            return Err(expired());
-        }
-        tokio::time::sleep(Duration::from_millis(READY_STATE_POLL_MS)).await;
-    }
-}
 
 /// The number of bytes a canonical base64 string decodes to.
 fn decoded_base64_len(data: &str) -> usize {

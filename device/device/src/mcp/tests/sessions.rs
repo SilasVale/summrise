@@ -1,5 +1,6 @@
 use super::super::*;
-use super::*;
+use super::fixture::*;
+use super::helpers::*;
 
 #[cfg(unix)]
 #[tokio::test]
@@ -268,35 +269,35 @@ async fn a_session_records_the_door_that_opened_it() {
         nonce: String::new(),
         grant_epoch: 0,
     };
-    let console = super::super::Caller::Console {
+    let console = Caller::Console {
         token_id: "operator",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
-    let token = super::super::Caller::Console {
+    let token = Caller::Console {
         token_id: "tok-7f",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
-    let grant_door = super::super::Caller::Granted {
+    let grant_door = Caller::Granted {
         grant: &grant,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         peer: None,
         trace: None,
     };
-    let mesh = super::super::Caller::Granted {
+    let mesh = Caller::Granted {
         grant: &grant,
-        arrival: super::super::Arrival::Mesh,
+        arrival: Arrival::Mesh,
         peer: None,
         trace: None,
     };
 
-    let doors: [(&str, super::super::Caller<'_>, &str, Option<&str>); 5] = [
-        ("install", super::super::Caller::Owner, "install", None),
+    let doors: [(&str, Caller<'_>, &str, Option<&str>); 5] = [
+        ("install", Caller::Owner, "install", None),
         ("console", console, "console", Some("operator")),
         ("token", token, "token", Some("tok-7f")),
         ("grant", grant_door, "grant", None),
@@ -929,11 +930,11 @@ async fn a_call_naming_another_session_is_refused() {
 async fn a_clients_session_less_call_is_refused_with_the_session_fix() {
     let (server, config, _dir) = console_server("mcp-gate-client-session");
     let scopes = vec!["files.write".to_owned()];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-client",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
 

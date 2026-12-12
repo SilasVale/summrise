@@ -241,3 +241,63 @@ pub(super) fn commit_of(
         _ => Commit::Other,
     }
 }
+
+/// A navigation refusal that names the URL it was asked for.
+pub(super) fn navigation_error(url: &str, message: &str) -> BrowserError {
+    BrowserError::Navigation {
+        url: truncate(url, MAX_URL_IN_ERROR_BYTES),
+        message: truncate(message, MAX_ERROR_BYTES),
+    }
+}
+
+/// Whether a document's `readyState` means its markup has been parsed.
+fn parsed(state: &str) -> bool {
+    state == "interactive" || state == "complete"
+}
+
+/// Poll `document.readyState` until the committed document has finished parsing.
+///
+/// The commit event says the document exists; the parser may still be waiting on a script, in which
+/// case the title is not in the DOM yet. Polling the document itself is the only answer Chrome
+/// gives to "has the parser finished". A protocol error is retried (the document can be replaced
+/// mid-poll); a transport failure is returned as itself; the deadline is a navigation refusal.
+pub(super) async fn wait_for_ready_state(
+    page: &mut CdpClient,
+    deadline: Instant,
+    url: &str,
+) -> Result<(), BrowserError> {
+    let expired = || {
+        navigation_error(
+            url,
+            &format!("the document did not finish parsing within {COMMAND_TIMEOUT_MS} ms"),
+        )
+    };
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(expired());
+        }
+        let evaluate = page.command(
+            "Runtime.evaluate",
+            json!({ "expression": "document.readyState", "returnByValue": true }),
+        );
+        match tokio::time::timeout(remaining, evaluate).await {
+            Ok(Ok(reply)) => {
+                let state = reply
+                    .get("result")
+                    .and_then(|result| result.get("value"))
+                    .and_then(Value::as_str);
+                if state.is_some_and(parsed) {
+                    return Ok(());
+                }
+            }
+            Ok(Err(BrowserError::Protocol { .. })) => {}
+            Ok(Err(BrowserError::Timeout { .. })) | Err(_) => return Err(expired()),
+            Ok(Err(error)) => return Err(error),
+        }
+        if Instant::now() >= deadline {
+            return Err(expired());
+        }
+        tokio::time::sleep(Duration::from_millis(READY_STATE_POLL_MS)).await;
+    }
+}

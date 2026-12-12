@@ -1,5 +1,6 @@
 use super::super::*;
-use super::*;
+use super::fixture::*;
+use super::helpers::*;
 
 #[tokio::test]
 async fn an_old_console_journal_txn_argument_is_stripped_before_the_parser() {
@@ -23,7 +24,7 @@ async fn an_old_console_journal_txn_argument_is_stripped_before_the_parser() {
                     "arguments": { "limit": 5, "txn": "old-console-txn" }
                 }
             }),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
 
@@ -576,7 +577,7 @@ async fn a_handle_acknowledges_a_sequence_only_for_a_call_the_journal_holds() {
     let (reply, seq) = server
         .handle_acknowledged(
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     assert!(reply["result"]["tools"].is_array(), "{reply}");
@@ -593,7 +594,7 @@ async fn a_handle_acknowledges_a_sequence_only_for_a_call_the_journal_holds() {
                 "method": "tools/call",
                 "params": { "name": "host.facts", "arguments": {} }
             }),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
@@ -613,7 +614,7 @@ async fn a_handle_acknowledges_a_sequence_only_for_a_call_the_journal_holds() {
                 "method": "tools/call",
                 "params": { "name": "host.facts", "arguments": {} }
             }),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");

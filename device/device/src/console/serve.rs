@@ -138,35 +138,8 @@ where
     loop {
         tokio::select! {
             _ = host.tick() => {
-                // The first frame after a loss is the only honest place for the gap: it is derived
-                // from the device's own observation and spent here so no later tick replays it.
-                let gap_ms = last_channel_activity
-                    .as_ref()
-                    .map(|at| crate::host::gap_ms_saturating(at.elapsed()));
-                let data_dir = server.store().data_dir();
-                // An ordinary tick uses the old frame verbatim; only the reconnect frame carries
-                // the additive key, so an old console sees today's bytes on every other minute.
-                let text = match gap_ms {
-                    Some(gap) => crate::host::frame_with_channel_gap(data_dir, Some(gap)),
-                    None => crate::host::frame(data_dir),
-                };
-                // Advertise the control state this build understands and the epoch it applied.
-                // An old console ignores both additive members; a console that knows them sends
-                // signed epoch facts only here and clears the one this report acknowledges.
-                let text = status_frame(
-                    &text,
-                    crate::node::current_pin().map(|pin| pin.grant_epoch()),
-                    server.revocations().epoch(),
-                );
-                let sent = socket.send(Message::text(text)).await;
-                match sent {
-                    Ok(()) => {
-                        last_channel_activity.take();
-                    }
-                    Err(error) => {
-                        eprintln!("summrise-device: the host report could not be sent: {error}");
-                        break;
-                    }
+                if !send_host_report(&mut socket, server, last_channel_activity).await {
+                    break;
                 }
             }
             answer = answers.recv() => {
@@ -193,148 +166,15 @@ where
                 match message {
                     Ok(Message::Text(text)) => {
                         served = true;
-                        let parsed: Option<remote::RemoteFrame> = serde_json::from_str(&text).ok();
-                        // A control fact is applied inline, before any later frame on this channel
-                        // can be spawned: the pin it confirms must be visible to the next call's
-                        // admission, and a spawned task would race that call.
-                        if let Some(frame) = parsed.as_ref() {
-                            if frame.control.is_some() || frame.revocations.is_some() {
-                                handle_control(frame, key, server.revocations());
-                                continue;
-                            }
-                        }
-                        // An entry stream frame is the downstream half of a call this device
-                        // made: route it to its registered stream by id and nothing else. The
-                        // stream route goes first so a malformed frame carrying both members is
-                        // delivered exactly once.
-                        if deliver_entry_stream(&text) {
-                            continue;
-                        }
-                        // An entry reply is the answer to a call this device made, not a frame to
-                        // serve: route it to its waiter by id and nothing else.
-                        if deliver_entry_reply(&text) {
-                            continue;
-                        }
-                        match parsed {
-                            Some(frame) if frame.subscribe.is_some() => {
-                                // A subscription is a long-lived frame, so it is counted against
-                                // its own cap rather than the in-flight semaphore a one-shot call
-                                // takes.
-                                if lock_streams(&streams).len() >= MAX_SUBSCRIPTIONS {
-                                    let refusal = json!({
-                                        "id": frame.id,
-                                        "error": json!({
-                                            "jsonrpc": "2.0",
-                                            "id": frame.id,
-                                            "error": {
-                                                "code": -32000,
-                                                "message": "this device already holds the maximum number of terminal subscriptions",
-                                            },
-                                        }),
-                                    });
-                                    let outgoing = outgoing.clone();
-                                    tokio::spawn(async move {
-                                        let _ = outgoing.send(Outbound::Answer(refusal)).await;
-                                    });
-                                } else {
-                                    spawn_follow(
-                                        frame,
-                                        endpoint.clone(),
-                                        server.clone(),
-                                        key.copied(),
-                                        outgoing.clone(),
-                                        Arc::clone(&streams),
-                                    );
-                                }
-                                continue;
-                            }
-                            Some(frame) if frame.events.is_some() => {
-                                // A device-event subscription shares the terminal subscriptions'
-                                // cap: both are one long-lived read on one socket.
-                                if lock_streams(&streams).len() >= MAX_SUBSCRIPTIONS {
-                                    let refusal = json!({
-                                        "id": frame.id,
-                                        "error": json!({
-                                            "jsonrpc": "2.0",
-                                            "id": frame.id,
-                                            "error": {
-                                                "code": -32000,
-                                                "message": "this device already holds the maximum number of subscriptions",
-                                            },
-                                        }),
-                                    });
-                                    let outgoing = outgoing.clone();
-                                    tokio::spawn(async move {
-                                        let _ = outgoing.send(Outbound::Answer(refusal)).await;
-                                    });
-                                } else {
-                                    spawn_events(
-                                        frame,
-                                        server.bus(),
-                                        outgoing.clone(),
-                                        Arc::clone(&streams),
-                                    );
-                                }
-                                continue;
-                            }
-                            Some(frame) if frame.unsubscribe.is_some() => {
-                                let sub = frame.unsubscribe.as_ref().map(|u| u.sub).unwrap_or(0);
-                                let stopped = lock_streams(&streams).remove(&sub).is_some();
-                                let reply = json!({
-                                    "id": frame.id,
-                                    "result": { "unsubscribed": stopped },
-                                });
-                                let outgoing = outgoing.clone();
-                                tokio::spawn(async move {
-                                    let _ = outgoing.send(Outbound::Answer(reply)).await;
-                                });
-                                continue;
-                            }
-                            _ => {}
-                        }
-                        let endpoint = endpoint.clone();
-                        let server = server.clone();
-                        let key = key.copied();
-                        let outgoing = outgoing.clone();
-                        let in_flight = in_flight.clone();
-                        tokio::spawn(async move {
-                            // The permit is taken here, not in the read loop: a saturated channel
-                            // parks the task, and pings and the host report keep flowing. The wait
-                            // for the permit is bounded: a full channel answers the frame instead
-                            // of parking it until the console gives up.
-                            let _permit =
-                                match tokio::time::timeout(IN_FLIGHT_WAIT, in_flight.acquire_owned())
-                                    .await
-                                {
-                                    Ok(Ok(permit)) => permit,
-                                    // The semaphore is only closed with this loop, and the loop
-                                    // owns the socket an answer would go out on.
-                                    Ok(Err(_)) => return,
-                                    Err(_) => {
-                                        if let Some((reply, tool)) = busy_answer(&text) {
-                                            // A refusal is a call, not a gap: the begin and end
-                                            // lines say the console was answered, and why.
-                                            server
-                                                .audit_refused(
-                                                    &tool,
-                                                    "busy",
-                                                    Arrival::Console,
-                                                    None,
-                                                )
-                                                .await;
-                                            let _ = outgoing
-                                                .send(Outbound::Answer(reply))
-                                                .await;
-                                        }
-                                        return;
-                                    }
-                                };
-                            if let Some(reply) =
-                                handle_frame(text.as_str(), &endpoint, &server, key.as_ref()).await
-                            {
-                                let _ = outgoing.send(Outbound::Answer(reply)).await;
-                            }
-                        });
+                        route_incoming(
+                            &text,
+                            endpoint,
+                            server,
+                            key,
+                            &outgoing,
+                            &streams,
+                            &in_flight,
+                        );
                     }
                     Ok(Message::Ping(payload)) => {
                         let _ = socket.send(Message::Pong(payload)).await;
@@ -355,6 +195,201 @@ where
     // push. Dropping the senders is the whole mechanism.
     lock_streams(&streams).clear();
     served
+}
+
+/// Route one incoming text frame: control facts, entry traffic, subscriptions, or a call.
+///
+/// The order is the serve loop's contract, not an implementation detail:
+///
+/// 1. a control fact is applied inline, before any later frame on this channel can be spawned:
+///    the pin it confirms must be visible to the next call's admission, and a spawned task
+///    would race that call;
+/// 2. an entry stream frame is the downstream half of a call this device made, routed by id
+///    and nothing else, before the reply route so a malformed frame carrying both members is
+///    delivered exactly once;
+/// 3. an entry reply is the answer to a call this device made, not a frame to serve;
+/// 4. subscriptions are long-lived frames counted against their own cap, and everything else
+///    is a one-shot call spawned under the in-flight permit.
+///
+/// The frame is parsed once here; a frame that does not parse can still be entry traffic, which
+/// is why the parse failure is not an error of its own.
+fn route_incoming(
+    text: &str,
+    endpoint: &ConsoleEndpoint,
+    server: &DeviceServer,
+    key: Option<&VerifyingKey>,
+    outgoing: &tokio::sync::mpsc::Sender<Outbound>,
+    streams: &Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>>,
+    in_flight: &Arc<tokio::sync::Semaphore>,
+) {
+    let parsed: Option<remote::RemoteFrame> = serde_json::from_str(text).ok();
+    // A control fact is applied inline, before any later frame on this channel
+    // can be spawned: the pin it confirms must be visible to the next call's
+    // admission, and a spawned task would race that call.
+    if let Some(frame) = parsed.as_ref() {
+        if frame.control.is_some() || frame.revocations.is_some() {
+            handle_control(frame, key, server.revocations());
+            return;
+        }
+    }
+    // An entry stream frame is the downstream half of a call this device
+    // made: route it to its registered stream by id and nothing else. The
+    // stream route goes first so a malformed frame carrying both members is
+    // delivered exactly once.
+    if deliver_entry_stream(text) {
+        return;
+    }
+    // An entry reply is the answer to a call this device made, not a frame to
+    // serve: route it to its waiter by id and nothing else.
+    if deliver_entry_reply(text) {
+        return;
+    }
+    match parsed {
+        Some(frame) if frame.subscribe.is_some() => {
+            // A subscription is a long-lived frame, so it is counted against
+            // its own cap rather than the in-flight semaphore a one-shot call
+            // takes.
+            if lock_streams(&streams).len() >= MAX_SUBSCRIPTIONS {
+                let refusal = json!({
+                    "id": frame.id,
+                    "error": json!({
+                        "jsonrpc": "2.0",
+                        "id": frame.id,
+                        "error": {
+                            "code": -32000,
+                            "message": "this device already holds the maximum number of terminal subscriptions",
+                        },
+                    }),
+                });
+                let outgoing = outgoing.clone();
+                tokio::spawn(async move {
+                    let _ = outgoing.send(Outbound::Answer(refusal)).await;
+                });
+            } else {
+                spawn_follow(
+                    frame,
+                    endpoint.clone(),
+                    server.clone(),
+                    key.copied(),
+                    outgoing.clone(),
+                    Arc::clone(streams),
+                );
+            }
+            return;
+        }
+        Some(frame) if frame.events.is_some() => {
+            // A device-event subscription shares the terminal subscriptions'
+            // cap: both are one long-lived read on one socket.
+            if lock_streams(&streams).len() >= MAX_SUBSCRIPTIONS {
+                let refusal = json!({
+                    "id": frame.id,
+                    "error": json!({
+                        "jsonrpc": "2.0",
+                        "id": frame.id,
+                        "error": {
+                            "code": -32000,
+                            "message": "this device already holds the maximum number of subscriptions",
+                        },
+                    }),
+                });
+                let outgoing = outgoing.clone();
+                tokio::spawn(async move {
+                    let _ = outgoing.send(Outbound::Answer(refusal)).await;
+                });
+            } else {
+                spawn_events(frame, server.bus(), outgoing.clone(), Arc::clone(streams));
+            }
+            return;
+        }
+        Some(frame) if frame.unsubscribe.is_some() => {
+            let sub = frame.unsubscribe.as_ref().map(|u| u.sub).unwrap_or(0);
+            let stopped = lock_streams(&streams).remove(&sub).is_some();
+            let reply = json!({
+                "id": frame.id,
+                "result": { "unsubscribed": stopped },
+            });
+            let outgoing = outgoing.clone();
+            tokio::spawn(async move {
+                let _ = outgoing.send(Outbound::Answer(reply)).await;
+            });
+            return;
+        }
+        _ => {}
+    }
+    let text = text.to_owned();
+    let endpoint = endpoint.clone();
+    let server = server.clone();
+    let key = key.copied();
+    let outgoing = outgoing.clone();
+    let in_flight = in_flight.clone();
+    tokio::spawn(async move {
+        // The permit is taken here, not in the read loop: a saturated channel
+        // parks the task, and pings and the host report keep flowing. The wait
+        // for the permit is bounded: a full channel answers the frame instead
+        // of parking it until the console gives up.
+        let _permit = match tokio::time::timeout(IN_FLIGHT_WAIT, in_flight.acquire_owned()).await {
+            Ok(Ok(permit)) => permit,
+            // The semaphore is only closed with this loop, and the loop
+            // owns the socket an answer would go out on.
+            Ok(Err(_)) => return,
+            Err(_) => {
+                if let Some((reply, tool)) = busy_answer(&text) {
+                    // A refusal is a call, not a gap: the begin and end
+                    // lines say the console was answered, and why.
+                    server
+                        .audit_refused(&tool, "busy", Arrival::Console, None)
+                        .await;
+                    let _ = outgoing.send(Outbound::Answer(reply)).await;
+                }
+                return;
+            }
+        };
+        if let Some(reply) = handle_frame(text.as_str(), &endpoint, &server, key.as_ref()).await {
+            let _ = outgoing.send(Outbound::Answer(reply)).await;
+        }
+    });
+}
+
+/// Send one host report on the channel; false means the socket is gone and the loop must end.
+///
+/// The first frame after a loss is the only honest place for the gap: it is derived from the
+/// device's own observation and spent here so no later tick replays it. An ordinary tick uses
+/// the old frame verbatim; only the reconnect frame carries the additive gap key, so an old
+/// console sees today's bytes on every other minute. The status frame advertises the control
+/// state this build understands and the epoch it applied: an old console ignores both additive
+/// members, and a console that knows them sends signed epoch facts only here and clears the one
+/// this report acknowledges.
+async fn send_host_report<S>(
+    socket: &mut S,
+    server: &DeviceServer,
+    last_channel_activity: &mut Option<std::time::Instant>,
+) -> bool
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let gap_ms = last_channel_activity
+        .as_ref()
+        .map(|at| crate::host::gap_ms_saturating(at.elapsed()));
+    let data_dir = server.store().data_dir();
+    let text = match gap_ms {
+        Some(gap) => crate::host::frame_with_channel_gap(data_dir, Some(gap)),
+        None => crate::host::frame(data_dir),
+    };
+    let text = status_frame(
+        &text,
+        crate::node::current_pin().map(|pin| pin.grant_epoch()),
+        server.revocations().epoch(),
+    );
+    match socket.send(Message::text(text)).await {
+        Ok(()) => {
+            last_channel_activity.take();
+            true
+        }
+        Err(error) => {
+            eprintln!("summrise-device: the host report could not be sent: {error}");
+            false
+        }
+    }
 }
 
 /// Install the entry door's request half on this channel.

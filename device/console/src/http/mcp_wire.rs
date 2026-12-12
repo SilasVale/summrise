@@ -32,20 +32,6 @@ pub(super) fn requested_tool(request: &Value) -> Result<Option<&str>, ()> {
     }
 }
 
-/// Whether a tool's answer is the screen or facts the console already shows.
-///
-/// A poll of one of these is not a new fact about the machine: the terminal stream already draws
-/// the same bytes, the Session card the same list, and the System page the same facts. The five are
-/// the read-only tools the page polls; a call that a person makes with the same tool is recorded
-/// because the page does not mark it `poll`. `terminal.create`, `terminal.write`, `terminal.close`
-/// and every other tool stay work even when they come from the page.
-pub(super) fn is_poll_read(tool: Option<&str>) -> bool {
-    matches!(
-        tool,
-        Some("terminal.read" | "terminal.screen" | "terminal.list" | "state.get" | "host.facts")
-    )
-}
-
 /// A JSON-RPC 2.0 error answer, with the request's own id when it has one.
 pub(super) fn jsonrpc_error(
     status: StatusCode,
@@ -386,32 +372,6 @@ pub(super) fn mint_aggregate_scope_from(
         return Err(TokenRefusal::ForeignDevice(token_door(record)));
     }
     Ok(token_scope(app, record, device_id))
-}
-
-/// The JSON-RPC code a device's error envelope carries, when it is one.
-pub(super) fn error_code(reply: &Reply) -> Option<i64> {
-    match reply {
-        Reply::Error(error) => error
-            .get("error")
-            .and_then(|body| body.get("code"))
-            .and_then(Value::as_i64),
-        Reply::Result(_) => None,
-    }
-}
-
-/// The message a device's JSON-RPC error carries, when it is one.
-///
-/// The console forwards the error envelope whole, so the message sits under `error`; the direct
-/// shape is accepted too, because a caller reading only the message should not depend on the wrap.
-pub(super) fn error_message(reply: &Reply) -> Option<&str> {
-    let Reply::Error(error) = reply else {
-        return None;
-    };
-    error
-        .get("error")
-        .and_then(|body| body.get("message"))
-        .or_else(|| error.get("message"))
-        .and_then(Value::as_str)
 }
 
 /// A device's message, bounded for one row's evidence: a panel is not a log.
