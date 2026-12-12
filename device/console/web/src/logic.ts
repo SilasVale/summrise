@@ -34,6 +34,9 @@ import init, {
   session_spine_group_header_json,
   session_spine_is_unknown_row_json,
   session_spine_receipt_parts_json,
+  update_story_channel_json,
+  update_story_process_start_ms_json,
+  update_story_started_json,
   entry_identity_nonce_decision,
   entry_identity_normalize_host,
   entry_identity_parse_pin,
@@ -742,4 +745,32 @@ export function liveActivityDeviceLine(
   tsMs: number,
 ): LiveLineData | null {
   return json<LiveLineData | null>(live_activity_device_line_json(device, frameJson(event), tsMs));
+}
+
+/** A start story as the wasm reports it: the sentence, and the moment behind its title. */
+export interface StartStoryData {
+  text: string;
+  /** The start the title dates; the shell spells it with `exactMoment`. */
+  startedAtMs: number | null;
+}
+
+/** The start line and its moment, or `null` when the record has nothing new to say. */
+export function updateStoryStartedData(
+  update: unknown,
+  context: unknown,
+  nowMs: number,
+): StartStoryData | null {
+  return json<StartStoryData | null>(
+    update_story_started_json(frameJson(update), frameJson(context), nowMs),
+  );
+}
+
+/** The channel the running process started from, or `null` when neither fact names one. */
+export function updateStoryChannel(device: unknown): string | null {
+  return json<string | null>(update_story_channel_json(frameJson(device)));
+}
+
+/** The moment the running process started, or `null` when the journal has none. */
+export function updateStoryProcessStartMs(device: unknown): number | null {
+  return json<number | null>(update_story_process_start_ms_json(frameJson(device)));
 }

@@ -3055,6 +3055,216 @@ pub fn live_activity_device_line_json(device: &str, event_json: &str, ts_ms: f64
     ))
 }
 
+// ── Update story (updateStory.ts) ───────────────────────────────────────────────────────────
+
+/// `namedChannel`: a string that is more than whitespace, trimmed; anything else is no channel.
+fn named_channel(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::String(text)) if !js_trim(text).is_empty() => Some(js_trim(text).to_string()),
+        _ => None,
+    }
+}
+
+/// The newest entry of the host frame's boot journal (`host.restarts[0]`), when there is one.
+fn newest_restart(device: &Value) -> Option<&Value> {
+    device.get("host")?.get("restarts")?.as_array()?.first()
+}
+
+/// `startMoment`: a finite, positive number; anything else is no moment.
+fn start_moment(value: Option<&Value>) -> Option<f64> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite() && *at > 0.0)
+}
+
+/// The channel the running process started from: the journal's own entry first, the launcher's
+/// current generation as the fallback (`updateChannel`).
+fn update_channel(device: &Value) -> Value {
+    let journal = newest_restart(device).and_then(|restart| named_channel(restart.get("channel")));
+    let launcher = device
+        .get("host")
+        .and_then(|host| host.get("update"))
+        .and_then(|update| update.get("current"))
+        .and_then(|current| named_channel(current.get("channel")));
+    journal.or(launcher).map_or(Value::Null, Value::String)
+}
+
+/// The moment the running process started (`processStartMs`).
+fn process_start_ms(device: &Value) -> Option<f64> {
+    start_moment(newest_restart(device).and_then(|restart| restart.get("at_ms")))
+}
+
+/// `insideStart`: both moments must exist and the answer must not predate the start.
+fn inside_start(at_ms: Option<f64>, started_at: Option<f64>) -> bool {
+    match (at_ms, started_at) {
+        (Some(at), Some(start)) => at >= start,
+        _ => false,
+    }
+}
+
+/// `^updated to\s+(\S+)`: the version an applied sentence names, JS regex whitespace included.
+fn updated_to_version(detail: &str) -> Option<&str> {
+    let rest = detail.strip_prefix("updated to")?;
+    let trimmed = rest.trim_start_matches(is_js_whitespace);
+    if trimmed.len() == rest.len() {
+        return None;
+    }
+    let end = trimmed.find(is_js_whitespace).unwrap_or(trimmed.len());
+    (end > 0).then(|| &trimmed[..end])
+}
+
+/// The updater's last answer as the line's clause, or `None` when it belongs to another start.
+fn update_clause(
+    last: Option<&Value>,
+    rolled_back_to: Option<&str>,
+    context: &Value,
+    now_ms: f64,
+) -> Option<String> {
+    let last = last?;
+    let started_at = start_moment(context.get("startedAtMs"));
+    let at_ms = last.get("at_ms").and_then(Value::as_f64);
+    if !inside_start(at_ms, started_at) {
+        return None;
+    }
+    let to = js_truthy(last.get("to")).then(|| js_value_string(last.get("to")));
+    match str_field(last, "outcome") {
+        Some("refused") => Some(match to {
+            Some(to) => format!("update to {to} refused"),
+            None => "update refused".to_string(),
+        }),
+        Some("applied") => {
+            let at = at_ms?;
+            // An apply that is the start is said once: the start alone is the fact.
+            if Some(at) == started_at {
+                return None;
+            }
+            Some(format!("updated {}", seen_ago_value(at, now_ms)))
+        }
+        Some("rolled_back") => match (to, rolled_back_to) {
+            (Some(to), Some(back)) => Some(format!("update to {to} rolled back to {back}")),
+            (Some(to), None) => Some(format!("update to {to} rolled back")),
+            (None, Some(back)) => Some(format!("rolled back to {back}")),
+            (None, None) => Some("rolled back".to_string()),
+        },
+        _ => None,
+    }
+}
+
+/// The start line and the moment behind its title (`startedStory`). The local clock is the
+/// shell's: `now_ms` is `context.nowMs ?? Date.now()` resolved before the call.
+fn update_story_started(update: &Value, context: &Value, now_ms: f64) -> Value {
+    let Some(Value::String(raw_detail)) = update
+        .get("verdict")
+        .and_then(|verdict| verdict.get("detail"))
+    else {
+        return Value::Null;
+    };
+    let detail = js_trim(raw_detail);
+    if detail.is_empty() {
+        return Value::Null;
+    }
+    let last = update.get("last_update").filter(|item| !item.is_null());
+    let shown_version = context.get("shownVersion").and_then(Value::as_str);
+    if !detail.starts_with("started ") {
+        if let Some(updated_to) = updated_to_version(detail) {
+            if Some(updated_to) == shown_version {
+                if js_truthy(context.get("updateShown")) {
+                    return Value::Null;
+                }
+                return match last {
+                    Some(last)
+                        if inside_start(
+                            last.get("at_ms").and_then(Value::as_f64),
+                            start_moment(context.get("startedAtMs")),
+                        ) =>
+                    {
+                        let at = last
+                            .get("at_ms")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(f64::NAN);
+                        json!({
+                            "text": format!("updated {}", seen_ago_value(at, now_ms)),
+                            "startedAtMs": Value::Null,
+                        })
+                    }
+                    _ => Value::Null,
+                };
+            }
+        }
+        return json!({ "text": detail, "startedAtMs": Value::Null });
+    }
+
+    let start_version = js_trim(&detail["started ".len()..]);
+    let started_at = start_moment(context.get("startedAtMs"));
+    let clause = if js_truthy(context.get("updateShown")) {
+        None
+    } else {
+        let rolled_back_to = update
+            .get("rolled_back_to")
+            .filter(|item| js_truthy(Some(item)))
+            .map(|item| js_value_string(Some(item)));
+        update_clause(last, rolled_back_to.as_deref(), context, now_ms)
+    };
+    let repeats_surface = start_version.is_empty() || Some(start_version) == shown_version;
+    let base = if let Some(started) = started_at {
+        let age = seen_ago_value(started, now_ms);
+        Some(if repeats_surface {
+            // `versionElsewhere === true` is strict: only the boolean is the surface's own version.
+            if matches!(context.get("versionElsewhere"), Some(Value::Bool(true))) {
+                age
+            } else {
+                format!("started {age}")
+            }
+        } else {
+            format!("started {start_version} · {age}")
+        })
+    } else if !start_version.is_empty() && Some(start_version) != shown_version {
+        // No journal: never borrow another moment for this start; a differing version still speaks.
+        Some(detail.to_string())
+    } else {
+        None
+    };
+    let text = match base {
+        Some(base) => match clause {
+            Some(clause) => Some(format!("{base} ({clause})")),
+            None => Some(base),
+        },
+        None => clause,
+    };
+    match text {
+        Some(text) => json!({
+            "text": text,
+            "startedAtMs": started_at.map_or(Value::Null, num_value),
+        }),
+        None => Value::Null,
+    }
+}
+
+/// The start line (`startedStory`): `"null"`, or `{"text", "startedAtMs"}` where the moment is
+/// what the shell turns into the title with `exactMoment`.
+#[wasm_bindgen]
+pub fn update_story_started_json(update_json: &str, context_json: &str, now_ms: f64) -> String {
+    to_json_string(&update_story_started(
+        &parse_json_or_null(update_json),
+        &parse_json_or_null(context_json),
+        now_ms,
+    ))
+}
+
+/// The channel the running process started from (`updateChannel`), from the device JSON.
+#[wasm_bindgen]
+pub fn update_story_channel_json(device_json: &str) -> String {
+    to_json_string(&update_channel(&parse_json_or_null(device_json)))
+}
+
+/// The moment the running process started (`processStartMs`), from the device JSON.
+#[wasm_bindgen]
+pub fn update_story_process_start_ms_json(device_json: &str) -> String {
+    to_json_string(
+        &process_start_ms(&parse_json_or_null(device_json)).map_or(Value::Null, num_value),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4884,5 +5094,196 @@ mod tests {
         assert!(!live_activity_running_not_outlived(1000.0, 91_001.0));
         assert!(!live_activity_running_not_outlived(f64::NAN, 0.0));
         assert!(!live_activity_running_not_outlived(0.0, f64::NAN));
+    }
+
+    fn update_value(text: &str) -> Value {
+        serde_json::from_str(text).expect("test update is JSON")
+    }
+
+    fn start_story(update: &str, context: &str) -> Value {
+        update_story_started(&update_value(update), &update_value(context), 1_000_000.0)
+    }
+
+    #[test]
+    fn update_story_start_ages_the_start_and_keeps_one_version() {
+        // A repeated version keeps only the age; a surface whose own column states it drops the
+        // subject too.
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"}}"#,
+                r#"{"startedAtMs":940000,"shownVersion":"0.3.275"}"#
+            )["text"],
+            json!("started 1m ago")
+        );
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"}}"#,
+                r#"{"startedAtMs":940000,"shownVersion":"0.3.275","versionElsewhere":true}"#
+            )["text"],
+            json!("1m ago")
+        );
+        // A differing version is the contradiction the operator has to read.
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.276"}}"#,
+                r#"{"startedAtMs":940000,"shownVersion":"0.3.275"}"#
+            )["text"],
+            json!("started 0.3.276 · 1m ago")
+        );
+        // Without a journal moment a repeated version says nothing; a differing one still does.
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"}}"#,
+                r#"{"shownVersion":"0.3.275"}"#
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.276"}}"#,
+                r#"{"shownVersion":"0.3.275"}"#
+            )["text"],
+            json!("started 0.3.276")
+        );
+        // The title's moment is the start itself.
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.276"}}"#,
+                r#"{"startedAtMs":940000}"#
+            )["startedAtMs"]
+                .as_f64(),
+            Some(940_000.0)
+        );
+        // No verdict detail: no line at all.
+        assert_eq!(
+            start_story(r#"{"verdict":{"detail":"  "}}"#, "{}"),
+            Value::Null
+        );
+        assert_eq!(start_story("{}", "{}"), Value::Null);
+    }
+
+    #[test]
+    fn update_story_start_clause_is_the_updaters_answer_inside_the_start() {
+        let context = r#"{"startedAtMs":940000,"shownVersion":"0.3.275"}"#;
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"refused","to":"0.3.276","at_ms":950000}}"#,
+                context
+            )["text"],
+            json!("started 1m ago (update to 0.3.276 refused)")
+        );
+        // An apply that is the start is said once.
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"applied","at_ms":940000}}"#,
+                context
+            )["text"],
+            json!("started 1m ago")
+        );
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"applied","at_ms":970000}}"#,
+                context
+            )["text"],
+            json!("started 1m ago (updated 30s ago)")
+        );
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"rolled_back","to":"0.3.276","at_ms":950000},"rolled_back_to":"0.3.275"}"#,
+                context
+            )["text"],
+            json!("started 1m ago (update to 0.3.276 rolled back to 0.3.275)")
+        );
+        // An answer before the start belongs to another process, and an unknown outcome to none.
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"applied","at_ms":900000}}"#,
+                context
+            )["text"],
+            json!("started 1m ago")
+        );
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"failed","at_ms":950000}}"#,
+                context
+            )["text"],
+            json!("started 1m ago")
+        );
+        // The update card beside the line owns the answer there.
+        assert_eq!(
+            start_story(
+                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"refused","at_ms":950000}}"#,
+                r#"{"startedAtMs":940000,"shownVersion":"0.3.275","updateShown":true}"#
+            )["text"],
+            json!("started 1m ago")
+        );
+    }
+
+    #[test]
+    fn update_story_updated_sentence_ages_only_an_answer_the_surface_shows() {
+        let update = r#"{"verdict":{"detail":"updated to 0.3.276"},"last_update":{"outcome":"applied","at_ms":970000}}"#;
+        assert_eq!(
+            start_story(update, r#"{"startedAtMs":940000,"shownVersion":"0.3.276"}"#)["text"],
+            json!("updated 30s ago")
+        );
+        assert_eq!(
+            start_story(
+                update,
+                r#"{"startedAtMs":940000,"shownVersion":"0.3.276","updateShown":true}"#
+            ),
+            Value::Null
+        );
+        // A version the surface does not show is the device's own sentence, unchanged.
+        assert_eq!(
+            start_story(update, r#"{"startedAtMs":940000,"shownVersion":"0.3.275"}"#)["text"],
+            json!("updated to 0.3.276")
+        );
+        // An answer that predates the start is history, not this line's.
+        assert_eq!(
+            start_story(update, r#"{"startedAtMs":980000,"shownVersion":"0.3.276"}"#),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn update_story_channel_prefers_the_journal_then_the_launcher() {
+        let channel = |device: &str| update_channel(&update_value(device));
+        assert_eq!(
+            channel(
+                r#"{"host":{"restarts":[{"channel":"canary"}],"update":{"current":{"channel":"stable"}}}}"#
+            ),
+            json!("canary")
+        );
+        // A blank field is a field the device did not report.
+        assert_eq!(
+            channel(
+                r#"{"host":{"restarts":[{"channel":"  "}],"update":{"current":{"channel":" stable "}}}}"#
+            ),
+            json!("stable")
+        );
+        assert_eq!(
+            channel(r#"{"host":{"restarts":[],"update":{"current":{"channel":""}}}}"#),
+            Value::Null
+        );
+        assert_eq!(channel("{}"), Value::Null);
+    }
+
+    #[test]
+    fn update_story_process_start_reads_the_newest_restart() {
+        assert_eq!(
+            process_start_ms(&update_value(
+                r#"{"host":{"restarts":[{"at_ms":500},{"at_ms":400}]}}"#
+            )),
+            Some(500.0)
+        );
+        assert_eq!(
+            process_start_ms(&update_value(r#"{"host":{"restarts":[{"at_ms":0}]}}"#)),
+            None
+        );
+        assert_eq!(
+            process_start_ms(&update_value(r#"{"host":{"restarts":[{}]}}"#)),
+            None
+        );
+        assert_eq!(process_start_ms(&update_value("{}")), None);
     }
 }

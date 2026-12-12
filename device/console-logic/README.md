@@ -44,6 +44,15 @@ pre-existing `sessionSpine.test.ts`/`liveActivity.test.ts` suites now running th
 `sessionSpineWasm.test.ts`/`liveActivityWasm.test.ts` running the verbatim pre-migration logic
 as an oracle over the same tables.
 
+The fifth family is the update story: `update_story_*` mirrors the pure decisions of
+`updateStory.ts` — the start line (version repetition, the updater's clause when it belongs to this
+start, the applied sentence aged only when the surface shows it), the channel (journal first,
+launcher generation as the fallback) and the start moment. The seam is JSON text like the fourth
+family's; the line answers with the moment behind its title and the shell spells it with
+`exactMoment`, while the default `nowMs` clock read stays in the page. Equivalence is pinned the
+same three ways: Rust unit tests, the pre-existing `updateStory.test.ts` suite now running through
+wasm, and `updateStoryWasm.test.ts` running the verbatim pre-migration logic as an oracle.
+
 ## Build
 
 ```bash

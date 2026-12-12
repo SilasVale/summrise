@@ -265,6 +265,22 @@ export function session_spine_receipt_parts_json(group_json: string): string;
  */
 export function short_id(id: string): string;
 
+/**
+ * The channel the running process started from (`updateChannel`), from the device JSON.
+ */
+export function update_story_channel_json(device_json: string): string;
+
+/**
+ * The moment the running process started (`processStartMs`), from the device JSON.
+ */
+export function update_story_process_start_ms_json(device_json: string): string;
+
+/**
+ * The start line (`startedStory`): `"null"`, or `{"text", "startedAtMs"}` where the moment is
+ * what the shell turns into the title with `exactMoment`.
+ */
+export function update_story_started_json(update_json: string, context_json: string, now_ms: number): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -317,6 +333,9 @@ export interface InitOutput {
     readonly session_spine_is_unknown_row_json: (a: number, b: number) => number;
     readonly session_spine_receipt_parts_json: (a: number, b: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
+    readonly update_story_channel_json: (a: number, b: number) => [number, number];
+    readonly update_story_process_start_ms_json: (a: number, b: number) => [number, number];
+    readonly update_story_started_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
