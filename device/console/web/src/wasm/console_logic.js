@@ -239,6 +239,27 @@ export function api_call_decision_json(status, ok, status_text, text) {
 }
 
 /**
+ * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
+ * @param {string} lines_json
+ * @param {number} limit
+ * @returns {string}
+ */
+export function cap_activity_json(lines_json, limit) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.cap_activity_json(ptr0, len0, limit);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  * @param {string} device_id
  * @param {string} mode
@@ -994,6 +1015,53 @@ export function live_activity_finished_id_json(frame_json) {
 export function live_activity_running_not_outlived(at_ms, now_ms) {
     const ret = wasm.live_activity_running_not_outlived(at_ms, now_ms);
     return ret !== 0;
+}
+
+/**
+ * The merged window as JSON: `{"lines":[…],"repeats":N}`.
+ * @param {string} audit_json
+ * @param {string} live_json
+ * @returns {string}
+ */
+export function merge_activity_report_json(audit_json, live_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(audit_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(live_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.merge_activity_report_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The merged, capped window as JSON (the shape of `activityMerge.ts`'s `ActivityWindow`).
+ * @param {string} audit_json
+ * @param {string} live_json
+ * @param {number} limit
+ * @returns {string}
+ */
+export function merge_activity_window_json(audit_json, live_json, limit) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(audit_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(live_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.merge_activity_window_json(ptr0, len0, ptr1, len1, limit);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
 }
 
 /**

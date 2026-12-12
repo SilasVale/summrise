@@ -72,6 +72,11 @@ export function api_audit_export_filename(disposition: string): string;
 export function api_call_decision_json(status: number, ok: boolean, status_text: string, text: string): string;
 
 /**
+ * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
+ */
+export function cap_activity_json(lines_json: string, limit: number): string;
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  */
 export function entry_identity_canonical_message(device_id: string, mode: string, spki_sha256: string | null | undefined, host: string, nonce: string, issued_at_ms: string): string;
@@ -257,6 +262,16 @@ export function live_activity_finished_id_json(frame_json: string): string;
 export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
 
 /**
+ * The merged window as JSON: `{"lines":[…],"repeats":N}`.
+ */
+export function merge_activity_report_json(audit_json: string, live_json: string): string;
+
+/**
+ * The merged, capped window as JSON (the shape of `activityMerge.ts`'s `ActivityWindow`).
+ */
+export function merge_activity_window_json(audit_json: string, live_json: string, limit: number): string;
+
+/**
  * The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
  * JSON text): one field per line, no trailing newline.
  */
@@ -399,6 +414,7 @@ export interface InitOutput {
     readonly api_audit_export_error_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly api_audit_export_filename: (a: number, b: number) => [number, number];
     readonly api_call_decision_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];
@@ -434,6 +450,8 @@ export interface InitOutput {
     readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
     readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
     readonly live_activity_running_not_outlived: (a: number, b: number) => number;
+    readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_canonical_json: (a: number, b: number) => [number, number];
     readonly principal_holder_proof_message_json: (a: number, b: number) => [number, number];

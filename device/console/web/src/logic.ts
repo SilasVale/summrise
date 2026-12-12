@@ -18,6 +18,7 @@ import init, {
   activity_is_poll,
   activity_is_unattributed,
   age as wasmAge,
+  cap_activity_json,
   entry_identity_canonical_message,
   live_activity_as_device_event_json,
   live_activity_as_line_json,
@@ -72,6 +73,8 @@ import init, {
   join_kind,
   join_sentence_json,
   join_traces_json,
+  merge_activity_report_json,
+  merge_activity_window_json,
   process_start_ms_json,
   recovery_story_json,
   started_story_json,
@@ -335,6 +338,61 @@ export function activityCountsDecision(
   startMs: number,
 ): ActivityCountsData {
   return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs));
+}
+
+// ── Activity window decisions ────────────────────────────────────────────────────────────────
+//
+// The Rust side merges the fetched window with the live stream, caps it and counts what the cap
+// sentence names; this seam parses its JSON. `activityMerge.ts` keeps the public types and the
+// sentences.
+
+/** The merged window and the repeats it dropped (structural copy of `activityMerge.ts`'s). */
+export interface MergedActivityData<T> {
+  lines: T[];
+  repeats: number;
+}
+
+/** The rows a cap left, and whether it cut any (structural copy of `activityMerge.ts`'s). */
+export interface CappedActivityData<T> {
+  lines: T[];
+  capped: boolean;
+}
+
+/** The merged, capped window with the fetch's facts (structural copy of `activityMerge.ts`'s). */
+export interface ActivityWindowData<T> extends CappedActivityData<T> {
+  atLimit: boolean;
+  fetched: number;
+  boundaries: number;
+  repeats: number;
+}
+
+/** The merged window: live lines first, then the fetched ones, one line per identity. */
+export function mergeActivityReportDecision<T>(
+  audit: readonly T[],
+  live: readonly T[],
+): MergedActivityData<T> {
+  return json<MergedActivityData<T>>(
+    merge_activity_report_json(JSON.stringify(audit), JSON.stringify(live)),
+  );
+}
+
+/** The newest `limit` rows, and whether anything older was dropped. */
+export function capActivityDecision<T>(
+  lines: readonly T[],
+  limit: number,
+): CappedActivityData<T> {
+  return json<CappedActivityData<T>>(cap_activity_json(JSON.stringify(lines), limit));
+}
+
+/** The merged list, capped, with the fetched window's own facts. */
+export function mergeActivityWindowDecision<T>(
+  audit: readonly T[],
+  live: readonly T[],
+  limit: number,
+): ActivityWindowData<T> {
+  return json<ActivityWindowData<T>>(
+    merge_activity_window_json(JSON.stringify(audit), JSON.stringify(live), limit),
+  );
 }
 
 // ── Join marks decisions ──────────────────────────────────────────────────────────────────
