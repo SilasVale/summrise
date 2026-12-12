@@ -89,13 +89,7 @@ pub(crate) async fn handle(
     }
     let body: Value = match serde_json::from_slice(&body) {
         Ok(body) => body,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "invalid_body"})),
-            )
-                .into_response()
-        }
+        Err(_) => return super::invalid_body(),
     };
     let now_ms = (app.now)();
     let row = match build_row(&body, now_ms, viewer.redacted()) {

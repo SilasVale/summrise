@@ -767,12 +767,11 @@ impl AppState {
     /// The principal door this boot serves for one request target: this device's workspace
     /// pin, the pinned console root key and the process-wide replay log.
     fn principal_door<'a>(&'a self, target: &'a str) -> crate::remote::PrincipalDoor<'a> {
-        crate::remote::PrincipalDoor {
+        crate::remote::PrincipalDoor::new(
             target,
-            pin: crate::node::current_pin(),
-            replay: &self.console_auth.principal_replay,
-            root_key: self.console_auth.key,
-        }
+            &self.console_auth.principal_replay,
+            self.console_auth.key,
+        )
     }
 
     /// The panel gate: this boot's panel token, or a verified principal for this request.
@@ -13674,8 +13673,26 @@ mod tests {
         let (status, asked) =
             get_text(&client, &format!("{}/activity?theme=dark", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
+        // The page carries the second the device started, so two reads can straddle a second
+        // boundary: compare everything else byte for byte.
+        fn without_started_at(page: &str) -> String {
+            const FIELD: &str = "\"startedAt\":\"";
+            let mut out = String::with_capacity(page.len());
+            let mut rest = page;
+            while let Some(at) = rest.find(FIELD) {
+                out.push_str(&rest[..at + FIELD.len()]);
+                rest = &rest[at + FIELD.len()..];
+                match rest.find('"') {
+                    Some(end) => rest = &rest[end..],
+                    None => break,
+                }
+            }
+            out.push_str(rest);
+            out
+        }
         assert_eq!(
-            asked, plain,
+            without_started_at(&asked),
+            without_started_at(&plain),
             "a theme query changes no byte of the page: the product has one palette"
         );
         assert!(

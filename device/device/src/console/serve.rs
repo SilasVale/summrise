@@ -390,12 +390,8 @@ async fn handle_frame(
         .map(str::to_owned);
 
     let target = format!("mcp:{}", endpoint.device_id);
-    let principal_door = remote::PrincipalDoor {
-        target: &target,
-        pin: crate::node::current_pin(),
-        replay: server.principal_replay(),
-        root_key: key.copied(),
-    };
+    let principal_door =
+        remote::PrincipalDoor::new(&target, server.principal_replay(), key.copied());
     let admitted = match remote::admit_with_principal(
         &frame,
         &endpoint.device_id,

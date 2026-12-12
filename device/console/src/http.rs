@@ -63,12 +63,12 @@ use summrise_console_page::Page;
 use summrise_core::session_arg;
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
-    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri,
-    ServiceUriError, UriScheme,
+    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceUri, UriScheme,
 };
 
 use capture::remember_capture;
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
+use fleet::{list_connections, remove_connection, rename_device, save_connection};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use reply::{reply_detail, tool_failure, tool_text, TOOL_REFUSED_STATUS};
@@ -82,9 +82,14 @@ use self::proxy::{access_sign_in, origin_gate, proxy_reply};
 
 /// The access credential routes (`/grants`, `/tokens*`): `http/access.rs`.
 mod access;
+/// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
+mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
+/// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
+/// `http/fleet.rs`.
+mod fleet;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
@@ -121,10 +126,9 @@ mod txn;
 mod workspace;
 
 use txn::{
-    add_refusal_next_hint, attach_one_shot_ids, close_session_txn, device_txn, exchange_tagged,
-    forget_console_txn, forget_session_txn, request_arguments_mut, tag_request,
-    terminal_close_reports_txn_cleanup, transaction_gone, TaggedExchange, TaggedFailure, TxnBook,
-    TxnUnavailable,
+    add_refusal_next_hint, attach_one_shot_ids, device_txn, exchange_tagged, finish_closed_session,
+    forget_console_txn, request_arguments_mut, tag_request, transaction_gone, TaggedExchange,
+    TaggedFailure, TxnBook, TxnUnavailable,
 };
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
@@ -3742,146 +3746,6 @@ fn is_canonical_peer_id(value: &str) -> bool {
 }
 
 /// `POST /devices/:id/name`: the operator's label for a machine, or `null` to clear it.
-#[derive(Deserialize)]
-struct RenameDevice {
-    name: Option<String>,
-}
-
-/// `GET /fleet/:id/connections`: this device's saved terminal presets.
-async fn list_connections(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    _: OperatorSession,
-) -> Result<Json<Vec<connections::Connection>>, ApiError> {
-    app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED)?;
-    Ok(Json(lock(&app.connections).list(&device_id)))
-}
-
-/// `POST /fleet/:id/connections`: save one preset.
-async fn save_connection(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    _: OperatorSession,
-    Json(draft): Json<connections::Draft>,
-) -> Result<(StatusCode, Json<connections::Connection>), ApiError> {
-    app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED)?;
-    let saved = lock(&app.connections)
-        .add(&device_id, draft)
-        .map_err(ApiError::bad_request)?;
-    Ok((StatusCode::CREATED, Json(saved)))
-}
-
-/// `DELETE /fleet/:id/connections/:connection`: forget one preset.
-async fn remove_connection(
-    State(app): State<AppState>,
-    Path((device_id, connection_id)): Path<(String, String)>,
-    _: OperatorSession,
-) -> Result<StatusCode, ApiError> {
-    app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED)?;
-    let removed = lock(&app.connections)
-        .remove(&device_id, &connection_id)
-        .map_err(ApiError::bad_request)?;
-    if removed {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::not_found("no_such_connection"))
-    }
-}
-
-async fn rename_device(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    session: OperatorSession,
-    Json(body): Json<RenameDevice>,
-) -> Result<Json<DeviceView>, ApiError> {
-    let name = match body.name {
-        Some(name) => {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.len() > 64 || trimmed.chars().any(|c| c.is_control()) {
-                return Err(ApiError::bad_request("invalid_name"));
-            } else {
-                Some(trimmed.to_owned())
-            }
-        }
-        None => None,
-    };
-
-    let renamed = {
-        let mut devices = lock(&app.devices);
-        devices
-            .rename_for(&device_id, name, &app.principal().workspace)
-            .map_err(|error| match error {
-                RegisterError::WorkspaceDenied(code) => ApiError::forbidden(code),
-                _ => ApiError::bad_request("registry_unwritable"),
-            })?
-    };
-    let Some(device) = renamed else {
-        return Err(ApiError::not_found("no_such_device"));
-    };
-
-    // Not a device action: the label lives in this console's registry, so it is not written to the
-    // device audit. `session` is what proves the caller is the operator.
-    let _ = session;
-
-    // The rename answers with the row the page replaces, so it carries the same day the list
-    // serves: the local calendar day, the same rule, and a machine with no line today still gets no
-    // `today`.
-    let window = app.audit.fleet_window().await;
-    let last_outages = last_outages_with_claims(&window.boundaries.last_outages, &app);
-    let day = app.audit.day((app.now)()).await;
-    // The same one presence read the fleet list serves: this row is the list's row, not a second
-    // derivation of the channel map.
-    let presence = app
-        .channels
-        .presence_view(&app.principal().workspace)
-        .with_last_lefts(&window.boundaries.last_lefts);
-    let row = presence.row(&device.id);
-    let epoch = app.channels.applied_epoch(&device.id);
-    let epoch_confirmed_at_ms = row.and_then(|row| row.epoch_confirmed_at_ms);
-    // A fact is owed until the device reports applying the epoch or a newer one: the ledger
-    // clears it on `pending.epoch <= reported`, so a reported epoch above the workspace's owes
-    // nothing either.
-    let control_pending = app.channels.supports_control(&device.id)
-        && epoch.is_none_or(|applied| applied < app.workspace().grant_epoch);
-    Ok(Json(DeviceView {
-        online: row.is_some_and(|row| row.online),
-        services: row
-            .map(|row| {
-                row.services
-                    .iter()
-                    .map(|name| name.as_str().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default(),
-        version: app.channels.version(&device.id),
-        host: app.channels.host(&device.id),
-        update: app.channels.update(&device.id),
-        name: device.name.or_else(|| app.channels.name(&device.id)),
-        last_attempt: app.channels.retry(&device.id).map(|note| RetryView {
-            attempts: note.attempts,
-            reason: note.reason,
-        }),
-        today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
-        last_outage: outage_view(last_outages.get(&device.id).copied()),
-        last_left_ms: row
-            .and_then(|row| row.last_left_ms)
-            .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
-        channel_activity: channel_activity_view(
-            window.boundaries.activity.get(&device.id).copied(),
-            window.read,
-        ),
-        last_frame_ms: row.and_then(|row| row.last_frame_ms),
-        epoch,
-        epoch_confirmed_at_ms,
-        control_pending,
-        id: device.id,
-        public_key: device.public_key,
-        registered_at_ms: device.registered_at_ms,
-        last_seen_ms: device.last_seen_ms,
-    }))
-}
 
 /// `GET /devices`: the registry, for the operator.
 /// `GET /tools`: the registry, as the grant form reads it.
@@ -4570,11 +4434,6 @@ fn system_now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::mcp::{
-        aggregate_call_device, aggregate_service_uri, resolve_aggregate_device,
-        resolve_service_uri, take_aggregate_device, with_service_ref, AggregateDeviceArgument,
-        DeviceResolution,
-    };
     use super::runs::run_body;
     use super::*;
 
@@ -5117,268 +4976,10 @@ mod tests {
         assert_eq!(age_sentence((24 + 5) * 3_600_000), "1d 5h");
     }
 
-    fn device(id: &str, name: Option<&str>) -> DeviceRef {
-        DeviceRef {
-            id: id.to_owned(),
-            name: name.map(str::to_owned),
-        }
-    }
-
-    #[test]
-    fn a_device_name_resolves_only_within_the_scope() {
-        let fleet = vec![
-            device("a", Some("ALPHA")),
-            device("b", Some("BETA")),
-            device("c", Some("GAMMA")),
-        ];
-        let allowed = vec!["a".to_string(), "b".to_string()];
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "b", &[]),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "BETA", &[]),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "GAMMA", &[]),
-            DeviceResolution::OutOfScope
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "nope", &[]),
-            DeviceResolution::Unknown
-        );
-    }
-
-    #[test]
-    fn an_unknown_machine_is_not_a_scope_refusal() {
-        let fleet = vec![device("a", Some("ALPHA"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet, &fleet, "deadbeef", &[]),
-            DeviceResolution::Unknown
-        );
-        // A machine that exists outside the token is the scope's refusal, not a typo.
-        let fleet = vec![device("a", Some("ALPHA")), device("b", Some("BETA"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "BETA", &[]),
-            DeviceResolution::OutOfScope
-        );
-    }
-
-    #[test]
-    fn a_shared_device_name_is_ambiguous() {
-        let fleet = vec![device("a", Some("SAME")), device("b", Some("SAME"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "SAME", &[]),
-            DeviceResolution::Ambiguous
-        );
-        // The same name outside the scope is not a match at all.
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "SAME", &[]),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-    }
-
     /// A service name is a routing hint only after ids and device names: one in-scope device that
     /// registered it is the answer, and none stays the unknown-device refusal.
-    #[test]
-    fn a_service_name_routes_to_the_one_machine_offering_it() {
-        let fleet = vec![device("a", Some("ALPHA")), device("b", None)];
-        let offering = vec![fleet[1].clone()];
-
-        assert_eq!(
-            resolve_aggregate_device(
-                &["a".into(), "b".into()],
-                &fleet,
-                &fleet,
-                "files",
-                &offering
-            ),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "files", &[]),
-            DeviceResolution::Unknown,
-            "no machine registered it, so it is the unknown-device refusal"
-        );
-        // An explicit id or device name wins over a service with the same spelling.
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "a", &offering),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(
-                &["a".into(), "b".into()],
-                &fleet,
-                &fleet,
-                "ALPHA",
-                &offering
-            ),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-    }
-
     /// Several machines offering one service are never resolved by order: the candidates are
     /// carried back so the refusal can name them, and the sentence stays bounded.
-    #[test]
-    fn a_service_offered_by_several_machines_is_ambiguous_and_bounded() {
-        let fleet: Vec<DeviceRef> = (0..12)
-            .map(|index| device(&format!("d{index:02}"), None))
-            .collect();
-        let offering = fleet.clone();
-
-        let DeviceResolution::AmbiguousService(candidates) =
-            resolve_aggregate_device(&[], &fleet, &fleet, "files", &offering)
-        else {
-            panic!("twelve machines offering one name is ambiguous");
-        };
-        assert_eq!(candidates.len(), 12);
-        let listed = crate::mcp::device_list_bounded(&candidates);
-        assert!(listed.contains("d00") && listed.contains("d09"), "{listed}");
-        assert!(
-            !listed.contains("d10") && listed.contains("and 2 more"),
-            "the list is capped and the rest counted: {listed}"
-        );
-    }
-
-    #[test]
-    fn a_device_argument_without_the_marker_stays_the_legacy_path() {
-        assert_eq!(aggregate_service_uri("files"), Ok(None));
-        assert_eq!(aggregate_service_uri("ALPHA"), Ok(None));
-        assert_eq!(aggregate_service_uri(&"ab".repeat(32)), Ok(None));
-    }
-
-    #[test]
-    fn a_device_argument_with_the_marker_is_a_uri_or_a_refusal() {
-        let mcp = aggregate_service_uri("mcp://files")
-            .expect("parses")
-            .expect("a URI");
-        assert_eq!(mcp.scheme(), UriScheme::Mcp);
-        assert_eq!(mcp.authority().as_str(), "files");
-        let panel = aggregate_service_uri("panel://deadbeef")
-            .expect("parses")
-            .expect("a URI");
-        assert_eq!(panel.scheme(), UriScheme::Panel);
-
-        assert_eq!(
-            aggregate_service_uri("http://files"),
-            Err(ServiceUriError::UnknownScheme {
-                scheme: "http".to_owned()
-            })
-        );
-        assert_eq!(
-            aggregate_service_uri("mcp://"),
-            Err(ServiceUriError::MissingAuthority)
-        );
-        assert_eq!(
-            aggregate_service_uri("mcp://files/read"),
-            Err(ServiceUriError::ReservedPart { part: '/' })
-        );
-    }
-
-    #[test]
-    fn a_service_uri_resolves_only_the_holders() {
-        assert_eq!(resolve_service_uri(&[]), DeviceResolution::Unknown);
-        let one = vec![device("a", None)];
-        assert_eq!(
-            resolve_service_uri(&one),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-        let two = vec![device("a", None), device("b", None)];
-        assert_eq!(
-            resolve_service_uri(&two),
-            DeviceResolution::AmbiguousService(two.clone())
-        );
-    }
-
-    #[test]
-    fn a_uri_refusal_carries_the_versioned_service_ref() {
-        let uri = ServiceUri::parse("mcp://files").expect("parses");
-        assert_eq!(
-            with_service_ref(json!({ "device": "mcp://files" }), Some(&uri)),
-            json!({
-                "device": "mcp://files",
-                "service": { "v": 1, "scheme": "mcp", "name": "files" }
-            })
-        );
-        // A bare argument's data is unchanged: no member is invented for it.
-        assert_eq!(
-            with_service_ref(json!({ "device": "files" }), None),
-            json!({ "device": "files" })
-        );
-    }
-
-    #[test]
-    fn the_aggregate_strips_the_device_before_forwarding() {
-        let mut request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "files.read", "arguments": {"path": "C:\\x", "device": "a"}}});
-        assert_eq!(
-            take_aggregate_device(&mut request),
-            AggregateDeviceArgument::Named("a".to_owned())
-        );
-        assert!(request["params"]["arguments"].get("device").is_none());
-        assert_eq!(request["params"]["arguments"]["path"], json!("C:\\x"));
-    }
-
-    #[test]
-    fn a_malformed_device_is_refused_and_an_absent_one_is_told_apart() {
-        let mut request = json!({"method": "tools/call", "params": {"name": "x"}});
-        assert_eq!(
-            take_aggregate_device(&mut request),
-            AggregateDeviceArgument::Absent
-        );
-        let mut request = json!({"method": "tools/call", "params": {"name": "x", "arguments": {}}});
-        assert_eq!(
-            take_aggregate_device(&mut request),
-            AggregateDeviceArgument::Absent
-        );
-        for arguments in [json!({"device": ""}), json!({"device": 7})] {
-            let mut request =
-                json!({"method": "tools/call", "params": {"name": "x", "arguments": arguments}});
-            assert_eq!(
-                take_aggregate_device(&mut request),
-                AggregateDeviceArgument::Invalid
-            );
-        }
-    }
-
-    #[test]
-    fn an_omitted_device_defaults_only_when_one_is_in_scope() {
-        let fleet = vec![device("a", Some("ALPHA")), device("b", Some("BETA"))];
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Absent, &fleet[..1]),
-            Ok("a".to_owned())
-        );
-        let none = aggregate_call_device(AggregateDeviceArgument::Absent, &[])
-            .expect_err("no device is not a default");
-        assert!(none.contains("no device"), "{none}");
-        assert!(none.contains("params.arguments.device"), "{none}");
-        let several = aggregate_call_device(AggregateDeviceArgument::Absent, &fleet)
-            .expect_err("several devices are not a default");
-        assert!(several.contains("a (ALPHA)"), "{several}");
-        assert!(several.contains("b (BETA)"), "{several}");
-        assert!(several.contains("2 devices"), "{several}");
-        // An explicit value is used exactly as sent, known or not: the existing resolution owns
-        // the rest of the story.
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Named("b".to_owned()), &fleet),
-            Ok("b".to_owned())
-        );
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Named("nope".to_owned()), &fleet),
-            Ok("nope".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "nope", &[]),
-            DeviceResolution::Unknown
-        );
-        // A malformed argument is still the old refusal even when a default exists.
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Invalid, &fleet[..1]),
-            Err("invalid params: tools/call requires params.arguments.device".to_owned())
-        );
-    }
-
     #[test]
     fn a_run_records_its_outcome_in_the_audit_detail() {
         // The wire shape: the tool result is inside the device's JSON-RPC response.
@@ -7249,7 +6850,7 @@ mod tests {
 /// declared handler, and the capability layer leaves legacy paths alone.
 #[cfg(test)]
 mod ops_http_tests {
-    use super::mcp::{device_resolution_refusal, DeviceResolution};
+    use super::aggregate_resolution::{device_resolution_refusal, DeviceResolution};
     use super::mesh::{join_in_order, readiness_body, Readiness};
     use super::ops::{self, capability::Refusal};
     use super::*;
@@ -8649,6 +8250,41 @@ mod ops_http_tests {
             let body: Value = serde_json::from_slice(&bytes)
                 .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
             assert_eq!(body["error"], "invalid_query", "{uri}");
+        }
+    }
+
+    /// A present body that does not deserialize is the same named JSON 400 on the three POST
+    /// doors, never axum's plain text and never a silent read-only report.
+    #[tokio::test]
+    async fn malformed_post_bodies_are_an_explicit_json_400() {
+        let mut console = real_console();
+        {
+            let inner =
+                Arc::get_mut(&mut console.inner).expect("the test owns the only console handle");
+            inner.ops.mode = ops::OpsMode::Local;
+            inner.ops_policy.takeover = true;
+        }
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let post = |uri: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .header("content-type", "application/json")
+                .body(Body::from("not-json"))
+                .unwrap()
+        };
+
+        for uri in ["/ops/capability", "/ops/heartbeat", "/ops/takeover"] {
+            let response = router.clone().oneshot(post(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_body", "{uri}");
         }
     }
 
