@@ -239,6 +239,52 @@ export function api_call_decision_json(status, ok, status_text, text) {
 }
 
 /**
+ * JS `encodeURIComponent`: everything except `A-Z a-z 0-9 - _ . ! ~ * ' ( )` is the UTF-8 byte
+ * percent-encoded with uppercase hex.
+ * @param {string} value
+ * @returns {string}
+ */
+export function api_encode_component(value) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.api_encode_component(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One route's query string: `""` when nothing is left, else `?key=value&…`. Entries are
+ * `[key, value]` pairs: a `null` value is an omitted optional argument, a string is
+ * `encodeURIComponent`d, a number is `Math.trunc`ed and spelled as JS `String(number)` (the
+ * range bounds), and an array of strings is each encoded and joined with a literal comma (the
+ * traces). Keys are the literal route names. A caller that wants a number untruncated
+ * (`limit`, `before`) spells it first and passes the string.
+ * @param {string} entries_json
+ * @returns {string}
+ */
+export function api_query_json(entries_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(entries_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.api_query_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  * @param {string} lines_json
  * @param {number} limit
