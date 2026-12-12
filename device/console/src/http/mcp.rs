@@ -8,11 +8,6 @@
 //! shared seams every operator route uses: `AppState`, the session/principal gates and the
 //! `Reply`/`RequestAuth` channel vocabulary.
 
-use super::aggregate_resolution::{
-    aggregate_call_device, aggregate_service_uri, device_resolution_refusal,
-    inline_aggregate_resolution, take_aggregate_device, unknown_device_refusal,
-    with_service_ref, workspace_policy_refusal, DeviceResolution,
-};
 use super::*;
 
 /// Forward one MCP exchange and turn the reply into the HTTP response.
@@ -572,6 +567,292 @@ pub(super) async fn standard_mcp(
     }
 }
 
+/// Where one `device` argument points inside an aggregate token's scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DeviceResolution {
+    Resolved(String),
+    /// The machine resolved, but its identity is revoked: answered exactly like [`Unknown`],
+    /// with one denial row that says `revoked_peer`.
+    Revoked,
+    /// A registered machine, but not one this token lists.
+    OutOfScope,
+    /// A name or id no machine in the fleet has: a typo or a removed machine, not a scope refusal.
+    Unknown,
+    Ambiguous,
+    /// A service name several in-scope machines registered: the caller must pick one.
+    AmbiguousService(Vec<DeviceRef>),
+}
+
+/// Resolve the `device` argument against the token's allowed ids and the registered names.
+///
+/// An exact id wins. A name is matched only among the **allowed** devices, so a name that exists
+/// outside the scope is an out-of-scope request, not a hint; a name shared by two allowed devices is
+/// ambiguous rather than resolved by order. A value that names no machine at all is [`Unknown`]:
+/// the operator needs to check the id, not mint another token.
+///
+/// A value that names no machine may still name a service. `offering` is the in-scope devices that
+/// registered it (computed by the caller from the workspace-scoped directory, so it can never hold
+/// another workspace's device): one is that machine, several are [`AmbiguousService`], none stays
+/// [`Unknown`]. A service never overrides a device id or name - the explicit paths are unchanged.
+pub(super) fn resolve_aggregate_device(
+    allowed: &[String],
+    in_scope: &[DeviceRef],
+    fleet: &[DeviceRef],
+    requested: &str,
+    offering: &[DeviceRef],
+) -> DeviceResolution {
+    if allowed.iter().any(|id| id == requested) {
+        return DeviceResolution::Resolved(requested.to_owned());
+    }
+    let matches: Vec<&String> = in_scope
+        .iter()
+        .filter(|device| device.name.as_deref() == Some(requested))
+        .map(|device| &device.id)
+        .collect();
+    match matches.as_slice() {
+        [id] => DeviceResolution::Resolved((*id).clone()),
+        [] => {
+            let exists = fleet
+                .iter()
+                .any(|device| device.id == requested || device.name.as_deref() == Some(requested));
+            if exists {
+                DeviceResolution::OutOfScope
+            } else {
+                resolve_service_uri(offering)
+            }
+        }
+        _ => DeviceResolution::Ambiguous,
+    }
+}
+
+/// The URI a `device` argument spells, or `None` when it is the legacy bare value.
+///
+/// `://` is the reserved marker (ADR D9): a value carrying it is a URI attempt, so a parse failure
+/// is refused as a URI and never re-read as a device id or name. Everything without the marker is
+/// the reviewed legacy path, unchanged.
+pub(super) fn aggregate_service_uri(
+    requested: &str,
+) -> Result<Option<ServiceUri>, ServiceUriError> {
+    match ServiceUri::parse(requested) {
+        Ok(uri) => Ok(Some(uri)),
+        Err(ServiceUriError::NotAUri) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Decide a service URI's target: a URI names a service, never a device id or name.
+///
+/// `offering` is already the workspace-scoped holders narrowed by the token's allow-list, so this
+/// is the same three answers the legacy service fallback gives - and no id/name fallback, which is
+/// what makes the URI unambiguous about the namespace it addresses.
+pub(super) fn resolve_service_uri(offering: &[DeviceRef]) -> DeviceResolution {
+    match offering {
+        [] => DeviceResolution::Unknown,
+        [only] => DeviceResolution::Resolved(only.id.clone()),
+        several => DeviceResolution::AmbiguousService(several.to_vec()),
+    }
+}
+
+/// The one unknown-device answer: a machine that does not exist is not a scope refusal.
+fn unknown_device_refusal(requested: &str, uri: Option<&ServiceUri>) -> (String, Value) {
+    (
+        format!(
+            "unknown device: {requested} is not in this console's fleet; check the id on \
+             the Machines page"
+        ),
+        with_service_ref(json!({ "device": requested }), uri),
+    )
+}
+
+/// The one workspace-profile refusal: the device resolved, the profile did not admit it.
+fn workspace_policy_refusal(device_id: &str) -> (String, Value) {
+    (
+        format!(
+            "device {device_id} is not permitted by this workspace's policy; an admin can grant \
+             it on the workspace page"
+        ),
+        json!({ "device": device_id }),
+    )
+}
+
+/// The legacy resolution arm, unchanged: id -> unique device name -> service for a bare value,
+/// and holders only for a URI. P4-3's flag-off path calls exactly this, so the reviewed
+/// precedence keeps one home.
+fn inline_aggregate_resolution(
+    app: &AppState,
+    service_uri: &Option<ServiceUri>,
+    devices: &[DeviceRef],
+    fleet: &[DeviceRef],
+    allowed: &[String],
+    requested: &str,
+) -> DeviceResolution {
+    let resolution = match service_uri {
+        None => {
+            // A `device` value that names no machine may still name a service. Routing is
+            // workspace-scoped and then narrowed to this token's devices: the directory knows
+            // only the caller's workspace, and the token's list is the one authorization rule.
+            let offering: Vec<DeviceRef> = match summrise_protocol::ServiceName::parse(requested) {
+                Ok(name) => {
+                    let holders = app
+                        .channels
+                        .route_service(&app.principal().workspace, &name);
+                    devices
+                        .iter()
+                        .filter(|device| holders.contains(&device.id))
+                        .cloned()
+                        .collect()
+                }
+                Err(_) => Vec::new(),
+            };
+            resolve_aggregate_device(allowed, devices, fleet, requested, &offering)
+        }
+        Some(uri) => {
+            // A URI addresses the service namespace only: the id/name paths are not consulted
+            // for it. The holders come from the caller's workspace and are narrowed by the same
+            // token allow-list as the bare path, so a URI adds no reach.
+            let holders = app
+                .channels
+                .route_service(&app.principal().workspace, uri.authority());
+            let offering: Vec<DeviceRef> = devices
+                .iter()
+                .filter(|device| holders.contains(&device.id))
+                .cloned()
+                .collect();
+            resolve_service_uri(&offering)
+        }
+    };
+    // The legacy door is not a revocation bypass: a resolved device whose identity is in the
+    // signed snapshot collapses to the same Revoked outcome (Unknown on the wire, one denial
+    // row) the router gives, so flag-off and bare-name calls cannot reach a revoked peer.
+    if let DeviceResolution::Resolved(id) = &resolution {
+        if app.revocations().is_revoked(id) {
+            return DeviceResolution::Revoked;
+        }
+    }
+    resolution
+}
+
+/// Add the versioned `service` member to a refusal's data when the argument was a URI.
+///
+/// The member is additive beside `device`, which an old reader still reads unchanged (ADR §6); a
+/// bare argument's data is returned exactly as it was.
+pub(super) fn with_service_ref(mut data: Value, uri: Option<&ServiceUri>) -> Value {
+    if let Some(uri) = uri {
+        data["service"] = json!(ServiceRef::new(uri.scheme(), uri.authority().clone()));
+    }
+    data
+}
+
+/// The sentence and data an unresolved device argument is refused with.
+///
+/// The wire code stays the plan's one scope refusal, so the data always names the `device` value
+/// as sent. When the value was merely ambiguous the data also carries a bounded
+/// [`crate::mcp::next_step`]: that refusal is the caller's to fix with the machine id. Every other
+/// resolution keeps its answer byte-identical.
+pub(super) fn device_resolution_refusal(
+    requested: &str,
+    resolution: &DeviceResolution,
+) -> (String, Value) {
+    let message = match resolution {
+        DeviceResolution::Ambiguous => format!(
+            "device name {requested} is ambiguous: it matches more than one \
+             machine in this token's fleet; use the machine id instead"
+        ),
+        DeviceResolution::AmbiguousService(candidates) => format!(
+            "device {requested} is ambiguous: it names a service offered by more \
+             than one machine in this token's fleet: {}; use the machine id instead",
+            crate::mcp::device_list_bounded(candidates)
+        ),
+        _ => format!(
+            "device {requested} is not permitted by this token; it is not in the \
+             token's fleet. Mint a token that includes it, or call a machine the \
+             token lists"
+        ),
+    };
+    let mut data = json!({ "device": requested });
+    if matches!(
+        resolution,
+        DeviceResolution::Ambiguous | DeviceResolution::AmbiguousService(_)
+    ) {
+        data["next"] = crate::mcp::next_step(
+            "use_machine_id",
+            "the name matches more than one machine; retry with the machine id from the Machines page",
+        );
+    }
+    (message, data)
+}
+
+/// What an aggregate `tools/call` carried as `params.arguments.device`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AggregateDeviceArgument {
+    /// A non-empty string, used exactly as sent.
+    Named(String),
+    /// No device argument at all: the call may default to the only device in scope.
+    Absent,
+    /// Present but not a non-empty string: refused as it always was.
+    Invalid,
+}
+
+/// Remove `params.arguments.device` from a `tools/call`, saying what was there.
+pub(super) fn take_aggregate_device(request: &mut Value) -> AggregateDeviceArgument {
+    let Some(arguments) = request
+        .get_mut("params")
+        .and_then(|params| params.get_mut("arguments"))
+    else {
+        return AggregateDeviceArgument::Absent;
+    };
+    if arguments.is_null() {
+        return AggregateDeviceArgument::Absent;
+    }
+    let Some(arguments) = arguments.as_object_mut() else {
+        return AggregateDeviceArgument::Invalid;
+    };
+    match arguments.remove("device") {
+        None => AggregateDeviceArgument::Absent,
+        Some(Value::String(device)) if !device.is_empty() => AggregateDeviceArgument::Named(device),
+        _ => AggregateDeviceArgument::Invalid,
+    }
+}
+
+/// Decide the device for a `tools/call` that omitted `params.arguments.device`.
+///
+/// One device in scope is the default; none or several refuse with a sentence naming the
+/// candidates (bounded), because the caller has to pick and the console will not guess.
+fn default_aggregate_device(devices: &[DeviceRef]) -> Result<String, String> {
+    match devices {
+        [only] => Ok(only.id.clone()),
+        [] => Err(
+            "invalid params: tools/call omitted params.arguments.device, and no device is \
+             registered in this token's scope; connect or register a device, or pass \
+             params.arguments.device"
+                .to_owned(),
+        ),
+        several => Err(format!(
+            "invalid params: tools/call omitted params.arguments.device, and this token reaches \
+             {} devices: {}; pass the device id or a unique device name",
+            several.len(),
+            crate::mcp::device_list_bounded(several),
+        )),
+    }
+}
+
+/// The device a `tools/call` acts on: the argument when given, else the only device in scope.
+///
+/// An explicit value is returned untouched, so its later resolution and refusals are exactly what
+/// they were; only an omitted one can be filled in.
+pub(super) fn aggregate_call_device(
+    taken: AggregateDeviceArgument,
+    devices: &[DeviceRef],
+) -> Result<String, String> {
+    match taken {
+        AggregateDeviceArgument::Named(device) => Ok(device),
+        AggregateDeviceArgument::Absent => default_aggregate_device(devices),
+        AggregateDeviceArgument::Invalid => {
+            Err("invalid params: tools/call requires params.arguments.device".to_owned())
+        }
+    }
+}
+
 /// The token's allowed devices that are still registered, as `(id, name)`.
 fn aggregate_devices(app: &AppState, allowed: &[String]) -> Vec<DeviceRef> {
     // Only owned rows may be named in an aggregate answer: the ownership filter runs before the
@@ -723,7 +1004,10 @@ async fn refuse_service_uri(
 /// answered by the first allowed device that has a channel and its schemas gain the required
 /// `device` property, and `tools/call` resolves that property, strips it, and forwards an ordinary
 /// per-device grant. The device never sees the token.
-pub(super) async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Request) -> Response {
+pub(super) async fn aggregate_mcp(
+    State(app): State<AppState>,
+    request: axum::extract::Request,
+) -> Response {
     let (parts, body) = request.into_parts();
     let peer = parts
         .extensions
