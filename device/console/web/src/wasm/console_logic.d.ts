@@ -233,6 +233,11 @@ export function live_activity_finished_id_json(frame_json: string): string;
 export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
 
 /**
+ * The moment the running process started as JSON (`null` when the journal has no entry).
+ */
+export function process_start_ms_json(device_json: string): string;
+
+/**
  * The recovery line's decision as JSON text: `null` when no gap is proven, else
  * `{"kind":"restart"|"outage"|"journal","title_ms":N,"source":S,…}` with `away_ms` or `gap_ms`.
  *
@@ -288,6 +293,20 @@ export function session_spine_receipt_parts_json(group_json: string): string;
  */
 export function short_id(id: string): string;
 
+/**
+ * The start/update line as JSON: `null`, or `{"text":S,"title_ms":N|null}`.
+ *
+ * `update_json` is `JSON.stringify` of the device's update section (`null` for none);
+ * `context_json` carries `startedAtMs`, `shownVersion`, `versionElsewhere`, `nowMs` (the shell's
+ * clock) and `updateShown`.
+ */
+export function started_story_json(update_json: string, context_json: string): string;
+
+/**
+ * The channel the running process started from as JSON (`null` when neither fact names one).
+ */
+export function update_channel_json(device_json: string): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -335,6 +354,7 @@ export interface InitOutput {
     readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
     readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
     readonly live_activity_running_not_outlived: (a: number, b: number) => number;
+    readonly process_start_ms_json: (a: number, b: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
     readonly session_spine_build_json: (a: number, b: number) => [number, number];
@@ -344,6 +364,8 @@ export interface InitOutput {
     readonly session_spine_is_unknown_row_json: (a: number, b: number) => number;
     readonly session_spine_receipt_parts_json: (a: number, b: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
+    readonly started_story_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly update_channel_json: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
