@@ -221,9 +221,9 @@ pub(super) fn run_verdict(reply: &Reply) -> Option<(&'static str, &'static str)>
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use super::super::{bounded_detail};
+    use super::super::bounded_detail;
     use super::super::reply::tool_failure;
+    use super::*;
     use serde_json::json;
 
     #[test]
@@ -290,6 +290,10 @@ mod tests {
         assert!(run_evidence(&refusal).is_none());
     }
 
+    /// A service name is a routing hint only after ids and device names: one in-scope device that
+    /// registered it is the answer, and none stays the unknown-device refusal.
+    /// Several machines offering one service are never resolved by order: the candidates are
+    /// carried back so the refusal can name them, and the sentence stays bounded.
     #[test]
     fn a_run_records_its_outcome_in_the_audit_detail() {
         // The wire shape: the tool result is inside the device's JSON-RPC response.

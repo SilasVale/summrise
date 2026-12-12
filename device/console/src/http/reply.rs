@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::channels::Reply;
 
-use super::runs::{run_detail, run_failed};
 use super::bounded_detail;
+use super::runs::{run_detail, run_failed};
 
 /// The only fact about a device answer the audit may keep: its numeric JSON-RPC error code.
 ///
