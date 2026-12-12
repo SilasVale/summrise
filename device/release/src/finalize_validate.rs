@@ -28,11 +28,12 @@ use crate::sign::sha256_hex;
 
 mod authority;
 mod config;
+mod fullmatch;
 mod mapping;
 mod paths;
 mod py_value;
 
-use py_value::{get, py_str, require_key, require_object};
+use py_value::{py_str, require_key, require_object};
 
 pub use authority::{
     authority_message, authority_shas, precheck_authority, validate_authority, AuthorityShas,
@@ -115,57 +116,6 @@ fn need(condition: bool, message: impl Into<String>) -> Result<(), FinalizeValid
     } else {
         Err(refusal(message))
     }
-}
-
-fn get_str_for_regex(object: &Value, key: &str) -> Result<String, FinalizeValidateError> {
-    match get(object, key) {
-        None => Ok(String::new()),
-        Some(Value::String(text)) => Ok(text.clone()),
-        Some(_) => Err(FinalizeValidateError::Generic),
-    }
-}
-
-fn fullmatch_char_class(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
-}
-
-fn fullmatch_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .chars()
-            .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch))
-}
-
-fn fullmatch_version(text: &str) -> bool {
-    let mut parts = text.split('.');
-    let count = 3;
-    for _ in 0..count {
-        let Some(part) = parts.next() else {
-            return false;
-        };
-        let valid = match part {
-            "0" => true,
-            _ => {
-                !part.is_empty()
-                    && part.as_bytes()[0] != b'0'
-                    && part.chars().all(|ch| ch.is_ascii_digit())
-            }
-        };
-        if !valid {
-            return false;
-        }
-    }
-    parts.next().is_none()
-}
-
-fn fullmatch_repository(text: &str) -> bool {
-    let Some((left, right)) = text.split_once('/') else {
-        return false;
-    };
-    fullmatch_char_class(left) && fullmatch_char_class(right)
 }
 
 /// `pin(path)`: refuse symlink/non-regular input, return `{sha256, bytes}`.
