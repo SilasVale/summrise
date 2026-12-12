@@ -476,6 +476,31 @@ export function update_card_rows_json(device_json: string, now_ms: number, relea
  */
 export function update_channel_json(device_json: string): string;
 
+/**
+ * `versionBelow` from two version JSON values (`null` for absent).
+ */
+export function versions_below_json(left_json: string, right_json: string): boolean;
+
+/**
+ * `versionEqual` from two version JSON values.
+ */
+export function versions_equal_json(left_json: string, right_json: string): boolean;
+
+/**
+ * `fleetNewestVersion` from the devices JSON (`null` when none reports a version).
+ */
+export function versions_fleet_newest_json(devices_json: string): string;
+
+/**
+ * `versionRelation` from two version JSON values (`null` or the relation word).
+ */
+export function versions_relation_json(left_json: string, right_json: string): string;
+
+/**
+ * `releaseTarget` from the devices JSON and the installer JSON.
+ */
+export function versions_release_target_json(devices_json: string, installer_json: string): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -562,6 +587,11 @@ export interface InitOutput {
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly update_card_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly update_channel_json: (a: number, b: number) => [number, number];
+    readonly versions_below_json: (a: number, b: number, c: number, d: number) => number;
+    readonly versions_equal_json: (a: number, b: number, c: number, d: number) => number;
+    readonly versions_fleet_newest_json: (a: number, b: number) => [number, number];
+    readonly versions_relation_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly versions_release_target_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;

@@ -99,6 +99,16 @@ Equivalence is pinned the same three ways: Rust unit tests, the pre-existing `up
 suite now running through wasm, and `updateCardWasm.test.ts` running the verbatim pre-migration
 logic as an oracle.
 
+The tenth family is the version vocabulary (`versions.ts`): `versions_below_json`,
+`versions_relation_json` and `versions_equal_json` are the dotted-version parser and its three
+answers (missing trailing zeroes equal, an unknown side never a cue), and
+`versions_fleet_newest_json`/`versions_release_target_json` are the one currency Home's attention
+block and the Machine tab share. Values cross as JSON (`null` for absent, which the parser treats
+exactly as `undefined` did); the TypeScript keeps only the public types and the delegation, so
+every caller reads wasm. Equivalence is pinned the same three ways: Rust unit tests, the
+pre-existing `versions.test.ts` suite now running through wasm, and `versionsWasm.test.ts` running
+the verbatim pre-migration logic as an oracle over every version pair and fleet table.
+
 ## Build
 
 ```bash
