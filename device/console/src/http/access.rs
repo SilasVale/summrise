@@ -7,6 +7,7 @@
 //! shapes on their wire. Its reach into the parent is the shared seams every operator route uses:
 //! `AppState`, the `OperatorSession` gate and the channel/audit vocabulary.
 
+use super::tools::{read_live_tools, LiveToolsError};
 use super::*;
 
 #[derive(Deserialize)]
