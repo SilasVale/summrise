@@ -9,14 +9,15 @@ was moved out of `README.md` so the README can stay a product front page.
 Rust 1.98.1 (`rust-toolchain.toml`).
 
 ```bash
-scripts/check.sh              # the commands CI's `device` job runs, read out of ci.yml
-scripts/check.sh --fast       # format and lints only
+scripts/check.sh              # the device job's single-line cargo and ./scripts/* steps, read out of ci.yml
+scripts/check.sh --fast       # skip the cargo test run and the smokes; the other gates still run
 scripts/check.sh --windows    # also cross-compile the Windows target (needs cargo-xwin)
 ```
 
 Windows is the target: the lifecycle suite only runs there (`ci.yml`'s `device-windows` job), and a
 Linux `cargo test` proves the portable half. `--windows` compiles the Windows-only paths from Linux;
-it proves they build, not that they pass.
+it proves they build, not that they pass. `ci.yml` also carries a provisional `device-macos` job
+(`continue-on-error: true`): it reports macOS smoke evidence without blocking a merge.
 
 The console page is **React 19** (`device/console/web`). Vite builds it into one self-contained HTML
 file, `summrise-console` embeds that file with `include_str!`, and `/` serves it. `GET /next` is a
@@ -30,9 +31,11 @@ cd ../../..
 scripts/build-web.sh --check     # fail when the committed dist is stale
 ```
 
-CI's `console-web` job runs the typecheck, the jsdom suite (a required gate, guarded by the
-test-guard classification test), the freshness check and the browser gate. The Rust suite covers
-logic and the token contract.
+CI's `console-web` job runs the typecheck, the jsdom suite (a blocking gate, guarded by the
+test-guard classification test), the freshness check and the browser gate. The browser gate needs
+more than the page's `npm ci`: install what CI installs first
+(`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`). The Rust suite
+covers logic and the token contract.
 
 A console PR that is dirty only in `dist/index.html`: `scripts/refresh-console-dist.sh --worktree <worktree> --push` merges main, rebuilds the page once, verifies the committed page is the build output (running `--check` only when it differs) and pushes (a real run refuses a dirty worktree or any conflict beyond `dist`; `--dry-run` reports dirtiness instead of refusing).
 

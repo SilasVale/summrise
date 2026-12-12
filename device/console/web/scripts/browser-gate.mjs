@@ -6716,10 +6716,15 @@ try {
   // Home). The version has its own element now; the status word is what the phone drops.
   const topbarBuild390 = await page.evaluate(() => {
     const version = document.querySelector('.machine-menu-version');
+    const label = document.querySelector('.machine-menu-label');
     const box = version?.getBoundingClientRect();
+    const labelBox = label?.getBoundingClientRect();
     return {
+      label: label?.textContent?.trim() ?? null,
+      labelWidth: Math.round((labelBox?.width ?? 0) * 100) / 100,
       text: version?.textContent?.trim() ?? null,
       visible: version !== null && version.getClientRects().length > 0,
+      width: Math.round((box?.width ?? 0) * 100) / 100,
       right: Math.round(box?.right ?? 0),
       viewport: document.documentElement.clientWidth
     };
@@ -6730,8 +6735,16 @@ try {
   if (topbarBuild390.right > topbarBuild390.viewport) {
     throw new Error(`the 390 topbar's build is outside the viewport: ${topbarBuild390.right}`);
   }
+  // A zero-width label or build passes both checks above; it must not pass these.
+  if (!(topbarBuild390.labelWidth > 0)) {
+    throw new Error(`the 390 topbar's machine label is zero-width: ${JSON.stringify(topbarBuild390)}`);
+  }
+  if (!(topbarBuild390.width > 0)) {
+    throw new Error(`the 390 topbar's build is zero-width: ${JSON.stringify(topbarBuild390)}`);
+  }
   step(
-    `at 390 the topbar keeps the build (${topbarBuild390.text}) beside the machine, as 1440 does`
+    `at 390 the topbar keeps the machine (${topbarBuild390.label}, ${topbarBuild390.labelWidth} px) ` +
+      `and the build (${topbarBuild390.text}, ${topbarBuild390.width} px) beside it, as 1440 does`
   );
   // **THE PHONE KEEPS THE MACHINE'S CONNECT DOOR (audit 25 F6).** At 390 the old rule removed the
   // button outright (`display: none`, `offsetParent === null`). The same button now sits on the
@@ -8196,6 +8209,28 @@ try {
       await page.keyboard.press('Escape');
       await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 5_000 });
     }
+    // The machine menu's own widths, for the two zero-width guards below.
+    const topbarWidths = () => page.evaluate(() => {
+      const width = (selector) => {
+        const node = document.querySelector(selector);
+        return node === null ? null : Math.round(node.getBoundingClientRect().width * 100) / 100;
+      };
+      return {
+        label: width('.machine-menu-label'),
+        version: width('.machine-menu-version'),
+        narrowQuery: matchMedia('(max-width: 720px)').matches
+      };
+    });
+    // **THE FAITHFUL 200% ZOOM.** A real 720 px CSS viewport is what a 1440 px window at 200%
+    // browser zoom lays out, media queries included - unlike the `style.zoom` simulation below,
+    // which doubles every length without narrowing the containing block. Both the machine label
+    // and the build must keep a painted width here.
+    await page.setViewportSize({ width: 720, height: 960 });
+    await openSurface(scene('home'));
+    const topbar720 = await topbarWidths();
+    if (!(topbar720.label > 0)) throw new Error(`720 px viewport: .machine-menu-label is zero-width ${JSON.stringify(topbar720)}`);
+    if (!(topbar720.version > 0)) throw new Error(`720 px viewport: .machine-menu-version is zero-width ${JSON.stringify(topbar720)}`);
+    step(`at 720 px (a 200% zoom's CSS viewport) the machine label is ${topbar720.label} px and the build ${topbar720.version} px wide (the 720 px rule matched: ${topbar720.narrowQuery})`);
     // Media is set before composing each scene. CSS zoom is a layout simulation, not native browser zoom/AT.
     for (const mode of ['forced-colors', 'css-zoom-200-layout-simulation']) {
       await page.setViewportSize({ width: 1440, height: 960 });
@@ -8205,6 +8240,19 @@ try {
         await openSurface(entry);
         await collectRenderedAcceptance(`${entry.name}-${mode}`, entry.surface, entry.density, { forcedColors: mode === 'forced-colors', cssZoom: mode === 'forced-colors' ? 1 : 2 });
         if (entry.name === 'activity') await inspectActivity(`activity-evidence-${mode}`, { forcedColors: mode === 'forced-colors', cssZoom: mode === 'forced-colors' ? 1 : 2 });
+      }
+      // **THE BUILD SURVIVES THE DOUBLED LAYOUT; THE LABEL IS MEASURED, NOT CALLED HEALTHY.** The
+      // zero-width guard from the 390 leg applies here to the build. The machine label is 0 px in
+      // this leg, and that is the simulation's own artifact: `style.zoom` doubles every length
+      // while the containing block keeps the real viewport width, and the media queries keep
+      // matching it too (measured: matchMedia('(max-width: 720px)') is false), so the desktop
+      // topbar is over-subscribed and the label is the only shrinkable item. Asserting it > 0
+      // here would encode a layout the design never aims for; a real narrow viewport is covered
+      // by the 390 leg.
+      if (mode === 'css-zoom-200-layout-simulation') {
+        const topbar = await topbarWidths();
+        if (!(topbar.version > 0)) throw new Error(`css zoom 200: .machine-menu-version is zero-width ${JSON.stringify(topbar)}`);
+        step(`css zoom 200: build ${topbar.version} px wide; machine label ${topbar.label} px (the 720 px rule matched: ${topbar.narrowQuery})`);
       }
       await page.getByRole('button', { name: 'Connect a client', exact: true }).click();
       await page.getByRole('dialog', { name: 'Connect a client' }).waitFor({ timeout: 10_000 });
@@ -8585,6 +8633,9 @@ try {
     await page.locator('.account').getByRole('button', { name: 'Tokens', exact: true }).click();
     const quickTokens = page.getByRole('dialog', { name: 'Connect a client', exact: true });
     await quickTokens.getByRole('button', { name: 'New token', exact: true }).click();
+    // The quick-token form renders a beat after the click; read its label association only once
+    // its first field exists, so a late mount is a wait and not a short `labels` count.
+    await quickTokens.getByLabel('Name', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
     const association = await page.evaluate(() => {
       const ids = new Map();
       for (const node of document.querySelectorAll('[id]')) ids.set(node.id, (ids.get(node.id) ?? 0) + 1);
@@ -9061,6 +9112,10 @@ try {
       await viewport.waitFor({ state: 'visible', timeout: 10_000 });
       await viewport.locator('img[src^="blob:"]').waitFor({ state: 'visible', timeout: 10_000 });
       await page.waitForTimeout(1_000);
+      // The stats line and the frame box mount with the first painted frame; read their
+      // attributes only once both nodes exist, so a late mount is a wait and not "no measured fps".
+      await page.locator('.ops-artifact-pane .m1t2-stats').waitFor({ state: 'attached', timeout: 10_000 });
+      await page.locator('.ops-artifact-pane .m1t2-viewport-frame').waitFor({ state: 'attached', timeout: 10_000 });
       const stats = await page.evaluate(() => {
         const node = document.querySelector('.ops-artifact-pane .m1t2-stats');
         const frameBox = document.querySelector('.ops-artifact-pane .m1t2-viewport-frame');
@@ -9118,6 +9173,7 @@ try {
       if (await receipt.getAttribute('data-receipt-trace') !== o1.takeover.receipt.receipt.trace) throw new Error('o1: shown trace is not the audited receipt from the wire');
       if (await receipt.getAttribute('data-audited') !== 'true') throw new Error('o1: receipt not marked audited');
       const ack = card.locator('.ops-takeover-confirm-state');
+      await ack.waitFor({ state: 'attached', timeout: 10_000 });
       if (await ack.getAttribute('data-device-ack') !== 'pending') throw new Error('o1: device acknowledgement not pending');
       const text = await card.innerText();
       if (text.toLowerCase().includes(o1.takeover.no_applied_claim)) throw new Error('o1: takeover claimed applied');

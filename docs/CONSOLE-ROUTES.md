@@ -213,7 +213,7 @@ bounded in what it may say:
 | `POST /devices` | A machine has no session yet; it proves its key and spends a one-time code, in that order. | A channel token, only after the signature verifies and the code is consumed. |
 
 Everything else refuses an anonymous caller. The refusal is written to the denial log, never to
-the operator's `audit.jsonl`, so an unauthenticated caller cannot rotate the audit history away.
+the operator's `audit.db`, so an unauthenticated caller cannot prune the audit history away.
 
 ### `/ops/health`
 

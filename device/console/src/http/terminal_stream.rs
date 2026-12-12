@@ -1,35 +1,13 @@
-//! The terminal stream: `GET /terminal/:device/:session/stream`, the SSE pump over
-//! `terminal.read`, its open-stream pool, and the device-follow subscription path.
+//! The terminal stream (`GET /terminal/:device/:session/stream`): one open stream per terminal.
 //!
-//! Split from `http.rs` as one contiguous cluster (the terminal capability): the refused-call
-//! sentence, the one-tool relay the stream and the pool share, the stream cap, and the two ways a
-//! stream is served (the parked-read pump, and the subscription a device that advertises
-//! `terminal.stream` is followed by). The router in `http.rs` still owns the path registration;
-//! this module owns only the handler bodies and their wire shapes. Its reach into the parent is
-//! read-only plus the shared seams every operator route uses: `AppState` and the
-//! `OperatorSession` gate, `ApiError`, the relay's identity shape, and the audit/address helpers a
-//! refusal records.
+//! Split from `http.rs` as the contiguous "one open stream per terminal" section: the refusal
+//! shapes, the device/terminal tool calls the stream is built on, the per-stream slots, and the
+//! subscription pump that turns the device's `terminal.read` answers into SSE frames. The router
+//! in `http.rs` still owns the path registration; this module owns only the handler body and the
+//! shapes on its wire. Its reach into the parent is the shared seams every operator route uses:
+//! `AppState`, the `OperatorSession` gate and the `Reply`/`RequestAuth` channel vocabulary.
 
-use std::convert::Infallible;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
-use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
-use serde::Deserialize;
-use serde_json::{json, Value};
-
-use crate::audit::Caller;
-use crate::channels::{Reply, RequestAuth, StreamDenied};
-use crate::workspace::WS_STREAM_DENIED;
-
-use super::{
-    audit_device_id, operator_scope, owned_address, proxy_reply, tag_request, workspace, ApiError,
-    AppState, CallIdentity, OperatorSession,
-};
+use super::*;
 
 fn terminal_refusal(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
