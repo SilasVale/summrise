@@ -6,7 +6,7 @@
 //! interpretation of the reply. Its reach into the rest of the parent is read-only: the generic
 //! Reply readers (`reply.rs`) and the error type that renders a refusal (`ApiError`).
 
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
 use crate::channels::Reply;
