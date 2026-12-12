@@ -48,6 +48,10 @@ use summrise_protocol::{
     EntryStreamFrame, EntryStreamUp, PrincipalCredential, ServiceName, ServiceRegistration,
 };
 
+mod control;
+
+use control::{ControlDelivery, RevocationDelivery};
+
 /// What authorizes one request on the wire: the legacy signed grant, the console's permanent token
 /// scope, or the C1 portable principal credential. The device accepts all three
 /// (`remote::Admitted`); the console sends whichever the caller's credential is, and exactly one.
@@ -97,102 +101,13 @@ fn principal_tools() -> &'static [String] {
 
 pub(crate) use summrise_protocol::TokenScope;
 
-/// How often a connected device reports on its channel.
-///
-/// The device's side is `device/device/src/console.rs`: it sends one host frame every 60 s, and the
-/// first tick fires as the socket opens. The console keeps its own copy of that promise instead of
-/// reading a value across the wire, so a device build cannot shorten the window it is judged by.
-pub(crate) const DEVICE_REPORT_INTERVAL: Duration = Duration::from_secs(60);
+mod presence;
 
-/// How recently a frame must have arrived for a channel to count as online.
-///
-/// 150 s is **2.5 × the device's 60 s report**: two missed reports fit inside it, so one slow report
-/// is not an outage, while a machine that has gone to sleep behind a half-open TCP connection stops
-/// claiming presence after two and a half minutes. This is the whole of `online`: a socket that
-/// exists but has been silent past this window is offline.
-pub(crate) const PRESENCE_WINDOW: Duration =
-    Duration::from_secs(DEVICE_REPORT_INTERVAL.as_secs() * 5 / 2);
-
-/// How often an unapplied epoch fact is written again to a device that can apply it.
-///
-/// The delivery obligation is the < 60 s gate: a fact lost to a full queue or a reconnect is
-/// re-sent every ten seconds, so one lost write costs at most one interval.
-pub(crate) const CONTROL_RETRY_INTERVAL: Duration = Duration::from_secs(10);
-
-/// How long an epoch fact may stay unapplied before it is counted stuck.
-///
-/// Stuck is not dropped: the fact is still owed and still retried. It is the visible state that
-/// tells "the device is behind" from "the device ignored us".
-pub(crate) const CONTROL_GATE: Duration = Duration::from_secs(60);
-
-/// The most rows one [`PresenceView`] carries.
-///
-/// The registry itself has no cap - it holds whatever channels are live - so the view is what
-/// defines the bound a page reads in one answer. A larger fleet sets `truncated` instead of
-/// growing the answer without limit or dropping rows silently.
-pub(crate) const MAX_PRESENCE_ROWS: usize = 1024;
-
-/// One device's presence as its workspace reads it.
-///
-/// Every field is an observed fact or an honest absence: `online` is the workspace-owned channel's
-/// frame inside [`PRESENCE_WINDOW`], `services` is empty unless it is online, and a moment the
-/// console never saw is `None` rather than a zero or the socket's open time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PresenceRow {
-    /// The device id.
-    pub(crate) id: String,
-    /// Whether this workspace owns the channel and a frame arrived inside the window.
-    pub(crate) online: bool,
-    /// When the console last saw a frame from it; it survives the channel, because it happened.
-    pub(crate) last_frame_ms: Option<u64>,
-    /// When the current silence started, from the audit's boundary pair, when one is attached.
-    pub(crate) last_left_ms: Option<u64>,
-    /// The names its live channel registered, sorted; empty unless `online`.
-    pub(crate) services: Vec<ServiceName>,
-    /// The epoch the device reported applying. Filled by C4-4; `None` until a device reports one.
-    #[allow(dead_code)] // Part of the v1 row shape; C4-4 writes and C4-6 reads it.
-    pub(crate) epoch: Option<u64>,
-    /// When that epoch was confirmed. Filled by C4-4; `None` until a device reports one.
-    #[allow(dead_code)] // Part of the v1 row shape; C4-4 writes and C4-6 reads it.
-    pub(crate) epoch_confirmed_at_ms: Option<u64>,
-}
-
-/// One workspace's bounded presence read: the authority's whole answer, in one shape.
-///
-/// The request that produces it carries no workspace and no device id - the workspace is the
-/// verified caller's - so there is nothing to widen and no id to probe another workspace with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PresenceView {
-    /// The window every `online` in this view was judged by.
-    #[allow(dead_code)] // Stated to the page by `/health`; kept so a row is self-describing.
-    pub(crate) window_ms: u64,
-    /// One row per device this workspace's channels know, sorted by id.
-    pub(crate) devices: Vec<PresenceRow>,
-    /// Whether more devices existed than [`MAX_PRESENCE_ROWS`], so rows were left out.
-    pub(crate) truncated: bool,
-}
-
-impl PresenceView {
-    /// The row for `id`, when this workspace's view carries one.
-    ///
-    /// A missing row is the same answer for a device that never connected, one owned by another
-    /// workspace, and one cut by the bound: the view never distinguishes them.
-    pub(crate) fn row(&self, id: &str) -> Option<&PresenceRow> {
-        self.devices
-            .binary_search_by(|row| row.id.as_str().cmp(id))
-            .ok()
-            .map(|index| &self.devices[index])
-    }
-
-    /// Attach the audit's open silences: the one presence-adjacent fact the channel registry does
-    /// not keep in memory, read from the same fleet window the fleet answer already loads.
-    pub(crate) fn with_last_lefts(mut self, last_lefts: &HashMap<String, u64>) -> Self {
-        for row in &mut self.devices {
-            row.last_left_ms = last_lefts.get(&row.id).copied();
-        }
-        self
-    }
-}
+pub(crate) use presence::{MAX_PRESENCE_ROWS, PRESENCE_WINDOW};
+// Kept at this path for the presence tests and the `presence_view_capped` doc, which are its
+// only readers in this module; nothing in the lib build reads it directly.
+#[allow(unused_imports)]
+pub(crate) use presence::DEVICE_REPORT_INTERVAL;
 
 /// How long a request waits for a channel to exist before it is refused as retryable.
 pub(crate) const RECONNECT_WAIT: Duration = Duration::from_secs(2);
@@ -322,57 +237,6 @@ struct Live {
     /// The clock belongs to the channel, not the device: a replacement starts empty, because the
     /// old socket's last frame is not evidence that the new one is alive.
     last_frame_ms: Option<u64>,
-}
-
-/// One epoch fact owed to a device: the newest signed control frame and when it was written.
-#[derive(Debug)]
-struct PendingControl {
-    epoch: u64,
-    frame: String,
-    /// When this fact first became owed. The gate is measured from here, not from the last retry:
-    /// a retry must not restart the clock that makes a stuck fact visible.
-    since_ms: u64,
-    /// When the console last put the frame on the device's queue, or tried and found it full.
-    last_sent_ms: u64,
-}
-
-/// One revocation snapshot owed to a device: the newest signed frame and when it was written.
-#[derive(Debug)]
-struct PendingRevocation {
-    epoch: u64,
-    frame: String,
-    /// When this fact first became owed; the stuck gate is measured from here.
-    since_ms: u64,
-    /// When the console last put the frame on the device's queue, or tried and found it full.
-    last_sent_ms: u64,
-}
-
-/// What each device has applied and what it is still owed.
-#[derive(Debug, Default)]
-struct ControlDelivery {
-    pending: HashMap<String, PendingControl>,
-    applied: HashMap<String, u64>,
-}
-
-/// What each device has applied of the revocation snapshot and what it is still owed.
-///
-/// A separate epoch from the grant epoch, and a separate ledger: revoking one peer must not
-/// invalidate every unrelated grant, and the two facts are acknowledged independently.
-#[derive(Debug, Default)]
-struct RevocationDelivery {
-    pending: HashMap<String, PendingRevocation>,
-    applied: HashMap<String, u64>,
-}
-
-/// Whether the epoch delivery obligation (acknowledgement and retry) is on.
-///
-/// On by default; `SUMMRISE_C4_CONTROL_ACK=0` is the documented rollback, leaving the console with
-/// the old best-effort single write. The device's status member stays additive and ignored.
-fn control_ack_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        !std::env::var_os("SUMMRISE_C4_CONTROL_ACK").is_some_and(|value| value == "0")
-    })
 }
 
 /// The requests waiting for an answer, keyed by the envelope id.
@@ -828,290 +692,6 @@ impl ChannelRegistry {
             .is_some_and(|caps| caps.iter().any(|name| name == cap))
     }
 
-    /// Record the control-state version a device advertised. An absence is an old device.
-    pub(crate) fn announce_control_state(&self, device_id: &str, version: u32) {
-        lock(&self.control_features).insert(device_id.to_owned(), version);
-    }
-
-    /// Whether this device asked for signed epoch facts.
-    pub(crate) fn supports_control(&self, device_id: &str) -> bool {
-        lock(&self.control_features)
-            .get(device_id)
-            .is_some_and(|version| *version >= 1)
-    }
-
-    /// Send one signed control frame to a device that advertised support. `false` means it is
-    /// offline or old; the ledger keeps the fact and the retry writes it again.
-    pub(crate) fn send_control(&self, device_id: &str, frame: String) -> bool {
-        if !self.supports_control(device_id) {
-            return false;
-        }
-        let live = lock(&self.live);
-        match live.get(device_id) {
-            Some(channel) => channel
-                .outbound
-                .try_send(Outbound::Control { frame })
-                .is_ok(),
-            None => false,
-        }
-    }
-
-    /// Record the epoch a device reported applying, and clear the fact it satisfies.
-    ///
-    /// The report is the acknowledgement. It is recorded exactly, not as a maximum: a restarted
-    /// device forgets its in-memory pin and reports lower, and the fact must then stay owed so the
-    /// console sends it again instead of trusting an epoch the device no longer holds.
-    pub(crate) fn record_applied_epoch(&self, device_id: &str, epoch: u64) {
-        let mut delivery = lock(&self.control);
-        delivery.applied.insert(device_id.to_owned(), epoch);
-        if delivery
-            .pending
-            .get(device_id)
-            .is_some_and(|pending| pending.epoch <= epoch)
-        {
-            delivery.pending.remove(device_id);
-        }
-    }
-
-    /// The epoch a device last reported applying, if it reported one.
-    // The observability slice (C4-6) reads this on /fleet; the ledger tests read it today.
-    #[allow(dead_code)]
-    pub(crate) fn applied_epoch(&self, device_id: &str) -> Option<u64> {
-        lock(&self.control).applied.get(device_id).copied()
-    }
-
-    /// How many epoch facts are still owed to a device.
-    pub(crate) fn control_pending(&self) -> usize {
-        lock(&self.control).pending.len()
-    }
-
-    /// How many owed facts have waited past [`CONTROL_GATE`]: visible, never silently dropped.
-    pub(crate) fn control_stuck(&self, now_ms: u64) -> usize {
-        let gate = CONTROL_GATE.as_millis() as u64;
-        lock(&self.control)
-            .pending
-            .values()
-            .filter(|pending| now_ms.saturating_sub(pending.since_ms) >= gate)
-            .count()
-    }
-
-    /// Owe a device the newest epoch fact, and write it now when the device can take it.
-    ///
-    /// The one path both a bump and a join take: a newer fact replaces an older one, the same fact
-    /// keeps its clock (a reconnect is not a new obligation), and a full queue keeps it pending
-    /// for [`Self::retry_pending_control`] instead of losing it.
-    pub(crate) fn offer_epoch(&self, device_id: &str, epoch: u64, frame: String) {
-        let now = (self.now)();
-        {
-            let mut delivery = lock(&self.control);
-            match delivery.pending.get(device_id) {
-                Some(pending) if pending.epoch == epoch => {}
-                Some(pending) if pending.epoch > epoch => return,
-                _ => {
-                    delivery.pending.insert(
-                        device_id.to_owned(),
-                        PendingControl {
-                            epoch,
-                            frame,
-                            since_ms: now,
-                            last_sent_ms: now,
-                        },
-                    );
-                }
-            }
-        }
-        self.send_pending_control(device_id, now);
-    }
-
-    /// Tell every device of `workspace` about `epoch`.
-    ///
-    /// Every bump site calls this one helper: the bump is the revocation and the broadcast is how
-    /// a connected device learns it inside the gate instead of at its next reconnect.
-    pub(crate) fn broadcast_epoch(&self, workspace: &WorkspaceId, epoch: u64, frame: String) {
-        let devices: Vec<String> = lock(&self.live).keys().cloned().collect();
-        for device_id in devices {
-            if self.owned_by(&device_id, workspace) {
-                self.offer_epoch(&device_id, epoch, frame.clone());
-            }
-        }
-    }
-
-    /// Whether `workspace` owns this device's channel. An unadmitted channel is this store's own.
-    fn owned_by(&self, device_id: &str, workspace: &WorkspaceId) -> bool {
-        match lock(&self.owners).get(device_id) {
-            Some(owner) => owner == workspace,
-            None => true,
-        }
-    }
-
-    /// Write a device's owed fact if it advertised control state; keep it otherwise.
-    fn send_pending_control(&self, device_id: &str, now_ms: u64) -> bool {
-        if !self.supports_control(device_id) {
-            return false;
-        }
-        let frame = {
-            let mut delivery = lock(&self.control);
-            let Some(pending) = delivery.pending.get_mut(device_id) else {
-                return false;
-            };
-            pending.last_sent_ms = now_ms;
-            pending.frame.clone()
-        };
-        self.send_control(device_id, frame)
-    }
-
-    /// Re-send every owed fact whose last write is a full [`CONTROL_RETRY_INTERVAL`] old.
-    ///
-    /// The one interval task calls it; a test calls it with an injected clock and never sleeps.
-    /// Answers how many facts it wrote again. `SUMMRISE_C4_CONTROL_ACK=0` is the rollback: no
-    /// retry, each fact written once as before.
-    pub(crate) fn retry_pending_control(&self, now_ms: u64) -> usize {
-        if !control_ack_enabled() {
-            return 0;
-        }
-        let interval = CONTROL_RETRY_INTERVAL.as_millis() as u64;
-        let due: Vec<String> = lock(&self.control)
-            .pending
-            .iter()
-            .filter(|(_, pending)| now_ms.saturating_sub(pending.last_sent_ms) >= interval)
-            .map(|(device_id, _)| device_id.clone())
-            .collect();
-        let mut sent = 0;
-        for device_id in due {
-            if self.online(&device_id) && self.send_pending_control(&device_id, now_ms) {
-                sent += 1;
-            }
-        }
-        sent
-    }
-
-    /// Record the revocation version a device advertised. An absence is an old device.
-    pub(crate) fn announce_revocations(&self, device_id: &str, version: u32) {
-        lock(&self.revocation_features).insert(device_id.to_owned(), version);
-    }
-
-    /// Whether this device asked for signed revocation snapshots.
-    pub(crate) fn supports_revocations(&self, device_id: &str) -> bool {
-        lock(&self.revocation_features)
-            .get(device_id)
-            .is_some_and(|version| *version >= 1)
-    }
-
-    /// Send one signed revocation frame to a device that advertised support. `false` means it is
-    /// offline or old; the ledger keeps the fact and the retry writes it again.
-    pub(crate) fn send_revocation(&self, device_id: &str, frame: String) -> bool {
-        if !self.supports_revocations(device_id) {
-            return false;
-        }
-        let live = lock(&self.live);
-        match live.get(device_id) {
-            Some(channel) => channel
-                .outbound
-                .try_send(Outbound::Control { frame })
-                .is_ok(),
-            None => false,
-        }
-    }
-
-    /// Record the revocation epoch a device reported applying, and clear the fact it satisfies.
-    pub(crate) fn record_applied_revocation_epoch(&self, device_id: &str, epoch: u64) {
-        let mut delivery = lock(&self.revocation);
-        delivery.applied.insert(device_id.to_owned(), epoch);
-        if delivery
-            .pending
-            .get(device_id)
-            .is_some_and(|pending| pending.epoch <= epoch)
-        {
-            delivery.pending.remove(device_id);
-        }
-    }
-
-    /// How many revocation snapshots are still owed to a device.
-    pub(crate) fn revocation_pending(&self) -> usize {
-        lock(&self.revocation).pending.len()
-    }
-
-    /// How many owed snapshots have waited past [`CONTROL_GATE`]: visible, never silently dropped.
-    pub(crate) fn revocation_stuck(&self, now_ms: u64) -> usize {
-        let gate = CONTROL_GATE.as_millis() as u64;
-        lock(&self.revocation)
-            .pending
-            .values()
-            .filter(|pending| now_ms.saturating_sub(pending.since_ms) >= gate)
-            .count()
-    }
-
-    /// Owe a device the newest revocation snapshot, and write it now when the device can take it.
-    pub(crate) fn offer_revocation(&self, device_id: &str, epoch: u64, frame: String) {
-        let now = (self.now)();
-        {
-            let mut delivery = lock(&self.revocation);
-            match delivery.pending.get(device_id) {
-                Some(pending) if pending.epoch == epoch => {}
-                Some(pending) if pending.epoch > epoch => return,
-                _ => {
-                    delivery.pending.insert(
-                        device_id.to_owned(),
-                        PendingRevocation {
-                            epoch,
-                            frame,
-                            since_ms: now,
-                            last_sent_ms: now,
-                        },
-                    );
-                }
-            }
-        }
-        self.send_pending_revocation(device_id, now);
-    }
-
-    /// Tell every device of `workspace` about `epoch`.
-    pub(crate) fn broadcast_revocation(&self, workspace: &WorkspaceId, epoch: u64, frame: String) {
-        let devices: Vec<String> = lock(&self.live).keys().cloned().collect();
-        for device_id in devices {
-            if self.owned_by(&device_id, workspace) {
-                self.offer_revocation(&device_id, epoch, frame.clone());
-            }
-        }
-    }
-
-    /// Write a device's owed snapshot if it advertised support; keep it otherwise.
-    fn send_pending_revocation(&self, device_id: &str, now_ms: u64) -> bool {
-        if !self.supports_revocations(device_id) {
-            return false;
-        }
-        let frame = {
-            let mut delivery = lock(&self.revocation);
-            let Some(pending) = delivery.pending.get_mut(device_id) else {
-                return false;
-            };
-            pending.last_sent_ms = now_ms;
-            pending.frame.clone()
-        };
-        self.send_revocation(device_id, frame)
-    }
-
-    /// Re-send every owed snapshot whose last write is a full [`CONTROL_RETRY_INTERVAL`] old.
-    pub(crate) fn retry_pending_revocations(&self, now_ms: u64) -> usize {
-        if !control_ack_enabled() {
-            return 0;
-        }
-        let interval = CONTROL_RETRY_INTERVAL.as_millis() as u64;
-        let due: Vec<String> = lock(&self.revocation)
-            .pending
-            .iter()
-            .filter(|(_, pending)| now_ms.saturating_sub(pending.last_sent_ms) >= interval)
-            .map(|(device_id, _)| device_id.clone())
-            .collect();
-        let mut sent = 0;
-        for device_id in due {
-            if self.online(&device_id) && self.send_pending_revocation(&device_id, now_ms) {
-                sent += 1;
-            }
-        }
-        sent
-    }
-
     /// Whether a frame arrived on the live channel within [`PRESENCE_WINDOW`].
     ///
     /// **A SOCKET IS A CONNECTION, NOT PRESENCE.** The console used to answer this by asking whether
@@ -1219,64 +799,6 @@ impl ChannelRegistry {
         lock(&self.directory).resolve_admitted(workspace, name, |device_id| {
             online.contains(device_id) && admits(device_id)
         })
-    }
-
-    /// One workspace's presence view: the fleet-wide read of the presence authority.
-    ///
-    /// Only channels this workspace owns are read, so a device of another workspace is absent
-    /// exactly like one that does not exist - never a row marked offline, which would confirm it
-    /// exists somewhere. A row's services are its online registration and nothing else: an offline
-    /// channel's directory row is dropped here, the same read-time rule [`Self::services`] and
-    /// [`Self::route_service`] apply. The answer is bounded by [`MAX_PRESENCE_ROWS`]; a larger
-    /// fleet says so with `truncated` rather than growing or silently dropping rows.
-    pub(crate) fn presence_view(&self, workspace: &WorkspaceId) -> PresenceView {
-        self.presence_view_capped(workspace, MAX_PRESENCE_ROWS)
-    }
-
-    /// [`Self::presence_view`] with the row bound injected, so a test proves the cut without
-    /// building a thousand channels.
-    fn presence_view_capped(&self, workspace: &WorkspaceId, cap: usize) -> PresenceView {
-        let window_ms = PRESENCE_WINDOW.as_millis() as u64;
-        // The owner map is the registry's device set: it is written at connect from the verified
-        // registry row and never from a frame. Sorted so the answer (and the cut) is deterministic.
-        let mut ids: Vec<String> = lock(&self.owners)
-            .iter()
-            .filter(|(_, owner)| *owner == workspace)
-            .map(|(device_id, _)| device_id.clone())
-            .collect();
-        ids.sort();
-        let truncated = ids.len() > cap;
-        ids.truncate(cap);
-
-        let mut devices = Vec::with_capacity(ids.len());
-        for device_id in ids {
-            // Re-read the owner: a reconnect may have moved the id to another workspace since the
-            // candidate list was taken, and then this workspace does not own its channel - so the
-            // id is left out of the answer entirely, never listed as this workspace's offline row.
-            if lock(&self.owners).get(&device_id) != Some(workspace) {
-                continue;
-            }
-            // The same authority [`Self::online_for`] is: the owner re-read above already left
-            // only this workspace's ids, and presence is the frame window on the live channel.
-            let online = self.online_for(workspace, &device_id);
-            // The one services read: online it is the registration, offline the stale row expires
-            // here. The id is already this workspace's, so the read cannot cross a workspace.
-            let services = self.services(workspace, &device_id);
-            devices.push(PresenceRow {
-                last_frame_ms: lock(&self.last_frames).get(&device_id).copied(),
-                last_left_ms: None,
-                id: device_id,
-                online,
-                services,
-                epoch: None,
-                epoch_confirmed_at_ms: None,
-            });
-        }
-        PresenceView {
-            window_ms,
-            devices,
-            truncated,
-        }
     }
 
     /// Record the services a frame from `generation`'s channel registered.
@@ -1529,7 +1051,7 @@ impl ChannelRegistry {
                                         // An old device can never apply one; do not count it
                                         // stuck for ever. A later join re-offers the epoch.
                                         None => {
-                                            lock(&self.control).pending.remove(&device_id);
+                                            lock(&self.control).forget_pending(&device_id);
                                         }
                                     }
                                     match frame.revocation_state {
@@ -1544,7 +1066,7 @@ impl ChannelRegistry {
                                         // An old device can never apply one; do not count it
                                         // stuck for ever. A later join re-offers the snapshot.
                                         None => {
-                                            lock(&self.revocation).pending.remove(&device_id);
+                                            lock(&self.revocation).forget_pending(&device_id);
                                         }
                                     }
                                 }
@@ -1881,11 +1403,7 @@ impl ChannelRegistry {
         lock(&self.last_frames).remove(device_id);
         // A revoked device is owed nothing and has applied nothing this registry still knows: the
         // next join offers the current epoch again, and the ledger keeps no entry per dead id.
-        {
-            let mut delivery = lock(&self.control);
-            delivery.pending.remove(device_id);
-            delivery.applied.remove(device_id);
-        }
+        lock(&self.control).forget(device_id);
     }
 
     /// Wait for a live channel and claim a waiter slot on it, or `None` when the bound expires.
@@ -2013,11 +1531,7 @@ impl ChannelRegistry {
             // An owed fact for a channel that is gone is not stuck, it is offline: the next join
             // offers the workspace's current epoch again. The applied record goes with the
             // registration that reported it, so the ledger does not grow one row per dead id.
-            {
-                let mut delivery = lock(&self.control);
-                delivery.pending.remove(device_id);
-                delivery.applied.remove(device_id);
-            }
+            lock(&self.control).forget(device_id);
             self.record_boundary(device_id, audit::DEVICE_LEFT, left_at)
                 .await;
         }
@@ -2434,6 +1948,7 @@ impl ChannelRegistry {
 
 #[cfg(test)]
 mod tests {
+    use super::control::{CONTROL_GATE, CONTROL_RETRY_INTERVAL};
     use super::*;
     use crate::grants::Grant;
 
