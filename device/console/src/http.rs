@@ -24,7 +24,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ed25519_dalek::{Signature, Signer, SigningKey};
+use ed25519_dalek::{Signature, SigningKey};
+#[cfg(test)]
+use ed25519_dalek::Signer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -62,10 +64,11 @@ use summrise_console_page::Page;
 use summrise_core::session_arg;
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
-    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceUri, UriScheme,
+    AssertionEnvelope, ServiceUri, UriScheme,
 };
 
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
+use c4::broadcast_epoch;
 use capture::remember_capture;
 use enrollment::{enroll, enroll_status};
 use fleet::{list_connections, remove_connection, rename_device, save_connection};
@@ -102,6 +105,8 @@ mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
+/// The C4 control fact on the wire (the signed epoch frame and its broadcast): `http/c4.rs`.
+mod c4;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
@@ -2604,44 +2609,6 @@ fn cookie_session(app: &Inner, headers: &HeaderMap) -> Option<Session> {
             constant_time_eq(&session.token_hash, &token_hash) && now < session.expires_at_ms
         })
         .cloned()
-}
-
-/// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
-///
-/// The workspace comes from the verified record, never the request; the signature is over the
-/// wire's canonical message with the grant key the devices already pin.
-fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<String> {
-    let mut control = ControlStateV1::new(workspace, epoch, (app.now)(), &"00".repeat(64)).ok()?;
-    let signature = app.grant_key.sign(control.canonical_message().as_bytes());
-    control.signature = crate::hex::encode(&signature.to_bytes());
-    serde_json::to_string(&ProtocolFrame {
-        id: 0,
-        mcp: None,
-        subscribe: None,
-        events: None,
-        unsubscribe: None,
-        grant: None,
-        token: None,
-        principal: None,
-        trace: None,
-        control: Some(control),
-        entry: None,
-        revocations: None,
-        entry_stream: None,
-        entry_stream_up: None,
-    })
-    .ok()
-}
-
-/// Tell every connected device about the workspace's new epoch.
-///
-/// Every bump site calls this right after it persists the bump: the bump is the revocation and the
-/// broadcast is how a connected device learns it inside the 60 s gate instead of at a reconnect.
-fn broadcast_epoch(app: &AppState, workspace_id: &str, epoch: u64) {
-    if let Some(frame) = signed_control_frame(app, workspace_id, epoch) {
-        app.channels
-            .broadcast_epoch(&app.workspace_id(), epoch, frame);
-    }
 }
 
 #[derive(Deserialize)]
