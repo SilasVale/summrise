@@ -534,20 +534,7 @@ pub(super) async fn proxy_reply(
         if tool.as_deref() == Some("runs.exec") {
             // The evidence object is the page's, not the audit's: a run with no arguments still
             // gets one so its exit facts have somewhere to live.
-            if let Some(run) = run_evidence(&reply) {
-                let evidence = evidence.get_or_insert_with(|| json!({}));
-                if let Some(object) = evidence.as_object_mut() {
-                    if let Some(output) = run.tail {
-                        object.insert("output".to_owned(), json!(output));
-                    }
-                    if let Some(exit_code) = run.exit_code {
-                        object.insert("exit_code".to_owned(), json!(exit_code));
-                    }
-                    if let Some(timed_out) = run.timed_out {
-                        object.insert("timed_out".to_owned(), json!(timed_out));
-                    }
-                }
-            }
+            merge_run_evidence(&reply, &mut evidence);
         }
         // A screenshot is evidence a row can open, not a data URL in an event: the image stays
         // in the console's memory, and the event names the path and the moment. A device answer
@@ -571,7 +558,7 @@ pub(super) async fn proxy_reply(
         // A successful poll of a screen read is the console redrawing what it already has.
         // It is neither an audit line nor a live event; a failed poll still writes its `poll`
         // line below, so the operator can find the machine's silence in the Activity Table.
-        let silent_poll = poll && ok && is_poll_read(tool.as_deref());
+        let silent_poll = poll_is_silent(poll, ok, tool.as_deref());
         if !silent_poll {
             app.publish_work(
                 poll,
