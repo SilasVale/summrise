@@ -1,6 +1,6 @@
-//! The browser-session door: one `POST` to the loopback control API the Electron host owns.
+//! The browser-session door: one `POST` to the loopback control API the legacy desktop host owned.
 //!
-//! **THE 9444 LISTENER IS NOT OURS.** It belongs to the running `SummriseDesktop`, which creates the
+//! **THE 9444 LISTENER IS NOT OURS.** It belonged to the retired Electron host, which created the
 //! real browser window through CDP. This module is the shell's client of that existing route — it
 //! opens no listener, adds no route and sends no token, because the API has none: its guard is the
 //! loopback bind plus the foreign-origin veto, and a native request that sends no `Origin` is exactly

@@ -1,7 +1,7 @@
 //! summrise-url-policy — the Electron shell's URL, origin and certificate policy, in Rust.
 //!
 //! Landing 6 of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It replaces
-//! `agent/summrise-desktop-electron/src/url-policy.ts` (222 lines, 11 cases in its `.mjs` suite) and
+//! `the retired Electron shell's url-policy.ts` (222 lines, 11 cases in its `.mjs` suite) and
 //! is loaded by the shell's main process as a **wasm module built with `wasm-pack --target nodejs`**.
 //!
 //! # Why wasm and not a napi addon
@@ -11,7 +11,7 @@
 //! in CI — so its correctness could only ever be discovered on the device, by the operator, after a
 //! release. wasm runs everywhere, which is the property that makes this port's own tests run at all:
 //! `cargo test -p summrise-url-policy` runs the 11 ported cases natively, and
-//! `agent/summrise-desktop-electron/test/url-policy-wasm.test.mjs` loads the COMMITTED artifact in
+//! `the retired Electron shell's url-policy-wasm Node suite` loads the COMMITTED artifact in
 //! Node and calls every export, so the shipped bytes are executed by a suite rather than only by
 //! Electron on Windows. The cost is the artifact itself, and it is paid explicitly: the glue and the
 //! `.wasm` are committed, named in `agent/summrise-agent-npm/required-in-tgz.txt` and in that

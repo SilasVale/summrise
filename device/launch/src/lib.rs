@@ -1494,8 +1494,8 @@ pub fn session_can_start_shell(state: u32) -> bool {
 }
 
 /// Which local surface `--start-shell` runs: the Rust shell, unconditionally. The Electron
-/// payload is no longer shipped or installed, and a stale `desktop\SummriseDesktop.exe` from an
-/// older install is deliberately ignored rather than resurrected — one shell per session, and
+/// payload is no longer shipped or installed, and a stale Electron payload from an older
+/// install is deliberately ignored rather than resurrected — one shell per session, and
 /// the surface that starts is the one this release carries. The helper start that follows it
 /// anchors to this shell process in the session (see the shell crate's helper role), so the
 /// creator here is only ever the launcher.

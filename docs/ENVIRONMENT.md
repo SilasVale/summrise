@@ -34,7 +34,7 @@ page is the story.
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_INSTALL` | `device/device/src/config.rs:428`; `device/device/src/main.rs:437`; `device/device/src/enroll.rs:771` | none: `--install` or this variable is required | path | The install root the launcher owns; an alternative to `--install` for the serving app and for the update-stage invocation. | operator | unset |
-| `SUMMRISE_DATA` | `device/device/src/config.rs:434`; `device/device/src/main.rs:709,797,836`; `device/device/src/enroll.rs:768`; `device/shell/src/port.rs:35`; `device/desktop-electron/src/device-port.js:24` | device: none, required; shell: `C:\ProgramData\Summrise`; desktop: `%ProgramData%\Summrise` | path | The data directory `state.json`, the token, the workspace, `console.json` and `device.port` live under; also the fallback for `--data` in the maintenance subcommands, and how the shell and desktop find the device. | operator | unset |
+| `SUMMRISE_DATA` | `device/device/src/config.rs:434`; `device/device/src/main.rs:709,797,836`; `device/device/src/enroll.rs:768`; `device/shell/src/port.rs:35` | device: none, required; shell: `C:\ProgramData\Summrise`; desktop: `%ProgramData%\Summrise` | path | The data directory `state.json`, the token, the workspace, `console.json` and `device.port` live under; also the fallback for `--data` in the maintenance subcommands, and how the shell finds the device. | operator | unset |
 | `SUMMRISE_PORT` | `device/device/src/config.rs:441`; `device/shell/src/port.rs:44`; `device/launch/src/win.rs:342` | `7737` | TCP port `0..=65535` for the device parser (0 = ephemeral bind); shell/desktop readers refuse 0 | The loopback HTTP port the device serves on (and the port the shell and launcher look for). | operator | unset |
 | `SUMMRISE_TOKEN_FILE` | `device/device/src/config.rs:447` | `<data>/token` | path | The file holding the device's bearer token. | operator | unset |
 | `SUMMRISE_FILES_ROOT` | `device/device/src/config.rs:452` | `<data>/workspace` | path | The sandbox root the files tools may read and write. | operator | unset |
@@ -121,12 +121,6 @@ authorizes anything: the device still makes the one admission decision and write
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_START_VISIBLE` | `device/desktop-electron/src/main.ts:115` | hidden until ready | `1` | Shows the desktop window when it is ready instead of leaving it hidden. | dev | unset |
-| `SUMMRISE_CUSTOM_CAPTION` | `device/desktop-electron/src/window-chrome.ts:35,44` | off | `1` | Forces the frameless custom-caption host window on Windows 11 (Windows 10 uses it anyway). | dev | unset |
-| `SUMMRISE_AGENT_PORT` | `device/desktop-electron/src/main.ts:151` | the agent's configured port | TCP port | Explicit override of the agent bind port (the legacy agent port). | dev | unset |
-| `SUMMRISE_DSH_PORT` | `device/desktop-electron/src/main.ts:491` | the URL policy's default | TCP port | Explicit override of the DSH port. | dev | unset |
-| `SUMMRISE_SHELL_EXE` | `device/desktop-electron/src/fallback-shell.ts:45` | the sibling `summrise-shell.exe` derivation | path to an existing executable | Explicit shell executable override for dev machines. | dev | unset |
-| `SUMMRISE_HELPER_DATA` | `device/desktop-electron/src/device-port.js:23` | `%ProgramData%\SummriseHelper` | path | The helper data root searched for the user-readable `device.port` (with `SUMMRISE_DATA` as the second root). | dev | unset |
 
 ## Build-time seams
 
@@ -146,7 +140,6 @@ binary's identity.
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_DESKTOP_SOURCE` | `scripts/publish-canary.bash:96` | unset: no Electron payload in the publish | directory with `SummriseDesktop.exe` | The desktop payload source for a publish. | operator | unset |
 | `SUMMRISE_BROWSER_SOURCE` | `scripts/publish-canary.bash:261` | unset: no browser pack source | directory | The browser pack source for a publish. | operator | unset |
 | `SUMMRISE_SIGN_PFX` | `scripts/publish-canary.bash:108` | empty: unsigned | path | The signing certificate for the publish. | operator | unset |
 | `SUMMRISE_SIGN_PASSWORD` | `scripts/publish-canary.bash:109` | empty | password | The signing certificate's password. Secret. | operator | unset |

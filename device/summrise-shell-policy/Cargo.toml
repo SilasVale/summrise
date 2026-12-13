@@ -2,7 +2,7 @@
 name = "summrise-shell-policy"
 version.workspace = true
 edition = "2021"
-description = "The Electron shell's remaining decisions — boot/auth, the native menu, browser-session and embedded-view policy, the loopback control server's routing, the agent-lifecycle watchdog and the tray's formats — ported out of agent/summrise-desktop-electron/src/main.ts. The URL/origin/certificate half is agent/summrise-url-policy (landing 6a); the two crates are siblings that do NOT depend on each other, and the reason is in the comment below."
+description = "The Electron shell's remaining decisions — boot/auth, the native menu, browser-session and embedded-view policy, the loopback control server's routing, the agent-lifecycle watchdog and the tray's formats — ported out of the retired Electron shell's main.ts. The URL/origin/certificate half is agent/summrise-url-policy (landing 6a); the two crates are siblings that do NOT depend on each other, and the reason is in the comment below."
 
 # `cdylib` is what wasm-pack emits; `rlib` is what `cargo test -p summrise-shell-policy` links against, so
 # the SAME source is both the shipped artifact and the thing the ported cases run against — the arrangement

@@ -825,7 +825,7 @@ async fn health(State(app): State<AppState>) -> Response {
 
 /// The document the tray was written against.
 ///
-/// The desktop polls this path every 30 s (`device/desktop-electron/src/main.ts:878`) and hands the
+/// The desktop tray polls this path every 30 s and hands the
 /// raw body to the shell policy's `refreshTrayHealth`, so the shape here is that policy's contract,
 /// not this file's taste: `release`, `uptime_secs` and `live_sessions` are read by its committed
 /// wasm, and the identity fields `Health` already publishes are kept so one document describes the
@@ -10837,7 +10837,7 @@ mod tests {
 
     // ── /api/status: the document the desktop tray's poll parses ────────────────────────────────────
     //
-    // The tray (`device/desktop-electron/src/main.ts:878`) fetches this path every 30 s and hands the
+    // The tray fetches this path every 30 s and hands the
     // raw body to the shell policy's `refreshTrayHealth`. The field names are the policy's, not this
     // file's taste: `release`, `uptime_secs`, `live_sessions` are what its committed wasm reads
     // (`test/shell-policy-wasm.test.mjs` pins the same literal from the JavaScript side).

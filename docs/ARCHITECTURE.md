@@ -198,7 +198,6 @@ device/
   winsys/            the Windows calls safe crates cannot make
   activity-contract/ versioned activity schemas and fixtures (data, not a crate)
   run-limits/        the run-limit contract data
-  desktop-electron/  the legacy Electron local surface (tray, window, menu, browser host)
   installer/         the Windows installer (NSIS)
 examples/
   plugins/hello/     the reference plugin: an MCP server in one PowerShell file

@@ -28,8 +28,7 @@ the console page the other end is the `console-web` job, including its real-brow
 
 **PREFER RUST.** The runtime is Rust (`device/` workspace); a change that adds another language needs
 a reason, not a habit. The deliberate exceptions are the console page (`device/console/web`, React/TypeScript),
-the landing checks (`landing/`), the gate/tooling scripts (`scripts/*.mjs`, `tools/playwright`) and the
-optional Electron shell (`device/desktop-electron/`).
+the landing checks (`landing/`) and the gate/tooling scripts (`scripts/*.mjs`, `tools/playwright`).
 
 **WINDOWS IS THE TARGET.** The lifecycle suite runs on `windows-latest` only (the `device-windows` job
 in `.github/workflows/ci.yml`). `cargo xwin check --workspace --target x86_64-pc-windows-msvc` is the

@@ -2,7 +2,7 @@
 name = "summrise-url-policy"
 version.workspace = true
 edition = "2021"
-description = "The Electron shell's URL/origin/certificate policy, ported out of agent/summrise-desktop-electron/src/url-policy.ts. Built to wasm with `wasm-pack --target nodejs` and required by the shell's main process; the shell's CDP host stays TypeScript (landing 6)."
+description = "The Electron shell's URL/origin/certificate policy, ported out of the retired Electron shell's url-policy.ts. Built to wasm with `wasm-pack --target nodejs` and required by the shell's main process; the shell's CDP host stays TypeScript (landing 6)."
 
 # `cdylib` is what wasm-pack emits; `rlib` is what `cargo test -p summrise-url-policy` links against, so
 # the SAME source is both the shipped artifact and the thing the ported cases run against. A crate that

@@ -919,13 +919,11 @@ mod fixture {
             let mut process_indices = Vec::new();
             let mut identities = serde_json::Map::new();
             for logical in [
-                "SummriseDesktop.exe",
                 "summrise-helper.exe",
                 "summrise-device.exe",
                 "summrise-launch.exe",
             ] {
-                if (logical == "SummriseDesktop.exe" && !case.layout.desktop_present())
-                    || (logical == "summrise-helper.exe" && !case.layout.helper_present())
+                if (logical == "summrise-helper.exe" && !case.layout.helper_present())
                     // The cleanup-only uninstaller owns Desktop/helper, not service runtime.
                     || ((case.operation == "delete" || !case.service)
                         && matches!(logical, "summrise-device.exe" | "summrise-launch.exe"))
@@ -1304,7 +1302,6 @@ mod fixture {
             return Ok(());
         }
         let logical = [
-            "SummriseDesktop.exe",
             "summrise-helper.exe",
             "summrise-device.exe",
             "summrise-launch.exe",
@@ -1344,9 +1341,7 @@ mod fixture {
         }
         if let Some(handle) = owned_handle(record, &root)? {
             if command.contains("taskkill") {
-                if state["failure"] != "refuse"
-                    || !matches!(logical, "summrise-helper.exe" | "SummriseDesktop.exe")
-                {
+                if state["failure"] != "refuse" || logical != "summrise-helper.exe" {
                     // SAFETY: `handle` is from `owned_handle` (identity-verified before return) and still open; on the success path it is waited on below and closed at the end of this block.
                     check(
                         unsafe { TerminateProcess(handle, 0) } != 0,

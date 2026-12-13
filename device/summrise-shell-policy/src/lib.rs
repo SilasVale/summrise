@@ -1,7 +1,7 @@
 //! summrise-shell-policy — the Electron shell's remaining DECISIONS, in Rust.
 //!
 //! Landing 6b of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It replaces the
-//! decisions of `agent/summrise-desktop-electron/src/main.ts` (1,468 lines) and is loaded by the shell's
+//! decisions of `the retired Electron shell's main.ts` (1,468 lines) and is loaded by the shell's
 //! main process as a **wasm module built with `wasm-pack --target nodejs`**, exactly as its sibling
 //! `agent/summrise-url-policy` (landing 6a) is.
 //!

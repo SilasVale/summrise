@@ -3,12 +3,12 @@
 //! **WHERE THEY COME FROM, EXACTLY.** Two JavaScript files carried the shell's decision tests and both
 //! SURVIVE this landing, because what remains in them is not a decision:
 //!
-//! * `agent/summrise-desktop-electron/test/ipc-door.test.mjs` (145 lines, 3 cases) — two of its cases are
+//! * `the retired Electron shell's test/ipc-door.test.mjs` (145 lines, 3 cases) — two of its cases are
 //!   pure CALL-SITE COUNTS over `main.ts`'s own text (`ipcMain.handle` exactly once, `sanitizeBrowserUrl`
 //!   exactly once, `loadTarget` used at least four times) and one asserts the channels the preload
 //!   invokes equal the channels the door registers. Those are properties of the ELECTRON HOST: they can
 //!   only be checked by reading `main.ts`, they compute nothing, and no Rust can hold them.
-//! * `agent/summrise-desktop-electron/test/embedded-bridge.test.mjs` (73 lines, 2 cases) — the preload's
+//! * `the retired Electron shell's test/embedded-bridge.test.mjs` (73 lines, 2 cases) — the preload's
 //!   exposed member names against the panel's fixture, and that three subscribing members return an
 //!   unsubscribe function. Same class: `contextBridge` name and shape pins on the host's side of an
 //!   Electron boundary.
