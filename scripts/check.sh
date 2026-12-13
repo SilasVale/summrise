@@ -11,11 +11,19 @@
 # `device-windows` job, and `--windows` proves that half compiles rather than that it passes.
 # NOT replayed here, so a green local run is not the whole `device` job: that job's multi-line
 # `run: |` blocks (console-logic fmt+test, the real-sshd forward proof, the panel layout gate)
-# are CI-only, as are the steps' `env:` blocks (a replayed step whose CI step declares env vars
-# runs here without them); so are the workflow's other jobs (`console-web`, `landing`, the
-# provisional `device-macos`, and `device-windows` beyond the `--windows` compile check). The two
+# are CI-only; so are the workflow's other jobs (`console-web`, `landing`, the provisional
+# `device-macos`, and `device-windows` beyond the `--windows` compile check). The two
 # wasm-freshness gates near the end of this script are the reverse: local-only, and intentionally
 # not CI steps (see below).
+#
+# STEP ENV IS CARRIED when it resolves locally: `github.workspace` becomes this checkout,
+# `runner.temp` a fresh temp dir (created per run, its path printed below), and a
+# `<root>/device/target/...` path is relocated to cargo's target directory when this host's
+# cargo config sends build artifacts elsewhere. A step whose env still does not resolve
+# (secrets or other `github.*` expressions, or the release-bundle signer that will not build)
+# is SKIPPED LOUDLY (skip-if-missing, the verify-linux-unit precedent), never run
+# half-configured. The signer choice under `--fast` (where the cargo test step that normally
+# builds it is skipped) is BUILD, not skip: the release-bundle step runs for real.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -47,38 +55,143 @@ fi
 
 # The `device` job only: from its `  device:` header to the next job header. Its steps name their
 # workspace by `--manifest-path`, which is what lets them run here unchanged. Every single-line
-# `run:` value in that job is replayed, in CI's own order; a multi-line `run: |` block shows up
-# here as a bare `|` and is filtered out (the header's NOT-replayed note names those blocks).
+# `run:` value in that job is replayed, in CI's own order, together with the `env:` block that
+# precedes it in the same step; a multi-line `run: |` block is filtered out (the header's
+# NOT-replayed note names those blocks). Each enumerated line is `<command>\t<env pairs joined
+# by \037>`; env values here are simple scalars (paths, numbers), which the awk below assumes.
 job="$(awk '/^  device:/{inside=1; next} /^  [a-z][a-z0-9-]*:/{inside=0} inside' "$workflow")"
-mapfile -t commands < <(
-    printf '%s\n' "$job" |
-        sed -n 's/^        run: //p' |
-        grep -vx '|'
+mapfile -t step_lines < <(
+    printf '%s\n' "$job" | awk '
+        /^      - / { n = 0; inenv = 0; delete envs }
+        /^        env:/ { inenv = 1; next }
+        inenv && /^          [A-Za-z_][A-Za-z0-9_]*:/ {
+            line = $0; sub(/^ +/, "", line)
+            key = line; sub(/:.*/, "", key)
+            val = line; sub(/^[^:]*:[ ]*/, "", val)
+            sub(/^"/, "", val); sub(/"$/, "", val)
+            envs[++n] = key "=" val
+            next
+        }
+        /^        run:/ {
+            inenv = 0
+            cmd = $0; sub(/^        run: */, "", cmd)
+            if (cmd != "|") {
+                out = cmd
+                for (i = 1; i <= n; i++) out = out (i > 1 ? "\037" : "\t") envs[i]
+                print out
+            }
+        }'
 )
 
-if [[ ${#commands[@]} -eq 0 ]]; then
+if [[ ${#step_lines[@]} -eq 0 ]]; then
     echo "check: no single-line run steps found in $workflow's device job" >&2
     exit 2
 fi
 
-for command in "${commands[@]}"; do
+repo_root="$PWD"
+check_tmp="$(mktemp -d)"
+echo "check: replay temp dir $check_tmp (runner.temp stand-in; env paths under it are created)"
+cargo_target_dir=""
+cargo_target_resolved=0
+signer_build_tried=0
+
+# Resolve one env value for local replay. Echoes the resolved value on stdout; returns 1 (and
+# sets `unresolved`) when the value carries an expression this host cannot resolve.
+resolve_env() {
+    local value="$1"
+    value="$(printf '%s' "$value" | sed \
+        -e "s|\${{[[:space:]]*github\.workspace[[:space:]]*}}|$repo_root|g" \
+        -e "s|\${{[[:space:]]*runner\.temp[[:space:]]*}}|$check_tmp|g" \
+        -e "s|\\\$GITHUB_WORKSPACE|$repo_root|g" \
+        -e "s|\\\${GITHUB_WORKSPACE}|$repo_root|g" \
+        -e "s|\\\$RUNNER_TEMP|$check_tmp|g" \
+        -e "s|\\\${RUNNER_TEMP}|$check_tmp|g")"
+    case "$value" in
+        *'${{'*) unresolved="$value"; return 1 ;;
+    esac
+    # A `<root>/device/target/...` path only exists locally when this host's cargo writes there;
+    # relocate it to cargo's target directory (where the artifact actually is) when it does.
+    if [[ "$value" == "$repo_root/device/target/"* ]]; then
+        if (( ! cargo_target_resolved )); then
+            cargo_target_resolved=1
+            cargo_target_dir="$(cargo metadata --manifest-path device/Cargo.toml --no-deps --format-version 1 2>/dev/null |
+                sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+        fi
+        if [[ -n "$cargo_target_dir" && "$cargo_target_dir" != "$repo_root/device/target" ]]; then
+            local cand="$cargo_target_dir/${value#"$repo_root/device/target"/}"
+            [[ -e "$cand" ]] && value="$cand"
+        fi
+    fi
+    printf '%s' "$value"
+}
+
+for step_line in "${step_lines[@]}"; do
+    command="${step_line%%$'\t'*}"
+    envspec=""
+    [[ "$step_line" == *$'\t'* ]] && envspec="${step_line#*$'\t'}"
+
     if ((fast)) && [[ "$command" == cargo\ test* ]]; then
         echo "== skipped (--fast): $command"
-        continue
-    fi
-    if ((fast)) && [[ "$command" == ./scripts/verify-linux-unit.sh ]]; then
-        echo "== $command (skip-if-missing under --fast)"
-        ( export VERIFY_LINUX_UNIT_SKIP_IF_MISSING=1; eval "$command" )
         continue
     fi
     if ((fast)) && [[ "$command" == ./scripts/*smoke* || "$command" == ./scripts/device-unix-smoke.sh ]]; then
         echo "== skipped (--fast): $command"
         continue
     fi
-    echo "== $command"
+
+    step_env=()
+    step_announced=""
+    if ((fast)) && [[ "$command" == ./scripts/verify-linux-unit.sh ]]; then
+        echo "== $command (skip-if-missing under --fast)"
+        step_announced=1
+        step_env+=(VERIFY_LINUX_UNIT_SKIP_IF_MISSING=1)
+    fi
+
+    unresolved=""
+    if [[ -n "$envspec" ]]; then
+        IFS=$'\037' read -ra pairs <<< "$envspec"
+        for kv in "${pairs[@]}"; do
+            key="${kv%%=*}"
+            value=""
+            resolved="$(resolve_env "${kv#*=}")" || { unresolved="$key (from ${kv#*=})"; break; }
+            # The release-bundle step's signer is normally built by the cargo test step; under
+            # --fast that step is skipped, so build the signer here instead of skipping (the
+            # header records this BUILD choice). One build per run, then re-resolve.
+            if [[ "$key" == SUMMRISE_RELEASE_TEST_SIGNER && ! -e "$resolved" ]]; then
+                if (( ! signer_build_tried )); then
+                    signer_build_tried=1
+                    echo "check: signer $resolved missing; building it so the release-bundle step can run:" >&2
+                    cargo build --manifest-path device/Cargo.toml -p summrise-release
+                fi
+                resolved="$(resolve_env "${kv#*=}")" || { unresolved="$key (from ${kv#*=})"; break; }
+                if [[ ! -e "$resolved" ]]; then
+                    unresolved="$key=$resolved (still missing after build)"
+                    break
+                fi
+            fi
+            # Output dirs under the replay temp dir (runner.temp substitutes) are created now.
+            [[ "$resolved" == "$check_tmp"* ]] && mkdir -p "$resolved"
+            # A single absolute path that does not exist on this host (CHROME=/usr/bin/google-chrome
+            # on a host whose Chrome lives elsewhere) is dropped loudly: the step resolves its own.
+            if [[ "$resolved" == /* && ! -e "$resolved" ]]; then
+                echo "check: note: dropping env $key=$resolved (no such path on this host)" >&2
+                continue
+            fi
+            step_env+=("$key=$resolved")
+        done
+    fi
+
+    if [[ -n "$unresolved" ]]; then
+        echo "check: SKIP (env does not resolve locally: $unresolved): $command" >&2
+        echo "== skipped (unresolvable env): $command"
+        continue
+    fi
+
+    [[ -z "$step_announced" ]] && echo "== $command"
     # The line is CI's own `run:` value, unquoted by the workflow parser; word splitting is exactly
-    # how GitHub's runner would hand it to the shell.
-    eval "$command"
+    # how GitHub's runner would hand it to the shell. It runs in a subshell with only this step's
+    # env exported, so one step's env never leaks into the next.
+    ( export "${step_env[@]}"; eval "$command" )
 done
 
 # THE POLICY WASM FRESHNESS GATES, DELIBERATELY LOCAL-ONLY. The two Electron policy crates ship
