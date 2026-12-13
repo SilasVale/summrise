@@ -176,6 +176,11 @@ export function epoch_line(view_json: string, now_ms: number, bound_ms?: number 
 export function epoch_number(epoch?: number | null): number | undefined;
 
 /**
+ * The fleet machine rows the console's window does not already hold, as a JSON array.
+ */
+export function fleet_contribution_json(console_json: string, rows_json: string): string;
+
+/**
  * The fleet's day sentence for a present day record, coverage clause already spelled.
  */
 export function format_calls_line(client_calls: number, failed: number, coverage: string): string;
@@ -393,6 +398,11 @@ export function merge_activity_report_json(audit_json: string, live_json: string
 export function merge_activity_window_json(audit_json: string, live_json: string, limit: number): string;
 
 /**
+ * The merged fleet window as a JSON array (unchanged length means nothing was appended).
+ */
+export function merge_fleet_rows_json(console_json: string, rows_json: string): string;
+
+/**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
  * the assertion must name it, and it must not already be expired.
  */
@@ -504,6 +514,31 @@ export function run_state_of_json(value_json?: string | null): string;
  * Fixed copy: no command, argument, path, secret, output body or invented exit code.
  */
 export function run_state_sentence(state: string): string;
+
+/**
+ * The wrong-door refusal for a parsed scheme at a door, as JSON (`null` when it is the right one).
+ */
+export function service_door_refusal_json(scheme: string, door: string): string;
+
+/**
+ * The canonical spelling: lowercase scheme, `://`, the authority as given.
+ */
+export function service_format_uri(scheme: string, name: string): string;
+
+/**
+ * The name a value resolves as as JSON: the bare name, the parsed authority, or `null`.
+ */
+export function service_name_of_json(value: string): string;
+
+/**
+ * Parse one device argument as JSON: `null`, `{"scheme","name"}` or a refusal object.
+ */
+export function service_parse_uri_json(value: string): string;
+
+/**
+ * One refusal as a sentence; `error_json` is the refusal object and `door` the door it was at.
+ */
+export function service_uri_sentence(error_json: string, door: string): string;
 
 /**
  * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
@@ -699,6 +734,7 @@ export interface InitOutput {
     readonly epoch_duration_text: (a: number, b: number) => [number, number];
     readonly epoch_line: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly epoch_number: (a: number, b: number) => [number, number];
+    readonly fleet_contribution_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_calls_line: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_clock_time: (a: number, b: number) => [number, number];
     readonly format_clock_time_seconds: (a: number, b: number, c: number) => [number, number];
@@ -741,6 +777,7 @@ export interface InitOutput {
     readonly match_clause_json: (a: number, b: number) => [number, number];
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly merge_fleet_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;
@@ -760,6 +797,11 @@ export interface InitOutput {
     readonly run_state_chip: (a: number, b: number) => [number, number];
     readonly run_state_of_json: (a: number, b: number) => [number, number];
     readonly run_state_sentence: (a: number, b: number) => [number, number];
+    readonly service_door_refusal_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly service_format_uri: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly service_name_of_json: (a: number, b: number) => [number, number];
+    readonly service_parse_uri_json: (a: number, b: number) => [number, number];
+    readonly service_uri_sentence: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_actor_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_derive_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
     readonly session_activity_holder_label_json: (a: number, b: number, c: number, d: number) => [number, number];
