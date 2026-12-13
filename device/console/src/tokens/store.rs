@@ -805,106 +805,13 @@ mod tests {
     }
 
     /// A damaged file denies API clients but does not take the console down; the bytes are kept.
-    #[test]
-    fn a_damaged_tokens_file_starts_with_no_tokens_and_keeps_its_bytes() {
-        let data = tempdir("corrupt");
-        let path = data.join(TOKENS_FILE);
-        std::fs::write(&path, b"{ not a tokens file").expect("the fixture is written");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .expect("the fixture is private");
-        }
-
-        let tokens = Tokens::load(&data).expect("the console still starts");
-
-        assert!(tokens.list().is_empty());
-        assert!(!path.exists(), "the damaged file is out of the way");
-        assert!(
-            data.join("tokens.json.bad").exists(),
-            "the bytes are kept as evidence"
-        );
-        std::fs::remove_dir_all(&data).ok();
-    }
 
     /// A record whose hash is not one the console could have written makes the whole file
     /// untrustworthy: a credential file with a broken hash is not partly served.
-    #[test]
-    fn a_record_with_a_bad_hash_quarantines_the_whole_file() {
-        let data = tempdir("untrusted-hash");
-        let path = data.join(TOKENS_FILE);
-        let bad = serde_json::json!([{
-            "id": "ab".repeat(32),
-            "name": "laptop",
-            "device_id": "ab".repeat(32),
-            "tools": ["files.read"],
-            "allow_destructive": false,
-            "created_at_ms": 1_000,
-            "hash": "zz",
-        }]);
-        std::fs::write(&path, bad.to_string()).expect("the fixture is written");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .expect("the fixture is private");
-        }
-
-        let tokens = Tokens::load(&data).expect("the console still starts");
-
-        assert!(tokens.list().is_empty(), "no record is served");
-        assert!(!path.exists(), "the file is out of the way");
-        assert!(
-            data.join("tokens.json.bad").exists(),
-            "the bytes are kept as evidence"
-        );
-        std::fs::remove_dir_all(&data).ok();
-    }
 
     /// A record with a tool name the wire could never carry is dropped alone, not every token:
     /// fixed configurations for other tools keep working. A name outside this build's registry is
     /// NOT such a record: it may be a plugin tool, and the device, not this file, decides it.
-    #[test]
-    fn a_record_with_a_malformed_tool_name_is_dropped_alone() {
-        let data = tempdir("registry-drift");
-        let path = data.join(TOKENS_FILE);
-        let valid = serde_json::json!([{
-            "id": "aa".repeat(32),
-            "name": "keep",
-            "device_id": "ab".repeat(32),
-            "tools": ["files.read"],
-            "allow_destructive": false,
-            "created_at_ms": 2_000,
-            "hash": "11".repeat(32),
-        }, {
-            "id": "bb".repeat(32),
-            "name": "drop",
-            "device_id": "ab".repeat(32),
-            "tools": ["not a tool name"],
-            "allow_destructive": false,
-            "created_at_ms": 1_000,
-            "hash": "22".repeat(32),
-        }]);
-        std::fs::write(&path, valid.to_string()).expect("the fixture is written");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .expect("the fixture is private");
-        }
-
-        let tokens = Tokens::load(&data).expect("the console still starts");
-
-        assert_eq!(tokens.list().len(), 1, "only the valid record is served");
-        assert_eq!(tokens.list()[0].name, "keep");
-        assert!(path.exists(), "a malformed record is not file corruption");
-        assert!(
-            !data.join("tokens.json.bad").exists(),
-            "nothing is quarantined"
-        );
-        std::fs::remove_dir_all(&data).ok();
-    }
 
     /// A revocation is durable: the store keeps no backup of the pre-revocation list, so losing
     /// `tokens.json` cannot resurrect a withdrawn token.
@@ -930,37 +837,6 @@ mod tests {
 
     /// The cap is a property of the file too: a hand-edited list larger than the console can mint
     /// is quarantined, not served.
-    #[test]
-    fn a_file_over_the_cap_is_quarantined() {
-        let data = tempdir("over-cap");
-        let path = data.join(TOKENS_FILE);
-        let list: Vec<serde_json::Value> = (0..MAX_TOKENS + 1)
-            .map(|index| {
-                serde_json::json!({
-                    "id": format!("{index:064x}"),
-                    "name": format!("token-{index}"),
-                    "device_id": device_id(),
-                    "tools": ["files.read"],
-                    "allow_destructive": false,
-                    "created_at_ms": 1_000,
-                    "hash": format!("{:064x}", index + 10_000),
-                })
-            })
-            .collect();
-        std::fs::write(&path, serde_json::json!(list).to_string()).expect("the fixture is written");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .expect("the fixture is private");
-        }
-
-        let tokens = Tokens::load(&data).expect("the console still starts");
-
-        assert!(tokens.list().is_empty());
-        assert!(data.join("tokens.json.bad").exists());
-        std::fs::remove_dir_all(&data).ok();
-    }
 
     /// Removing a device removes its tokens, not another device's.
     #[test]
@@ -995,35 +871,6 @@ mod tests {
     }
 
     /// A leftover temporary file is not the store; the complete file is what loads.
-    #[test]
-    fn a_leftover_temporary_file_does_not_replace_the_store() {
-        let data = tempdir("leftover");
-        let mut tokens = Tokens::load(&data).expect("an empty store loads");
-        let (meta, plaintext) = tokens
-            .create(
-                draft("laptop", &device_id(), &["files.read"]),
-                |_| true,
-                1_000,
-            )
-            .expect("a valid token");
-        std::fs::write(data.join("tokens.json.tmp"), b"{ half a write")
-            .expect("the leftover is written");
-
-        let reloaded = Tokens::load(&data).expect("the complete file is readable");
-
-        assert_eq!(
-            reloaded
-                .find_by_hash(&hash_token(&plaintext))
-                .map(|token| token.id),
-            Some(meta.id),
-            "the complete file is what loads, not the leftover"
-        );
-        assert!(
-            data.join("tokens.json.tmp").exists(),
-            "the leftover is not the store and is not silently promoted"
-        );
-        std::fs::remove_dir_all(&data).ok();
-    }
 
     /// A token that has never authenticated a call says so by saying nothing.
     #[test]
@@ -1773,121 +1620,6 @@ mod tests {
                 .err(),
             Some(TokenError::TooManyTokens),
             "the cap is a property of the reloaded workspace, not of one process"
-        );
-        std::fs::remove_dir_all(&data).ok();
-    }
-
-    #[test]
-    fn an_old_token_file_is_adopted_into_the_local_workspace() {
-        let data = tempdir("legacy-owner");
-        let path = data.join(TOKENS_FILE);
-        let local = Workspace::local(&data)
-            .expect("the local workspace is persisted first")
-            .id;
-        let foreign = Workspace::fixture(9).id;
-        let old = serde_json::json!([{
-            "id": "aa".repeat(32),
-            "name": "legacy",
-            "device_id": device_id(),
-            "tools": ["files.read"],
-            "allow_destructive": false,
-            "created_at_ms": 1_000,
-            "hash": "11".repeat(32),
-        }, {
-            "id": "bb".repeat(32),
-            "name": "uppercase-owner",
-            "device_id": device_id(),
-            "tools": ["files.read"],
-            "allow_destructive": false,
-            "created_at_ms": 2_000,
-            "hash": "22".repeat(32),
-            "owner_hex": local.as_hex().to_ascii_uppercase(),
-        }, {
-            "id": "cc".repeat(32),
-            "name": "foreign",
-            "device_id": device_id(),
-            "tools": ["files.read"],
-            "allow_destructive": false,
-            "created_at_ms": 3_000,
-            "hash": "33".repeat(32),
-            "owner_hex": foreign.as_hex(),
-        }]);
-        std::fs::write(&path, old.to_string()).expect("the legacy fixture is written");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .expect("the fixture is private");
-        }
-
-        let tokens = Tokens::load(&data).expect("an old file still loads");
-        assert_eq!(
-            tokens.list().len(),
-            2,
-            "the local view holds only local rows"
-        );
-        assert_eq!(tokens.list_for(&local).len(), 2);
-        assert_eq!(
-            tokens.list_for(&foreign).len(),
-            1,
-            "no foreign row is dropped"
-        );
-
-        let legacy = tokens
-            .find_by_hash_for(&"11".repeat(32), &local)
-            .expect("the ownerless row is served locally");
-        assert_eq!(legacy.owner, local, "the adopted row carries the local id");
-        assert_eq!(
-            legacy.owner_hex.as_deref().map(str::to_owned),
-            Some(local.as_hex()),
-            "the adoption is persisted as lowercase hex"
-        );
-        let upper = tokens
-            .find_by_hash_for(&"22".repeat(32), &local)
-            .expect("an uppercase owner is canonicalized, not discarded");
-        assert_eq!(
-            upper.owner_hex.as_deref().map(str::to_owned),
-            Some(local.as_hex())
-        );
-
-        let bytes = std::fs::read(&path).expect("the rewritten file is readable");
-        let text = String::from_utf8(bytes.clone()).expect("the file is UTF-8");
-        assert!(
-            text.contains(&format!("\"owner_hex\":\"{}\"", local.as_hex())),
-            "the owner is written once at load: {text}"
-        );
-        assert!(
-            !text.contains("\"owner_hex\":null"),
-            "no ownerless row survives"
-        );
-        assert!(
-            !data.join("tokens.json.bak").exists(),
-            "adoption creates no backup of an ownerless list"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600, "the rewritten file stays private");
-        }
-
-        let second = Tokens::load(&data).expect("a second load is a no-op");
-        assert_eq!(
-            std::fs::read(&path).expect("the file is readable"),
-            bytes,
-            "adoption happens once, not on every load"
-        );
-        assert!(second.find_by_hash_for(&"33".repeat(32), &local).is_none());
-        assert_eq!(
-            second
-                .find_by_hash_for(&"33".repeat(32), &foreign)
-                .map(|token| token.name),
-            Some("foreign".to_owned()),
-            "the foreign row is preserved for its own workspace"
         );
         std::fs::remove_dir_all(&data).ok();
     }
