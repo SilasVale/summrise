@@ -13,8 +13,6 @@
 //! The Ops merge substrate (master §4.3) lives in [`merge`] and is re-exported here, so every
 //! `crate::activity::…` path over it still resolves.
 
-use serde_json::{json, Value};
-
 mod merge;
 
 // The merge substrate's paths stay `crate::activity::…`: the re-export is the public surface even
@@ -26,62 +24,16 @@ pub(crate) use merge::{
 
 mod sentence;
 
-pub(crate) use sentence::describe;
+pub(crate) use sentence::{describe, line_sentence};
 
 mod detail;
 
 pub(crate) use detail::detail;
 
-/// A human sentence for one stored audit line, when the event's arguments are no longer available.
-///
-/// The snapshot that opens the live stream comes from the audit file, which never carried bodies, so
-/// the sentence is the generic one for that kind. A live event always uses [`describe`] with the
-/// call's own arguments instead of this.
-pub(crate) fn line_sentence(line: &Value) -> String {
-    let kind = line.get("kind").and_then(Value::as_str).unwrap_or("event");
-    let tool = line.get("tool").and_then(Value::as_str);
-    let status = line.get("status").and_then(Value::as_u64).unwrap_or(0);
-    let failed = status >= 400;
-    match kind {
-        "mcp" => match tool {
-            // A stored line has no arguments, so it gets the template's own generic sentence — never
-            // the raw tool name, which is the index's language and not a person's.
-            Some(tool) if failed => format!("`{tool}` failed"),
-            Some(tool) => describe(tool, &Value::Null),
-            None if failed => "A tools request failed".to_owned(),
-            None => "Listed the machine's tools".to_owned(),
-        },
-        "grant" => "Issued a grant".to_owned(),
-        "token" => "Issued a client token".to_owned(),
-        "token_revoke" => "Revoked a client token".to_owned(),
-        "register" => "A machine registered".to_owned(),
-        "enroll" => "Created an enrollment code".to_owned(),
-        // The channel's two boundaries are console facts, not calls; the audit table still draws
-        // them, so they get a sentence a person reads rather than the generic operator action.
-        "device" => match tool {
-            Some(crate::audit::DEVICE_LEFT) => "The channel closed".to_owned(),
-            Some(crate::audit::DEVICE_JOINED) => "The channel opened".to_owned(),
-            _ => "The channel changed".to_owned(),
-        },
-        // A failed poll is a row the Activity Table draws; its sentence says who was reading and
-        // that the read failed, so a reconnect window does not read as the AI's refusal.
-        "poll" => match tool {
-            Some(tool) if failed => format!("The console's `{tool}` poll failed"),
-            Some(tool) => format!("The console polled `{tool}`"),
-            None if failed => "A console poll failed".to_owned(),
-            None => "The console polled the machine".to_owned(),
-        },
-        "denied" => match tool {
-            Some(tool) => format!("Refused `{tool}`"),
-            None => "Refused a request".to_owned(),
-        },
-        _ => "An operator action".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod merge_tests {
     use super::*;
+    use serde_json::{json, Value};
 
     fn merge_row(source: RowSource, provenance: Provenance, row: Value) -> MergeRow {
         MergeRow {
