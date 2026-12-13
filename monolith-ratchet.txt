@@ -30,6 +30,9 @@
 #   named tests/*_tests (test_support, shared_table, fixtures) counts as
 #   production under the default cut, matching the plan's measurement.
 # - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
+# Down move (2026-12-13, the device main.rs split lane): the startup assembly (run, the
+# startup error, the files root and the state document) moved to main/startup.rs, leaving
+# main.rs at 1275 measured production lines; cap 1600 -> 1280 (ceil10).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8630
@@ -38,7 +41,7 @@ device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
 device/device/src/capabilities/runs.rs 1870
-device/device/src/main.rs 1600
+device/device/src/main.rs 1280
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 1580
 device/device/src/update.rs 1510
