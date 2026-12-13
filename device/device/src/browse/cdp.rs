@@ -20,8 +20,10 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
 mod client;
+mod types;
 
 pub use client::CdpClient;
+pub use types::{AxBox, AxNode, EvalValue, NavigateResult};
 
 /// Screenshots are large; the JSON envelope still has a hard ceiling.
 pub const CDP_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -57,56 +59,6 @@ impl fmt::Display for CdpError {
 }
 
 impl std::error::Error for CdpError {}
-
-/// One node of an accessibility snapshot. `reference` is the stable `r<backendNodeId>` handle the
-/// click/type endpoints take; `box_` is filled when Chrome (or a test double) reports one.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AxNode {
-    pub role: String,
-    pub name: String,
-    pub value: Option<String>,
-    pub reference: String,
-    pub box_: Option<AxBox>,
-}
-
-/// A CSS-pixel rectangle used to turn an a11y reference into a real mouse event.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AxBox {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl AxBox {
-    /// The point `Input.dispatchMouseEvent` receives.
-    pub fn center(self) -> (f64, f64) {
-        (self.x + self.width / 2.0, self.y + self.height / 2.0)
-    }
-}
-
-/// The value and JavaScript type a `Runtime.evaluate` produced.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EvalValue {
-    pub value: Value,
-    pub kind: String,
-}
-
-/// What `Page.navigate` reported. A page that turns into a download is a refusal, not a success.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NavigateResult {
-    pub error: Option<String>,
-    pub download: bool,
-}
-
-impl NavigateResult {
-    /// Production callers in `broker.rs` inspect `download`/`error` directly; this helper is
-    /// only used by the CDP client tests, so keep it out of the non-test binary build.
-    #[cfg(test)]
-    pub fn refused(&self) -> bool {
-        self.download || self.error.as_deref().is_some_and(|text| !text.is_empty())
-    }
-}
 
 fn string_field(result: &Value, field: &str, method: &str) -> Result<String, CdpError> {
     result
