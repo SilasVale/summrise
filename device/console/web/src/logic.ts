@@ -36,6 +36,8 @@ import init, {
   ops_merge_events_json,
   ops_row_height_json,
   ops_short_id_json,
+  run_link_hash_json,
+  run_parse_link_json,
   ops_virtual_window_heights_json,
   ops_virtual_window_json,
   audit_parse_range_query_json,
@@ -877,6 +879,22 @@ export function opsRowHeightDecision(row: unknown): number {
 /** The ops sheet's short-id spelling: eight UTF-16 units, ellipsised past twelve. */
 export function opsShortIdDecision(id: string): string {
   return ops_short_id_json(id);
+}
+
+/** The fragment Activity writes when it opens a run, from the seam's encoded spellings. */
+export function runLinkHashDecision(
+  deviceId: string,
+  runId: string,
+  encodedDevice: string,
+  encodedRun: string,
+): string {
+  return run_link_hash_json(deviceId, runId, encodedDevice, encodedRun);
+}
+
+/** Read a run link; anything that is not exactly one device and one run is not a link. */
+export function runParseLinkDecision(hash: string): { deviceId: string; runId: string } | null {
+  const text = run_parse_link_json(hash);
+  return text === undefined ? null : json<{ deviceId: string; runId: string }>(text);
 }
 
 /** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
