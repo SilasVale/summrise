@@ -636,6 +636,18 @@ export function run_exit_sentence_json(run_json: string): string;
 export function run_is_terminal(state: string): boolean;
 
 /**
+ * The same limitations at full length, in one stable order: the state's own sentence first
+ * (`unknown` alone adds the replay sentence), then dedupe, exit and worker. Observed
+ * results carry no caveat.
+ */
+export function run_limit_detail_json(state: string): string;
+
+/**
+ * The limitation a state still carries, or "" once an observed result needs no caveat.
+ */
+export function run_limitation_json(state: string): string;
+
+/**
  * The fragment Activity writes when it opens a run, from the seam's encoded spellings.
  */
 export function run_link_hash_json(device_id: string, run_id: string, encoded_device?: string | null, encoded_run?: string | null): string;
@@ -1068,6 +1080,8 @@ export interface InitOutput {
     readonly run_exit_chip_json: (a: number, b: number) => [number, number];
     readonly run_exit_sentence_json: (a: number, b: number) => [number, number];
     readonly run_is_terminal: (a: number, b: number) => number;
+    readonly run_limit_detail_json: (a: number, b: number) => [number, number];
+    readonly run_limitation_json: (a: number, b: number) => [number, number];
     readonly run_link_hash_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly run_parse_link_json: (a: number, b: number) => [number, number];
     readonly run_short_command: (a: number, b: number) => [number, number];

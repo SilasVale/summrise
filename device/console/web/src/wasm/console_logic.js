@@ -2365,6 +2365,48 @@ export function run_is_terminal(state) {
 }
 
 /**
+ * The same limitations at full length, in one stable order: the state's own sentence first
+ * (`unknown` alone adds the replay sentence), then dedupe, exit and worker. Observed
+ * results carry no caveat.
+ * @param {string} state
+ * @returns {string}
+ */
+export function run_limit_detail_json(state) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(state, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_limit_detail_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The limitation a state still carries, or "" once an observed result needs no caveat.
+ * @param {string} state
+ * @returns {string}
+ */
+export function run_limitation_json(state) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(state, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_limitation_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The fragment Activity writes when it opens a run, from the seam's encoded spellings.
  * @param {string} device_id
  * @param {string} run_id
