@@ -35,6 +35,8 @@
 # main.rs at 1275 measured production lines; cap 1600 -> 1280 (ceil10).
 # Then the stage mode moved to stage.rs in the same lane, leaving main.rs at 1037 measured
 # production lines; cap 1280 -> 1040 (ceil10).
+# Then the check-update mode moved to check_update.rs, leaving main.rs at 620 measured
+# production lines; cap 1040 -> 620 (already a multiple of 10).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8630
@@ -43,7 +45,7 @@ device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
 device/device/src/capabilities/runs.rs 1870
-device/device/src/main.rs 1040
+device/device/src/main.rs 620
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 1580
 device/device/src/update.rs 1510
