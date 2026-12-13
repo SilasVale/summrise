@@ -846,6 +846,25 @@ export function terminal_default_delivery(from_device: boolean, status: number):
 export function terminal_not_json(text: string, status: number): string;
 
 /**
+ * Which tabs a rename lands on: per-tab match flags for the key, applied by the seam to its
+ * own tab objects so untouched tabs keep their identity.
+ */
+export function terminal_rename_decision_json(tabs_json: string, key: string): string;
+
+/**
+ * What a tab says: the operator's name when there is one, otherwise the kind and the
+ * session's age as the seam spelled it, otherwise only the kind — a missing start is not a
+ * licence to invent an age.
+ */
+export function terminal_tab_label_json(tab_json: string, age_spelling?: string | null): string;
+
+/**
+ * What the rename field means: trimmed, runs collapsed to one space, empty means no custom
+ * title, at most 60 code points (never a sliced surrogate pair).
+ */
+export function terminal_title_from_input_json(value: string): string | undefined;
+
+/**
  * The sentence `toolFailure` draws for one classified failure: a proved not-sent call and
  * an unknown-outcome call each get their prefix; a device refusal (or anything already
  * answered) keeps its own sentence. The `instanceof` gate stays in the shell.
@@ -1077,6 +1096,9 @@ export interface InitOutput {
     readonly terminal_classify_body_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
+    readonly terminal_rename_decision_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly terminal_tab_label_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly terminal_title_from_input_json: (a: number, b: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly token_fact_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly token_label_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];

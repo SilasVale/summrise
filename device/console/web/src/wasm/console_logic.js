@@ -3141,6 +3141,73 @@ export function terminal_not_json(text, status) {
 }
 
 /**
+ * Which tabs a rename lands on: per-tab match flags for the key, applied by the seam to its
+ * own tab objects so untouched tabs keep their identity.
+ * @param {string} tabs_json
+ * @param {string} key
+ * @returns {string}
+ */
+export function terminal_rename_decision_json(tabs_json, key) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(tabs_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_rename_decision_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * What a tab says: the operator's name when there is one, otherwise the kind and the
+ * session's age as the seam spelled it, otherwise only the kind — a missing start is not a
+ * licence to invent an age.
+ * @param {string} tab_json
+ * @param {string | null} [age_spelling]
+ * @returns {string}
+ */
+export function terminal_tab_label_json(tab_json, age_spelling) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(tab_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        var ptr1 = isLikeNone(age_spelling) ? 0 : passStringToWasm0(age_spelling, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len1 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_tab_label_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * What the rename field means: trimmed, runs collapsed to one space, empty means no custom
+ * title, at most 60 code points (never a sliced surrogate pair).
+ * @param {string} value
+ * @returns {string | undefined}
+ */
+export function terminal_title_from_input_json(value) {
+    const ptr0 = passStringToWasm0(value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.terminal_title_from_input_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
  * The sentence `toolFailure` draws for one classified failure: a proved not-sent call and
  * an unknown-outcome call each get their prefix; a device refusal (or anything already
  * answered) keeps its own sentence. The `instanceof` gate stays in the shell.
