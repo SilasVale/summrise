@@ -58,6 +58,9 @@
 # - runs.rs 708 -> 610 on 2026-12-13: the capture helpers moved to
 #   capabilities/runs/capture.rs; 610 is the measured production count at the
 #   split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 610 -> 471 on 2026-12-13: the history file helpers moved to
+#   capabilities/runs/history.rs; 471 is the measured production count at the
+#   split's tip (scripts/check-monolith-ratchet.py).
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
 #   (console_line_endings, end_facts, serial_refusals) with production code
@@ -73,7 +76,7 @@ device/device/src/http.rs 4860
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
-device/device/src/capabilities/runs.rs 610
+device/device/src/capabilities/runs.rs 471
 device/device/src/main.rs 1600
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 1580
