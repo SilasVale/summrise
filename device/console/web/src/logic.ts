@@ -29,6 +29,8 @@ import init, {
   audit_range_query_json,
   audit_range_sentence_json,
   audit_range_text_json,
+  audit_source_sentence_json,
+  audit_window_span_json,
   cap_activity_json,
   entry_identity_canonical_message,
   epoch_aggregate_control_json,
@@ -575,6 +577,72 @@ export function auditPresetRangeDecision(
   return json<{ from: number; to: number } | null>(
     audit_preset_range_json(preset, now, todayStart, yesterdayStart),
   );
+}
+
+// ── Audit source decisions ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`audit_*_span/sentence` in device/console-logic) decides the drawn window's
+// span and assembles the source sentence, bytes scale included. This seam reads each moment's
+// local `Date` components — the browser timezone calendar is a platform service — and hands
+// them over as `[year, month0, day, hours, minutes, seconds]`, or `null` for a moment with no
+// finite value to spell. The shapes below are structural copies of auditSource.ts's types on
+// purpose: logic.ts must not import from a module that imports it.
+
+/** The drawn window's two ends (structural copy of auditSource.ts's `AuditWindowSpan`). */
+export interface AuditWindowSpanData {
+  oldest_ts_ms: number;
+  newest_ts_ms: number;
+}
+
+/** The `/audit/source` facts the sentence reads (structural copy of api.ts's `AuditSource`). */
+export interface AuditSourceData {
+  file?: string | null;
+  bytes?: number | null;
+  oldest_ts_ms?: number | null;
+  rotated?: { oldest_ts_ms?: number | null } | null;
+}
+
+/** One moment's local components, or `null` when there is no finite moment to spell. */
+function localMomentComponents(
+  ts: number | null | undefined,
+): [number, number, number, number, number, number] | null {
+  if (ts === null || ts === undefined || !Number.isFinite(ts)) return null;
+  const at = new Date(ts);
+  return [
+    at.getFullYear(),
+    at.getMonth(),
+    at.getDate(),
+    at.getHours(),
+    at.getMinutes(),
+    at.getSeconds(),
+  ];
+}
+
+/** The oldest and newest finite line moments, or `null` when no line carries one. */
+export function auditWindowSpanDecision(
+  lines: readonly unknown[],
+): AuditWindowSpanData | null {
+  const text = audit_window_span_json(JSON.stringify(lines));
+  return text === undefined ? null : json<AuditWindowSpanData>(text);
+}
+
+/** Which file the window is read from and which span it covers, or `null` for no file. */
+export function auditSourceSentenceDecision(
+  source: AuditSourceData | null | undefined,
+  window: AuditWindowSpanData | null | undefined,
+): string | null {
+  const moments = {
+    oldest: localMomentComponents(source?.oldest_ts_ms),
+    rotated_oldest: localMomentComponents(source?.rotated?.oldest_ts_ms),
+    window_oldest: localMomentComponents(window?.oldest_ts_ms),
+    window_newest: localMomentComponents(window?.newest_ts_ms),
+  };
+  const text = audit_source_sentence_json(
+    JSON.stringify(source ?? null),
+    JSON.stringify(window ?? null),
+    JSON.stringify(moments),
+  );
+  return text === undefined ? null : text;
 }
 
 /** The one sentence a capped or full list shows. */
