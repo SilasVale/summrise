@@ -23,25 +23,10 @@ use serde::{Deserialize, Serialize};
 use summrise_mesh::keys::hex_decode;
 use summrise_protocol::revocations::{PeerRevocationsV1, RevocationsError};
 
-/// The file the pinned snapshot lives in, under the device's data directory.
-pub(crate) const REVOCATIONS_FILE: &str = "peer-revocations.json";
+mod flags;
 
-/// The wrapper's own version. An unknown one is refused whole, like every other versioned shape.
-const STORE_VERSION: u8 = 1;
-
-/// The documented rollback. `0` makes the device ignore revocation frames and lets an
-/// unreadable pin open; a healthy verified pin still refuses its list. The file is kept.
-const ROLLBACK_ENV: &str = "SUMMRISE_C2_REVOCATIONS";
-
-/// Whether this build applies revocation frames: on unless the operator sets `0`.
-pub(crate) fn enabled() -> bool {
-    enabled_from(std::env::var(ROLLBACK_ENV).ok().as_deref())
-}
-
-/// The flag's value as one pure decision, so a test never mutates the process environment.
-fn enabled_from(value: Option<&str>) -> bool {
-    !matches!(value, Some("0"))
-}
+use flags::STORE_VERSION;
+pub(crate) use flags::{enabled, REVOCATIONS_FILE};
 
 /// Why a snapshot was not applied or a file not loaded. Closed and fieldless: no variant carries a
 /// peer id, a workspace or a signature.
@@ -664,13 +649,6 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600, "the revocation file is owner-only");
         }
-    }
-
-    #[test]
-    fn the_rollback_flag_is_on_unless_the_operator_sets_zero() {
-        assert!(enabled_from(None));
-        assert!(enabled_from(Some("1")));
-        assert!(!enabled_from(Some("0")), "only the literal 0 is off");
     }
 
     /// Seeded on disk through a first pin, then read back through a fresh one: the file the
