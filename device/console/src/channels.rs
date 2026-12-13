@@ -567,31 +567,6 @@ impl ChannelRegistry {
         channel.last_frame_ms = Some(at);
         lock(&self.state.last_frames).insert(device_id.to_owned(), at);
     }
-
-    /// Open a terminal subscription on a device's channel for the local workspace.
-    ///
-    /// The legacy wrapper supplies this store's own namespace on both open and subscribe, so its
-    /// path is byte-for-byte the old one until Task 8 serves foreign callers through
-    /// [`Self::subscribe_for`].
-    #[allow(dead_code)] // legacy local-namespace stream wrapper
-    pub(crate) async fn subscribe(
-        &self,
-        device_id: &str,
-        session_id: &str,
-        from: u64,
-        mcp: Value,
-        auth: &RequestAuth<'_>,
-        trace: &str,
-    ) -> Result<(u64, mpsc::Receiver<Value>, Reply), RequestError> {
-        self.subscribe_for(device_id, session_id, from, mcp, auth, trace, &self.local)
-            .await
-            .map_err(|denied| match denied {
-                // Unreachable: the legacy open path records this store's local owner, so the guard
-                // cannot deny the local wrapper. Task 8 maps the workspace arm to WS_STREAM_DENIED.
-                StreamDenied::WorkspaceDenied(_) => RequestError::Offline,
-                StreamDenied::Request(error) => error,
-            })
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
