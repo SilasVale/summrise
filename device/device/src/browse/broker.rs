@@ -37,12 +37,17 @@ use super::limits::{
 };
 use super::redact::{register_secret, scrub, scrub_value};
 
+mod api;
 mod chrome;
 mod http;
 mod session;
 mod startup;
 mod state;
 
+use api::{
+    secret_eq, ApiError, ApiResult, Caller, EvalRequest, Lifecycle, NavigateRequest, ReadRequest,
+    RefRequest, Session, TypeRequest,
+};
 use chrome::{chrome_args, free_port, resolve_chrome, wait_for_endpoint};
 use http::router;
 
@@ -66,210 +71,6 @@ const TOKEN_HEADER: &str = "x-summrise-browse";
 const CAPABILITY_HEADER: &str = "x-summrise-browse-capability";
 const OWNER_HEADER: &str = "x-summrise-browse-owner";
 const READY_LINE: &str = "BROWSE_BROKER_READY";
-
-/// The lifecycle in design §4. `recovering` is the one-restart state between a crash and serving.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lifecycle {
-    Starting,
-    Ready,
-    Serving,
-    Idle,
-    Recovering,
-    Draining,
-    Stopped,
-    Failed,
-}
-
-impl Lifecycle {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Starting => "starting",
-            Self::Ready => "ready",
-            Self::Serving => "serving",
-            Self::Idle => "idle",
-            Self::Recovering => "recovering",
-            Self::Draining => "draining",
-            Self::Stopped => "stopped",
-            Self::Failed => "failed",
-        }
-    }
-}
-
-/// A JSON error body shaped as `{error:{code,message,detail?}}`.
-#[derive(Debug)]
-struct ApiError {
-    status: StatusCode,
-    code: &'static str,
-    message: String,
-    detail: Option<String>,
-}
-
-impl ApiError {
-    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            code,
-            message: scrub(&message.into()),
-            detail: None,
-        }
-    }
-
-    fn bad(code: &'static str, message: impl Into<String>) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, code, message)
-    }
-
-    fn unauthorized() -> Self {
-        Self::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "missing or wrong browse token",
-        )
-    }
-
-    fn not_found(code: &'static str, message: impl Into<String>) -> Self {
-        Self::new(StatusCode::NOT_FOUND, code, message)
-    }
-
-    fn limit(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::CONFLICT, "limit", message)
-    }
-
-    fn unavailable(code: &'static str, message: impl Into<String>) -> Self {
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, code, message)
-    }
-
-    fn timeout(method: &str) -> Self {
-        Self::new(
-            StatusCode::GATEWAY_TIMEOUT,
-            "timeout",
-            format!("{method} exceeded its deadline"),
-        )
-    }
-
-    fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(scrub(&detail.into()));
-        self
-    }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let mut error = json!({
-            "code": self.code,
-            "message": scrub(&self.message),
-        });
-        if let Some(detail) = self.detail {
-            error
-                .as_object_mut()
-                .expect("the error object is built as an object")
-                .insert("detail".to_owned(), Value::String(scrub(&detail)));
-        }
-        (self.status, Json(json!({ "error": error }))).into_response()
-    }
-}
-
-impl From<CdpError> for ApiError {
-    fn from(error: CdpError) -> Self {
-        match error {
-            CdpError::Timeout {
-                ref method,
-                timeout_ms,
-            } => Self::timeout(method).with_detail(format!("{timeout_ms} ms")),
-            CdpError::MessageTooLarge { bytes, max } => {
-                Self::limit(format!("a CDP message of {bytes} bytes exceeds {max}"))
-            }
-            CdpError::Protocol { ref message, .. } if message.contains("clipboard_refused") => {
-                Self::bad("clipboard_refused", "clipboard access is not available")
-            }
-            other => Self::unavailable("browser_crashed", other.to_string()),
-        }
-    }
-}
-
-type ApiResult<T> = Result<T, ApiError>;
-
-#[derive(Debug, Deserialize)]
-struct ReadRequest {
-    url: String,
-    wait_until: Option<String>,
-    timeout_ms: Option<u64>,
-    screenshot: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-struct NavigateRequest {
-    url: String,
-    timeout_ms: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RefRequest {
-    #[serde(rename = "ref")]
-    reference: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct TypeRequest {
-    #[serde(rename = "ref")]
-    reference: String,
-    text: String,
-    submit: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-struct EvalRequest {
-    expr: String,
-}
-
-/// One MCP session's browser context. `pages` is the per-context tab count the ceiling checks.
-/// `capability` is the bearer proof returned at open; `owner` is the optional caller identity that
-/// the boot token alone cannot spoof.
-#[derive(Clone, Debug)]
-struct Session {
-    id: String,
-    context: String,
-    target: String,
-    connection: String,
-    pages: usize,
-    capability: String,
-    owner: Option<String>,
-}
-
-/// What the HTTP layer knows about the caller of a session route.
-#[derive(Clone, Debug, Default)]
-struct Caller {
-    capability: Option<String>,
-    owner: Option<String>,
-}
-
-impl Caller {
-    fn from_headers(headers: &HeaderMap) -> Self {
-        Self {
-            capability: headers
-                .get(CAPABILITY_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
-            owner: headers
-                .get(OWNER_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
-        }
-    }
-}
-
-/// Constant-shape comparison: neither a token nor a capability becomes a prefix oracle.
-fn secret_eq(provided: Option<&str>, expected: &str) -> bool {
-    let Some(provided) = provided else {
-        return false;
-    };
-    let a = provided.as_bytes();
-    let b = expected.as_bytes();
-    let mut difference = a.len() ^ b.len();
-    for (left, right) in a.iter().zip(b) {
-        difference |= (left ^ right) as usize;
-    }
-    difference == 0
-}
 
 /// A navigation that becomes a download is a refusal. `Page.setDownloadBehavior(deny)` already
 /// stops the file from being written; this rejects the tool call as well.
