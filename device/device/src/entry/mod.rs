@@ -23,6 +23,7 @@ pub(crate) mod proxy;
 pub(crate) mod routes;
 pub(crate) mod sessions;
 pub(crate) mod stream;
+pub(crate) mod subkey;
 pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod test_support;

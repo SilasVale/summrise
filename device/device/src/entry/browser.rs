@@ -24,8 +24,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 
 use summrise_protocol::route::RouteGrantEnvelope;
-use summrise_protocol::{PrincipalCredential, ServiceName};
+use summrise_protocol::{PrincipalCredential, ServiceName, SubkeyCertificate};
 
+use crate::entry::subkey::SubkeyTrust;
 use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
 
 /// The documented flag. The browser call door is mounted by default when its facts exist
@@ -89,7 +90,17 @@ impl RouteRefusal {
 #[axum::async_trait]
 pub(crate) trait RouteSource: Send + Sync {
     /// Ask for one route. The credential is the page's, unmodified.
-    async fn route(&self, request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal>;
+    async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal>;
+}
+
+/// One route answer the entry believes: the signed grant and, when the issuer signed with an
+/// epoch subkey, the subkey its certificate chained to the pinned root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BelievedRoute {
+    /// The signed route grant.
+    pub grant: RouteGrantEnvelope,
+    /// The verified epoch subkey; `None` when the grant is root-signed.
+    pub subkey: Option<VerifyingKey>,
 }
 
 /// The dial leg: open one mesh channel to the route's target and carry one call frame.
@@ -122,8 +133,9 @@ impl ForwardRefusal {
 
 /// Everything one browser call reads. Built by `serve_entry` from the process facts, or by a test.
 pub(crate) struct BrowserEntry {
-    /// The key every assertion and route is verified against (the console grant key).
-    pub root_key: VerifyingKey,
+    /// The key every assertion is verified against and the root an epoch subkey must chain to
+    /// (the console grant key), with the subkey revocation floor.
+    pub subkey: SubkeyTrust,
     /// The pin this call checks against, or `None` to read the boot's pin at request time.
     ///
     /// Production passes `None`: the entry door starts before the console channel seeds the pin,
@@ -182,11 +194,12 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
     };
     let peer_id = link.peer_id();
     let directory = Arc::new(super::directory::DirectoryStore::new());
+    let subkey = SubkeyTrust::from_process(root_key);
     Some(Arc::new(BrowserEntry {
-        root_key,
+        subkey,
         pin: None,
         peer_id,
-        routes: route_source(config, directory.clone()),
+        routes: route_source(config, directory.clone(), subkey),
         calls: Arc::new(MeshCall {
             dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(
                 link,
@@ -209,6 +222,7 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
 fn route_source(
     config: &crate::config::Config,
     directory: Arc<super::directory::DirectoryStore>,
+    subkey: SubkeyTrust,
 ) -> Arc<dyn RouteSource> {
     let endpoint = crate::console::ConsoleEndpoint::from_config(config)
         .ok()
@@ -221,6 +235,7 @@ fn route_source(
             origin,
             token: endpoint.token,
             client: route_client(),
+            subkey,
         }),
         _ => Arc::new(DirectoryRoute { directory }),
     }
@@ -244,11 +259,13 @@ struct ConsoleRoute {
     /// This node's console token, the same credential its channel authenticates with.
     token: String,
     client: reqwest::Client,
+    /// The root pin and epoch floor a subkey certificate in the answer is checked against.
+    subkey: SubkeyTrust,
 }
 
 #[axum::async_trait]
 impl RouteSource for ConsoleRoute {
-    async fn route(&self, request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal> {
+    async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal> {
         // Only what the router needs: the service. The browser's credential and workspace stay at
         // the entry - the console authenticates this node by its own token, and the entry already
         // refused a foreign workspace before asking.
@@ -267,7 +284,8 @@ impl RouteSource for ConsoleRoute {
             .await
             .map_err(|_| RouteRefusal::Unavailable)?;
         let body: Value = serde_json::from_slice(&bytes).map_err(|_| RouteRefusal::Unavailable)?;
-        route_from_answer(status, &body)
+        let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        route_from_answer(status, &body, &self.subkey, now)
     }
 }
 
@@ -276,7 +294,17 @@ impl RouteSource for ConsoleRoute {
 /// A signed v1 envelope is consumed; a policy refusal is the bare `unknown` the door already
 /// answered; anything else - the flag off, no broker view, an unreadable or absent route - is the
 /// typed `unavailable`. No variant names a device or a workspace.
-fn route_from_answer(status: u16, body: &Value) -> Result<RouteGrantEnvelope, RouteRefusal> {
+///
+/// A certificate beside the route is verified before the route is believed: the root pin, the
+/// epoch floor and the grant's own epoch decide, and a chain that does not verify is the same
+/// typed `unavailable` - a subkey is never believed on its own say-so. An answer with no
+/// certificate is the root-signed path, unchanged.
+fn route_from_answer(
+    status: u16,
+    body: &Value,
+    subkey: &SubkeyTrust,
+    now_ms: u64,
+) -> Result<BelievedRoute, RouteRefusal> {
     if status == 403 {
         return Err(RouteRefusal::Unknown);
     }
@@ -284,7 +312,20 @@ fn route_from_answer(status: u16, body: &Value) -> Result<RouteGrantEnvelope, Ro
         return Err(RouteRefusal::Unavailable);
     }
     let route = body.get("route").ok_or(RouteRefusal::Unavailable)?;
-    RouteGrantEnvelope::from_value(route).map_err(|_| RouteRefusal::Unavailable)
+    let grant = RouteGrantEnvelope::from_value(route).map_err(|_| RouteRefusal::Unavailable)?;
+    let subkey = match body.get("subkey") {
+        None => None,
+        Some(value) => {
+            let certificate =
+                SubkeyCertificate::from_value(value).map_err(|_| RouteRefusal::Unavailable)?;
+            Some(
+                subkey
+                    .verify(&certificate, grant.route_grant.grant_epoch, now_ms)
+                    .map_err(|_| RouteRefusal::Unavailable)?,
+            )
+        }
+    };
+    Ok(BelievedRoute { grant, subkey })
 }
 
 /// The console's HTTP origin from the channel URL: `ws` is `http`, `wss` is `https`, no trailing
@@ -316,7 +357,7 @@ struct DirectoryRoute {
 
 #[axum::async_trait]
 impl RouteSource for DirectoryRoute {
-    async fn route(&self, request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal> {
+    async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal> {
         // The epoch floor is 1: staleness against the caller's pin is enforced where
         // the pin lives (the signed grant's epoch floor and the assertion verify),
         // not by a router leg that holds no pin fact. The directory's own resolve
@@ -413,20 +454,31 @@ fn requested_service(mcp: &Value) -> Option<ServiceName> {
 /// signed value the dialer will read again. These are two readings of one fact, never two
 /// decisions: no authorization is made here, and the target still runs the one pass.
 fn check_route(
-    route: &RouteGrantEnvelope,
-    root_key: &VerifyingKey,
+    route: &BelievedRoute,
+    subkey: &SubkeyTrust,
     own_peer: &str,
     now_ms: u64,
 ) -> Result<(), &'static str> {
-    if !route.understood() {
+    let grant = &route.grant;
+    if !grant.understood() {
         return Err("bad_route");
     }
-    let signature = hex_decode(&route.signature).ok_or("bad_route")?;
+    let signature = hex_decode(&grant.signature).ok_or("bad_route")?;
     let signature = Signature::from_slice(&signature).map_err(|_| "bad_route")?;
-    root_key
-        .verify_strict(route.canonical_message().as_bytes(), &signature)
-        .map_err(|_| "bad_route")?;
-    let body = &route.route_grant;
+    let message = grant.canonical_message();
+    // The root's signature is the ordinary path; an epoch subkey is believed only when the
+    // answer's certificate already chained it to that same root (checked by the route source).
+    if subkey
+        .root_key
+        .verify_strict(message.as_bytes(), &signature)
+        .is_err()
+    {
+        match route.subkey {
+            Some(key) if key.verify_strict(message.as_bytes(), &signature).is_ok() => {}
+            _ => return Err("bad_route"),
+        }
+    }
+    let body = &grant.route_grant;
     if body.caller != own_peer || body.target == own_peer {
         return Err("bad_route");
     }
@@ -499,22 +551,23 @@ async fn call(State(entry): State<Arc<BrowserEntry>>, headers: HeaderMap, body: 
         }
     };
     let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
-    if let Err(code) = check_route(&route, &entry.root_key, &entry.peer_id, now) {
+    if let Err(code) = check_route(&route, &entry.subkey, &entry.peer_id, now) {
         return refuse(StatusCode::BAD_GATEWAY, code);
     }
     // The verified route is this entry's directory fact: who offers this service in
     // this workspace, at this epoch. Recorded before the credential is verified —
     // the signature is already believed, whatever the holder proof then decides.
+    let grant = &route.grant.route_grant;
     if let Ok(registration) = summrise_protocol::directory::DirectoryRegistration::new(
-        &route.route_grant.workspace,
-        &route.route_grant.target,
-        route.route_grant.service.name.clone(),
-        &route.route_grant.target,
-        route.route_grant.grant_epoch,
+        &grant.workspace,
+        &grant.target,
+        grant.service.name.clone(),
+        &grant.target,
+        grant.grant_epoch,
     ) {
         entry.directory.insert(registration);
     }
-    let target = route.route_grant.target.clone();
+    let target = grant.target.clone();
     let door = format!("mcp:{target}");
     let request = crate::principal::RequestBinding::Mcp(&mcp);
     let verified = crate::principal::verify_with_key_for_request(
@@ -529,7 +582,7 @@ async fn call(State(entry): State<Arc<BrowserEntry>>, headers: HeaderMap, body: 
         },
         &request,
         &entry.replay,
-        Some(&entry.root_key),
+        Some(&entry.subkey.root_key),
     );
     if verified.is_err() {
         // The closed code only: a refusal sentence could name an audience or a workspace.
@@ -542,7 +595,11 @@ async fn call(State(entry): State<Arc<BrowserEntry>>, headers: HeaderMap, body: 
     let audit = crate::mcp::Audit::new(&entry.data);
     crate::ops_console::ingress_row(&audit, &target, &call).await;
 
-    match entry.calls.forward(&route, credential, mcp, &call).await {
+    match entry
+        .calls
+        .forward(&route.grant, credential, mcp, &call)
+        .await
+    {
         Ok(answer) => Json(answer).into_response(),
         Err(refusal) => refuse(StatusCode::BAD_GATEWAY, refusal.code()),
     }
@@ -674,12 +731,12 @@ mod tests {
 
     /// The router leg a test decides: one fixed answer, and the requests it saw.
     struct FixedRoute {
-        answer: Result<RouteGrantEnvelope, RouteRefusal>,
+        answer: Result<BelievedRoute, RouteRefusal>,
         seen: Mutex<Vec<String>>,
     }
 
     impl FixedRoute {
-        fn new(answer: Result<RouteGrantEnvelope, RouteRefusal>) -> Arc<FixedRoute> {
+        fn new(answer: Result<BelievedRoute, RouteRefusal>) -> Arc<FixedRoute> {
             Arc::new(FixedRoute {
                 answer,
                 seen: Mutex::new(Vec::new()),
@@ -689,10 +746,7 @@ mod tests {
 
     #[axum::async_trait]
     impl RouteSource for FixedRoute {
-        async fn route(
-            &self,
-            request: RouteRequest<'_>,
-        ) -> Result<RouteGrantEnvelope, RouteRefusal> {
+        async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal> {
             self.seen.lock().expect("the route record").push(format!(
                 "{}:{}",
                 request.workspace,
@@ -736,11 +790,29 @@ mod tests {
         Arc<RecordingCall>,
         crate::test_support::TempDir,
     ) {
+        entry_believed(route.map(|grant| BelievedRoute {
+            grant,
+            subkey: None,
+        }))
+    }
+
+    /// A browser entry whose router leg answers one already-believed route.
+    fn entry_believed(
+        route: Result<BelievedRoute, RouteRefusal>,
+    ) -> (
+        Arc<BrowserEntry>,
+        Arc<FixedRoute>,
+        Arc<RecordingCall>,
+        crate::test_support::TempDir,
+    ) {
         let dir = crate::test_support::TempDir::new("entry-browser");
         let routes = FixedRoute::new(route);
         let calls = Arc::new(RecordingCall::default());
         let entry = Arc::new(BrowserEntry {
-            root_key: root().verifying_key(),
+            subkey: SubkeyTrust {
+                root_key: root().verifying_key(),
+                min_epoch: 0,
+            },
             pin: Some(pin()),
             peer_id: entry_peer(),
             routes: routes.clone(),
@@ -750,6 +822,37 @@ mod tests {
             directory: Arc::new(super::super::directory::DirectoryStore::new()),
         });
         (entry, routes, calls, dir)
+    }
+
+    /// The trust the door pins in tests: the root above, nothing revoked.
+    fn trust() -> SubkeyTrust {
+        SubkeyTrust {
+            root_key: root().verifying_key(),
+            min_epoch: 0,
+        }
+    }
+
+    const SUBKEY_SEED: [u8; 32] = [0x77; 32];
+
+    fn subkey_signing() -> SigningKey {
+        SigningKey::from_bytes(&SUBKEY_SEED)
+    }
+
+    /// A route signed by `epoch`'s subkey for this entry calling `target`, and the root-signed
+    /// certificate that chains that subkey to the pinned root.
+    fn subkey_route_to(target: &str, epoch: u64) -> (RouteGrantEnvelope, SubkeyCertificate) {
+        let mut grant = route_to(target);
+        grant.route_grant.grant_epoch = epoch;
+        let signature = hex(&subkey_signing()
+            .sign(grant.canonical_message().as_bytes())
+            .to_bytes());
+        let certificate = summrise_protocol::sign_subkey(
+            &root(),
+            epoch,
+            &subkey_signing().verifying_key(),
+            now(),
+        );
+        (RouteGrantEnvelope { signature, ..grant }, certificate)
     }
 
     /// One request through the browser router, with the headers a page would send.
@@ -903,6 +1006,101 @@ mod tests {
         }
         assert!(routes.seen.lock().expect("the route record").is_empty());
         assert!(calls.seen.lock().expect("the call record").is_empty());
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The epoch subkey: a route signed by the control role's revocable subkey, believed only
+    // when its certificate chains to the root the entry already pins.
+    // -------------------------------------------------------------------------------------------
+
+    /// A `200` answer carrying one route and one certificate.
+    fn subkey_answer(grant: &RouteGrantEnvelope, certificate: &SubkeyCertificate) -> Value {
+        json!({
+            "route": serde_json::to_value(grant).expect("a wire shape"),
+            "subkey": certificate.to_value(),
+        })
+    }
+
+    #[test]
+    fn a_subkey_signed_route_is_believed_after_its_chain_verifies() {
+        let (grant, certificate) = subkey_route_to(&target_peer(), 2);
+        let believed =
+            route_from_answer(200, &subkey_answer(&grant, &certificate), &trust(), now())
+                .expect("the chain verifies");
+        assert_eq!(believed.grant, grant);
+        assert_eq!(believed.subkey, Some(subkey_signing().verifying_key()));
+        assert_eq!(
+            check_route(&believed, &trust(), &entry_peer(), now()),
+            Ok(()),
+            "the subkey's signature is the route's"
+        );
+    }
+
+    #[test]
+    fn a_broken_subkey_chain_is_the_existing_unavailable() {
+        let subkey = subkey_signing().verifying_key();
+        let (grant, _) = subkey_route_to(&target_peer(), 2);
+        let other_root = SigningKey::from_bytes(&[0x99; 32]);
+        let cases = [
+            (
+                "bad root signature",
+                summrise_protocol::sign_subkey(&other_root, 2, &subkey, now()),
+                trust(),
+            ),
+            (
+                "revoked epoch",
+                summrise_protocol::sign_subkey(&root(), 2, &subkey, now()),
+                SubkeyTrust {
+                    root_key: root().verifying_key(),
+                    min_epoch: 3,
+                },
+            ),
+            (
+                "epoch mismatch",
+                summrise_protocol::sign_subkey(&root(), 3, &subkey, now()),
+                trust(),
+            ),
+            (
+                "expired",
+                summrise_protocol::sign_subkey(&root(), 2, &subkey, 0),
+                trust(),
+            ),
+        ];
+        for (label, certificate, trust) in cases {
+            assert_eq!(
+                route_from_answer(200, &subkey_answer(&grant, &certificate), &trust, now()),
+                Err(RouteRefusal::Unavailable),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_subkey_signed_grant_without_its_certificate_is_not_believed() {
+        let (grant, _) = subkey_route_to(&target_peer(), 2);
+        let route = BelievedRoute {
+            grant,
+            subkey: None,
+        };
+        assert_eq!(
+            check_route(&route, &trust(), &entry_peer(), now()),
+            Err("bad_route"),
+            "a subkey is never believed without the chain that names it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_dials_a_subkey_signed_route_whose_chain_verified() {
+        let (grant, certificate) = subkey_route_to(&target_peer(), 2);
+        let believed =
+            route_from_answer(200, &subkey_answer(&grant, &certificate), &trust(), now())
+                .expect("the chain verifies");
+        let (entry, _, _, _) = entry_believed(Ok(believed));
+        let mcp = call_request(21);
+        let credential = credential_for(&target_peer(), &mcp);
+        let (status, answer) = request(entry, &[credential_header(&credential)], mcp).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["result"]["content"], "TARGET-BODY");
     }
 
     #[tokio::test]
@@ -1075,7 +1273,7 @@ mod tests {
     fn a_console_answer_without_a_route_is_unavailable() {
         let answer = json!({ "resolution": "resolved", "device": target_peer() });
         assert_eq!(
-            route_from_answer(200, &answer),
+            route_from_answer(200, &answer, &trust(), now()),
             Err(RouteRefusal::Unavailable)
         );
     }
@@ -1085,9 +1283,12 @@ mod tests {
     #[test]
     fn a_console_refusal_keeps_the_bare_code() {
         let refused = json!({ "error": "workspace_policy_denied" });
-        assert_eq!(route_from_answer(403, &refused), Err(RouteRefusal::Unknown));
         assert_eq!(
-            route_from_answer(503, &json!({ "error": "unavailable" })),
+            route_from_answer(403, &refused, &trust(), now()),
+            Err(RouteRefusal::Unknown)
+        );
+        assert_eq!(
+            route_from_answer(503, &json!({ "error": "unavailable" }), &trust(), now()),
             Err(RouteRefusal::Unavailable)
         );
     }
@@ -1097,7 +1298,7 @@ mod tests {
     fn a_malformed_route_is_unavailable() {
         let answer = json!({ "route": { "route_grant": { "v": 2 }, "signature": "00" } });
         assert_eq!(
-            route_from_answer(200, &answer),
+            route_from_answer(200, &answer, &trust(), now()),
             Err(RouteRefusal::Unavailable)
         );
     }
@@ -1120,6 +1321,7 @@ mod tests {
             origin,
             token: "srm_test".to_owned(),
             client: reqwest::Client::new(),
+            subkey: trust(),
         };
         let service = ServiceName::parse("state.get").expect("a service name");
         let credential = credential_for(&target_peer(), &call_request(1));
@@ -1132,8 +1334,8 @@ mod tests {
             })
             .await
             .expect("a signed route");
-        assert_eq!(route.route_grant.target, target_peer());
-        assert_eq!(route.signature, grant.signature);
+        assert_eq!(route.grant.route_grant.target, target_peer());
+        assert_eq!(route.grant.signature, grant.signature);
 
         let seen = seen.lock().expect("the request record");
         assert_eq!(seen.len(), 1);
