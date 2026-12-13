@@ -2,21 +2,18 @@
 //!
 //! Landing 6 of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It replaces
 //! `the retired Electron shell's url-policy.ts` (222 lines, 11 cases in its `.mjs` suite) and
-//! is loaded by the shell's main process as a **wasm module built with `wasm-pack --target nodejs`**.
+//! Retired as a shipped artifact with the Electron shell: no in-tree consumer builds or loads
+//! this crate's wasm any more, so there is no build script, no `pkg/` convention and no
+//! committed artifact. The crate is retained as the tested Rust source of these decisions —
+//! `cargo test -p summrise-url-policy` runs the ported cases natively — and `src/wasm.rs`
+//! remains, compiled only on wasm32, for a possible future host.
 //!
-//! # Why wasm and not a napi addon
+//! # Why wasm and not a napi addon (the original landing-6 reasoning)
 //!
 //! The alternative was a napi native addon, which the Windows cross-build the release already runs
 //! would produce for free. It cannot be EXECUTED on the Linux box this repository is developed on, or
 //! in CI — so its correctness could only ever be discovered on the device, by the operator, after a
-//! release. wasm runs everywhere, which is the property that makes this port's own tests run at all:
-//! `cargo test -p summrise-url-policy` runs the 11 ported cases natively, and
-//! `the retired Electron shell's url-policy-wasm Node suite` loads the COMMITTED artifact in
-//! Node and calls every export, so the shipped bytes are executed by a suite rather than only by
-//! Electron on Windows. The cost is the artifact itself, and it is paid explicitly: the glue and the
-//! `.wasm` are committed, named in `agent/summrise-agent-npm/required-in-tgz.txt` and in that
-//! package's `files[]`, and rebuilt-and-compared by
-//! `scripts/test/url-policy-wasm-freshness.bash`.
+//! release. wasm runs everywhere, which is the property that made this port's own tests run at all.
 //!
 //! # THE HOST STAYS TYPESCRIPT — this crate ports DECISIONS, not the shell
 //!

@@ -4,10 +4,9 @@ version.workspace = true
 edition = "2021"
 description = "The Electron shell's remaining decisions — boot/auth, the native menu, browser-session and embedded-view policy, the loopback control server's routing, the agent-lifecycle watchdog and the tray's formats — ported out of the retired Electron shell's main.ts. The URL/origin/certificate half is agent/summrise-url-policy (landing 6a); the two crates are siblings that do NOT depend on each other, and the reason is in the comment below."
 
-# `cdylib` is what wasm-pack emits; `rlib` is what `cargo test -p summrise-shell-policy` links against, so
-# the SAME source is both the shipped artifact and the thing the ported cases run against — the arrangement
-# `summrise-url-policy` records, and for the same reason: a crate that could only be built for wasm could
-# only be tested by loading the artifact in Node.
+# `rlib` is what `cargo test -p summrise-shell-policy` links against; `cdylib` remains so a future
+# host can still build the wasm32 surface (`src/wasm.rs`) if one ever wants it. There is no build
+# script and no committed wasm artifact: the Electron shell that consumed it has retired.
 [lib]
 name = "summrise_shell_policy"
 path = "src/lib.rs"
