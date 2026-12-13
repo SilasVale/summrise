@@ -28,10 +28,19 @@ use summrise_mesh::keys::hex_decode;
 /// caller's fix is the same either way — a grant that names this device and covers the tool.
 pub(crate) const GRANT_REFUSAL_CODE: i32 = -32001;
 
-/// The documented device flag. `1` reads `x-summrise-principal-credential` and the frame member;
-/// anything else leaves today's byte-for-byte path in place.
+/// The shared operator identity (C3): every door reads the principal credential
+/// (`x-summrise-principal-credential` header and the MCP frame member) and verifies it in the
+/// one admission pass by default, so the same operator session is admitted at any device's
+/// door without per-boot opt-in. Only an explicit `SUMMRISE_C1_VERIFY=0` turns verification
+/// off — the deployment rollback lever, so a bad pin can be backed out without a release.
+/// When no principal is presented the legacy token/grant paths are untouched.
 pub(crate) fn c1_verify_enabled() -> bool {
-    std::env::var_os("SUMMRISE_C1_VERIFY").is_some_and(|value| value == "1")
+    c1_verify_from(std::env::var("SUMMRISE_C1_VERIFY").ok().as_deref())
+}
+
+/// The flag's value as one pure decision, so a test never mutates the process environment.
+fn c1_verify_from(value: Option<&str>) -> bool {
+    value != Some("0")
 }
 
 /// The documented P5 callee flag. `1` reads a mesh frame's optional `route` member and binds it
@@ -2131,6 +2140,18 @@ pub(crate) mod tests {
         assert!(!p5_mesh_from(Some("0")));
         assert!(!p5_mesh_from(Some("true")));
         assert!(!p5_mesh_from(None));
+    }
+
+    #[test]
+    fn principal_verification_is_on_unless_explicitly_disabled() {
+        assert!(
+            c1_verify_from(None),
+            "unset is the default deployment: verify"
+        );
+        assert!(c1_verify_from(Some("1")));
+        assert!(!c1_verify_from(Some("0")), "the explicit kill switch");
+        assert!(c1_verify_from(Some("true")));
+        assert!(c1_verify_from(Some("")));
     }
 
     #[test]
