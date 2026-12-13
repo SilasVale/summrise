@@ -29,6 +29,8 @@ pub(super) use crate::test_support::TempDir;
 
 mod client;
 mod server;
+mod txn;
 
 pub(super) use client::*;
 pub(super) use server::*;
+pub(super) use txn::*;
