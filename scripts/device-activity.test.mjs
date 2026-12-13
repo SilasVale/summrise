@@ -14,6 +14,7 @@ const panelSource = readFileSync(new URL('../device/device/src/panel.rs', import
 const panelViewSource = readFileSync(new URL('../device/device/src/panel/view.rs', import.meta.url), 'utf8');
 const workspaceSource = readFileSync(new URL('../device/device/src/panel_workspace.rs', import.meta.url), 'utf8');
 const workspaceTimelineSource = readFileSync(new URL('../device/device/src/panel_workspace/timeline.rs', import.meta.url), 'utf8');
+const workspaceLiveSource = readFileSync(new URL('../device/device/src/panel_workspace/live.rs', import.meta.url), 'utf8');
 
 // Drain only finite promise continuations. Timers and HTTP remain manually driven;
 // these tests never use a real clock, browser, service or network.
@@ -337,7 +338,8 @@ test('device panel has one four-destination nav, one version tile and the Activi
     'the machine identity card with its duplicate Running status is gone');
   assert.equal(renderer.includes('class="statusbar"'), false,
     'the duplicate footer status line is gone');
-  assert.equal(workspaceSource.includes('aria-current="location"'), true,
+  // The workspace split moved the live pane into its own module: read both, like panel.rs + view.rs.
+  assert.equal([workspaceSource, workspaceLiveSource].join('\n').includes('aria-current="location"'), true,
     'breadcrumbs name a location, never a page');
   assert.equal((panelSource.match(/span class="card-version"/g) || []).length, 0,
     'version is not repeated in a sidebar or mobile summary chip');
