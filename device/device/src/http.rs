@@ -44,6 +44,8 @@ use crate::restart;
 use crate::store::{Store, EVENT_TAIL};
 use crate::watchdog;
 
+mod gate;
+
 /// The upper bound on the shutdown drain of accepted `wait: false` workers.
 const DRAIN_DEADLINE_MS: u64 = 2_000;
 
@@ -2579,23 +2581,18 @@ async fn panel_txns(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    if !app.panel_authorized(&headers) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
-    }
+) -> Result<Response, Response> {
+    gate::panel_read_gate(&app, peer, &headers)?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
         .unwrap_or(0);
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "txns_working": app.txns.working_count(),
         "txns_max": MAX_OPEN_TXNS,
         "txns": txn_facts(&app, None, now_ms),
     }))
-    .into_response()
+    .into_response())
 }
 
 /// `POST /api/panel/session/:id/end`: commit the Session's working record, leaving Terminal and
@@ -2961,13 +2958,8 @@ async fn panel_snapshot(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    if !app.panel_authorized(&headers) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
-    }
+) -> Result<Response, Response> {
+    gate::panel_read_gate(&app, peer, &headers)?;
     let state = app.store.load().ok();
     // The same tail `state.get` answers, and the same reading of a failure: null says the device
     // could not read its log, which is not the same claim as "nothing was recorded".
@@ -2987,7 +2979,7 @@ async fn panel_snapshot(
         Ok(events) => serde_json::json!(events),
         Err(_) => serde_json::Value::Null,
     };
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "version": app.release.version,
         "channel": app.release.channel,
         "sha256": app.release.sha256,
@@ -3002,7 +2994,7 @@ async fn panel_snapshot(
         // machine, which is where an operator looks when the console says "offline".
         "console_attempt": crate::console::last_attempt(),
     }))
-    .into_response()
+    .into_response())
 }
 
 /// The xterm the panel's terminal needs, served from the binary so the page has no CDN dependency.
@@ -3020,13 +3012,8 @@ async fn panel_terminal(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    if !app.panel_authorized(&headers) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
-    }
+) -> Result<Response, Response> {
+    gate::panel_read_gate(&app, peer, &headers)?;
     let sessions: Vec<serde_json::Value> = app
         .terminal
         .list()
@@ -3042,7 +3029,7 @@ async fn panel_terminal(
             })
         })
         .collect();
-    Json(serde_json::json!({ "sessions": sessions })).into_response()
+    Ok(Json(serde_json::json!({ "sessions": sessions })).into_response())
 }
 
 #[derive(Deserialize)]
