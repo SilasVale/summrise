@@ -23,7 +23,10 @@
 # (secrets or other `github.*` expressions, or the release-bundle signer that will not build)
 # is SKIPPED LOUDLY (skip-if-missing, the verify-linux-unit precedent), never run
 # half-configured. The signer choice under `--fast` (where the cargo test step that normally
-# builds it is skipped) is BUILD, not skip: the release-bundle step runs for real.
+# builds it is skipped) is BUILD, not skip: the release-bundle step runs for real. A variable
+# the caller already exported wins over the ci.yml value — that is how a pre-rendered panel
+# directory for the rendered a11y step (whose producing multi-line block is not replayed) is
+# handed in from outside without this script claiming to replay that block.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -153,6 +156,12 @@ for step_line in "${step_lines[@]}"; do
         for kv in "${pairs[@]}"; do
             key="${kv%%=*}"
             value=""
+            # Caller-exported variables win over the ci.yml value (see the header note).
+            if [[ -n "${!key:-}" ]]; then
+                echo "check: note: env $key already set by caller (${!key}); keeping it over the ci.yml value (${kv#*=})" >&2
+                step_env+=("$key=${!key}")
+                continue
+            fi
             resolved="$(resolve_env "${kv#*=}")" || { unresolved="$key (from ${kv#*=})"; break; }
             # The release-bundle step's signer is normally built by the cargo test step; under
             # --fast that step is skipped, so build the signer here instead of skipping (the
