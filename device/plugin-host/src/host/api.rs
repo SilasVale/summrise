@@ -12,13 +12,17 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use summrise_core::plugins::{ManifestError, PluginManifest, MANIFEST_FILE};
 
+use super::inner::{
+    advertised_name, log_path, now_ms, registered_tool_names, resolve_executable, state_of,
+    status_of, stop_live, view_of, Entry, HostState, Inner, Live, Phase,
+};
 use super::registry::{load_registry, persist, PluginRecord};
 use super::{
-    advertised_name, log_path, logs, now_ms, registered_tool_names, resolve_executable, state_of,
-    status_of, stop_live, view_of, Entry, HostState, Inner, Launcher, Live, LogSink, Options,
-    Phase, PluginError, PluginHost, PluginInspection, PluginState, PluginStatus, PluginTool,
+    Launcher, Options, PluginError, PluginHost, PluginInspection, PluginState, PluginStatus,
     PluginToolView, ProcessLauncher,
 };
+use crate::logs::{self, LogSink};
+use crate::session::PluginTool;
 
 impl PluginHost {
     /// Read the registry under `data_dir`; start nothing.

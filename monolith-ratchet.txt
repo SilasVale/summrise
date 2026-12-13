@@ -25,6 +25,10 @@
 # - host.rs 1787 -> 1195 on 2026-12-13: the public host API (PluginHost's
 #   methods and Drop) moved to host/api.rs; 1195 is the measured production
 #   count at the split's tip (scripts/check-monolith-ratchet.py).
+# - host.rs 1195 -> 56 on 2026-12-13: the Inner cluster (supervisor state
+#   machine, entries, broker runtime and helpers) moved to host/inner.rs;
+#   56 is the measured production count at the split's tip
+#   (scripts/check-monolith-ratchet.py).
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
 #   (console_line_endings, end_facts, serial_refusals) with production code
@@ -38,7 +42,7 @@
 device/console-logic/src/lib.rs 8690
 device/device/src/http.rs 4860
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
-device/plugin-host/src/host.rs 1195
+device/plugin-host/src/host.rs 56
 device/console/src/ops/frames.rs 1930
 device/device/src/capabilities/runs.rs 1870
 device/device/src/main.rs 1600
