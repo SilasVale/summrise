@@ -6580,6 +6580,158 @@ pub fn capability_filter_tools_json(tools_json: &str, query: &str) -> String {
     to_json_string(&Value::Array(kept))
 }
 
+// ── Service URI decisions (the pure decisions of service-uri.ts) ─────────────────────────────
+//
+// The v1 service namespace grammar (`mcp://<service>`, `panel://<authority>`) is decided here,
+// case for case with the pre-migration TypeScript, which itself mirrors the protocol's
+// `ServiceUri`: `://` is the marker, the scheme is a closed ASCII-case-insensitive set, the
+// authority is the one service-name production (1..=64 UTF-8 bytes of a-z, 0-9, `.` and `-`, dot
+// segments non-empty), and anything after the authority (`/`, `?`, `#`, `@`, `%`, `:`) is
+// reserved, refused in the order it appears. The door decides the scheme's meaning; that check
+// and the bounded refusal sentences are here too. `toLowerCase` on the scheme is Unicode's
+// default case mapping (see the filter's note above): the closed-set comparison only ever
+// answers for spellings that land on `mcp`/`panel` under it.
+
+/// The one name rule, with the short reason a sentence can carry, checked in the same order.
+///
+/// `name.len()` is the UTF-8 byte length `TextEncoder` measured in the TypeScript, for the
+/// scalar strings a wasm boundary admits.
+fn service_uri_name_error(name: &str) -> Option<String> {
+    if name.len() > 64 {
+        return Some("a service name is at most 64 bytes".to_string());
+    }
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|char| matches!(char, 'a'..='z' | '0'..='9' | '.' | '-'))
+    {
+        return Some("a service name is a-z, 0-9, '.' and '-' only".to_string());
+    }
+    if name.starts_with('.') || name.ends_with('.') || name.contains("..") {
+        return Some("a service name has no empty dot segment".to_string());
+    }
+    None
+}
+
+/// Parse one device argument: `None` without the marker (the caller keeps the legacy bare-name
+/// path), else the parsed URI or the typed refusal, as a JSON value.
+fn service_uri_parse(value: &str) -> Option<Value> {
+    let marker = value.find("://")?;
+    let scheme_text = &value[..marker];
+    let scheme = scheme_text.to_lowercase();
+    if scheme != "mcp" && scheme != "panel" {
+        return Some(json!({ "kind": "unknown_scheme", "scheme": scheme_text }));
+    }
+    let authority = &value[marker + "://".len()..];
+    if authority.is_empty() {
+        return Some(json!({ "kind": "missing_authority" }));
+    }
+    for part in authority.chars() {
+        if "/?#@%:".contains(part) {
+            return Some(json!({ "kind": "reserved_part", "part": part.to_string() }));
+        }
+    }
+    if let Some(reason) = service_uri_name_error(authority) {
+        return Some(json!({ "kind": "authority", "reason": reason }));
+    }
+    Some(json!({ "scheme": scheme, "name": authority }))
+}
+
+/// One value read as a service URI, as JSON text, or nothing when it carries no `://`.
+#[wasm_bindgen]
+pub fn service_uri_parse_json(value: &str) -> Option<String> {
+    service_uri_parse(value).map(|read| to_json_string(&read))
+}
+
+/// Whether a parsed URI is at the door that serves it: `device` serves `mcp`, any other door
+/// the page names is the panel door, which serves `panel`. A wrong-door URI is the typed
+/// refusal, or nothing when the scheme is the door's own.
+#[wasm_bindgen]
+pub fn service_uri_door_refusal_json(uri_json: &str, door: &str) -> Option<String> {
+    let uri: Value = serde_json::from_str(uri_json).unwrap_or(Value::Null);
+    let scheme = uri.get("scheme").and_then(Value::as_str).unwrap_or("");
+    let expected = if door == "device" { "mcp" } else { "panel" };
+    if scheme == expected {
+        None
+    } else {
+        Some(to_json_string(&json!({ "kind": "wrong_door", "scheme": scheme })))
+    }
+}
+
+/// The canonical spelling: the scheme as recorded, `://`, the authority as given.
+#[wasm_bindgen]
+pub fn service_uri_format(uri_json: &str) -> String {
+    let uri: Value = serde_json::from_str(uri_json).unwrap_or(Value::Null);
+    let scheme = uri.get("scheme").and_then(Value::as_str).unwrap_or("");
+    let name = uri.get("name").and_then(Value::as_str).unwrap_or("");
+    format!("{scheme}://{name}")
+}
+
+/// The name a value resolves as: the bare value itself when it is no URI attempt, the parsed
+/// authority when it is one, and nothing when it is a `://` value the page refuses.
+#[wasm_bindgen]
+pub fn service_uri_name_of_json(value: &str) -> Option<String> {
+    match service_uri_parse(value) {
+        None => Some(value.to_string()),
+        Some(read) => read.get("name").and_then(Value::as_str).map(str::to_string),
+    }
+}
+
+/// How much of a refused scheme a sentence echoes: the first sixteen UTF-16 code units, cut
+/// with an ellipsis when anything was cut. As in `short_id`, a cut that split a surrogate pair
+/// cannot be spelled in a Rust string; a scheme is refused before it is echoed, and the lossy
+/// spelling keeps the bound.
+fn service_uri_bounded_scheme(scheme: &str) -> String {
+    let units: Vec<u16> = scheme.encode_utf16().collect();
+    if units.len() > 16 {
+        let mut out = String::from_utf16_lossy(&units[..16]);
+        out.push('…');
+        out
+    } else {
+        scheme.to_string()
+    }
+}
+
+/// What the caller passes at a door instead of the refused address, in that door's words.
+fn service_uri_door_hint(door: &str) -> &'static str {
+    if door == "device" {
+        "mcp://<service> or a device id/name"
+    } else {
+        "panel://<device id> or a device id"
+    }
+}
+
+/// One refusal as a sentence, in the console's bounded voice. The wrong-door sentences are the
+/// console's own, so the page and the door do not say one refusal two ways.
+#[wasm_bindgen]
+pub fn service_uri_sentence_json(error_json: &str, door: &str) -> String {
+    let error: Value = serde_json::from_str(error_json).unwrap_or(Value::Null);
+    let field = |key: &str| error.get(key).and_then(Value::as_str).unwrap_or("");
+    let hint = service_uri_door_hint(door);
+    match field("kind") {
+        "wrong_door" => {
+            if field("scheme") == "panel" {
+                "panel:// addresses the device panel; pass mcp:// or a device id/name".to_string()
+            } else {
+                "mcp:// addresses an MCP service; pass panel:// or a device id".to_string()
+            }
+        }
+        "unknown_scheme" => format!(
+            "{}:// is not a service address; pass {hint}",
+            service_uri_bounded_scheme(field("scheme"))
+        ),
+        "missing_authority" => {
+            format!("The service address names nothing after ://; pass {hint}")
+        }
+        "reserved_part" => format!(
+            "The service address carries \"{}\" after its name; only <scheme>://<name> is read in v1",
+            field("part")
+        ),
+        "authority" => format!("The service name is not valid: {}; pass {hint}", field("reason")),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10607,6 +10759,207 @@ mod tests {
         assert_eq!(
             machine_record_sentence(&machine_json(r#"{"door":"panel"}"#)),
             Value::Null
+        );
+    }
+
+    fn service_uri_read(text: &str) -> Option<Value> {
+        service_uri_parse_json(text).map(|json| serde_json::from_str(&json).unwrap())
+    }
+
+    #[test]
+    fn service_uri_parse_accepts_the_golden_addresses() {
+        // The protocol fixture's three accepted URIs, byte for byte.
+        assert_eq!(
+            service_uri_read("mcp://terminal"),
+            Some(json!({ "scheme": "mcp", "name": "terminal" }))
+        );
+        assert_eq!(
+            service_uri_read("mcp://gpu-0.node-1"),
+            Some(json!({ "scheme": "mcp", "name": "gpu-0.node-1" }))
+        );
+        let panel_id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            service_uri_read(&format!("panel://{panel_id}")),
+            Some(json!({ "scheme": "panel", "name": panel_id }))
+        );
+        // Without the marker there is no URI attempt: the bare-name path is byte for byte.
+        for bare in ["files", "ALPHA", "mcp:terminal", ""] {
+            assert_eq!(service_uri_read(bare), None, "{bare:?}");
+        }
+        assert_eq!(service_uri_read(&"a".repeat(64)), None);
+        // The scheme is normalized, the authority never is.
+        assert_eq!(
+            service_uri_read("MCP://terminal"),
+            Some(json!({ "scheme": "mcp", "name": "terminal" }))
+        );
+        assert_eq!(
+            service_uri_read("Panel://terminal"),
+            Some(json!({ "scheme": "panel", "name": "terminal" }))
+        );
+        assert_eq!(
+            service_uri_read("MCP://Files"),
+            Some(json!({ "kind": "authority", "reason": "a service name is a-z, 0-9, '.' and '-' only" }))
+        );
+    }
+
+    #[test]
+    fn service_uri_parse_refuses_in_the_typed_order() {
+        // An unknown scheme is refused, never re-read as a name; the echo keeps its spelling.
+        assert_eq!(
+            service_uri_read("http://terminal"),
+            Some(json!({ "kind": "unknown_scheme", "scheme": "http" }))
+        );
+        assert_eq!(
+            service_uri_read("HTTP://terminal"),
+            Some(json!({ "kind": "unknown_scheme", "scheme": "HTTP" }))
+        );
+        assert_eq!(
+            service_uri_read("file:///etc"),
+            Some(json!({ "kind": "unknown_scheme", "scheme": "file" }))
+        );
+        assert_eq!(
+            service_uri_read("://terminal"),
+            Some(json!({ "kind": "unknown_scheme", "scheme": "" }))
+        );
+        assert_eq!(
+            service_uri_read("mcp://"),
+            Some(json!({ "kind": "missing_authority" }))
+        );
+        // The first reserved character in authority order is the one named.
+        for (text, part) in [
+            ("mcp://x/y", "/"),
+            ("mcp://x?y", "?"),
+            ("mcp://x#y", "#"),
+            ("mcp://x@y", "@"),
+            ("mcp://x%2e", "%"),
+            ("mcp://x:1", ":"),
+            ("mcp://x?y/z", "?"),
+        ] {
+            assert_eq!(
+                service_uri_read(text),
+                Some(json!({ "kind": "reserved_part", "part": part })),
+                "{text:?}"
+            );
+        }
+        // Reserved is scanned before the name rule: a bad name after a path names the path.
+        assert_eq!(
+            service_uri_read("mcp://A/b"),
+            Some(json!({ "kind": "reserved_part", "part": "/" }))
+        );
+    }
+
+    #[test]
+    fn service_uri_name_rule_bounds_bytes_charset_and_segments() {
+        assert_eq!(
+            service_uri_read(&format!("mcp://{}", "a".repeat(64))),
+            Some(json!({ "scheme": "mcp", "name": "a".repeat(64) }))
+        );
+        let too_long = service_uri_read(&format!("mcp://{}", "a".repeat(65))).unwrap();
+        assert_eq!(
+            too_long,
+            json!({ "kind": "authority", "reason": "a service name is at most 64 bytes" })
+        );
+        // The bound is bytes: 33 two-byte characters are already too long, named as bytes.
+        let wide = service_uri_read(&format!("mcp://{}", "ä".repeat(33))).unwrap();
+        assert_eq!(wide["reason"], json!("a service name is at most 64 bytes"));
+        for text in ["mcp://A", "mcp://a_b", "mcp://ä"] {
+            assert_eq!(
+                service_uri_read(text),
+                Some(json!({ "kind": "authority", "reason": "a service name is a-z, 0-9, '.' and '-' only" })),
+                "{text:?}"
+            );
+        }
+        for text in ["mcp://a..b", "mcp://.a", "mcp://a."] {
+            assert_eq!(
+                service_uri_read(text),
+                Some(json!({ "kind": "authority", "reason": "a service name has no empty dot segment" })),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn service_uri_door_format_and_name_of_decide_the_rest() {
+        let panel_id = "0123456789abcdef";
+        let panel = format!(r#"{{"scheme":"panel","name":"{panel_id}"}}"#);
+        let mcp = r#"{"scheme":"mcp","name":"terminal"}"#.to_string();
+        assert_eq!(
+            service_uri_door_refusal_json(&panel, "device"),
+            Some(r#"{"kind":"wrong_door","scheme":"panel"}"#.to_string())
+        );
+        assert_eq!(
+            service_uri_door_refusal_json(&mcp, "panel"),
+            Some(r#"{"kind":"wrong_door","scheme":"mcp"}"#.to_string())
+        );
+        assert_eq!(service_uri_door_refusal_json(&mcp, "device"), None);
+        assert_eq!(service_uri_door_refusal_json(&panel, "panel"), None);
+        assert_eq!(service_uri_format(&mcp), "mcp://terminal");
+        assert_eq!(service_uri_format(&panel), format!("panel://{panel_id}"));
+        // The name a value resolves as: itself when bare, the authority when a URI, else nothing.
+        assert_eq!(service_uri_name_of_json("files"), Some("files".to_string()));
+        assert_eq!(service_uri_name_of_json(""), Some(String::new()));
+        assert_eq!(
+            service_uri_name_of_json("mcp://terminal"),
+            Some("terminal".to_string())
+        );
+        assert_eq!(service_uri_name_of_json("http://terminal"), None);
+        assert_eq!(service_uri_name_of_json("mcp://"), None);
+        assert_eq!(service_uri_name_of_json("mcp://x/y"), None);
+        assert_eq!(service_uri_name_of_json("mcp://A"), None);
+    }
+
+    #[test]
+    fn service_uri_sentences_state_each_refusal_in_the_bounded_voice() {
+        assert_eq!(
+            service_uri_sentence_json(r#"{"kind":"wrong_door","scheme":"panel"}"#, "device"),
+            "panel:// addresses the device panel; pass mcp:// or a device id/name"
+        );
+        assert_eq!(
+            service_uri_sentence_json(r#"{"kind":"wrong_door","scheme":"mcp"}"#, "panel"),
+            "mcp:// addresses an MCP service; pass panel:// or a device id"
+        );
+        assert_eq!(
+            service_uri_sentence_json(r#"{"kind":"unknown_scheme","scheme":"http"}"#, "device"),
+            "http:// is not a service address; pass mcp://<service> or a device id/name"
+        );
+        assert_eq!(
+            service_uri_sentence_json(r#"{"kind":"unknown_scheme","scheme":"http"}"#, "panel"),
+            "http:// is not a service address; pass panel://<device id> or a device id"
+        );
+        assert_eq!(
+            service_uri_sentence_json(r#"{"kind":"missing_authority"}"#, "device"),
+            "The service address names nothing after ://; pass mcp://<service> or a device id/name"
+        );
+        assert_eq!(
+            service_uri_sentence_json(r#"{"kind":"missing_authority"}"#, "panel"),
+            "The service address names nothing after ://; pass panel://<device id> or a device id"
+        );
+        assert_eq!(
+            service_uri_sentence_json(r#"{"kind":"reserved_part","part":"?"}"#, "device"),
+            "The service address carries \"?\" after its name; only <scheme>://<name> is read in v1"
+        );
+        assert_eq!(
+            service_uri_sentence_json(
+                r#"{"kind":"authority","reason":"a service name has no empty dot segment"}"#,
+                "panel"
+            ),
+            "The service name is not valid: a service name has no empty dot segment; pass panel://<device id> or a device id"
+        );
+        // A scheme longer than sixteen units is cut, never repeated whole.
+        let long_scheme = "x".repeat(500);
+        let sentence = service_uri_sentence_json(
+            &json!({ "kind": "unknown_scheme", "scheme": long_scheme }).to_string(),
+            "device",
+        );
+        assert!(sentence.encode_utf16().count() < 160, "{sentence:?}");
+        assert!(sentence.contains('…'), "{sentence:?}");
+        assert_eq!(
+            service_uri_bounded_scheme(&"x".repeat(16)),
+            "x".repeat(16)
+        );
+        assert_eq!(
+            service_uri_bounded_scheme(&"x".repeat(17)),
+            format!("{}…", "x".repeat(16))
         );
     }
 }
