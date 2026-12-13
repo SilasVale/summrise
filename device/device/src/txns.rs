@@ -31,49 +31,14 @@ use summrise_core::{
 
 use crate::capabilities::terminal::{PtyRegistry, SessionId};
 
+mod goal;
+pub(crate) use self::goal::{goal_now, registered_goal};
+
+#[cfg(test)]
+pub(crate) use self::goal::AFTER_GOAL_PRESENCE_CHECK;
+
 mod receipt;
 pub(crate) use self::receipt::{state_name, Receipt};
-
-/// An owned presence-and-goal snapshot from one terminal sessions lock. The outer absence means
-/// the session is gone; `Some(None)` means the registered session has no goal. Keeping the two
-/// facts together prevents a concurrent close from being mistaken for a clear.
-pub(crate) fn registered_goal(terminal: &PtyRegistry, id: &SessionId) -> Option<Option<Goal>> {
-    let snapshot = terminal
-        .list()
-        .into_iter()
-        .find(|session| &session.id == id)
-        .map(|session| session.goal);
-    #[cfg(test)]
-    after_goal_presence_check();
-    snapshot
-}
-
-/// Endings keep the start snapshot when the session is gone; a present session may report a clear.
-pub(crate) fn goal_now(terminal: &PtyRegistry, txn: &Txn) -> Option<Goal> {
-    let Some(id) = txn
-        .session()
-        .and_then(|session| SessionId::parse(session.as_str()))
-    else {
-        return txn.goal_at_start().cloned();
-    };
-    registered_goal(terminal, &id).unwrap_or_else(|| txn.goal_at_start().cloned())
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static AFTER_GOAL_PRESENCE_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn after_goal_presence_check() {
-    AFTER_GOAL_PRESENCE_CHECK.with(|hook| {
-        let pause = hook.borrow_mut().take();
-        if let Some(pause) = pause {
-            pause();
-        }
-    });
-}
 
 /// A working transaction is idle after 24 hours without an admitted call, failure, or refusal.
 pub(crate) const TXN_IDLE_TIMEOUT_MS: i64 = 24 * 60 * 60 * 1000;
