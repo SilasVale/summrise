@@ -34,6 +34,12 @@
 use serde_json::{json, Map, Number, Value};
 use wasm_bindgen::prelude::*;
 
+mod window_sentences;
+
+pub use window_sentences::{
+    cap_sentence, hub_window_sentence, match_clause_json, window_loading_sentence,
+};
+
 /// The first twelve UTF-16 code units of an id, with an ellipsis only when something was cut.
 ///
 /// JS `id.slice(0, 12)` counts UTF-16 units, not Unicode scalars. A device id is 64 hex characters,
@@ -1568,247 +1574,504 @@ pub fn merge_activity_window_json(audit_json: &str, live_json: &str, limit: usiz
     to_json_string(&merge_activity_window(&audit, &live, limit))
 }
 
-// ── The Activity window's sentences (the pure wording of activityMerge.ts / auditTime.ts) ───
+
+// ── The service namespace (the pure decisions of service-uri.ts) ────────────────────────────
 //
-// WHAT THE PAGE SAYS IT SHOWED. The cap sentence names the fetched window, the rows the merge
-// withheld and the filter's own count; the hub sentence names only rows its controls can draw;
-// the loading line says a scope change's window is being read. The wording is a decision with
-// branches (singular/plural, which clauses exist, what is a floor), so it lives here with the
-// counts; `activityMerge.ts` and `auditTime.ts` keep the public signatures.
+// THE PAGE'S HALF OF `mcp://<service>` AND `panel://<authority>`. The grammar is the protocol's
+// (`device/protocol/src/service.rs`, ADR arch-a3-namespace-design): `://` is the marker, the
+// scheme is a closed set compared case-insensitively, the authority is the existing service-name
+// production, everything after it is reserved rather than truncated, and the door decides what
+// the scheme means. `service-uri.ts` keeps the public union types and the `isServiceUri` guard;
+// the parsing, the door check and the bounded refusal sentences are here.
 
-/// JS `Math.min`, keeping NaN (Rust `f64::min` would return the other operand).
-fn js_math_min(left: f64, right: f64) -> f64 {
-    if left.is_nan() || right.is_nan() {
-        f64::NAN
-    } else {
-        left.min(right)
+/// The reserved characters, refused in the order they appear in the authority.
+const SERVICE_RESERVED: &str = "/?#@%:";
+
+/// A name is at most this many bytes, the same bound the protocol's `ServiceName` has.
+const SERVICE_NAME_MAX: usize = 64;
+
+/// How much of a refused scheme a sentence echoes: a refusal names the problem, bounded.
+const SERVICE_SCHEME_SHOWN: usize = 16;
+
+/// The one name rule (P5), with a short reason a sentence can carry.
+fn service_name_error(name: &str) -> Option<Value> {
+    // TextEncoder counts UTF-8 bytes, which is what `&str` already is.
+    if name.len() > SERVICE_NAME_MAX {
+        return Some(json!({
+            "kind": "authority",
+            "reason": format!("a service name is at most {SERVICE_NAME_MAX} bytes"),
+        }));
     }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+    {
+        return Some(json!({
+            "kind": "authority",
+            "reason": "a service name is a-z, 0-9, '.' and '-' only",
+        }));
+    }
+    if name.starts_with('.') || name.ends_with('.') || name.contains("..") {
+        return Some(json!({
+            "kind": "authority",
+            "reason": "a service name has no empty dot segment",
+        }));
+    }
+    None
 }
 
-/// JS `Math.max`, keeping NaN (Rust `f64::max` would return the other operand).
-fn js_math_max(left: f64, right: f64) -> f64 {
-    if left.is_nan() || right.is_nan() {
-        f64::NAN
-    } else {
-        left.max(right)
-    }
-}
-
-/// A number field of a JSON object, or NaN where JS would have read `undefined`.
-fn number_field(object: &Value, key: &str) -> f64 {
-    object.get(key).and_then(Value::as_f64).unwrap_or(f64::NAN)
-}
-
-/// The filter's own count beside the window's, or nothing when every drawn line matches.
-fn match_clause_value(match_counts: &Value) -> Option<String> {
-    if match_counts.is_null() {
-        return None;
-    }
-    let matched = number_field(match_counts, "matched");
-    let drawn = number_field(match_counts, "drawn");
-    if matched == drawn {
-        return None;
-    }
-    let noun = if drawn == 1.0 {
-        "call matches"
-    } else {
-        "calls match"
+/// Parse one device argument: `null` (no marker, the legacy bare-name path), a parsed address, or
+/// a refusal. Error objects carry exactly the fields `service-uri.ts`'s union names.
+fn service_parse_uri_value(value: &str) -> Value {
+    let Some(marker) = value.find("://") else {
+        return Value::Null;
     };
-    Some(format!(
-        "{} of the {} {noun} the filters",
-        grouped_value(matched),
-        grouped_value(drawn)
-    ))
+    let scheme_text = &value[..marker];
+    let scheme = scheme_text.to_lowercase();
+    if scheme != "mcp" && scheme != "panel" {
+        return json!({ "kind": "unknown_scheme", "scheme": scheme_text });
+    }
+    let authority = &value[marker + "://".len()..];
+    if authority.is_empty() {
+        return json!({ "kind": "missing_authority" });
+    }
+    if let Some(part) = authority.chars().find(|c| SERVICE_RESERVED.contains(*c)) {
+        return json!({ "kind": "reserved_part", "part": part.to_string() });
+    }
+    match service_name_error(authority) {
+        Some(error) => error,
+        None => json!({ "scheme": scheme, "name": authority }),
+    }
 }
 
-/// How many channel events and repeated lines were not drawn, or nothing to name.
-fn withheld_clause(counts: &Value) -> Option<String> {
-    if counts.is_null() {
-        return None;
-    }
-    let mut parts: Vec<String> = Vec::new();
-    let boundaries = number_field(counts, "boundaries");
-    if boundaries > 0.0 {
-        parts.push(count_of(
-            boundaries,
-            "channel event",
-            "channel events",
-        ));
-    }
-    let repeats = number_field(counts, "repeats");
-    if repeats > 0.0 {
-        parts.push(count_of(repeats, "repeat", "repeats"));
-    }
-    if parts.is_empty() {
-        None
+/// Whether a parsed address is at the door that serves it (D7): `device` is the aggregate MCP
+/// argument, `panel` is the device panel.
+fn service_door_refusal_value(scheme: &str, door: &str) -> Value {
+    let expected = if door == "device" { "mcp" } else { "panel" };
+    if scheme == expected {
+        Value::Null
     } else {
-        Some(format!("{} not drawn", parts.join(", ")))
+        json!({ "kind": "wrong_door", "scheme": scheme })
     }
 }
 
-/// "3 console reads", "1 channel event": the number and the noun it keeps.
-fn count_of(count: f64, one: &str, many: &str) -> String {
-    format!(
-        "{} {}",
-        js_number_string(count),
-        if count == 1.0 { one } else { many }
-    )
+/// The name a value resolves as, or null when it is a `://` value the page refuses.
+fn service_name_of_value(value: &str) -> Value {
+    let read = service_parse_uri_value(value);
+    if read.is_null() {
+        return json!(value);
+    }
+    if read.get("scheme").is_some() && read.get("name").is_some() {
+        return read["name"].clone();
+    }
+    Value::Null
 }
 
-/// The one sentence a capped or full list shows.
-fn cap_sentence_value(
-    limit: f64,
-    machine: Option<&str>,
-    fact: &str,
-    counts: &Value,
-    match_counts: &Value,
-) -> String {
-    let kept = match_clause_value(match_counts);
-    let with_kept = |sentence: String| match &kept {
-        Some(kept) => format!("{sentence} {kept}."),
-        None => sentence,
+/// How much of a refused scheme a sentence echoes: at most 16 UTF-16 units, then an ellipsis.
+fn bounded_scheme(scheme: &str) -> String {
+    let units: Vec<u16> = scheme.encode_utf16().collect();
+    if units.len() <= SERVICE_SCHEME_SHOWN {
+        scheme.to_string()
+    } else {
+        let mut out = String::from_utf16_lossy(&units[..SERVICE_SCHEME_SHOWN]);
+        out.push('…');
+        out
+    }
+}
+
+/// One refusal as a sentence, in the console's bounded voice.
+fn service_uri_sentence_value(error: &Value, door: &str) -> String {
+    let hint = if door == "device" {
+        "mcp://<service> or a device id/name"
+    } else {
+        "panel://<device id> or a device id"
     };
-    let withheld = withheld_clause(counts);
-    if !counts.is_null() {
-        if let Some(withheld) = withheld {
-            let from = machine.map(|machine| format!(" from {machine}")).unwrap_or_default();
-            let tail = if fact == "capped" {
-                "; older ones are not on this page."
+    match error.get("kind").and_then(Value::as_str) {
+        Some("wrong_door") => {
+            if error.get("scheme").and_then(Value::as_str) == Some("panel") {
+                "panel:// addresses the device panel; pass mcp:// or a device id/name".to_string()
             } else {
-                "."
-            };
-            return with_kept(format!(
-                "Showing the newest {} records of {} fetched{from} ({withheld}){tail}",
-                js_number_string(number_field(counts, "drawn")),
-                js_number_string(number_field(counts, "fetched"))
-            ));
+                "mcp:// addresses an MCP service; pass panel:// or a device id".to_string()
+            }
         }
+        Some("unknown_scheme") => {
+            let scheme = error.get("scheme").and_then(Value::as_str).unwrap_or("");
+            format!("{}:// is not a service address; pass {hint}", bounded_scheme(scheme))
+        }
+        Some("missing_authority") => {
+            format!("The service address names nothing after ://; pass {hint}")
+        }
+        Some("reserved_part") => {
+            let part = error.get("part").and_then(Value::as_str).unwrap_or("");
+            format!(
+                "The service address carries \"{part}\" after its name; only <scheme>://<name> is read in v1"
+            )
+        }
+        Some("authority") => {
+            let reason = error.get("reason").and_then(Value::as_str).unwrap_or("");
+            format!("The service name is not valid: {reason}; pass {hint}")
+        }
+        // The union is closed; a kind this build does not know says nothing rather than guessing.
+        _ => String::new(),
     }
-    if fact == "at-limit" {
-        return with_kept(format!(
-            "Showing the newest {} records — the window's limit.",
-            js_number_string(limit)
-        ));
-    }
-    let from = machine.map(|machine| format!(" from {machine}")).unwrap_or_default();
-    with_kept(format!(
-        "Showing the newest {} records{from}; older ones are not on this page.",
-        js_number_string(limit)
-    ))
 }
 
-/// The hub's one window sentence: only the rows its controls can draw are counted.
-fn hub_window_sentence_value(counts: &Value) -> String {
-    let client = number_field(counts, "client");
-    let console = number_field(counts, "console");
-    let unattributed = number_field(counts, "unattributed");
-    let drawable = client + console + unattributed;
-    let shown = js_math_max(0.0, js_math_min(number_field(counts, "shown"), drawable));
-    let mut buckets: Vec<String> = Vec::new();
-    if client > 0.0 {
-        buckets.push(count_of(client, "client call", "client calls"));
+/// Parse one device argument as JSON: `null`, `{"scheme","name"}` or a refusal object.
+#[wasm_bindgen]
+pub fn service_parse_uri_json(value: &str) -> String {
+    to_json_string(&service_parse_uri_value(value))
+}
+
+/// The wrong-door refusal for a parsed scheme at a door, as JSON (`null` when it is the right one).
+#[wasm_bindgen]
+pub fn service_door_refusal_json(scheme: &str, door: &str) -> String {
+    to_json_string(&service_door_refusal_value(scheme, door))
+}
+
+/// The name a value resolves as as JSON: the bare name, the parsed authority, or `null`.
+#[wasm_bindgen]
+pub fn service_name_of_json(value: &str) -> String {
+    to_json_string(&service_name_of_value(value))
+}
+
+/// The canonical spelling: lowercase scheme, `://`, the authority as given.
+#[wasm_bindgen]
+pub fn service_format_uri(scheme: &str, name: &str) -> String {
+    format!("{scheme}://{name}")
+}
+
+/// One refusal as a sentence; `error_json` is the refusal object and `door` the door it was at.
+#[wasm_bindgen]
+pub fn service_uri_sentence(error_json: &str, door: &str) -> String {
+    let error: Value = serde_json::from_str(error_json).unwrap_or(Value::Null);
+    service_uri_sentence_value(&error, door)
+}
+
+// ── The fleet's rows (the merge decisions of fleetRecord.ts) ────────────────────────────────
+//
+// A FLEET WINDOW HAS NO SINGLE JOURNAL. Each online machine's newest page adds rows the console's
+// audit may not hold, and the merge draws one call once: the console's row wins a duplicate, the
+// trace is the join, and the composite key is the fallback for the half that has no trace. Across
+// a fleet the key names the machine (two machines' rows on one millisecond are two calls), and a
+// machine row is drawn at most once per `(machine, sequence)`. `fleetRecord.ts` keeps the public
+// signatures and the read-state sentences.
+
+/// A template interpolation's text for a field that may be nullish: `value ?? ""`.
+fn nullish_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        other => js_template_text(other),
     }
-    if console > 0.0 {
-        buckets.push(count_of(console, "console read", "console reads"));
-    }
-    if unattributed > 0.0 {
-        buckets.push(count_of(
-            unattributed,
-            "caller not recorded",
-            "callers not recorded",
-        ));
-    }
-    let mut withheld: Vec<String> = Vec::new();
-    let polls = number_field(counts, "polls");
-    if polls > 0.0 {
-        withheld.push(count_of(polls, "poll", "polls"));
-    }
-    let boundaries = number_field(counts, "boundaries");
-    if boundaries > 0.0 {
-        withheld.push(count_of(boundaries, "channel event", "channel events"));
-    }
-    let repeats = number_field(counts, "repeats");
-    if repeats > 0.0 {
-        withheld.push(count_of(repeats, "repeat", "repeats"));
-    }
-    // The bucket clauses add up to the total the sentence leads with; the withheld ones are the
-    // only rows it names without a control, so they carry the qualifier that says so.
-    let parenthetical = [
-        buckets.join(", "),
-        if withheld.is_empty() {
-            String::new()
-        } else {
-            format!("{} not drawn", withheld.join(", "))
-        },
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<String>>()
-    .join("; ");
-    let head = if drawable == 0.0 {
-        "No record on this page can be drawn".to_string()
-    } else if shown >= drawable {
-        format!("Showing all {}", count_of(drawable, "record", "records"))
-    } else {
-        format!(
-            "Showing the newest {} of {}",
-            js_number_string(shown),
-            count_of(drawable, "record", "records")
-        )
-    };
+}
+
+/// The fallback key for a row with no trace: its machine, clock, tool and outcome.
+fn fleet_fallback_key(line: &Value) -> String {
     format!(
-        "{head}{}; older ones are not on this page.",
-        if parenthetical.is_empty() {
-            String::new()
-        } else {
-            format!(" ({parenthetical})")
-        }
+        "{}\u{0}{}\u{0}{}\u{0}{}",
+        nullish_text(line.get("device_id")),
+        js_template_text(line.get("ts_ms")),
+        nullish_text(line.get("tool")),
+        js_template_text(line.get("status"))
     )
 }
 
-/// The line shown while a scope change's window is being read.
-fn window_loading_sentence_value(machine: Option<&str>) -> String {
-    match machine {
-        None => "Reading the fleet's window…".to_string(),
-        Some(machine) => format!("Reading {machine}'s window…"),
+/// The machine rows the console's window does not already hold.
+fn fleet_contribution(console_lines: &[Value], machine_rows: &[Value]) -> Vec<Value> {
+    if machine_rows.is_empty() {
+        return Vec::new();
+    }
+    let mut traces: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut untraced_console_keys: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut every_console_key: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in console_lines {
+        let trace = line_field(line, "trace").filter(|trace| !trace.is_empty());
+        let traced = line_field(line, "kind") == Some("mcp") && trace.is_some();
+        if let (true, Some(trace)) = (traced, trace) {
+            traces.insert(trace.to_string());
+        }
+        let key = fleet_fallback_key(line);
+        every_console_key.insert(key.clone());
+        if !traced {
+            untraced_console_keys.insert(key);
+        }
+    }
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    machine_rows
+        .iter()
+        .filter(|row| {
+            // The machine's sequence is its own; two machines both numbering a row 1 are two rows.
+            if matches!(row.get("machine_seq"), Some(Value::Number(_))) {
+                let position = format!(
+                    "{}\u{0}{}",
+                    nullish_text(row.get("device_id")),
+                    js_template_text(row.get("machine_seq"))
+                );
+                if !seen.insert(position) {
+                    return false;
+                }
+            }
+            let trace = line_field(row, "trace").filter(|trace| !trace.is_empty());
+            let Some(trace) = trace else {
+                return !every_console_key.contains(&fleet_fallback_key(row));
+            };
+            if traces.contains(trace) {
+                return false;
+            }
+            !untraced_console_keys.contains(&fleet_fallback_key(row))
+        })
+        .cloned()
+        .collect()
+}
+
+/// JS's `sort((left, right) => right.ts_ms - left.ts_ms)`: a NaN difference is a tie, and the
+/// sort is stable, so rows sharing a millisecond keep the order they were drawn in.
+fn fleet_compare_newest_first(left: &Value, right: &Value) -> std::cmp::Ordering {
+    let ts = |line: &Value| line.get("ts_ms").and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let diff = ts(right) - ts(left);
+    if diff.is_nan() || diff == 0.0 {
+        std::cmp::Ordering::Equal
+    } else if diff < 0.0 {
+        std::cmp::Ordering::Less
+    } else {
+        std::cmp::Ordering::Greater
     }
 }
 
-/// The filter's count beside the window's as JSON text (`null` when every line matches).
-#[wasm_bindgen]
-pub fn match_clause_json(match_json: &str) -> String {
-    let match_counts: Value = serde_json::from_str(match_json).unwrap_or(Value::Null);
-    to_json_string(&json!(match_clause_value(&match_counts)))
+/// The console's rows and the fleet's machine rows, with the same call drawn once.
+fn merge_fleet_rows(console_lines: &[Value], machine_rows: &[Value]) -> Vec<Value> {
+    if machine_rows.is_empty() {
+        return console_lines.to_vec();
+    }
+    let contributed = fleet_contribution(console_lines, machine_rows);
+    if contributed.is_empty() {
+        return console_lines.to_vec();
+    }
+    let mut merged: Vec<Value> = console_lines
+        .iter()
+        .chain(contributed.iter())
+        .cloned()
+        .collect();
+    merged.sort_by(fleet_compare_newest_first);
+    merged
 }
 
-/// The cap sentence: the window, the rows withheld from it, and the filter's count.
-///
-/// `machine` names the window's machine when it is one machine's; `fact` is `"capped"` or
-/// `"at-limit"`; `counts_json` and `match_json` are the page's objects or `null`.
+/// The fleet machine rows the console's window does not already hold, as a JSON array.
 #[wasm_bindgen]
-pub fn cap_sentence(
-    limit: f64,
-    machine: Option<String>,
-    fact: &str,
-    counts_json: &str,
+pub fn fleet_contribution_json(console_json: &str, rows_json: &str) -> String {
+    let console = parse_line_array(console_json);
+    let rows = parse_line_array(rows_json);
+    to_json_string(&json!(fleet_contribution(&console, &rows)))
+}
+
+/// The merged fleet window as a JSON array (unchanged length means nothing was appended).
+#[wasm_bindgen]
+pub fn merge_fleet_rows_json(console_json: &str, rows_json: &str) -> String {
+    let console = parse_line_array(console_json);
+    let rows = parse_line_array(rows_json);
+    to_json_string(&json!(merge_fleet_rows(&console, &rows)))
+}
+
+// ── The Activity range's words (the rest of auditTime.ts) ─────────────────────────────────
+//
+// A local calendar field set is the platform's: the shell reads one moment's fields with
+// `Date`'s local methods (the same seam as `format_iso_date`) and these functions decide every
+// word made from them. The regex, the safe-integer bound and the ordering of a range query are
+// decided here too; only `URLSearchParams` (the shell) and `new Date(...)`'s rollover check
+// (`parseDateTimeInput`) stay in TypeScript.
+
+/// One moment's local fields `{year, month, day, hours, minutes}`, `month` zero-based as
+/// `Date#getMonth` is. Absent fields read as zero: the shell always supplies all five.
+fn local_fields(value: &Value) -> (f64, f64, f64, f64, f64) {
+    let field = |name: &str| value.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+    (
+        field("year"),
+        field("month"),
+        field("day"),
+        field("hours"),
+        field("minutes"),
+    )
+}
+
+fn local_clock(fields: &Value) -> String {
+    let (_, _, _, hours, minutes) = local_fields(fields);
+    clock_time_value(hours, minutes)
+}
+
+fn local_month_day(fields: &Value) -> String {
+    let (year, month, day, _, _) = local_fields(fields);
+    iso_date_value(year, month, day)
+}
+
+fn local_month_day_time(fields: &Value) -> String {
+    format!("{} {}", local_month_day(fields), local_clock(fields))
+}
+
+fn same_local_day(left: &Value, right: &Value) -> bool {
+    let (left_year, left_month, left_day, _, _) = local_fields(left);
+    let (right_year, right_month, right_day, _, _) = local_fields(right);
+    left_year == right_year && left_month == right_month && left_day == right_day
+}
+
+/// `09:00–17:00 of 2026-11-05`, or both ends when the range crosses a local day.
+fn range_text_value(from: &Value, to: &Value) -> String {
+    if same_local_day(from, to) {
+        return format!(
+            "{}–{} of {}",
+            local_clock(from),
+            local_clock(to),
+            local_month_day(from)
+        );
+    }
+    format!(
+        "{} {} – {} {}",
+        local_month_day(from),
+        local_clock(from),
+        local_month_day(to),
+        local_clock(to)
+    )
+}
+
+fn records_value(count: f64) -> String {
+    let noun = if count == 1.0 { "record" } else { "records" };
+    format!("{} {noun}", grouped_value(count))
+}
+
+/// The one sentence a range draws, from the two ends' fields, the count, the answer's own facts
+/// (`{since: fields|null, bounded, scan_limit, at_limit}`) and the filter's counts.
+fn range_sentence_value(
+    from: &Value,
+    to: &Value,
+    count: f64,
+    facts: &Value,
+    filter: &Value,
+) -> String {
+    let at_limit = matches!(facts.get("at_limit"), Some(Value::Bool(true)));
+    let text = range_text_value(from, to);
+    let head = if at_limit {
+        format!(
+            "Showing the newest {} of {text} — the window's limit",
+            records_value(count)
+        )
+    } else {
+        format!("Showing {text}, {}", records_value(count))
+    };
+    let mut clauses: Vec<String> = Vec::new();
+    let since = facts.get("since").filter(|since| !since.is_null());
+    if let Some(since) = since {
+        clauses.push(format!("since {}", local_month_day_time(since)));
+    }
+    if matches!(facts.get("bounded"), Some(Value::Bool(true))) {
+        let scan_limit = facts
+            .get("scan_limit")
+            .and_then(Value::as_f64)
+            .unwrap_or(50_000.0);
+        clauses.push(format!(
+            "the {}-record scan bound cut it",
+            grouped_value(scan_limit)
+        ));
+    }
+    if let Some(kept) = window_sentences::match_clause_value(filter) {
+        clauses.push(kept);
+    }
+    if clauses.is_empty() {
+        head
+    } else {
+        format!("{head}; {}", clauses.join("; "))
+    }
+}
+
+/// The range in the sentence's words, from the two ends' local fields.
+#[wasm_bindgen]
+pub fn audit_range_text_json(from_json: &str, to_json: &str) -> String {
+    to_json_string(&json!(range_text_value(
+        &parse_json_or_null(from_json),
+        &parse_json_or_null(to_json),
+    )))
+}
+
+/// The range sentence, from the two ends' fields, the count, the facts and the filter's counts.
+#[wasm_bindgen]
+pub fn audit_range_sentence_json(
+    from_json: &str,
+    to_json: &str,
+    count: f64,
+    facts_json: &str,
     match_json: &str,
 ) -> String {
-    let counts: Value = serde_json::from_str(counts_json).unwrap_or(Value::Null);
-    let match_counts: Value = serde_json::from_str(match_json).unwrap_or(Value::Null);
-    cap_sentence_value(limit, machine.as_deref(), fact, &counts, &match_counts)
+    to_json_string(&json!(range_sentence_value(
+        &parse_json_or_null(from_json),
+        &parse_json_or_null(to_json),
+        count,
+        &parse_json_or_null(facts_json),
+        &parse_json_or_null(match_json),
+    )))
 }
 
-/// The hub's one window sentence from its bucket counts.
+/// A moment as a `datetime-local` value, from its local fields: local, to the minute.
 #[wasm_bindgen]
-pub fn hub_window_sentence(counts_json: &str) -> String {
-    let counts: Value = serde_json::from_str(counts_json).unwrap_or(Value::Null);
-    hub_window_sentence_value(&counts)
+pub fn audit_clock_input_json(fields_json: &str) -> String {
+    let fields = parse_json_or_null(fields_json);
+    let (year, month, day, hours, minutes) = local_fields(&fields);
+    to_json_string(&json!(format!(
+        "{}T{}",
+        iso_date_value(year, month, day),
+        clock_time_value(hours, minutes)
+    )))
 }
 
-/// The line shown while a scope change's window is being read; `machine` is null for the fleet.
+/// The query part of an Activity range fragment: exact milliseconds, truncated.
 #[wasm_bindgen]
-pub fn window_loading_sentence(machine: Option<String>) -> String {
-    window_loading_sentence_value(machine.as_deref())
+pub fn audit_range_query_json(from: f64, to: f64) -> String {
+    to_json_string(&json!(format!(
+        "from={}&to={}",
+        js_number_string(from.trunc()),
+        js_number_string(to.trunc())
+    )))
+}
+
+/// Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
+/// integers, with the start before the end. The shell extracts the two params; this decides.
+#[wasm_bindgen]
+pub fn audit_parse_range_query_json(from_json: &str, to_json: &str) -> String {
+    fn moment(value: &Value) -> Option<f64> {
+        let text = value.as_str()?;
+        if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let number: f64 = text.parse().ok()?;
+        if !number.is_finite() || number.fract() != 0.0 || number.abs() > 9_007_199_254_740_991.0 {
+            return None;
+        }
+        Some(number)
+    }
+    let from = moment(&parse_json_or_null(from_json));
+    let to = moment(&parse_json_or_null(to_json));
+    match (from, to) {
+        (Some(from), Some(to)) if from < to => to_json_string(&json!({"from": from, "to": to})),
+        _ => to_json_string(&Value::Null),
+    }
+}
+
+/// The range a preset names at `now`, or `null` for a preset the Time control does not offer.
+/// The two local day starts are the shell's (`Date`'s local calendar is the platform's); which
+/// window each preset draws from them and from `now` is decided here: `hour` and `week` are
+/// rolling instants, `today` and `yesterday` are the calendar days the shell bounded.
+#[wasm_bindgen]
+pub fn audit_preset_range_json(
+    preset: &str,
+    now: f64,
+    today_start: f64,
+    yesterday_start: f64,
+) -> String {
+    let range = match preset {
+        "hour" => json!({"from": now - 60.0 * 60_000.0, "to": now}),
+        "today" => json!({"from": today_start, "to": now}),
+        "yesterday" => json!({"from": yesterday_start, "to": today_start}),
+        "week" => json!({"from": now - 7.0 * 24.0 * 60.0 * 60_000.0, "to": now}),
+        _ => Value::Null,
+    };
+    to_json_string(&range)
 }
 
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
@@ -6453,6 +6716,330 @@ pub fn frame_parse_control_json(raw_json: &str) -> Option<String> {
     Some(to_json_string(&Value::Object(control)))
 }
 
+// ── Tool catalogue decisions (the pure decisions of capabilities.ts) ────────────────────────
+//
+// Grouping and the group's metadata are decided here. The ORDER of groups and of their tools is
+// `localeCompare`'s, which is ICU collation - a platform service that stays at the TypeScript
+// seam: the caller sorts first and again after grouping, and these functions keep the order they
+// were given. The filter's `toLowerCase` is Unicode's default case mapping (see its note).
+
+/// `tool.capability || tool.name.split(".")[0] || "other"`.
+fn capability_group_name(capability: &str, tool_name: &str) -> String {
+    if !capability.is_empty() {
+        return capability.to_string();
+    }
+    match tool_name.split('.').next() {
+        Some(prefix) if !prefix.is_empty() => prefix.to_string(),
+        _ => "other".to_string(),
+    }
+}
+
+/// The one-sentence job of a built-in group, when it has one.
+fn capability_job(name: &str) -> Option<&'static str> {
+    match name {
+        "terminal" => Some("Run commands in a real shell."),
+        "files" => Some("Read, write and create files."),
+        "screen" => Some("See and capture the machine's screen."),
+        "browser" => Some("Drive a browser page."),
+        "runs" => Some("Run a command and keep its result."),
+        "host" => Some("Read the machine's facts and restart the app."),
+        "plugins" => Some("Install and supervise plugin tools."),
+        "state" => Some("Read and set state the AI can resume."),
+        "memory" => Some("Remember facts across calls."),
+        "monitor" => Some("Watch a port or path for a change."),
+        "system" => Some("List and end processes, test a port."),
+        _ => None,
+    }
+}
+
+/// `JOBS[name] ?? (plugin ? `Tools from the ${plugin} plugin.` : `Tools in ${name}.`)`.
+/// An empty plugin name is falsy in JS, so it takes the plain fallback.
+fn capability_description(name: &str, plugin: Option<&str>) -> String {
+    if let Some(job) = capability_job(name) {
+        return job.to_string();
+    }
+    match plugin {
+        Some(plugin) if !plugin.is_empty() => format!("Tools from the {plugin} plugin."),
+        _ => format!("Tools in {name}."),
+    }
+}
+
+/// The groups of an already-sorted tool list, in first-seen order, with each group's metadata,
+/// its members in the given order and its destructive count.
+#[wasm_bindgen]
+pub fn capability_groups_json(sorted_tools_json: &str) -> String {
+    let tools: Value = serde_json::from_str(sorted_tools_json).unwrap_or(Value::Null);
+    let Value::Array(tools) = tools else {
+        return "[]".to_string();
+    };
+    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    for tool in tools {
+        let capability = tool.get("capability").and_then(Value::as_str).unwrap_or("");
+        let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
+        let group = capability_group_name(capability, name);
+        match groups.iter_mut().find(|(existing, _)| existing == &group) {
+            Some((_, members)) => members.push(tool),
+            None => groups.push((group, vec![tool])),
+        }
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for (name, members) in groups {
+        // `sorted[0]?.source ?? "builtin"`: the first member's source, never a later one's.
+        let source = members
+            .first()
+            .and_then(|tool| tool.get("source"))
+            .and_then(Value::as_str)
+            .unwrap_or("builtin")
+            .to_string();
+        let plugin = source.strip_prefix("plugin:").map(str::to_string);
+        let description = capability_description(&name, plugin.as_deref());
+        let destructive = members
+            .iter()
+            .filter(|tool| js_truthy(tool.get("destructive")))
+            .count();
+        out.push(json!({
+            "name": name,
+            "source": source,
+            "plugin": plugin,
+            "description": description,
+            "tools": members,
+            "destructive": destructive,
+        }));
+    }
+    to_json_string(&Value::Array(out))
+}
+
+/// The tools whose name, description or capability contains the query, case-insensitively.
+///
+/// `query.trim().toLowerCase()` and the per-tool `toLowerCase` are Unicode's default case
+/// mapping; Rust and V8 each implement it for the Unicode version they ship, so a character
+/// whose mapping changed between versions is the one boundary this mirror cannot close.
+#[wasm_bindgen]
+pub fn capability_filter_tools_json(tools_json: &str, query: &str) -> String {
+    let tools: Value = serde_json::from_str(tools_json).unwrap_or(Value::Null);
+    let Value::Array(tools) = tools else {
+        return "[]".to_string();
+    };
+    let needle = js_trim(query).to_lowercase();
+    if needle.is_empty() {
+        return to_json_string(&Value::Array(tools));
+    }
+    let kept: Vec<Value> = tools
+        .into_iter()
+        .filter(|tool| {
+            // `${tool.name} ${tool.description} ${tool.capability}` - template coercion, so a
+            // missing member is the word "undefined", exactly as the old code spelled it.
+            let field = |key: &str| js_value_string(tool.get(key));
+            format!(
+                "{} {} {}",
+                field("name"),
+                field("description"),
+                field("capability")
+            )
+            .to_lowercase()
+            .contains(&needle)
+        })
+        .collect();
+    to_json_string(&Value::Array(kept))
+}
+
+// ── Token scope decisions (the pure decisions of tokenScopes.ts) ─────────────────────────────
+//
+// Which endpoint a token opens, the Scope cell's words and the registry merge are decided here.
+// Two spellings stay at the TypeScript seam, by the tool-catalogue precedent: `shortId` (the
+// format family's twelve-unit cut, already wasm-backed as `short_id`) is spelled by the caller
+// and handed over as a per-id map, and the merge's `localeCompare` tie-break is ICU collation —
+// Rust stable-sorts by the numeric primary key (`created_at_ms` descending, insertion order
+// kept inside a tie) and the seam stable-re-sorts with the full old comparator, so the final
+// order is the old order byte for byte, collate-equal distinct ids included.
+
+/// The door a record opens: the written `kind` first, then the scope shape, else `unknown` —
+/// a door the page cannot prove is never printed as the other one.
+fn token_scope_kind(entry: &Value) -> &'static str {
+    match entry.get("kind").and_then(Value::as_str) {
+        Some("device") => "device",
+        Some("fleet") => "fleet",
+        _ => {
+            let scoped = entry
+                .get("device_ids")
+                .and_then(Value::as_array)
+                .map(|ids| ids.len())
+                .unwrap_or(0);
+            if scoped > 0 {
+                "fleet"
+            } else if entry
+                .get("device_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty())
+            {
+                "device"
+            } else {
+                "unknown"
+            }
+        }
+    }
+}
+
+/// The first machine with this id, by its non-empty name: an empty name is no name in JS.
+fn token_machine_name<'a>(machines: &'a [Value], id: &str) -> Option<&'a str> {
+    machines
+        .iter()
+        .find(|machine| machine.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(|machine| machine.get("name").and_then(Value::as_str))
+        .filter(|name| !name.is_empty())
+}
+
+/// The seam-spelled short id for an id it was given; the id itself when it was not (the seam
+/// spells every id of the record, so the fallback only guards a caller that did not).
+fn token_short_name<'a>(short_names: &'a Map<String, Value>, id: &'a str) -> &'a str {
+    short_names
+        .get(id)
+        .and_then(Value::as_str)
+        .unwrap_or(id)
+}
+
+/// Which endpoint a token belongs to, as `device`, `fleet` or `unknown`.
+#[wasm_bindgen]
+pub fn token_scope_json(entry_json: &str) -> String {
+    let entry: Value = serde_json::from_str(entry_json).unwrap_or(Value::Null);
+    token_scope_kind(&entry).to_string()
+}
+
+/// The Scope cell's words: the door, the reach, and the title that keeps each label honest.
+///
+/// `short_names_json` is the caller's `shortId` spelling per device id (see the seam note
+/// above); `current_device_id` is the sheet's own machine, when there is one.
+#[wasm_bindgen]
+pub fn token_scope_label_json(
+    entry_json: &str,
+    machines_json: &str,
+    current_device_id: Option<String>,
+    short_names_json: &str,
+) -> String {
+    let entry: Value = serde_json::from_str(entry_json).unwrap_or(Value::Null);
+    let machines: Vec<Value> = serde_json::from_str::<Value>(machines_json)
+        .ok()
+        .and_then(|parsed| match parsed {
+            Value::Array(machines) => Some(machines),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let short_names: Map<String, Value> = serde_json::from_str::<Value>(short_names_json)
+        .ok()
+        .and_then(|parsed| match parsed {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let device_id = entry.get("device_id").and_then(Value::as_str).unwrap_or("");
+    let device_ids: Vec<String> = entry
+        .get("device_ids")
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let named = |id: &str| -> String {
+        token_machine_name(&machines, id)
+            .map(str::to_string)
+            .unwrap_or_else(|| token_short_name(&short_names, id).to_string())
+    };
+    let words = match token_scope_kind(&entry) {
+        "fleet" => {
+            let names: Vec<String> = device_ids.iter().map(|id| named(id)).collect();
+            let shown = &names[..names.len().min(3)];
+            let more = names.len() - shown.len();
+            let label = if names.is_empty() {
+                "no machines recorded".to_string()
+            } else {
+                let mut label = shown.join(", ");
+                if more > 0 {
+                    label.push_str(&format!(" and {more} more"));
+                }
+                label
+            };
+            json!({
+                "door": "fleet · /mcp/all",
+                "label": label,
+                "title": format!(
+                    "This token is accepted at /mcp/all. Covers {} machine{}: {}. It reaches only the machines recorded on it; a machine enrolled after it was minted is not covered.",
+                    names.len(),
+                    if names.len() == 1 { "" } else { "s" },
+                    names.join(", ")
+                ),
+            })
+        }
+        "unknown" => json!({
+            "door": "unknown · endpoint not recorded",
+            "label": "scope not recorded",
+            "title": "This record carries neither a token kind nor a device, so the page cannot name the endpoint it opens.",
+        }),
+        _ => {
+            if device_id.is_empty() {
+                // A written device kind with no machine is not a door this page can print.
+                json!({
+                    "door": "device · endpoint not recorded",
+                    "label": "machine not recorded",
+                    "title": "This record says it is a device token but names no machine, so the page cannot name the URL it opens.",
+                })
+            } else if current_device_id.as_deref() == Some(device_id) {
+                json!({
+                    "door": format!("device · /mcp/{}", token_short_name(&short_names, device_id)),
+                    "label": "this machine",
+                    "title": format!("This token is accepted at /mcp/{device_id}. Minted for the machine this sheet was opened on."),
+                })
+            } else {
+                let machine_name = named(device_id);
+                json!({
+                    "door": format!("device · /mcp/{}", token_short_name(&short_names, device_id)),
+                    "label": machine_name,
+                    "title": format!("This token is accepted at /mcp/{device_id}. Minted for {machine_name}."),
+                })
+            }
+        }
+    };
+    to_json_string(&words)
+}
+
+/// The whole registry merge's primary order: each record once (the first copy a source carries
+/// wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
+/// `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
+#[wasm_bindgen]
+pub fn token_merge_rows_json(sources_json: &str) -> String {
+    let sources: Value = serde_json::from_str(sources_json).unwrap_or(Value::Null);
+    let Value::Array(sources) = sources else {
+        return "[]".to_string();
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
+    for source in &sources {
+        let Some(entries) = source.as_array() else {
+            continue;
+        };
+        for entry in entries {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+            if !seen.iter().any(|known| known == id) {
+                seen.push(id.to_string());
+                rows.push(entry.clone());
+            }
+        }
+    }
+    let created = |row: &Value| {
+        row.get("created_at_ms")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+    };
+    rows.sort_by(|left, right| {
+        created(right)
+            .partial_cmp(&created(left))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    to_json_string(&Value::Array(rows))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7765,186 +8352,234 @@ mod tests {
         assert_eq!(window["fetched"], json!(0));
     }
 
-    // ── The Activity window's sentences ─────────────────────────────────────────────────────
+
+    // ── The service namespace ────────────────────────────────────────────────────────────────
     //
-    // The same tables the TS dual-run (`activityMergeSentencesWasm.test.ts`) drives through the
-    // wasm boundary and the verbatim pre-migration oracle.
+    // The same tables the TS dual-run (`serviceUriWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
 
     #[test]
-    fn cap_sentence_names_the_window_and_only_what_was_withheld() {
+    fn service_uri_accepts_the_golden_addresses_and_keeps_the_bare_path() {
         assert_eq!(
-            cap_sentence(1000.0, None, "capped", "null", "null"),
-            "Showing the newest 1000 records; older ones are not on this page."
+            service_parse_uri_value("mcp://terminal"),
+            json!({ "scheme": "mcp", "name": "terminal" })
         );
         assert_eq!(
-            cap_sentence(1000.0, Some("workshop".into()), "capped", "null", "null"),
-            "Showing the newest 1000 records from workshop; older ones are not on this page."
+            service_parse_uri_value("mcp://gpu-0.node-1"),
+            json!({ "scheme": "mcp", "name": "gpu-0.node-1" })
+        );
+        // The scheme normalizes; the authority never does.
+        assert_eq!(
+            service_parse_uri_value("MCP://terminal"),
+            json!({ "scheme": "mcp", "name": "terminal" })
+        );
+        for bare in ["files", "ALPHA", "", "mcp:terminal"] {
+            assert_eq!(service_parse_uri_value(bare), Value::Null);
+        }
+    }
+
+    #[test]
+    fn service_uri_refuses_in_the_grammar_s_own_order() {
+        assert_eq!(
+            service_parse_uri_value("http://terminal"),
+            json!({ "kind": "unknown_scheme", "scheme": "http" })
         );
         assert_eq!(
-            cap_sentence(1000.0, None, "at-limit", "null", "null"),
-            "Showing the newest 1000 records — the window's limit."
-        );
-        // The measured sentence: 1000 fetched - 34 boundaries - 17 repeats = 949 drawn.
-        assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "at-limit",
-                &json!({ "fetched": 1000, "drawn": 949, "boundaries": 34, "repeats": 17 }).to_string(),
-                "null"
-            ),
-            "Showing the newest 949 records of 1000 fetched (34 channel events, 17 repeats not drawn)."
+            service_parse_uri_value("://terminal"),
+            json!({ "kind": "unknown_scheme", "scheme": "" })
         );
         assert_eq!(
-            cap_sentence(
-                1000.0,
-                Some("workshop".into()),
-                "capped",
-                &json!({ "fetched": 1000, "drawn": 977, "boundaries": 6, "repeats": 17 }).to_string(),
-                "null"
-            ),
-            "Showing the newest 977 records of 1000 fetched from workshop (6 channel events, 17 repeats not drawn); older ones are not on this page."
+            service_parse_uri_value("mcp://"),
+            json!({ "kind": "missing_authority" })
         );
-        // One withheld row does not invent the other kind.
+        // The FIRST reserved character in authority order is the one named.
         assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "at-limit",
-                &json!({ "fetched": 1000, "drawn": 999, "boundaries": 1, "repeats": 0 }).to_string(),
-                "null"
-            ),
-            "Showing the newest 999 records of 1000 fetched (1 channel event not drawn)."
+            service_parse_uri_value("mcp://x?y/z"),
+            json!({ "kind": "reserved_part", "part": "?" })
         );
-        // Nothing withheld keeps the simple sentence.
         assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "at-limit",
-                &json!({ "fetched": 1000, "drawn": 1000, "boundaries": 0, "repeats": 0 }).to_string(),
-                "null"
-            ),
-            "Showing the newest 1000 records — the window's limit."
+            service_parse_uri_value("mcp://x:1"),
+            json!({ "kind": "reserved_part", "part": ":" })
+        );
+        assert_eq!(
+            service_parse_uri_value("mcp://A"),
+            json!({ "kind": "authority", "reason": "a service name is a-z, 0-9, '.' and '-' only" })
+        );
+        assert_eq!(
+            service_parse_uri_value("mcp://a..b"),
+            json!({ "kind": "authority", "reason": "a service name has no empty dot segment" })
+        );
+        assert_eq!(
+            service_parse_uri_value(&format!("mcp://{}", "a".repeat(65))),
+            json!({ "kind": "authority", "reason": "a service name is at most 64 bytes" })
+        );
+        // 64 bytes is allowed; a multibyte name is not.
+        assert_eq!(
+            service_parse_uri_value(&format!("mcp://{}", "a".repeat(64))),
+            json!({ "scheme": "mcp", "name": "a".repeat(64) })
+        );
+        assert_eq!(
+            service_parse_uri_value("mcp://ä")["kind"],
+            json!("authority")
         );
     }
 
     #[test]
-    fn cap_sentence_appends_the_filters_count() {
+    fn service_door_and_name_reads() {
         assert_eq!(
-            cap_sentence(
-                1000.0,
-                Some("workshop".into()),
-                "capped",
-                &json!({ "fetched": 1040, "drawn": 993, "boundaries": 0, "repeats": 47 }).to_string(),
-                &json!({ "matched": 44, "drawn": 993 }).to_string()
+            service_door_refusal_value("panel", "device"),
+            json!({ "kind": "wrong_door", "scheme": "panel" })
+        );
+        assert_eq!(
+            service_door_refusal_value("mcp", "panel"),
+            json!({ "kind": "wrong_door", "scheme": "mcp" })
+        );
+        assert_eq!(service_door_refusal_value("mcp", "device"), Value::Null);
+        assert_eq!(service_door_refusal_value("panel", "panel"), Value::Null);
+
+        assert_eq!(service_name_of_value("files"), json!("files"));
+        assert_eq!(service_name_of_value("mcp://terminal"), json!("terminal"));
+        assert_eq!(service_name_of_value("mcp://A"), Value::Null);
+        assert_eq!(service_name_of_value("bad://x"), Value::Null);
+    }
+
+    #[test]
+    fn service_uri_sentence_speaks_both_doors_and_bounds_the_echo() {
+        assert_eq!(
+            service_uri_sentence_value(
+                &json!({ "kind": "wrong_door", "scheme": "panel" }),
+                "device"
             ),
-            "Showing the newest 993 records of 1040 fetched from workshop (47 repeats not drawn); older ones are not on this page. 44 of the 993 calls match the filters."
+            "panel:// addresses the device panel; pass mcp:// or a device id/name"
         );
         assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "at-limit",
-                "null",
-                &json!({ "matched": 1000, "drawn": 1000 }).to_string()
-            ),
-            "Showing the newest 1000 records — the window's limit."
+            service_uri_sentence_value(&json!({ "kind": "wrong_door", "scheme": "mcp" }), "panel"),
+            "mcp:// addresses an MCP service; pass panel:// or a device id"
         );
         assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "capped",
-                "null",
-                &json!({ "matched": 0, "drawn": 29 }).to_string()
-            ),
-            "Showing the newest 1000 records; older ones are not on this page. 0 of the 29 calls match the filters."
+            service_uri_sentence_value(&json!({ "kind": "missing_authority" }), "device"),
+            "The service address names nothing after ://; pass mcp://<service> or a device id/name"
         );
+        assert_eq!(
+            service_uri_sentence_value(&json!({ "kind": "missing_authority" }), "panel"),
+            "The service address names nothing after ://; pass panel://<device id> or a device id"
+        );
+        assert_eq!(
+            service_uri_sentence_value(&json!({ "kind": "reserved_part", "part": "?" }), "device"),
+            "The service address carries \"?\" after its name; only <scheme>://<name> is read in v1"
+        );
+        // A long scheme is cut, never repeated.
+        let sentence = service_uri_sentence_value(
+            &json!({ "kind": "unknown_scheme", "scheme": "x".repeat(500) }),
+            "device",
+        );
+        assert!(sentence.chars().count() < 160);
+        assert!(sentence.contains('…'));
+        assert_eq!(sentence.matches('x').count(), 16);
     }
 
     #[test]
-    fn match_clause_is_silent_when_every_drawn_line_matches() {
-        assert_eq!(match_clause_value(&Value::Null), None);
-        assert_eq!(match_clause_value(&json!({ "matched": 5, "drawn": 5 })), None);
+    fn service_uri_json_boundaries_fail_closed() {
         assert_eq!(
-            match_clause_value(&json!({ "matched": 1, "drawn": 1 })),
-            None
+            serde_json::from_str::<Value>(&service_parse_uri_json("mcp://terminal")).unwrap(),
+            json!({ "scheme": "mcp", "name": "terminal" })
         );
+        assert_eq!(service_door_refusal_json("mcp", "device"), "null");
+        assert_eq!(service_name_of_json("mcp://A"), "null");
+        assert_eq!(service_format_uri("mcp", "terminal"), "mcp://terminal");
         assert_eq!(
-            match_clause_value(&json!({ "matched": 44, "drawn": 993 })),
-            Some("44 of the 993 calls match the filters".to_string())
-        );
-        assert_eq!(
-            match_clause_value(&json!({ "matched": 0, "drawn": 1 })),
-            Some("0 of the 1 call matches the filters".to_string())
+            service_uri_sentence("not json", "device"),
+            ""
         );
     }
 
-    #[test]
-    fn hub_sentence_names_only_rows_its_controls_can_draw() {
-        // The measured hub: 283 + 580 + 111 = 974 drawable, 60 shown.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 283, "console": 580, "unattributed": 111,
-                "polls": 0, "boundaries": 9, "repeats": 21, "shown": 60
-            })),
-            "Showing the newest 60 of 974 records (283 client calls, 580 console reads, 111 callers not recorded; 9 channel events, 21 repeats not drawn); older ones are not on this page."
-        );
-        // Every drawable row is on screen.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 283, "console": 580, "unattributed": 111,
-                "polls": 0, "boundaries": 9, "repeats": 21, "shown": 974
-            })),
-            "Showing all 974 records (283 client calls, 580 console reads, 111 callers not recorded; 9 channel events, 21 repeats not drawn); older ones are not on this page."
-        );
-        // A bucket with no rows is omitted; a poll is named as withheld.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 977, "console": 0, "unattributed": 0,
-                "polls": 7, "boundaries": 9, "repeats": 21, "shown": 977
-            })),
-            "Showing all 977 records (977 client calls; 7 polls, 9 channel events, 21 repeats not drawn); older ones are not on this page."
-        );
-        // One of each keeps its own singular.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 1, "console": 1, "unattributed": 1,
-                "polls": 1, "boundaries": 1, "repeats": 1, "shown": 1
-            })),
-            "Showing the newest 1 of 3 records (1 client call, 1 console read, 1 caller not recorded; 1 poll, 1 channel event, 1 repeat not drawn); older ones are not on this page."
-        );
-        // Nothing drawable: the sentence says so rather than naming a zero it cannot show.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 0, "console": 0, "unattributed": 0,
-                "polls": 2, "boundaries": 0, "repeats": 0, "shown": 0
-            })),
-            "No record on this page can be drawn (2 polls not drawn); older ones are not on this page."
-        );
+    // ── The fleet's rows ────────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`fleetRecordWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    fn fleet_console(ts_ms: f64, device_id: &str, tool: &str, trace: Option<&str>) -> Value {
+        match trace {
+            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace }),
+            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200 }),
+        }
+    }
+
+    fn fleet_machine(
+        ts_ms: f64,
+        device_id: &str,
+        tool: &str,
+        trace: Option<&str>,
+        seq: Option<f64>,
+    ) -> Value {
+        let mut row = match trace {
+            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace, "door": "panel" }),
+            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "door": "panel" }),
+        };
+        if let Some(seq) = seq {
+            row["machine_seq"] = json!(seq);
+        }
+        row
     }
 
     #[test]
-    fn loading_sentence_names_the_scope() {
-        assert_eq!(
-            window_loading_sentence_value(None),
-            "Reading the fleet's window…"
-        );
-        assert_eq!(
-            window_loading_sentence_value(Some("workshop")),
-            "Reading workshop's window…"
-        );
+    fn fleet_contribution_names_the_machine_and_joins_by_trace() {
+        // The console's row wins the same traced call.
+        let console = vec![fleet_console(2_000.0, "A", "files.read", Some("t-1"))];
+        let rows = vec![fleet_machine(2_000.0, "A", "files.read", Some("t-1"), Some(4.0))];
+        assert!(fleet_contribution(&console, &rows).is_empty());
+
+        // A call only the machine holds is contributed.
+        let rows = vec![fleet_machine(1_500.0, "A", "screen.capture", Some("t-2"), Some(5.0))];
+        assert_eq!(fleet_contribution(&console, &rows), rows);
+
+        // Two machines' untraced rows on one clock are not one call: the key names the machine.
+        let console = vec![fleet_console(1_000.0, "A", "files.read", None)];
+        let rows = vec![
+            fleet_machine(1_000.0, "A", "files.read", None, Some(1.0)),
+            fleet_machine(1_000.0, "B", "files.read", None, Some(1.0)),
+        ];
+        let contributed = fleet_contribution(&console, &rows);
+        assert_eq!(contributed.len(), 1);
+        assert_eq!(contributed[0]["device_id"], json!("B"));
+
+        // One machine row is drawn once, however many pages repeat its sequence.
+        let one = fleet_machine(1_000.0, "A", "x", Some("m-1"), Some(7.0));
+        let rows = vec![one.clone(), one.clone()];
+        assert_eq!(fleet_contribution(&[], &rows).len(), 1);
+
+        // A machine row with no sequence has nothing to dedupe on.
+        let rows = vec![
+            fleet_machine(1_000.0, "A", "x", Some("m-1"), None),
+            fleet_machine(1_000.0, "A", "x", Some("m-2"), None),
+        ];
+        assert_eq!(fleet_contribution(&[], &rows).len(), 2);
+
+        // No machine rows, no contribution.
+        assert!(fleet_contribution(&console, &[]).is_empty());
     }
 
     #[test]
-    fn sentence_json_boundaries_fail_closed() {
-        assert_eq!(match_clause_json("not json"), "null");
-        assert_eq!(hub_window_sentence("not json"), hub_window_sentence_value(&Value::Null));
-        assert_eq!(
-            cap_sentence(1000.0, None, "capped", "not json", "not json"),
-            cap_sentence_value(1000.0, None, "capped", &Value::Null, &Value::Null)
-        );
+    fn fleet_rows_merge_in_time_order() {
+        let console = vec![fleet_console(4_000.0, "A", "a", Some("t-1"))];
+        let rows = vec![
+            fleet_machine(3_000.0, "A", "b", Some("t-2"), Some(1.0)),
+            fleet_machine(5_000.0, "B", "c", Some("t-3"), Some(1.0)),
+        ];
+        let merged = merge_fleet_rows(&console, &rows);
+        let moments: Vec<f64> = merged
+            .iter()
+            .map(|line| line["ts_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(moments, vec![5_000.0, 4_000.0, 3_000.0]);
+        // Nothing added: the console's rows come back unchanged (the shell keeps its array).
+        assert_eq!(merge_fleet_rows(&console, &[]), console);
+    }
+
+    #[test]
+    fn fleet_rows_json_boundaries_fail_closed() {
+        assert_eq!(fleet_contribution_json("not json", "not json"), "[]");
+        assert_eq!(merge_fleet_rows_json("not json", "not json"), "[]");
     }
 
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────
@@ -9937,6 +10572,81 @@ mod tests {
         assert_eq!(control("null"), None);
     }
 
+    #[test]
+    fn capability_groups_keep_the_given_order_and_name_their_metadata() {
+        // Pre-sorted by the caller, as localeCompare would: the group order is first-seen.
+        let tools = json!([
+            {"name":"files.read","capability":"files","source":"builtin","destructive":false},
+            {"name":"files.write","capability":"files","source":"builtin","destructive":true},
+            {"name":"mystery.run","capability":"","source":"plugin:mystery","destructive":true},
+            {"name":"plain","capability":"","source":"builtin","destructive":false},
+            {"name":"terminal.exec","capability":"terminal","source":"builtin","destructive":false}
+        ]);
+        let groups: Value =
+            serde_json::from_str(&capability_groups_json(&tools.to_string())).unwrap();
+        let names: Vec<&str> = groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| group["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["files", "mystery", "plain", "terminal"]);
+        assert_eq!(groups[0]["destructive"], json!(1));
+        assert_eq!(groups[0]["description"], json!("Read, write and create files."));
+        assert_eq!(groups[1]["plugin"], json!("mystery"));
+        assert_eq!(groups[1]["description"], json!("Tools from the mystery plugin."));
+        assert_eq!(groups[2]["description"], json!("Tools in plain."));
+        assert_eq!(groups[3]["description"], json!("Run commands in a real shell."));
+        // Members keep the order given.
+        assert_eq!(groups[0]["tools"][0]["name"], json!("files.read"));
+        // A dotted name with no capability groups by its first segment.
+        let dotted: Value =
+            serde_json::from_str(&capability_groups_json(r#"[{"name":"runs.list"}]"#)).unwrap();
+        assert_eq!(dotted[0]["name"], json!("runs"));
+        // An empty source is not nullish: it is kept as the source string.
+        let empty_source: Value =
+            serde_json::from_str(&capability_groups_json(r#"[{"name":"a.b","source":""}]"#)).unwrap();
+        assert_eq!(empty_source[0]["source"], json!(""));
+        // `source: "plugin:"` names an empty plugin, which is falsy for the description.
+        let empty_plugin: Value = serde_json::from_str(&capability_groups_json(
+            r#"[{"name":"a.b","source":"plugin:"}]"#,
+        ))
+        .unwrap();
+        assert_eq!(empty_plugin[0]["plugin"], json!(""));
+        assert_eq!(empty_plugin[0]["description"], json!("Tools in a."));
+        assert_eq!(capability_groups_json("null"), "[]");
+    }
+
+    #[test]
+    fn capability_filter_matches_name_description_and_capability() {
+        let tools = json!([
+            {"name":"files.read","description":"Read a file","capability":"files"},
+            {"name":"terminal.exec","description":"Run a command","capability":"terminal"},
+            {"name":"","description":"","capability":""}
+        ]);
+        let names = |query: &str| -> Vec<String> {
+            serde_json::from_str::<Value>(&capability_filter_tools_json(&tools.to_string(), query))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names(""), ["files.read", "terminal.exec", ""]);
+        assert_eq!(names("  "), ["files.read", "terminal.exec", ""]);
+        assert_eq!(names("FILE"), ["files.read"]);
+        assert_eq!(names("run"), ["terminal.exec"]);
+        assert_eq!(names("terminal"), ["terminal.exec"]);
+        // Template coercion: a missing capability is the word "undefined" in the search text.
+        let bare = json!([{"name":"x"}]);
+        assert_eq!(
+            capability_filter_tools_json(&bare.to_string(), "undefined"),
+            bare.to_string()
+        );
+        assert_eq!(capability_filter_tools_json("null", "x"), "[]");
+    }
+
     fn sa_json(text: &str) -> Value {
         serde_json::from_str(text).expect("test session activity value is JSON")
     }
@@ -10406,5 +11116,234 @@ mod tests {
             machine_record_sentence(&machine_json(r#"{"door":"panel"}"#)),
             Value::Null
         );
+    }
+
+    fn token_words(entry_json: &str, machines_json: &str, current: Option<&str>, shorts_json: &str) -> Value {
+        serde_json::from_str(&token_scope_label_json(
+            entry_json,
+            machines_json,
+            current.map(str::to_string),
+            shorts_json,
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn token_scope_reads_kind_then_shape_then_unknown() {
+        // The written kind wins over a contradicting scope shape.
+        assert_eq!(token_scope_json(r#"{"kind":"fleet","device_id":"d1"}"#), "fleet");
+        assert_eq!(token_scope_json(r#"{"kind":"device","device_id":""}"#), "device");
+        // Otherwise the shape: recorded ids are the fleet scope, a device_id the single machine.
+        assert_eq!(token_scope_json(r#"{"device_id":"","device_ids":["d1"]}"#), "fleet");
+        assert_eq!(token_scope_json(r#"{"device_id":"d1","device_ids":[]}"#), "device");
+        assert_eq!(token_scope_json(r#"{"device_ids":["d1"],"device_id":"d1"}"#), "fleet");
+        assert_eq!(token_scope_json(r#"{"kind":"other","device_id":"d1"}"#), "device");
+        // Neither fact proven is unknown, never a guessed door.
+        assert_eq!(token_scope_json(r#"{"device_id":""}"#), "unknown");
+        assert_eq!(token_scope_json(r#"{}"#), "unknown");
+        assert_eq!(token_scope_json("null"), "unknown");
+    }
+
+    #[test]
+    fn token_scope_label_names_the_door_and_the_reach() {
+        let machines = r#"[{"id":"d1","name":"workshop"},{"id":"d2","name":"attic"}]"#;
+        let shorts = r#"{"d1":"d1","d2":"d2","d3":"d3"}"#;
+        // The sheet's own machine, and another machine by name.
+        let own = token_words(r#"{"device_id":"d1"}"#, machines, Some("d1"), shorts);
+        assert_eq!(own["label"], json!("this machine"));
+        assert_eq!(own["door"], json!("device · /mcp/d1"));
+        assert_eq!(
+            own["title"],
+            json!("This token is accepted at /mcp/d1. Minted for the machine this sheet was opened on.")
+        );
+        let other = token_words(r#"{"device_id":"d2"}"#, machines, Some("d1"), shorts);
+        assert_eq!(other["label"], json!("attic"));
+        assert_eq!(
+            other["title"],
+            json!("This token is accepted at /mcp/d2. Minted for attic.")
+        );
+        // A machine with an empty name falls back to the seam's short spelling.
+        let unnamed = token_words(
+            r#"{"device_id":"d9"}"#,
+            r#"[{"id":"d9","name":""}]"#,
+            None,
+            r#"{"d9":"d9short"}"#,
+        );
+        assert_eq!(unnamed["label"], json!("d9short"));
+        assert_eq!(unnamed["door"], json!("device · /mcp/d9short"));
+        // The fleet: names in recorded order, capped at three shown with the rest counted.
+        let fleet = token_words(
+            r#"{"device_id":"","device_ids":["d1","d2","d3","d4","d5"]}"#,
+            machines,
+            Some("d1"),
+            r#"{"d1":"d1","d2":"d2","d3":"d3","d4":"d4","d5":"d5"}"#,
+        );
+        assert_eq!(fleet["door"], json!("fleet · /mcp/all"));
+        assert_eq!(fleet["label"], json!("workshop, attic, d3 and 2 more"));
+        assert_eq!(
+            fleet["title"],
+            json!("This token is accepted at /mcp/all. Covers 5 machines: workshop, attic, d3, d4, d5. It reaches only the machines recorded on it; a machine enrolled after it was minted is not covered.")
+        );
+        let one = token_words(r#"{"device_id":"","device_ids":["d1"]}"#, machines, None, shorts);
+        assert_eq!(one["label"], json!("workshop"));
+        assert!(one["title"].as_str().unwrap().contains("Covers 1 machine: workshop."));
+        // No recorded machines is said plainly, and the title still carries the rule.
+        let none = token_words(r#"{"kind":"fleet","device_id":""}"#, machines, None, shorts);
+        assert_eq!(none["label"], json!("no machines recorded"));
+        assert_eq!(
+            none["title"],
+            json!("This token is accepted at /mcp/all. Covers 0 machines: . It reaches only the machines recorded on it; a machine enrolled after it was minted is not covered.")
+        );
+        // Unknown, and a written device kind with no machine, each name their missing fact.
+        let unknown = token_words(r#"{"device_id":""}"#, machines, None, shorts);
+        assert_eq!(unknown["door"], json!("unknown · endpoint not recorded"));
+        assert_eq!(unknown["label"], json!("scope not recorded"));
+        let nameless = token_words(r#"{"kind":"device","device_id":""}"#, machines, None, shorts);
+        assert_eq!(nameless["door"], json!("device · endpoint not recorded"));
+        assert_eq!(nameless["label"], json!("machine not recorded"));
+    }
+
+    #[test]
+    fn token_merge_rows_keeps_the_first_copy_and_the_primary_order() {
+        // The read's copy wins over the created row's copy of the same record.
+        let merged: Value = serde_json::from_str(&token_merge_rows_json(
+            r#"[[{"id":"a","name":"from read","created_at_ms":5}],[{"id":"a","name":"from create","created_at_ms":5},{"id":"b","name":"newer","created_at_ms":9}]]"#,
+        ))
+        .unwrap();
+        let rows = merged.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], json!("b"));
+        assert_eq!(rows[1]["name"], json!("from read"));
+        // Equal creation moments keep first-seen order here; the seam's stable re-sort is what
+        // applies the localeCompare tie-break (its oracle test pins that end state).
+        let tied: Value = serde_json::from_str(&token_merge_rows_json(
+            r#"[[{"id":"b","created_at_ms":5}],[{"id":"a","created_at_ms":5},{"id":"c","created_at_ms":1}]]"#,
+        ))
+        .unwrap();
+        let ids: Vec<&str> = tied
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["b", "a", "c"]);
+        assert_eq!(token_merge_rows_json("[]"), "[]");
+        assert_eq!(token_merge_rows_json("null"), "[]");
+    }
+
+    #[test]
+    fn audit_range_text_names_one_day_or_both_ends() {
+        // `month` is zero-based, as `Date#getMonth` is: 10 is November.
+        let day = json!({"year":2026,"month":10,"day":5,"hours":9,"minutes":0});
+        let later = json!({"year":2026,"month":10,"day":5,"hours":17,"minutes":30});
+        let next = json!({"year":2026,"month":10,"day":6,"hours":8,"minutes":5});
+        assert_eq!(range_text_value(&day, &later), "09:00–17:30 of 2026-11-05");
+        assert_eq!(
+            range_text_value(&day, &next),
+            "2026-11-05 09:00 – 2026-11-06 08:05"
+        );
+        // The minute field is padded, not the hour alone.
+        let early = json!({"year":2026,"month":0,"day":1,"hours":0,"minutes":5});
+        assert_eq!(
+            range_text_value(&early, &early),
+            "00:05–00:05 of 2026-01-01"
+        );
+    }
+
+    #[test]
+    fn audit_range_sentence_states_every_bound_it_has() {
+        let from = json!({"year":2026,"month":10,"day":5,"hours":9,"minutes":0});
+        let to = json!({"year":2026,"month":10,"day":5,"hours":17,"minutes":0});
+        let none = Value::Null;
+        assert_eq!(
+            range_sentence_value(&from, &to, 342.0, &none, &none),
+            "Showing 09:00–17:00 of 2026-11-05, 342 records"
+        );
+        assert_eq!(
+            range_sentence_value(&from, &to, 1.0, &none, &none),
+            "Showing 09:00–17:00 of 2026-11-05, 1 record"
+        );
+        let facts = json!({
+            "since": {"year":2026,"month":9,"day":22,"hours":10,"minutes":55},
+            "bounded": true,
+            "scan_limit": 50000,
+            "at_limit": true
+        });
+        assert_eq!(
+            range_sentence_value(
+                &from,
+                &to,
+                1000.0,
+                &facts,
+                &json!({"matched":44,"drawn":993})
+            ),
+            "Showing the newest 1,000 records of 09:00–17:00 of 2026-11-05 — the window's limit; \
+since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls match the filters"
+        );
+        // An untouched bound says nothing about itself.
+        let unanswered = json!({"since": null, "bounded": false, "at_limit": false});
+        assert_eq!(
+            range_sentence_value(
+                &from,
+                &to,
+                2.0,
+                &unanswered,
+                &json!({"matched":2,"drawn":2})
+            ),
+            "Showing 09:00–17:00 of 2026-11-05, 2 records"
+        );
+    }
+
+    #[test]
+    fn audit_clock_input_is_the_fields_local_to_the_minute() {
+        let fields = json!({"year":2026,"month":10,"day":5,"hours":9,"minutes":7});
+        assert_eq!(
+            serde_json::from_str::<Value>(&audit_clock_input_json(&fields.to_string())).unwrap(),
+            json!("2026-11-05T09:07")
+        );
+    }
+
+    #[test]
+    fn audit_range_query_round_trips_only_a_range() {
+        let query = |from: &str, to: &str| {
+            serde_json::from_str::<Value>(&audit_parse_range_query_json(from, to)).unwrap()
+        };
+        assert_eq!(
+            query("\"100\"", "\"200\""),
+            json!({"from":100.0,"to":200.0})
+        );
+        // Leading zeros are a number, as JS reads them.
+        assert_eq!(query("\"007\"", "\"8\""), json!({"from":7.0,"to":8.0}));
+        // Not a range: missing, non-decimal, unsafe, or backwards.
+        assert_eq!(query("null", "\"200\""), Value::Null);
+        assert_eq!(query("\"1.5\"", "\"200\""), Value::Null);
+        assert_eq!(query("\"-1\"", "\"200\""), Value::Null);
+        assert_eq!(query("\"99999999999999999999\"", "\"200\""), Value::Null);
+        assert_eq!(query("\"200\"", "\"200\""), Value::Null);
+        assert_eq!(
+            serde_json::from_str::<Value>(&audit_range_query_json(1000.9, 2000.1)).unwrap(),
+            json!("from=1000&to=2000")
+        );
+    }
+
+    #[test]
+    fn audit_preset_range_decides_rolling_and_calendar_windows() {
+        let preset = |name: &str| {
+            serde_json::from_str::<Value>(&audit_preset_range_json(
+                name,
+                10_000.0,
+                4_000.0,
+                -82_400_000.0,
+            ))
+            .unwrap()
+        };
+        assert_eq!(preset("hour"), json!({"from": -3_590_000.0, "to": 10_000.0}));
+        assert_eq!(preset("today"), json!({"from": 4_000.0, "to": 10_000.0}));
+        assert_eq!(
+            preset("yesterday"),
+            json!({"from": -82_400_000.0, "to": 4_000.0})
+        );
+        assert_eq!(preset("week"), json!({"from": -604_790_000.0, "to": 10_000.0}));
+        assert_eq!(preset("bogus"), Value::Null);
     }
 }
