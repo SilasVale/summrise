@@ -26,7 +26,7 @@ use crate::hello::{
 };
 use crate::keys::Identity;
 
-use super::{relay_duplex, RelayTlsError};
+use super::{bridge::relay_duplex, RelayTlsError};
 
 /// The parts of a TLS stream this module uses, as one type.
 ///
