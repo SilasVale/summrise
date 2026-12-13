@@ -67,6 +67,7 @@ use summrise_protocol::{AssertionEnvelope, ServiceUri, UriScheme};
 
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
 use c4::broadcast_epoch;
+pub(crate) use calls::{consent_detail, AuditFacts, CallIdentity, LiveCall, RunningCall};
 use capture::remember_capture;
 use enrollment::{enroll, enroll_status};
 use fleet::{list_connections, remove_connection, remove_device, rename_device, save_connection};
@@ -79,7 +80,6 @@ use middleware::{no_store, not_found, ops_capability_gate};
 use registration::{device_channel, register_device};
 use reply::{error_code, error_message, reply_detail, tool_failure, TOOL_REFUSED_STATUS};
 use runs::{merge_run_evidence, run_detail, run_verdict, NO_ERROR_KIND};
-pub(crate) use calls::{consent_detail, AuditFacts, CallIdentity, LiveCall, RunningCall};
 use session::{authenticate, logout, session_probe};
 pub(crate) use session::{
     cookie_session, end_session, hash_of, local_workspace, new_session, SESSION_COOKIE,
@@ -115,11 +115,11 @@ mod audit;
 mod begin;
 /// The C4 control fact on the wire (the signed epoch frame and its broadcast): `http/c4.rs`.
 mod c4;
+/// The call vocabulary the route modules share: `http/calls.rs`.
+mod calls;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
-/// The call vocabulary the route modules share: `http/calls.rs`.
-mod calls;
 /// The console's own constructors, device resolution and router: `http/console.rs`.
 mod console;
 /// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
@@ -394,7 +394,6 @@ fn compressible() -> impl Predicate {
         .and(NotForContentType::SSE)
         .and(OnlyJson)
 }
-
 
 /// The state axum hands to every handler and extractor.
 pub(crate) type AppState = Arc<Inner>;

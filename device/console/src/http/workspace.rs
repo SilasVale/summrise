@@ -1185,8 +1185,8 @@ fn drop_sessions_for(app: &AppState, target: &PrincipalId) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::workspace;
+    use super::*;
 
     use axum::http::HeaderValue;
 
