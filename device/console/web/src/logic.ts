@@ -50,6 +50,8 @@ import init, {
   terminal_tab_label_json,
   terminal_title_from_input_json,
   terminal_typed_text_json,
+  terminal_batcher_after_drain_json,
+  terminal_batcher_kick_json,
   ops_virtual_window_heights_json,
   ops_virtual_window_json,
   audit_parse_range_query_json,
@@ -1005,6 +1007,22 @@ export function opsClockDecision(hours: number, minutes: number, seconds: number
 /** A lease as a duration: whole seconds read as seconds, everything else as milliseconds. */
 export function opsLeaseTextDecision(ms: number): string {
   return ops_lease_text_json(ms);
+}
+
+// ── Terminal write batcher rulings (terminalWriteBatcher.ts) ─────────────────────────────────
+//
+// Rust decides the pump's two flag rulings — start the next write or note that one is owed,
+// never two at once, and kick again after a drain when more arrived. The buffer, the
+// in-flight promise and the send itself stay in the shell, which hands over only the flags.
+
+/** Start now, note one owed, or nothing to do — from buffered text and the wire state. */
+export function terminalBatcherKickDecision(hasBuffered: boolean, inFlight: boolean): string {
+  return terminal_batcher_kick_json(hasBuffered, inFlight);
+}
+
+/** After a drain, whether another write is owed: a flush was asked for, or text arrived. */
+export function terminalBatcherAfterDrainDecision(pending: boolean, hasBuffered: boolean): boolean {
+  return terminal_batcher_after_drain_json(pending, hasBuffered);
 }
 
 /** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
