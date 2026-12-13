@@ -24,18 +24,22 @@
 //! whether the OS would map it to another file.
 
 use cap_std::fs::Dir as CapDir;
-#[cfg(test)]
-use std::cell::RefCell;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+mod constants;
+#[cfg(test)]
+mod hooks;
 mod ops;
 mod path;
 mod tools;
 mod types;
 
+pub use constants::MAX_LIST_ENTRIES;
+#[cfg(test)]
+use hooks::{before_list_enumeration, set_before_list_enumeration};
 pub use ops::{list, read, read_preview};
 use ops::{mkdir, read_baseline_prefix, write};
 pub use path::resolve_dir;
@@ -45,37 +49,5 @@ pub use tools::names;
 pub use tools::{call, owns};
 pub use types::{Entry, FilesError, Kind, Preview};
 
-/// The most entries [`list`] returns; a larger directory is [`FilesError::TooManyEntries`].
-pub const MAX_LIST_ENTRIES: usize = 1000;
-
-// A test-only action run after `list`'s preflight and before it opens the directory for reading.
-// The hook is thread-local so concurrent tests cannot swap one another's fixtures. It exists only
-// to make the pathname-replacement race deterministic; production builds do not contain it.
-#[cfg(test)]
-thread_local! {
-    static BEFORE_LIST_ENUMERATION: RefCell<Option<Box<dyn FnOnce()>>> =
-        const { RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn set_before_list_enumeration(hook: impl FnOnce() + 'static) {
-    BEFORE_LIST_ENUMERATION.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(hook));
-    });
-}
-
-#[cfg(test)]
-fn before_list_enumeration() {
-    BEFORE_LIST_ENUMERATION.with(|slot| {
-        if let Some(hook) = slot.borrow_mut().take() {
-            hook();
-        }
-    });
-}
-
-/// List `rel` (a directory relative to `root`), sorted by name, at most [`MAX_LIST_ENTRIES`].
-///
-/// A directory with more entries is [`FilesError::TooManyEntries`], not a truncated list: a client
-/// cannot tell a capped prefix from the whole directory, so the cap is an error it can act on.
 #[cfg(test)]
 mod tests;

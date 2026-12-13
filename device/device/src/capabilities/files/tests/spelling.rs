@@ -1,5 +1,6 @@
 //! The Windows alternate-spelling check (8.3 aliases, trailing dots).
 
+#[cfg(windows)]
 use super::*;
 
 #[cfg(windows)]

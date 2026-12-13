@@ -5,6 +5,10 @@
 
 use super::*;
 
+/// List `rel` (a directory relative to `root`), sorted by name, at most [`MAX_LIST_ENTRIES`].
+///
+/// A directory with more entries is [`FilesError::TooManyEntries`], not a truncated list: a client
+/// cannot tell a capped prefix from the whole directory, so the cap is an error it can act on.
 pub fn list(root: &Path, rel: &Path) -> Result<Vec<Entry>, FilesError> {
     // Keep the typed preflight and its established refusal vocabulary. The actual enumeration then
     // opens the root once as a capability and walks the preflight's canonical root-relative directory
