@@ -285,6 +285,122 @@ export function api_query_json(entries_json) {
 }
 
 /**
+ * A moment as a `datetime-local` value, from its local fields: local, to the minute.
+ * @param {string} fields_json
+ * @returns {string}
+ */
+export function audit_clock_input_json(fields_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(fields_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_clock_input_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
+ * integers, with the start before the end. The shell extracts the two params; this decides.
+ * @param {string} from_json
+ * @param {string} to_json
+ * @returns {string}
+ */
+export function audit_parse_range_query_json(from_json, to_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(from_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(to_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_parse_range_query_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The query part of an Activity range fragment: exact milliseconds, truncated.
+ * @param {number} from
+ * @param {number} to
+ * @returns {string}
+ */
+export function audit_range_query_json(from, to) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.audit_range_query_json(from, to);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The range sentence, from the two ends' fields, the count, the facts and the filter's counts.
+ * @param {string} from_json
+ * @param {string} to_json
+ * @param {number} count
+ * @param {string} facts_json
+ * @param {string} match_json
+ * @returns {string}
+ */
+export function audit_range_sentence_json(from_json, to_json, count, facts_json, match_json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(from_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(to_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(facts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(match_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_range_sentence_json(ptr0, len0, ptr1, len1, count, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * The range in the sentence's words, from the two ends' local fields.
+ * @param {string} from_json
+ * @param {string} to_json
+ * @returns {string}
+ */
+export function audit_range_text_json(from_json, to_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(from_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(to_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_range_text_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  * @param {string} lines_json
  * @param {number} limit

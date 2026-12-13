@@ -88,6 +88,32 @@ export function api_encode_component(value: string): string;
 export function api_query_json(entries_json: string): string;
 
 /**
+ * A moment as a `datetime-local` value, from its local fields: local, to the minute.
+ */
+export function audit_clock_input_json(fields_json: string): string;
+
+/**
+ * Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
+ * integers, with the start before the end. The shell extracts the two params; this decides.
+ */
+export function audit_parse_range_query_json(from_json: string, to_json: string): string;
+
+/**
+ * The query part of an Activity range fragment: exact milliseconds, truncated.
+ */
+export function audit_range_query_json(from: number, to: number): string;
+
+/**
+ * The range sentence, from the two ends' fields, the count, the facts and the filter's counts.
+ */
+export function audit_range_sentence_json(from_json: string, to_json: string, count: number, facts_json: string, match_json: string): string;
+
+/**
+ * The range in the sentence's words, from the two ends' local fields.
+ */
+export function audit_range_text_json(from_json: string, to_json: string): string;
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  */
 export function cap_activity_json(lines_json: string, limit: number): string;
@@ -578,6 +604,11 @@ export interface InitOutput {
     readonly api_call_decision_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly api_encode_component: (a: number, b: number) => [number, number];
     readonly api_query_json: (a: number, b: number) => [number, number];
+    readonly audit_clock_input_json: (a: number, b: number) => [number, number];
+    readonly audit_parse_range_query_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly audit_range_query_json: (a: number, b: number) => [number, number];
+    readonly audit_range_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly audit_range_text_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly cap_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
