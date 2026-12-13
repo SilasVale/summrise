@@ -80,7 +80,7 @@ jobs:
       # this job from drifting apart. `working-directory: device` would make the command correct only
       # in this file, and the same command pasted into a terminal would fail.
       - name: the device workspace (unit tests)
-        run: cargo test --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
+        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
       - name: the complete signed release bundle regressions
         env:
           SUMMRISE_RELEASE_TEST_SIGNER: ${{ github.workspace }}/device/target/debug/summrise-release
