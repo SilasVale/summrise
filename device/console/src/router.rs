@@ -10,8 +10,6 @@
 //! grant, no second authorization pass - and [`ROUTER_FLAG`] (on by default; only an explicit
 //! `0` turns it off) gates the door.
 
-use std::ffi::OsStr;
-
 use ed25519_dalek::{Signer, SigningKey};
 use summrise_protocol::route::{
     RouteCandidate, RouteError, RouteGrantEnvelope, RouteGrantV1, MAX_ROUTE_CANDIDATES,
@@ -21,51 +19,12 @@ use summrise_protocol::{Resolution, ResolveReply, ResolveRequest, ServiceRef, Ur
 
 use crate::hex;
 
+mod flags;
 mod resolve;
 
+pub use flags::{enabled, route_grant_on, PEER_ROUTE_TTL_MS, ROUTER_FLAG, ROUTE_GRANT_FLAG};
+use flags::{route_grant_enabled, router_enabled};
 pub use resolve::{resolve, ResolveDevice, ResolveRefusal, ResolveScope};
-
-/// The flag that gates the MCP door's call into [`route`].
-///
-/// On is the default: only an explicit `0` keeps the door on its inline arm (D7).
-pub const ROUTER_FLAG: &str = "SUMMRISE_P4_ROUTER";
-
-/// Whether one flag value enables the router: anything but exactly `0`.
-fn router_enabled(value: Option<&OsStr>) -> bool {
-    value != Some(OsStr::new("0"))
-}
-
-/// Whether this process should route through [`route`] (the default).
-///
-/// The pure parse beside it is what the tests pin, without mutating the process env.
-pub fn enabled() -> bool {
-    router_enabled(std::env::var_os(ROUTER_FLAG).as_deref())
-}
-
-/// The flag that gates the peer door's signed `RouteGrant` answer.
-///
-/// Off is the default: `/peer/resolve` answers exactly what it answered before - the resolution
-/// and the device id. On, a resolved node call also carries a signed route naming the target's
-/// broker candidates, so an entry node can dial instead of answering the typed `unavailable`.
-pub const ROUTE_GRANT_FLAG: &str = "SUMMRISE_P5_ROUTE";
-
-/// How long one peer route may live: a one-shot routing fact, not a seven-day grant.
-pub const PEER_ROUTE_TTL_MS: u64 = 30_000;
-
-/// A route lifetime is a route's: non-zero and at most the wire maximum.
-const _: () = assert!(PEER_ROUTE_TTL_MS > 0 && PEER_ROUTE_TTL_MS <= MAX_ROUTE_TTL_MS);
-
-/// Whether one flag value enables the signed route: exactly `1`, and nothing else.
-fn route_grant_enabled(value: Option<&OsStr>) -> bool {
-    value == Some(OsStr::new("1"))
-}
-
-/// Whether this process's peer door answers a signed route.
-///
-/// The pure parse beside it is what the tests pin, without mutating the process env.
-pub fn route_grant_on() -> bool {
-    route_grant_enabled(std::env::var_os(ROUTE_GRANT_FLAG).as_deref())
-}
 
 /// The facts one [`route`] reads. The door computes every one under its existing locks; the
 /// router adds no query of its own.
