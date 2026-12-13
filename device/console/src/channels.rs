@@ -42,7 +42,9 @@ use crate::audit::Audit;
 use crate::directory::ServiceDirectory;
 use crate::grants::GrantEnvelope;
 use crate::workspace::WorkspaceId;
-use summrise_protocol::{EntryStreamUp, PrincipalCredential, ServiceName};
+#[cfg(test)]
+use summrise_protocol::ServiceName;
+use summrise_protocol::{EntryStreamUp, PrincipalCredential};
 
 mod control;
 mod guards;
@@ -446,75 +448,6 @@ impl ChannelRegistry {
             now,
             ..Self::new()
         }
-    }
-
-    /// The service names the device's live channel registered in `workspace`, sorted.
-    ///
-    /// Empty when the channel is not online: a socket silent past [`PRESENCE_WINDOW`] is not
-    /// evidence that its services are still served, so the claim expires with the presence and the
-    /// stale row is dropped here rather than kept until the socket finally closes. A device that
-    /// comes back registers again.
-    pub(crate) fn services(&self, workspace: &WorkspaceId, device_id: &str) -> Vec<ServiceName> {
-        let online = self.online_for(workspace, device_id);
-        let mut directory = lock(&self.directory);
-        if !online {
-            directory.remove(workspace, device_id);
-            return Vec::new();
-        }
-        directory
-            .list(workspace, device_id)
-            .into_iter()
-            .cloned()
-            .collect()
-    }
-
-    /// The online devices in `workspace` that registered `name`, sorted.
-    ///
-    /// This is A4's routing answer: a service name resolves to device ids inside one workspace and
-    /// nowhere else. A row whose channel is not online is dropped first - presence is the evidence
-    /// the service is still served - so a stale row can never route a call. The caller still decides
-    /// which of the devices its credential may reach, and refuses an ambiguous name rather than
-    /// picking one.
-    pub(crate) fn route_service(&self, workspace: &WorkspaceId, name: &ServiceName) -> Vec<String> {
-        let holders: Vec<String> = lock(&self.directory)
-            .holders(workspace, name)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let mut routed = Vec::new();
-        for device_id in holders {
-            if self.online_for(workspace, &device_id) {
-                routed.push(device_id);
-            } else {
-                // A half-open socket is not serving its names: forget the row, never route to it.
-                lock(&self.directory).remove(workspace, &device_id);
-            }
-        }
-        routed
-    }
-
-    /// The peer door's one lookup: `name`'s online holders in `workspace`, kept only when
-    /// `admits` says this caller may reach that device.
-    ///
-    /// Presence is read first through [`Self::route_service`], so a half-open socket is never a
-    /// candidate; the admission rule is then applied under the directory's own lock. The
-    /// workspace key is the caller's console workspace, so another workspace's row is never a
-    /// candidate. An unadmitted holder is `Unknown`, exactly like a name nobody serves: the door
-    /// answers one bare refusal for both and never names what it did not admit.
-    pub(crate) fn resolve_peer<F>(
-        &self,
-        workspace: &WorkspaceId,
-        name: &ServiceName,
-        admits: F,
-    ) -> crate::directory::D2dResolution
-    where
-        F: Fn(&str) -> bool,
-    {
-        let holders = self.route_service(workspace, name);
-        let online: std::collections::BTreeSet<&str> = holders.iter().map(String::as_str).collect();
-        lock(&self.directory).resolve_admitted(workspace, name, |device_id| {
-            online.contains(device_id) && admits(device_id)
-        })
     }
 
     /// Note that a frame arrived on the channel `generation` opened.
