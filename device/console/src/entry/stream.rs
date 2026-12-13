@@ -1,10 +1,10 @@
 //! The stream half of the entry door (C3-4/N2): opening one inner stream and carrying it.
 //!
 //! `stream_request` opens one stream through `stream_dispatch`, writes the one `entry_route`
-//! row, and turns the inner body into bounded `entry.stream.v1` frames; `frames_stream` is the
-//! `/ops/frames` branch that reads the frame hub; `stream_up_receive` is the upstream arm that
-//! judges one frame and forwards at most once. The http dispatch and the bootstrap operations
-//! stay in [`super`].
+//! row, and turns the inner body into bounded `entry.stream.v1` frames; the `/ops/frames`
+//! branch that reads the frame hub is [`super::frames::frames_stream`]; `stream_up_receive` is
+//! the upstream arm that judges one frame and forwards at most once. The http dispatch and the
+//! bootstrap operations stay in [`super`].
 
 use std::sync::Arc;
 
@@ -257,7 +257,7 @@ async fn stream_dispatch(router: &Router, app: &AppState, body: &Value) -> Strea
     // the registry's own fixed-target rule. A request the WS door would serve list-only, or
     // refuse, keeps the route's ordinary answer (the branch falls through).
     if claimed_route == "ops.frames" && method == "GET" && path == "/ops/frames" {
-        if let Some(opened) = frames_stream(app, body, &actor).await {
+        if let Some(opened) = super::frames::frames_stream(app, body, &actor).await {
             return opened;
         }
     }
@@ -301,35 +301,6 @@ async fn stream_dispatch(router: &Router, app: &AppState, body: &Value) -> Strea
         status: response.status(),
         actor,
         body: response.into_body(),
-    }
-}
-
-/// The `/ops/frames` stream half: subscribe to the named target's frame hub and carry its
-/// broadcast messages as stream chunks.
-///
-/// `None` means no hub applies (the request names no target and no fixed target is configured),
-/// so the caller falls through to the route's ordinary answer. A subscription the registry
-/// refuses is the one unary refusal; an opened one is a body that ends after E6.
-pub(super) async fn frames_stream(app: &AppState, body: &Value, actor: &str) -> Option<StreamOpen> {
-    let requested = body.get("query").and_then(Value::as_str).and_then(|query| {
-        query.split('&').find_map(|pair| {
-            let (name, value) = pair.split_once('=')?;
-            (name == "target" && !value.is_empty()).then(|| value.to_owned())
-        })
-    });
-    match app
-        .ops_frames_registry()
-        .entry_subscription(app, requested.as_deref())?
-    {
-        Ok(subscription) => Some(StreamOpen::Opened {
-            status: StatusCode::OK,
-            actor: actor.to_owned(),
-            body: Body::from_stream(subscription.into_stream()),
-        }),
-        Err(code) => Some(StreamOpen::Refused {
-            reply: EntryReply::refused(code),
-            actor: Some(actor.to_owned()),
-        }),
     }
 }
 
