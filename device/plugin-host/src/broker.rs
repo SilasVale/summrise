@@ -1,12 +1,8 @@
-use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
-use rand_core::{OsRng, RngCore};
 use subtle::ConstantTimeEq;
 use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
@@ -19,8 +15,10 @@ use crate::ssh_profiles::{SshCommandClass, SshProfileStore};
 
 pub use crate::ssh_exec::SshExecutor;
 
+mod tokens;
 mod wire;
 
+pub use tokens::{new_broker_token, CallContext, CallTokenRegistry};
 pub use wire::{
     AuditCommandClass, AuditOutcome, BrokerAudit, BrokerRequest, BrokerResponse, SafeBrokerError,
     SshExecRequest, SshExecResponse,
@@ -34,73 +32,6 @@ const MAX_CONNECTIONS: usize = 32;
 
 pub trait AuditSink: Send + Sync {
     fn record(&self, audit: BrokerAudit);
-}
-
-#[derive(Clone, Debug)]
-pub struct CallContext {
-    pub tool_name: String,
-    pub destructive: bool,
-}
-
-struct CallToken {
-    plugin_id: String,
-    context: CallContext,
-    expires_at: Instant,
-}
-
-#[derive(Default)]
-pub struct CallTokenRegistry {
-    inner: Mutex<HashMap<String, CallToken>>,
-}
-
-pub fn new_broker_token() -> String {
-    let mut bytes = [0_u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
-
-impl CallTokenRegistry {
-    pub fn issue(
-        &self,
-        plugin_id: &str,
-        tool_name: &str,
-        destructive: bool,
-        ttl: Duration,
-    ) -> String {
-        let token = new_broker_token();
-        let mut tokens = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let now = Instant::now();
-        tokens.retain(|_, record| record.expires_at > now);
-        tokens.insert(
-            token.clone(),
-            CallToken {
-                plugin_id: plugin_id.to_owned(),
-                context: CallContext {
-                    tool_name: tool_name.to_owned(),
-                    destructive,
-                },
-                expires_at: now + ttl,
-            },
-        );
-        token
-    }
-
-    pub fn consume(&self, token: &str, plugin_id: &str) -> Option<CallContext> {
-        let mut tokens = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let record = tokens.get(token)?;
-        if record.plugin_id != plugin_id || record.expires_at <= Instant::now() {
-            return None;
-        }
-        let context = record.context.clone();
-        tokens.remove(token);
-        Some(context)
-    }
 }
 
 pub struct BrokerServer {
@@ -585,27 +516,6 @@ mod tests {
 
     fn destructive_argv() -> Vec<&'static str> {
         vec![KILN, "--json", "build", "start"]
-    }
-
-    #[test]
-    fn call_tokens_are_single_use_and_bound_to_the_plugin() {
-        let registry = CallTokenRegistry::default();
-        let token = registry.issue(PLUGIN, "kiln.projects", false, Duration::from_secs(10));
-        assert!(registry.consume(&token, "com.example.other").is_none());
-        let context = registry
-            .consume(&token, PLUGIN)
-            .expect("the right plugin may consume it");
-        assert_eq!(context.tool_name, "kiln.projects");
-        assert!(!context.destructive);
-        assert!(registry.consume(&token, PLUGIN).is_none());
-    }
-
-    #[test]
-    fn expired_call_tokens_are_refused() {
-        let registry = CallTokenRegistry::default();
-        let token = registry.issue(PLUGIN, "kiln.projects", false, Duration::from_millis(1));
-        std::thread::sleep(Duration::from_millis(5));
-        assert!(registry.consume(&token, PLUGIN).is_none());
     }
 
     #[tokio::test]
