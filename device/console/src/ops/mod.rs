@@ -30,8 +30,11 @@ pub(crate) mod frames_pack;
 pub(crate) mod health;
 pub(crate) mod heartbeat;
 pub(crate) mod query;
+pub(crate) mod redact;
 pub(crate) mod replay;
 pub(crate) mod takeover;
+
+pub(crate) use redact::redact_row;
 
 /// Per-subscriber queue cap. A full queue emits one `gap` and keeps the connection; it never grows
 /// without bound and never reports lag as completeness (backend §2).
@@ -796,81 +799,6 @@ impl Viewer {
     }
 }
 
-const SENSITIVE_KEYS: &[&str] = &[
-    "token",
-    "secret",
-    "password",
-    "authorization",
-    "cookie",
-    "set_cookie",
-    "api_key",
-    "apikey",
-    "args",
-    "arguments",
-    "command",
-    "body",
-];
-
-fn looks_secret(value: &str) -> bool {
-    let prefixes = [
-        "srm_",
-        "sk-",
-        "ghp_",
-        "xoxb-",
-        "akia",
-        "-----BEGIN",
-        "Bearer ",
-    ];
-    prefixes.iter().any(|prefix| value.contains(prefix))
-}
-
-fn redact_into(value: &mut Value, path: &str, touched: &mut Vec<String>) {
-    let Value::Object(map) = value else {
-        return;
-    };
-    let keys: Vec<String> = map.keys().cloned().collect();
-    for key in keys {
-        let child_path = if path.is_empty() {
-            key.clone()
-        } else {
-            format!("{path}.{key}")
-        };
-        let Some(child) = map.get_mut(&key) else {
-            continue;
-        };
-        match child {
-            Value::Object(_) => redact_into(child, &child_path, touched),
-            Value::Array(items) => {
-                for (index, item) in items.iter_mut().enumerate() {
-                    if item.is_object() {
-                        redact_into(item, &format!("{child_path}[{index}]"), touched);
-                    }
-                }
-            }
-            Value::String(text) if SENSITIVE_KEYS.contains(&key.as_str()) || looks_secret(text) => {
-                *text = "***".to_owned();
-                touched.push(child_path);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Redact at publish, before a row reaches any viewer. The `redacted[]` list names touched fields;
-/// a redacted viewer always carries it, even when the row had no secret, so the mode is visible.
-pub(crate) fn redact_row(row: &Value, redacted: bool) -> Value {
-    if !redacted {
-        return row.clone();
-    }
-    let mut out = row.clone();
-    let mut touched = Vec::new();
-    redact_into(&mut out, "", &mut touched);
-    if let Value::Object(map) = &mut out {
-        map.insert("redacted".to_owned(), json!(touched));
-    }
-    out
-}
-
 /// Explicit refusals are built in [`capability::Refusal`] so the code and status stay together.
 pub(crate) fn not_implemented(route: &'static str) -> Response {
     (
@@ -1102,20 +1030,5 @@ mod tests {
         assert!(buffer.is_empty(), "a gap is not a row");
         assert_eq!(buffer.gaps().len(), 1);
         assert_eq!(buffer.gaps()[0].source, "device_journal");
-    }
-
-    #[test]
-    fn redaction_default_masks_secrets_and_names_fields() {
-        let row = json!({
-            "kind": "agent.step",
-            "args": {"token": "srm_secret", "goal": "ship"},
-            "detail": "Bearer sk-abcdef"
-        });
-        let red = redact_row(&row, true);
-        assert_eq!(red["args"]["token"], "***");
-        assert_eq!(red["detail"], "***");
-        assert_eq!(red["args"]["goal"], "ship");
-        assert!(red["redacted"].as_array().is_some_and(|a| !a.is_empty()));
-        assert_eq!(redact_row(&row, false)["args"]["token"], "srm_secret");
     }
 }
