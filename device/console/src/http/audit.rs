@@ -15,7 +15,8 @@
 //! in the parent module registers them.
 //!
 //! Its first cut moved the log window, day, source and export routes to `audit/log.rs`; those
-//! handlers are re-exported here, so the router keeps reading `audit::<handler>`.
+//! handlers are re-exported here, so the router keeps reading `audit::<handler>`. The journal
+//! exchange both journal-reading routes ask through lives in `audit/exchange.rs`.
 
 use axum::extract::{Path, Query, State};
 use axum::http::header;
@@ -24,22 +25,23 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::channels::{Reply, RequestAuth, RequestError};
+use crate::channels::{Reply, RequestError};
 use crate::workspace::{WS_AUDIT_DENIED, WS_CAPTURE_DENIED};
-use summrise_core::WORKING_TXN_ARG;
 
-use super::begin::begin_refusal;
 use super::reply::{error_code, error_message, tool_result, tool_text};
 use super::tools::LiveToolsError;
 use super::{
-    audit_device_id, device_txn, forget_console_txn, operator_scope, owned_address,
-    request_arguments_mut, transaction_gone, unknown_device, ApiError, AppState, OperatorSession,
+    audit_device_id, owned_address, unknown_device, ApiError, AppState, OperatorSession,
     TxnUnavailable,
 };
 
+use self::exchange::{journal_exchange, journal_txn_failure};
 use self::log::log_limit;
 pub(super) use self::log::{audit_day, audit_source, export_audit, list_audit, LogQuery};
 
+/// The console-owned journal exchange both journal-reading routes ask through:
+/// `http/audit/exchange.rs`.
+mod exchange;
 /// The audit log's read routes (`/audit*`) and their query shapes: `http/audit/log.rs`.
 mod log;
 
@@ -222,93 +224,6 @@ fn join_traces(text: &str) -> Result<Vec<String>, ApiError> {
             .saying("every trace must be a non-empty string, and this list has an empty entry"));
     }
     Ok(traces.into_iter().map(str::to_owned).collect())
-}
-
-/// One console-owned journal read: untagged first on new devices, with the existing device-scope
-/// tagged fallback only when an older device answers `txn_required`. Like the reads themselves, it
-/// writes no audit line and no live row.
-async fn journal_exchange(
-    app: &AppState,
-    device_id: &str,
-    mut request: Value,
-) -> Result<Reply, TxnUnavailable> {
-    let scope = operator_scope(device_id);
-    let auth = RequestAuth::Token(&scope);
-    let mut trace = app.channels.mint_trace();
-    let mut answer = journal_send(app, device_id, &request, &auth, &trace).await;
-    if let Ok(reply) = &answer {
-        let required = begin_refusal(reply).is_some_and(|message| message.contains("txn_required"));
-        if required {
-            let txn = tag_journal_request(app, device_id, &mut request).await?;
-            trace = app.channels.mint_trace();
-            answer = journal_send(app, device_id, &request, &auth, &trace).await;
-            if let Ok(reply) = &answer {
-                if let Some(stale) = txn.as_deref().filter(|_| transaction_gone(reply)) {
-                    forget_console_txn(app, device_id, stale).await;
-                    if let Some(arguments) = request_arguments_mut(&mut request) {
-                        arguments.remove(WORKING_TXN_ARG);
-                    }
-                    trace = app.channels.mint_trace();
-                    tag_journal_request(app, device_id, &mut request).await?;
-                    answer = journal_send(app, device_id, &request, &auth, &trace).await;
-                }
-            }
-        }
-    }
-    answer
-}
-
-/// Attach the console's device-scope transaction for an old device's journal fallback.
-///
-/// Journal reads are exempt in the current policy table, so `tag_request` deliberately leaves them
-/// alone. This compatibility path asks for the same cached transaction directly and keeps the stale
-/// transaction retry that the normal tagged exchange uses.
-async fn tag_journal_request(
-    app: &AppState,
-    device_id: &str,
-    request: &mut Value,
-) -> Result<Option<String>, TxnUnavailable> {
-    let Some(arguments) = request_arguments_mut(request) else {
-        return Ok(None);
-    };
-    let txn = device_txn(app, device_id).await?;
-    if let Some(txn) = &txn {
-        arguments.insert(WORKING_TXN_ARG.to_owned(), json!(txn));
-    }
-    Ok(txn)
-}
-
-/// Send one journal read and bound the answer like every other console call.
-async fn journal_send(
-    app: &AppState,
-    device_id: &str,
-    request: &Value,
-    auth: &RequestAuth<'_>,
-    trace: &str,
-) -> Result<Reply, TxnUnavailable> {
-    match tokio::time::timeout(
-        app.mcp_timeout,
-        app.channels
-            .request(device_id, request.clone(), auth, trace),
-    )
-    .await
-    {
-        Err(_) => Err(TxnUnavailable::Timeout),
-        Ok(Err(error)) => Err(TxnUnavailable::Link(error)),
-        Ok(Ok(reply)) => Ok(reply),
-    }
-}
-
-/// Map a transaction-layer failure onto the journal reads' answer.
-fn journal_txn_failure(error: TxnUnavailable) -> JournalUnreadable {
-    match error {
-        TxnUnavailable::Refused(response) => JournalUnreadable::Refused(response),
-        TxnUnavailable::Timeout => JournalUnreadable::Transport(LiveToolsError::Timeout),
-        TxnUnavailable::Link(RequestError::SendTimeout | RequestError::ReplyTimeout) => {
-            JournalUnreadable::Transport(LiveToolsError::Timeout)
-        }
-        TxnUnavailable::Link(_) => JournalUnreadable::Transport(LiveToolsError::Unavailable),
-    }
 }
 
 /// [`journal_txn_failure`] for the join's own error type.
