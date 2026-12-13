@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use super::{bytes, excerpt};
+use super::detail::{bytes, excerpt};
 
 fn quoted(key: &str, arguments: &Value) -> Option<String> {
     arguments
