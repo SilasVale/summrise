@@ -29,7 +29,7 @@ impl ChannelRegistry {
             })
             .unwrap_or_default();
         self.announce_caps(device_id, caps);
-        lock(&self.hosts).insert(device_id.to_owned(), facts);
+        lock(&self.announced.hosts).insert(device_id.to_owned(), facts);
     }
 
     /// Record the update story a device sent in its host frame.
@@ -40,7 +40,7 @@ impl ChannelRegistry {
     /// empty one — a device that sends nothing must read as "never said", not "said nothing".
     pub(crate) fn announce_update(&self, device_id: &str, update: serde_json::Value) {
         if update.is_object() {
-            lock(&self.updates).insert(device_id.to_owned(), update);
+            lock(&self.announced.updates).insert(device_id.to_owned(), update);
         }
     }
 

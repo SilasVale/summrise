@@ -7,6 +7,8 @@
 
 use super::*;
 
+use super::swap::{poll_swap, SwapPoll};
+
 /// The supervisor loop. Returns the exit code the SCM (or the console caller) should see.
 ///
 /// The loop starts (and restarts) the app from the resolved baseline, and while it runs or waits it

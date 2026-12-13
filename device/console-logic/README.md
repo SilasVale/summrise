@@ -109,6 +109,16 @@ every caller reads wasm. Equivalence is pinned the same three ways: Rust unit te
 pre-existing `versions.test.ts` suite now running through wasm, and `versionsWasm.test.ts` running
 the verbatim pre-migration logic as an oracle over every version pair and fleet table.
 
+The eleventh family is the machine's own record on the page (`machineRows.ts`): the `machine_*`
+functions decide which journal summaries are drawable (only a call's outcome, only from a door the
+console never proxied), build the timeline rows with the same call sentence the live rows use, and
+merge them with the console's without drawing one call twice (the trace is the join, the composite
+key the fallback), plus the footer's counts and its one sentence. The shell resolves
+`Date.parse(row.ts)` and `Date.now()` and sends each summary as a `{row, tsMs}` pair: it owns the
+platform clock, the decisions stay here. Equivalence is pinned the same three ways: Rust unit
+tests, the pre-existing `machineRows.test.ts` suite now running through wasm, and
+`machineRowsWasm.test.ts` running the verbatim pre-migration logic as an oracle.
+
 ## Build
 
 ```bash
