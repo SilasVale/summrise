@@ -407,7 +407,9 @@ fn refuse(status: StatusCode, code: &'static str) -> Response {
 /// Only the principal header is an authority here. A cookie or an edge JWT is *not* read at all:
 /// the entry has no console session to check one against, so presenting one is the same refusal
 /// as presenting nothing.
-fn principal(headers: &HeaderMap) -> Result<PrincipalCredential, (&'static str, StatusCode)> {
+fn principal(
+    headers: &HeaderMap,
+) -> Result<(PrincipalCredential, Option<SubkeyCertificate>), (&'static str, StatusCode)> {
     let mut values = headers.get_all(PRINCIPAL_CREDENTIAL_HEADER).iter();
     let Some(value) = values.next() else {
         return Err(("unauthorized", StatusCode::UNAUTHORIZED));
@@ -423,7 +425,19 @@ fn principal(headers: &HeaderMap) -> Result<PrincipalCredential, (&'static str, 
     }
     let body: Value =
         serde_json::from_str(text).map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?;
-    PrincipalCredential::from_value(&body).map_err(|_| ("malformed", StatusCode::BAD_REQUEST))
+    // The epoch subkey certificate rides as an optional sibling member of the credential
+    // document: `PrincipalCredential::from_value` reads only its own members and ignores it, so
+    // the credential wire is unchanged and an old client simply sends none (the root path).
+    let certificate = match body.get("subkey") {
+        None => None,
+        Some(value) => Some(
+            SubkeyCertificate::from_value(value)
+                .map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?,
+        ),
+    };
+    let credential = PrincipalCredential::from_value(&body)
+        .map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?;
+    Ok((credential, certificate))
 }
 
 /// The call id shared by the entry's ingress row and the target's answer: the JSON-RPC id.
@@ -507,8 +521,8 @@ fn hex_decode(text: &str) -> Option<Vec<u8>> {
 /// compared with this device's pin *before* the router is asked, so a foreign workspace is the
 /// same plain `unknown` as an unresolved name and no route is minted for it.
 async fn call(State(entry): State<Arc<BrowserEntry>>, headers: HeaderMap, body: Bytes) -> Response {
-    let credential = match principal(&headers) {
-        Ok(credential) => credential,
+    let (credential, certificate) = match principal(&headers) {
+        Ok(parsed) => parsed,
         Err((code, status)) => return refuse(status, code),
     };
     let Some(pin) = entry.pin.clone().or_else(crate::node::current_pin) else {
@@ -570,6 +584,16 @@ async fn call(State(entry): State<Arc<BrowserEntry>>, headers: HeaderMap, body: 
     let target = grant.target.clone();
     let door = format!("mcp:{target}");
     let request = crate::principal::RequestBinding::Mcp(&mcp);
+    // The assertion's signature is checked with the root, or with the epoch subkey the
+    // credential's certificate chains to it. A chain that does not verify is the same bare
+    // `unauthorized` a bad signature is: which check failed names nothing to the caller.
+    let verify_key = match entry
+        .subkey
+        .assertion_key(certificate.as_ref(), claims.grant_epoch, now)
+    {
+        Ok(key) => key,
+        Err(_) => return refuse(StatusCode::FORBIDDEN, "unauthorized"),
+    };
     let verified = crate::principal::verify_with_key_for_request(
         &credential,
         crate::principal::AssertionContext {
@@ -582,7 +606,7 @@ async fn call(State(entry): State<Arc<BrowserEntry>>, headers: HeaderMap, body: 
         },
         &request,
         &entry.replay,
-        Some(&entry.subkey.root_key),
+        Some(&verify_key),
     );
     if verified.is_err() {
         // The closed code only: a refusal sentence could name an audience or a workspace.
@@ -656,6 +680,15 @@ mod tests {
 
     /// A root-signed credential for `target`'s MCP door, bound to `request`.
     fn credential_for(target: &str, request: &Value) -> PrincipalCredential {
+        credential_signed_by(target, request, &root())
+    }
+
+    /// A credential for `target`'s MCP door, bound to `request`, signed by `signing`.
+    fn credential_signed_by(
+        target: &str,
+        request: &Value,
+        signing: &SigningKey,
+    ) -> PrincipalCredential {
         use summrise_protocol::{
             AssertionEnvelope, Audience, HolderProof, Policy, PrincipalAssertion, ProofEnvelope,
             Role, ASSERTION_VERSION, PROOF_VERSION,
@@ -676,7 +709,7 @@ mod tests {
             allow_destructive: false,
             nonce: "aa".repeat(16),
         };
-        let root_sig = hex(&root()
+        let root_sig = hex(&signing
             .sign(claims.canonical_message().as_bytes())
             .to_bytes());
         let mut proof = HolderProof {
@@ -805,14 +838,24 @@ mod tests {
         Arc<RecordingCall>,
         crate::test_support::TempDir,
     ) {
+        entry_believed_with_trust(route, trust())
+    }
+
+    /// A browser entry over a temporary data directory, with the subkey trust a test decides.
+    fn entry_believed_with_trust(
+        route: Result<BelievedRoute, RouteRefusal>,
+        subkey: SubkeyTrust,
+    ) -> (
+        Arc<BrowserEntry>,
+        Arc<FixedRoute>,
+        Arc<RecordingCall>,
+        crate::test_support::TempDir,
+    ) {
         let dir = crate::test_support::TempDir::new("entry-browser");
         let routes = FixedRoute::new(route);
         let calls = Arc::new(RecordingCall::default());
         let entry = Arc::new(BrowserEntry {
-            subkey: SubkeyTrust {
-                root_key: root().verifying_key(),
-                min_epoch: 0,
-            },
+            subkey,
             pin: Some(pin()),
             peer_id: entry_peer(),
             routes: routes.clone(),
@@ -892,6 +935,17 @@ mod tests {
             PRINCIPAL_CREDENTIAL_HEADER,
             serde_json::to_string(credential).expect("the credential serializes"),
         )
+    }
+
+    /// The credential header a page sends when its assertion was signed by an epoch subkey:
+    /// the credential document plus the certificate as a sibling member.
+    fn credential_header_with_subkey(
+        credential: &PrincipalCredential,
+        certificate: &SubkeyCertificate,
+    ) -> (&'static str, String) {
+        let mut value = credential.to_value();
+        value["subkey"] = certificate.to_value();
+        (PRINCIPAL_CREDENTIAL_HEADER, value.to_string())
     }
 
     #[test]
@@ -1101,6 +1155,128 @@ mod tests {
         let (status, answer) = request(entry, &[credential_header(&credential)], mcp).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["result"]["content"], "TARGET-BODY");
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The epoch subkey on the principal path: an assertion signed by the control role's subkey
+    // is believed only when the certificate beside it chains to the root the entry pins.
+    // -------------------------------------------------------------------------------------------
+
+    /// The certificate these tests chain: epoch 1, the epoch the fixture assertion names.
+    fn assertion_certificate() -> SubkeyCertificate {
+        summrise_protocol::sign_subkey(&root(), 1, &subkey_signing().verifying_key(), now())
+    }
+
+    #[tokio::test]
+    async fn a_subkey_signed_assertion_is_believed_after_its_chain_verifies() {
+        let (entry, _, calls, _dir) = entry(Ok(route_to(&target_peer())));
+        let mcp = call_request(31);
+        let credential = credential_signed_by(&target_peer(), &mcp, &subkey_signing());
+        let (status, answer) = request(
+            entry,
+            &[credential_header_with_subkey(
+                &credential,
+                &assertion_certificate(),
+            )],
+            mcp,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["result"]["content"], "TARGET-BODY");
+        assert_eq!(calls.seen.lock().expect("the call record").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_subkey_signed_assertion_without_its_certificate_is_unauthorized() {
+        let (entry, _, calls, _dir) = entry(Ok(route_to(&target_peer())));
+        let mcp = call_request(32);
+        let credential = credential_signed_by(&target_peer(), &mcp, &subkey_signing());
+        let (status, answer) = request(entry, &[credential_header(&credential)], mcp).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer, json!({ "error": "unauthorized" }));
+        assert!(calls.seen.lock().expect("the call record").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_broken_assertion_subkey_chain_is_unauthorized() {
+        let other_root = SigningKey::from_bytes(&[0x99; 32]);
+        let cases = [
+            (
+                "bad root signature",
+                summrise_protocol::sign_subkey(
+                    &other_root,
+                    1,
+                    &subkey_signing().verifying_key(),
+                    now(),
+                ),
+                trust(),
+            ),
+            (
+                "revoked epoch",
+                assertion_certificate(),
+                SubkeyTrust {
+                    root_key: root().verifying_key(),
+                    min_epoch: 2,
+                },
+            ),
+            (
+                "epoch mismatch",
+                summrise_protocol::sign_subkey(
+                    &root(),
+                    2,
+                    &subkey_signing().verifying_key(),
+                    now(),
+                ),
+                trust(),
+            ),
+            (
+                "expired",
+                summrise_protocol::sign_subkey(&root(), 1, &subkey_signing().verifying_key(), 0),
+                trust(),
+            ),
+        ];
+        for (label, certificate, trust) in cases {
+            let (entry, _, calls, _dir) = entry_believed_with_trust(
+                Ok(BelievedRoute {
+                    grant: route_to(&target_peer()),
+                    subkey: None,
+                }),
+                trust,
+            );
+            let mcp = call_request(33);
+            let credential = credential_signed_by(&target_peer(), &mcp, &subkey_signing());
+            let (status, answer) = request(
+                entry,
+                &[credential_header_with_subkey(&credential, &certificate)],
+                mcp,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {answer}");
+            assert_eq!(answer, json!({ "error": "unauthorized" }), "{label}");
+            assert!(
+                calls.seen.lock().expect("the call record").is_empty(),
+                "{label}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_malformed_subkey_member_is_malformed() {
+        let (entry, routes, calls, _dir) = entry(Ok(route_to(&target_peer())));
+        let mcp = call_request(34);
+        let credential = credential_for(&target_peer(), &mcp);
+        let mut value = credential.to_value();
+        value["subkey"] = json!({ "epoch": 1 });
+        let (status, answer) = request(
+            entry,
+            &[(PRINCIPAL_CREDENTIAL_HEADER, value.to_string())],
+            mcp,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer, json!({ "error": "malformed" }));
+        assert!(routes.seen.lock().expect("the route record").is_empty());
+        assert!(calls.seen.lock().expect("the call record").is_empty());
     }
 
     #[tokio::test]

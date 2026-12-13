@@ -56,6 +56,23 @@ impl SubkeyTrust {
     ) -> Result<VerifyingKey, SubkeyError> {
         certificate.verify_chain(&self.root_key, self.min_epoch, signed_epoch, now_ms)
     }
+
+    /// The key one assertion's signature is checked with.
+    ///
+    /// No certificate is the ordinary path: the root itself, exactly as before. A certificate
+    /// is believed only after the chain verifies, and then it is its subkey - never both, never
+    /// the certificate's say-so alone.
+    pub(crate) fn assertion_key(
+        &self,
+        certificate: Option<&SubkeyCertificate>,
+        signed_epoch: u64,
+        now_ms: u64,
+    ) -> Result<VerifyingKey, SubkeyError> {
+        match certificate {
+            None => Ok(self.root_key),
+            Some(certificate) => self.verify(certificate, signed_epoch, now_ms),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -109,5 +126,55 @@ mod tests {
                 min_epoch: 4
             })
         );
+    }
+
+    #[test]
+    fn no_certificate_is_the_root_path_and_a_verified_one_is_its_subkey() {
+        let subkey = SigningKey::from_bytes(&SUBKEY_SEED).verifying_key();
+        assert_eq!(
+            trust(0).assertion_key(None, 3, NOW),
+            Ok(SigningKey::from_bytes(&ROOT_SEED).verifying_key())
+        );
+        assert_eq!(
+            trust(0).assertion_key(Some(&certificate(3, NOW)), 3, NOW),
+            Ok(subkey)
+        );
+    }
+
+    #[test]
+    fn the_assertion_chain_rejected_matrix_is_the_protocols() {
+        let good = certificate(3, NOW);
+        let other_root = SigningKey::from_bytes(&[0x53; 32]);
+        let cases = [
+            (
+                "bad root signature",
+                summrise_protocol::sign_subkey(
+                    &other_root,
+                    3,
+                    &SigningKey::from_bytes(&SUBKEY_SEED).verifying_key(),
+                    NOW,
+                ),
+                trust(0),
+                3,
+                NOW,
+            ),
+            ("revoked epoch", good.clone(), trust(4), 3, NOW),
+            ("epoch mismatch", good.clone(), trust(0), 2, NOW),
+            (
+                "expired",
+                certificate(3, NOW),
+                trust(0),
+                3,
+                NOW + summrise_protocol::MAX_SUBKEY_CERT_AGE_MS + 1,
+            ),
+        ];
+        for (label, certificate, trust, signed_epoch, now_ms) in cases {
+            assert!(
+                trust
+                    .assertion_key(Some(&certificate), signed_epoch, now_ms)
+                    .is_err(),
+                "{label}"
+            );
+        }
     }
 }
