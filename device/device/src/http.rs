@@ -3025,7 +3025,7 @@ async fn panel_terminal(
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
     if !app.panel_authorized(&headers) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
     let sessions: Vec<serde_json::Value> = app
         .terminal
@@ -5331,7 +5331,7 @@ mod tests {
 
             let (status, value) = send(fixture.app.clone(), peer(get("/api/terminal", None))).await;
             assert_eq!(status, StatusCode::FORBIDDEN);
-            assert_eq!(value["error"], "panel_only");
+            assert_eq!(value["error"], "unauthorized");
 
             // A wrong 64-hex token is refused exactly like an absent one.
             let wrong = Request::builder()
@@ -5342,7 +5342,7 @@ mod tests {
                 .expect("the request builds");
             let (status, value) = send(fixture.app.clone(), peer(wrong)).await;
             assert_eq!(status, StatusCode::FORBIDDEN);
-            assert_eq!(value["error"], "panel_only");
+            assert_eq!(value["error"], "unauthorized");
 
             let mut remote = get("/api/terminal", None);
             remote
