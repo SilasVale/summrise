@@ -166,7 +166,8 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
-    use crate::run_limits::{load_contract, CONTRACT_REL};
+    use crate::run_limits::load_contract;
+    use crate::run_limits::types::CONTRACT_REL;
 
     struct TempRoot(PathBuf);
 
