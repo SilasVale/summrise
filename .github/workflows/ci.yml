@@ -150,6 +150,8 @@ jobs:
         run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- run-limits
       - name: the device workspace formats
         run: cargo fmt --manifest-path device/Cargo.toml --all -- --check
+      - name: the console-logic crate formats
+        run: cargo fmt --manifest-path device/console-logic/Cargo.toml -- --check
       - name: the device workspace is clippy-clean
         run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy --all-targets -- -D warnings
 
