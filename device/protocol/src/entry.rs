@@ -390,7 +390,7 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::entry_tests::{valid_http_body, valid_route_body};
+    use crate::tests::{valid_http_body, valid_route_body};
 
     fn valid_stream_body() -> Value {
         valid_http_body()

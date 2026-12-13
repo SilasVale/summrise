@@ -202,7 +202,7 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::entry_tests::stream_chunk;
+    use crate::tests::stream_chunk;
     use crate::ENTRY_OP_EXCHANGE;
 
     #[test]
