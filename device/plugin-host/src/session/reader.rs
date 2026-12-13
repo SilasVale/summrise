@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
-use super::{SessionError, Waiter, MAX_LINE_BYTES};
+use super::wire::{SessionError, Waiter, MAX_LINE_BYTES};
 use crate::logs::LogSink;
 
 /// One line from the peer's stdout, or the fact that it was too long to keep.
