@@ -2,10 +2,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use subtle::ConstantTimeEq;
-use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
-};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -15,11 +12,13 @@ use crate::ssh_profiles::{SshCommandClass, SshProfileStore};
 pub use crate::ssh_exec::SshExecutor;
 
 mod handle;
+mod serve;
 mod tokens;
 mod wire;
 
 use handle::AuditGuard;
 pub use handle::{BrokerBindError, BrokerHandle};
+use serve::{constant_time_eq, refused, serve_stream};
 pub use tokens::{new_broker_token, CallContext, CallTokenRegistry};
 pub use wire::{
     AuditCommandClass, AuditOutcome, BrokerAudit, BrokerRequest, BrokerResponse, SafeBrokerError,
@@ -253,66 +252,6 @@ impl BrokerServer {
             task: Arc::new(task),
         })
     }
-}
-
-fn refused(message: &str) -> BrokerResponse {
-    BrokerResponse::Refused(SafeBrokerError::new(message))
-}
-
-fn constant_time_eq(left: &str, right: &str) -> bool {
-    left.as_bytes().ct_eq(right.as_bytes()).into()
-}
-
-async fn serve_stream<S>(
-    stream: S,
-    server: Arc<BrokerServer>,
-    frame_timeout: Duration,
-) -> std::io::Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let (read, write) = tokio::io::split(stream);
-    let mut reader = BufReader::new(read);
-    let mut writer = BufWriter::new(write);
-    let mut line = String::new();
-    let read = tokio::time::timeout(frame_timeout, async {
-        (&mut reader)
-            .take((MAX_REQUEST_BYTES + 1) as u64)
-            .read_line(&mut line)
-            .await
-    })
-    .await;
-    let read = match read {
-        Ok(Ok(read)) => read,
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidData => {
-            write_response(&mut writer, &refused("the broker request was refused")).await?;
-            return Ok(());
-        }
-        Ok(Err(error)) => return Err(error),
-        Err(_) => {
-            write_response(&mut writer, &refused("the broker request was refused")).await?;
-            return Ok(());
-        }
-    };
-    if read == 0 || line.len() > MAX_REQUEST_BYTES {
-        write_response(&mut writer, &refused("the broker request was refused")).await?;
-        return Ok(());
-    }
-    let response = match serde_json::from_str::<BrokerRequest>(&line) {
-        Ok(request) => server.handle(request).await,
-        Err(_) => refused("the broker request was refused"),
-    };
-    write_response(&mut writer, &response).await
-}
-
-async fn write_response<W>(writer: &mut W, response: &BrokerResponse) -> std::io::Result<()>
-where
-    W: AsyncWrite + Unpin,
-{
-    let bytes = serde_json::to_vec(response).map_err(std::io::Error::other)?;
-    writer.write_all(&bytes).await?;
-    writer.write_all(b"\n").await?;
-    writer.flush().await
 }
 
 #[cfg(test)]
