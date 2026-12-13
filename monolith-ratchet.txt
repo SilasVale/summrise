@@ -25,7 +25,7 @@
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. One inline cfg(test) module sits mid-file
 #   (serial_refusals) with production code after it, so the first-mod cut
-#   would undercount; measured 472 after the process split.
+#   would undercount; measured 375 after the shell split.
 # - main.rs / audit.rs / update.rs: a cfg(test) support module that is not
 #   named tests/*_tests (test_support, shared_table, fixtures) counts as
 #   production under the default cut, matching the plan's measurement.
@@ -34,7 +34,7 @@
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8630
 device/device/src/http.rs 4860
-device/device/src/capabilities/terminal.rs 480 minus-test-mods
+device/device/src/capabilities/terminal.rs 380 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
 device/device/src/capabilities/runs.rs 1870
