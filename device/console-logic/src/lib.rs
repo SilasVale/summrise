@@ -6453,6 +6453,133 @@ pub fn frame_parse_control_json(raw_json: &str) -> Option<String> {
     Some(to_json_string(&Value::Object(control)))
 }
 
+// ── Tool catalogue decisions (the pure decisions of capabilities.ts) ────────────────────────
+//
+// Grouping and the group's metadata are decided here. The ORDER of groups and of their tools is
+// `localeCompare`'s, which is ICU collation - a platform service that stays at the TypeScript
+// seam: the caller sorts first and again after grouping, and these functions keep the order they
+// were given. The filter's `toLowerCase` is Unicode's default case mapping (see its note).
+
+/// `tool.capability || tool.name.split(".")[0] || "other"`.
+fn capability_group_name(capability: &str, tool_name: &str) -> String {
+    if !capability.is_empty() {
+        return capability.to_string();
+    }
+    match tool_name.split('.').next() {
+        Some(prefix) if !prefix.is_empty() => prefix.to_string(),
+        _ => "other".to_string(),
+    }
+}
+
+/// The one-sentence job of a built-in group, when it has one.
+fn capability_job(name: &str) -> Option<&'static str> {
+    match name {
+        "terminal" => Some("Run commands in a real shell."),
+        "files" => Some("Read, write and create files."),
+        "screen" => Some("See and capture the machine's screen."),
+        "browser" => Some("Drive a browser page."),
+        "runs" => Some("Run a command and keep its result."),
+        "host" => Some("Read the machine's facts and restart the app."),
+        "plugins" => Some("Install and supervise plugin tools."),
+        "state" => Some("Read and set state the AI can resume."),
+        "memory" => Some("Remember facts across calls."),
+        "monitor" => Some("Watch a port or path for a change."),
+        "system" => Some("List and end processes, test a port."),
+        _ => None,
+    }
+}
+
+/// `JOBS[name] ?? (plugin ? `Tools from the ${plugin} plugin.` : `Tools in ${name}.`)`.
+/// An empty plugin name is falsy in JS, so it takes the plain fallback.
+fn capability_description(name: &str, plugin: Option<&str>) -> String {
+    if let Some(job) = capability_job(name) {
+        return job.to_string();
+    }
+    match plugin {
+        Some(plugin) if !plugin.is_empty() => format!("Tools from the {plugin} plugin."),
+        _ => format!("Tools in {name}."),
+    }
+}
+
+/// The groups of an already-sorted tool list, in first-seen order, with each group's metadata,
+/// its members in the given order and its destructive count.
+#[wasm_bindgen]
+pub fn capability_groups_json(sorted_tools_json: &str) -> String {
+    let tools: Value = serde_json::from_str(sorted_tools_json).unwrap_or(Value::Null);
+    let Value::Array(tools) = tools else {
+        return "[]".to_string();
+    };
+    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    for tool in tools {
+        let capability = tool.get("capability").and_then(Value::as_str).unwrap_or("");
+        let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
+        let group = capability_group_name(capability, name);
+        match groups.iter_mut().find(|(existing, _)| existing == &group) {
+            Some((_, members)) => members.push(tool),
+            None => groups.push((group, vec![tool])),
+        }
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for (name, members) in groups {
+        // `sorted[0]?.source ?? "builtin"`: the first member's source, never a later one's.
+        let source = members
+            .first()
+            .and_then(|tool| tool.get("source"))
+            .and_then(Value::as_str)
+            .unwrap_or("builtin")
+            .to_string();
+        let plugin = source.strip_prefix("plugin:").map(str::to_string);
+        let description = capability_description(&name, plugin.as_deref());
+        let destructive = members
+            .iter()
+            .filter(|tool| js_truthy(tool.get("destructive")))
+            .count();
+        out.push(json!({
+            "name": name,
+            "source": source,
+            "plugin": plugin,
+            "description": description,
+            "tools": members,
+            "destructive": destructive,
+        }));
+    }
+    to_json_string(&Value::Array(out))
+}
+
+/// The tools whose name, description or capability contains the query, case-insensitively.
+///
+/// `query.trim().toLowerCase()` and the per-tool `toLowerCase` are Unicode's default case
+/// mapping; Rust and V8 each implement it for the Unicode version they ship, so a character
+/// whose mapping changed between versions is the one boundary this mirror cannot close.
+#[wasm_bindgen]
+pub fn capability_filter_tools_json(tools_json: &str, query: &str) -> String {
+    let tools: Value = serde_json::from_str(tools_json).unwrap_or(Value::Null);
+    let Value::Array(tools) = tools else {
+        return "[]".to_string();
+    };
+    let needle = js_trim(query).to_lowercase();
+    if needle.is_empty() {
+        return to_json_string(&Value::Array(tools));
+    }
+    let kept: Vec<Value> = tools
+        .into_iter()
+        .filter(|tool| {
+            // `${tool.name} ${tool.description} ${tool.capability}` - template coercion, so a
+            // missing member is the word "undefined", exactly as the old code spelled it.
+            let field = |key: &str| js_value_string(tool.get(key));
+            format!(
+                "{} {} {}",
+                field("name"),
+                field("description"),
+                field("capability")
+            )
+            .to_lowercase()
+            .contains(&needle)
+        })
+        .collect();
+    to_json_string(&Value::Array(kept))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9935,6 +10062,81 @@ mod tests {
         assert_eq!(control(r#"{"control":"target","applied":"yes"}"#), Some(json!({"applied":false})));
         assert_eq!(control(r#"{"control":"other","applied":true}"#), None);
         assert_eq!(control("null"), None);
+    }
+
+    #[test]
+    fn capability_groups_keep_the_given_order_and_name_their_metadata() {
+        // Pre-sorted by the caller, as localeCompare would: the group order is first-seen.
+        let tools = json!([
+            {"name":"files.read","capability":"files","source":"builtin","destructive":false},
+            {"name":"files.write","capability":"files","source":"builtin","destructive":true},
+            {"name":"mystery.run","capability":"","source":"plugin:mystery","destructive":true},
+            {"name":"plain","capability":"","source":"builtin","destructive":false},
+            {"name":"terminal.exec","capability":"terminal","source":"builtin","destructive":false}
+        ]);
+        let groups: Value =
+            serde_json::from_str(&capability_groups_json(&tools.to_string())).unwrap();
+        let names: Vec<&str> = groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| group["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["files", "mystery", "plain", "terminal"]);
+        assert_eq!(groups[0]["destructive"], json!(1));
+        assert_eq!(groups[0]["description"], json!("Read, write and create files."));
+        assert_eq!(groups[1]["plugin"], json!("mystery"));
+        assert_eq!(groups[1]["description"], json!("Tools from the mystery plugin."));
+        assert_eq!(groups[2]["description"], json!("Tools in plain."));
+        assert_eq!(groups[3]["description"], json!("Run commands in a real shell."));
+        // Members keep the order given.
+        assert_eq!(groups[0]["tools"][0]["name"], json!("files.read"));
+        // A dotted name with no capability groups by its first segment.
+        let dotted: Value =
+            serde_json::from_str(&capability_groups_json(r#"[{"name":"runs.list"}]"#)).unwrap();
+        assert_eq!(dotted[0]["name"], json!("runs"));
+        // An empty source is not nullish: it is kept as the source string.
+        let empty_source: Value =
+            serde_json::from_str(&capability_groups_json(r#"[{"name":"a.b","source":""}]"#)).unwrap();
+        assert_eq!(empty_source[0]["source"], json!(""));
+        // `source: "plugin:"` names an empty plugin, which is falsy for the description.
+        let empty_plugin: Value = serde_json::from_str(&capability_groups_json(
+            r#"[{"name":"a.b","source":"plugin:"}]"#,
+        ))
+        .unwrap();
+        assert_eq!(empty_plugin[0]["plugin"], json!(""));
+        assert_eq!(empty_plugin[0]["description"], json!("Tools in a."));
+        assert_eq!(capability_groups_json("null"), "[]");
+    }
+
+    #[test]
+    fn capability_filter_matches_name_description_and_capability() {
+        let tools = json!([
+            {"name":"files.read","description":"Read a file","capability":"files"},
+            {"name":"terminal.exec","description":"Run a command","capability":"terminal"},
+            {"name":"","description":"","capability":""}
+        ]);
+        let names = |query: &str| -> Vec<String> {
+            serde_json::from_str::<Value>(&capability_filter_tools_json(&tools.to_string(), query))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names(""), ["files.read", "terminal.exec", ""]);
+        assert_eq!(names("  "), ["files.read", "terminal.exec", ""]);
+        assert_eq!(names("FILE"), ["files.read"]);
+        assert_eq!(names("run"), ["terminal.exec"]);
+        assert_eq!(names("terminal"), ["terminal.exec"]);
+        // Template coercion: a missing capability is the word "undefined" in the search text.
+        let bare = json!([{"name":"x"}]);
+        assert_eq!(
+            capability_filter_tools_json(&bare.to_string(), "undefined"),
+            bare.to_string()
+        );
+        assert_eq!(capability_filter_tools_json("null", "x"), "[]");
     }
 
     fn sa_json(text: &str) -> Value {
