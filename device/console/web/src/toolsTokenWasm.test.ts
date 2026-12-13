@@ -85,6 +85,6 @@ describe("the wasm micro faces match the pre-migration TypeScript", () => {
   });
 
   it.each(factCases.map((scenario, index) => [index, scenario] as const))("tokenFact case %s", (_index, scenario) => {
-    expect(tokenFact(scenario.line, scenario.names)).toBe(oracleTokenFact(scenario.line, scenario.names));
+    expect(tokenFact(scenario.line as never, scenario.names)).toBe(oracleTokenFact(scenario.line, scenario.names));
   });
 });
