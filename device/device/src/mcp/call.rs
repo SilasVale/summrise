@@ -147,38 +147,20 @@ impl DeviceServer {
         // session is closed or the process stops between here and the `end` line, the begin line is
         // what the audit keeps; it says the call was allowed, not that it failed. An unwritable log
         // refuses the call before dispatch: no side effect runs without its authorization line.
-        if !self
-            .audit_begin(
-                id,
+        let subject = match self
+            .audit_gate(
+                &call_audit,
                 now_ms,
-                name,
-                "allow",
-                arrival,
-                peer,
-                token_id,
-                args_summary,
-                resolution.carried.as_ref(),
-                Some(trace.as_str()),
-                resolution.policy == TxnPolicy::Bootstrap,
+                &resolution,
+                &admitted,
+                action.as_deref(),
+                subject,
             )
             .await
         {
-            return self
-                .refuse_unwritable_audit(
-                    name,
-                    action.as_deref(),
-                    arrival,
-                    &trace,
-                    subject,
-                    resolution.carried.as_ref(),
-                    admitted.as_ref(),
-                )
-                .await;
-        }
-        if let Some(txn) = &admitted {
-            self.txns.touch(txn, crate::http::now_ms());
-            self.txns.record_call(txn);
-        }
+            Ok(subject) => subject,
+            Err(answer) => return answer,
+        };
 
         let session = admitted
             .as_ref()
@@ -341,6 +323,62 @@ impl DeviceServer {
                 let prompt = Self::approval_prompt(caller, prompt);
                 return Err((Err(CallFailure::Approval(prompt)), seq));
             }
+        }
+        Ok(subject)
+    }
+
+    /// Write the authorization line before the capability runs and refuse the call when the log
+    /// is unwritable: the refusal is the answer. The admitted transaction is touched only after
+    /// the line is on disk. Threads the subject back on success.
+    async fn audit_gate(
+        &self,
+        audit: &CallAudit<'_>,
+        now_ms: i64,
+        resolution: &TxnResolution,
+        admitted: &Option<TxnId>,
+        action: Option<&str>,
+        subject: Option<Value>,
+    ) -> Result<Option<Value>, (Result<CallToolResult, CallFailure>, Option<u64>)> {
+        let CallAudit {
+            id,
+            name,
+            arrival,
+            peer,
+            token_id,
+            args_summary,
+            trace,
+        } = *audit;
+        if !self
+            .audit_begin(
+                id,
+                now_ms,
+                name,
+                "allow",
+                arrival,
+                peer,
+                token_id,
+                args_summary,
+                resolution.carried.as_ref(),
+                Some(trace),
+                resolution.policy == TxnPolicy::Bootstrap,
+            )
+            .await
+        {
+            return Err(self
+                .refuse_unwritable_audit(
+                    name,
+                    action,
+                    arrival,
+                    trace,
+                    subject,
+                    resolution.carried.as_ref(),
+                    admitted.as_ref(),
+                )
+                .await);
+        }
+        if let Some(txn) = admitted {
+            self.txns.touch(txn, crate::http::now_ms());
+            self.txns.record_call(txn);
         }
         Ok(subject)
     }
