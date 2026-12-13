@@ -1,0 +1,33 @@
+# Monolith ratchet: production-line caps per file (scripts/check-monolith-ratchet.py).
+#
+# Format: <path> <max production lines> [mode]
+# Modes: first-test-mod (default; production ends at the first #[cfg(test)]
+# mod tests/*_tests) | minus-test-mods (subtract every #[cfg(test)] mod block).
+#
+# Rules: a cap only ever moves DOWN, in the same change that shrinks the file.
+# Baseline below is the measured production count at introduction (main
+# 8d6570e8, identical at the introducing base df3e2281), rounded up to 10.
+# Per-file counting notes:
+# - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
+#   (console_line_endings, end_facts, serial_refusals) with production code
+#   after them, so the first-mod cut would undercount; measured 3201.
+# - main.rs / audit.rs / update.rs: a cfg(test) support module that is not
+#   named tests/*_tests (test_support, shared_table, fixtures) counts as
+#   production under the default cut, matching the plan's measurement.
+# - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
+#
+# Capped files (over the 1500 new-file limit when the gate landed):
+device/console-logic/src/lib.rs 6460
+device/device/src/http.rs 4860
+device/device/src/capabilities/terminal.rs 3210 minus-test-mods
+device/plugin-host/src/host.rs 2580
+device/console/src/ops/frames.rs 1930
+device/device/src/capabilities/runs.rs 1870
+device/device/src/main.rs 1600
+device/console/src/audit.rs 1590
+device/device/src/browse/broker.rs 1580
+device/device/src/update.rs 1510
+# Grandfathered existing file over the limit, missed by the plan's candidate
+# scan (its total is under the scan's 2000-line cutoff); same ratchet rule:
+# the cap only moves down, and the new-file limit does not apply to it.
+device/launch/src/win.rs 1600
