@@ -487,20 +487,58 @@ mod tests {
             (binary, name)
         };
         #[cfg(unix)]
-        let child = Command::new(&binary)
-            .arg("30")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the fixture starts");
+        let args: &[&str] = &["30"];
         #[cfg(windows)]
-        let child = Command::new(&binary)
-            .args(["-n", "30", "127.0.0.1"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the fixture starts");
+        let args: &[&str] = &["-n", "30", "127.0.0.1"];
+        let child = spawn_fixture(&binary, args).expect("the fixture starts");
         (child, name, dir)
+    }
+
+    /// Spawn the copied fixture, retrying the transient busy error until a deadline. `fs::copy`
+    /// has closed the destination by the time this runs, but a sibling test thread that forks
+    /// while the copy is still writing inherits the copy's write descriptor; until that child
+    /// execs and the descriptor closes (`O_CLOEXEC`), the kernel refuses to exec the file
+    /// ("Text file busy", ETXTBSY). Under the full parallel suite that child can be descheduled
+    /// inside the window, and the spawn fails even though the copy is complete; a single run has
+    /// no sibling forks and never sees it. The holders always exec imminently, so retrying the
+    /// spawn of the already-copied file is enough, and a fixture that genuinely cannot start
+    /// still fails with its original error once the deadline passes.
+    fn spawn_fixture(
+        binary: &std::path::Path,
+        args: &[&str],
+    ) -> std::io::Result<std::process::Child> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match Command::new(binary)
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(child) => return Ok(child),
+                Err(error) if spawn_file_busy(&error) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Whether `error` is the transient refusal to exec a file that is still open for writing:
+    /// `ETXTBSY` (26) on Unix, access-denied/sharing-violation on Windows.
+    #[cfg(unix)]
+    fn spawn_file_busy(error: &std::io::Error) -> bool {
+        error.raw_os_error() == Some(26)
+    }
+
+    #[cfg(windows)]
+    fn spawn_file_busy(error: &std::io::Error) -> bool {
+        matches!(error.raw_os_error(), Some(5 | 32))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn spawn_file_busy(_error: &std::io::Error) -> bool {
+        false
     }
 
     /// Wait for a child that was signalled to leave the table, so the test does not leak it.
