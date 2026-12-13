@@ -17,7 +17,7 @@ use crate::http::{
 };
 use summrise_core::WORKING_TXN_ARG;
 
-use super::JournalUnreadable;
+use super::journal::JournalUnreadable;
 
 /// One console-owned journal read: untagged first on new devices, with the existing device-scope
 /// tagged fallback only when an older device answers `txn_required`. Like the reads themselves, it
