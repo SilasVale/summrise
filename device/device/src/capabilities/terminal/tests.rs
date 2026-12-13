@@ -9,12 +9,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use serde_json::{json, Value};
 use summrise_core::{SessionKind, SessionState, GOAL_MAX_CHARS};
 
 use crate::config::Release;
 use crate::test_support::{process_is_dead, wait_until_dead, TempDir};
 
 use super::*;
+
+mod tools;
 
 /// How long a test waits for a shell to produce its marker.
 const MARKER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -147,39 +150,6 @@ async fn a_session_publishes_opened_and_closed() {
     let closed = subscription.next().await.expect("session.closed");
     assert_eq!(closed.kind, "session.closed");
     assert_eq!(closed.payload["id"], id.as_str());
-}
-
-#[tokio::test]
-async fn terminal_close_reports_no_aborted_transaction_as_null() {
-    let fixture = Fixture::new("terminal-close-no-txn-answer");
-    let id = fixture
-        .registry
-        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
-        .await
-        .expect("the session opens");
-
-    let body = call(
-        &fixture.registry,
-        &holder(),
-        "terminal.close",
-        json!({ "id": id.as_str() })
-            .as_object()
-            .expect("object")
-            .clone(),
-    )
-    .await
-    .ok()
-    .expect("the capability closes the session");
-
-    let answer: Value = serde_json::from_str(&body).expect("the close answer is JSON");
-    assert_eq!(answer["closed"], true);
-    assert_eq!(
-        answer
-            .get("txn_aborted")
-            .expect("the close answer names txn_aborted"),
-        &Value::Null,
-        "a close with no session transaction explicitly reports no abort: {answer}"
-    );
 }
 
 #[tokio::test]
@@ -661,38 +631,6 @@ async fn idle_sweep_releases_terminal_locks_before_aborting_the_transaction() {
         locks_free,
         "sweep held a terminal lock while waiting for the transaction lock"
     );
-    assert_eq!(
-        fixture.txns.get(txn.id()).map(|record| record.state()),
-        Some(summrise_core::TxnState::Aborted)
-    );
-}
-
-#[tokio::test]
-async fn terminal_close_reports_the_aborted_transaction_id() {
-    let fixture = Fixture::with_txn_cleanup("terminal-close-abort-answer");
-    let id = fixture
-        .registry
-        .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
-        .await
-        .expect("the session opens");
-    let txn = fixture.begin_session_txn(&id);
-
-    let body = call(
-        &fixture.registry,
-        &holder(),
-        "terminal.close",
-        json!({ "id": id.as_str() })
-            .as_object()
-            .expect("object")
-            .clone(),
-    )
-    .await
-    .ok()
-    .expect("the capability closes the session");
-    let answer: Value = serde_json::from_str(&body).expect("the close answer is JSON");
-
-    assert_eq!(answer["closed"], true);
-    assert_eq!(answer["txn_aborted"], txn.id().as_str());
     assert_eq!(
         fixture.txns.get(txn.id()).map(|record| record.state()),
         Some(summrise_core::TxnState::Aborted)
