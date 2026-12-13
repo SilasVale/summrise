@@ -5,6 +5,8 @@
 
 use super::*;
 
+/// Everything a handler needs: the state file, the token read once at startup, and the release this
+/// process was started as (the fact health reports).
 #[derive(Clone)]
 pub(crate) struct AppState {
     /// The install token, or `None` when the file was missing or unusable. `None` fails closed:

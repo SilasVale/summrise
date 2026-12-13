@@ -7,6 +7,9 @@
 
 use super::*;
 
+/// The `name=value` fields of a panel form body, in order. Values are not percent-decoded: these
+/// forms send a hex token and fixed words, so decoding could only change a value the endpoint
+/// would refuse.
 fn form_fields(body: &[u8]) -> Vec<(&str, &str)> {
     std::str::from_utf8(body)
         .unwrap_or_default()
