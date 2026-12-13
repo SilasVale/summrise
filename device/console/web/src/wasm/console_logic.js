@@ -3234,6 +3234,25 @@ export function terminal_tool_failure(from_device, delivery, sentence) {
 }
 
 /**
+ * What a person typed in one `terminal.write`, or null when the write carried no keystroke:
+ * the text left after removing every escape sequence, kept whole (a trailing Enter stays)
+ * when anything in it is outside the C0/C1 control ranges. A space is a keystroke.
+ * @param {string} input
+ * @returns {string | undefined}
+ */
+export function terminal_typed_text_json(input) {
+    const ptr0 = passStringToWasm0(input, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.terminal_typed_text_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
  * The record's Token fact: its named token, else the audience `caller` names, else a dash.
  * @param {string} line_json
  * @param {string} names_json
