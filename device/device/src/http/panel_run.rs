@@ -44,7 +44,7 @@ pub(super) async fn panel_txns(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Result<Response, Response> {
+) -> Result<Response, gate::PanelRefusal> {
     gate::panel_read_gate(&app, peer, &headers)?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
