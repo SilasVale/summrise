@@ -19,57 +19,14 @@ use tokio::sync::broadcast;
 mod bus;
 pub use self::bus::Bus;
 
+mod subscription;
+pub use self::subscription::Subscription;
+
 mod wire;
 pub use self::wire::{Envelope, Plane, RecordFacts, Reset};
 pub use self::wire::{
     DEFAULT_MAX_BYTES, DEFAULT_SEGMENT_BYTES, DEFAULT_SNAPSHOT_EVERY, RECORD_FILE, SCHEMA_VERSION,
 };
-
-pub struct Subscription {
-    replay: std::collections::VecDeque<Envelope>,
-    rx: broadcast::Receiver<Arc<Envelope>>,
-    last: u64,
-}
-
-impl Subscription {
-    /// Every event the subscription can hand over right now, without waiting for one more.
-    pub fn try_next(&mut self) -> Option<Envelope> {
-        if let Some(event) = self.replay.pop_front() {
-            self.last = event.seq;
-            return Some(event);
-        }
-        match self.rx.try_recv() {
-            Ok(event) => {
-                if event.seq <= self.last {
-                    return self.try_next();
-                }
-                self.last = event.seq;
-                Some((*event).clone())
-            }
-            Err(_) => None,
-        }
-    }
-
-    pub async fn next(&mut self) -> Option<Envelope> {
-        if let Some(event) = self.replay.pop_front() {
-            self.last = event.seq;
-            return Some(event);
-        }
-        loop {
-            match self.rx.recv().await {
-                Ok(event) => {
-                    if event.seq <= self.last {
-                        continue;
-                    }
-                    self.last = event.seq;
-                    return Some((*event).clone());
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    }
-}
 
 fn moment_ms(ts: &str) -> i64 {
     DateTime::parse_from_rfc3339(ts)
