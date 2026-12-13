@@ -47,10 +47,7 @@
 //! constant in this module, because the fallback decision belongs to
 //! `summrise-core`'s `Path`.
 
-use std::io;
 use std::time::Duration;
-
-use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 use std::net::SocketAddr;
@@ -65,10 +62,13 @@ use tokio::net::TcpStream;
 use crate::frame::{self, Frame, FrameError, MAX_FRAME_BYTES};
 
 mod client;
+mod control;
 mod server;
 mod wire;
 
 pub use client::RelayClient;
+pub use control::RelayError;
+use control::{PairReply, PairRequest, REASON_BAD_SESSION, REASON_BUSY, REASON_TIMEOUT};
 use wire::{copy_frames, read_control, validate_session_id, write_reply};
 #[cfg(test)]
 use wire::{read_frame_body, write_control, write_frame_body};
@@ -87,70 +87,6 @@ pub const RELAY_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 /// The largest pairing control message, in bytes. It is a session id and a
 /// boolean, so this is generous and still bounded.
 const MAX_CONTROL_BYTES: usize = 4096;
-
-/// The reply reason for a session that is already paired.
-const REASON_BUSY: &str = "session busy";
-
-/// The reply reason for a first client whose wait expired.
-const REASON_TIMEOUT: &str = "pair timeout";
-
-/// The reply reason for a session id the relay cannot use.
-const REASON_BAD_SESSION: &str = "bad session";
-
-/// Why a relay operation failed.
-#[derive(Debug)]
-pub enum RelayError {
-    /// The TCP transport failed.
-    Io(io::ErrorKind),
-    /// The pairing control message was not the expected JSON or did not
-    /// arrive at all.
-    MalformedHandshake(String),
-    /// The session id is empty or longer than [`MAX_SESSION_ID_BYTES`].
-    BadSessionId(String),
-    /// Another pair already owns this session id.
-    SessionBusy,
-    /// The first client waited past the pair timeout.
-    PairTimeout,
-    /// The relay refused for a reason this client does not interpret.
-    Refused(String),
-}
-
-impl std::fmt::Display for RelayError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(kind) => write!(f, "the relay transport failed: {kind:?}"),
-            Self::MalformedHandshake(message) => {
-                write!(f, "not a relay pairing message: {message}")
-            }
-            Self::BadSessionId(message) => write!(f, "not a relay session id: {message}"),
-            Self::SessionBusy => f.write_str("the relay session is already in use"),
-            Self::PairTimeout => f.write_str("the relay pair timed out"),
-            Self::Refused(reason) => write!(f, "the relay refused: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for RelayError {}
-
-impl From<io::Error> for RelayError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error.kind())
-    }
-}
-
-/// The pairing request a client sends first.
-#[derive(Debug, Serialize, Deserialize)]
-struct PairRequest {
-    session: String,
-}
-
-/// The relay's answer to a pairing request.
-#[derive(Debug, Serialize, Deserialize)]
-struct PairReply {
-    ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-}
 
 #[cfg(test)]
 mod tests {
