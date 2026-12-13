@@ -10,10 +10,8 @@ use std::sync::Mutex;
 use ed25519_dalek::VerifyingKey;
 use summrise_protocol::revocations::PeerRevocationsV1;
 
-use super::{
-    enabled, read_stored, verify, write_stored, Applied, StoreError, StoredSnapshot,
-    REVOCATIONS_FILE, STORE_VERSION,
-};
+use super::store::{read_stored, verify, write_stored, StoredSnapshot};
+use super::{enabled, Applied, StoreError, REVOCATIONS_FILE, STORE_VERSION};
 
 #[derive(Clone, Debug)]
 struct Pinned {
