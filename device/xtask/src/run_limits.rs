@@ -21,114 +21,20 @@
 //!   folding; JS-without-`/u` additionally folds `ſ`/`K`. The needles here are
 //!   plain ASCII words, so the difference is unreachable on ASCII inputs.
 
-use std::io::Write;
 use std::path::Path;
 
 use serde_json::Value;
 
 mod contract;
+mod entry;
+mod types;
 
 use contract::{assert_exact_keys, validate_contract};
-
-const CONTRACT_REL: &str = "device/run-limits/v1.json";
-const RUST_REL: &str = "device/core/src/capabilities/runs.rs";
-const TS_REL: &str = "device/console/web/src/runHonesty.ts";
-const DEDUPE_SENTINEL: &str = "device/device/src/runs_dedupe.rs";
-const PENDING_SENTINEL: &str = "device/device/src/runs_pending.rs";
-const EXIT_SENTINEL: &str = "device/device/src/runs_exit.rs";
-
-const STABLE_KEYS: [&str; 4] = ["accepted", "unknown", "replayed", "finalRecord"];
-const AXES: [&str; 3] = ["dedupe", "exit", "worker"];
-const VARIANT_KEYS: [[&str; 2]; 3] = [
-    ["bootScoped64", "durable512"],
-    ["detached", "supervisor"],
-    ["threadFallback", "typedRefusal"],
-];
-const FORBIDDEN_SHAPES: [&str; 11] = [
-    "/home/", "/tmp/", "C:\\", "Bearer ", "srm_", "token=", "secret=", "rm -", "sudo ", "$(", "`",
-];
-const FORBIDDEN_WORDS: [&str; 5] = ["succeeded", "exit 0", "completed", "sandbox", "undone"];
-
-#[derive(Debug, PartialEq)]
-struct Selection {
-    dedupe: String,
-    exit: String,
-    worker: String,
-}
-
-#[derive(Debug, PartialEq)]
-struct Resolved {
-    /// (key, sentence) in contract insertion order — the parity error lists
-    /// missing keys in exactly this order.
-    sentences: Vec<(String, String)>,
-    selection: Selection,
-}
-
-#[derive(Debug, PartialEq)]
-struct Outcome {
-    sentences: Vec<(String, String)>,
-    rust_ok: bool,
-    ts_ok: bool,
-    selection: Selection,
-}
-
-pub fn run(root: &Path, args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
-    // argv-ignored quirk: the mjs main() reads no argv, so any trailing
-    // tokens run the check unchanged.
-    let _ = args;
-    let code = run_inner(root, stdout, stderr);
-    // Flush before returning: `main` ends with `process::exit` (spec §1.2, T13).
-    let _ = stdout.flush();
-    let _ = stderr.flush();
-    code
-}
-
-fn run_inner(root: &Path, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
-    // mjs main(): resolve first (summary prints only on success), then check.
-    let resolved = match resolve_sentences(root, None) {
-        Ok(resolved) => resolved,
-        Err(message) => return report_error(&message, stderr),
-    };
-    let _ = writeln!(
-        stdout,
-        "run limits: {} sentences, variants {}",
-        resolved.sentences.len(),
-        describe_selection(&resolved.selection)
-    );
-    let outcome = match check_run_limits(root, false, None) {
-        Ok(outcome) => outcome,
-        Err(message) => return report_error(&message, stderr),
-    };
-    // The mjs also requires `leaks.length === 0`; leaks is hardcoded empty.
-    if outcome.rust_ok && outcome.ts_ok {
-        let _ = writeln!(
-            stdout,
-            "run limits: fixture, Rust declaration and console copy are \
-             byte-for-byte identical"
-        );
-        0
-    } else {
-        let mut missing = Vec::new();
-        if !outcome.rust_ok {
-            missing.push(RUST_REL);
-        }
-        if !outcome.ts_ok {
-            missing.push(TS_REL);
-        }
-        let _ = writeln!(
-            stderr,
-            "run limits: parity not established; resolved sentences are absent \
-             or diverged in {}",
-            missing.join(" and ")
-        );
-        1
-    }
-}
-
-fn report_error(message: &str, stderr: &mut dyn Write) -> i32 {
-    let _ = writeln!(stderr, "run limits: {message}");
-    1
-}
+pub use entry::run;
+use types::{
+    Outcome, Resolved, Selection, AXES, CONTRACT_REL, DEDUPE_SENTINEL, EXIT_SENTINEL,
+    PENDING_SENTINEL, RUST_REL, TS_REL,
+};
 
 fn fail(surface: &str, message: &str) -> String {
     format!("{surface}: {message}")

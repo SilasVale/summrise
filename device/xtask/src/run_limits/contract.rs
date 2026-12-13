@@ -5,7 +5,8 @@
 
 use serde_json::Value;
 
-use super::{fail, AXES, FORBIDDEN_SHAPES, FORBIDDEN_WORDS, STABLE_KEYS, VARIANT_KEYS};
+use super::fail;
+use super::types::{AXES, FORBIDDEN_SHAPES, FORBIDDEN_WORDS, STABLE_KEYS, VARIANT_KEYS};
 
 /// JSON.stringify for these plain-ASCII needles: serde_json's string form.
 fn json_string(value: &str) -> String {
