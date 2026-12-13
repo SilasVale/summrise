@@ -9,19 +9,24 @@
 //! The door is flag-gated (`SUMMRISE_P5_ENTRY=1`) and the entry's router answer is injected: the
 //! console issues the signed `RouteGrant` (P5-2's `issue_route`), and this module only reads it.
 
+#[cfg(test)]
 use std::sync::Arc;
 
+#[cfg(test)]
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+#[cfg(test)]
+use axum::http::StatusCode;
+#[cfg(test)]
 use axum::response::{IntoResponse, Response};
 #[cfg(test)]
 use axum::routing::post;
+#[cfg(test)]
 use axum::Json;
 #[cfg(test)]
 use axum::Router;
 #[cfg(test)]
 use serde_json::json;
+#[cfg(test)]
 use serde_json::Value;
 
 #[cfg(test)]
@@ -34,104 +39,17 @@ use summrise_protocol::ServiceName;
 #[cfg(test)]
 use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
 
+mod call;
 mod dial;
 mod door;
 mod facts;
 mod route;
 
+pub(crate) use call::*;
 pub(crate) use dial::*;
 pub(crate) use door::*;
 pub(crate) use facts::*;
 pub(crate) use route::*;
-
-/// One browser call: verify the assertion offline, ask the router, dial, relay.
-///
-/// The order is forced: the assertion's holder proof is bound to the target door, so the entry
-/// learns the target from the signed route first, checks the route's signature before believing
-/// it, and only then verifies the credential against `mcp:<target>`. The workspace claim is
-/// compared with this device's pin *before* the router is asked, so a foreign workspace is the
-/// same plain `unknown` as an unresolved name and no route is minted for it.
-async fn call(State(entry): State<Arc<BrowserEntry>>, headers: HeaderMap, body: Bytes) -> Response {
-    let credential = match principal(&headers) {
-        Ok(credential) => credential,
-        Err((code, status)) => return refuse(status, code),
-    };
-    let Some(pin) = entry.pin.clone().or_else(crate::node::current_pin) else {
-        // Not enrolled yet: the same typed answer as a router that cannot be asked.
-        return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
-    };
-    let mcp: Value = match serde_json::from_slice(&body) {
-        Ok(mcp) => mcp,
-        Err(_) => return refuse(StatusCode::BAD_REQUEST, "malformed"),
-    };
-    let Some(call) = call_id(&mcp) else {
-        return refuse(StatusCode::BAD_REQUEST, "malformed");
-    };
-    let Some(service) = requested_service(&mcp) else {
-        return refuse(StatusCode::BAD_REQUEST, "malformed");
-    };
-    let claims = &credential.assertion.assertion;
-    if claims.workspace != pin.workspace() {
-        // Another workspace's principal is not this device's business: same answer as unknown,
-        // and no route is asked for, so no name or id can travel back.
-        return refuse(StatusCode::FORBIDDEN, "unknown");
-    }
-
-    let route = match entry
-        .routes
-        .route(RouteRequest {
-            credential: &credential,
-            service: &service,
-            workspace: &claims.workspace,
-        })
-        .await
-    {
-        Ok(route) => route,
-        Err(refusal) => {
-            let status = match refusal {
-                RouteRefusal::Unknown => StatusCode::FORBIDDEN,
-                RouteRefusal::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-            };
-            return refuse(status, refusal.code());
-        }
-    };
-    let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
-    if let Err(code) = check_route(&route, &entry.root_key, &entry.peer_id, now) {
-        return refuse(StatusCode::BAD_GATEWAY, code);
-    }
-    let target = route.route_grant.target.clone();
-    let door = format!("mcp:{target}");
-    let request = crate::principal::RequestBinding::Mcp(&mcp);
-    let verified = crate::principal::verify_with_key_for_request(
-        &credential,
-        crate::principal::AssertionContext {
-            workspace_pin: Some((pin.workspace(), pin.grant_epoch())),
-            target: &door,
-            now_ms: now,
-            enforce_max_age: crate::remote::c4_max_age_enabled(),
-            enforce_confirm: crate::remote::c4_epoch_confirm_enabled(),
-            pin_confirmed: pin.is_confirmed(),
-        },
-        &request,
-        &entry.replay,
-        Some(&entry.root_key),
-    );
-    if verified.is_err() {
-        // The closed code only: a refusal sentence could name an audience or a workspace.
-        return refuse(StatusCode::FORBIDDEN, "unauthorized");
-    }
-
-    // One ingress/routing row, before the call: the entry is not the decision point, so the row
-    // defers and the target's own admission writes the one begin/end pair. The answer body is
-    // never written anywhere here.
-    let audit = crate::mcp::Audit::new(&entry.data);
-    crate::ops_console::ingress_row(&audit, &target, &call).await;
-
-    match entry.calls.forward(&route, credential, mcp, &call).await {
-        Ok(answer) => Json(answer).into_response(),
-        Err(refusal) => refuse(StatusCode::BAD_GATEWAY, refusal.code()),
-    }
-}
 
 #[cfg(test)]
 mod tests {
