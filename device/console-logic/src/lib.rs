@@ -8437,6 +8437,107 @@ pub fn terminal_rename_decision_json(tabs_json: &str, key: &str) -> String {
     to_json_string(&Value::Array(flags))
 }
 
+// ── Typed-text decision (the pure decision of terminalInput.ts) ──────────────────────────────
+//
+// What a person typed in one `terminal.write`: xterm sends focus reports and cursor/function
+// keys through the same `onData` as keystrokes, and a sequence's final byte is printable, so
+// each ANSI sequence must be removed whole before the remainder is judged. The scanner mirrors
+// the old regex alternative by alternative — CSI, SS3, OSC, the other string controls, any
+// other escape — with the same leftmost, first-alternative-wins rule, so an incomplete CSI
+// falls back to the generic escape exactly where the regex did. The last-line card and the
+// activity rail keep reading the same evidence through this one decision.
+
+/// The end of the escape sequence starting at `chars[start]` (an ESC), per the old regex's
+/// alternative order. The generic-escape alternative always matches, so this never fails.
+fn terminal_escape_end(chars: &[char], start: usize) -> usize {
+    let n = chars.len();
+    let at = |index: usize| chars.get(index).copied();
+    let in_range = |char: char, low: char, high: char| (low..=high).contains(&char);
+    // CSI: ESC [ parameters intermediates final.
+    if at(start + 1) == Some('[') {
+        let mut index = start + 2;
+        while index < n && in_range(chars[index], '0', '?') {
+            index += 1;
+        }
+        while index < n && in_range(chars[index], ' ', '/') {
+            index += 1;
+        }
+        if index < n && in_range(chars[index], '@', '~') {
+            return index + 1;
+        }
+    }
+    // SS3: ESC O final.
+    if at(start + 1) == Some('O') {
+        if let Some(fin) = at(start + 2) {
+            if in_range(fin, '@', '~') {
+                return start + 3;
+            }
+        }
+    }
+    // OSC: ESC ] content, closed by BEL or ST when present.
+    if at(start + 1) == Some(']') {
+        let mut index = start + 2;
+        while index < n && chars[index] != '\u{7}' && chars[index] != '\u{1b}' {
+            index += 1;
+        }
+        return terminal_string_end(chars, index, true);
+    }
+    // DCS/SOS/PM/APC: ESC then one of P X ^ _, content closed by ST when present.
+    if matches!(at(start + 1), Some('P' | 'X' | '^' | '_')) {
+        let mut index = start + 2;
+        while index < n && chars[index] != '\u{1b}' {
+            index += 1;
+        }
+        return terminal_string_end(chars, index, false);
+    }
+    // Any other escape: intermediates, then one final byte when there is one.
+    let mut index = start + 1;
+    while index < n && in_range(chars[index], ' ', '/') {
+        index += 1;
+    }
+    if index < n && in_range(chars[index], '@', '~') {
+        index += 1;
+    }
+    index
+}
+
+/// Consume an optional string terminator (BEL for OSC, ST for every string control) at `index`.
+fn terminal_string_end(chars: &[char], index: usize, bel_closes: bool) -> usize {
+    if bel_closes && chars.get(index) == Some(&'\u{7}') {
+        return index + 1;
+    }
+    if chars.get(index) == Some(&'\u{1b}') && chars.get(index + 1) == Some(&'\\') {
+        return index + 2;
+    }
+    index
+}
+
+/// What a person typed in one `terminal.write`, or null when the write carried no keystroke:
+/// the text left after removing every escape sequence, kept whole (a trailing Enter stays)
+/// when anything in it is outside the C0/C1 control ranges. A space is a keystroke.
+#[wasm_bindgen]
+pub fn terminal_typed_text_json(input: &str) -> Option<String> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut text = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '\u{1b}' {
+            index = terminal_escape_end(&chars, index);
+        } else {
+            text.push(chars[index]);
+            index += 1;
+        }
+    }
+    let typed = text.chars().any(|char| {
+        !('\u{0}'..='\u{1f}').contains(&char) && !('\u{7f}'..='\u{9f}').contains(&char)
+    });
+    if typed {
+        Some(text)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13687,5 +13788,70 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(terminal_rename_decision_json(tabs, "missing"), "[false,false,false]");
         assert_eq!(terminal_rename_decision_json("[]", "a"), "[]");
         assert_eq!(terminal_rename_decision_json("null", "a"), "[]");
+    }
+
+    fn typed(input: &str) -> Option<String> {
+        terminal_typed_text_json(input)
+    }
+
+    #[test]
+    fn typed_text_keeps_keystrokes_and_drops_sequences_whole() {
+        let esc = "\u{1b}";
+        // Keystrokes survive, a lone space included; accents, CJK and emoji pass through.
+        assert_eq!(typed("ls -la"), Some("ls -la".to_string()));
+        assert_eq!(typed(" "), Some(" ".to_string()));
+        assert_eq!(typed("héllo"), Some("héllo".to_string()));
+        assert_eq!(typed("日本語"), Some("日本語".to_string()));
+        assert_eq!(typed("hi 😀"), Some("hi 😀".to_string()));
+        // Only escape sequences are removed: a trailing Enter stays in the text.
+        assert_eq!(typed("echo audit37\r"), Some("echo audit37\r".to_string()));
+        // No keystroke: empty, bare controls, a lone escape, a C1 introducer.
+        for input in ["", "\r", "\n", "\t", "\u{7f}", "\u{7}", esc, "\u{9b}", "\u{85}", "\r\t\u{7f}\u{7}"] {
+            assert_eq!(typed(input), None, "{input:?}");
+        }
+        // Whole sequences go, final printable byte and all.
+        for input in [
+            &format!("{esc}[I")[..],
+            &format!("{esc}[O")[..],
+            &format!("{esc}[A")[..],
+            &format!("{esc}[1;5C")[..],
+            &format!("{esc}OA")[..],
+            &format!("{esc}[200~")[..],
+            &format!("{esc}[?25l")[..],
+            &format!("{esc}]0;my title\u{7}")[..],
+            &format!("{esc}]0;my title{esc}\\")[..],
+            &format!("{esc}P1;2|payload{esc}\\")[..],
+            &format!("{esc}c")[..],
+        ] {
+            assert_eq!(typed(input), None, "{input:?}");
+        }
+        assert_eq!(typed(&format!("ab{esc}[Icd{esc}[O")), Some("abcd".to_string()));
+        assert_eq!(
+            typed(&format!("{esc}[200~hello world{esc}[201~")),
+            Some("hello world".to_string())
+        );
+    }
+
+    #[test]
+    fn typed_text_falls_back_through_the_alternatives_like_the_regex() {
+        let esc = "\u{1b}";
+        // An incomplete CSI has no final byte, so the generic escape takes ESC and `[`
+        // as its final byte and what follows survives as typed text.
+        assert_eq!(typed(esc), None);
+        assert_eq!(typed(&format!("{esc}[")), None);
+        assert_eq!(typed(&format!("{esc}[!")), Some("!".to_string()));
+        assert_eq!(typed(&format!("{esc}[1;")), Some("1;".to_string()));
+        // With a final byte the CSI is whole and nothing survives.
+        assert_eq!(typed(&format!("{esc}[!x")), None);
+        // A space after ESC is an intermediate byte, not the space bar.
+        assert_eq!(typed(&format!("{esc} ")), None);
+        assert_eq!(typed(&format!("a{esc}b")), Some("a".to_string()));
+        // An unterminated OSC runs to the end; a stray ESC inside it ends it there and
+        // the next sequence is read on its own. BEL inside a DCS string is content.
+        assert_eq!(typed(&format!("{esc}]0;title")), None);
+        assert_eq!(typed(&format!("{esc}]ab{esc}[A")), None);
+        assert_eq!(typed(&format!("{esc}Pa\u{7}b{esc}\\")), None);
+        // An incomplete SS3 falls back to the generic escape over ESC and `O`.
+        assert_eq!(typed(&format!("{esc}O")), None);
     }
 }
