@@ -18,59 +18,17 @@ use std::fs;
 
 use summrise_protocol::revocations::{PeerRevocationsV1, RevocationsError};
 
+mod applied;
+mod error;
 mod flags;
 mod pin;
 mod store;
 
+pub(crate) use applied::Applied;
+pub(crate) use error::StoreError;
 use flags::STORE_VERSION;
 pub(crate) use flags::{enabled, REVOCATIONS_FILE};
 pub(crate) use pin::{shared, RevocationPin};
-
-/// Why a snapshot was not applied or a file not loaded. Closed and fieldless: no variant carries a
-/// peer id, a workspace or a signature.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StoreError {
-    /// The wire body is not a valid v1 snapshot.
-    Wire(RevocationsError),
-    /// The signature is not the pinned console key's over the canonical message.
-    BadSignature,
-    /// The snapshot is authentic but names another workspace than the pinned one.
-    WorkspaceMismatch,
-    /// The stored file is not the wrapper this build wrote, or its body does not verify.
-    MalformedFile,
-    /// The file could not be read or written.
-    Io,
-}
-
-impl std::fmt::Display for StoreError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let message = match self {
-            StoreError::Wire(error) => return write!(f, "{error}"),
-            StoreError::BadSignature => "the revocation snapshot is not signed by the console key",
-            StoreError::WorkspaceMismatch => "the revocation snapshot names another workspace",
-            StoreError::MalformedFile => "the stored revocation snapshot is not readable",
-            StoreError::Io => "the revocation file could not be read or written",
-        };
-        f.write_str(message)
-    }
-}
-
-impl std::error::Error for StoreError {}
-
-/// What applying one snapshot did to the pin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Applied {
-    /// A strictly higher epoch replaced the pin and was persisted.
-    Replaced,
-    /// The same epoch and the same set: nothing changed.
-    Unchanged,
-    /// The same epoch with a different set: ignored, never merged.
-    EqualEpochIgnored,
-    /// The epoch is below the pin: it can never lower it.
-    Stale,
-    /// `SUMMRISE_C2_REVOCATIONS=0`: the frame is ignored and the file is kept.
-    Disabled,
-}
 
 #[cfg(test)]
 mod tests {
