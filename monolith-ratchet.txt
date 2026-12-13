@@ -29,6 +29,11 @@
 #   machine, entries, broker runtime and helpers) moved to host/inner.rs;
 #   56 is the measured production count at the split's tip
 #   (scripts/check-monolith-ratchet.py).
+# Down move (2026-12-13, the api chain merge, task-128): the api chain's family
+# splits landed on top of the fmt chain and measured 8621 production lines in
+# console-logic/src/lib.rs after the conflict was resolved to the api side and
+# the crate reformatted; the cap moved 8690 -> 8630 (ceil10) in that merge, as
+# the "only down, in the change that shrinks the file" rule requires.
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
 #   (console_line_endings, end_facts, serial_refusals) with production code
@@ -39,7 +44,7 @@
 # - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
-device/console-logic/src/lib.rs 8690
+device/console-logic/src/lib.rs 8630
 device/device/src/http.rs 4860
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 56

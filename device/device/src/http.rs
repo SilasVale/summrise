@@ -44,6 +44,8 @@ use crate::restart;
 use crate::store::{Store, EVENT_TAIL};
 use crate::watchdog;
 
+mod gate;
+
 /// The upper bound on the shutdown drain of accepted `wait: false` workers.
 const DRAIN_DEADLINE_MS: u64 = 2_000;
 
@@ -320,8 +322,8 @@ fn router_with_browser(
         // runs history keeps no output bodies; this route answers the full command line and the
         // exit facts, and says the byte counts rather than inventing output it does not have.
         .route("/api/runs/:id", get(panel_run))
-        // The panel's read-only view of the live terminal sessions. Loopback-only like the page: it
-        // names the shell/serial ports a person standing at this machine can already reach.
+        // The panel's read-only view of the live terminal sessions: loopback and this boot's panel
+        // token, because it names the shell/serial ports a person standing at this machine can reach.
         .route("/api/terminal", get(panel_terminal))
         // The panel's terminal operations: the same PtyRegistry the MCP's terminal.* tools use, so
         // an operator at the machine can create, type into, read and close a session without a
@@ -2573,25 +2575,24 @@ async fn panel_run(
 }
 
 /// `GET /api/panel/txns`: every working transaction, including one whose `txn.begin` row has
-/// rotated out of the bounded audit tail. Loopback-only because purposes, sessions and authors are
-/// operator details; public health carries only the used/max counts.
+/// rotated out of the bounded audit tail. Loopback and this boot's panel token, because purposes,
+/// sessions and authors are operator details; public health carries only the used/max counts.
 async fn panel_txns(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
+    headers: HeaderMap,
+) -> Result<Response, gate::PanelRefusal> {
+    gate::panel_read_gate(&app, peer, &headers)?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
         .unwrap_or(0);
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "txns_working": app.txns.working_count(),
         "txns_max": MAX_OPEN_TXNS,
         "txns": txn_facts(&app, None, now_ms),
     }))
-    .into_response()
+    .into_response())
 }
 
 /// `POST /api/panel/session/:id/end`: commit the Session's working record, leaving Terminal and
@@ -2950,16 +2951,15 @@ async fn panel_txn_abort(
 
 /// `GET /api/panel`: what this machine is doing, for a caller standing on it.
 ///
-/// Loopback-only by peer address. The shape is deliberately small and read-only: identity, build,
+/// Loopback and this boot's panel token. The shape is deliberately small and read-only: identity, build,
 /// how long it has been up, whether the console link is live, and the last few events — the questions
 /// `CONTEXT.md` says only the device can answer.
 async fn panel_snapshot(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
+    headers: HeaderMap,
+) -> Result<Response, gate::PanelRefusal> {
+    gate::panel_read_gate(&app, peer, &headers)?;
     let state = app.store.load().ok();
     // The same tail `state.get` answers, and the same reading of a failure: null says the device
     // could not read its log, which is not the same claim as "nothing was recorded".
@@ -2979,7 +2979,7 @@ async fn panel_snapshot(
         Ok(events) => serde_json::json!(events),
         Err(_) => serde_json::Value::Null,
     };
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "version": app.release.version,
         "channel": app.release.channel,
         "sha256": app.release.sha256,
@@ -2994,7 +2994,7 @@ async fn panel_snapshot(
         // machine, which is where an operator looks when the console says "offline".
         "console_attempt": crate::console::last_attempt(),
     }))
-    .into_response()
+    .into_response())
 }
 
 /// The xterm the panel's terminal needs, served from the binary so the page has no CDN dependency.
@@ -3011,10 +3011,9 @@ const PANEL_WORKSPACE_JS: &str = include_str!("../assets/panel-workspace.js");
 async fn panel_terminal(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
+    headers: HeaderMap,
+) -> Result<Response, gate::PanelRefusal> {
+    gate::panel_read_gate(&app, peer, &headers)?;
     let sessions: Vec<serde_json::Value> = app
         .terminal
         .list()
@@ -3030,7 +3029,7 @@ async fn panel_terminal(
             })
         })
         .collect();
-    Json(serde_json::json!({ "sessions": sessions })).into_response()
+    Ok(Json(serde_json::json!({ "sessions": sessions })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -5212,8 +5211,11 @@ mod tests {
             let second = fixture.working("machine work", None);
             let before = fixture.audit().len();
 
-            let (status, value) =
-                send(fixture.app.clone(), peer(get("/api/panel/txns", None))).await;
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/panel/txns", None),
+            )
+            .await;
             assert_eq!(status, StatusCode::OK, "{value}");
             assert_eq!(value["txns_working"], 2);
             assert_eq!(value["txns_max"], MAX_OPEN_TXNS);
@@ -5241,6 +5243,13 @@ mod tests {
             let (status, value) = send(fixture.app.clone(), remote).await;
             assert_eq!(status, StatusCode::FORBIDDEN);
             assert_eq!(value["error"], "loopback_only");
+
+            // Loopback is not enough: the read carries operator detail, so it needs the
+            // panel token like the other panel routes.
+            let (status, value) =
+                send(fixture.app.clone(), peer(get("/api/panel/txns", None))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "unauthorized");
         }
 
         #[tokio::test]
@@ -5256,8 +5265,11 @@ mod tests {
             )
             .expect("an unrelated bounded audit tail is written");
 
-            let (status, value) =
-                send(fixture.app.clone(), peer(get("/api/panel/txns", None))).await;
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/panel/txns", None),
+            )
+            .await;
             assert_eq!(status, StatusCode::OK, "{value}");
             assert!(
                 value["txns"]
@@ -5272,6 +5284,68 @@ mod tests {
                     }),
                 "the working record is seeded from the registry even without txn.begin: {value}"
             );
+        }
+
+        #[tokio::test]
+        async fn panel_snapshot_needs_the_panel_token_and_refuses_remote_peers() {
+            let fixture = RouteFixture::new("panel-snapshot-token").await;
+
+            let (status, value) = send(fixture.app.clone(), peer(get("/api/panel", None))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "unauthorized");
+
+            let mut remote = get("/api/panel", None);
+            remote
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+            let (status, value) = send(fixture.app.clone(), remote).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "loopback_only");
+
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/panel", None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert!(value["version"].is_string(), "{value}");
+            assert!(value["state"].is_object(), "{value}");
+        }
+
+        #[tokio::test]
+        async fn panel_terminal_needs_the_panel_token_and_refuses_remote_peers() {
+            let fixture = RouteFixture::new("panel-terminal-token").await;
+
+            let (status, value) = send(fixture.app.clone(), peer(get("/api/terminal", None))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "unauthorized");
+
+            // A wrong 64-hex token is refused exactly like an absent one.
+            let wrong = Request::builder()
+                .method("GET")
+                .uri("/api/terminal")
+                .header(PANEL_TOKEN_HEADER, "0".repeat(64))
+                .body(Body::empty())
+                .expect("the request builds");
+            let (status, value) = send(fixture.app.clone(), peer(wrong)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "unauthorized");
+
+            let mut remote = get("/api/terminal", None);
+            remote
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+            let (status, value) = send(fixture.app.clone(), remote).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "loopback_only");
+
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/terminal", None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert!(value["sessions"].is_array(), "{value}");
         }
 
         fn abort_form_with(id: &TxnId, panel_token: Option<&str>, confirm: bool) -> Request<Body> {
@@ -5568,7 +5642,11 @@ mod tests {
             assert_eq!(rows[1]["event"], "end");
             assert_eq!(rows[1]["outcome"], "committed");
 
-            let (status, value) = send(fixture.app.clone(), peer(get("/api/terminal", None))).await;
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/terminal", None),
+            )
+            .await;
             assert_eq!(status, StatusCode::OK, "{value}");
             assert!(value["sessions"]
                 .as_array()
@@ -5952,7 +6030,11 @@ mod tests {
                 errors.push(value["error"].clone());
             }
             events.drain();
-            let (_, list) = send(fixture.app.clone(), peer(get("/api/terminal", None))).await;
+            let (_, list) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/terminal", None),
+            )
+            .await;
             let row = list["sessions"]
                 .as_array()
                 .unwrap()
@@ -9766,6 +9848,7 @@ mod tests {
         let http = client();
         let response = http
             .get(format!("{}/api/terminal", server.base_url))
+            .header(PANEL_TOKEN_HEADER, panel_token)
             .send()
             .await
             .expect("fixture session list");
@@ -9827,7 +9910,13 @@ mod tests {
             panic!("controlled owned browser-seed preparation failure");
         })
         .await;
-        let (_, text) = get_text(&http, &format!("{}/api/terminal", server.0.base_url)).await;
+        let response = http
+            .get(format!("{}/api/terminal", server.0.base_url))
+            .header(PANEL_TOKEN_HEADER, &panel_token)
+            .send()
+            .await
+            .expect("the device answers");
+        let text = response.text().await.expect("the answer is text");
         let after_failure: Value = serde_json::from_str(&text).unwrap();
         device_ui_close_sessions(&server.0, &panel_token).await;
         assert!(failed.unwrap_err().is_panic());
@@ -9927,7 +10016,13 @@ mod tests {
         let http = client();
         let panel_token = served_token(&http, &server.0).await;
         let seed = device_ui_seed(&server.0, &install_token).await;
-        let (_, text) = get_text(&http, &format!("{}/api/terminal", server.0.base_url)).await;
+        let response = http
+            .get(format!("{}/api/terminal", server.0.base_url))
+            .header(PANEL_TOKEN_HEADER, &panel_token)
+            .send()
+            .await
+            .expect("the device answers");
+        let text = response.text().await.expect("the answer is text");
         let sessions: Value = serde_json::from_str(&text).expect("actual seeded session list");
         let ids = seed["sessionIds"].as_array().expect("two seeded sessions");
         let txn_ids = seed["txnIds"]
@@ -11350,7 +11445,15 @@ mod tests {
             "the panel's terminal card carries the live list"
         );
 
-        let (status, body) = get_text(&client, &format!("{}/api/terminal", server.base_url)).await;
+        let panel_token = served_token(&client, &server).await;
+        let response = client
+            .get(format!("{}/api/terminal", server.base_url))
+            .header(PANEL_TOKEN_HEADER, &panel_token)
+            .send()
+            .await
+            .expect("the device answers");
+        let status = response.status();
+        let body = response.text().await.expect("the answer is text");
         assert_eq!(status, StatusCode::OK);
         let list: serde_json::Value =
             serde_json::from_str(&body).expect("the terminal list is JSON");
@@ -11574,7 +11677,14 @@ mod tests {
         let id = created["id"].as_str().expect("a session id").to_owned();
 
         // The panel is a door of its own: the session says so, and the panel's own list answers it.
-        let (status, body) = get_text(&client, &format!("{}/api/terminal", server.base_url)).await;
+        let response = client
+            .get(format!("{}/api/terminal", server.base_url))
+            .header(PANEL_TOKEN_HEADER, &token)
+            .send()
+            .await
+            .expect("the device answers");
+        let status = response.status();
+        let body = response.text().await.expect("the answer is text");
         assert_eq!(status, StatusCode::OK);
         let list: Value = serde_json::from_str(&body).expect("the terminal list is JSON");
         let session = list["sessions"]
@@ -12090,7 +12200,14 @@ mod tests {
         let server = PanelServer::start(fixture.app()).await;
         let token = served_token(&client, &server).await;
 
-        let (status, body) = get_text(&client, &format!("{}/api/panel", server.base_url)).await;
+        let response = client
+            .get(format!("{}/api/panel", server.base_url))
+            .header(PANEL_TOKEN_HEADER, &token)
+            .send()
+            .await
+            .expect("the device answers");
+        let status = response.status();
+        let body = response.text().await.expect("the answer is text");
 
         assert_eq!(status, StatusCode::OK);
         assert!(
@@ -13884,8 +14001,16 @@ mod tests {
         let fixture = fixture("panel-snapshot-install-token", Some(&token));
         let client = client();
         let server = PanelServer::start(fixture.app()).await;
+        let panel_token = served_token(&client, &server).await;
 
-        let (status, body) = get_text(&client, &format!("{}/api/panel", server.base_url)).await;
+        let response = client
+            .get(format!("{}/api/panel", server.base_url))
+            .header(PANEL_TOKEN_HEADER, &panel_token)
+            .send()
+            .await
+            .expect("the device answers");
+        let status = response.status();
+        let body = response.text().await.expect("the answer is text");
 
         assert_eq!(status, StatusCode::OK);
         assert!(
