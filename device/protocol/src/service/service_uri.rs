@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{ServiceName, ServiceNameError, UriScheme, MAX_SERVICE_NAME_LEN};
+use super::{ServiceName, ServiceNameError, UriScheme};
 
 /// Why a string is not a service URI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +124,8 @@ impl<'de> Deserialize<'de> for ServiceUri {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::service::MAX_SERVICE_NAME_LEN;
 
     // ---- the service URI: the namespace's typed spelling ----
 
