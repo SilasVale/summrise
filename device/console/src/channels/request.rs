@@ -141,7 +141,7 @@ impl ChannelRegistry {
             notified.as_mut().enable();
 
             {
-                let live = lock(&self.live);
+                let live = lock(&self.state.live);
                 if let Some(channel) = live.get(device_id) {
                     let (sender, receiver) = oneshot::channel();
                     lock(&channel.pending).insert(id, sender);
