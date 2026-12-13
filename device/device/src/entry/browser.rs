@@ -23,7 +23,9 @@ use ed25519_dalek::VerifyingKey;
 use serde_json::json;
 use serde_json::Value;
 
+#[cfg(test)]
 use summrise_protocol::route::RouteGrantEnvelope;
+#[cfg(test)]
 use summrise_protocol::PrincipalCredential;
 #[cfg(test)]
 use summrise_protocol::ServiceName;
@@ -31,9 +33,11 @@ use summrise_protocol::ServiceName;
 #[cfg(test)]
 use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
 
+mod dial;
 mod facts;
 mod route;
 
+pub(crate) use dial::*;
 pub(crate) use facts::*;
 pub(crate) use route::*;
 
@@ -53,34 +57,6 @@ pub(crate) fn p5_entry_from(value: Option<&str>) -> bool {
 /// Whether the browser entry is on in this process.
 pub(crate) fn enabled() -> bool {
     p5_entry_from(std::env::var(BROWSER_ENTRY_FLAG).ok().as_deref())
-}
-
-/// The dial leg: open one mesh channel to the route's target and carry one call frame.
-#[axum::async_trait]
-pub(crate) trait CallForwarder: Send + Sync {
-    /// Forward one call. The implementation owns no caller-side audit row: the entry wrote it.
-    async fn forward(
-        &self,
-        route: &RouteGrantEnvelope,
-        credential: PrincipalCredential,
-        mcp: Value,
-        call: &str,
-    ) -> Result<Value, ForwardRefusal>;
-}
-
-/// Why the call did not reach the target. Closed and fieldless.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ForwardRefusal {
-    /// The mesh, the route or the target refused; the page gets one bare code.
-    Unreachable,
-}
-
-impl ForwardRefusal {
-    fn code(self) -> &'static str {
-        match self {
-            ForwardRefusal::Unreachable => "unreachable",
-        }
-    }
 }
 
 /// Everything one browser call reads. Built by `serve_entry` from the process facts, or by a test.
@@ -156,30 +132,6 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
         data: config.data.clone(),
         replay: crate::principal::ReplayLog::new(),
     }))
-}
-
-/// The dial leg: one `Dialer` over this device's mesh link, one call at a time.
-struct MeshCall {
-    dialer: tokio::sync::Mutex<crate::mesh::Dialer>,
-    key: VerifyingKey,
-}
-
-#[axum::async_trait]
-impl CallForwarder for MeshCall {
-    async fn forward(
-        &self,
-        route: &RouteGrantEnvelope,
-        credential: PrincipalCredential,
-        mcp: Value,
-        call: &str,
-    ) -> Result<Value, ForwardRefusal> {
-        let mut dialer = self.dialer.lock().await;
-        let dialed = dialer
-            .dial_principal_for_entry(route, &self.key, mcp, credential, call)
-            .await
-            .map_err(|_| ForwardRefusal::Unreachable)?;
-        Ok(dialed.answer)
-    }
 }
 
 /// One refusal answer: a status and a bare code, never a name or a path.
