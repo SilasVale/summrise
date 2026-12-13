@@ -17,7 +17,18 @@ import init, {
   activity_is_console_read,
   activity_is_poll,
   activity_is_unattributed,
+  capability_filter_tools_json,
+  capability_groups_json,
+  token_merge_rows_json,
+  token_scope_json,
+  token_scope_label_json,
   age as wasmAge,
+  audit_clock_input_json,
+  audit_parse_range_query_json,
+  audit_preset_range_json,
+  audit_range_query_json,
+  audit_range_sentence_json,
+  audit_range_text_json,
   cap_activity_json,
   entry_identity_canonical_message,
   epoch_aggregate_control_json,
@@ -128,6 +139,13 @@ import init, {
   hub_window_sentence,
   match_clause_json,
   window_loading_sentence,
+  service_door_refusal_json,
+  service_format_uri,
+  service_name_of_json,
+  service_parse_uri_json,
+  service_uri_sentence,
+  fleet_contribution_json,
+  merge_fleet_rows_json,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -479,6 +497,86 @@ export function matchClauseDecision(match: MatchCountsData | null): string | nul
   return json<string | null>(match_clause_json(JSON.stringify(match)));
 }
 
+/**
+ * One moment's local calendar fields.
+ *
+ * The shell reads them with `Date`'s local methods (`getFullYear`, `getMonth`, ...) and the wasm
+ * functions decide every word made from them. `month` is zero-based, as `getMonth()` is.
+ */
+export interface LocalFieldsData {
+  year: number;
+  month: number;
+  day: number;
+  hours: number;
+  minutes: number;
+}
+
+/** What a range's answer proved about its own bounds, as the sentence reads it. */
+export interface RangeFactsData {
+  /** Where coverage starts, as local fields, or null when the server did not say. */
+  since: LocalFieldsData | null;
+  bounded: boolean;
+  scan_limit: number | null;
+  at_limit: boolean;
+}
+
+/** The range in the sentence's words, from the two ends' local fields. */
+export function auditRangeTextDecision(from: LocalFieldsData, to: LocalFieldsData): string {
+  return json<string>(audit_range_text_json(frameJson(from), frameJson(to)));
+}
+
+/** The one sentence a range draws, from its ends, count, facts and the filter's counts. */
+export function auditRangeSentenceDecision(
+  from: LocalFieldsData,
+  to: LocalFieldsData,
+  count: number,
+  facts: RangeFactsData,
+  match: MatchCountsData | null,
+): string {
+  return json<string>(
+    audit_range_sentence_json(
+      frameJson(from),
+      frameJson(to),
+      count,
+      frameJson(facts),
+      frameJson(match),
+    ),
+  );
+}
+
+/** A moment as a `datetime-local` value, from its local fields: local, to the minute. */
+export function auditClockInputDecision(fields: LocalFieldsData): string {
+  return json<string>(audit_clock_input_json(frameJson(fields)));
+}
+
+/** The query part of an Activity range fragment: exact milliseconds. */
+export function auditRangeQueryDecision(from: number, to: number): string {
+  return json<string>(audit_range_query_json(from, to));
+}
+
+/** The range two query params name, or null when they are not one. */
+export function auditParseRangeQueryDecision(
+  from: string | null,
+  to: string | null,
+): { from: number; to: number } | null {
+  return json<{ from: number; to: number } | null>(
+    audit_parse_range_query_json(frameJson(from), frameJson(to)),
+  );
+}
+
+/** The range a preset names at `now`, from the local day starts the shell read with `Date`, or
+ * null for a preset the Time control does not offer. */
+export function auditPresetRangeDecision(
+  preset: string,
+  now: number,
+  todayStart: number,
+  yesterdayStart: number,
+): { from: number; to: number } | null {
+  return json<{ from: number; to: number } | null>(
+    audit_preset_range_json(preset, now, todayStart, yesterdayStart),
+  );
+}
+
 /** The one sentence a capped or full list shows. */
 export function capSentenceDecision(
   limit: number,
@@ -504,6 +602,85 @@ export function hubWindowSentenceDecision(counts: HubWindowCountsData): string {
 /** The line shown while a scope change's window is being read. */
 export function windowLoadingSentenceDecision(machine: string | null): string {
   return window_loading_sentence(machine ?? undefined);
+}
+
+// ── Service namespace decisions ──────────────────────────────────────────────────────────────
+//
+// The Rust side parses `mcp://<service>` / `panel://<authority>`, checks the door and writes the
+// bounded refusal sentences; this seam parses its JSON. `service-uri.ts` keeps the public union
+// types and the `isServiceUri` guard.
+
+/** A parsed service address (structural copy of service-uri.ts's `ServiceUri`). */
+export interface ServiceUriData {
+  scheme: "mcp" | "panel";
+  name: string;
+}
+
+/** A refusal as the wasm reports it: exactly service-uri.ts's error union. */
+export type ServiceUriErrorData =
+  | { kind: "unknown_scheme"; scheme: string }
+  | { kind: "missing_authority" }
+  | { kind: "reserved_part"; part: string }
+  | { kind: "authority"; reason: string }
+  | { kind: "wrong_door"; scheme: "mcp" | "panel" };
+
+/** What one value read as: no marker, a parsed address, or a refusal. */
+export type ServiceUriReadData = ServiceUriData | ServiceUriErrorData;
+
+/** Parse one device argument; `null` means "no `://`", the caller keeps the legacy path. */
+export function serviceParseUri(value: string): ServiceUriReadData | null {
+  return json<ServiceUriReadData | null>(service_parse_uri_json(value));
+}
+
+/** The wrong-door refusal for a parsed scheme at a door, or `null` when it is the right one. */
+export function serviceDoorRefusal(
+  scheme: "mcp" | "panel",
+  door: "device" | "panel",
+): ServiceUriErrorData | null {
+  return json<ServiceUriErrorData | null>(service_door_refusal_json(scheme, door));
+}
+
+/** The name a value resolves as, or `null` when it is a `://` value the page refuses. */
+export function serviceNameOfDecision(value: string): string | null {
+  return json<string | null>(service_name_of_json(value));
+}
+
+/** The canonical spelling: lowercase scheme, `://`, the authority as given. */
+export function serviceFormatUri(scheme: "mcp" | "panel", name: string): string {
+  return service_format_uri(scheme, name);
+}
+
+/** One refusal as a sentence, in the console's bounded voice. */
+export function serviceUriSentenceDecision(
+  error: ServiceUriErrorData,
+  door: "device" | "panel",
+): string {
+  return service_uri_sentence(JSON.stringify(error), door);
+}
+
+// ── Fleet rows decisions ────────────────────────────────────────────────────────────────────
+//
+// The Rust side decides which fleet machine rows the console's window does not already hold and
+// the merged time order; this seam parses its JSON. `fleetRecord.ts` keeps the public signatures.
+
+/** The fleet machine rows the console's window does not already hold. */
+export function fleetContributionDecision<T>(
+  consoleLines: readonly T[],
+  machineRows: readonly T[],
+): T[] {
+  return json<T[]>(
+    fleet_contribution_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)),
+  );
+}
+
+/** The merged fleet window; an unchanged length means nothing was appended. */
+export function mergeFleetRowsDecision<T>(
+  consoleLines: readonly T[],
+  machineRows: readonly T[],
+): T[] {
+  return json<T[]>(
+    merge_fleet_rows_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)),
+  );
 }
 
 // ── Join marks decisions ──────────────────────────────────────────────────────────────────
@@ -1699,4 +1876,90 @@ export function frameParseControl(raw: unknown): FrameTargetControlData | null {
   return wasmJsonOrNull(frame_parse_control_json(JSON.stringify(raw) ?? "null")) as
     | FrameTargetControlData
     | null;
+}
+
+// ── Tool catalogue decisions ────────────────────────────────────────────────────────────────
+//
+// The Rust side (`capability_*` in device/console-logic) groups an already-sorted tool list and
+// decides each group's metadata and destructive count, and filters the list by a query. The
+// ORDER is `localeCompare`'s (ICU collation, a platform service), so sorting stays in the shell.
+// The shapes below are structural copies of capabilities.ts's types on purpose: logic.ts must
+// not import from a module that imports it.
+
+export interface CapabilityGroupData {
+  name: string;
+  source: string;
+  plugin: string | null;
+  description: string;
+  tools: unknown[];
+  destructive: number;
+}
+
+/** The groups of an already-sorted tool list, in first-seen order. */
+export function capabilityGroups(sortedToolsJson: string): CapabilityGroupData[] {
+  return json(capability_groups_json(sortedToolsJson));
+}
+
+/** The tools whose name, description or capability contains the query, case-insensitively. */
+export function capabilityFilterTools(toolsJson: string, query: string): unknown[] {
+  return json(capability_filter_tools_json(toolsJson, query));
+}
+
+// ── Token scope decisions ───────────────────────────────────────────────────────────────────
+//
+// The Rust side (`token_*` in device/console-logic) decides which endpoint a token opens, the
+// Scope cell's words, and the registry merge's dedupe and primary order. Two spellings stay at
+// this seam, by the tool-catalogue precedent: `shortId` (the format family's cut) is spelled by
+// the caller into the per-id map the label decision reads, and the merge's `localeCompare`
+// tie-break is ICU collation — Rust stable-sorts by `created_at_ms` descending and the caller
+// stable-re-sorts with the full old comparator, so the order is the old order. The shapes below
+// are structural copies of tokenScopes.ts's types on purpose: logic.ts must not import from a
+// module that imports it.
+
+/** The scope facts of one token record (structural copy of tokenScopes.ts's entry pick). */
+export interface TokenScopeEntryData {
+  kind?: string | null;
+  device_id?: string | null;
+  device_ids?: readonly string[] | null;
+}
+
+/** One machine as the label decision reads it (structural copy of the `Device` pick). */
+export interface TokenScopeMachineData {
+  id: string;
+  /** Nullable as `Device['name']` is: an absent or empty name falls back to the short id. */
+  name: string | null;
+}
+
+/** The Scope cell's words as the wasm reports them (structural copy of `ScopeWords`). */
+export interface ScopeWordsData {
+  door: string;
+  label: string;
+  title: string;
+}
+
+/** Which endpoint a token belongs to: `device`, `fleet`, or neither fact proven (`unknown`). */
+export function tokenScopeDecision(entry: TokenScopeEntryData): string {
+  return token_scope_json(JSON.stringify(entry));
+}
+
+/** The Scope cell's words for one record, with the caller's `shortId` spellings per device id. */
+export function tokenScopeLabelDecision(
+  entry: TokenScopeEntryData,
+  machines: readonly TokenScopeMachineData[],
+  currentDeviceId: string | null,
+  shortNames: Readonly<Record<string, string>>,
+): ScopeWordsData {
+  return json(
+    token_scope_label_json(
+      JSON.stringify(entry),
+      JSON.stringify(machines),
+      currentDeviceId,
+      JSON.stringify(shortNames),
+    ),
+  );
+}
+
+/** The registry merged and primary-sorted (newest first); the caller applies the tie-break. */
+export function tokenMergeRowsDecision(sources: readonly unknown[]): unknown[] {
+  return json(token_merge_rows_json(JSON.stringify(sources)));
 }
