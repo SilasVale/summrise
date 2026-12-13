@@ -1,8 +1,8 @@
 //! The Activity window's sentences — the pure wording of `activityMerge.ts` / `auditTime.ts`,
 //! moved verbatim from `lib.rs`; the crate root re-exports the public surface.
 
-use serde_json::{json, Value};
 use super::{grouped_value, js_number_string, to_json_string};
+use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
 // ── The Activity window's sentences (the pure wording of activityMerge.ts / auditTime.ts) ───
@@ -66,11 +66,7 @@ fn withheld_clause(counts: &Value) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     let boundaries = number_field(counts, "boundaries");
     if boundaries > 0.0 {
-        parts.push(count_of(
-            boundaries,
-            "channel event",
-            "channel events",
-        ));
+        parts.push(count_of(boundaries, "channel event", "channel events"));
     }
     let repeats = number_field(counts, "repeats");
     if repeats > 0.0 {
@@ -108,7 +104,9 @@ fn cap_sentence_value(
     let withheld = withheld_clause(counts);
     if !counts.is_null() {
         if let Some(withheld) = withheld {
-            let from = machine.map(|machine| format!(" from {machine}")).unwrap_or_default();
+            let from = machine
+                .map(|machine| format!(" from {machine}"))
+                .unwrap_or_default();
             let tail = if fact == "capped" {
                 "; older ones are not on this page."
             } else {
@@ -127,7 +125,9 @@ fn cap_sentence_value(
             js_number_string(limit)
         ));
     }
-    let from = machine.map(|machine| format!(" from {machine}")).unwrap_or_default();
+    let from = machine
+        .map(|machine| format!(" from {machine}"))
+        .unwrap_or_default();
     with_kept(format!(
         "Showing the newest {} records{from}; older ones are not on this page.",
         js_number_string(limit)
@@ -298,7 +298,8 @@ mod tests {
                 1000.0,
                 None,
                 "at-limit",
-                &json!({ "fetched": 1000, "drawn": 999, "boundaries": 1, "repeats": 0 }).to_string(),
+                &json!({ "fetched": 1000, "drawn": 999, "boundaries": 1, "repeats": 0 })
+                    .to_string(),
                 "null"
             ),
             "Showing the newest 999 records of 1000 fetched (1 channel event not drawn)."
@@ -309,7 +310,8 @@ mod tests {
                 1000.0,
                 None,
                 "at-limit",
-                &json!({ "fetched": 1000, "drawn": 1000, "boundaries": 0, "repeats": 0 }).to_string(),
+                &json!({ "fetched": 1000, "drawn": 1000, "boundaries": 0, "repeats": 0 })
+                    .to_string(),
                 "null"
             ),
             "Showing the newest 1000 records — the window's limit."
@@ -353,7 +355,10 @@ mod tests {
     #[test]
     fn match_clause_is_silent_when_every_drawn_line_matches() {
         assert_eq!(match_clause_value(&Value::Null), None);
-        assert_eq!(match_clause_value(&json!({ "matched": 5, "drawn": 5 })), None);
+        assert_eq!(
+            match_clause_value(&json!({ "matched": 5, "drawn": 5 })),
+            None
+        );
         assert_eq!(
             match_clause_value(&json!({ "matched": 1, "drawn": 1 })),
             None
@@ -427,7 +432,10 @@ mod tests {
     #[test]
     fn sentence_json_boundaries_fail_closed() {
         assert_eq!(match_clause_json("not json"), "null");
-        assert_eq!(hub_window_sentence("not json"), hub_window_sentence_value(&Value::Null));
+        assert_eq!(
+            hub_window_sentence("not json"),
+            hub_window_sentence_value(&Value::Null)
+        );
         assert_eq!(
             cap_sentence(1000.0, None, "capped", "not json", "not json"),
             cap_sentence_value(1000.0, None, "capped", &Value::Null, &Value::Null)
