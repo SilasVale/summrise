@@ -23,6 +23,12 @@ import init, {
   token_scope_json,
   token_scope_label_json,
   age as wasmAge,
+  audit_clock_input_json,
+  audit_parse_range_query_json,
+  audit_preset_range_json,
+  audit_range_query_json,
+  audit_range_sentence_json,
+  audit_range_text_json,
   cap_activity_json,
   entry_identity_canonical_message,
   epoch_aggregate_control_json,
@@ -489,6 +495,86 @@ export interface HubWindowCountsData {
 /** The filter's count beside the window's, or `null` when every drawn line matches. */
 export function matchClauseDecision(match: MatchCountsData | null): string | null {
   return json<string | null>(match_clause_json(JSON.stringify(match)));
+}
+
+/**
+ * One moment's local calendar fields.
+ *
+ * The shell reads them with `Date`'s local methods (`getFullYear`, `getMonth`, ...) and the wasm
+ * functions decide every word made from them. `month` is zero-based, as `getMonth()` is.
+ */
+export interface LocalFieldsData {
+  year: number;
+  month: number;
+  day: number;
+  hours: number;
+  minutes: number;
+}
+
+/** What a range's answer proved about its own bounds, as the sentence reads it. */
+export interface RangeFactsData {
+  /** Where coverage starts, as local fields, or null when the server did not say. */
+  since: LocalFieldsData | null;
+  bounded: boolean;
+  scan_limit: number | null;
+  at_limit: boolean;
+}
+
+/** The range in the sentence's words, from the two ends' local fields. */
+export function auditRangeTextDecision(from: LocalFieldsData, to: LocalFieldsData): string {
+  return json<string>(audit_range_text_json(frameJson(from), frameJson(to)));
+}
+
+/** The one sentence a range draws, from its ends, count, facts and the filter's counts. */
+export function auditRangeSentenceDecision(
+  from: LocalFieldsData,
+  to: LocalFieldsData,
+  count: number,
+  facts: RangeFactsData,
+  match: MatchCountsData | null,
+): string {
+  return json<string>(
+    audit_range_sentence_json(
+      frameJson(from),
+      frameJson(to),
+      count,
+      frameJson(facts),
+      frameJson(match),
+    ),
+  );
+}
+
+/** A moment as a `datetime-local` value, from its local fields: local, to the minute. */
+export function auditClockInputDecision(fields: LocalFieldsData): string {
+  return json<string>(audit_clock_input_json(frameJson(fields)));
+}
+
+/** The query part of an Activity range fragment: exact milliseconds. */
+export function auditRangeQueryDecision(from: number, to: number): string {
+  return json<string>(audit_range_query_json(from, to));
+}
+
+/** The range two query params name, or null when they are not one. */
+export function auditParseRangeQueryDecision(
+  from: string | null,
+  to: string | null,
+): { from: number; to: number } | null {
+  return json<{ from: number; to: number } | null>(
+    audit_parse_range_query_json(frameJson(from), frameJson(to)),
+  );
+}
+
+/** The range a preset names at `now`, from the local day starts the shell read with `Date`, or
+ * null for a preset the Time control does not offer. */
+export function auditPresetRangeDecision(
+  preset: string,
+  now: number,
+  todayStart: number,
+  yesterdayStart: number,
+): { from: number; to: number } | null {
+  return json<{ from: number; to: number } | null>(
+    audit_preset_range_json(preset, now, todayStart, yesterdayStart),
+  );
 }
 
 /** The one sentence a capped or full list shows. */

@@ -34,6 +34,12 @@
 use serde_json::{json, Map, Number, Value};
 use wasm_bindgen::prelude::*;
 
+mod window_sentences;
+
+pub use window_sentences::{
+    cap_sentence, hub_window_sentence, match_clause_json, window_loading_sentence,
+};
+
 /// The first twelve UTF-16 code units of an id, with an ellipsis only when something was cut.
 ///
 /// JS `id.slice(0, 12)` counts UTF-16 units, not Unicode scalars. A device id is 64 hex characters,
@@ -1568,248 +1574,6 @@ pub fn merge_activity_window_json(audit_json: &str, live_json: &str, limit: usiz
     to_json_string(&merge_activity_window(&audit, &live, limit))
 }
 
-// ── The Activity window's sentences (the pure wording of activityMerge.ts / auditTime.ts) ───
-//
-// WHAT THE PAGE SAYS IT SHOWED. The cap sentence names the fetched window, the rows the merge
-// withheld and the filter's own count; the hub sentence names only rows its controls can draw;
-// the loading line says a scope change's window is being read. The wording is a decision with
-// branches (singular/plural, which clauses exist, what is a floor), so it lives here with the
-// counts; `activityMerge.ts` and `auditTime.ts` keep the public signatures.
-
-/// JS `Math.min`, keeping NaN (Rust `f64::min` would return the other operand).
-fn js_math_min(left: f64, right: f64) -> f64 {
-    if left.is_nan() || right.is_nan() {
-        f64::NAN
-    } else {
-        left.min(right)
-    }
-}
-
-/// JS `Math.max`, keeping NaN (Rust `f64::max` would return the other operand).
-fn js_math_max(left: f64, right: f64) -> f64 {
-    if left.is_nan() || right.is_nan() {
-        f64::NAN
-    } else {
-        left.max(right)
-    }
-}
-
-/// A number field of a JSON object, or NaN where JS would have read `undefined`.
-fn number_field(object: &Value, key: &str) -> f64 {
-    object.get(key).and_then(Value::as_f64).unwrap_or(f64::NAN)
-}
-
-/// The filter's own count beside the window's, or nothing when every drawn line matches.
-fn match_clause_value(match_counts: &Value) -> Option<String> {
-    if match_counts.is_null() {
-        return None;
-    }
-    let matched = number_field(match_counts, "matched");
-    let drawn = number_field(match_counts, "drawn");
-    if matched == drawn {
-        return None;
-    }
-    let noun = if drawn == 1.0 {
-        "call matches"
-    } else {
-        "calls match"
-    };
-    Some(format!(
-        "{} of the {} {noun} the filters",
-        grouped_value(matched),
-        grouped_value(drawn)
-    ))
-}
-
-/// How many channel events and repeated lines were not drawn, or nothing to name.
-fn withheld_clause(counts: &Value) -> Option<String> {
-    if counts.is_null() {
-        return None;
-    }
-    let mut parts: Vec<String> = Vec::new();
-    let boundaries = number_field(counts, "boundaries");
-    if boundaries > 0.0 {
-        parts.push(count_of(
-            boundaries,
-            "channel event",
-            "channel events",
-        ));
-    }
-    let repeats = number_field(counts, "repeats");
-    if repeats > 0.0 {
-        parts.push(count_of(repeats, "repeat", "repeats"));
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(format!("{} not drawn", parts.join(", ")))
-    }
-}
-
-/// "3 console reads", "1 channel event": the number and the noun it keeps.
-fn count_of(count: f64, one: &str, many: &str) -> String {
-    format!(
-        "{} {}",
-        js_number_string(count),
-        if count == 1.0 { one } else { many }
-    )
-}
-
-/// The one sentence a capped or full list shows.
-fn cap_sentence_value(
-    limit: f64,
-    machine: Option<&str>,
-    fact: &str,
-    counts: &Value,
-    match_counts: &Value,
-) -> String {
-    let kept = match_clause_value(match_counts);
-    let with_kept = |sentence: String| match &kept {
-        Some(kept) => format!("{sentence} {kept}."),
-        None => sentence,
-    };
-    let withheld = withheld_clause(counts);
-    if !counts.is_null() {
-        if let Some(withheld) = withheld {
-            let from = machine.map(|machine| format!(" from {machine}")).unwrap_or_default();
-            let tail = if fact == "capped" {
-                "; older ones are not on this page."
-            } else {
-                "."
-            };
-            return with_kept(format!(
-                "Showing the newest {} records of {} fetched{from} ({withheld}){tail}",
-                js_number_string(number_field(counts, "drawn")),
-                js_number_string(number_field(counts, "fetched"))
-            ));
-        }
-    }
-    if fact == "at-limit" {
-        return with_kept(format!(
-            "Showing the newest {} records — the window's limit.",
-            js_number_string(limit)
-        ));
-    }
-    let from = machine.map(|machine| format!(" from {machine}")).unwrap_or_default();
-    with_kept(format!(
-        "Showing the newest {} records{from}; older ones are not on this page.",
-        js_number_string(limit)
-    ))
-}
-
-/// The hub's one window sentence: only the rows its controls can draw are counted.
-fn hub_window_sentence_value(counts: &Value) -> String {
-    let client = number_field(counts, "client");
-    let console = number_field(counts, "console");
-    let unattributed = number_field(counts, "unattributed");
-    let drawable = client + console + unattributed;
-    let shown = js_math_max(0.0, js_math_min(number_field(counts, "shown"), drawable));
-    let mut buckets: Vec<String> = Vec::new();
-    if client > 0.0 {
-        buckets.push(count_of(client, "client call", "client calls"));
-    }
-    if console > 0.0 {
-        buckets.push(count_of(console, "console read", "console reads"));
-    }
-    if unattributed > 0.0 {
-        buckets.push(count_of(
-            unattributed,
-            "caller not recorded",
-            "callers not recorded",
-        ));
-    }
-    let mut withheld: Vec<String> = Vec::new();
-    let polls = number_field(counts, "polls");
-    if polls > 0.0 {
-        withheld.push(count_of(polls, "poll", "polls"));
-    }
-    let boundaries = number_field(counts, "boundaries");
-    if boundaries > 0.0 {
-        withheld.push(count_of(boundaries, "channel event", "channel events"));
-    }
-    let repeats = number_field(counts, "repeats");
-    if repeats > 0.0 {
-        withheld.push(count_of(repeats, "repeat", "repeats"));
-    }
-    // The bucket clauses add up to the total the sentence leads with; the withheld ones are the
-    // only rows it names without a control, so they carry the qualifier that says so.
-    let parenthetical = [
-        buckets.join(", "),
-        if withheld.is_empty() {
-            String::new()
-        } else {
-            format!("{} not drawn", withheld.join(", "))
-        },
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<String>>()
-    .join("; ");
-    let head = if drawable == 0.0 {
-        "No record on this page can be drawn".to_string()
-    } else if shown >= drawable {
-        format!("Showing all {}", count_of(drawable, "record", "records"))
-    } else {
-        format!(
-            "Showing the newest {} of {}",
-            js_number_string(shown),
-            count_of(drawable, "record", "records")
-        )
-    };
-    format!(
-        "{head}{}; older ones are not on this page.",
-        if parenthetical.is_empty() {
-            String::new()
-        } else {
-            format!(" ({parenthetical})")
-        }
-    )
-}
-
-/// The line shown while a scope change's window is being read.
-fn window_loading_sentence_value(machine: Option<&str>) -> String {
-    match machine {
-        None => "Reading the fleet's window…".to_string(),
-        Some(machine) => format!("Reading {machine}'s window…"),
-    }
-}
-
-/// The filter's count beside the window's as JSON text (`null` when every line matches).
-#[wasm_bindgen]
-pub fn match_clause_json(match_json: &str) -> String {
-    let match_counts: Value = serde_json::from_str(match_json).unwrap_or(Value::Null);
-    to_json_string(&json!(match_clause_value(&match_counts)))
-}
-
-/// The cap sentence: the window, the rows withheld from it, and the filter's count.
-///
-/// `machine` names the window's machine when it is one machine's; `fact` is `"capped"` or
-/// `"at-limit"`; `counts_json` and `match_json` are the page's objects or `null`.
-#[wasm_bindgen]
-pub fn cap_sentence(
-    limit: f64,
-    machine: Option<String>,
-    fact: &str,
-    counts_json: &str,
-    match_json: &str,
-) -> String {
-    let counts: Value = serde_json::from_str(counts_json).unwrap_or(Value::Null);
-    let match_counts: Value = serde_json::from_str(match_json).unwrap_or(Value::Null);
-    cap_sentence_value(limit, machine.as_deref(), fact, &counts, &match_counts)
-}
-
-/// The hub's one window sentence from its bucket counts.
-#[wasm_bindgen]
-pub fn hub_window_sentence(counts_json: &str) -> String {
-    let counts: Value = serde_json::from_str(counts_json).unwrap_or(Value::Null);
-    hub_window_sentence_value(&counts)
-}
-
-/// The line shown while a scope change's window is being read; `machine` is null for the fleet.
-#[wasm_bindgen]
-pub fn window_loading_sentence(machine: Option<String>) -> String {
-    window_loading_sentence_value(machine.as_deref())
-}
 
 // ── The service namespace (the pure decisions of service-uri.ts) ────────────────────────────
 //
@@ -2106,6 +1870,208 @@ pub fn merge_fleet_rows_json(console_json: &str, rows_json: &str) -> String {
     let console = parse_line_array(console_json);
     let rows = parse_line_array(rows_json);
     to_json_string(&json!(merge_fleet_rows(&console, &rows)))
+}
+
+// ── The Activity range's words (the rest of auditTime.ts) ─────────────────────────────────
+//
+// A local calendar field set is the platform's: the shell reads one moment's fields with
+// `Date`'s local methods (the same seam as `format_iso_date`) and these functions decide every
+// word made from them. The regex, the safe-integer bound and the ordering of a range query are
+// decided here too; only `URLSearchParams` (the shell) and `new Date(...)`'s rollover check
+// (`parseDateTimeInput`) stay in TypeScript.
+
+/// One moment's local fields `{year, month, day, hours, minutes}`, `month` zero-based as
+/// `Date#getMonth` is. Absent fields read as zero: the shell always supplies all five.
+fn local_fields(value: &Value) -> (f64, f64, f64, f64, f64) {
+    let field = |name: &str| value.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+    (
+        field("year"),
+        field("month"),
+        field("day"),
+        field("hours"),
+        field("minutes"),
+    )
+}
+
+fn local_clock(fields: &Value) -> String {
+    let (_, _, _, hours, minutes) = local_fields(fields);
+    clock_time_value(hours, minutes)
+}
+
+fn local_month_day(fields: &Value) -> String {
+    let (year, month, day, _, _) = local_fields(fields);
+    iso_date_value(year, month, day)
+}
+
+fn local_month_day_time(fields: &Value) -> String {
+    format!("{} {}", local_month_day(fields), local_clock(fields))
+}
+
+fn same_local_day(left: &Value, right: &Value) -> bool {
+    let (left_year, left_month, left_day, _, _) = local_fields(left);
+    let (right_year, right_month, right_day, _, _) = local_fields(right);
+    left_year == right_year && left_month == right_month && left_day == right_day
+}
+
+/// `09:00–17:00 of 2026-11-05`, or both ends when the range crosses a local day.
+fn range_text_value(from: &Value, to: &Value) -> String {
+    if same_local_day(from, to) {
+        return format!(
+            "{}–{} of {}",
+            local_clock(from),
+            local_clock(to),
+            local_month_day(from)
+        );
+    }
+    format!(
+        "{} {} – {} {}",
+        local_month_day(from),
+        local_clock(from),
+        local_month_day(to),
+        local_clock(to)
+    )
+}
+
+fn records_value(count: f64) -> String {
+    let noun = if count == 1.0 { "record" } else { "records" };
+    format!("{} {noun}", grouped_value(count))
+}
+
+/// The one sentence a range draws, from the two ends' fields, the count, the answer's own facts
+/// (`{since: fields|null, bounded, scan_limit, at_limit}`) and the filter's counts.
+fn range_sentence_value(
+    from: &Value,
+    to: &Value,
+    count: f64,
+    facts: &Value,
+    filter: &Value,
+) -> String {
+    let at_limit = matches!(facts.get("at_limit"), Some(Value::Bool(true)));
+    let text = range_text_value(from, to);
+    let head = if at_limit {
+        format!(
+            "Showing the newest {} of {text} — the window's limit",
+            records_value(count)
+        )
+    } else {
+        format!("Showing {text}, {}", records_value(count))
+    };
+    let mut clauses: Vec<String> = Vec::new();
+    let since = facts.get("since").filter(|since| !since.is_null());
+    if let Some(since) = since {
+        clauses.push(format!("since {}", local_month_day_time(since)));
+    }
+    if matches!(facts.get("bounded"), Some(Value::Bool(true))) {
+        let scan_limit = facts
+            .get("scan_limit")
+            .and_then(Value::as_f64)
+            .unwrap_or(50_000.0);
+        clauses.push(format!(
+            "the {}-record scan bound cut it",
+            grouped_value(scan_limit)
+        ));
+    }
+    if let Some(kept) = window_sentences::match_clause_value(filter) {
+        clauses.push(kept);
+    }
+    if clauses.is_empty() {
+        head
+    } else {
+        format!("{head}; {}", clauses.join("; "))
+    }
+}
+
+/// The range in the sentence's words, from the two ends' local fields.
+#[wasm_bindgen]
+pub fn audit_range_text_json(from_json: &str, to_json: &str) -> String {
+    to_json_string(&json!(range_text_value(
+        &parse_json_or_null(from_json),
+        &parse_json_or_null(to_json),
+    )))
+}
+
+/// The range sentence, from the two ends' fields, the count, the facts and the filter's counts.
+#[wasm_bindgen]
+pub fn audit_range_sentence_json(
+    from_json: &str,
+    to_json: &str,
+    count: f64,
+    facts_json: &str,
+    match_json: &str,
+) -> String {
+    to_json_string(&json!(range_sentence_value(
+        &parse_json_or_null(from_json),
+        &parse_json_or_null(to_json),
+        count,
+        &parse_json_or_null(facts_json),
+        &parse_json_or_null(match_json),
+    )))
+}
+
+/// A moment as a `datetime-local` value, from its local fields: local, to the minute.
+#[wasm_bindgen]
+pub fn audit_clock_input_json(fields_json: &str) -> String {
+    let fields = parse_json_or_null(fields_json);
+    let (year, month, day, hours, minutes) = local_fields(&fields);
+    to_json_string(&json!(format!(
+        "{}T{}",
+        iso_date_value(year, month, day),
+        clock_time_value(hours, minutes)
+    )))
+}
+
+/// The query part of an Activity range fragment: exact milliseconds, truncated.
+#[wasm_bindgen]
+pub fn audit_range_query_json(from: f64, to: f64) -> String {
+    to_json_string(&json!(format!(
+        "from={}&to={}",
+        js_number_string(from.trunc()),
+        js_number_string(to.trunc())
+    )))
+}
+
+/// Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
+/// integers, with the start before the end. The shell extracts the two params; this decides.
+#[wasm_bindgen]
+pub fn audit_parse_range_query_json(from_json: &str, to_json: &str) -> String {
+    fn moment(value: &Value) -> Option<f64> {
+        let text = value.as_str()?;
+        if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let number: f64 = text.parse().ok()?;
+        if !number.is_finite() || number.fract() != 0.0 || number.abs() > 9_007_199_254_740_991.0 {
+            return None;
+        }
+        Some(number)
+    }
+    let from = moment(&parse_json_or_null(from_json));
+    let to = moment(&parse_json_or_null(to_json));
+    match (from, to) {
+        (Some(from), Some(to)) if from < to => to_json_string(&json!({"from": from, "to": to})),
+        _ => to_json_string(&Value::Null),
+    }
+}
+
+/// The range a preset names at `now`, or `null` for a preset the Time control does not offer.
+/// The two local day starts are the shell's (`Date`'s local calendar is the platform's); which
+/// window each preset draws from them and from `now` is decided here: `hour` and `week` are
+/// rolling instants, `today` and `yesterday` are the calendar days the shell bounded.
+#[wasm_bindgen]
+pub fn audit_preset_range_json(
+    preset: &str,
+    now: f64,
+    today_start: f64,
+    yesterday_start: f64,
+) -> String {
+    let range = match preset {
+        "hour" => json!({"from": now - 60.0 * 60_000.0, "to": now}),
+        "today" => json!({"from": today_start, "to": now}),
+        "yesterday" => json!({"from": yesterday_start, "to": today_start}),
+        "week" => json!({"from": now - 7.0 * 24.0 * 60.0 * 60_000.0, "to": now}),
+        _ => Value::Null,
+    };
+    to_json_string(&range)
 }
 
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
@@ -8386,187 +8352,6 @@ mod tests {
         assert_eq!(window["fetched"], json!(0));
     }
 
-    // ── The Activity window's sentences ─────────────────────────────────────────────────────
-    //
-    // The same tables the TS dual-run (`activityMergeSentencesWasm.test.ts`) drives through the
-    // wasm boundary and the verbatim pre-migration oracle.
-
-    #[test]
-    fn cap_sentence_names_the_window_and_only_what_was_withheld() {
-        assert_eq!(
-            cap_sentence(1000.0, None, "capped", "null", "null"),
-            "Showing the newest 1000 records; older ones are not on this page."
-        );
-        assert_eq!(
-            cap_sentence(1000.0, Some("workshop".into()), "capped", "null", "null"),
-            "Showing the newest 1000 records from workshop; older ones are not on this page."
-        );
-        assert_eq!(
-            cap_sentence(1000.0, None, "at-limit", "null", "null"),
-            "Showing the newest 1000 records — the window's limit."
-        );
-        // The measured sentence: 1000 fetched - 34 boundaries - 17 repeats = 949 drawn.
-        assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "at-limit",
-                &json!({ "fetched": 1000, "drawn": 949, "boundaries": 34, "repeats": 17 }).to_string(),
-                "null"
-            ),
-            "Showing the newest 949 records of 1000 fetched (34 channel events, 17 repeats not drawn)."
-        );
-        assert_eq!(
-            cap_sentence(
-                1000.0,
-                Some("workshop".into()),
-                "capped",
-                &json!({ "fetched": 1000, "drawn": 977, "boundaries": 6, "repeats": 17 }).to_string(),
-                "null"
-            ),
-            "Showing the newest 977 records of 1000 fetched from workshop (6 channel events, 17 repeats not drawn); older ones are not on this page."
-        );
-        // One withheld row does not invent the other kind.
-        assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "at-limit",
-                &json!({ "fetched": 1000, "drawn": 999, "boundaries": 1, "repeats": 0 }).to_string(),
-                "null"
-            ),
-            "Showing the newest 999 records of 1000 fetched (1 channel event not drawn)."
-        );
-        // Nothing withheld keeps the simple sentence.
-        assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "at-limit",
-                &json!({ "fetched": 1000, "drawn": 1000, "boundaries": 0, "repeats": 0 }).to_string(),
-                "null"
-            ),
-            "Showing the newest 1000 records — the window's limit."
-        );
-    }
-
-    #[test]
-    fn cap_sentence_appends_the_filters_count() {
-        assert_eq!(
-            cap_sentence(
-                1000.0,
-                Some("workshop".into()),
-                "capped",
-                &json!({ "fetched": 1040, "drawn": 993, "boundaries": 0, "repeats": 47 }).to_string(),
-                &json!({ "matched": 44, "drawn": 993 }).to_string()
-            ),
-            "Showing the newest 993 records of 1040 fetched from workshop (47 repeats not drawn); older ones are not on this page. 44 of the 993 calls match the filters."
-        );
-        assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "at-limit",
-                "null",
-                &json!({ "matched": 1000, "drawn": 1000 }).to_string()
-            ),
-            "Showing the newest 1000 records — the window's limit."
-        );
-        assert_eq!(
-            cap_sentence(
-                1000.0,
-                None,
-                "capped",
-                "null",
-                &json!({ "matched": 0, "drawn": 29 }).to_string()
-            ),
-            "Showing the newest 1000 records; older ones are not on this page. 0 of the 29 calls match the filters."
-        );
-    }
-
-    #[test]
-    fn match_clause_is_silent_when_every_drawn_line_matches() {
-        assert_eq!(match_clause_value(&Value::Null), None);
-        assert_eq!(match_clause_value(&json!({ "matched": 5, "drawn": 5 })), None);
-        assert_eq!(
-            match_clause_value(&json!({ "matched": 1, "drawn": 1 })),
-            None
-        );
-        assert_eq!(
-            match_clause_value(&json!({ "matched": 44, "drawn": 993 })),
-            Some("44 of the 993 calls match the filters".to_string())
-        );
-        assert_eq!(
-            match_clause_value(&json!({ "matched": 0, "drawn": 1 })),
-            Some("0 of the 1 call matches the filters".to_string())
-        );
-    }
-
-    #[test]
-    fn hub_sentence_names_only_rows_its_controls_can_draw() {
-        // The measured hub: 283 + 580 + 111 = 974 drawable, 60 shown.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 283, "console": 580, "unattributed": 111,
-                "polls": 0, "boundaries": 9, "repeats": 21, "shown": 60
-            })),
-            "Showing the newest 60 of 974 records (283 client calls, 580 console reads, 111 callers not recorded; 9 channel events, 21 repeats not drawn); older ones are not on this page."
-        );
-        // Every drawable row is on screen.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 283, "console": 580, "unattributed": 111,
-                "polls": 0, "boundaries": 9, "repeats": 21, "shown": 974
-            })),
-            "Showing all 974 records (283 client calls, 580 console reads, 111 callers not recorded; 9 channel events, 21 repeats not drawn); older ones are not on this page."
-        );
-        // A bucket with no rows is omitted; a poll is named as withheld.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 977, "console": 0, "unattributed": 0,
-                "polls": 7, "boundaries": 9, "repeats": 21, "shown": 977
-            })),
-            "Showing all 977 records (977 client calls; 7 polls, 9 channel events, 21 repeats not drawn); older ones are not on this page."
-        );
-        // One of each keeps its own singular.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 1, "console": 1, "unattributed": 1,
-                "polls": 1, "boundaries": 1, "repeats": 1, "shown": 1
-            })),
-            "Showing the newest 1 of 3 records (1 client call, 1 console read, 1 caller not recorded; 1 poll, 1 channel event, 1 repeat not drawn); older ones are not on this page."
-        );
-        // Nothing drawable: the sentence says so rather than naming a zero it cannot show.
-        assert_eq!(
-            hub_window_sentence_value(&json!({
-                "client": 0, "console": 0, "unattributed": 0,
-                "polls": 2, "boundaries": 0, "repeats": 0, "shown": 0
-            })),
-            "No record on this page can be drawn (2 polls not drawn); older ones are not on this page."
-        );
-    }
-
-    #[test]
-    fn loading_sentence_names_the_scope() {
-        assert_eq!(
-            window_loading_sentence_value(None),
-            "Reading the fleet's window…"
-        );
-        assert_eq!(
-            window_loading_sentence_value(Some("workshop")),
-            "Reading workshop's window…"
-        );
-    }
-
-    #[test]
-    fn sentence_json_boundaries_fail_closed() {
-        assert_eq!(match_clause_json("not json"), "null");
-        assert_eq!(hub_window_sentence("not json"), hub_window_sentence_value(&Value::Null));
-        assert_eq!(
-            cap_sentence(1000.0, None, "capped", "not json", "not json"),
-            cap_sentence_value(1000.0, None, "capped", &Value::Null, &Value::Null)
-        );
-    }
 
     // ── The service namespace ────────────────────────────────────────────────────────────────
     //
@@ -11444,5 +11229,121 @@ mod tests {
         assert_eq!(ids, ["b", "a", "c"]);
         assert_eq!(token_merge_rows_json("[]"), "[]");
         assert_eq!(token_merge_rows_json("null"), "[]");
+    }
+
+    #[test]
+    fn audit_range_text_names_one_day_or_both_ends() {
+        // `month` is zero-based, as `Date#getMonth` is: 10 is November.
+        let day = json!({"year":2026,"month":10,"day":5,"hours":9,"minutes":0});
+        let later = json!({"year":2026,"month":10,"day":5,"hours":17,"minutes":30});
+        let next = json!({"year":2026,"month":10,"day":6,"hours":8,"minutes":5});
+        assert_eq!(range_text_value(&day, &later), "09:00–17:30 of 2026-11-05");
+        assert_eq!(
+            range_text_value(&day, &next),
+            "2026-11-05 09:00 – 2026-11-06 08:05"
+        );
+        // The minute field is padded, not the hour alone.
+        let early = json!({"year":2026,"month":0,"day":1,"hours":0,"minutes":5});
+        assert_eq!(
+            range_text_value(&early, &early),
+            "00:05–00:05 of 2026-01-01"
+        );
+    }
+
+    #[test]
+    fn audit_range_sentence_states_every_bound_it_has() {
+        let from = json!({"year":2026,"month":10,"day":5,"hours":9,"minutes":0});
+        let to = json!({"year":2026,"month":10,"day":5,"hours":17,"minutes":0});
+        let none = Value::Null;
+        assert_eq!(
+            range_sentence_value(&from, &to, 342.0, &none, &none),
+            "Showing 09:00–17:00 of 2026-11-05, 342 records"
+        );
+        assert_eq!(
+            range_sentence_value(&from, &to, 1.0, &none, &none),
+            "Showing 09:00–17:00 of 2026-11-05, 1 record"
+        );
+        let facts = json!({
+            "since": {"year":2026,"month":9,"day":22,"hours":10,"minutes":55},
+            "bounded": true,
+            "scan_limit": 50000,
+            "at_limit": true
+        });
+        assert_eq!(
+            range_sentence_value(
+                &from,
+                &to,
+                1000.0,
+                &facts,
+                &json!({"matched":44,"drawn":993})
+            ),
+            "Showing the newest 1,000 records of 09:00–17:00 of 2026-11-05 — the window's limit; \
+since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls match the filters"
+        );
+        // An untouched bound says nothing about itself.
+        let unanswered = json!({"since": null, "bounded": false, "at_limit": false});
+        assert_eq!(
+            range_sentence_value(
+                &from,
+                &to,
+                2.0,
+                &unanswered,
+                &json!({"matched":2,"drawn":2})
+            ),
+            "Showing 09:00–17:00 of 2026-11-05, 2 records"
+        );
+    }
+
+    #[test]
+    fn audit_clock_input_is_the_fields_local_to_the_minute() {
+        let fields = json!({"year":2026,"month":10,"day":5,"hours":9,"minutes":7});
+        assert_eq!(
+            serde_json::from_str::<Value>(&audit_clock_input_json(&fields.to_string())).unwrap(),
+            json!("2026-11-05T09:07")
+        );
+    }
+
+    #[test]
+    fn audit_range_query_round_trips_only_a_range() {
+        let query = |from: &str, to: &str| {
+            serde_json::from_str::<Value>(&audit_parse_range_query_json(from, to)).unwrap()
+        };
+        assert_eq!(
+            query("\"100\"", "\"200\""),
+            json!({"from":100.0,"to":200.0})
+        );
+        // Leading zeros are a number, as JS reads them.
+        assert_eq!(query("\"007\"", "\"8\""), json!({"from":7.0,"to":8.0}));
+        // Not a range: missing, non-decimal, unsafe, or backwards.
+        assert_eq!(query("null", "\"200\""), Value::Null);
+        assert_eq!(query("\"1.5\"", "\"200\""), Value::Null);
+        assert_eq!(query("\"-1\"", "\"200\""), Value::Null);
+        assert_eq!(query("\"99999999999999999999\"", "\"200\""), Value::Null);
+        assert_eq!(query("\"200\"", "\"200\""), Value::Null);
+        assert_eq!(
+            serde_json::from_str::<Value>(&audit_range_query_json(1000.9, 2000.1)).unwrap(),
+            json!("from=1000&to=2000")
+        );
+    }
+
+    #[test]
+    fn audit_preset_range_decides_rolling_and_calendar_windows() {
+        let preset = |name: &str| {
+            serde_json::from_str::<Value>(&audit_preset_range_json(
+                name,
+                10_000.0,
+                4_000.0,
+                -82_400_000.0,
+            ))
+            .unwrap()
+        };
+        assert_eq!(preset("hour"), json!({"from": -3_590_000.0, "to": 10_000.0}));
+        assert_eq!(preset("today"), json!({"from": 4_000.0, "to": 10_000.0}));
+        assert_eq!(
+            preset("yesterday"),
+            json!({"from": -82_400_000.0, "to": 4_000.0})
+        );
+        assert_eq!(preset("week"), json!({"from": -604_790_000.0, "to": 10_000.0}));
+        assert_eq!(preset("bogus"), Value::Null);
     }
 }
