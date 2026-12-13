@@ -352,7 +352,7 @@ impl DeviceServer {
                         id,
                         name,
                         &text,
-                        session.as_deref(),
+                        session,
                         arrival,
                         peer,
                         token_id,
@@ -361,11 +361,11 @@ impl DeviceServer {
                     .await;
                 let payload = Self::finished_payload(
                     name,
-                    action.as_deref(),
+                    action,
                     arrival,
                     &facts,
                     ended_txn.as_ref(),
-                    purpose.as_deref(),
+                    purpose,
                     &text,
                 );
                 let seq = self.publish_call_event("call.finished", trace, subject, payload);
@@ -393,13 +393,7 @@ impl DeviceServer {
                     "call.denied",
                     trace,
                     subject,
-                    Self::denied_payload(
-                        name,
-                        action.as_deref(),
-                        arrival,
-                        kind,
-                        resolution.carried.as_ref(),
-                    ),
+                    Self::denied_payload(name, action, arrival, kind, resolution.carried.as_ref()),
                 );
                 let failure = match data {
                     Some(data) => CallFailure::RefusedNamed(message, data),
@@ -444,13 +438,7 @@ impl DeviceServer {
                     "call.denied",
                     trace,
                     subject,
-                    Self::denied_payload(
-                        name,
-                        action.as_deref(),
-                        arrival,
-                        kind,
-                        resolution.carried.as_ref(),
-                    ),
+                    Self::denied_payload(name, action, arrival, kind, resolution.carried.as_ref()),
                 );
                 let failure = match data {
                     Some(data) => CallFailure::RefusedNamed(message, data),

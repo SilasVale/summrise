@@ -61,8 +61,8 @@ A release carries the installer, the app binary and the signed release document:
 | `SHA256SUMS` | checking what you downloaded |
 
 Since 2.0.0 the installer name includes the channel; older releases used the unqualified
-`SummriseSetup-<version>.exe`. The version is whatever `release-canary.json` reports — at 2.0.46 the
-example asset is `SummriseSetup-2.0.46-canary.exe`.
+`SummriseSetup-<version>.exe`. The version is whatever `release-canary.json` reports — at 2.0.49 the
+example asset is `SummriseSetup-2.0.49-canary.exe` (see `docs/RELEASE.md` for the latest published release).
 
 ```bat
 :: interactive, or silent into a chosen directory (/D= must be last and unquoted)
