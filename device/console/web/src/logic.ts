@@ -24,6 +24,9 @@ import init, {
   service_uri_name_of_json,
   service_uri_parse_json,
   service_uri_sentence_json,
+  token_merge_rows_json,
+  token_scope_json,
+  token_scope_label_json,
   age as wasmAge,
   cap_activity_json,
   entry_identity_canonical_message,
@@ -1788,4 +1791,63 @@ export function serviceNameOfDecision(value: string): string | null {
 /** One refusal as a sentence, in the console's bounded voice. */
 export function serviceUriSentenceDecision(error: ServiceUriErrorData, door: string): string {
   return service_uri_sentence_json(JSON.stringify(error), door);
+}
+
+// ── Token scope decisions ───────────────────────────────────────────────────────────────────
+//
+// The Rust side (`token_*` in device/console-logic) decides which endpoint a token opens, the
+// Scope cell's words, and the registry merge's dedupe and primary order. Two spellings stay at
+// this seam, by the tool-catalogue precedent: `shortId` (the format family's cut) is spelled by
+// the caller into the per-id map the label decision reads, and the merge's `localeCompare`
+// tie-break is ICU collation — Rust stable-sorts by `created_at_ms` descending and the caller
+// stable-re-sorts with the full old comparator, so the order is the old order. The shapes below
+// are structural copies of tokenScopes.ts's types on purpose: logic.ts must not import from a
+// module that imports it.
+
+/** The scope facts of one token record (structural copy of tokenScopes.ts's entry pick). */
+export interface TokenScopeEntryData {
+  kind?: string | null;
+  device_id?: string | null;
+  device_ids?: readonly string[] | null;
+}
+
+/** One machine as the label decision reads it (structural copy of the `Device` pick). */
+export interface TokenScopeMachineData {
+  id: string;
+  /** Nullable as `Device['name']` is: an absent or empty name falls back to the short id. */
+  name: string | null;
+}
+
+/** The Scope cell's words as the wasm reports them (structural copy of `ScopeWords`). */
+export interface ScopeWordsData {
+  door: string;
+  label: string;
+  title: string;
+}
+
+/** Which endpoint a token belongs to: `device`, `fleet`, or neither fact proven (`unknown`). */
+export function tokenScopeDecision(entry: TokenScopeEntryData): string {
+  return token_scope_json(JSON.stringify(entry));
+}
+
+/** The Scope cell's words for one record, with the caller's `shortId` spellings per device id. */
+export function tokenScopeLabelDecision(
+  entry: TokenScopeEntryData,
+  machines: readonly TokenScopeMachineData[],
+  currentDeviceId: string | null,
+  shortNames: Readonly<Record<string, string>>,
+): ScopeWordsData {
+  return json(
+    token_scope_label_json(
+      JSON.stringify(entry),
+      JSON.stringify(machines),
+      currentDeviceId,
+      JSON.stringify(shortNames),
+    ),
+  );
+}
+
+/** The registry merged and primary-sorted (newest first); the caller applies the tie-break. */
+export function tokenMergeRowsDecision(sources: readonly unknown[]): unknown[] {
+  return json(token_merge_rows_json(JSON.stringify(sources)));
 }
