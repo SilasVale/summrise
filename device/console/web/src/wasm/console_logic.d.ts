@@ -375,6 +375,31 @@ export function recovery_story_json(device_json: string, console_started_at: num
 export function retry_sentence(attempts: number, reason: string): string;
 
 /**
+ * The wrong-door refusal for a parsed scheme at a door, as JSON (`null` when it is the right one).
+ */
+export function service_door_refusal_json(scheme: string, door: string): string;
+
+/**
+ * The canonical spelling: lowercase scheme, `://`, the authority as given.
+ */
+export function service_format_uri(scheme: string, name: string): string;
+
+/**
+ * The name a value resolves as as JSON: the bare name, the parsed authority, or `null`.
+ */
+export function service_name_of_json(value: string): string;
+
+/**
+ * Parse one device argument as JSON: `null`, `{"scheme","name"}` or a refusal object.
+ */
+export function service_parse_uri_json(value: string): string;
+
+/**
+ * One refusal as a sentence; `error_json` is the refusal object and `door` the door it was at.
+ */
+export function service_uri_sentence(error_json: string, door: string): string;
+
+/**
  * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
  */
 export function session_activity_actor_json(line_json: string, names_json: string): string;
@@ -604,6 +629,11 @@ export interface InitOutput {
     readonly process_start_ms_json: (a: number, b: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
+    readonly service_door_refusal_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly service_format_uri: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly service_name_of_json: (a: number, b: number) => [number, number];
+    readonly service_parse_uri_json: (a: number, b: number) => [number, number];
+    readonly service_uri_sentence: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_actor_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_derive_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
     readonly session_activity_holder_label_json: (a: number, b: number, c: number, d: number) => [number, number];

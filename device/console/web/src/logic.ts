@@ -103,6 +103,11 @@ import init, {
   window_loading_sentence,
   machine_contribution_json,
   merge_machine_rows_json,
+  service_door_refusal_json,
+  service_format_uri,
+  service_name_of_json,
+  service_parse_uri_json,
+  service_uri_sentence,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -505,6 +510,60 @@ export function mergeMachineRowsDecision<T>(
   return json<T[] | null>(
     merge_machine_rows_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)),
   );
+}
+
+// ── Service namespace decisions ──────────────────────────────────────────────────────────────
+//
+// The Rust side parses `mcp://<service>` / `panel://<authority>`, checks the door and writes the
+// bounded refusal sentences; this seam parses its JSON. `service-uri.ts` keeps the public union
+// types and the `isServiceUri` guard.
+
+/** A parsed service address (structural copy of service-uri.ts's `ServiceUri`). */
+export interface ServiceUriData {
+  scheme: "mcp" | "panel";
+  name: string;
+}
+
+/** A refusal as the wasm reports it: exactly service-uri.ts's error union. */
+export type ServiceUriErrorData =
+  | { kind: "unknown_scheme"; scheme: string }
+  | { kind: "missing_authority" }
+  | { kind: "reserved_part"; part: string }
+  | { kind: "authority"; reason: string }
+  | { kind: "wrong_door"; scheme: "mcp" | "panel" };
+
+/** What one value read as: no marker, a parsed address, or a refusal. */
+export type ServiceUriReadData = ServiceUriData | ServiceUriErrorData;
+
+/** Parse one device argument; `null` means "no `://`", the caller keeps the legacy path. */
+export function serviceParseUri(value: string): ServiceUriReadData | null {
+  return json<ServiceUriReadData | null>(service_parse_uri_json(value));
+}
+
+/** The wrong-door refusal for a parsed scheme at a door, or `null` when it is the right one. */
+export function serviceDoorRefusal(
+  scheme: "mcp" | "panel",
+  door: "device" | "panel",
+): ServiceUriErrorData | null {
+  return json<ServiceUriErrorData | null>(service_door_refusal_json(scheme, door));
+}
+
+/** The name a value resolves as, or `null` when it is a `://` value the page refuses. */
+export function serviceNameOfDecision(value: string): string | null {
+  return json<string | null>(service_name_of_json(value));
+}
+
+/** The canonical spelling: lowercase scheme, `://`, the authority as given. */
+export function serviceFormatUri(scheme: "mcp" | "panel", name: string): string {
+  return service_format_uri(scheme, name);
+}
+
+/** One refusal as a sentence, in the console's bounded voice. */
+export function serviceUriSentenceDecision(
+  error: ServiceUriErrorData,
+  door: "device" | "panel",
+): string {
+  return service_uri_sentence(JSON.stringify(error), door);
 }
 
 // ── Join marks decisions ──────────────────────────────────────────────────────────────────
