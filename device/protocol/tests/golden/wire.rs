@@ -14,7 +14,8 @@ use summrise_protocol::{
     Answer, Body, ControlStateV1, Frame, ServiceRef, ServiceUri, CONTROL_STATE_VERSION,
 };
 
-use super::{assertion_fixture, fixture, proof_fixture, round_trip};
+use super::principal::{assertion_fixture, proof_fixture};
+use super::{fixture, round_trip};
 
 #[test]
 fn every_frame_fixture_round_trips() {
