@@ -2986,35 +2986,7 @@ pub async fn call(
                 }
                 Kind::Ssh => {
                     reject_serial_framing(&arguments, tool)?;
-                    if arguments.shell.is_some() {
-                        return Err(ToolError::Arguments(format!(
-                            "{tool}: kind ssh takes host, port, user, auth and optional host_key; shell is for kind pty"
-                        )));
-                    }
-                    let required = |field: &str| {
-                        ToolError::Arguments(format!(
-                            "{tool}: {field} is required when kind is ssh"
-                        ))
-                    };
-                    let host = arguments.host.as_deref().ok_or_else(|| required("host"))?;
-                    let port = match arguments.port.as_ref() {
-                        Some(PortArg::Ssh(port)) => *port,
-                        Some(PortArg::Serial(_)) => {
-                            return Err(ToolError::Arguments(format!(
-                                "{tool}: kind ssh names its TCP port as a number, not a port path"
-                            )));
-                        }
-                        None => return Err(required("port")),
-                    };
-                    let user = arguments.user.as_deref().ok_or_else(|| required("user"))?;
-                    let auth = arguments.auth.as_ref().ok_or_else(|| required("auth"))?;
-                    CreateTarget::Ssh(SshTarget {
-                        host,
-                        port,
-                        user,
-                        auth,
-                        host_key: arguments.host_key.as_deref(),
-                    })
+                    CreateTarget::Ssh(ssh::ssh_target(&arguments, tool)?)
                 }
                 Kind::Serial => {
                     CreateTarget::Serial(serial_target(&arguments, tool, &mut serial_port)?)
@@ -3239,17 +3211,17 @@ fn session_id(tool: &str, text: &str) -> Result<SessionId, ToolError> {
 #[allow(dead_code)] // constructed by serde, never by code
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PtyCreateArgs {
+pub(super) struct PtyCreateArgs {
     kind: String,
     /// The local program for `kind: "pty"`.
-    shell: Option<String>,
+    pub(super) shell: Option<String>,
     /// The remote target for `kind: "ssh"`.
-    host: Option<String>,
+    pub(super) host: Option<String>,
     /// The remote TCP port for `kind: "ssh"`, or the OS port path for `kind: "serial"`.
-    port: Option<PortArg>,
-    user: Option<String>,
-    auth: Option<ssh::Auth>,
-    host_key: Option<String>,
+    pub(super) port: Option<PortArg>,
+    pub(super) user: Option<String>,
+    pub(super) auth: Option<ssh::Auth>,
+    pub(super) host_key: Option<String>,
     /// The serial framing; all optional, default 115200 8N1.
     baud: Option<u32>,
     parity: Option<String>,
@@ -3277,7 +3249,7 @@ struct GoalArgs {
 #[allow(dead_code)] // constructed by serde, never by code
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(untagged)]
-enum PortArg {
+pub(super) enum PortArg {
     /// `kind: "ssh"` names a TCP port by number.
     Ssh(u16),
     /// `kind: "serial"` names an OS port path, e.g. `COM3` or `/dev/ttyUSB0`.

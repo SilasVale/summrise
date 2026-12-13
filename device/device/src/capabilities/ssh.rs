@@ -26,6 +26,9 @@ use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertifi
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use serde::Deserialize;
 
+use crate::capabilities::terminal::{PortArg, PtyCreateArgs, SshTarget};
+use crate::mcp::ToolError;
+
 /// How long the whole connect, authentication and shell-open sequence may take.
 ///
 /// russh's `inactivity_timeout` is armed after the handshake, so a peer that completes the
@@ -484,6 +487,40 @@ impl SshReader {
             }
         }
     }
+}
+
+/// The SSH arm of `terminal.create` argument parsing: refuse a pty-only shell field, require the
+/// target's host, TCP port, user and auth, and keep an explicit host key when the caller sent one.
+pub(super) fn ssh_target<'a>(
+    arguments: &'a PtyCreateArgs,
+    tool: &str,
+) -> Result<SshTarget<'a>, ToolError> {
+    if arguments.shell.is_some() {
+        return Err(ToolError::Arguments(format!(
+            "{tool}: kind ssh takes host, port, user, auth and optional host_key; shell is for kind pty"
+        )));
+    }
+    let required =
+        |field: &str| ToolError::Arguments(format!("{tool}: {field} is required when kind is ssh"));
+    let host = arguments.host.as_deref().ok_or_else(|| required("host"))?;
+    let port = match arguments.port.as_ref() {
+        Some(PortArg::Ssh(port)) => *port,
+        Some(PortArg::Serial(_)) => {
+            return Err(ToolError::Arguments(format!(
+                "{tool}: kind ssh names its TCP port as a number, not a port path"
+            )));
+        }
+        None => return Err(required("port")),
+    };
+    let user = arguments.user.as_deref().ok_or_else(|| required("user"))?;
+    let auth = arguments.auth.as_ref().ok_or_else(|| required("auth"))?;
+    Ok(SshTarget {
+        host,
+        port,
+        user,
+        auth,
+        host_key: arguments.host_key.as_deref(),
+    })
 }
 
 /// Open an authenticated SSH connection, and nothing more.
