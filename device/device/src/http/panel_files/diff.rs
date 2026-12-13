@@ -236,8 +236,9 @@ mod tests {
     use super::*;
     use crate::capabilities::terminal;
     use crate::files_baseline::Baselines;
+    use crate::http::router::router_with_browser;
     use crate::http::tests::{fixture, get, panel_meta, send_raw, Fixture};
-    use crate::http::{router_with_browser, PANEL_TOKEN_HEADER};
+    use crate::http::PANEL_TOKEN_HEADER;
     use crate::plugins::host::PluginHost;
     use crate::restart;
 
