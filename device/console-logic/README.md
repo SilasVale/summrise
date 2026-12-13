@@ -121,7 +121,8 @@ tests, the pre-existing `machineRows.test.ts` suite now running through wasm, an
 
 The twelfth family is the Activity range's words (the rest of `auditTime.ts`): the `audit_*`
 functions compose the range text and its one sentence, the `datetime-local` value and the range
-query, and read a range back from two query params. A local calendar field set is the platform's
+query, read a range back from two query params, and decide the preset ranges from the local day
+starts the shell supplies. A local calendar field set is the platform's
 — the shell reads one moment's fields with `Date`'s local methods, the same seam `isoDate` uses
 — and everything decided from those fields is here; `URLSearchParams` and `parseDateTimeInput`'s
 `new Date(...)` rollover check stay in TypeScript. Equivalence: Rust unit tests, the existing

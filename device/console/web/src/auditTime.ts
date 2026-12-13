@@ -11,6 +11,7 @@
 import {
   auditClockInputDecision,
   auditParseRangeQueryDecision,
+  auditPresetRangeDecision,
   auditRangeQueryDecision,
   auditRangeSentenceDecision,
   auditRangeTextDecision,
@@ -58,23 +59,16 @@ function startOfLocalDay(now: number): number {
  * and `Last week` are rolling windows, because their words are. An hour is 3,600,000 ms of instant,
  * not a slice of one calendar day: at 00:30 it starts at 23:30 yesterday and keeps the previous
  * day's tail. `Yesterday` ends at today's midnight: its last moment is the one before it, which
- * `[from, to)` already means.
+ * `[from, to)` already means. The local day starts are this shell's (`Date`'s local calendar);
+ * which window a preset draws from them is the wasm module's decision.
  */
 export function presetRange(preset: AuditPreset, now = Date.now()): AuditRange {
-  switch (preset) {
-    case "hour":
-      return { from: now - 60 * 60_000, to: now };
-    case "today":
-      return { from: startOfLocalDay(now), to: now };
-    case "yesterday": {
-      const today = startOfLocalDay(now);
-      const yesterday = new Date(today);
-      yesterday.setDate(yesterday.getDate() - 1);
-      return { from: yesterday.getTime(), to: today };
-    }
-    case "week":
-      return { from: now - 7 * 24 * 60 * 60_000, to: now };
-  }
+  const today = startOfLocalDay(now);
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const range = auditPresetRangeDecision(preset, now, today, yesterday.getTime());
+  if (range === null) throw new RangeError(`unknown preset: ${preset}`);
+  return range;
 }
 
 /**

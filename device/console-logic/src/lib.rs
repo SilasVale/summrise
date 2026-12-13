@@ -1992,6 +1992,27 @@ pub fn audit_parse_range_query_json(from_json: &str, to_json: &str) -> String {
     }
 }
 
+/// The range a preset names at `now`, or `null` for a preset the Time control does not offer.
+/// The two local day starts are the shell's (`Date`'s local calendar is the platform's); which
+/// window each preset draws from them and from `now` is decided here: `hour` and `week` are
+/// rolling instants, `today` and `yesterday` are the calendar days the shell bounded.
+#[wasm_bindgen]
+pub fn audit_preset_range_json(
+    preset: &str,
+    now: f64,
+    today_start: f64,
+    yesterday_start: f64,
+) -> String {
+    let range = match preset {
+        "hour" => json!({"from": now - 60.0 * 60_000.0, "to": now}),
+        "today" => json!({"from": today_start, "to": now}),
+        "yesterday" => json!({"from": yesterday_start, "to": today_start}),
+        "week" => json!({"from": now - 7.0 * 24.0 * 60.0 * 60_000.0, "to": now}),
+        _ => Value::Null,
+    };
+    to_json_string(&range)
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -10682,5 +10703,26 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             serde_json::from_str::<Value>(&audit_range_query_json(1000.9, 2000.1)).unwrap(),
             json!("from=1000&to=2000")
         );
+    }
+
+    #[test]
+    fn audit_preset_range_decides_rolling_and_calendar_windows() {
+        let preset = |name: &str| {
+            serde_json::from_str::<Value>(&audit_preset_range_json(
+                name,
+                10_000.0,
+                4_000.0,
+                -82_400_000.0,
+            ))
+            .unwrap()
+        };
+        assert_eq!(preset("hour"), json!({"from": -3_590_000.0, "to": 10_000.0}));
+        assert_eq!(preset("today"), json!({"from": 4_000.0, "to": 10_000.0}));
+        assert_eq!(
+            preset("yesterday"),
+            json!({"from": -82_400_000.0, "to": 4_000.0})
+        );
+        assert_eq!(preset("week"), json!({"from": -604_790_000.0, "to": 10_000.0}));
+        assert_eq!(preset("bogus"), Value::Null);
     }
 }

@@ -329,6 +329,32 @@ export function audit_parse_range_query_json(from_json, to_json) {
 }
 
 /**
+ * The range a preset names at `now`, or `null` for a preset the Time control does not offer.
+ * The two local day starts are the shell's (`Date`'s local calendar is the platform's); which
+ * window each preset draws from them and from `now` is decided here: `hour` and `week` are
+ * rolling instants, `today` and `yesterday` are the calendar days the shell bounded.
+ * @param {string} preset
+ * @param {number} now
+ * @param {number} today_start
+ * @param {number} yesterday_start
+ * @returns {string}
+ */
+export function audit_preset_range_json(preset, now, today_start, yesterday_start) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(preset, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_preset_range_json(ptr0, len0, now, today_start, yesterday_start);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The query part of an Activity range fragment: exact milliseconds, truncated.
  * @param {number} from
  * @param {number} to

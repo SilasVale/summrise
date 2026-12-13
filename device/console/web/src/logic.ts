@@ -20,6 +20,7 @@ import init, {
   age as wasmAge,
   audit_clock_input_json,
   audit_parse_range_query_json,
+  audit_preset_range_json,
   audit_range_query_json,
   audit_range_sentence_json,
   audit_range_text_json,
@@ -548,6 +549,19 @@ export function auditParseRangeQueryDecision(
 ): { from: number; to: number } | null {
   return json<{ from: number; to: number } | null>(
     audit_parse_range_query_json(frameJson(from), frameJson(to)),
+  );
+}
+
+/** The range a preset names at `now`, from the local day starts the shell read with `Date`, or
+ * null for a preset the Time control does not offer. */
+export function auditPresetRangeDecision(
+  preset: string,
+  now: number,
+  todayStart: number,
+  yesterdayStart: number,
+): { from: number; to: number } | null {
+  return json<{ from: number; to: number } | null>(
+    audit_preset_range_json(preset, now, todayStart, yesterdayStart),
   );
 }
 

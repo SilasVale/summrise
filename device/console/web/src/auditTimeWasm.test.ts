@@ -3,9 +3,11 @@ import {
   dateTimeInputValue,
   matchClause,
   parseRangeQuery,
+  presetRange,
   rangeQuery,
   rangeSentence,
   rangeText,
+  type AuditPreset,
   type AuditRange,
   type MatchCounts,
   type RangeFacts
@@ -103,6 +105,29 @@ function parseRangeQueryO(query: string): AuditRange | null {
   if (!Number.isSafeInteger(fromMs) || !Number.isSafeInteger(toMs)) return null;
   if (fromMs >= toMs) return null;
   return { from: fromMs, to: toMs };
+}
+
+function startOfLocalDayO(now: number): number {
+  const date = new Date(now);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+function presetRangeO(preset: AuditPreset, now: number): AuditRange {
+  switch (preset) {
+    case "hour":
+      return { from: now - 60 * 60_000, to: now };
+    case "today":
+      return { from: startOfLocalDayO(now), to: now };
+    case "yesterday": {
+      const today = startOfLocalDayO(now);
+      const yesterday = new Date(today);
+      yesterday.setDate(yesterday.getDate() - 1);
+      return { from: yesterday.getTime(), to: today };
+    }
+    case "week":
+      return { from: now - 7 * 24 * 60 * 60_000, to: now };
+  }
 }
 
 // ── The tables ─────────────────────────────────────────────────────────────────────────────
@@ -211,5 +236,15 @@ describe("auditTime wasm dual-run", () => {
     for (const query of QUERIES) {
       expect(parseRangeQuery(query)).toEqual(parseRangeQueryO(query));
     }
+  });
+
+  it("presetRange matches the oracle over every preset and moment", () => {
+    const presets: AuditPreset[] = ["hour", "today", "yesterday", "week"];
+    for (const preset of presets) {
+      for (const moment of MOMENTS) {
+        expect(presetRange(preset, moment)).toEqual(presetRangeO(preset, moment));
+      }
+    }
+    expect(() => presetRange("bogus" as AuditPreset, BASE)).toThrow(RangeError);
   });
 });

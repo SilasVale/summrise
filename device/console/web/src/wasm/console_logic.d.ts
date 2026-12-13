@@ -99,6 +99,14 @@ export function audit_clock_input_json(fields_json: string): string;
 export function audit_parse_range_query_json(from_json: string, to_json: string): string;
 
 /**
+ * The range a preset names at `now`, or `null` for a preset the Time control does not offer.
+ * The two local day starts are the shell's (`Date`'s local calendar is the platform's); which
+ * window each preset draws from them and from `now` is decided here: `hour` and `week` are
+ * rolling instants, `today` and `yesterday` are the calendar days the shell bounded.
+ */
+export function audit_preset_range_json(preset: string, now: number, today_start: number, yesterday_start: number): string;
+
+/**
  * The query part of an Activity range fragment: exact milliseconds, truncated.
  */
 export function audit_range_query_json(from: number, to: number): string;
@@ -711,6 +719,7 @@ export interface InitOutput {
     readonly api_query_json: (a: number, b: number) => [number, number];
     readonly audit_clock_input_json: (a: number, b: number) => [number, number];
     readonly audit_parse_range_query_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly audit_preset_range_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly audit_range_query_json: (a: number, b: number) => [number, number];
     readonly audit_range_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly audit_range_text_json: (a: number, b: number, c: number, d: number) => [number, number];
