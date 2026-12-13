@@ -448,39 +448,6 @@ impl ChannelRegistry {
         }
     }
 
-    /// Record which workspace owns a device's channel before any follow is served.
-    ///
-    /// Task 8 calls this with the owner resolved from `DeviceRegistry::get_for` at connect time;
-    /// until then the legacy open path records this store's local sentinel instead. The map is
-    /// small, in-process, and never serialized.
-    // Task 8 wires the only production caller; until then the ownership tests exercise it.
-    pub(crate) fn admit_for(&self, device_id: &str, workspace: &WorkspaceId) {
-        lock(&self.state.owners).insert(device_id.to_owned(), *workspace);
-    }
-
-    /// Record the version a device announced on its channel URL.
-    ///
-    /// The version is metadata the device volunteers; a device that sends none simply has none, which
-    /// the operator's list shows as unknown rather than guessing from the install.
-    pub(crate) fn announce_version(&self, device_id: &str, version: &str) {
-        lock(&self.announced.versions).insert(device_id.to_owned(), version.to_owned());
-    }
-
-    /// Record how the attempt before this channel ended.
-    pub(crate) fn announce_retry(&self, device_id: &str, note: RetryNote) {
-        lock(&self.announced.retries).insert(device_id.to_owned(), note);
-    }
-
-    /// Record the name the device announced on its channel URL, when the registry has none.
-    pub(crate) fn announce_name(&self, device_id: &str, name: &str) {
-        lock(&self.announced.names).insert(device_id.to_owned(), name.to_owned());
-    }
-
-    /// Record the capabilities a device announced in its host frame.
-    pub(crate) fn announce_caps(&self, device_id: &str, caps: Vec<String>) {
-        lock(&self.announced.caps).insert(device_id.to_owned(), caps);
-    }
-
     /// The service names the device's live channel registered in `workspace`, sorted.
     ///
     /// Empty when the channel is not online: a socket silent past [`PRESENCE_WINDOW`] is not
