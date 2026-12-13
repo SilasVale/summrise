@@ -7204,6 +7204,151 @@ pub fn audit_source_sentence_json(
     Some(format!("{file_sentence} This window: {span}."))
 }
 
+// ── Session revision cache decisions (the pure decisions of sessionRevCache.ts) ──────────────
+//
+// The additive `sinceRev` request field, the delta merge by session id and the reading of one
+// list answer (full list, delta, or a miss that needs a full read) are decided here. The
+// transport stays in the TypeScript shell: `loadSessionList` there only awaits the reads in
+// sequence and throws when the second answer is still a miss. Revisions are JS safe integers
+// (`Number.isSafeInteger`): a fractional, unsafe, or non-number revision pairs with nothing.
+
+/// Whether a JSON value is a JS safe integer.
+fn session_rev_is_safe(value: &Value) -> bool {
+    value.as_f64().is_some_and(|number| {
+        number.is_finite() && number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0
+    })
+}
+
+/// A row's session id; a row the wire sent without a string id groups under the empty id, as
+/// the page's typed rows never do.
+fn session_row_id(row: &Value) -> &str {
+    row.get("id").and_then(Value::as_str).unwrap_or("")
+}
+
+/// The additive request field: `{sinceRev}` once this client has a safe revision to name.
+#[wasm_bindgen]
+pub fn session_list_args_json(cache_json: &str) -> String {
+    let cache: Value = serde_json::from_str(cache_json).unwrap_or(Value::Null);
+    match cache.get("rev") {
+        Some(rev) if session_rev_is_safe(rev) => {
+            to_json_string(&json!({ "sinceRev": rev.clone() }))
+        }
+        _ => "{}".to_string(),
+    }
+}
+
+/// Merge a delta into the cached list, by session id, preserving the cached order: an updated
+/// row replaces its cached copy in place (the delta's last copy of an id is the update), a new
+/// row is appended in delta order (each arrival of a new id appends), removed ids are dropped.
+/// `None` when the delta cannot be paired with the base revision.
+fn session_merge_delta_value(base: &Value, delta: &Value) -> Option<Value> {
+    if !session_rev_is_safe(base.get("rev")?)
+        || !session_rev_is_safe(delta.get("rev")?)
+    {
+        return None;
+    }
+    let base_items = base.get("items")?.as_array()?;
+    let delta_items = delta.get("items")?.as_array()?;
+    let removed_values = delta.get("removed")?.as_array()?;
+    let removed: std::collections::HashSet<&str> = removed_values
+        .iter()
+        .map(|value| value.as_str().unwrap_or(""))
+        .collect();
+    let cached_ids: std::collections::HashSet<&str> =
+        base_items.iter().map(|row| session_row_id(row)).collect();
+    // The delta's updates by id, last copy winning, consumed as the cached rows are walked.
+    let mut changed: std::collections::HashMap<&str, &Value> = std::collections::HashMap::new();
+    for row in delta_items {
+        changed.insert(session_row_id(row), row);
+    }
+    let mut items: Vec<Value> = Vec::new();
+    for row in base_items {
+        let id = session_row_id(row);
+        if removed.contains(id) {
+            continue;
+        }
+        items.push(changed.remove(id).unwrap_or(row).clone());
+    }
+    for row in delta_items {
+        let id = session_row_id(row);
+        if removed.contains(id) {
+            continue;
+        }
+        if !cached_ids.contains(id) || changed.contains_key(id) {
+            items.push(row.clone());
+        }
+        changed.remove(id);
+    }
+    Some(json!({ "rev": delta.get("rev")?, "items": items }))
+}
+
+/// Merge one delta answer into a cache, as JSON text, or nothing when it cannot be paired.
+#[wasm_bindgen]
+pub fn session_merge_delta_json(base_json: &str, delta_json: &str) -> Option<String> {
+    let base: Value = serde_json::from_str(base_json).unwrap_or(Value::Null);
+    let delta: Value = serde_json::from_str(delta_json).unwrap_or(Value::Null);
+    session_merge_delta_value(&base, &delta).map(|merged| to_json_string(&merged))
+}
+
+/// The rows an answer carries: itself when it is the bare array, its `items` when it is an
+/// object with one, else nothing.
+fn session_rows_of(answer: &Value) -> Option<Vec<Value>> {
+    match answer {
+        Value::Array(rows) => Some(rows.clone()),
+        Value::Object(_) => answer
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned(),
+        _ => None,
+    }
+}
+
+/// Read one answer against a cache: the interpreted `{cache, refetch}` as a JSON value.
+///
+/// A stale answer, or one carrying no rows, is a miss against the cache as it stood (or an
+/// empty list when there was none). A delta-shaped answer (an array `removed` beside a numeric
+/// `rev` — safe or not, that pairing is the merge's to judge) merges or misses likewise. Any
+/// other rowed answer is a full list: its revision is kept only when it is a safe integer.
+fn session_interpret_value(cache: Option<&Value>, answer: &Value) -> Value {
+    let cached = cache
+        .cloned()
+        .unwrap_or_else(|| json!({ "items": [] }));
+    let miss = |cached: Value| json!({ "cache": cached, "refetch": true });
+    if matches!(answer.get("stale"), Some(Value::Bool(true))) {
+        return miss(cached);
+    }
+    let Some(rows) = session_rows_of(answer) else {
+        return miss(cached);
+    };
+    let is_delta = answer
+        .get("removed")
+        .and_then(Value::as_array)
+        .is_some()
+        && answer.get("rev").and_then(Value::as_f64).is_some();
+    if is_delta {
+        return match session_merge_delta_value(&cached, answer) {
+            Some(merged) => json!({ "cache": merged, "refetch": false }),
+            None => miss(cached),
+        };
+    }
+    let cache = match answer.get("rev") {
+        Some(rev) if session_rev_is_safe(rev) => {
+            json!({ "rev": rev.clone(), "items": rows })
+        }
+        _ => json!({ "items": rows }),
+    };
+    json!({ "cache": cache, "refetch": false })
+}
+
+/// One list answer interpreted against a cache (or none), as `{cache, refetch}` JSON text.
+#[wasm_bindgen]
+pub fn session_list_interpret_json(cache_json: &str, answer_json: &str) -> String {
+    let cache: Value = serde_json::from_str(cache_json).unwrap_or(Value::Null);
+    let answer: Value = serde_json::from_str(answer_json).unwrap_or(Value::Null);
+    let cache_ref = if cache.is_null() { None } else { Some(&cache) };
+    to_json_string(&session_interpret_value(cache_ref, &answer))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11596,5 +11741,156 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(audit_bytes_label(1024.0), "1.0 KiB");
         assert_eq!(audit_bytes_label(1536.0), "1.5 KiB");
         assert_eq!(audit_bytes_label(8_808_038.0), "8.4 MiB");
+    }
+
+    fn session_args(cache_json: &str) -> Value {
+        serde_json::from_str(&session_list_args_json(cache_json)).unwrap()
+    }
+
+    fn session_merged(base_json: &str, delta_json: &str) -> Option<Value> {
+        session_merge_delta_json(base_json, delta_json)
+            .map(|text| serde_json::from_str(&text).unwrap())
+    }
+
+    fn session_interpret(cache_json: &str, answer_json: &str) -> Value {
+        serde_json::from_str(&session_list_interpret_json(cache_json, answer_json)).unwrap()
+    }
+
+    #[test]
+    fn session_list_args_names_only_a_safe_revision() {
+        assert_eq!(session_args("null"), json!({}));
+        assert_eq!(session_args(r#"{"items":[]}"#), json!({}));
+        assert_eq!(session_args(r#"{"rev":42,"items":[]}"#), json!({ "sinceRev": 42 }));
+        assert_eq!(session_args(r#"{"rev":0,"items":[]}"#), json!({ "sinceRev": 0 }));
+        assert_eq!(session_args(r#"{"rev":-7,"items":[]}"#), json!({ "sinceRev": -7 }));
+        assert_eq!(
+            session_args(r#"{"rev":9007199254740991,"items":[]}"#),
+            json!({ "sinceRev": 9007199254740991_u64 })
+        );
+        // Beyond the safe range, fractional, or not a number: no revision is named.
+        for cache in [
+            r#"{"rev":9007199254740992,"items":[]}"#,
+            r#"{"rev":1.5,"items":[]}"#,
+            r#"{"rev":"42","items":[]}"#,
+            r#"{"rev":null,"items":[]}"#,
+            r#"{"rev":true,"items":[]}"#,
+        ] {
+            assert_eq!(session_args(cache), json!({}), "{cache}");
+        }
+    }
+
+    #[test]
+    fn session_merge_delta_updates_appends_and_removes_by_id() {
+        let base = r#"{"rev":10,"items":[{"id":"c","started_at_ms":300},{"id":"a","started_at_ms":100},{"id":"b","started_at_ms":200}]}"#;
+        let delta = r#"{"rev":11,"items":[{"id":"b","started_at_ms":900},{"id":"d","started_at_ms":400}],"removed":["a"]}"#;
+        let merged = session_merged(base, delta).unwrap();
+        assert_eq!(merged["rev"], json!(11));
+        assert_eq!(merged["items"], json!([
+            {"id":"c","started_at_ms":300},
+            {"id":"b","started_at_ms":900},
+            {"id":"d","started_at_ms":400}
+        ]));
+        // An empty delta keeps the cached rows and takes the new revision.
+        let kept = session_merged(base, r#"{"rev":12,"items":[],"removed":[]}"#).unwrap();
+        assert_eq!(kept["rev"], json!(12));
+        assert_eq!(kept["items"].as_array().unwrap().len(), 3);
+        // Removal beats an update of the same id, in either walk.
+        let removed_update = session_merged(
+            base,
+            r#"{"rev":11,"items":[{"id":"b","started_at_ms":900}],"removed":["b"]}"#,
+        )
+        .unwrap();
+        let ids: Vec<&str> = removed_update["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["c", "a"]);
+    }
+
+    #[test]
+    fn session_merge_delta_pairs_its_duplicates_the_way_the_page_did() {
+        // The delta's last copy of a cached id is the update that lands in place.
+        let base = r#"{"rev":1,"items":[{"id":"a","v":1}]}"#;
+        let delta = r#"{"rev":2,"items":[{"id":"a","v":2},{"id":"a","v":3}],"removed":[]}"#;
+        let merged = session_merged(base, delta).unwrap();
+        assert_eq!(merged["items"], json!([{"id":"a","v":3}]));
+        // A new id arriving twice in the delta appends twice, in delta order.
+        let both_new = session_merged(
+            base,
+            r#"{"rev":2,"items":[{"id":"n","v":1},{"id":"n","v":2}],"removed":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(both_new["items"], json!([
+            {"id":"a","v":1},
+            {"id":"n","v":1},
+            {"id":"n","v":2}
+        ]));
+        // A cached id listed twice is walked twice, the update consumed by the first walk.
+        let base_dup = r#"{"rev":1,"items":[{"id":"a","v":1},{"id":"a","v":9}]}"#;
+        let walked = session_merged(base_dup, delta).unwrap();
+        assert_eq!(walked["items"], json!([{"id":"a","v":3},{"id":"a","v":9}]));
+    }
+
+    #[test]
+    fn session_merge_delta_refuses_what_it_cannot_pair() {
+        let base = r#"{"rev":10,"items":[]}"#;
+        for (base_json, delta_json) in [
+            (r#"{"items":[]}"#, r#"{"rev":11,"items":[],"removed":[]}"#),
+            (r#"{"rev":1.5,"items":[]}"#, r#"{"rev":11,"items":[],"removed":[]}"#),
+            (r#"{"rev":"10","items":[]}"#, r#"{"rev":11,"items":[],"removed":[]}"#),
+            (base, r#"{"rev":9007199254740992,"items":[],"removed":[]}"#),
+            (base, r#"{"rev":11,"items":{},"removed":[]}"#),
+            (base, r#"{"rev":11,"items":[],"removed":"a"}"#),
+            (base, r#"{"rev":11,"items":[]}"#),
+            ("null", r#"{"rev":11,"items":[],"removed":[]}"#),
+        ] {
+            assert_eq!(session_merged(base_json, delta_json), None, "{base_json} {delta_json}");
+        }
+    }
+
+    #[test]
+    fn session_list_interpret_reads_full_delta_and_miss_answers() {
+        let cache = r#"{"rev":10,"items":[{"id":"a"}]}"#;
+        // A stale answer is a miss against the cache as it stood, rows or not.
+        for answer in [r#"{"stale":true,"rev":"10"}"#, r#"{"stale":true,"items":[{"id":"z"}]}"#] {
+            let read = session_interpret(cache, answer);
+            assert_eq!(read["refetch"], json!(true), "{answer}");
+            assert_eq!(read["cache"], serde_json::from_str::<Value>(cache).unwrap());
+        }
+        // No rows of any shape is a miss; with no cache the miss cache is the empty list.
+        for answer in ["42", r#""text""#, "null", r#"{"rev":11}"#] {
+            assert_eq!(session_interpret(cache, answer)["refetch"], json!(true), "{answer}");
+            assert_eq!(
+                session_interpret("null", answer)["cache"],
+                json!({ "items": [] }),
+                "{answer}"
+            );
+        }
+        // A bare array is a full list with no revision to keep.
+        let bare = session_interpret(cache, r#"[{"id":"a"},{"id":"b"}]"#);
+        assert_eq!(bare["refetch"], json!(false));
+        assert_eq!(bare["cache"], json!({ "items": [{"id":"a"},{"id":"b"}] }));
+        // A full object list keeps its revision only when it is a safe integer.
+        let full = session_interpret(cache, r#"{"items":[{"id":"a"}],"rev":11}"#);
+        assert_eq!(full["cache"], json!({ "rev": 11, "items": [{"id":"a"}] }));
+        let fractional = session_interpret(cache, r#"{"items":[{"id":"a"}],"rev":1.5}"#);
+        assert_eq!(fractional["cache"], json!({ "items": [{"id":"a"}] }));
+        // A delta merges against a paired cache...
+        let delta = r#"{"rev":11,"items":[{"id":"b"}],"removed":["a"]}"#;
+        let merged = session_interpret(cache, delta);
+        assert_eq!(merged["refetch"], json!(false));
+        assert_eq!(merged["cache"], json!({ "rev": 11, "items": [{"id":"b"}] }));
+        // ...and misses against a cache with no revision to pair with: the old cache stands.
+        let unpaired = session_interpret(r#"{"items":[{"id":"a"}]}"#, delta);
+        assert_eq!(unpaired["refetch"], json!(true));
+        assert_eq!(unpaired["cache"], json!({ "items": [{"id":"a"}] }));
+        let nocache = session_interpret("null", delta);
+        assert_eq!(nocache["refetch"], json!(true));
+        assert_eq!(nocache["cache"], json!({ "items": [] }));
+        // A fractional-rev delta is still delta-shaped, so it misses rather than replacing.
+        let fractional_delta = session_interpret(cache, r#"{"rev":1.5,"items":[{"id":"b"}],"removed":[]}"#);
+        assert_eq!(fractional_delta["refetch"], json!(true));
     }
 }
