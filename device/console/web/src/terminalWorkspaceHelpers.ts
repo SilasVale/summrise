@@ -1,0 +1,318 @@
+import { ToolError } from "./terminal";
+import { message } from "./format";
+
+/**
+ * Whether the empty session list may be polled right now.
+ *
+ * The poll is a call the console makes on its own behalf; it is marked `poll` and leaves the audit
+ * and the live stream alone, so it runs only when all four facts hold: the Terminal page is the one in front (the workspace
+ * stays mounted on every other page), the document itself is not hidden (a background tab is a poll
+ * with no reader), the machine is reachable, and the list is empty (a session's own tab probe is what
+ * notices one closing). Named as a value so the rule can be tested without a rendered page.
+ */
+export function shouldPollSessions(state: {
+  visible: boolean;
+  documentVisible: boolean;
+  offline: boolean;
+  sessions: number;
+}): boolean {
+  return state.visible && state.documentVisible && !state.offline && state.sessions === 0;
+}
+
+/** Whether the document is in front; a document that cannot answer is treated as visible. */
+export function documentIsVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
+/**
+ * Whether a refused `terminal.read` is a device from before one of its optional fields.
+ *
+ * The field is named outright by some devices and rejected as an unknown argument or against an
+ * older input schema by others; both mean the same thing, and both earn the one retry that drops
+ * the field for the rest of the grant.
+ */
+export function refusesField(cause: unknown, field: "wait_ms" | "limit"): boolean {
+  return (
+    cause instanceof ToolError &&
+    (cause.message.includes(field) ||
+      /unknown field|unknown argument|additional propert|input schema/i.test(cause.message))
+  );
+}
+
+/**
+ * One `terminal.read` answer.
+ *
+ * `alive` and the two end facts are absent on an older device. That is not a dead tab: only an
+ * explicit `alive: false` marks one ended, because a device that never sends the field is telling
+ * the client nothing, not that the session is gone.
+ */
+export type ReadAnswer = {
+  data?: string;
+  cursor?: number;
+  alive?: boolean;
+  exit_code?: number | null;
+  signal?: string | null;
+};
+
+/** The sentence a tab shows once its session ended, naming only what the device reported. */
+export function endedSentence(read: Pick<ReadAnswer, "exit_code" | "signal">): string {
+  const tail = " The output above is what it printed.";
+  if (typeof read.exit_code === "number") {
+    return `The session ended with exit code ${read.exit_code}.${tail}`;
+  }
+  if (typeof read.signal === "string" && read.signal !== "") {
+    return `The session ended on signal ${read.signal}.${tail}`;
+  }
+  return `The session ended.${tail}`;
+}
+
+/** The three kinds `terminal.create` accepts, and the shape of the form each one needs. */
+export type ConnectKind = "pty" | "ssh" | "serial";
+
+/**
+ * What the connect dialog holds while it is open.
+ *
+ * The password and the key path live here and nowhere else: they are put into one `terminal.create`
+ * call and dropped when the dialog closes. Nothing about this draft is persisted — not a preset, not
+ * `localStorage`, not the URL.
+ */
+export type ConnectDraft = {
+  kind: ConnectKind;
+  host: string;
+  port: string;
+  user: string;
+  /** Exactly one credential is sent for SSH; this is which one the operator is filling in. */
+  auth: "password" | "key";
+  password: string;
+  key_path: string;
+  port_path: string;
+  baud: string;
+  parity: "none" | "odd" | "even";
+  data_bits: "5" | "6" | "7" | "8";
+  stop_bits: "1" | "2";
+};
+
+export type Connect = {
+  draft: ConnectDraft;
+  /** The preset this dialog was opened from, when there was one; it names the tab. */
+  name: string | null;
+  error: string | null;
+  busy: boolean;
+};
+
+export const NEW_CONNECT: ConnectDraft = {
+  kind: "pty",
+  host: "",
+  port: "22",
+  user: "",
+  auth: "password",
+  password: "",
+  key_path: "",
+  port_path: "",
+  baud: "115200",
+  parity: "none",
+  data_bits: "8",
+  stop_bits: "1"
+};
+
+/** A preset's own form: the connection's shape, never a credential. */
+export type Preset = {
+  name: string;
+  kind: ConnectKind;
+  host: string;
+  port: string;
+  user: string;
+  port_path: string;
+  baud: string;
+};
+
+export const NEW_PRESET: Preset = { name: "", kind: "pty", host: "", port: "22", user: "", port_path: "", baud: "115200" };
+
+/** A design token as the page computed it; the fallback only runs where the sheet is absent (jsdom). */
+function token(name: string, fallback: string): string {
+  if (typeof document === "undefined") return fallback;
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value === "" ? fallback : value;
+}
+
+/**
+ * The xterm theme IS the page's palette, not a second one.
+ *
+ * The canvas is the page's sheet (`--term-canvas`) and the ink is the page's ink; the ANSI colours
+ * are the canonical --term-* tokens (device/ui). There is one palette, so nothing here asks the OS
+ * for a scheme. The old theme painted a black canvas in both themes, which is the
+ * black-terminal-on-a-white-page defect the canonical palette's header records.
+ */
+export function terminalTheme() {
+  const canvas = token("--term-canvas", "#ffffff");
+  const ink = token("--ink", "#1d1c1a");
+  return {
+    background: canvas,
+    foreground: ink,
+    cursor: token("--accent", "#b4451f"),
+    cursorAccent: canvas,
+    selectionBackground: token("--term-selection", "rgba(180,69,31,.18)"),
+    black: token("--term-black", "#1d1d1f"),
+    red: token("--term-red", "#b3261e"),
+    green: token("--term-green", "#1d7a3c"),
+    yellow: token("--term-yellow", "#a8620a"),
+    blue: token("--term-blue", "#1f5fbf"),
+    magenta: token("--term-magenta", "#8a3ffc"),
+    cyan: token("--term-cyan", "#0e7490"),
+    white: token("--term-white", "#44403c"),
+    brightBlack: token("--ink-muted", "#6f6a61"),
+    brightRed: token("--term-red", "#b3261e"),
+    brightGreen: token("--term-green", "#1d7a3c"),
+    brightYellow: token("--term-yellow", "#a8620a"),
+    brightBlue: token("--term-blue", "#1f5fbf"),
+    brightMagenta: token("--term-magenta", "#8a3ffc"),
+    brightCyan: token("--term-cyan", "#0e7490"),
+    brightWhite: ink
+  };
+}
+
+/**
+ * How a match reads on the terminal: the page's selection wash for every match, the accent for the
+ * one the search is on. The addon draws nothing without this object — a search would select a line
+ * and `clearDecorations()` would have nothing to clear — so the two requirements travel together.
+ */
+export function searchDecorations() {
+  return {
+    matchBackground: token("--term-selection", "rgba(180,69,31,.18)"),
+    matchBorder: token("--accent", "#b4451f"),
+    matchOverviewRuler: token("--accent", "#b4451f"),
+    activeMatchBackground: token("--accent-soft", "#f6e5d8"),
+    activeMatchBorder: token("--accent", "#b4451f"),
+    activeMatchColorOverviewRuler: token("--accent", "#b4451f")
+  };
+}
+
+/** A session id as a file stem: ids are usually safe, but a name from the device is still its data. */
+export function safeSession(session: string): string {
+  return session.replace(/[^A-Za-z0-9._-]+/g, "_") || "session";
+}
+
+/**
+ * The tail of a session id, short enough for a tab: "session-3" -> "3", "t1" -> "1".
+ *
+ * A tab's label is console-local ("pty · 12m"), so with two shells open the strip alone cannot say
+ * which device session a tab belongs to; the Sessions list speaks in ids. This is the bridge between
+ * them.
+ */
+export function shortSession(session: string): string {
+  const digits = /(\d+)$/.exec(session);
+  if (digits) return digits[1];
+  return session.slice(-4);
+}
+
+/**
+ * The sentence a refused call deserves, or `null` when the failure was not a refusal.
+ *
+ * The console checks the operator's session before the frame leaves (HTTP 403 with a code), and the
+ * device checks the same session again (a JSON-RPC error, code -32001 or -32002). Both are named here
+ * so a page never has to match English to know which of the three failures it is. **THE OPERATOR
+ * SIGNS NO GRANT FOR A WORKSPACE PAGE**: the remedy is a fresh console session, never a form.
+ */
+export function sessionRefusal(cause: unknown): string | null {
+  if (!(cause instanceof ToolError)) return null;
+  if (cause.status === 403) {
+    switch (cause.message) {
+      case "grant_expired":
+        return "The console session expired before the call reached the machine. Reload and sign in again.";
+      case "invalid_grant_signature":
+        return "The console refused this session's signature. Reload and sign in again.";
+      case "grant_device_mismatch":
+        return "This session is for another machine. Pick the machine again.";
+      case "tool not permitted by grant":
+        return "This console session does not cover this tool.";
+      default:
+        return `The console refused this call: ${cause.message}. Reload and sign in again.`;
+    }
+  }
+  if (cause.code === -32001) {
+    return `The machine refused this call: ${cause.message}.`;
+  }
+  if (cause.code === -32002) {
+    return `This session does not consent to destructive calls: ${cause.message}. Nothing ran.`;
+  }
+  return null;
+}
+
+/** A failure that is the link, not the permission and not the session. */
+export function unreachableSentence(cause: unknown): string {
+  if (cause instanceof ToolError && cause.status === 401) {
+    return "The console's sign-in expired, so the call did not reach the machine. Reload and sign in again.";
+  }
+  if (cause instanceof ToolError && cause.status === 404) {
+    return "The console no longer has this machine: it was removed from the fleet.";
+  }
+  return `The machine is unreachable: ${message(cause)}. The tab keeps its output and resumes when the machine answers again.`;
+}
+
+/**
+ * The sentence a failed `terminal.*` call deserves, whichever call asked: the refusal when the
+ * console or the machine refused this session, and the link's own sentence otherwise. One mapping
+ * for every call site, so the sessions list and a tab never describe the same failure two ways.
+ */
+export function terminalFault(cause: unknown): string {
+  return sessionRefusal(cause) ?? unreachableSentence(cause);
+}
+
+/**
+ * The arguments one dialog draft implies.
+ *
+ * The device's `terminal.create` has `additionalProperties: false` and refuses a field another kind
+ * owns by name (`kind ssh takes host, port, user, auth …`), so each kind sends only its own fields:
+ * pty nothing, ssh the four connection fields plus one `auth`, serial the port path and its framing.
+ */
+export function connectArguments(draft: ConnectDraft): { args: Record<string, unknown> } | { error: string } {
+  if (draft.kind === "ssh") {
+    const host = draft.host.trim();
+    const user = draft.user.trim();
+    const port = Number(draft.port.trim());
+    if (!host) return { error: "An SSH session needs a host." };
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { error: "The port must be a whole number from 1 to 65535 (22 is the SSH default)." };
+    }
+    if (!user) return { error: "An SSH session needs a user." };
+    if (draft.auth === "password") {
+      if (draft.password === "") return { error: "Type the password, or choose a key path instead." };
+      return {
+        args: { kind: "ssh", host, port, user, auth: { kind: "password", password: draft.password } }
+      };
+    }
+    const path = draft.key_path.trim();
+    if (!path) return { error: "Enter the absolute path to the private key on the machine, or choose a password." };
+    if (!isAbsolutePath(path)) {
+      return {
+        error:
+          "The machine needs an absolute key path, e.g. /home/operator/.ssh/id_ed25519 or C:\Users\operator\.ssh\id_ed25519."
+      };
+    }
+    return { args: { kind: "ssh", host, port, user, auth: { kind: "key", path } } };
+  }
+  if (draft.kind === "serial") {
+    const port = draft.port_path.trim();
+    if (!port) return { error: "A serial session needs the port path, e.g. COM3 or /dev/ttyUSB0." };
+    const baud = Number(draft.baud.trim());
+    if (!Number.isInteger(baud) || baud < 1 || baud > 4_000_000) {
+      return { error: "The baud rate must be a whole number from 1 to 4000000." };
+    }
+    return {
+      args: {
+        kind: "serial",
+        port,
+        baud,
+        parity: draft.parity,
+        data_bits: Number(draft.data_bits),
+        stop_bits: Number(draft.stop_bits)
+      }
+    };
+  }
+  return { args: { kind: "pty" } };
+}
+
+/** The device reads its keys from its own filesystem, so a relative path is a refusal, not a lookup. */
+function isAbsolutePath(text: string): boolean {
+  return text.startsWith("/") || /^[A-Za-z]:[\\/]/.test(text) || text.startsWith("\\\\");
+}
