@@ -1,15 +1,23 @@
-//! The request extractors: who the console believes is asking, as axum arguments, and the
-//! C1 assertion mint behind the caller they verify.
+//! The operator identities every authenticated route extracts: who is asking
+//! ([`Operator`]), the authenticated session ([`OperatorSession`]) and the C1 mint's
+//! verified caller ([`MintCaller`]), plus the mint handler behind that caller.
 //!
-//! Split from `http.rs` as one contiguous section: the `Operator` identity and its audit
-//! label, the `OperatorSession` gate every operator route asks, the `MintCaller` extractor
-//! (one authority per request: a C1 credential, a permanent token, or a session), and
-//! `POST /principal/assertion`. The parent re-exports the identity types so every route
-//! module keeps naming them through `super::*`; the fields are `pub(super)` because the
-//! siblings in `http` construct and read them, and `mint_assertion` is `pub(super)`
-//! because the router in `http/console.rs` mounts it.
+//! Split from `http.rs` as the contiguous extractor block: the identity types, the one label
+//! derivation the audit uses, and the two `FromRequestParts` implementations that authenticate
+//! before a handler's body is read. `mint_assertion` is `pub(super)` because the router in
+//! `http/console.rs` mounts it.
 
-use super::*;
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, MatchedPath, State};
+use axum::http::StatusCode;
+use axum::Json;
+
+use super::mcp_wire::{live_token, TokenRefusal};
+use super::{ApiError, AppState};
+use crate::assertion::{self, DeviceScope, MintRequest};
+use crate::workspace::{Principal, PrincipalId, Role};
+use summrise_protocol::AssertionEnvelope;
 
 /// Who the console believes is asking: a session, or an Access identity.
 pub(crate) struct Operator {
@@ -19,10 +27,10 @@ pub(crate) struct Operator {
     pub(crate) via: &'static str,
     /// The role the verified identity acts with: the session's stored role, or admin for the
     /// edge/proxy identities that are the operator itself.
-    pub(super) role: Role,
+    pub(crate) role: Role,
     /// The member behind the identity: a session's stored principal, or the owner for an edge
     /// identity that is the operator itself.
-    pub(super) principal: PrincipalId,
+    pub(crate) principal: PrincipalId,
 }
 
 impl Operator {
@@ -31,7 +39,7 @@ impl Operator {
     /// It is built from the verified identity alone (`via` and, for Access or the trusted proxy,
     /// the identity that edge asserted), so no request header or body can choose it. The bound
     /// keeps an overlong email or login from growing the audit line without limit.
-    pub(super) fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         const MAX_CHARS: usize = 128;
         let label = match (self.via, self.email.as_deref()) {
             ("access", Some(email)) => format!("access:{email}"),
@@ -50,7 +58,7 @@ impl Operator {
 pub(crate) struct OperatorSession {
     /// The verified principal behind the credential: the workspace it belongs to and the role it
     /// acts with. Authentication happened in the extractor; a route that needs more asks this.
-    pub(super) principal: Principal,
+    pub(crate) principal: Principal,
 }
 
 #[axum::async_trait]
@@ -106,9 +114,9 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
 /// ceiling, its role claim the role, and its device scope the most the assertion may address. The
 /// two are never combined; one request presents one authority.
 pub(crate) struct MintCaller {
-    caller: assertion::Caller,
+    pub(super) caller: assertion::Caller,
     /// The credential the page presented, when it did; bound to the holder the mint names.
-    credential: Option<summrise_protocol::PrincipalCredential>,
+    pub(super) credential: Option<summrise_protocol::PrincipalCredential>,
 }
 
 #[axum::async_trait]
