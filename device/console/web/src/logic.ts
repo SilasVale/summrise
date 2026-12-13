@@ -36,6 +36,9 @@ import init, {
   ops_merge_events_json,
   ops_row_height_json,
   ops_short_id_json,
+  ops_clock_json,
+  ops_lease_text_json,
+  ops_zone_json,
   run_link_hash_json,
   run_parse_link_json,
   run_limitation_json,
@@ -981,6 +984,27 @@ export function runLimitationDecision(state: string): string {
 /** The whole fixed caveat a non-terminal state still carries, in one stable order. */
 export function runLimitDetailDecision(state: string): string {
   return run_limit_detail_json(state);
+}
+
+// ── Ops clock decisions (opsTime.ts) ─────────────────────────────────────────────────────────
+//
+// Rust decides the zone label, the padded clock spelling and the lease duration words. The
+// seam hands over only the platform facts: the local components and the getTimezoneOffset()
+// reading (DST edges included), which only the page's Date can give.
+
+/** Which zone an offset reading names: UTC only at exactly zero. */
+export function opsZoneDecision(offsetMinutes: number): string {
+  return ops_zone_json(offsetMinutes);
+}
+
+/** The local clock reading with its zone named, from components and offset the seam read. */
+export function opsClockDecision(hours: number, minutes: number, seconds: number, offsetMinutes: number): string {
+  return ops_clock_json(hours, minutes, seconds, offsetMinutes);
+}
+
+/** A lease as a duration: whole seconds read as seconds, everything else as milliseconds. */
+export function opsLeaseTextDecision(ms: number): string {
+  return ops_lease_text_json(ms);
 }
 
 /** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
