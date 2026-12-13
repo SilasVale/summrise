@@ -76,8 +76,8 @@ use crate::txns::TxnRegistry;
 
 mod serial;
 
+pub use serial::SerialTarget;
 use serial::*;
-pub use serial::{Parity, SerialTarget};
 
 /// How many sessions one device may have live at once.
 pub const MAX_SESSIONS: usize = 16;
@@ -2966,7 +2966,7 @@ pub async fn call(
         "terminal.create" => {
             let arguments: PtyCreateArgs = parse(arguments, tool)?;
             let kind = Kind::parse(&arguments.kind).map_err(|error| refused(tool, error))?;
-            let serial_port: String;
+            let mut serial_port = String::new();
             let target = match kind {
                 Kind::Pty => {
                     reject_serial_framing(&arguments, tool)?;
@@ -3017,44 +3017,7 @@ pub async fn call(
                     })
                 }
                 Kind::Serial => {
-                    if arguments.shell.is_some()
-                        || arguments.host.is_some()
-                        || arguments.user.is_some()
-                        || arguments.auth.is_some()
-                        || arguments.host_key.is_some()
-                    {
-                        return Err(ToolError::Arguments(format!(
-                            "{tool}: kind serial takes port and optional baud, parity, data_bits and stop_bits; shell, host, user, auth and host_key are for kind pty or ssh"
-                        )));
-                    }
-                    let port = match arguments.port.as_ref() {
-                        Some(PortArg::Serial(port)) if !port.is_empty() => port.clone(),
-                        Some(PortArg::Serial(_)) => {
-                            return Err(ToolError::Arguments(format!(
-                                "{tool}: kind serial needs a non-empty port path"
-                            )));
-                        }
-                        Some(PortArg::Ssh(_)) => {
-                            return Err(ToolError::Arguments(format!(
-                                "{tool}: kind serial names an OS port path as a string, not a TCP port number"
-                            )));
-                        }
-                        None => {
-                            return Err(ToolError::Arguments(format!(
-                                "{tool}: port is required when kind is serial; it names the OS port, e.g. COM3 or /dev/ttyUSB0"
-                            )));
-                        }
-                    };
-                    let parity = Parity::parse(arguments.parity.as_deref().unwrap_or("none"))
-                        .map_err(|error| refused(tool, error))?;
-                    serial_port = port;
-                    CreateTarget::Serial(SerialTarget {
-                        baud: arguments.baud.unwrap_or(DEFAULT_BAUD),
-                        parity,
-                        data_bits: arguments.data_bits.unwrap_or(DEFAULT_DATA_BITS),
-                        stop_bits: arguments.stop_bits.unwrap_or(DEFAULT_STOP_BITS),
-                        ..SerialTarget::new(&serial_port)
-                    })
+                    CreateTarget::Serial(serial_target(&arguments, tool, &mut serial_port)?)
                 }
             };
             let label = target.label();

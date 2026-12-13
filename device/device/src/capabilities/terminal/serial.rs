@@ -441,6 +441,55 @@ pub(super) fn reject_serial_framing(
     Ok(())
 }
 
+/// The serial arm of `terminal.create` argument parsing: refuse the pty/ssh-only fields, take
+/// the port path the caller named, and apply the framing defaults. `serial_port` is the
+/// caller's storage for the cloned path, which the returned target borrows.
+pub(super) fn serial_target<'a>(
+    arguments: &PtyCreateArgs,
+    tool: &str,
+    serial_port: &'a mut String,
+) -> Result<SerialTarget<'a>, ToolError> {
+    if arguments.shell.is_some()
+        || arguments.host.is_some()
+        || arguments.user.is_some()
+        || arguments.auth.is_some()
+        || arguments.host_key.is_some()
+    {
+        return Err(ToolError::Arguments(format!(
+            "{tool}: kind serial takes port and optional baud, parity, data_bits and stop_bits; shell, host, user, auth and host_key are for kind pty or ssh"
+        )));
+    }
+    let port = match arguments.port.as_ref() {
+        Some(PortArg::Serial(port)) if !port.is_empty() => port.clone(),
+        Some(PortArg::Serial(_)) => {
+            return Err(ToolError::Arguments(format!(
+                "{tool}: kind serial needs a non-empty port path"
+            )));
+        }
+        Some(PortArg::Ssh(_)) => {
+            return Err(ToolError::Arguments(format!(
+                "{tool}: kind serial names an OS port path as a string, not a TCP port number"
+            )));
+        }
+        None => {
+            return Err(ToolError::Arguments(format!(
+                "{tool}: port is required when kind is serial; it names the OS port, e.g. COM3 or /dev/ttyUSB0"
+            )));
+        }
+    };
+    let parity = Parity::parse(arguments.parity.as_deref().unwrap_or("none"))
+        .map_err(|error| refused(tool, error))?;
+    *serial_port = port;
+    let port: &'a str = serial_port;
+    Ok(SerialTarget {
+        baud: arguments.baud.unwrap_or(DEFAULT_BAUD),
+        parity,
+        data_bits: arguments.data_bits.unwrap_or(DEFAULT_DATA_BITS),
+        stop_bits: arguments.stop_bits.unwrap_or(DEFAULT_STOP_BITS),
+        ..SerialTarget::new(port)
+    })
+}
+
 /// The sentences an operator reads when a serial port will not open.
 ///
 /// The access refusal is the incident's: `chrome-headless-shell` held `COM4` and the console said
@@ -579,5 +628,80 @@ mod tests {
             "a permission error is the access refusal: {refusal:?}"
         );
         assert!(refusal.to_string().contains("browser.close"));
+    }
+
+    #[test]
+    fn serial_framing_the_build_does_not_support_is_refused_not_defaulted() {
+        // A typo in a wire format must not open a port with the default and corrupt every frame.
+        let target = SerialTarget {
+            data_bits: 9,
+            ..SerialTarget::new("/dev/null")
+        };
+        match validate_serial(&target) {
+            Err(PtyError::SerialConfig {
+                field,
+                value,
+                accepted,
+            }) => {
+                assert_eq!(field, "data_bits");
+                assert_eq!(value, "9");
+                assert!(accepted.contains('8'), "{accepted}");
+            }
+            other => panic!("data_bits 9 is a typed refusal, not {other:?}"),
+        }
+
+        let target = SerialTarget {
+            stop_bits: 3,
+            ..SerialTarget::new("/dev/null")
+        };
+        assert!(
+            matches!(
+                validate_serial(&target),
+                Err(PtyError::SerialConfig {
+                    field: "stop_bits",
+                    ..
+                })
+            ),
+            "stop bits 3 is refused"
+        );
+
+        let target = SerialTarget {
+            baud: 0,
+            ..SerialTarget::new("/dev/null")
+        };
+        assert!(
+            matches!(
+                validate_serial(&target),
+                Err(PtyError::SerialConfig { field: "baud", .. })
+            ),
+            "a zero baud rate is refused"
+        );
+
+        match Parity::parse("MARK") {
+            Err(PtyError::SerialConfig {
+                field,
+                value,
+                accepted,
+            }) => {
+                assert_eq!(field, "parity");
+                assert_eq!(value, "MARK", "the refusal keeps the value it was given");
+                assert!(
+                    accepted.contains("odd") && accepted.contains("none"),
+                    "{accepted}"
+                );
+            }
+            other => panic!("parity MARK is a typed refusal, not {other:?}"),
+        }
+        // The old agent's spelling is case-insensitive; the wire's lowercase form is accepted too.
+        assert_eq!(
+            Parity::parse("EVEN").expect("parity is case-insensitive"),
+            Parity::Even
+        );
+        assert_eq!(
+            Parity::parse("none").expect("no parity is the default"),
+            Parity::None
+        );
+
+        validate_serial(&SerialTarget::new("/dev/null")).expect("115200 8N1 is accepted");
     }
 }
