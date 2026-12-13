@@ -146,6 +146,10 @@ import init, {
   service_uri_sentence,
   fleet_contribution_json,
   merge_fleet_rows_json,
+  fleet_day_json,
+  fleet_day_note_json,
+  fleet_plan_json,
+  fleet_sentence_json,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -680,6 +684,67 @@ export function mergeFleetRowsDecision<T>(
 ): T[] {
   return json<T[]>(
     merge_fleet_rows_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)),
+  );
+}
+
+// ── Fleet plan/day decisions ────────────────────────────────────────────────────────────────
+//
+// The Rust side decides which machines a fleet window asks, the sum of their direct calls and
+// the note and sentence that say what the fan-out did not read; this seam hands it the page's
+// shapes as JSON. `fleetRecord.ts` keeps the public signatures, the types and the cap.
+
+/** A fleet window's machines, split by what the page can ask. */
+export interface FleetPlanData<T> {
+  asked: T[];
+  beyond: T[];
+  offline: T[];
+}
+
+/** The fleet's day, as the machines that answered counted it. */
+export interface FleetDayData {
+  calls: number;
+  failed: number;
+  more: boolean;
+  unread: number;
+}
+
+/** The machines a fleet window asks, the online ones beyond `cap`, and the offline ones. */
+export function fleetPlanDecision<T>(
+  devices: readonly T[],
+  cap: number,
+): FleetPlanData<T> {
+  return json<FleetPlanData<T>>(fleet_plan_json(JSON.stringify(devices), cap));
+}
+
+/** The fleet's day, or `null` when no machine answered at all. */
+export function fleetDayDecision<R, P>(
+  reads: readonly R[],
+  plan: P,
+): FleetDayData | null {
+  return json<FleetDayData | null>(
+    fleet_day_json(JSON.stringify(reads), JSON.stringify(plan)),
+  );
+}
+
+/** The header's note when the fleet's day is not the whole day, or `null` when it is. */
+export function fleetDayNoteDecision<R, P>(
+  reads: readonly R[],
+  plan: P,
+): string | null {
+  return json<string | null>(
+    fleet_day_note_json(JSON.stringify(reads), JSON.stringify(plan)),
+  );
+}
+
+/** The footer's fleet sentence, or `null` when there is nothing to say. */
+export function fleetSentenceDecision<R, P>(
+  reads: readonly R[],
+  plan: P,
+  contributed: number,
+  cap: number,
+): string | null {
+  return json<string | null>(
+    fleet_sentence_json(JSON.stringify(reads), JSON.stringify(plan), contributed, cap),
   );
 }
 
