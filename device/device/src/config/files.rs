@@ -10,9 +10,10 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use super::flags::reconcile_endpoints;
 use super::{
-    reconcile_endpoints, Config, ConfigError, CONSOLE_FILE, CONSOLE_PORT, ENTRY_FILE,
-    MESH_BROKERS_FLAG, MESH_BROKER_FLAG, MESH_RELAYS_FLAG, OLD_CONSOLE_PORT,
+    Config, ConfigError, CONSOLE_FILE, CONSOLE_PORT, ENTRY_FILE, MESH_BROKERS_FLAG,
+    MESH_BROKER_FLAG, MESH_RELAYS_FLAG, OLD_CONSOLE_PORT,
 };
 
 /// A console URL written before the 2026-11-04 move, in this build's port.

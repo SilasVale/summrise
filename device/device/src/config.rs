@@ -15,7 +15,6 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use summrise_release::Channel;
@@ -23,8 +22,14 @@ use summrise_release::Channel;
 use crate::entry::EntryConfig;
 
 mod files;
+mod flags;
 
 pub(crate) use files::{merge_mesh_delivery, MeshDelivery};
+
+use flags::{
+    parse_channel, parse_ip_addr, parse_port, parse_socket_addr, reconcile_endpoints, text_value,
+    Flag,
+};
 
 /// Port the app serves on when neither `--port` nor `SUMMRISE_PORT` is set. `7737` since 2026-11-04
 /// (the operator's fleet convention; `18080` before it).
@@ -550,202 +555,6 @@ impl Config {
                 .to_owned(),
         }
     }
-}
-
-/// The flags the app accepts, so an unknown argument can be refused by name.
-#[derive(Clone, Copy)]
-enum Flag {
-    Install,
-    Data,
-    Port,
-    TokenFile,
-    FilesRoot,
-    FilesSharedRoot,
-    ReleaseVersion,
-    ReleaseSha,
-    ReleaseChannel,
-    ConsoleUrl,
-    ConsoleToken,
-    MeshBroker,
-    MeshBrokers,
-    MeshRelay,
-    MeshRelays,
-    MeshStun,
-    MeshBrokerPin,
-    MeshBrokerPinNext,
-    MeshBrokerAllowInsecure,
-    EntryBind,
-    EntryCert,
-    EntryKey,
-    EntryHost,
-    EntryTrustedProxy,
-    EntryPageDir,
-    EntryControlPlane,
-}
-
-impl Flag {
-    fn parse(argument: &str) -> Option<Flag> {
-        match argument {
-            "--install" => Some(Flag::Install),
-            "--data" => Some(Flag::Data),
-            "--port" => Some(Flag::Port),
-            "--token-file" => Some(Flag::TokenFile),
-            "--files-root" => Some(Flag::FilesRoot),
-            "--files-shared-root" => Some(Flag::FilesSharedRoot),
-            "--release-version" => Some(Flag::ReleaseVersion),
-            "--release-sha" => Some(Flag::ReleaseSha),
-            "--release-channel" => Some(Flag::ReleaseChannel),
-            CONSOLE_URL_FLAG => Some(Flag::ConsoleUrl),
-            CONSOLE_TOKEN_FLAG => Some(Flag::ConsoleToken),
-            MESH_BROKER_FLAG => Some(Flag::MeshBroker),
-            MESH_BROKERS_FLAG => Some(Flag::MeshBrokers),
-            MESH_RELAY_FLAG => Some(Flag::MeshRelay),
-            MESH_RELAYS_FLAG => Some(Flag::MeshRelays),
-            MESH_STUN_FLAG => Some(Flag::MeshStun),
-            MESH_BROKER_PIN_FLAG => Some(Flag::MeshBrokerPin),
-            MESH_BROKER_PIN_NEXT_FLAG => Some(Flag::MeshBrokerPinNext),
-            MESH_BROKER_ALLOW_INSECURE_FLAG => Some(Flag::MeshBrokerAllowInsecure),
-            ENTRY_BIND_FLAG => Some(Flag::EntryBind),
-            ENTRY_CERT_FLAG => Some(Flag::EntryCert),
-            ENTRY_KEY_FLAG => Some(Flag::EntryKey),
-            ENTRY_HOST_FLAG => Some(Flag::EntryHost),
-            ENTRY_TRUSTED_PROXY_FLAG => Some(Flag::EntryTrustedProxy),
-            ENTRY_PAGE_DIR_FLAG => Some(Flag::EntryPageDir),
-            ENTRY_CONTROL_PLANE_FLAG => Some(Flag::EntryControlPlane),
-            _ => None,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Flag::Install => "--install",
-            Flag::Data => "--data",
-            Flag::Port => "--port",
-            Flag::TokenFile => "--token-file",
-            Flag::FilesRoot => "--files-root",
-            Flag::FilesSharedRoot => "--files-shared-root",
-            Flag::ReleaseVersion => "--release-version",
-            Flag::ReleaseSha => "--release-sha",
-            Flag::ReleaseChannel => "--release-channel",
-            Flag::ConsoleUrl => CONSOLE_URL_FLAG,
-            Flag::ConsoleToken => CONSOLE_TOKEN_FLAG,
-            Flag::MeshBroker => MESH_BROKER_FLAG,
-            Flag::MeshBrokers => MESH_BROKERS_FLAG,
-            Flag::MeshRelay => MESH_RELAY_FLAG,
-            Flag::MeshRelays => MESH_RELAYS_FLAG,
-            Flag::MeshStun => MESH_STUN_FLAG,
-            Flag::MeshBrokerPin => MESH_BROKER_PIN_FLAG,
-            Flag::MeshBrokerPinNext => MESH_BROKER_PIN_NEXT_FLAG,
-            Flag::MeshBrokerAllowInsecure => MESH_BROKER_ALLOW_INSECURE_FLAG,
-            Flag::EntryBind => ENTRY_BIND_FLAG,
-            Flag::EntryCert => ENTRY_CERT_FLAG,
-            Flag::EntryKey => ENTRY_KEY_FLAG,
-            Flag::EntryHost => ENTRY_HOST_FLAG,
-            Flag::EntryTrustedProxy => ENTRY_TRUSTED_PROXY_FLAG,
-            Flag::EntryPageDir => ENTRY_PAGE_DIR_FLAG,
-            Flag::EntryControlPlane => ENTRY_CONTROL_PLANE_FLAG,
-        }
-    }
-}
-
-/// Fold a legacy single-endpoint member and its list member into the list the
-/// mesh reads.
-///
-/// A legacy single endpoint is the one-element set: when both are present they
-/// must name exactly that one endpoint, because a binary that only knows the
-/// legacy member would otherwise talk to a different mesh than this one.
-pub(super) fn reconcile_endpoints(
-    legacy: Option<String>,
-    list: Option<String>,
-    list_option: &'static str,
-) -> Result<Option<String>, ConfigError> {
-    match (legacy, list) {
-        (Some(one), Some(many)) => {
-            let mut entries = many
-                .split(',')
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty());
-            if entries.next() != Some(one.trim()) || entries.next().is_some() {
-                return Err(ConfigError::Invalid {
-                    option: list_option,
-                    value: many,
-                    expected: "the same single endpoint as the legacy member, or no legacy member",
-                });
-            }
-            Ok(Some(many))
-        }
-        (Some(one), None) => Ok(Some(one)),
-        (None, Some(many)) => Ok(Some(many)),
-        (None, None) => Ok(None),
-    }
-}
-
-fn parse_port(value: &OsString) -> Result<u16, ConfigError> {
-    let text = value.to_str().ok_or_else(|| ConfigError::Invalid {
-        option: "--port",
-        value: value.to_string_lossy().into_owned(),
-        expected: "a number between 0 and 65535",
-    })?;
-    text.parse::<u16>().map_err(|_| ConfigError::Invalid {
-        option: "--port",
-        value: text.to_owned(),
-        expected: "a number between 0 and 65535",
-    })
-}
-
-fn parse_socket_addr(value: &OsString, option: &'static str) -> Result<SocketAddr, ConfigError> {
-    let text = value.to_str().ok_or_else(|| ConfigError::Invalid {
-        option,
-        value: value.to_string_lossy().into_owned(),
-        expected: "an address:port, like 0.0.0.0:7738",
-    })?;
-    text.parse::<SocketAddr>()
-        .map_err(|_| ConfigError::Invalid {
-            option,
-            value: text.to_owned(),
-            expected: "an address:port, like 0.0.0.0:7738",
-        })
-}
-
-fn parse_ip_addr(value: &OsString, option: &'static str) -> Result<IpAddr, ConfigError> {
-    let text = value.to_str().ok_or_else(|| ConfigError::Invalid {
-        option,
-        value: value.to_string_lossy().into_owned(),
-        expected: "an IP address",
-    })?;
-    text.parse::<IpAddr>().map_err(|_| ConfigError::Invalid {
-        option,
-        value: text.to_owned(),
-        expected: "an IP address",
-    })
-}
-
-fn text_value(value: &OsString, option: &'static str) -> Result<String, ConfigError> {
-    value
-        .to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| ConfigError::Invalid {
-            option,
-            value: value.to_string_lossy().into_owned(),
-            expected: "UTF-8 text",
-        })
-}
-
-/// Parse a release channel by the two names the signed sidecar may carry.
-///
-/// The channel is part of the signed release identity, so an unknown spelling is a configuration
-/// error naming the flag, not a value the document records and the update decision later trips on.
-fn parse_channel(value: &OsString) -> Result<Channel, ConfigError> {
-    let text = value.to_str().ok_or_else(|| ConfigError::Invalid {
-        option: "--release-channel",
-        value: value.to_string_lossy().into_owned(),
-        expected: "stable or canary",
-    })?;
-    text.parse::<Channel>().map_err(|_| ConfigError::Invalid {
-        option: "--release-channel",
-        value: text.to_owned(),
-        expected: "stable or canary",
-    })
 }
 
 #[cfg(test)]
