@@ -82,13 +82,7 @@ impl DeviceServer {
         // all carry the same transaction on their audit row and count as a refusal of it. A lookup
         // refuses nothing yet; the policy gate below decides.
         let (resolution, subject) = match self
-            .resolve_gate(
-                &call_audit,
-                &arguments,
-                &holder,
-                action.as_deref(),
-                subject,
-            )
+            .resolve_gate(&call_audit, &arguments, &holder, action.as_deref(), subject)
             .await
         {
             Ok(gated) => gated,
@@ -294,9 +288,7 @@ impl DeviceServer {
                         "row_kind": row_kind_name(RowKind::of_row(name, action, "call.started")),
                     }),
                 );
-                let seq = self
-                    .deny(audit, "deny", kind, None, None, subject)
-                    .await;
+                let seq = self.deny(audit, "deny", kind, None, None, subject).await;
                 Err((Err(CallFailure::Refused(message)), seq))
             }
         }
