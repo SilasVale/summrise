@@ -9,9 +9,11 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 mod service;
+mod session;
 mod update;
 
 pub use service::{LastVerdict, Service, ServiceState, VerdictOutcome};
+pub use session::{SessionKind, SessionRow, SessionState};
 pub use update::{
     RolledBackArtifact, Update, UpdateCheck, UpdateCheckTrigger, UpdateOutcome, UpdatePhase,
     MAX_ROLLED_BACK,
@@ -94,49 +96,6 @@ pub struct Baseline {
     pub sha256: String,
     /// The baseline binary's path in the generation the launcher boots.
     pub exe: String,
-}
-
-/// One session, as the telemetry document carries it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionRow {
-    /// The session's id.
-    pub id: String,
-    /// Which backend the session is attached to.
-    pub kind: SessionKind,
-    /// Where the session is in its state machine.
-    pub state: SessionState,
-}
-
-/// What a session is attached to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SessionKind {
-    /// A pseudo-terminal on this machine.
-    Pty,
-    /// An SSH connection.
-    Ssh,
-    /// A serial port.
-    Serial,
-}
-
-/// The five states a session may be in (design §4.3), and no others.
-///
-/// The schema is the wire half of the state machine: which transitions are legal is a rule the
-/// session module decides, but a document that names a sixth state is not a state document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SessionState {
-    /// Being created.
-    Creating,
-    /// Live and taking work.
-    Attached,
-    /// Live but with no client.
-    Detached,
-    /// Finished and reclaimed.
-    Reaped,
-    /// Closed before being reaped.
-    Closed,
 }
 
 /// Why a document was refused.
