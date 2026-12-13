@@ -17,6 +17,14 @@
  *   door. `doorRefusal` is that check, kept separate from parsing.
  */
 
+import {
+  serviceDoorRefusal,
+  serviceFormatUri,
+  serviceNameOfDecision,
+  serviceParseUri,
+  serviceUriSentenceDecision
+} from "./logic";
+
 export type UriScheme = "mcp" | "panel";
 
 /** The two doors the page speaks to: the aggregate MCP argument, and the device panel. */
@@ -36,35 +44,9 @@ export type ServiceUriError =
 /** What one value read as: no marker (`null`), a parsed URI, or a refusal. */
 export type ServiceUriRead = ServiceUri | ServiceUriError;
 
-/** The reserved characters, refused in the order they appear in the authority. */
-const RESERVED = "/?#@%:";
-
-/** A name is at most this many bytes, the same bound the protocol's `ServiceName` has. */
-const NAME_MAX = 64;
-
-/** How much of a refused scheme a sentence echoes: a refusal names the problem, bounded. */
-const SCHEME_SHOWN = 16;
-
+/** Whether a read is a parsed address rather than a refusal (the union's own discriminant). */
 export function isServiceUri(read: ServiceUriRead): read is ServiceUri {
   return "scheme" in read && "name" in read;
-}
-
-function nameByteLength(name: string): number {
-  return new TextEncoder().encode(name).length;
-}
-
-/** The one name rule (P5), with a short reason a sentence can carry. */
-function nameError(name: string): ServiceUriError | null {
-  if (nameByteLength(name) > NAME_MAX) {
-    return { kind: "authority", reason: `a service name is at most ${NAME_MAX} bytes` };
-  }
-  if (!/^[a-z0-9.-]+$/.test(name)) {
-    return { kind: "authority", reason: "a service name is a-z, 0-9, '.' and '-' only" };
-  }
-  if (name.startsWith(".") || name.endsWith(".") || name.includes("..")) {
-    return { kind: "authority", reason: "a service name has no empty dot segment" };
-  }
-  return null;
 }
 
 /**
@@ -74,19 +56,7 @@ function nameError(name: string): ServiceUriError | null {
  * an address and is not one; the caller refuses rather than falling back to a device lookup.
  */
 export function parseServiceUri(value: string): ServiceUriRead | null {
-  const marker = value.indexOf("://");
-  if (marker < 0) return null;
-  const schemeText = value.slice(0, marker);
-  const scheme = schemeText.toLowerCase();
-  if (scheme !== "mcp" && scheme !== "panel") {
-    return { kind: "unknown_scheme", scheme: schemeText };
-  }
-  const authority = value.slice(marker + "://".length);
-  if (authority === "") return { kind: "missing_authority" };
-  for (const part of authority) {
-    if (RESERVED.includes(part)) return { kind: "reserved_part", part };
-  }
-  return nameError(authority) ?? { scheme, name: authority };
+  return serviceParseUri(value);
 }
 
 /**
@@ -97,51 +67,26 @@ export function parseServiceUri(value: string): ServiceUriRead | null {
  * lookup, so it is not an oracle for the other door's set.
  */
 export function doorRefusal(uri: ServiceUri, door: ServiceDoor): ServiceUriError | null {
-  const expected: UriScheme = door === "device" ? "mcp" : "panel";
-  return uri.scheme === expected ? null : { kind: "wrong_door", scheme: uri.scheme };
+  return serviceDoorRefusal(uri.scheme, door);
 }
 
 /** The canonical spelling: lowercase scheme, `://`, the authority as given. */
 export function formatServiceUri(uri: ServiceUri): string {
-  return `${uri.scheme}://${uri.name}`;
+  return serviceFormatUri(uri.scheme, uri.name);
 }
 
 /** The name a value resolves as, or null when it is a `://` value the page refuses. */
 export function serviceNameOf(value: string): string | null {
-  const read = parseServiceUri(value);
-  if (read === null) return value;
-  return isServiceUri(read) ? read.name : null;
-}
-
-function boundedScheme(scheme: string): string {
-  return scheme.length <= SCHEME_SHOWN ? scheme : `${scheme.slice(0, SCHEME_SHOWN)}…`;
+  return serviceNameOfDecision(value);
 }
 
 /**
  * One refusal as a sentence, in the console's bounded voice.
  *
  * The wrong-door sentences are the console's own (B2 for `panel://` at the MCP door, B4 for the
- * reverse), so the page and the door do not say one refusal two ways.
+ * reverse), so the page and the door do not say one refusal two ways. The wording is Rust's
+ * (`service_uri_sentence`); this keeps the signature.
  */
 export function serviceUriSentence(error: ServiceUriError, door: ServiceDoor): string {
-  switch (error.kind) {
-    case "wrong_door":
-      return error.scheme === "panel"
-        ? "panel:// addresses the device panel; pass mcp:// or a device id/name"
-        : "mcp:// addresses an MCP service; pass panel:// or a device id";
-    case "unknown_scheme":
-      return `${boundedScheme(error.scheme)}:// is not a service address; pass ${
-        door === "device" ? "mcp://<service> or a device id/name" : "panel://<device id> or a device id"
-      }`;
-    case "missing_authority":
-      return `The service address names nothing after ://; pass ${
-        door === "device" ? "mcp://<service> or a device id/name" : "panel://<device id> or a device id"
-      }`;
-    case "reserved_part":
-      return `The service address carries "${error.part}" after its name; only <scheme>://<name> is read in v1`;
-    case "authority":
-      return `The service name is not valid: ${error.reason}; pass ${
-        door === "device" ? "mcp://<service> or a device id/name" : "panel://<device id> or a device id"
-      }`;
-  }
+  return serviceUriSentenceDecision(error, door);
 }
