@@ -6,8 +6,16 @@
  * a bounded `{rev, items, removed}` delta against the revision the client last saw. The client never
  * trusts an answer it cannot pair with a cached revision: a stale/unknown rev is discarded and the
  * list is read again in full, so no row can be shown against a base the device no longer has.
+ *
+ * The decisions are Rust's (`session_*` in device/console-logic, via `./logic`); this module
+ * keeps the public types and signatures, and the transport in `loadSessionList`.
  */
 import type { SessionListEntry } from "./sessionActivity";
+import {
+  sessionListArgsDecision,
+  sessionListInterpretDecision,
+  sessionMergeDeltaDecision
+} from "./logic";
 
 export type SessionListCache = {
   rev?: number;
@@ -28,9 +36,7 @@ export type SessionListAnswer =
 
 /** The additive request field: absent until this client has a revision to name. */
 export function sessionListArgs(cache: SessionListCache | null): Record<string, unknown> {
-  return typeof cache?.rev === "number" && Number.isSafeInteger(cache.rev)
-    ? { sinceRev: cache.rev }
-    : {};
+  return sessionListArgsDecision(cache);
 }
 
 /**
@@ -44,31 +50,7 @@ export function mergeSessionDelta(
   base: SessionListCache,
   delta: SessionDelta
 ): SessionListCache | null {
-  if (
-    typeof base.rev !== "number" ||
-    !Number.isSafeInteger(base.rev) ||
-    typeof delta.rev !== "number" ||
-    !Number.isSafeInteger(delta.rev) ||
-    !Array.isArray(delta.items) ||
-    !Array.isArray(delta.removed)
-  ) {
-    return null;
-  }
-  const byId = new Map(base.items.map((row) => [row.id, row]));
-  const changed = new Map(delta.items.map((row) => [row.id, row]));
-  const removed = new Set(delta.removed);
-  const items: SessionListEntry[] = [];
-  for (const row of base.items) {
-    if (removed.has(row.id)) continue;
-    items.push(changed.get(row.id) ?? row);
-    changed.delete(row.id);
-  }
-  for (const row of delta.items) {
-    if (removed.has(row.id)) continue;
-    if (!byId.has(row.id) || changed.has(row.id)) items.push(row);
-    changed.delete(row.id);
-  }
-  return { rev: delta.rev, items };
+  return sessionMergeDeltaDecision(base, delta) as SessionListCache | null;
 }
 
 type Interpreted = {
@@ -76,30 +58,9 @@ type Interpreted = {
   refetch: boolean;
 };
 
-function rowsOf(answer: unknown): SessionListEntry[] | null {
-  return Array.isArray(answer)
-    ? (answer as SessionListEntry[])
-    : answer && typeof answer === "object" && Array.isArray((answer as { items?: unknown }).items)
-      ? ((answer as { items: SessionListEntry[] }).items)
-      : null;
-}
-
 /** Read one answer against a cache: full list, delta, or a miss that needs a full read. */
 function interpret(cache: SessionListCache | null, answer: unknown): Interpreted {
-  const rows = rowsOf(answer);
-  if (answer && typeof answer === "object" && (answer as { stale?: unknown }).stale === true) {
-    return { cache: cache ?? { items: [] }, refetch: true };
-  }
-  if (rows === null) return { cache: cache ?? { items: [] }, refetch: true };
-  const record = answer as { rev?: unknown; removed?: unknown };
-  if (Array.isArray(record.removed) && typeof record.rev === "number") {
-    const merged = mergeSessionDelta(cache ?? { items: [] }, record as SessionDelta);
-    if (merged === null) return { cache: cache ?? { items: [] }, refetch: true };
-    return { cache: merged, refetch: false };
-  }
-  // Old servers answer a bare array; delta-capable servers answer {items, rev} for a full list.
-  const rev = typeof record.rev === "number" && Number.isSafeInteger(record.rev) ? record.rev : undefined;
-  return { cache: { ...(rev !== undefined ? { rev } : {}), items: [...rows] }, refetch: false };
+  return sessionListInterpretDecision(cache, answer) as Interpreted;
 }
 
 /**
