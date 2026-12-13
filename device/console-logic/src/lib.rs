@@ -7040,6 +7040,170 @@ pub fn token_merge_rows_json(sources_json: &str) -> String {
     to_json_string(&Value::Array(rows))
 }
 
+// ── Audit source decisions (the pure halves of auditSource.ts) ───────────────────────────────
+//
+// The drawn window's span (oldest/newest over lines with a finite moment) and the source
+// sentence's assembly are decided here. What stays at the TypeScript seam is the platform
+// calendar conversion: the seam reads a JS `Date`'s local components (`getFullYear` and
+// friends, with the browser's timezone) for every moment the record carries and hands them
+// over as `[year, month0, day, hours, minutes, seconds]` arrays (or `null`); the spelling —
+// unpadded year, padded remainder, seconds on request — and the same-minute comparison are
+// here, as is `bytesLabel`, whose one-decimal rounding is JS `toFixed` (`js_to_fixed`).
+
+/// One moment's local components from the seam, when it spelled them.
+fn audit_moment_components(moments: &Value, key: &str) -> Option<[f64; 6]> {
+    let parts = moments.get(key)?.as_array()?;
+    let mut components = [0.0; 6];
+    for (index, part) in parts.iter().take(6).enumerate() {
+        components[index] = part.as_f64()?;
+    }
+    if parts.len() < 6 {
+        return None;
+    }
+    Some(components)
+}
+
+/// `` `${year}-${pad(month0 + 1)}-${pad(day)} ${pad(hours)}:${pad(minutes)}` ``, with the
+/// seconds appended when asked: the year takes `js_number_string`, never a pad.
+fn audit_month_day_minute(components: [f64; 6], with_seconds: bool) -> String {
+    let mut text = format!(
+        "{}-{}-{} {}:{}",
+        js_number_string(components[0]),
+        js_pad_start(components[1] + 1.0, 2),
+        js_pad_start(components[2], 2),
+        js_pad_start(components[3], 2),
+        js_pad_start(components[4], 2),
+    );
+    if with_seconds {
+        text.push_str(&format!(":{}", js_pad_start(components[5], 2)));
+    }
+    text
+}
+
+/// A byte count at the scale a file size is read: whole bytes, or one decimal of KiB/MiB.
+fn audit_bytes_label(bytes: f64) -> String {
+    if bytes >= 1024.0 * 1024.0 {
+        format!("{} MiB", js_to_fixed(bytes / (1024.0 * 1024.0), 1))
+    } else if bytes >= 1024.0 {
+        format!("{} KiB", js_to_fixed(bytes / 1024.0, 1))
+    } else {
+        format!("{} B", js_number_string(bytes))
+    }
+}
+
+/// The drawn window's own span: the oldest and newest finite line moments, or nothing when
+/// no line carries one. A line without a finite moment is not evidence for either end.
+#[wasm_bindgen]
+pub fn audit_window_span_json(lines_json: &str) -> Option<String> {
+    let lines: Value = serde_json::from_str(lines_json).unwrap_or(Value::Null);
+    let Value::Array(lines) = lines else {
+        return None;
+    };
+    let mut oldest: Option<f64> = None;
+    let mut newest: Option<f64> = None;
+    for line in &lines {
+        let Some(ts) = line.get("ts_ms").and_then(Value::as_f64) else {
+            continue;
+        };
+        if !ts.is_finite() {
+            continue;
+        }
+        if oldest.is_none_or(|known| ts < known) {
+            oldest = Some(ts);
+        }
+        if newest.is_none_or(|known| ts > known) {
+            newest = Some(ts);
+        }
+    }
+    match (oldest, newest) {
+        (Some(oldest), Some(newest)) => {
+            Some(to_json_string(&json!({ "oldest_ts_ms": oldest, "newest_ts_ms": newest })))
+        }
+        _ => None,
+    }
+}
+
+/// The one line that says which file the window is read from, how far back it goes, and which
+/// span this page's window covers — or nothing when there is no file to read. A fact that
+/// could not be read is left out rather than replaced by a zero or an invented moment. The
+/// seam spells every finite moment the record carries into `moments_json` (see the seam
+/// note above); a moment it could not spell states no clause, never a guessed time.
+#[wasm_bindgen]
+pub fn audit_source_sentence_json(
+    source_json: &str,
+    window_json: &str,
+    moments_json: &str,
+) -> Option<String> {
+    let source: Value = serde_json::from_str(source_json).unwrap_or(Value::Null);
+    let file = source.get("file").and_then(Value::as_str)?;
+    if file.is_empty() {
+        return None;
+    }
+    let moments: Value = serde_json::from_str(moments_json).unwrap_or(Value::Null);
+    let minute = |key: &str| {
+        audit_moment_components(&moments, key).map(|components| audit_month_day_minute(components, false))
+    };
+    let mut head = format!("Reading {file}");
+    if let Some(bytes) = source.get("bytes") {
+        let label = match bytes.as_f64() {
+            Some(bytes) => audit_bytes_label(bytes),
+            None => format!("{} B", js_value_string(Some(bytes))),
+        };
+        head.push_str(&format!(" — {label}"));
+    }
+    if source.get("oldest_ts_ms").is_some() {
+        if let Some(oldest) = minute("oldest") {
+            head.push_str(&format!(", lines since {oldest}"));
+        }
+    }
+    let mut tail = String::new();
+    if let Some(rotated) = source.get("rotated") {
+        tail = "rotated once".to_string();
+        if !rotated.is_null() && rotated.get("oldest_ts_ms").is_some() {
+            if let Some(oldest) = minute("rotated_oldest") {
+                tail.push_str(&format!(", older lines start {oldest}"));
+            }
+        }
+    }
+    let file_sentence = format!(
+        "{}{}.",
+        head,
+        if tail.is_empty() {
+            String::new()
+        } else {
+            format!("; {tail}")
+        }
+    );
+    let window: Value = serde_json::from_str(window_json).unwrap_or(Value::Null);
+    let oldest = window.get("oldest_ts_ms").and_then(Value::as_f64);
+    let newest = window.get("newest_ts_ms").and_then(Value::as_f64);
+    let (Some(oldest), Some(newest)) = (oldest, newest) else {
+        return Some(file_sentence);
+    };
+    if !oldest.is_finite() || !newest.is_finite() || newest < oldest {
+        return Some(file_sentence);
+    }
+    // One line has one moment; a span inside one minute keeps its seconds, or the two ends
+    // would print as the same moment and the window would look empty.
+    let span = if oldest == newest {
+        minute("window_oldest").unwrap_or_default()
+    } else {
+        let oldest_minute = minute("window_oldest").unwrap_or_default();
+        let newest_minute = minute("window_newest").unwrap_or_default();
+        if oldest_minute == newest_minute {
+            let spell = |key: &str| {
+                audit_moment_components(&moments, key)
+                    .map(|components| audit_month_day_minute(components, true))
+                    .unwrap_or_default()
+            };
+            format!("{} → {}", spell("window_oldest"), spell("window_newest"))
+        } else {
+            format!("{oldest_minute} → {newest_minute}")
+        }
+    };
+    Some(format!("{file_sentence} This window: {span}."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11345,5 +11509,92 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         );
         assert_eq!(preset("week"), json!({"from": -604_790_000.0, "to": 10_000.0}));
         assert_eq!(preset("bogus"), Value::Null);
+    }
+
+    fn audit_span(lines_json: &str) -> Option<Value> {
+        audit_window_span_json(lines_json).map(|text| serde_json::from_str(&text).unwrap())
+    }
+
+    #[test]
+    fn audit_window_span_takes_the_finite_ends_in_either_order() {
+        assert_eq!(
+            audit_span(r#"[{"ts_ms":30},{"ts_ms":10},{"ts_ms":20}]"#),
+            Some(json!({ "oldest_ts_ms": 10.0, "newest_ts_ms": 30.0 }))
+        );
+        // A line with no finite moment — text, null, absent, or non-finite in JSON's spelling
+        // of it — is not evidence for either end.
+        assert_eq!(
+            audit_span(r#"[{"ts_ms":30},{"ts_ms":null},{"ts_ms":"10"},{"other":1},{"ts_ms":10.5}]"#),
+            Some(json!({ "oldest_ts_ms": 10.5, "newest_ts_ms": 30.0 }))
+        );
+        assert_eq!(audit_span("[]"), None);
+        assert_eq!(audit_span(r#"[{"ts_ms":null},{}]"#), None);
+        assert_eq!(audit_span("null"), None);
+        assert_eq!(audit_span("not json"), None);
+    }
+
+    #[test]
+    fn audit_source_sentence_states_file_then_window_as_separate_facts() {
+        // Components are local-calendar facts the seam read: [year, month0, day, h, m, s].
+        let moments = r#"{
+            "oldest": [2026, 10, 2, 9, 12, 0],
+            "rotated_oldest": [2026, 10, 2, 3, 10, 0],
+            "window_oldest": [2026, 10, 5, 16, 30, 5],
+            "window_newest": [2026, 10, 5, 17, 0, 0]
+        }"#;
+        let source = r#"{"file":"audit.jsonl","bytes":8808038,"oldest_ts_ms":1,"rotated":{"oldest_ts_ms":2}}"#;
+        let sentence = |source_json: &str, window_json: &str, moments_json: &str| {
+            audit_source_sentence_json(source_json, window_json, moments_json)
+        };
+        assert_eq!(
+            sentence(source, "null", moments).as_deref(),
+            Some("Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once, older lines start 2026-11-02 03:10.")
+        );
+        assert_eq!(
+            sentence(source, r#"{"oldest_ts_ms":10,"newest_ts_ms":20}"#, moments).as_deref(),
+            Some("Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once, older lines start 2026-11-02 03:10. This window: 2026-11-05 16:30 → 2026-11-05 17:00.")
+        );
+        // One moment draws no arrow; two moments in one minute keep their seconds.
+        assert_eq!(
+            sentence(source, r#"{"oldest_ts_ms":10,"newest_ts_ms":10}"#, moments).as_deref(),
+            Some("Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once, older lines start 2026-11-02 03:10. This window: 2026-11-05 16:30.")
+        );
+        let tight_moments = r#"{"window_oldest":[2026,10,5,16,30,5],"window_newest":[2026,10,5,16,30,7]}"#;
+        assert_eq!(
+            sentence(r#"{"file":"audit.jsonl","bytes":0}"#, r#"{"oldest_ts_ms":10,"newest_ts_ms":11}"#, tight_moments).as_deref(),
+            Some("Reading audit.jsonl — 0 B. This window: 2026-11-05 16:30:05 → 2026-11-05 16:30:07.")
+        );
+        // No predecessor, or one whose first line could not be read, says no more than it can.
+        assert_eq!(
+            sentence(r#"{"file":"audit.jsonl","bytes":8808038,"oldest_ts_ms":1}"#, "null", moments).as_deref(),
+            Some("Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12.")
+        );
+        assert_eq!(
+            sentence(r#"{"file":"audit.jsonl","bytes":8808038,"oldest_ts_ms":1,"rotated":{}}"#, "null", moments).as_deref(),
+            Some("Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once.")
+        );
+        // A reversed or unproven window states the file alone.
+        for window in [
+            "null",
+            r#"{"oldest_ts_ms":20,"newest_ts_ms":10}"#,
+            r#"{"oldest_ts_ms":null,"newest_ts_ms":10}"#,
+            r#"{}"#,
+        ] {
+            assert_eq!(
+                sentence(r#"{"file":"audit.jsonl","bytes":0}"#, window, "{}").as_deref(),
+                Some("Reading audit.jsonl — 0 B."),
+                "{window}"
+            );
+        }
+        // No file, no sentence.
+        for source_json in ["null", "{}", r#"{"file":""}"#, "not json"] {
+            assert_eq!(sentence(source_json, "null", "{}"), None, "{source_json}");
+        }
+        // The byte scale: whole bytes, then one JS-toFixed decimal of KiB/MiB.
+        assert_eq!(audit_bytes_label(0.0), "0 B");
+        assert_eq!(audit_bytes_label(1023.0), "1023 B");
+        assert_eq!(audit_bytes_label(1024.0), "1.0 KiB");
+        assert_eq!(audit_bytes_label(1536.0), "1.5 KiB");
+        assert_eq!(audit_bytes_label(8_808_038.0), "8.4 MiB");
     }
 }
