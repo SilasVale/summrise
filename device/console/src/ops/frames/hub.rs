@@ -1,7 +1,8 @@
 //! The frame relay hub: the feed registry, the bounded per-target feed queues viewers
 //! subscribe to, subscriptions with their drop-unsubscribe accounting, and the cached
-//! device target list. Extracted from `frames.rs`; the device feed loop, the viewer
-//! socket and the route handler stay there and assemble this hub through `super::`.
+//! device target list. Extracted from `frames.rs`; the device feed loop lives in
+//! `upstream_loop`, and the viewer socket and the route handler stay in `frames.rs` and
+//! assemble this hub through `super::`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

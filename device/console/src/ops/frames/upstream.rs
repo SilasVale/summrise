@@ -1,7 +1,8 @@
 //! How the console dials the device frame upstream: the configured feed settings, the
 //! credential resolution (panel token or a signed frames-only grant) and the refusal
 //! surface for a request that names its own upstream or credential. Extracted from
-//! `frames.rs`; the feed loop, registry and viewer sockets stay there.
+//! `frames.rs`; the feed loop lives in `upstream_loop`, and the registry and viewer
+//! sockets stay in the frame module tree.
 
 use std::sync::Arc;
 
