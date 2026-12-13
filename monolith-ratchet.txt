@@ -25,8 +25,9 @@
 # Down move (2026-12-13, the launch win split): device/launch/src/win.rs was
 # split into win/cli.rs (the command line), win/service.rs (the service
 # lifecycle), win/repair.rs (the repair task) and win/child_job.rs (the
-# kill-on-close job), measuring 840, 592, 554 and then 476 production lines;
-# cap moved 1370 -> 840 -> 600 -> 560 -> 480.
+# kill-on-close job) and win/control.rs (service control), measuring 840,
+# 592, 554, 476 and then 403 production lines; cap moved
+# 1370 -> 840 -> 600 -> 560 -> 480 -> 410.
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
 #   (console_line_endings, end_facts, serial_refusals) with production code
@@ -50,4 +51,4 @@ device/device/src/update.rs 1510
 # Grandfathered existing file over the limit, missed by the plan's candidate
 # scan (its total is under the scan's 2000-line cutoff); same ratchet rule:
 # the cap only moves down, and the new-file limit does not apply to it.
-device/launch/src/win.rs 480
+device/launch/src/win.rs 410
