@@ -32,11 +32,13 @@ pub(crate) mod query;
 pub(crate) mod redact;
 pub(crate) mod replay;
 pub(crate) mod responses;
+pub(crate) mod resume;
 pub(crate) mod takeover;
 
 pub(crate) use cursor::{Cursor, GapEvent, OpsFrame};
 pub(crate) use redact::redact_row;
 pub(crate) use responses::{invalid_body, invalid_query, not_implemented, ops_disabled};
+pub(crate) use resume::{ReplaySlice, Resume};
 
 /// Per-subscriber queue cap. A full queue emits one `gap` and keeps the connection; it never grows
 /// without bound and never reports lag as completeness (backend §2).
@@ -512,27 +514,6 @@ impl OpsBuffer {
             from,
         ))
     }
-}
-
-/// What a resume answers. `rejected_cursor` stays false here; the handler flips it when the raw
-/// header does not parse, so a malformed cursor is never silently treated as "start of time".
-#[derive(Debug, Default)]
-pub(crate) struct Resume {
-    pub(crate) events: Vec<Value>,
-    pub(crate) gaps: Vec<GapEvent>,
-    pub(crate) new_cursor: Option<String>,
-    pub(crate) more: bool,
-    pub(crate) rejected_cursor: bool,
-}
-
-/// What a seq-slice replay answers: the retained rows in the slice (oldest first), the gaps that
-/// bound or overlap it, whether `limit` cut it, and the last returned row's cursor.
-#[derive(Debug, Default)]
-pub(crate) struct ReplaySlice {
-    pub(crate) events: Vec<Value>,
-    pub(crate) gaps: Vec<GapEvent>,
-    pub(crate) more: bool,
-    pub(crate) last_cursor: Option<String>,
 }
 
 /// The authenticated principal behind an ops request, as the audit attributes it.
