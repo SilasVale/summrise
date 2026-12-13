@@ -47,7 +47,7 @@ impl ChannelRegistry {
         if let Some(reply) = self.entry_answer(device_id, text).await {
             return socket.send(Message::Text(reply)).await.is_ok();
         }
-        if let Some(frame) = deliver(pending, &self.streams, text) {
+        if let Some(frame) = deliver(pending, &self.state.streams, text) {
             if let Some(gap_ms) = frame.gap_ms {
                 self.record_channel_gap(device_id, generation, gap_ms);
             }

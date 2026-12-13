@@ -26,7 +26,7 @@ impl ChannelRegistry {
     /// waiting on it. A device that reconnects is refused by the registry's token check: removing the
     /// registration is what makes the revocation stick, this is what makes it immediate.
     pub(crate) fn disconnect(&self, device_id: &str) {
-        let removed = lock(&self.live).remove(device_id);
+        let removed = lock(&self.state.live).remove(device_id);
         if let Some(live) = removed {
             // The serve loop treats a full queue as "already wedged" and closes on its own bound.
             let _ = live
@@ -37,17 +37,17 @@ impl ChannelRegistry {
                 let _ = sender.send(Err(RequestError::Disconnected));
             }
         }
-        lock(&self.versions).remove(device_id);
-        lock(&self.names).remove(device_id);
+        lock(&self.announced.versions).remove(device_id);
+        lock(&self.announced.names).remove(device_id);
         // A revoked device serves nothing: its registration goes with the channel.
-        let owner = lock(&self.owners)
+        let owner = lock(&self.state.owners)
             .get(device_id)
             .copied()
             .unwrap_or(self.local);
         lock(&self.directory).remove(&owner, device_id);
         // A removed device's last-seen moment belonged to a registration that no longer exists; a
         // later registration under the same key must not inherit it.
-        lock(&self.last_frames).remove(device_id);
+        lock(&self.state.last_frames).remove(device_id);
         // A revoked device is owed nothing and has applied nothing this registry still knows: the
         // next join offers the current epoch again, and the ledger keeps no entry per dead id.
         lock(&self.control).forget(device_id);
@@ -62,7 +62,7 @@ impl ChannelRegistry {
     pub(super) async fn open(&self, device_id: &str) -> OpenChannel {
         // A channel the legacy path opens belongs to this store's namespace. A real owner recorded
         // by Task 8 survives a reconnect, so a re-open never reclassifies an admitted device.
-        let owner = *lock(&self.owners)
+        let owner = *lock(&self.state.owners)
             .entry(device_id.to_owned())
             .or_insert(self.local);
         let joined_at = (self.now)();
@@ -71,7 +71,7 @@ impl ChannelRegistry {
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
 
         let replaced = {
-            let mut live = lock(&self.live);
+            let mut live = lock(&self.state.live);
             live.insert(
                 device_id.to_owned(),
                 Live {
@@ -100,7 +100,7 @@ impl ChannelRegistry {
 
         self.changed.notify_waiters();
         // A gap belongs to the join that carried it; the new generation starts with no claim.
-        lock(&self.device_gaps).remove(device_id);
+        lock(&self.state.device_gaps).remove(device_id);
         self.record_boundary(device_id, audit::DEVICE_JOINED, joined_at)
             .await;
 
@@ -118,7 +118,7 @@ impl ChannelRegistry {
     pub(super) async fn close(&self, device_id: &str, generation: u64, pending: &Pending) {
         let left_at = (self.now)();
         let closed = {
-            let mut live = lock(&self.live);
+            let mut live = lock(&self.state.live);
             let closed = live.get(device_id).map(|channel| channel.generation) == Some(generation);
             if closed {
                 live.remove(device_id);
@@ -132,7 +132,7 @@ impl ChannelRegistry {
         if closed {
             // The channel that registered these services is gone; a row that outlived it would
             // resolve a name to a machine that is not serving it.
-            let owner = lock(&self.owners)
+            let owner = lock(&self.state.owners)
                 .get(device_id)
                 .copied()
                 .unwrap_or(self.local);

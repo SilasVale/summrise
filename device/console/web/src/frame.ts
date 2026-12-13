@@ -19,6 +19,7 @@ import {
   type ViewportState,
   type ViewportStats
 } from "./BrowserViewport";
+import { frameParseControl, frameParseEnvelope, frameParseError, frameParseTargets } from "./logic";
 
 export interface FrameEnvelope {
   hello?: Record<string, unknown>;
@@ -36,8 +37,8 @@ export interface FrameEnvelope {
 }
 
 export function parseFrameEnvelope(raw: unknown): FrameEnvelope | null {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
-  return raw as FrameEnvelope;
+  // The wasm decides whether the message is an object; the shell keeps the envelope's type.
+  return frameParseEnvelope(raw) as FrameEnvelope | null;
 }
 
 /** One selectable CDP target. A redacted viewer gets the id only (the server omits title/url). */
@@ -69,55 +70,22 @@ export interface FrameTargetControl {
   reason?: string;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
 /**
  * Parse a target list. Fields the server did not send are simply absent: a redacted viewer's
  * entries keep their id and gain no fabricated title or url.
  */
 export function parseTargetsMessage(raw: unknown): FrameTargets | null {
-  const envelope = asRecord(raw);
-  if (!envelope) return null;
-  const inner = asRecord(envelope.targets) ?? envelope;
-  if (typeof inner.error === "string" && inner.error) {
-    return { available: [], error: inner.error };
-  }
-  const rows = Array.isArray(inner.available) ? inner.available : [];
-  const available: FrameTarget[] = [];
-  for (const row of rows) {
-    const entry = asRecord(row);
-    if (!entry || typeof entry.id !== "string" || entry.id.length === 0) continue;
-    const target: FrameTarget = { id: entry.id };
-    if (typeof entry.title === "string") target.title = entry.title;
-    if (typeof entry.url === "string") target.url = entry.url;
-    available.push(target);
-  }
-  const current = typeof inner.current === "string" && inner.current ? inner.current : undefined;
-  return current === undefined ? { available } : { available, current };
+  return frameParseTargets(raw) as FrameTargets | null;
 }
 
 /** `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal. */
 export function parseErrorEnvelope(raw: unknown): FrameStreamError | null {
-  const envelope = asRecord(raw);
-  if (!envelope || typeof envelope.error !== "string" || !envelope.error) return null;
-  const error: FrameStreamError = { code: envelope.error };
-  if (typeof envelope.required === "string") error.required = envelope.required;
-  return error;
+  return frameParseError(raw) as FrameStreamError | null;
 }
 
 /** `{"control":"target","applied":true,"target":"cdp-2","gen":43}` -> a typed control ack. */
 export function parseControlEnvelope(raw: unknown): FrameTargetControl | null {
-  const envelope = asRecord(raw);
-  if (!envelope || envelope.control !== "target") return null;
-  const control: FrameTargetControl = { applied: envelope.applied === true };
-  if (typeof envelope.target === "string") control.target = envelope.target;
-  if (typeof envelope.gen === "number") control.gen = envelope.gen;
-  if (typeof envelope.reason === "string") control.reason = envelope.reason;
-  return control;
+  return frameParseControl(raw) as FrameTargetControl | null;
 }
 
 /**
