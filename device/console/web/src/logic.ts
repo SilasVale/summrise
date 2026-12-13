@@ -20,6 +20,12 @@ import init, {
   age as wasmAge,
   cap_activity_json,
   entry_identity_canonical_message,
+  epoch_aggregate_control_json,
+  epoch_confirmed_text,
+  epoch_control_pending_json,
+  epoch_duration_text,
+  epoch_line,
+  epoch_number,
   live_activity_as_device_event_json,
   live_activity_as_line_json,
   live_activity_as_reset_json,
@@ -76,6 +82,10 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
+  frame_parse_control_json,
+  frame_parse_envelope_json,
+  frame_parse_error_json,
+  frame_parse_targets_json,
   principal_accept_assertion_json,
   principal_assertion_message_json,
   principal_assertion_stale,
@@ -89,6 +99,16 @@ import init, {
   api_encode_component,
   api_query_json,
   retry_sentence,
+  run_bytes,
+  run_command_line_json,
+  run_exit_chip_json,
+  run_exit_sentence_json,
+  run_is_terminal,
+  run_short_command,
+  run_spell_duration,
+  run_state_chip,
+  run_state_of_json,
+  run_state_sentence,
   short_id,
   terminal_classify_body_json,
   terminal_default_delivery,
@@ -1314,6 +1334,74 @@ export type ApiQueryEntry = readonly [string, ApiQueryValue];
 export function apiQuery(entries: readonly ApiQueryEntry[]): string {
   return api_query_json(JSON.stringify(entries));
 }
+
+// ── The runs vocabulary ──────────────────────────────────────────────────────────────────────
+//
+// The Rust side (`run_*` in device/console-logic) reads one device answer into the closed run
+// vocabulary and spells every fixed sentence, chip and size. The shell keeps the fetch, the
+// `runs.*` tool names and the React that draws them. The shapes below are structural copies of
+// runFormat.ts's types on purpose: logic.ts must not import from a module that imports it.
+
+/** The closed run vocabulary, ordered by honesty; `unknown` is never a success word. */
+export type RunStateName =
+  | "accepted"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "unknown"
+  | "no_such_run";
+
+/** Read one device answer into the vocabulary (the JSON round-trip is lossless for JSON answers). */
+export function runStateOf(value: unknown): RunStateName {
+  const text = JSON.stringify(value);
+  return (text === undefined ? "unknown" : run_state_of_json(text)) as RunStateName;
+}
+
+/** Only an observed result, or the device saying the id does not exist, ends the search. */
+export function runIsTerminal(state: RunStateName): boolean {
+  return run_is_terminal(state);
+}
+
+/** Fixed copy: no command, argument, path, secret, output body or invented exit code. */
+export function runStateSentence(state: RunStateName): string {
+  return run_state_sentence(state);
+}
+
+/** The matching chip: only an observed exit may claim `chip-ok`. */
+export function runStateChip(state: RunStateName): string {
+  return run_state_chip(state);
+}
+
+/** A row's command, shortened for the table (whitespace collapsed, 110 UTF-16 units). */
+export function runShortCommand(line: string): string {
+  return run_short_command(line);
+}
+
+/** A history row's command line, from the row's JSON text. */
+export function runCommandLine(rowJson: string): string {
+  return run_command_line_json(rowJson);
+}
+
+/** The exit as one phrase, from a run's JSON text. */
+export function runExitSentence(runJson: string): string {
+  return run_exit_sentence_json(runJson);
+}
+
+/** The chip that colours the same phrase, from a run's JSON text. */
+export function runExitChip(runJson: string): string {
+  return run_exit_chip_json(runJson);
+}
+
+/** "42 ms", "1.5 s", "2m 03s" — a duration, read at a glance next to a byte count. */
+export function runSpellDuration(ms: number): string {
+  return run_spell_duration(ms);
+}
+
+/** "0 B", "812 B", "4.2 KiB", "1.0 MiB" — binary units, the console's one size vocabulary. */
+export function runBytes(count: number): string {
+  return run_bytes(count);
+}
+
 /** One activity row as the wasm reports it (structural copy of sessionActivity's `SessionRow`). */
 export interface SessionRowData {
   id: string;
@@ -1378,7 +1466,48 @@ export function updateCardRows(
 ): UpdateRowData[] {
   return json<UpdateRowData[]>(
     update_card_rows_json(frameJson(device), nowMs, frameJson(release), releaseRead),
-  );
+  );}
+
+// ── Epoch facts ─────────────────────────────────────────────────────────────────────────────
+//
+// The Rust side (`epoch_*` in device/console-logic) decides what an optional epoch member means:
+// nothing for an absent one, never a zero or an invented moment, and the bounded age sentence.
+// The shell keeps the React that draws it. The shapes below are structural copies of
+// epochFacts.ts's types on purpose: logic.ts must not import from a module that imports it.
+
+/** A whole, non-negative epoch, or null. */
+export function epochNumber(epoch: number | null | undefined): number | null {
+  return epoch_number(epoch ?? null) ?? null;
+}
+
+/** A positive duration in the page's one age spelling, or null. */
+export function epochDurationText(ms: number | null | undefined): string | null {
+  return epoch_duration_text(ms ?? null) ?? null;
+}
+
+/** How long ago an epoch was confirmed, bounded by the credential's life when one is given. */
+export function epochConfirmedText(
+  atMs: number | null | undefined,
+  nowMs: number,
+  boundMs?: number | null,
+): string | null {
+  return epoch_confirmed_text(atMs ?? null, nowMs, boundMs ?? null) ?? null;
+}
+
+/** `#12 · confirmed 8s ago`, `#12`, or null when no epoch was reported. */
+export function epochLine(view: unknown, nowMs: number, boundMs?: number | null): string | null {
+  return epoch_line(JSON.stringify(view) ?? "null", nowMs, boundMs ?? null) ?? null;
+}
+
+/** Whether the console still owes this machine an epoch fact: only `true` is owed. */
+export function epochControlPending(view: unknown): boolean {
+  return epoch_control_pending_json(JSON.stringify(view) ?? "null");
+}
+
+/** The aggregate control counts as one sentence each; zero and absent draw nothing. */
+export function epochAggregateControl(counts: unknown): string[] {
+  const text = counts === null || counts === undefined ? null : JSON.stringify(counts);
+  return json(epoch_aggregate_control_json(text));
 }
 
 /** Which side of a release a build is on (structural copy of versions.ts's `VersionRelation`). */
@@ -1505,4 +1634,69 @@ export function machineSentenceDecision(counts: unknown): string | null {
 /** What the opened record says about a machine-only row, or null for any other row. */
 export function machineRecordSentenceDecision(row: unknown): string | null {
   return json<string | null>(machine_record_sentence_json(frameJson(row)));
+}
+// ── Frame parsing ───────────────────────────────────────────────────────────────────────────
+//
+// The Rust side (`frame_parse_*` in device/console-logic) recognises the `/ops/frames` wire
+// shapes and copies only the fields the viewport reads. The shell keeps the socket, the object
+// URL and the DOM. The shapes below are structural copies of frame.ts's types on purpose:
+// logic.ts must not import from a module that imports it.
+
+/** The wasm's JSON answer as a value, or null when it recognised nothing. */
+function wasmJsonOrNull(text: string | undefined): unknown {
+  return text === undefined ? null : JSON.parse(text);
+}
+
+/** The envelope as the stream reads it, or null when the message is not an object. */
+export function frameParseEnvelope(raw: unknown): Record<string, unknown> | null {
+  return wasmJsonOrNull(frame_parse_envelope_json(JSON.stringify(raw) ?? "null")) as Record<
+    string,
+    unknown
+  > | null;
+}
+
+/** One selectable target: a redacted viewer gets the id only. */
+export interface FrameTargetData {
+  id: string;
+  title?: string;
+  url?: string;
+}
+
+/** A target list; `error` names a failed device list fetch, never an empty success. */
+export interface FrameTargetsData {
+  available: FrameTargetData[];
+  current?: string;
+  error?: string;
+}
+
+/** A server refusal or transport failure, with the code a user can act on. */
+export interface FrameStreamErrorData {
+  code: string;
+  required?: string;
+}
+
+/** The answer to an in-band `{target}` bind/switch. */
+export interface FrameTargetControlData {
+  applied: boolean;
+  target?: string;
+  gen?: number;
+  reason?: string;
+}
+
+export function frameParseTargets(raw: unknown): FrameTargetsData | null {
+  return wasmJsonOrNull(frame_parse_targets_json(JSON.stringify(raw) ?? "null")) as
+    | FrameTargetsData
+    | null;
+}
+
+export function frameParseError(raw: unknown): FrameStreamErrorData | null {
+  return wasmJsonOrNull(frame_parse_error_json(JSON.stringify(raw) ?? "null")) as
+    | FrameStreamErrorData
+    | null;
+}
+
+export function frameParseControl(raw: unknown): FrameTargetControlData | null {
+  return wasmJsonOrNull(frame_parse_control_json(JSON.stringify(raw) ?? "null")) as
+    | FrameTargetControlData
+    | null;
 }
