@@ -46,8 +46,13 @@ fn write_owner_file(path: &Path, contents: &str) {
 
 fn script(root: &Path, name: &str, body: &str) {
     let path = root.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    set_mode(&path, 0o755);
+    // Staged and renamed for the reason tests/preflight.rs records: a fork on
+    // another test thread can inherit this file's write descriptor and make
+    // the exec of it fail ETXTBSY.
+    let staged = root.join(format!(".{name}.staged"));
+    fs::write(&staged, format!("#!/bin/sh\n{body}\n")).unwrap();
+    set_mode(&staged, 0o755);
+    fs::rename(&staged, &path).unwrap();
 }
 
 const PREFLIGHT_OK: &str = r#"{"ok":true,"checks":[{"id":"toolchain","status":"pass","message":"make found","next_action":null}],"drift":{"status":"clean","summary":"repository matches anchors"}}"#;
