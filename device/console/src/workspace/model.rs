@@ -15,6 +15,12 @@ use super::Role;
 pub(crate) struct WorkspaceId([u8; 16]);
 
 impl WorkspaceId {
+    /// A deterministic id for the ownership fixtures; never used to mint a real identity.
+    #[cfg(test)]
+    pub(crate) const fn from_seed(seed: u8) -> Self {
+        Self([seed; 16])
+    }
+
     /// Mint a fresh id from the console's OS CSPRNG, truncated to sixteen bytes.
     ///
     /// `random_32` is the same generator sessions, login codes and device tokens use, so this adds
