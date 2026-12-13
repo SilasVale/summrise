@@ -33,6 +33,7 @@ fn panel_door_console_from(data: &std::path::Path, device: &str) -> Console {
     let config = Config {
         operator_token_file: data.join("operator.token"),
         grant_key_file: data.join("grant.key"),
+        subkey: None,
         data: data.to_path_buf(),
         bind: "127.0.0.1".parse().unwrap(),
         port: 0,
@@ -207,6 +208,7 @@ fn real_console_with_frames(upstream: Option<&str>) -> Console {
     let config = Config {
         operator_token_file: token,
         grant_key_file: key,
+        subkey: None,
         data: dir.clone(),
         bind: "127.0.0.1".parse().unwrap(),
         port: 0,

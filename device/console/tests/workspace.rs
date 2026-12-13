@@ -245,6 +245,7 @@ impl Fixture {
         let config = Config {
             operator_token_file: token_file,
             grant_key_file,
+            subkey: None,
             data,
             bind: Ipv4Addr::LOCALHOST.into(),
             port: 0,
@@ -3786,6 +3787,7 @@ async fn a_legacy_fixture_maps_every_fact_and_rolls_back_to_a_clean_legacy_load(
     let config = Config {
         operator_token_file: operator,
         grant_key_file: grant_key,
+        subkey: None,
         data: data.clone(),
         bind: Ipv4Addr::LOCALHOST.into(),
         port: 0,
@@ -4256,6 +4258,7 @@ async fn a_legacy_token_tool_list_maps_to_its_service_acl_and_reverses() {
     let config = Config {
         operator_token_file: operator,
         grant_key_file: grant_key,
+        subkey: None,
         data: data.clone(),
         bind: Ipv4Addr::LOCALHOST.into(),
         port: 0,

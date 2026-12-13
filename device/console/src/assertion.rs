@@ -149,6 +149,28 @@ pub(crate) struct SubkeyMint<'a> {
     pub(crate) min_epoch: u64,
 }
 
+/// A configured epoch subkey: the signing key, its root-signed certificate and the floor.
+///
+/// Owned because it lives for the process in the console state; [`SubkeyMint`] is the
+/// per-mint borrow of it.
+#[derive(Clone)]
+pub(crate) struct Subkey {
+    pub(crate) key: SigningKey,
+    pub(crate) certificate: SubkeyCertificate,
+    pub(crate) min_epoch: u64,
+}
+
+impl Subkey {
+    /// The mint view of this subkey.
+    pub(crate) fn mint(&self) -> SubkeyMint<'_> {
+        SubkeyMint {
+            key: &self.key,
+            certificate: &self.certificate,
+            min_epoch: self.min_epoch,
+        }
+    }
+}
+
 /// Build, validate and sign one assertion from verified state.
 ///
 /// Order: the client-chosen facts (holder, audience, lifetime) are validated first, then the
@@ -275,6 +297,31 @@ pub(crate) fn mint_with(
         },
         subkey: certificate,
     })
+}
+
+/// Mint with the deployment's subkey when one is configured, else the root path.
+///
+/// The `None` arm calls [`mint`] itself, so "no subkey configured" is the exact old call and
+/// not a re-derivation of it.
+pub(crate) fn mint_configured(
+    grant_key: &SigningKey,
+    subkey: Option<&Subkey>,
+    caller: &Caller,
+    request: &MintRequest,
+    workspace: &Workspace,
+    now_ms: u64,
+) -> Result<Minted, MintRefusal> {
+    match subkey {
+        Some(subkey) => mint_with(
+            grant_key,
+            Some(subkey.mint()),
+            caller,
+            request,
+            workspace,
+            now_ms,
+        ),
+        None => mint(grant_key, caller, request, workspace, now_ms),
+    }
 }
 
 /// The holder key as a point, or `None` for anything that is not 64 lowercase hex naming one.

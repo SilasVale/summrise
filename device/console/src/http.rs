@@ -45,7 +45,8 @@ use crate::codes::{
     ConsumeError, EnrollmentCodes, EnrollmentStatus, IssueError, ENROLLMENT_TTL_MS,
 };
 use crate::config::{
-    load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
+    load_grant_key, load_operator_token, load_ops_device_token, load_subkey, Config, OpsPolicy,
+    StartupError,
 };
 use crate::connections;
 use crate::control_plane;
@@ -259,6 +260,10 @@ impl Console {
 pub(crate) struct Inner {
     operator_token: [u8; 32],
     pub(crate) grant_key: SigningKey,
+    /// The configured epoch subkey, when this console mints with one instead of the root.
+    ///
+    /// `None` is the root path, unchanged: the grant key signs and no certificate is carried.
+    pub(crate) subkey: Option<crate::assertion::Subkey>,
     /// The one local workspace every verified credential is minted into. Loaded once at startup
     /// from `<data>/workspace.json` (the same file the registries adopt into); the request body
     /// never selects it. This is the principal source for every server edge.
@@ -822,7 +827,14 @@ async fn mint_assertion(
         }
     }
     let workspace = app.workspace();
-    let minted = match assertion::mint(&app.grant_key, &caller, &request, &workspace, (app.now)()) {
+    let minted = match assertion::mint_configured(
+        &app.grant_key,
+        app.subkey.as_ref(),
+        &caller,
+        &request,
+        &workspace,
+        (app.now)(),
+    ) {
         Ok(minted) => minted,
         Err(refusal) => {
             let error = if refusal.is_forbidden() {

@@ -20,6 +20,12 @@ use crate::hex;
 pub const OPERATOR_TOKEN_FLAG: &str = "--operator-token-file";
 /// The flag holding the grant key's 32-byte Ed25519 seed.
 pub const GRANT_KEY_FLAG: &str = "--grant-key-file";
+/// The flag holding the epoch subkey's 32-byte Ed25519 seed.
+pub const SUBKEY_KEY_FLAG: &str = "--subkey-key-file";
+/// The flag holding the root-signed epoch subkey certificate (JSON).
+pub const SUBKEY_CERTIFICATE_FLAG: &str = "--subkey-certificate-file";
+/// The flag naming the lowest epoch subkey this console still mints from (revocation floor).
+pub const SUBKEY_MIN_EPOCH_FLAG: &str = "--subkey-min-epoch";
 /// The flag naming the directory whose `devices.json` is the registry.
 pub const DATA_FLAG: &str = "--data";
 /// The flag naming the address to listen on.
@@ -114,6 +120,10 @@ pub struct Config {
     pub operator_token_file: PathBuf,
     /// The file holding the grant key's 32-byte Ed25519 seed, mode 0600.
     pub grant_key_file: PathBuf,
+    /// The deployment's epoch subkey, when the console mints with one instead of the root.
+    ///
+    /// `None` is the root path, unchanged: no certificate is carried and the grant key signs.
+    pub subkey: Option<SubkeyConfig>,
     /// The data directory; `<data>/devices.json` is the device registry.
     pub data: PathBuf,
     /// The address to listen on. Loopback unless the operator names another with `--bind`.
@@ -159,6 +169,21 @@ pub struct Config {
     pub version: String,
     /// Whether the entry-door dispatch is served on device channels. Off by default.
     pub entry_listener: bool,
+}
+
+/// The epoch subkey a console mints with: where its seed and certificate live, and the
+/// revocation floor the certificate is checked against.
+///
+/// All three are one deployment fact. The pair of files is required together (a half pair
+/// refuses startup), and the floor applies only when they are set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubkeyConfig {
+    /// The file holding the subkey's 32-byte Ed25519 seed, mode 0600.
+    pub key_file: PathBuf,
+    /// The file holding the root-signed [`summrise_protocol::SubkeyCertificate`] JSON.
+    pub certificate_file: PathBuf,
+    /// The lowest epoch this deployment still accepts (revocation floor).
+    pub min_epoch: u64,
 }
 
 /// The three facts that make an Access JWT trustworthy.
@@ -247,6 +272,9 @@ impl Config {
     {
         let mut operator_token_file = None;
         let mut grant_key_file = None;
+        let mut subkey_key_file = None;
+        let mut subkey_certificate_file = None;
+        let mut subkey_min_epoch = None;
         let mut data = None;
         let mut bind = None;
         let mut port = None;
@@ -284,6 +312,17 @@ impl Config {
             match flag {
                 Flag::OperatorToken => operator_token_file = Some(PathBuf::from(value)),
                 Flag::GrantKey => grant_key_file = Some(PathBuf::from(value)),
+                Flag::SubkeyKey => subkey_key_file = Some(PathBuf::from(value)),
+                Flag::SubkeyCertificate => subkey_certificate_file = Some(PathBuf::from(value)),
+                Flag::SubkeyMinEpoch => {
+                    let text = value.to_string_lossy();
+                    subkey_min_epoch =
+                        Some(text.parse::<u64>().map_err(|_| ConfigError::Invalid {
+                            option: SUBKEY_MIN_EPOCH_FLAG,
+                            value: text.into_owned(),
+                            expected: "a non-negative integer epoch",
+                        })?);
+                }
                 Flag::Data => data = Some(PathBuf::from(value)),
                 Flag::Bind => {
                     let text = value.to_string_lossy();
@@ -398,10 +437,33 @@ impl Config {
             expected: "64 hex characters naming an Ed25519 public key; at most two distinct pins; a next pin needs a primary",
         })?;
 
+        // The subkey files are one deployment fact: both or neither, and the floor only with
+        // them. A half pair is a named error, never a silently ignored flag.
+        let subkey = match (subkey_key_file, subkey_certificate_file) {
+            (None, None) => {
+                if let Some(epoch) = subkey_min_epoch {
+                    return Err(ConfigError::Invalid {
+                        option: SUBKEY_MIN_EPOCH_FLAG,
+                        value: epoch.to_string(),
+                        expected:
+                            "a floor only with --subkey-key-file and --subkey-certificate-file",
+                    });
+                }
+                None
+            }
+            (Some(key_file), Some(certificate_file)) => Some(SubkeyConfig {
+                key_file,
+                certificate_file,
+                min_epoch: subkey_min_epoch.unwrap_or(0),
+            }),
+            (Some(_), None) => return Err(ConfigError::Missing(SUBKEY_CERTIFICATE_FLAG)),
+            (None, Some(_)) => return Err(ConfigError::Missing(SUBKEY_KEY_FLAG)),
+        };
         Ok(Config {
             operator_token_file: operator_token_file
                 .ok_or(ConfigError::Missing(OPERATOR_TOKEN_FLAG))?,
             grant_key_file: grant_key_file.ok_or(ConfigError::Missing(GRANT_KEY_FLAG))?,
+            subkey,
             data: data.ok_or(ConfigError::Missing(DATA_FLAG))?,
             bind: bind.unwrap_or(DEFAULT_BIND),
             port: port.unwrap_or(DEFAULT_PORT),
@@ -466,6 +528,9 @@ enum Flag {
     Version,
     OperatorToken,
     GrantKey,
+    SubkeyKey,
+    SubkeyCertificate,
+    SubkeyMinEpoch,
     Data,
     Bind,
     Port,
@@ -491,6 +556,9 @@ impl Flag {
             VERSION_FLAG => Some(Flag::Version),
             OPERATOR_TOKEN_FLAG => Some(Flag::OperatorToken),
             GRANT_KEY_FLAG => Some(Flag::GrantKey),
+            SUBKEY_KEY_FLAG => Some(Flag::SubkeyKey),
+            SUBKEY_CERTIFICATE_FLAG => Some(Flag::SubkeyCertificate),
+            SUBKEY_MIN_EPOCH_FLAG => Some(Flag::SubkeyMinEpoch),
             DATA_FLAG => Some(Flag::Data),
             BIND_FLAG => Some(Flag::Bind),
             PORT_FLAG => Some(Flag::Port),
@@ -513,6 +581,9 @@ impl Flag {
         match self {
             Flag::OperatorToken => OPERATOR_TOKEN_FLAG,
             Flag::GrantKey => GRANT_KEY_FLAG,
+            Flag::SubkeyKey => SUBKEY_KEY_FLAG,
+            Flag::SubkeyCertificate => SUBKEY_CERTIFICATE_FLAG,
+            Flag::SubkeyMinEpoch => SUBKEY_MIN_EPOCH_FLAG,
             Flag::Data => DATA_FLAG,
             Flag::Bind => BIND_FLAG,
             Flag::Port => PORT_FLAG,
@@ -774,6 +845,65 @@ pub(crate) fn load_grant_key(path: &Path) -> Result<SigningKey, StartupError> {
     check_private_file(GRANT_KEY_FLAG, path)?;
     let seed = parse_secret(GRANT_KEY_FLAG, path)?;
     Ok(SigningKey::from_bytes(&seed))
+}
+
+/// Read and verify the configured epoch subkey; `None` stays the root path, unchanged.
+///
+/// The chain is checked once here, against the same root the requests verify against and the
+/// workspace epoch the mint will name: a subkey that cannot sign this workspace's assertions
+/// refuses startup instead of failing every request later. Every refusal is a named error and
+/// never a fallback to the root.
+pub(crate) fn load_subkey(
+    subkey: Option<&SubkeyConfig>,
+    root: &ed25519_dalek::VerifyingKey,
+    signed_epoch: u64,
+    now_ms: u64,
+) -> Result<Option<crate::assertion::Subkey>, StartupError> {
+    let Some(subkey) = subkey else {
+        return Ok(None);
+    };
+    check_private_file(SUBKEY_KEY_FLAG, &subkey.key_file)?;
+    let seed = parse_secret(SUBKEY_KEY_FLAG, &subkey.key_file)?;
+    let key = SigningKey::from_bytes(&seed);
+    let bytes = fs::read(&subkey.certificate_file).map_err(|source| StartupError::Unreadable {
+        flag: SUBKEY_CERTIFICATE_FLAG,
+        path: subkey.certificate_file.clone(),
+        source,
+    })?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| StartupError::BadSecret {
+            flag: SUBKEY_CERTIFICATE_FLAG,
+            path: subkey.certificate_file.clone(),
+            expected: "the root-signed subkey certificate as JSON",
+        })?;
+    let certificate = summrise_protocol::SubkeyCertificate::from_value(&value).map_err(|_| {
+        StartupError::BadSecret {
+            flag: SUBKEY_CERTIFICATE_FLAG,
+            path: subkey.certificate_file.clone(),
+            expected: "a certificate with an epoch, a 64-hex public key, issued_at_ms and a \
+                       128-hex root signature",
+        }
+    })?;
+    let chained = certificate
+        .verify_chain(root, subkey.min_epoch, signed_epoch, now_ms)
+        .map_err(|_| StartupError::BadSecret {
+            flag: SUBKEY_CERTIFICATE_FLAG,
+            path: subkey.certificate_file.clone(),
+            expected: "a certificate that chains to this workspace root, is at or above the \
+                       epoch floor, names the workspace epoch and is not expired",
+        })?;
+    if chained != key.verifying_key() {
+        return Err(StartupError::BadSecret {
+            flag: SUBKEY_KEY_FLAG,
+            path: subkey.key_file.clone(),
+            expected: "the key the certificate names",
+        });
+    }
+    Ok(Some(crate::assertion::Subkey {
+        key,
+        certificate,
+        min_epoch: subkey.min_epoch,
+    }))
 }
 
 /// Read the device capability token sent on the frame upstream's handshake.
@@ -1411,5 +1541,190 @@ mod tests {
             Config::parse(args(&wrong)),
             Err(ConfigError::Invalid { option, .. }) if option == OPS_FRAME_DEVICE_FLAG
         ));
+    }
+
+    #[test]
+    fn the_subkey_flags_are_one_deployment_fact() {
+        let base = [
+            OPERATOR_TOKEN_FLAG,
+            "op.token",
+            GRANT_KEY_FLAG,
+            "grant.key",
+            DATA_FLAG,
+            "data",
+        ];
+        assert_eq!(
+            Config::parse(args(&base)).expect("the root path").subkey,
+            None
+        );
+
+        let mut both = base.to_vec();
+        both.extend([
+            SUBKEY_KEY_FLAG,
+            "sub.key",
+            SUBKEY_CERTIFICATE_FLAG,
+            "sub.json",
+        ]);
+        let config = Config::parse(args(&both)).expect("a subkey");
+        assert_eq!(
+            config.subkey,
+            Some(SubkeyConfig {
+                key_file: PathBuf::from("sub.key"),
+                certificate_file: PathBuf::from("sub.json"),
+                min_epoch: 0,
+            })
+        );
+
+        let mut with_floor = both.clone();
+        with_floor.extend([SUBKEY_MIN_EPOCH_FLAG, "7"]);
+        assert_eq!(
+            Config::parse(args(&with_floor))
+                .expect("a floor")
+                .subkey
+                .expect("the subkey")
+                .min_epoch,
+            7
+        );
+
+        let mut key_only = base.to_vec();
+        key_only.extend([SUBKEY_KEY_FLAG, "sub.key"]);
+        assert_eq!(
+            Config::parse(args(&key_only)).expect_err("no certificate"),
+            ConfigError::Missing(SUBKEY_CERTIFICATE_FLAG)
+        );
+
+        let mut cert_only = base.to_vec();
+        cert_only.extend([SUBKEY_CERTIFICATE_FLAG, "sub.json"]);
+        assert_eq!(
+            Config::parse(args(&cert_only)).expect_err("no key"),
+            ConfigError::Missing(SUBKEY_KEY_FLAG)
+        );
+
+        let mut floor_only = base.to_vec();
+        floor_only.extend([SUBKEY_MIN_EPOCH_FLAG, "7"]);
+        assert!(matches!(
+            Config::parse(args(&floor_only)),
+            Err(ConfigError::Invalid {
+                option: SUBKEY_MIN_EPOCH_FLAG,
+                ..
+            })
+        ));
+
+        let mut bad_floor = both.clone();
+        bad_floor.extend([SUBKEY_MIN_EPOCH_FLAG, "seven"]);
+        assert!(matches!(
+            Config::parse(args(&bad_floor)),
+            Err(ConfigError::Invalid {
+                option: SUBKEY_MIN_EPOCH_FLAG,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_subkey_is_read_verified_and_refused_when_broken() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const NOW: u64 = 1_700_000_000_000;
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-subkey-config-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = SigningKey::from_bytes(&[0x51; 32]);
+        let subkey_key = SigningKey::from_bytes(&[0x52; 32]);
+        let certificate =
+            summrise_protocol::sign_subkey(&root, 1, &subkey_key.verifying_key(), NOW);
+        let key_path = dir.join("sub.key");
+        let cert_path = dir.join("sub.json");
+        std::fs::write(&key_path, "52".repeat(32)).unwrap();
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(
+            &cert_path,
+            serde_json::to_vec(&certificate).expect("a certificate"),
+        )
+        .unwrap();
+        let subkey = SubkeyConfig {
+            key_file: key_path.clone(),
+            certificate_file: cert_path.clone(),
+            min_epoch: 0,
+        };
+
+        // No subkey is the root path: no chain to check, nothing loaded.
+        assert!(load_subkey(None, &root.verifying_key(), 1, NOW)
+            .expect("the root path")
+            .is_none());
+        // A good chain loads the key it names.
+        let loaded = load_subkey(Some(&subkey), &root.verifying_key(), 1, NOW)
+            .expect("the chain verifies")
+            .expect("a subkey");
+        assert_eq!(loaded.certificate, certificate);
+        assert_eq!(loaded.key.verifying_key(), subkey_key.verifying_key());
+        assert_eq!(loaded.min_epoch, 0);
+
+        // The floor is the deployment's: an older epoch refuses startup.
+        let mut raised = subkey.clone();
+        raised.min_epoch = 2;
+        assert!(matches!(
+            load_subkey(Some(&raised), &root.verifying_key(), 1, NOW),
+            Err(StartupError::BadSecret {
+                flag: SUBKEY_CERTIFICATE_FLAG,
+                ..
+            })
+        ));
+        // A workspace epoch the certificate does not name refuses too.
+        assert!(matches!(
+            load_subkey(Some(&subkey), &root.verifying_key(), 2, NOW),
+            Err(StartupError::BadSecret {
+                flag: SUBKEY_CERTIFICATE_FLAG,
+                ..
+            })
+        ));
+        // An expired certificate refuses.
+        assert!(matches!(
+            load_subkey(
+                Some(&subkey),
+                &root.verifying_key(),
+                1,
+                NOW + summrise_protocol::MAX_SUBKEY_CERT_AGE_MS + 1
+            ),
+            Err(StartupError::BadSecret {
+                flag: SUBKEY_CERTIFICATE_FLAG,
+                ..
+            })
+        ));
+        // Another root refuses: the certificate does not chain to it.
+        let other_root = SigningKey::from_bytes(&[0x53; 32]);
+        assert!(matches!(
+            load_subkey(Some(&subkey), &other_root.verifying_key(), 1, NOW),
+            Err(StartupError::BadSecret {
+                flag: SUBKEY_CERTIFICATE_FLAG,
+                ..
+            })
+        ));
+        // A key that is not the certificate's refuses, naming the key file.
+        std::fs::write(&key_path, "54".repeat(32)).unwrap();
+        assert!(matches!(
+            load_subkey(Some(&subkey), &root.verifying_key(), 1, NOW),
+            Err(StartupError::BadSecret {
+                flag: SUBKEY_KEY_FLAG,
+                ..
+            })
+        ));
+        std::fs::write(&key_path, "52".repeat(32)).unwrap();
+        // A second reader of the signing seed is refused before it is used.
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            load_subkey(Some(&subkey), &root.verifying_key(), 1, NOW),
+            Err(StartupError::InsecurePermissions {
+                name: SUBKEY_KEY_FLAG,
+                ..
+            })
+        ));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

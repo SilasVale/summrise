@@ -668,7 +668,14 @@ fn mint(
         audience: "workspace".to_owned(),
         ttl_ms: None,
     };
-    match assertion::mint(&app.grant_key, &caller, &request, &workspace, now) {
+    match assertion::mint_configured(
+        &app.grant_key,
+        app.subkey.as_ref(),
+        &caller,
+        &request,
+        &workspace,
+        now,
+    ) {
         Ok(minted) => {
             let assertion = serde_json::to_string(&minted.envelope.to_value()).unwrap_or_default();
             let mut answer = json!({
@@ -923,6 +930,7 @@ mod tests {
         let config = Config {
             operator_token_file: token,
             grant_key_file: key,
+            subkey: None,
             data: dir.path().to_path_buf(),
             bind: "127.0.0.1".parse().unwrap(),
             port: 0,
