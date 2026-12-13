@@ -1365,10 +1365,6 @@ fn system_now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
-mod tests;
-
-
 /// The console-router half of the ops acceptance: the route table is real, dispatch reaches the
 /// declared handler, and the capability layer leaves legacy paths alone.
 #[cfg(test)]
