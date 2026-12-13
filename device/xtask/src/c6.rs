@@ -20,99 +20,15 @@ mod fixture;
 
 use fixture::*;
 
+mod run;
+
+pub use run::run;
+
+use run::Ctx;
+
 const SCRIPT: &str = "scripts/check-c6-contract.mjs";
 const DEFAULT_REL: &str = ".superpowers/sdd/round36-release/c6-contract-fixture.json";
 const MAX_SAFE_INTEGER_F: f64 = 9_007_199_254_740_991.0;
-
-pub fn run(root: &Path, args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
-    let code = run_inner(root, args, stdout, stderr);
-    // Flush before returning: `main` ends with `process::exit` (spec §1.2, T13).
-    let _ = stdout.flush();
-    let _ = stderr.flush();
-    code
-}
-
-fn run_inner(root: &Path, args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
-    // Strict argv parser ported literally from the mjs main loop (spec §1.3):
-    // only `--fixture <non-empty>` is accepted; last wins; anything else is an
-    // exit-2 unknown-argument on stderr and the file is never read.
-    let mut fixture_path: Option<String> = None;
-    let mut index = 0;
-    while index < args.len() {
-        if args[index] == "--fixture" && args.get(index + 1).is_some_and(|value| !value.is_empty())
-        {
-            fixture_path = args.get(index + 1).cloned();
-            index += 2;
-        } else {
-            let _ = writeln!(
-                stderr,
-                "c6-contract: unknown argument {} (use: --fixture <path>)",
-                args[index]
-            );
-            return 2;
-        }
-    }
-    let path = fixture_path.unwrap_or_else(|| {
-        lexical_normalize(&root.join(DEFAULT_REL))
-            .to_string_lossy()
-            .into_owned()
-    });
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) => {
-            let _ = writeln!(stderr, "c6-contract: cannot read fixture {path}: {err}");
-            return 2;
-        }
-    };
-    let value: Value = match serde_json::from_str(&text) {
-        Ok(value) => value,
-        Err(err) => {
-            let _ = writeln!(stderr, "c6-contract: cannot read fixture {path}: {err}");
-            return 2;
-        }
-    };
-    let order = case_order(&text);
-    let (errors, cases) = validate_fixture(&value, order.as_deref());
-    if errors.is_empty() {
-        let _ = writeln!(
-            stdout,
-            "c6-contract: PASS \u{2014} {} rules, {} cases, {path}",
-            RULES.len(),
-            cases
-        );
-        0
-    } else {
-        let _ = writeln!(
-            stdout,
-            "c6-contract: FAIL \u{2014} {} error(s) in {path}",
-            errors.len()
-        );
-        for (err_path, message) in &errors {
-            let _ = writeln!(stdout, "  {err_path}: {message}");
-        }
-        1
-    }
-}
-
-struct Ctx<'a> {
-    f: &'a Value,
-    case_order: Option<&'a [String]>,
-    errors: Vec<(String, String)>,
-}
-
-impl<'a> Ctx<'a> {
-    fn err(&mut self, path: &str, message: String) {
-        self.errors.push((path.to_owned(), message));
-    }
-
-    fn top(&self, key: &str) -> Option<&'a Value> {
-        get(Some(self.f), key)
-    }
-
-    fn sub(&self, key: &str, sub_key: &str) -> Option<&'a Value> {
-        get(self.top(key), sub_key)
-    }
-}
 
 #[cfg(test)]
 const RULE_NAMES: [&str; 25] = [
@@ -171,25 +87,8 @@ const RULES: [fn(&mut Ctx); 25] = [
     r25_case_restart,
 ];
 
-fn validate_fixture(f: &Value, case_order: Option<&[String]>) -> (Vec<(String, String)>, usize) {
-    // Non-object top level behaves as an empty object (mjs `fixture ?? {}` path
-    // plus the D-C6-3 envelope for arrays/strings).
-    let empty = Value::Object(serde_json::Map::new());
-    let f = if f.is_object() { f } else { &empty };
-    let mut ctx = Ctx {
-        f,
-        case_order,
-        errors: Vec::new(),
-    };
-    for rule in RULES {
-        rule(&mut ctx);
-    }
-    let cases = match get(Some(f), "cases") {
-        Some(Value::Object(map)) => map.len(),
-        _ => 0,
-    };
-    (ctx.errors, cases)
-}
+#[cfg(test)]
+use run::validate_fixture;
 
 #[cfg(test)]
 mod tests {
