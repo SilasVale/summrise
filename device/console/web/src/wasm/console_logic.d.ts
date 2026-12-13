@@ -505,6 +505,31 @@ export function merge_activity_window_json(audit_json: string, live_json: string
 export function merge_fleet_rows_json(console_json: string, rows_json: string): string;
 
 /**
+ * The closed seven-key empty-state selection, or nothing when there is content to show.
+ */
+export function ops_empty_key_json(input_json: string): string | undefined;
+
+/**
+ * Lay already-merged events out as session → txn → call → step rows, in the order given:
+ * events with no session fold into one collapsed `Unassigned` group, and each group names
+ * itself by its short id or says what is missing.
+ */
+export function ops_group_events_json(merged_events_json: string): string;
+
+/**
+ * Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
+ * the `localeCompare` id tie-break on top). A late half replaces its earlier one in place
+ * when its end-or-seq key reaches the cached copy's — equal keys replace, later arrival wins.
+ */
+export function ops_merge_events_json(events_json: string): string;
+
+/**
+ * A conservative first-paint row height until the real element height has been measured:
+ * a step card is tall, a session header taller than the rest.
+ */
+export function ops_row_height_json(row_json: string): number;
+
+/**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
  * the assertion must name it, and it must not already be expired.
  */
@@ -950,6 +975,10 @@ export interface InitOutput {
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly merge_fleet_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly ops_empty_key_json: (a: number, b: number) => [number, number];
+    readonly ops_group_events_json: (a: number, b: number) => [number, number];
+    readonly ops_merge_events_json: (a: number, b: number) => [number, number];
+    readonly ops_row_height_json: (a: number, b: number) => number;
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;

@@ -1926,6 +1926,80 @@ export function merge_fleet_rows_json(console_json, rows_json) {
 }
 
 /**
+ * The closed seven-key empty-state selection, or nothing when there is content to show.
+ * @param {string} input_json
+ * @returns {string | undefined}
+ */
+export function ops_empty_key_json(input_json) {
+    const ptr0 = passStringToWasm0(input_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.ops_empty_key_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * Lay already-merged events out as session → txn → call → step rows, in the order given:
+ * events with no session fold into one collapsed `Unassigned` group, and each group names
+ * itself by its short id or says what is missing.
+ * @param {string} merged_events_json
+ * @returns {string}
+ */
+export function ops_group_events_json(merged_events_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(merged_events_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_group_events_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
+ * the `localeCompare` id tie-break on top). A late half replaces its earlier one in place
+ * when its end-or-seq key reaches the cached copy's — equal keys replace, later arrival wins.
+ * @param {string} events_json
+ * @returns {string}
+ */
+export function ops_merge_events_json(events_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(events_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_merge_events_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * A conservative first-paint row height until the real element height has been measured:
+ * a step card is tall, a session header taller than the rest.
+ * @param {string} row_json
+ * @returns {number}
+ */
+export function ops_row_height_json(row_json) {
+    const ptr0 = passStringToWasm0(row_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.ops_row_height_json(ptr0, len0);
+    return ret;
+}
+
+/**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
  * the assertion must name it, and it must not already be expired.
  * @param {boolean} holder_ready
