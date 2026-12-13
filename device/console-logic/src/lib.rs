@@ -7594,6 +7594,41 @@ pub fn audit_jsonl_name_json(
     )
 }
 
+// ── Fleet facts decisions (the pure decision of fleetFacts.ts) ───────────────────────────────
+//
+// The fleet's four counts, computed once: how many machines there are, how many are online,
+// and how many distinct machines need a person. There is no platform half: `online` is read
+// with JS truthiness, and the needing count is a `Set` of problem device ids — machines, not
+// problems, so one machine with two faults is one machine to check, and an id no device in
+// the list carries still counts, as the `Set` counted it.
+
+/// The fleet's counts: total machines, online among them, offline as the remainder, and the
+/// distinct problem device ids.
+#[wasm_bindgen]
+pub fn fleet_facts_json(devices_json: &str, problem_ids_json: &str) -> String {
+    let parse_array = |text: &str| -> Vec<Value> {
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Array(values)) => values,
+            _ => Vec::new(),
+        }
+    };
+    let devices = parse_array(devices_json);
+    let online = devices
+        .iter()
+        .filter(|device| js_truthy(device.get("online")))
+        .count();
+    let needing: std::collections::HashSet<String> = parse_array(problem_ids_json)
+        .iter()
+        .map(|id| to_json_string(id))
+        .collect();
+    to_json_string(&json!({
+        "total": devices.len(),
+        "online": online,
+        "offline": devices.len() - online,
+        "needing": needing.len(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12212,5 +12247,60 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(audit_jsonl_json("[]", "[]"), "");
         // A missing text spells an empty line, as join spelled undefined.
         assert_eq!(audit_jsonl_json(r#"[{"ts_ms":1},{"ts_ms":2}]"#, r#"["only"]"#), "only\n\n");
+    }
+
+    fn fleet_facts(devices_json: &str, problems_json: &str) -> Value {
+        serde_json::from_str(&fleet_facts_json(devices_json, problems_json)).unwrap()
+    }
+
+    #[test]
+    fn fleet_facts_counts_machines_not_problems() {
+        assert_eq!(
+            fleet_facts(
+                r#"[{"online":true},{"online":false},{"online":true}]"#,
+                r#"["b","b","c"]"#
+            ),
+            json!({ "total": 3, "online": 2, "offline": 1, "needing": 2 })
+        );
+        assert_eq!(
+            fleet_facts("[]", "[]"),
+            json!({ "total": 0, "online": 0, "offline": 0, "needing": 0 })
+        );
+        // All online, nothing needing anyone.
+        assert_eq!(
+            fleet_facts(r#"[{"online":true},{"online":true}]"#, "[]"),
+            json!({ "total": 2, "online": 2, "offline": 0, "needing": 0 })
+        );
+        // All offline, and every one of them needing a person: the counts stay independent.
+        assert_eq!(
+            fleet_facts(r#"[{"online":false},{"online":false}]"#, r#"["a","b","a"]"#),
+            json!({ "total": 2, "online": 0, "offline": 2, "needing": 2 })
+        );
+        // A problem id no listed device carries still counts, once per distinct id.
+        assert_eq!(
+            fleet_facts(r#"[{"online":true}]"#, r#"["ghost","ghost2","ghost"]"#),
+            json!({ "total": 1, "online": 1, "offline": 0, "needing": 2 })
+        );
+        // The same device row listed twice counts twice; its problems still count once.
+        assert_eq!(
+            fleet_facts(r#"[{"online":true},{"online":true}]"#, r#"["a","a","a"]"#),
+            json!({ "total": 2, "online": 2, "offline": 0, "needing": 1 })
+        );
+    }
+
+    #[test]
+    fn fleet_facts_reads_online_with_js_truthiness() {
+        // Online is the field's JS truthiness, not a strict `true` comparison.
+        let facts = fleet_facts(
+            r#"[{"online":1},{"online":"yes"},{"online":0},{"online":""},{"online":null},{},{"online":{}}]"#,
+            "[]",
+        );
+        assert_eq!(facts["total"], json!(7));
+        assert_eq!(facts["online"], json!(3));
+        assert_eq!(facts["offline"], json!(4));
+        // Problem ids dedupe as `Set` members: the number 1 and the string "1" differ,
+        // repeated nulls collapse.
+        let facts = fleet_facts("[]", r#"[1,"1",1,null,null]"#);
+        assert_eq!(facts["needing"], json!(3));
     }
 }
