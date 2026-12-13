@@ -52,19 +52,24 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 #[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
+use tokio::io::AsyncWriteExt;
+#[cfg(test)]
 use tokio::net::TcpListener;
 
 #[cfg(test)]
-use crate::frame::{self, Frame, FrameError};
-use crate::frame::{LENGTH_PREFIX_BYTES, MAX_FRAME_BYTES};
+use crate::frame::{self, Frame, FrameError, MAX_FRAME_BYTES};
 
 mod server;
+mod wire;
+
+use wire::{copy_frames, read_control, validate_session_id, write_control, write_reply};
+#[cfg(test)]
+use wire::{read_frame_body, write_frame_body};
 
 pub use server::{RelayServer, HANDSHAKE_TIMEOUT, MAX_CONCURRENT_PAIRS};
 
@@ -245,124 +250,6 @@ impl RelayClient {
     pub fn into_inner(self) -> TcpStream {
         self.stream
     }
-}
-
-/// Forward length-prefixed bodies without interpreting them.
-///
-/// This is the function that makes the relay opaque: it owns a four-byte
-/// prefix and a byte vector, and it never asks what kind of frame the body
-/// is. The cap is checked before the vector is allocated.
-async fn copy_frames<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    while let Some(body) = read_frame_body(reader, MAX_FRAME_BYTES).await? {
-        write_frame_body(writer, &body).await?;
-    }
-    Ok(())
-}
-
-/// Read one length-prefixed body, or `None` at a clean frame boundary.
-///
-/// The length is capped **before** the body buffer exists, so a peer cannot
-/// announce four gigabytes and make the relay allocate it.
-async fn read_frame_body<R>(reader: &mut R, max: usize) -> io::Result<Option<Vec<u8>>>
-where
-    R: AsyncRead + Unpin,
-{
-    let mut prefix = [0u8; LENGTH_PREFIX_BYTES];
-    let mut filled = 0;
-    while filled < prefix.len() {
-        match reader.read(&mut prefix[filled..]).await {
-            Ok(0) if filled == 0 => return Ok(None),
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "a frame prefix ended in the middle",
-                ))
-            }
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    let length = u32::from_be_bytes(prefix) as usize;
-    if length > max {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("a frame announced {length} bytes; the cap is {max}"),
-        ));
-    }
-    let mut body = vec![0u8; length];
-    reader.read_exact(&mut body).await?;
-    Ok(Some(body))
-}
-
-/// Write one length-prefixed body unchanged.
-async fn write_frame_body<W>(writer: &mut W, body: &[u8]) -> io::Result<()>
-where
-    W: AsyncWrite + Unpin,
-{
-    writer.write_all(&(body.len() as u32).to_be_bytes()).await?;
-    writer.write_all(body).await?;
-    writer.flush().await
-}
-
-/// Read one pairing control message.
-async fn read_control<T>(reader: &mut TcpStream) -> Result<T, RelayError>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let body = read_frame_body(reader, MAX_CONTROL_BYTES)
-        .await?
-        .ok_or_else(|| {
-            RelayError::MalformedHandshake("the control stream ended before a message".to_owned())
-        })?;
-    serde_json::from_slice(&body).map_err(|error| RelayError::MalformedHandshake(error.to_string()))
-}
-
-/// Write one pairing control message.
-async fn write_control<T>(writer: &mut TcpStream, value: &T) -> Result<(), RelayError>
-where
-    T: Serialize,
-{
-    let body = serde_json::to_vec(value)
-        .map_err(|error| RelayError::MalformedHandshake(error.to_string()))?;
-    write_frame_body(writer, &body).await?;
-    Ok(())
-}
-
-/// Answer a pairing request.
-async fn write_reply(
-    writer: &mut TcpStream,
-    ok: bool,
-    reason: Option<&str>,
-) -> Result<(), RelayError> {
-    write_control(
-        writer,
-        &PairReply {
-            ok,
-            reason: reason.map(str::to_owned),
-        },
-    )
-    .await
-}
-
-/// Refuse a session id the relay cannot key a table on.
-fn validate_session_id(session: &str) -> Result<(), RelayError> {
-    if session.is_empty() {
-        return Err(RelayError::BadSessionId(
-            "a session id must not be empty".to_owned(),
-        ));
-    }
-    if session.len() > MAX_SESSION_ID_BYTES {
-        return Err(RelayError::BadSessionId(format!(
-            "a session id is at most {MAX_SESSION_ID_BYTES} bytes; this one is {}",
-            session.len()
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
