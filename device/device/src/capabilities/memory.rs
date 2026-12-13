@@ -40,8 +40,6 @@
 //! cannot both take the last slot), an update's liveness and its write are one critical section, and
 //! a read takes the read side, so it never reads a line that is halfway written.
 
-use std::path::{Path, PathBuf};
-
 mod compaction;
 mod encoding;
 mod error;
@@ -49,12 +47,14 @@ mod journal;
 mod mutations;
 mod query;
 mod replay;
+mod store;
 mod tools;
 mod wire;
 
 use journal::{is_blank_line, locate_lines, mint_id, parse_line, Parsed};
 
 pub use error::MemoryError;
+pub use store::Memory;
 
 #[cfg(test)]
 pub use tools::names;
@@ -85,53 +85,6 @@ const COMPACTION_SLACK: usize = 64;
 /// The most a `memory.export` returns in one call: a tool result is a JSON-RPC frame, and a store at
 /// its entry ceiling can be gigabytes.
 pub const MAX_EXPORT_BYTES: usize = 2 * 1024 * 1024;
-
-/// The device's memory, rooted at one data directory.
-pub struct Memory {
-    path: PathBuf,
-    /// One writer at a time, and readers that never overlap a write.
-    lock: std::sync::RwLock<()>,
-    /// Test-only: one-shot switch that makes the next snapshot fail before it touches the
-    /// filesystem. The retry path must be provable on every platform, and "make the data directory
-    /// unwritable" is not portable; this is the type's only test seam.
-    #[cfg(test)]
-    snapshot_fault: std::sync::atomic::AtomicBool,
-}
-
-impl Memory {
-    /// The memory under `data`: the file is `<data>/memory.jsonl`.
-    pub fn new(data: &Path) -> Memory {
-        Memory {
-            path: data.join("memory.jsonl"),
-            lock: std::sync::RwLock::new(()),
-            #[cfg(test)]
-            snapshot_fault: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    /// Make the next snapshot fail, for the test that proves a failed snapshot is logged and retried
-    /// instead of failing the operation that preceded it.
-    #[cfg(test)]
-    fn fail_the_next_snapshot(&self) {
-        self.snapshot_fault
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// The read side of the lock, with poisoning treated as "the lock is still the lock".
-    fn reading(&self) -> std::sync::RwLockReadGuard<'_, ()> {
-        self.lock
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The write side of the lock. A poisoned lock is still the file's lock: refusing every later
-    /// call would turn one panicking reader into a store that can never be repaired.
-    fn writing(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
-        self.lock
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
 
 #[cfg(test)]
 mod tests {
