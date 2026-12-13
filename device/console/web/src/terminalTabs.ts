@@ -1,4 +1,5 @@
 import { compactAge } from "./age";
+import { terminalRenameDecision, terminalTabLabelDecision, terminalTitleFromInputDecision } from "./logic";
 
 /**
  * A terminal tab's identity.
@@ -34,23 +35,30 @@ export type Tab = {
  * new tab, a refreshed session list) brings it up to date without a timer whose only job is a label.
  * A session whose start the device did not report says only its kind: a missing start is not a
  * licence to invent an age.
+ *
+ * The branch choice is Rust's (`terminal_tab_label_json` in device/console-logic, via `./logic`);
+ * the age spelling stays the format family's and is computed here from the page clock only when
+ * the start is a number, so Rust never invents one.
  */
 export function tabLabel(tab: Tab, nowMs: number): string {
-  if (tab.title !== null) return tab.title;
-  if (typeof tab.startedAtMs !== "number") return tab.kind;
-  return `${tab.kind} · ${compactAge(nowMs - tab.startedAtMs)}`;
+  const ageSpelling = typeof tab.startedAtMs === "number" ? compactAge(nowMs - tab.startedAtMs) : null;
+  return terminalTabLabelDecision(tab, ageSpelling);
 }
 
 /** What the rename field means: trimmed, runs collapsed, empty means "no custom title", at most 60 chars. */
 export function titleFromInput(value: string): string | null {
-  const collapsed = value.trim().replace(/\s+/g, " ");
-  if (!collapsed) return null;
-  // Count code points, not UTF-16 units: `slice` would cut an emoji in half at the cap.
-  return Array.from(collapsed).slice(0, 60).join("");
+  return terminalTitleFromInputDecision(value);
 }
 
-/** Replace one tab's title; `null` clears it and lets the generated label return. */
+/**
+ * Replace one tab's title; `null` clears it and lets the generated label return.
+ *
+ * Rust decides which tabs the key matches (`terminal_rename_decision_json`); the replacement is
+ * applied here to the shell's own tab objects, so untouched tabs keep their identity and an
+ * absent key still returns an unchanged copy.
+ */
 export function renameTab(tabs: readonly Tab[], key: string, title: string | null): Tab[] {
-  if (!tabs.some((tab) => tab.key === key)) return [...tabs];
-  return tabs.map((tab) => (tab.key === key ? { ...tab, title } : tab));
+  const replaced = terminalRenameDecision(tabs, key);
+  if (!replaced.some(Boolean)) return [...tabs];
+  return tabs.map((tab, index) => (replaced[index] ? { ...tab, title } : tab));
 }
