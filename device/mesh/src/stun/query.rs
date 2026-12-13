@@ -8,8 +8,9 @@
 //! names.
 //!
 //! Visibility note (a pure move from `stun.rs`): [`StunError`](super::StunError)
-//! stays in the parent module, the shared error vocabulary of the codec and
-//! the drivers alike. The query tests move with the drivers.
+//! lives in `stun/error.rs` and is re-exported by the parent module, the
+//! shared error vocabulary of the codec and the drivers alike. The query
+//! tests move with the drivers.
 
 use std::net::SocketAddr;
 use std::time::Duration;

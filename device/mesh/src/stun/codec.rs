@@ -6,15 +6,15 @@
 //! is [`parse_binding_response`], which refuses anything that is not a
 //! binding success answering the expected transaction id, and its helper
 //! for the `XOR-MAPPED-ADDRESS` attribute. The socket drivers that send
-//! and receive datagrams stay in the parent module; this module only
+//! and receive datagrams live in `stun/query.rs`; this module only
 //! turns bytes into messages and messages into bytes.
 //!
 //! Visibility note (a pure move from `stun.rs`): the message-type and
-//! header constants are `pub(super)` here so the parent module's socket
-//! drivers and their tests can still name them, as they did when they
-//! lived in `stun.rs`. [`StunError`](super::StunError) stays in the
-//! parent module, the shared error vocabulary of the codec and the
-//! drivers alike. The codec tests move with the codec.
+//! header constants are `pub(super)` here so the query drivers and their
+//! tests can still name them, as they did when they lived in `stun.rs`.
+//! [`StunError`](super::StunError) lives in `stun/error.rs` and is
+//! re-exported by the parent module, the shared error vocabulary of the
+//! codec and the drivers alike. The codec tests move with the codec.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
