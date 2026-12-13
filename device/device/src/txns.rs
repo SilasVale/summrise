@@ -19,7 +19,6 @@
 //! Ended records are kept newest-first up to [`MAX_RETAINED_TXNS`]; the audit is the durable
 //! history, so an evicted receipt is still readable there.
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -40,79 +39,12 @@ pub(crate) use self::goal::AFTER_GOAL_PRESENCE_CHECK;
 mod receipt;
 pub(crate) use self::receipt::{state_name, Receipt};
 
-/// A working transaction is idle after 24 hours without an admitted call, failure, or refusal.
-pub(crate) const TXN_IDLE_TIMEOUT_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// How often the device checks working transactions for the 24-hour idle cutoff.
-pub(crate) const TXN_REAP_INTERVAL_MS: u64 = 5 * 60 * 1000;
-
-/// This boot's short nonce for transaction ids: six lowercase hex characters.
-///
-/// Minted once, at process start, from the OS random source; the registry never calls a clock.
-pub(crate) fn boot_nonce() -> String {
-    use rand_core::{OsRng, RngCore};
-
-    let mut bytes = [0u8; 3];
-    OsRng.fill_bytes(&mut bytes);
-    format!("{:02x}{:02x}{:02x}", bytes[0], bytes[1], bytes[2])
-}
-
-/// The records and their two slots. One lock for both, so a begin can never occupy a slot whose
-/// record another thread is ending.
-#[derive(Default)]
-struct Inner {
-    txns: HashMap<TxnId, Txn>,
-    /// Ended ids, oldest first: the retention window's order.
-    ended: VecDeque<TxnId>,
-    /// The working session-bound transaction of each session.
-    sessions: HashMap<SessionRef, TxnId>,
-    /// The working device-scope transaction of each holder that has a slot (never `install`).
-    devices: HashMap<Holder, TxnId>,
-    /// Only implicit panel units have a tag; explicit records, even by panel, never do.
-    panel: HashMap<TxnId, PanelParticipants>,
-    /// Last admitted activity for every working record; begin initializes it and ending removes it.
-    last_used: HashMap<TxnId, i64>,
-}
-
-#[derive(Default)]
-struct PanelParticipants {
-    active: usize,
-    reason: Option<&'static str>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum PanelAdmissionError {
-    SessionMissing,
-    Txn(TxnError),
-}
-
-/// One reserved request, whose HTTP guard releases it exactly once.
-#[derive(Debug)]
-pub(crate) struct PanelTxn {
-    pub(crate) id: TxnId,
-    pub(crate) owned: bool,
-}
-
-/// A begin can fail admission or the caller's synchronous goal operation. Keeping that operation's
-/// error generic leaves the registry independent of the capability's transport/error vocabulary.
-#[derive(Debug)]
-pub(crate) enum BeginError<E> {
-    Txn(TxnError),
-    Goal(E),
-}
-
-/// The device's transactions, one registry per process.
-///
-/// **AN ID IS SCOPED TO ONE BOOT.** The counter restarts with the process, so a bare `txn-1` would
-/// name a different transaction after every restart; a row still inside the audit's bounded tail
-/// would join the new process's record and print a receipt beside work it never described. The id
-/// is `txn-<boot>-<n>`, where `boot` is a short nonce passed in once at process start (never read
-/// from a clock here), so an id from a previous boot can never equal one this process mints.
-pub(crate) struct TxnRegistry {
-    boot: String,
-    inner: Mutex<Inner>,
-    next_id: AtomicU64,
-}
+mod registry;
+pub(crate) use self::registry::{
+    boot_nonce, BeginError, PanelAdmissionError, PanelTxn, TxnRegistry, TXN_IDLE_TIMEOUT_MS,
+    TXN_REAP_INTERVAL_MS,
+};
+use self::registry::{Inner, PanelParticipants};
 
 impl TxnRegistry {
     pub(crate) fn new(boot: impl Into<String>) -> TxnRegistry {
