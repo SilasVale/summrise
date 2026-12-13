@@ -17,6 +17,10 @@
 # on the merged tree; cap 8690 (ceil10), per the task-128 merge ruling. This is
 # the single raise for that chain: afterwards the cap only moves down as the
 # lib.rs family split chain (task-142 onward) shrinks the file.
+# Cap history:
+# - runs.rs 1870 -> 1720 on 2026-12-13: the request/result shapes moved to
+#   capabilities/runs/types.rs; 1720 is the measured production count at the
+#   split's tip (scripts/check-monolith-ratchet.py).
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
 #   (console_line_endings, end_facts, serial_refusals) with production code
@@ -32,7 +36,7 @@ device/device/src/http.rs 4860
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
-device/device/src/capabilities/runs.rs 1870
+device/device/src/capabilities/runs.rs 1720
 device/device/src/main.rs 1600
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 1580
