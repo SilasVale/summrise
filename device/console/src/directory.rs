@@ -19,6 +19,8 @@ use summrise_protocol::ServiceName;
 
 use crate::workspace::WorkspaceId;
 
+mod resolution;
+
 /// The most services one device may register.
 pub(crate) const MAX_SERVICES_PER_DEVICE: usize = 64;
 /// The most services all devices together may register.
@@ -53,20 +55,7 @@ pub(crate) enum DirectoryError {
     },
 }
 
-/// What one node-to-node lookup decided: at most one admitted holder, the count when the
-/// admission rule left several, or nothing.
-///
-/// The set is closed and carries no name an admission rule refused: a holder the caller may not
-/// reach and a name nobody registered are the same `Unknown` answer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum D2dResolution {
-    /// Exactly one admitted holder.
-    Resolved(String),
-    /// Several admitted holders: a count, never a guess between them.
-    Ambiguous(usize),
-    /// No admitted holder - also a name only another workspace has.
-    Unknown,
-}
+pub(crate) use resolution::D2dResolution;
 
 impl ServiceDirectory {
     /// An empty directory.
@@ -194,33 +183,6 @@ impl ServiceDirectory {
             }
         }
         holders
-    }
-
-    /// Resolve `name` for a peer caller: the target workspace's holders, kept only when `admits`
-    /// says the caller may reach that device.
-    ///
-    /// The workspace key is the target's, so a foreign row is never a candidate; an unadmitted
-    /// holder is indistinguishable from an unknown name. The admission rule is the workspace's
-    /// one decision (profile, service ACL, share), passed in so the directory stays a lookup.
-    pub(crate) fn resolve_admitted<F>(
-        &self,
-        target: &WorkspaceId,
-        name: &ServiceName,
-        admits: F,
-    ) -> D2dResolution
-    where
-        F: Fn(&str) -> bool,
-    {
-        let admitted: Vec<&str> = self
-            .holders(target, name)
-            .into_iter()
-            .filter(|device_id| admits(device_id))
-            .collect();
-        match admitted.len() {
-            0 => D2dResolution::Unknown,
-            1 => D2dResolution::Resolved(admitted[0].to_owned()),
-            count => D2dResolution::Ambiguous(count),
-        }
     }
 }
 
