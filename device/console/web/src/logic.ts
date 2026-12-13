@@ -133,6 +133,8 @@ import init, {
   service_name_of_json,
   service_parse_uri_json,
   service_uri_sentence,
+  fleet_contribution_json,
+  merge_fleet_rows_json,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -563,6 +565,31 @@ export function serviceUriSentenceDecision(
   door: "device" | "panel",
 ): string {
   return service_uri_sentence(JSON.stringify(error), door);
+}
+
+// ── Fleet rows decisions ────────────────────────────────────────────────────────────────────
+//
+// The Rust side decides which fleet machine rows the console's window does not already hold and
+// the merged time order; this seam parses its JSON. `fleetRecord.ts` keeps the public signatures.
+
+/** The fleet machine rows the console's window does not already hold. */
+export function fleetContributionDecision<T>(
+  consoleLines: readonly T[],
+  machineRows: readonly T[],
+): T[] {
+  return json<T[]>(
+    fleet_contribution_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)),
+  );
+}
+
+/** The merged fleet window; an unchanged length means nothing was appended. */
+export function mergeFleetRowsDecision<T>(
+  consoleLines: readonly T[],
+  machineRows: readonly T[],
+): T[] {
+  return json<T[]>(
+    merge_fleet_rows_json(JSON.stringify(consoleLines), JSON.stringify(machineRows)),
+  );
 }
 
 // ── Join marks decisions ──────────────────────────────────────────────────────────────────

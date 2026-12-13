@@ -627,6 +627,29 @@ export function epoch_number(epoch) {
 }
 
 /**
+ * The fleet machine rows the console's window does not already hold, as a JSON array.
+ * @param {string} console_json
+ * @param {string} rows_json
+ * @returns {string}
+ */
+export function fleet_contribution_json(console_json, rows_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(console_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fleet_contribution_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The fleet's day sentence for a present day record, coverage clause already spelled.
  * @param {number} client_calls
  * @param {number} failed
@@ -1502,6 +1525,29 @@ export function merge_activity_window_json(audit_json, live_json, limit) {
         const ptr1 = passStringToWasm0(live_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len1 = WASM_VECTOR_LEN;
         const ret = wasm.merge_activity_window_json(ptr0, len0, ptr1, len1, limit);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The merged fleet window as a JSON array (unchanged length means nothing was appended).
+ * @param {string} console_json
+ * @param {string} rows_json
+ * @returns {string}
+ */
+export function merge_fleet_rows_json(console_json, rows_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(console_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.merge_fleet_rows_json(ptr0, len0, ptr1, len1);
         deferred3_0 = ret[0];
         deferred3_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);

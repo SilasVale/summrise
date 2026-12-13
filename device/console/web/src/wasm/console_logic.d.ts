@@ -176,6 +176,11 @@ export function epoch_line(view_json: string, now_ms: number, bound_ms?: number 
 export function epoch_number(epoch?: number | null): number | undefined;
 
 /**
+ * The fleet machine rows the console's window does not already hold, as a JSON array.
+ */
+export function fleet_contribution_json(console_json: string, rows_json: string): string;
+
+/**
  * The fleet's day sentence for a present day record, coverage clause already spelled.
  */
 export function format_calls_line(client_calls: number, failed: number, coverage: string): string;
@@ -391,6 +396,11 @@ export function merge_activity_report_json(audit_json: string, live_json: string
  * The merged, capped window as JSON (the shape of `activityMerge.ts`'s `ActivityWindow`).
  */
 export function merge_activity_window_json(audit_json: string, live_json: string, limit: number): string;
+
+/**
+ * The merged fleet window as a JSON array (unchanged length means nothing was appended).
+ */
+export function merge_fleet_rows_json(console_json: string, rows_json: string): string;
 
 /**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
@@ -724,6 +734,7 @@ export interface InitOutput {
     readonly epoch_duration_text: (a: number, b: number) => [number, number];
     readonly epoch_line: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly epoch_number: (a: number, b: number) => [number, number];
+    readonly fleet_contribution_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_calls_line: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_clock_time: (a: number, b: number) => [number, number];
     readonly format_clock_time_seconds: (a: number, b: number, c: number) => [number, number];
@@ -766,6 +777,7 @@ export interface InitOutput {
     readonly match_clause_json: (a: number, b: number) => [number, number];
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly merge_fleet_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;

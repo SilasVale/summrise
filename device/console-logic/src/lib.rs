@@ -1983,6 +1983,131 @@ pub fn service_uri_sentence(error_json: &str, door: &str) -> String {
     service_uri_sentence_value(&error, door)
 }
 
+// ── The fleet's rows (the merge decisions of fleetRecord.ts) ────────────────────────────────
+//
+// A FLEET WINDOW HAS NO SINGLE JOURNAL. Each online machine's newest page adds rows the console's
+// audit may not hold, and the merge draws one call once: the console's row wins a duplicate, the
+// trace is the join, and the composite key is the fallback for the half that has no trace. Across
+// a fleet the key names the machine (two machines' rows on one millisecond are two calls), and a
+// machine row is drawn at most once per `(machine, sequence)`. `fleetRecord.ts` keeps the public
+// signatures and the read-state sentences.
+
+/// A template interpolation's text for a field that may be nullish: `value ?? ""`.
+fn nullish_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        other => js_template_text(other),
+    }
+}
+
+/// The fallback key for a row with no trace: its machine, clock, tool and outcome.
+fn fleet_fallback_key(line: &Value) -> String {
+    format!(
+        "{}\u{0}{}\u{0}{}\u{0}{}",
+        nullish_text(line.get("device_id")),
+        js_template_text(line.get("ts_ms")),
+        nullish_text(line.get("tool")),
+        js_template_text(line.get("status"))
+    )
+}
+
+/// The machine rows the console's window does not already hold.
+fn fleet_contribution(console_lines: &[Value], machine_rows: &[Value]) -> Vec<Value> {
+    if machine_rows.is_empty() {
+        return Vec::new();
+    }
+    let mut traces: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut untraced_console_keys: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut every_console_key: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in console_lines {
+        let trace = line_field(line, "trace").filter(|trace| !trace.is_empty());
+        let traced = line_field(line, "kind") == Some("mcp") && trace.is_some();
+        if let (true, Some(trace)) = (traced, trace) {
+            traces.insert(trace.to_string());
+        }
+        let key = fleet_fallback_key(line);
+        every_console_key.insert(key.clone());
+        if !traced {
+            untraced_console_keys.insert(key);
+        }
+    }
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    machine_rows
+        .iter()
+        .filter(|row| {
+            // The machine's sequence is its own; two machines both numbering a row 1 are two rows.
+            if matches!(row.get("machine_seq"), Some(Value::Number(_))) {
+                let position = format!(
+                    "{}\u{0}{}",
+                    nullish_text(row.get("device_id")),
+                    js_template_text(row.get("machine_seq"))
+                );
+                if !seen.insert(position) {
+                    return false;
+                }
+            }
+            let trace = line_field(row, "trace").filter(|trace| !trace.is_empty());
+            let Some(trace) = trace else {
+                return !every_console_key.contains(&fleet_fallback_key(row));
+            };
+            if traces.contains(trace) {
+                return false;
+            }
+            !untraced_console_keys.contains(&fleet_fallback_key(row))
+        })
+        .cloned()
+        .collect()
+}
+
+/// JS's `sort((left, right) => right.ts_ms - left.ts_ms)`: a NaN difference is a tie, and the
+/// sort is stable, so rows sharing a millisecond keep the order they were drawn in.
+fn fleet_compare_newest_first(left: &Value, right: &Value) -> std::cmp::Ordering {
+    let ts = |line: &Value| line.get("ts_ms").and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let diff = ts(right) - ts(left);
+    if diff.is_nan() || diff == 0.0 {
+        std::cmp::Ordering::Equal
+    } else if diff < 0.0 {
+        std::cmp::Ordering::Less
+    } else {
+        std::cmp::Ordering::Greater
+    }
+}
+
+/// The console's rows and the fleet's machine rows, with the same call drawn once.
+fn merge_fleet_rows(console_lines: &[Value], machine_rows: &[Value]) -> Vec<Value> {
+    if machine_rows.is_empty() {
+        return console_lines.to_vec();
+    }
+    let contributed = fleet_contribution(console_lines, machine_rows);
+    if contributed.is_empty() {
+        return console_lines.to_vec();
+    }
+    let mut merged: Vec<Value> = console_lines
+        .iter()
+        .chain(contributed.iter())
+        .cloned()
+        .collect();
+    merged.sort_by(fleet_compare_newest_first);
+    merged
+}
+
+/// The fleet machine rows the console's window does not already hold, as a JSON array.
+#[wasm_bindgen]
+pub fn fleet_contribution_json(console_json: &str, rows_json: &str) -> String {
+    let console = parse_line_array(console_json);
+    let rows = parse_line_array(rows_json);
+    to_json_string(&json!(fleet_contribution(&console, &rows)))
+}
+
+/// The merged fleet window as a JSON array (unchanged length means nothing was appended).
+#[wasm_bindgen]
+pub fn merge_fleet_rows_json(console_json: &str, rows_json: &str) -> String {
+    let console = parse_line_array(console_json);
+    let rows = parse_line_array(rows_json);
+    to_json_string(&json!(merge_fleet_rows(&console, &rows)))
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -8257,6 +8382,95 @@ mod tests {
             service_uri_sentence("not json", "device"),
             ""
         );
+    }
+
+    // ── The fleet's rows ────────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`fleetRecordWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    fn fleet_console(ts_ms: f64, device_id: &str, tool: &str, trace: Option<&str>) -> Value {
+        match trace {
+            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace }),
+            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200 }),
+        }
+    }
+
+    fn fleet_machine(
+        ts_ms: f64,
+        device_id: &str,
+        tool: &str,
+        trace: Option<&str>,
+        seq: Option<f64>,
+    ) -> Value {
+        let mut row = match trace {
+            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace, "door": "panel" }),
+            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "door": "panel" }),
+        };
+        if let Some(seq) = seq {
+            row["machine_seq"] = json!(seq);
+        }
+        row
+    }
+
+    #[test]
+    fn fleet_contribution_names_the_machine_and_joins_by_trace() {
+        // The console's row wins the same traced call.
+        let console = vec![fleet_console(2_000.0, "A", "files.read", Some("t-1"))];
+        let rows = vec![fleet_machine(2_000.0, "A", "files.read", Some("t-1"), Some(4.0))];
+        assert!(fleet_contribution(&console, &rows).is_empty());
+
+        // A call only the machine holds is contributed.
+        let rows = vec![fleet_machine(1_500.0, "A", "screen.capture", Some("t-2"), Some(5.0))];
+        assert_eq!(fleet_contribution(&console, &rows), rows);
+
+        // Two machines' untraced rows on one clock are not one call: the key names the machine.
+        let console = vec![fleet_console(1_000.0, "A", "files.read", None)];
+        let rows = vec![
+            fleet_machine(1_000.0, "A", "files.read", None, Some(1.0)),
+            fleet_machine(1_000.0, "B", "files.read", None, Some(1.0)),
+        ];
+        let contributed = fleet_contribution(&console, &rows);
+        assert_eq!(contributed.len(), 1);
+        assert_eq!(contributed[0]["device_id"], json!("B"));
+
+        // One machine row is drawn once, however many pages repeat its sequence.
+        let one = fleet_machine(1_000.0, "A", "x", Some("m-1"), Some(7.0));
+        let rows = vec![one.clone(), one.clone()];
+        assert_eq!(fleet_contribution(&[], &rows).len(), 1);
+
+        // A machine row with no sequence has nothing to dedupe on.
+        let rows = vec![
+            fleet_machine(1_000.0, "A", "x", Some("m-1"), None),
+            fleet_machine(1_000.0, "A", "x", Some("m-2"), None),
+        ];
+        assert_eq!(fleet_contribution(&[], &rows).len(), 2);
+
+        // No machine rows, no contribution.
+        assert!(fleet_contribution(&console, &[]).is_empty());
+    }
+
+    #[test]
+    fn fleet_rows_merge_in_time_order() {
+        let console = vec![fleet_console(4_000.0, "A", "a", Some("t-1"))];
+        let rows = vec![
+            fleet_machine(3_000.0, "A", "b", Some("t-2"), Some(1.0)),
+            fleet_machine(5_000.0, "B", "c", Some("t-3"), Some(1.0)),
+        ];
+        let merged = merge_fleet_rows(&console, &rows);
+        let moments: Vec<f64> = merged
+            .iter()
+            .map(|line| line["ts_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(moments, vec![5_000.0, 4_000.0, 3_000.0]);
+        // Nothing added: the console's rows come back unchanged (the shell keeps its array).
+        assert_eq!(merge_fleet_rows(&console, &[]), console);
+    }
+
+    #[test]
+    fn fleet_rows_json_boundaries_fail_closed() {
+        assert_eq!(fleet_contribution_json("not json", "not json"), "[]");
+        assert_eq!(merge_fleet_rows_json("not json", "not json"), "[]");
     }
 
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────
