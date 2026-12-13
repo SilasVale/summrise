@@ -7349,6 +7349,251 @@ pub fn session_list_interpret_json(cache_json: &str, answer_json: &str) -> Strin
     to_json_string(&session_interpret_value(cache_ref, &answer))
 }
 
+// ── Audit export decisions (the pure halves of audit-export.ts) ──────────────────────────────
+//
+// The CSV's column order, quoting and assembly, the JSONL's stable moment order and join, and
+// both filenames' spellings from caller-supplied `Date` components are decided here. What
+// stays at the TypeScript seam is the platform `Date`/`JSON` work: each line's UTC ISO
+// timestamp (`toISOString`, which throws on an invalid moment exactly where it did), the
+// per-line JSON texts (JS key order and number spelling are `JSON.stringify`'s), the
+// device/token name resolver callbacks (pre-resolved into per-line arrays, the only way a
+// callback can cross), and the local/UTC component reads the filename spellings consume.
+
+/// One quoted CSV cell: the value in quotes, inner quotes doubled.
+fn audit_csv_cell(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+/// A string field of one audit line, empty when absent or not a string.
+fn audit_string_field(line: &Value, key: &str) -> String {
+    line.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The `i`-th string of a seam-supplied per-line array, empty when it has no such entry.
+fn audit_line_string(values: &[Value], index: usize) -> &str {
+    values
+        .get(index)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+/// The audit table as CSV: the header row, one quoted row per line in the order given, CRLF
+/// between rows and a trailing CRLF — so a field holding a comma, a quote or a newline cannot
+/// shift the columns. The timestamp, device-name and token-name columns are the seam's
+/// per-line spellings; the id columns sit beside the names so a spreadsheet can join.
+#[wasm_bindgen]
+pub fn audit_csv_json(
+    lines_json: &str,
+    timestamps_json: &str,
+    device_names_json: &str,
+    token_names_json: &str,
+) -> String {
+    let parse_array = |text: &str| -> Vec<Value> {
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Array(values)) => values,
+            _ => Vec::new(),
+        }
+    };
+    let lines = parse_array(lines_json);
+    let timestamps = parse_array(timestamps_json);
+    let device_names = parse_array(device_names_json);
+    let token_names = parse_array(token_names_json);
+    let header = [
+        "timestamp",
+        "kind",
+        "device",
+        "device_id",
+        "token",
+        "token_id",
+        "tool",
+        "status",
+        "detail",
+    ];
+    let mut rows: Vec<String> = vec![
+        header
+            .iter()
+            .map(|cell| audit_csv_cell(cell))
+            .collect::<Vec<_>>()
+            .join(","),
+    ];
+    for (index, line) in lines.iter().enumerate() {
+        let cells = [
+            audit_line_string(&timestamps, index).to_string(),
+            audit_string_field(line, "kind"),
+            audit_line_string(&device_names, index).to_string(),
+            audit_string_field(line, "device_id"),
+            audit_line_string(&token_names, index).to_string(),
+            audit_string_field(line, "token_id"),
+            audit_string_field(line, "tool"),
+            js_value_string(line.get("status")),
+            audit_string_field(line, "detail"),
+        ];
+        rows.push(
+            cells
+                .iter()
+                .map(|cell| audit_csv_cell(cell))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    format!("{}\r\n", rows.join("\r\n"))
+}
+
+/// `[year, month0, day, hours, minutes, seconds]` from a seam component array; a missing or
+/// non-number component reads as NaN, as an invalid `Date`'s getters did.
+fn audit_components6(value: &Value) -> [f64; 6] {
+    let mut components = [f64::NAN; 6];
+    if let Some(parts) = value.as_array() {
+        for (index, part) in parts.iter().take(6).enumerate() {
+            components[index] = part.as_f64().unwrap_or(f64::NAN);
+        }
+    }
+    components
+}
+
+/// `[year, month0, day, hours, minutes, seconds, milliseconds]` likewise, for UTC spellings.
+fn audit_components7(value: &Value) -> [f64; 7] {
+    let mut components = [f64::NAN; 7];
+    if let Some(parts) = value.as_array() {
+        for (index, part) in parts.iter().take(7).enumerate() {
+            components[index] = part.as_f64().unwrap_or(f64::NAN);
+        }
+    }
+    components
+}
+
+/// A stable, human-readable filename: the operator can tell two exports apart in a downloads
+/// folder. The year is never padded; every other field is two digits.
+#[wasm_bindgen]
+pub fn audit_csv_name_json(components_json: &str) -> String {
+    let value: Value = serde_json::from_str(components_json).unwrap_or(Value::Null);
+    let components = audit_components6(&value);
+    format!(
+        "summrise-audit-{}{}{}-{}{}{}.csv",
+        js_number_string(components[0]),
+        js_pad_start(components[1] + 1.0, 2),
+        js_pad_start(components[2], 2),
+        js_pad_start(components[3], 2),
+        js_pad_start(components[4], 2),
+        js_pad_start(components[5], 2),
+    )
+}
+
+/// One audit line per line, oldest first, with no header row: the seam's per-line JSON texts
+/// in stable `ts_ms` order (equal moments keep the given order), joined by newlines with a
+/// trailing newline; an empty window is an empty file. A text the seam could not spell is an
+/// empty line, as `Array.join` spelled `undefined`.
+#[wasm_bindgen]
+pub fn audit_jsonl_json(lines_json: &str, texts_json: &str) -> String {
+    let lines: Value = serde_json::from_str(lines_json).unwrap_or(Value::Null);
+    let Value::Array(lines) = lines else {
+        return String::new();
+    };
+    if lines.is_empty() {
+        return String::new();
+    }
+    let texts: Vec<Value> = match serde_json::from_str::<Value>(texts_json) {
+        Ok(Value::Array(values)) => values,
+        _ => Vec::new(),
+    };
+    let mut pairs: Vec<(f64, String)> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let ts = line.get("ts_ms").and_then(Value::as_f64).unwrap_or(f64::NAN);
+            (ts, audit_line_string(&texts, index).to_string())
+        })
+        .collect();
+    pairs.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let joined: Vec<String> = pairs.into_iter().map(|(_, text)| text).collect();
+    format!("{}\n", joined.join("\n"))
+}
+
+/// `20261102T113000.000Z`: basic ISO 8601 in UTC from the seam's components, milliseconds
+/// kept, filename-safe. The year takes `js_number_string`, never a pad.
+fn audit_compact_iso(components: [f64; 7]) -> String {
+    format!(
+        "{}{}{}T{}{}{}.{}Z",
+        js_number_string(components[0]),
+        js_pad_start(components[1] + 1.0, 2),
+        js_pad_start(components[2], 2),
+        js_pad_start(components[3], 2),
+        js_pad_start(components[4], 2),
+        js_pad_start(components[5], 2),
+        js_pad_start(components[6], 3),
+    )
+}
+
+/// The window's filename, named by the moments it actually spans: the earliest line's moment
+/// to one millisecond past the latest (a line exactly at `to` is outside the range the file
+/// proves). The seam supplies each line's UTC components for its own moment and for the
+/// moment one millisecond later; this decides which lines those are. An empty window names
+/// the empty file, and a line with no numeric moment contaminates both ends to NaN, as
+/// `Math.min`/`Math.max` did.
+#[wasm_bindgen]
+pub fn audit_jsonl_name_json(
+    lines_json: &str,
+    from_components_json: &str,
+    to_components_json: &str,
+) -> String {
+    let lines: Value = serde_json::from_str(lines_json).unwrap_or(Value::Null);
+    let Value::Array(lines) = &lines else {
+        return "summrise-audit-empty.ndjson".to_string();
+    };
+    if lines.is_empty() {
+        return "summrise-audit-empty.ndjson".to_string();
+    }
+    let parse_array = |text: &str| -> Vec<Value> {
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Array(values)) => values,
+            _ => Vec::new(),
+        }
+    };
+    let froms = parse_array(from_components_json);
+    let tos = parse_array(to_components_json);
+    let mut saw_nan = false;
+    let mut earliest: Option<(f64, usize)> = None;
+    let mut latest: Option<(f64, usize)> = None;
+    for (index, line) in lines.iter().enumerate() {
+        match line.get("ts_ms").and_then(Value::as_f64) {
+            Some(ts) if ts.is_finite() => {
+                if earliest.is_none_or(|(known, _)| ts < known) {
+                    earliest = Some((ts, index));
+                }
+                if latest.is_none_or(|(known, _)| ts > known) {
+                    latest = Some((ts, index));
+                }
+            }
+            _ => saw_nan = true,
+        }
+    }
+    let (from, to) = if saw_nan {
+        ([f64::NAN; 7], [f64::NAN; 7])
+    } else {
+        let from = froms
+            .get(earliest.map(|(_, index)| index).unwrap_or(0))
+            .map(|value| audit_components7(value))
+            .unwrap_or([f64::NAN; 7]);
+        let to = tos
+            .get(latest.map(|(_, index)| index).unwrap_or(0))
+            .map(|value| audit_components7(value))
+            .unwrap_or([f64::NAN; 7]);
+        (from, to)
+    };
+    format!(
+        "summrise-audit-{}_to_{}.ndjson",
+        audit_compact_iso(from),
+        audit_compact_iso(to)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11892,5 +12137,80 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         // A fractional-rev delta is still delta-shaped, so it misses rather than replacing.
         let fractional_delta = session_interpret(cache, r#"{"rev":1.5,"items":[{"id":"b"}],"removed":[]}"#);
         assert_eq!(fractional_delta["refetch"], json!(true));
+    }
+
+    #[test]
+    fn audit_csv_quotes_every_cell_and_keeps_the_columns() {
+        let lines = r#"[{"ts_ms":1,"kind":"mcp","device_id":"device-1","token_id":"token-1","tool":"runs.exec","status":200,"detail":"run \"a,b\" exited 0"}]"#;
+        let csv = audit_csv_json(lines, r#"["2026-11-02T11:30:00.000Z"]"#, r#"["workshop"]"#, r#"["operator"]"#);
+        assert_eq!(
+            csv,
+            "\"timestamp\",\"kind\",\"device\",\"device_id\",\"token\",\"token_id\",\"tool\",\"status\",\"detail\"\r\n\"2026-11-02T11:30:00.000Z\",\"mcp\",\"workshop\",\"device-1\",\"operator\",\"token-1\",\"runs.exec\",\"200\",\"run \"\"a,b\"\" exited 0\"\r\n"
+        );
+        // Absent and null ids spell empty cells; a missing status spells as JS `String()` did.
+        let sparse = audit_csv_json(
+            r#"[{"ts_ms":1,"kind":"mcp","device_id":null,"token_id":null,"tool":null,"detail":null}]"#,
+            r#"["2026-11-02T11:30:00.000Z"]"#,
+            r#"[""]"#,
+            r#"[""]"#,
+        );
+        assert_eq!(
+            sparse.lines().nth(1),
+            Some("\"2026-11-02T11:30:00.000Z\",\"mcp\",\"\",\"\",\"\",\"\",\"\",\"undefined\",\"\"")
+        );
+        // A newline inside a field stays inside its quoted cell.
+        let multiline = audit_csv_json(
+            r#"[{"ts_ms":1,"kind":"mcp","detail":"one\ntwo,\"x\""}]"#,
+            r#"["t"]"#,
+            r#"[""]"#,
+            r#"[""]"#,
+        );
+        assert!(multiline.contains("\"one\ntwo,\"\"x\"\"\""), "{multiline:?}");
+        // No lines is the header alone, still CRLF-terminated.
+        assert_eq!(
+            audit_csv_json("[]", "[]", "[]", "[]"),
+            "\"timestamp\",\"kind\",\"device\",\"device_id\",\"token\",\"token_id\",\"tool\",\"status\",\"detail\"\r\n"
+        );
+    }
+
+    #[test]
+    fn audit_export_names_spell_from_the_seam_components() {
+        assert_eq!(
+            audit_csv_name_json("[2026,10,2,9,5,7]"),
+            "summrise-audit-20261102-090507.csv"
+        );
+        // The year is never padded.
+        assert_eq!(
+            audit_csv_name_json("[999,0,1,0,0,0]"),
+            "summrise-audit-9990101-000000.csv"
+        );
+        // The JSONL name spans the earliest moment to one past the latest, seam components
+        // in line order for both ends.
+        let lines = r#"[{"ts_ms":3000},{"ts_ms":1000},{"ts_ms":2000}]"#;
+        let froms = r#"[[2026,10,2,11,30,3,0],[2026,10,2,11,30,0,0],[2026,10,2,11,30,1,0]]"#;
+        let tos = r#"[[2026,10,2,11,30,3,1],[2026,10,2,11,30,0,1],[2026,10,2,11,30,1,1]]"#;
+        assert_eq!(
+            audit_jsonl_name_json(lines, froms, tos),
+            "summrise-audit-20261102T113000.000Z_to_20261102T113003.001Z.ndjson"
+        );
+        assert_eq!(
+            audit_jsonl_name_json("[]", "[]", "[]"),
+            "summrise-audit-empty.ndjson"
+        );
+        // A line with no numeric moment contaminates both ends, as Math.min/Max did.
+        assert_eq!(
+            audit_jsonl_name_json(r#"[{"ts_ms":null}]"#, "[]", "[]"),
+            "summrise-audit-NaNNaNNaNTNaNNaNNaN.NaNZ_to_NaNNaNNaNTNaNNaNNaN.NaNZ.ndjson"
+        );
+    }
+
+    #[test]
+    fn audit_jsonl_orders_by_moment_stably_and_terminates_each_line() {
+        let lines = r#"[{"ts_ms":3},{"ts_ms":1},{"ts_ms":2},{"ts_ms":1}]"#;
+        let texts = r#"["three","one-a","two","one-b"]"#;
+        assert_eq!(audit_jsonl_json(lines, texts), "one-a\none-b\ntwo\nthree\n");
+        assert_eq!(audit_jsonl_json("[]", "[]"), "");
+        // A missing text spells an empty line, as join spelled undefined.
+        assert_eq!(audit_jsonl_json(r#"[{"ts_ms":1},{"ts_ms":2}]"#, r#"["only"]"#), "only\n\n");
     }
 }
