@@ -49,38 +49,7 @@ mod browser_pack;
 pub use browser_pack::*;
 
 #[cfg(test)]
-pub(crate) mod fixtures {
-    use super::{hex_encode, sha256_hex, Manifest};
-    use ed25519_dalek::{Signer, SigningKey};
-
-    /// A fixed seed stands in for the release signing key.
-    pub(crate) const TEST_SEED: [u8; 32] = [7u8; 32];
-
-    /// The test signing key.
-    pub(crate) fn signing_key() -> SigningKey {
-        SigningKey::from_bytes(&TEST_SEED)
-    }
-
-    /// A manifest signed over exactly the message the stager verifies.
-    pub(crate) fn manifest_for(
-        version: &str,
-        channel: &str,
-        bytes: &[u8],
-        key: &SigningKey,
-        min_version: &str,
-    ) -> Manifest {
-        let sha256 = sha256_hex(bytes);
-        let message = format!("{version}\n{channel}\n{sha256}");
-        let signature = key.sign(message.as_bytes());
-        Manifest {
-            version: version.to_owned(),
-            channel: channel.to_owned(),
-            sha256,
-            signature: hex_encode(&signature.to_bytes()),
-            min_version: min_version.to_owned(),
-        }
-    }
-}
+pub(crate) mod fixtures;
 
 #[cfg(test)]
 mod tests {
