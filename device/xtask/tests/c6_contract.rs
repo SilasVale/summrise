@@ -57,13 +57,6 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-fn normalized_default_path() -> String {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    normalize(&manifest.join(DEFAULT_REL))
-        .to_string_lossy()
-        .into_owned()
-}
-
 fn spawn(args: &[String], cwd: &Path) -> (i32, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_summrise-xtask"))
         .args(args)
@@ -89,17 +82,27 @@ fn write_fixture(dir: &TempRoot, name: &str, value: &serde_json::Value) -> Strin
 
 /// S1: canonical PASS, no trailing args (compile-time default root) — the
 /// mjs `node check-c6-contract.mjs` no-args case, via the subcommand token.
+///
+/// The echoed absolute prefix is the binary's compile-time default root
+/// (`main.rs` joins `CARGO_MANIFEST_DIR/../..`), which is build-environment
+/// fact, not behaviour: when several worktrees share one cargo target dir,
+/// the bin and this test can have been compiled in different worktrees and
+/// legitimately carry different prefixes (task-127). Pin the verdict
+/// format, the counts and the repo-relative fixture path — never the
+/// compile-time absolute prefix.
 #[test]
 fn s1_canonical_pass_with_no_args() {
     let dir = temp_root("s1");
     let (code, stdout, stderr) = spawn(&strings(&["c6-contract"]), &dir.0);
     assert_eq!(code, 0, "{stdout}{stderr}");
-    assert_eq!(
-        stdout,
-        format!(
-            "c6-contract: PASS \u{2014} 25 rules, 16 cases, {}\n",
-            normalized_default_path()
-        )
+    let rel = normalize(Path::new(DEFAULT_REL))
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        stdout.starts_with("c6-contract: PASS \u{2014} 25 rules, 16 cases, ")
+            && stdout.trim_end().ends_with(rel.as_str())
+            && stdout.ends_with('\n'),
+        "unexpected s1 stdout: {stdout:?}"
     );
     assert_eq!(stderr, "");
 }
