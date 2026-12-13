@@ -391,3 +391,11 @@ impl Drop for MonitorRegistry {
         }
     }
 }
+
+/// Lock a registry mutex, ignoring poisoning: a panicked probe must not wedge the rest.
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
