@@ -9825,6 +9825,7 @@ mod tests {
         let http = client();
         let response = http
             .get(format!("{}/api/terminal", server.base_url))
+            .header(PANEL_TOKEN_HEADER, panel_token)
             .send()
             .await
             .expect("fixture session list");
@@ -9886,7 +9887,13 @@ mod tests {
             panic!("controlled owned browser-seed preparation failure");
         })
         .await;
-        let (_, text) = get_text(&http, &format!("{}/api/terminal", server.0.base_url)).await;
+        let response = http
+            .get(format!("{}/api/terminal", server.0.base_url))
+            .header(PANEL_TOKEN_HEADER, &panel_token)
+            .send()
+            .await
+            .expect("the device answers");
+        let text = response.text().await.expect("the answer is text");
         let after_failure: Value = serde_json::from_str(&text).unwrap();
         device_ui_close_sessions(&server.0, &panel_token).await;
         assert!(failed.unwrap_err().is_panic());
@@ -9986,7 +9993,13 @@ mod tests {
         let http = client();
         let panel_token = served_token(&http, &server.0).await;
         let seed = device_ui_seed(&server.0, &install_token).await;
-        let (_, text) = get_text(&http, &format!("{}/api/terminal", server.0.base_url)).await;
+        let response = http
+            .get(format!("{}/api/terminal", server.0.base_url))
+            .header(PANEL_TOKEN_HEADER, &panel_token)
+            .send()
+            .await
+            .expect("the device answers");
+        let text = response.text().await.expect("the answer is text");
         let sessions: Value = serde_json::from_str(&text).expect("actual seeded session list");
         let ids = seed["sessionIds"].as_array().expect("two seeded sessions");
         let txn_ids = seed["txnIds"]
@@ -11409,7 +11422,15 @@ mod tests {
             "the panel's terminal card carries the live list"
         );
 
-        let (status, body) = get_text(&client, &format!("{}/api/terminal", server.base_url)).await;
+        let panel_token = served_token(&client, &server).await;
+        let response = client
+            .get(format!("{}/api/terminal", server.base_url))
+            .header(PANEL_TOKEN_HEADER, &panel_token)
+            .send()
+            .await
+            .expect("the device answers");
+        let status = response.status();
+        let body = response.text().await.expect("the answer is text");
         assert_eq!(status, StatusCode::OK);
         let list: serde_json::Value =
             serde_json::from_str(&body).expect("the terminal list is JSON");
@@ -11633,7 +11654,14 @@ mod tests {
         let id = created["id"].as_str().expect("a session id").to_owned();
 
         // The panel is a door of its own: the session says so, and the panel's own list answers it.
-        let (status, body) = get_text(&client, &format!("{}/api/terminal", server.base_url)).await;
+        let response = client
+            .get(format!("{}/api/terminal", server.base_url))
+            .header(PANEL_TOKEN_HEADER, &token)
+            .send()
+            .await
+            .expect("the device answers");
+        let status = response.status();
+        let body = response.text().await.expect("the answer is text");
         assert_eq!(status, StatusCode::OK);
         let list: Value = serde_json::from_str(&body).expect("the terminal list is JSON");
         let session = list["sessions"]
