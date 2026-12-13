@@ -118,6 +118,8 @@ mod c4;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
+/// The console's own constructors, device resolution and router: `http/console.rs`.
+mod console;
 /// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
 mod enrollment;
 /// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
@@ -145,11 +147,10 @@ mod mcp_wire;
 mod mesh;
 /// The request layers and fallback: `http/middleware.rs`.
 mod middleware;
-/// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
-mod registration;
-// The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
 /// The operator identities every authenticated route extracts: `http/operator.rs`.
 mod operator;
+/// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
+mod registration;
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
 // router the single registration owner without adding a crate-root module another task might edit.
 #[path = "ops/mod.rs"]
@@ -160,8 +161,6 @@ mod page_host;
 mod proxy;
 /// Reading a device's answer: the tool result, its text, the error detail and the refusal status.
 mod reply;
-/// The router: every path registration, its layers and the fallback: `http/router.rs`.
-mod router;
 /// The run answer's interpretation: its structured body, failure facts, audit detail, output
 /// evidence and live-frame verdict.
 mod runs;
@@ -392,212 +391,6 @@ fn compressible() -> impl Predicate {
         .and(OnlyJson)
 }
 
-impl Console {
-    /// Load the operator secret, the grant key, the registry and the outstanding codes, using the
-    /// system clock.
-    pub fn load(config: &Config) -> Result<Console, StartupError> {
-        Console::load_with_clock(config, system_now_ms)
-    }
-
-    /// Load with an injected clock. Tests use this to reach a session's expiry without waiting a day.
-    pub fn load_with_clock<F>(config: &Config, now: F) -> Result<Console, StartupError>
-    where
-        F: Fn() -> u64 + Send + Sync + 'static,
-    {
-        Console::load_with_clock_and_timeout(config, now, Duration::from_secs(30))
-    }
-
-    /// Load with an injected clock and `/mcp` timeout.
-    ///
-    /// The timeout is the operator's wait for a device answer: 30 seconds in production, shorter in
-    /// tests that observe the timeout rather than wait it out.
-    pub fn load_with_clock_and_timeout<F>(
-        config: &Config,
-        now: F,
-        mcp_timeout: Duration,
-    ) -> Result<Console, StartupError>
-    where
-        F: Fn() -> u64 + Send + Sync + 'static,
-    {
-        Console::load_with_clock_timeout_and_audit_cap(
-            config,
-            now,
-            mcp_timeout,
-            crate::audit::AUDIT_MAX_BYTES,
-        )
-    }
-
-    /// Load with every tunable injected: the clock, the `/mcp` bound, and the audit cap.
-    ///
-    /// The cap is a parameter for the same reason the clock is one: a rotation that takes 8 MiB to
-    /// reach is a rotation no test observes, and the discipline it encodes is the device audit's.
-    pub fn load_with_clock_timeout_and_audit_cap<F>(
-        config: &Config,
-        now: F,
-        mcp_timeout: Duration,
-        audit_max_bytes: u64,
-    ) -> Result<Console, StartupError>
-    where
-        F: Fn() -> u64 + Send + Sync + 'static,
-    {
-        let operator_token = load_operator_token(&config.operator_token_file)?;
-        let grant_key = load_grant_key(&config.grant_key_file)?;
-        // One workspace id, resolved once at load from the persisted file. The registries below
-        // adopt legacy rows into this same id, so every store agrees on what "owned" means.
-        let workspace = Workspace::local(&config.data)?;
-        let revocations = crate::revocations::Revocations::load(
-            &config.data,
-            &grant_key,
-            &workspace.id.to_string(),
-        );
-        let devices = DeviceRegistry::load(&config.data)?;
-        let tokens = Tokens::load(&config.data)?;
-        let connections = connections::Connections::load(&config.data)?;
-        let codes = EnrollmentCodes::load(&config.data)?;
-        let joins = JoinCodes::load(&config.data)?;
-        let p3_principals =
-            std::env::var_os("SUMMRISE_P3_PRINCIPALS").is_some_and(|value| value == "1");
-        let c1_assertions =
-            std::env::var_os("SUMMRISE_C1_ASSERTIONS").is_some_and(|value| value == "1");
-        let allowed_origins = parse_allowed_origins(
-            std::env::var_os(ALLOWED_ORIGINS_ENV).map(|value| value.to_string_lossy().into_owned()),
-        )?;
-        let secure_cookie = parse_secure_cookie(
-            std::env::var_os(SECURE_COOKIE_ENV).map(|value| value.to_string_lossy().into_owned()),
-        )?;
-        if secure_cookie == SecureCookieMode::Never {
-            eprintln!(
-                "summrise-console: {SECURE_COOKIE_ENV}=0: session cookies will not carry Secure; \
-                 use this only on a plaintext deployment"
-            );
-        }
-        // One clock for the console and the channel registry: the audit's lines, timestamped here,
-        // are what the fleet subtracts, so the registry must not read the wall clock itself.
-        let now: Now = Arc::new(now);
-        let audit = Audit::new(&config.data, audit_max_bytes);
-        let running = Arc::new(crate::running::Running::new(RUNS_MAX_PROXY_WAIT));
-
-        let ops_mode = ops::OpsMode::from_env();
-        let page = page_host::build_page(
-            &config.version,
-            ops_mode.as_str(),
-            audit.clone(),
-            running.clone(),
-            now.clone(),
-            workspace.id,
-        );
-        Ok(Console {
-            inner: Arc::new(Inner {
-                operator_token,
-                grant_key,
-                workspace: Mutex::new(workspace),
-                workspace_write: tokio::sync::Mutex::new(()),
-                sessions: Mutex::new(crate::auth::load_sessions(&config.data, (now)())),
-                devices: Mutex::new(devices),
-                tokens: Mutex::new(tokens),
-                connections: Mutex::new(connections),
-                captures: crate::captures::Captures::new(),
-                codes: Mutex::new(codes),
-                joins: Mutex::new(joins),
-                p3_principals,
-                c1_assertions,
-                allowed_origins,
-                secure_cookie,
-                channels: ChannelRegistry::recording(audit.clone(), now.clone()),
-                audit,
-                denials: Denials::new(&config.data),
-                running,
-                page,
-                mcp_timeout,
-                now,
-                started: Instant::now(),
-                version: config.version.clone(),
-                data: config.data.clone(),
-                revocations,
-                trusted_proxy: config.trusted_proxy,
-                ops_policy: config.ops_policy.clone(),
-                mesh_broker: config.mesh_broker.clone(),
-                mesh_broker_trust: config.mesh_broker_trust.clone(),
-                txns: TxnBook::default(),
-                ops: ops::OpsHub::new(ops_mode),
-                ops_frames: ops::frames::FeedRegistry::new(ops::frames::FrameFeedSettings::new(
-                    config.ops_frame_upstream.clone(),
-                    match &config.ops_device_token_file {
-                        Some(path) => Some(load_ops_device_token(path)?),
-                        None => None,
-                    },
-                    config.ops_frame_device.clone(),
-                )),
-                entry_listener: config.entry_listener,
-                access: match &config.access {
-                    Some(access) => Some(
-                        crate::access::Access::from_jwks_file(
-                            &access.jwks,
-                            &access.audience,
-                            &access.issuer,
-                        )
-                        .map_err(|error| StartupError::Access(error.to_string()))?,
-                    ),
-                    None => None,
-                },
-            }),
-        })
-    }
-
-    /// Resolve one service question in this console's own workspace, for a verified allow-list.
-    ///
-    /// A library seam for the P4 router role: no route is mounted and no `/mcp/all` answer changes.
-    /// The workspace, its epoch and the caller's epoch come from verified console state, never from
-    /// the request, so a caller cannot name another workspace or replay a revoked credential.
-    pub fn resolve_service(
-        &self,
-        request: &summrise_protocol::ResolveRequest,
-        allowed: &[String],
-        credential_epoch: u64,
-    ) -> Result<summrise_protocol::ResolveReply, crate::router::ResolveRefusal> {
-        if request.wrong_door() {
-            return Err(crate::router::ResolveRefusal::WrongDoor);
-        }
-        let (workspace, workspace_epoch) = {
-            let workspace = lock(&self.inner.workspace);
-            (workspace.id, workspace.grant_epoch)
-        };
-        let devices: Vec<crate::router::ResolveDevice> = lock(&self.inner.devices)
-            .list_for(&workspace)
-            .into_iter()
-            .map(|device| crate::router::ResolveDevice {
-                id: device.id,
-                name: device.name,
-            })
-            .collect();
-        // A token may only reach machines that are both in this workspace and on its allow-list.
-        let allowed: Vec<String> = allowed
-            .iter()
-            .filter(|id| devices.iter().any(|device| &device.id == *id))
-            .cloned()
-            .collect();
-        let name = match request {
-            summrise_protocol::ResolveRequest::V1(request) => request.service.name.as_str(),
-            summrise_protocol::ResolveRequest::Legacy(Value::String(value)) => value.as_str(),
-            summrise_protocol::ResolveRequest::Legacy(_) => "",
-        };
-        // A legacy bare value may be an arbitrary device label, not a ServiceName (ADR §1).
-        // Only a valid service spelling consults the directory; the id/name paths stay verbatim.
-        let holders = summrise_protocol::ServiceName::parse(name)
-            .map(|name| self.inner.channels.route_service(&workspace, &name))
-            .unwrap_or_default();
-        crate::router::resolve(
-            request,
-            &crate::router::ResolveScope {
-                workspace_epoch,
-                credential_epoch,
-                allowed: &allowed,
-                devices: &devices,
-            },
-            &holders,
-        )
-    }
-}
 
 /// The facts one audit line names. One shape, named at the call site: the `Option`s are different
 /// facts, not interchangeable positionals. `caller` is present only on a line a proxied call wrote.
@@ -1344,6 +1137,7 @@ fn system_now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests;
+
 
 /// The console-router half of the ops acceptance: the route table is real, dispatch reaches the
 /// declared handler, and the capability layer leaves legacy paths alone.

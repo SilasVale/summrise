@@ -37,8 +37,8 @@ impl ChannelRegistry {
                 let _ = sender.send(Err(RequestError::Disconnected));
             }
         }
-        lock(&self.versions).remove(device_id);
-        lock(&self.names).remove(device_id);
+        lock(&self.announced.versions).remove(device_id);
+        lock(&self.announced.names).remove(device_id);
         // A revoked device serves nothing: its registration goes with the channel.
         let owner = lock(&self.owners)
             .get(device_id)
