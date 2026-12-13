@@ -995,6 +995,30 @@ export function fleet_contribution_json(console_json, rows_json) {
 }
 
 /**
+ * The fleet's counts: total machines, online among them, offline as the remainder, and the
+ * distinct problem device ids.
+ * @param {string} devices_json
+ * @param {string} problem_ids_json
+ * @returns {string}
+ */
+export function fleet_facts_json(devices_json, problem_ids_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(devices_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(problem_ids_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fleet_facts_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The fleet's day sentence for a present day record, coverage clause already spelled.
  * @param {number} client_calls
  * @param {number} failed
