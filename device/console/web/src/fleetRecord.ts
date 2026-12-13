@@ -5,6 +5,7 @@ import type {
   MachineReadAnswer
 } from "./api";
 import { shortId } from "./format";
+import { fleetContributionDecision, mergeFleetRowsDecision } from "./logic";
 import { machineCallRows } from "./machineRows";
 
 /**
@@ -280,16 +281,6 @@ export function fleetSentence(
 }
 
 /**
- * The fallback key for a row with no trace: its machine, clock, tool and outcome.
- *
- * The single-machine merge's key is `ts-tool-status`; across a fleet the machine must be part of it,
- * or two machines' calls written on the same millisecond would be treated as one call.
- */
-function fleetFallbackKey(line: AuditLine): string {
-  return `${line.device_id ?? ""}\u0000${line.ts_ms}\u0000${line.tool ?? ""}\u0000${line.status}`;
-}
-
-/**
  * The machine rows the console's window does not already hold.
  *
  * Matched by `trace.call` when both records carry one — two different traces are two calls, whatever
@@ -301,29 +292,7 @@ export function fleetContribution(
   consoleLines: AuditLine[],
   machineRows: readonly AuditLine[]
 ): AuditLine[] {
-  if (machineRows.length === 0) return [];
-  const traces = new Set<string>();
-  const untracedConsoleKeys = new Set<string>();
-  const everyConsoleKey = new Set<string>();
-  for (const line of consoleLines) {
-    const traced = line.kind === "mcp" && typeof line.trace === "string" && line.trace !== "";
-    if (traced) traces.add(line.trace as string);
-    everyConsoleKey.add(fleetFallbackKey(line));
-    if (!traced) untracedConsoleKeys.add(fleetFallbackKey(line));
-  }
-  const seen = new Set<string>();
-  return machineRows.filter((row) => {
-    // The machine's sequence is its own; two machines both numbering a row 1 are two rows.
-    if (typeof row.machine_seq === "number") {
-      const position = `${row.device_id ?? ""}\u0000${row.machine_seq}`;
-      if (seen.has(position)) return false;
-      seen.add(position);
-    }
-    const traced = typeof row.trace === "string" && row.trace !== "";
-    if (!traced) return !everyConsoleKey.has(fleetFallbackKey(row));
-    if (traces.has(row.trace as string)) return false;
-    return !untracedConsoleKeys.has(fleetFallbackKey(row));
-  });
+  return fleetContributionDecision(consoleLines, machineRows);
 }
 
 /**
@@ -337,8 +306,8 @@ export function mergeFleetRows(
   consoleLines: AuditLine[],
   machineRows: readonly AuditLine[]
 ): AuditLine[] {
-  if (machineRows.length === 0) return consoleLines;
-  const contributed = fleetContribution(consoleLines, machineRows);
-  if (contributed.length === 0) return consoleLines;
-  return [...consoleLines, ...contributed].sort((left, right) => right.ts_ms - left.ts_ms);
+  const merged = mergeFleetRowsDecision(consoleLines, machineRows);
+  // The merge only ever appends the machine's rows, so an unchanged length means it appended
+  // none: hand back the caller's own list, which a JSON round trip cannot preserve.
+  return merged.length === consoleLines.length ? consoleLines : merged;
 }

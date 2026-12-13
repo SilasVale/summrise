@@ -285,6 +285,148 @@ export function api_query_json(entries_json) {
 }
 
 /**
+ * A moment as a `datetime-local` value, from its local fields: local, to the minute.
+ * @param {string} fields_json
+ * @returns {string}
+ */
+export function audit_clock_input_json(fields_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(fields_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_clock_input_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
+ * integers, with the start before the end. The shell extracts the two params; this decides.
+ * @param {string} from_json
+ * @param {string} to_json
+ * @returns {string}
+ */
+export function audit_parse_range_query_json(from_json, to_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(from_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(to_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_parse_range_query_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The range a preset names at `now`, or `null` for a preset the Time control does not offer.
+ * The two local day starts are the shell's (`Date`'s local calendar is the platform's); which
+ * window each preset draws from them and from `now` is decided here: `hour` and `week` are
+ * rolling instants, `today` and `yesterday` are the calendar days the shell bounded.
+ * @param {string} preset
+ * @param {number} now
+ * @param {number} today_start
+ * @param {number} yesterday_start
+ * @returns {string}
+ */
+export function audit_preset_range_json(preset, now, today_start, yesterday_start) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(preset, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_preset_range_json(ptr0, len0, now, today_start, yesterday_start);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The query part of an Activity range fragment: exact milliseconds, truncated.
+ * @param {number} from
+ * @param {number} to
+ * @returns {string}
+ */
+export function audit_range_query_json(from, to) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.audit_range_query_json(from, to);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The range sentence, from the two ends' fields, the count, the facts and the filter's counts.
+ * @param {string} from_json
+ * @param {string} to_json
+ * @param {number} count
+ * @param {string} facts_json
+ * @param {string} match_json
+ * @returns {string}
+ */
+export function audit_range_sentence_json(from_json, to_json, count, facts_json, match_json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(from_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(to_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(facts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(match_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_range_sentence_json(ptr0, len0, ptr1, len1, count, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * The range in the sentence's words, from the two ends' local fields.
+ * @param {string} from_json
+ * @param {string} to_json
+ * @returns {string}
+ */
+export function audit_range_text_json(from_json, to_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(from_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(to_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_range_text_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  * @param {string} lines_json
  * @param {number} limit
@@ -335,6 +477,54 @@ export function cap_sentence(limit, machine, fact, counts_json, match_json) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * The tools whose name, description or capability contains the query, case-insensitively.
+ *
+ * `query.trim().toLowerCase()` and the per-tool `toLowerCase` are Unicode's default case
+ * mapping; Rust and V8 each implement it for the Unicode version they ship, so a character
+ * whose mapping changed between versions is the one boundary this mirror cannot close.
+ * @param {string} tools_json
+ * @param {string} query
+ * @returns {string}
+ */
+export function capability_filter_tools_json(tools_json, query) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(tools_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(query, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.capability_filter_tools_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The groups of an already-sorted tool list, in first-seen order, with each group's metadata,
+ * its members in the given order and its destructive count.
+ * @param {string} sorted_tools_json
+ * @returns {string}
+ */
+export function capability_groups_json(sorted_tools_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(sorted_tools_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.capability_groups_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
 
@@ -624,6 +814,29 @@ export function epoch_line(view_json, now_ms, bound_ms) {
 export function epoch_number(epoch) {
     const ret = wasm.epoch_number(!isLikeNone(epoch), isLikeNone(epoch) ? 0 : epoch);
     return ret[0] === 0 ? undefined : ret[1];
+}
+
+/**
+ * The fleet machine rows the console's window does not already hold, as a JSON array.
+ * @param {string} console_json
+ * @param {string} rows_json
+ * @returns {string}
+ */
+export function fleet_contribution_json(console_json, rows_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(console_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fleet_contribution_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
 }
 
 /**
@@ -1511,6 +1724,29 @@ export function merge_activity_window_json(audit_json, live_json, limit) {
 }
 
 /**
+ * The merged fleet window as a JSON array (unchanged length means nothing was appended).
+ * @param {string} console_json
+ * @param {string} rows_json
+ * @returns {string}
+ */
+export function merge_fleet_rows_json(console_json, rows_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(console_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.merge_fleet_rows_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
  * the assertion must name it, and it must not already be expired.
  * @param {boolean} holder_ready
@@ -1897,6 +2133,115 @@ export function run_state_sentence(state) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The wrong-door refusal for a parsed scheme at a door, as JSON (`null` when it is the right one).
+ * @param {string} scheme
+ * @param {string} door
+ * @returns {string}
+ */
+export function service_door_refusal_json(scheme, door) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(scheme, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(door, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.service_door_refusal_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The canonical spelling: lowercase scheme, `://`, the authority as given.
+ * @param {string} scheme
+ * @param {string} name
+ * @returns {string}
+ */
+export function service_format_uri(scheme, name) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(scheme, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.service_format_uri(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The name a value resolves as as JSON: the bare name, the parsed authority, or `null`.
+ * @param {string} value
+ * @returns {string}
+ */
+export function service_name_of_json(value) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.service_name_of_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Parse one device argument as JSON: `null`, `{"scheme","name"}` or a refusal object.
+ * @param {string} value
+ * @returns {string}
+ */
+export function service_parse_uri_json(value) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.service_parse_uri_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One refusal as a sentence; `error_json` is the refusal object and `door` the door it was at.
+ * @param {string} error_json
+ * @param {string} door
+ * @returns {string}
+ */
+export function service_uri_sentence(error_json, door) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(error_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(door, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.service_uri_sentence(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
 
@@ -2323,6 +2668,80 @@ export function terminal_tool_failure(from_device, delivery, sentence) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The whole registry merge's primary order: each record once (the first copy a source carries
+ * wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
+ * `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
+ * @param {string} sources_json
+ * @returns {string}
+ */
+export function token_merge_rows_json(sources_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(sources_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.token_merge_rows_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Which endpoint a token belongs to, as `device`, `fleet` or `unknown`.
+ * @param {string} entry_json
+ * @returns {string}
+ */
+export function token_scope_json(entry_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(entry_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.token_scope_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The Scope cell's words: the door, the reach, and the title that keeps each label honest.
+ *
+ * `short_names_json` is the caller's `shortId` spelling per device id (see the seam note
+ * above); `current_device_id` is the sheet's own machine, when there is one.
+ * @param {string} entry_json
+ * @param {string} machines_json
+ * @param {string | null | undefined} current_device_id
+ * @param {string} short_names_json
+ * @returns {string}
+ */
+export function token_scope_label_json(entry_json, machines_json, current_device_id, short_names_json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(entry_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(machines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        var ptr2 = isLikeNone(current_device_id) ? 0 : passStringToWasm0(current_device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(short_names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.token_scope_label_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
     }
 }
 
