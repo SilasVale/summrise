@@ -5,9 +5,11 @@ use std::path::Path;
 
 use crate::auth::constant_time_eq;
 use crate::config::{self, StartupError};
+use crate::hex;
 use crate::store;
 use crate::workspace::{Workspace, WorkspaceId, WS_DEVICE_DENIED};
 
+use super::keys::{hash_token, parse_public_key, validate};
 use super::*;
 
 impl DeviceRegistry {

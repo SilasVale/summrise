@@ -21,13 +21,14 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 
-use crate::hex;
 use crate::workspace::WorkspaceId;
 
+mod keys;
 mod registry;
+
+pub(crate) use keys::verifying_key;
 
 /// The registry's file name under the data directory.
 const REGISTRY_FILE: &str = "devices.json";
@@ -147,41 +148,9 @@ pub(crate) struct DeviceRegistry {
     devices: BTreeMap<(String, String), Row>,
 }
 
-/// The verifying half of a device key, or `None` if the hex is not a valid Ed25519 point.
-pub(crate) fn verifying_key(public_key: &str) -> Option<VerifyingKey> {
-    let raw = hex::decode_32(public_key)?;
-    VerifyingKey::from_bytes(&raw).ok()
-}
-
-fn parse_public_key(public_key: &str) -> Option<[u8; 32]> {
-    Some(verifying_key(public_key)?.to_bytes())
-}
-
-fn hash_token(token: &[u8; 32]) -> String {
-    crate::hash::sha256_hex(token)
-}
-
-fn validate(stored: &StoredDevice) -> Result<(), String> {
-    let key = parse_public_key(&stored.public_key)
-        .ok_or_else(|| format!("device '{}' has an invalid public key", stored.id))?;
-    if hex::decode_32(&stored.id) != Some(key) {
-        return Err(format!("device '{}' is not its public key", stored.id));
-    }
-    if let Some(token_hash) = &stored.token_hash {
-        if hex::decode_32(token_hash).is_none() {
-            return Err(format!("device '{}' has an invalid token hash", stored.id));
-        }
-    }
-    if let Some(owner) = &stored.owner {
-        if owner.len() != 32 || !owner.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(format!("device '{}' has an invalid owner", stored.id));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod remove_tests {
+    use crate::hex;
     use crate::store;
 
     use super::*;
@@ -272,6 +241,8 @@ mod remove_tests {
 
 #[cfg(test)]
 mod rename_tests {
+    use crate::hex;
+
     use super::*;
 
     /// The operator's label is the console's fact: it persists, it can be cleared, and clearing it
@@ -322,6 +293,8 @@ mod rename_tests {
 
 #[cfg(test)]
 mod ownership_tests {
+    use crate::hex;
+
     use super::*;
     use crate::workspace::Workspace;
     use crate::workspace::WS_DEVICE_DENIED;
@@ -553,6 +526,8 @@ mod ownership_tests {
 
 #[cfg(test)]
 mod tests {
+    use crate::hex;
+
     use super::*;
     use crate::workspace::Workspace;
     use ed25519_dalek::SigningKey;
