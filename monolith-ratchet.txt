@@ -7,6 +7,10 @@
 # Rules: a cap only ever moves DOWN, in the same change that shrinks the file.
 # Baseline below is the measured production count at introduction (main
 # 8d6570e8, identical at the introducing base df3e2281), rounded up to 10.
+# One-time exception: console-logic/src/lib.rs was re-baselined at the gate's
+# first entry to main (measured 7042 on the merged tree, cap 7050) because
+# main had grown the file past the introducing base before the gate landed;
+# from there its cap only moves down like every other entry.
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
 #   (console_line_endings, end_facts, serial_refusals) with production code
@@ -17,7 +21,7 @@
 # - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
-device/console-logic/src/lib.rs 6460
+device/console-logic/src/lib.rs 7050
 device/device/src/http.rs 4860
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
