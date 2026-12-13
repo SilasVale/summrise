@@ -58,9 +58,11 @@ It ships as four executables and three library crates:
 - **Windows packaging is not yet exercised end to end.** The installer workflow does build, silently
   install, health-check and uninstall on a runner; the interactive `--check-window`, the visual panel
   fallback and Authenticode verification need a person at a machine (`windows-handoff.md`).
-- **`GET /api/panel` is loopback-only, not panel-token-gated** (the mutating panel routes are). With one
-  operator on their own machine that is the right trade; it is not a boundary that survives a second
-  user, which the product does not claim.
+- **The panel token is not a boundary against a local process.** Every loopback panel read
+  (`GET /api/panel`, `/api/panel/txns`, `/api/terminal`) is loopback- and panel-token-gated, but the
+  token itself is served by the loopback panel page, so a caller that can reach that page can read
+  it. With one operator on their own machine that is the right trade; it is not a boundary that
+  survives a second user, which the product does not claim.
 - **The NSIS installer is not byte-reproducible** (timestamped), so verification checks the digest the
   document names, not a rebuilt installer.
 - **The console's audit window is 8 MiB with one generation**, smaller than the device's 64 MiB by
