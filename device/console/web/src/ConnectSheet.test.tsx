@@ -165,7 +165,10 @@ describe("A3 Access presentation", () => {
     expect(screen.getByRole("heading", { name: "MCP endpoint", level: 2 })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     expect(await screen.findByRole("heading", { name: "Existing tokens", level: 2 })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Create a token", level: 2 })).toBeInTheDocument();
+    // The mint form opens only once the token read resolves empty (openForm in ConnectSheet),
+    // while the Existing tokens heading is part of the shell that draws during that read — so
+    // the wait must target the Create heading itself, not the shell heading before it.
+    expect(await screen.findByRole("heading", { name: "Create a token", level: 2 })).toBeInTheDocument();
   });
   it("embeds the same keyboard-operated sections without a dialog or body lock", () => {
     const previousOverflow = document.body.style.overflow;
