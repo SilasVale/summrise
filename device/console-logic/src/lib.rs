@@ -7672,7 +7672,7 @@ pub fn surface_hash_json(
             .and_then(Value::as_str)
             .filter(|tool| !tool.is_empty());
         if tab == "tools" {
-            if let (Some(tool), Some(encoded)) = (tool, encoded_tool) {
+            if let (Some(_tool), Some(encoded)) = (tool, encoded_tool) {
                 return format!("#device/tools/{encoded}");
             }
             if let Some(tool) = tool {
@@ -8133,6 +8133,11 @@ pub fn ops_empty_key_json(input_json: &str) -> Option<String> {
 #[wasm_bindgen]
 pub fn ops_row_height_json(row_json: &str) -> f64 {
     let row: Value = serde_json::from_str(row_json).unwrap_or(Value::Null);
+    ops_estimate_height(&row)
+}
+
+/// The height estimate above, over an already-parsed row (the windowing below reuses it).
+fn ops_estimate_height(row: &Value) -> f64 {
     if row.get("kind").and_then(Value::as_str) == Some("step") {
         return 96.0;
     }
@@ -8141,6 +8146,148 @@ pub fn ops_row_height_json(row_json: &str) -> f64 {
     } else {
         24.0
     }
+}
+
+// ── Ops virtual windowing decisions (the second-cut pure halves of opsMerge.ts) ──────────────
+//
+// Fixed-height and variable-height window math are decided here: which rows are mounted for a
+// scroll position and viewport, and the pixel spacers above and below them. Rows cross as
+// JSON values and measured heights as a key→number record; the ResizeObserver that measures
+// them and the DOM scroll reads stay with the caller, and first-paint estimates reuse the
+// first cut's `ops_estimate_height`. Scroll metrics are the finite numbers the DOM reports;
+// the JS `Math.max`/`Math.min`/slice semantics below mirror the old code at those edges.
+
+/// JS `Math.max`: a NaN operand makes the result NaN, never the other operand.
+fn ops_js_max(left: f64, right: f64) -> f64 {
+    if left.is_nan() || right.is_nan() {
+        f64::NAN
+    } else {
+        left.max(right)
+    }
+}
+
+/// JS `Math.min`: a NaN operand makes the result NaN.
+fn ops_js_min(left: f64, right: f64) -> f64 {
+    if left.is_nan() || right.is_nan() {
+        f64::NAN
+    } else {
+        left.min(right)
+    }
+}
+
+/// One bound of a JS `slice(start, end)` over `len` rows, normalized as slice normalized it:
+/// NaN reads as 0, fractions truncate toward zero, negatives count back from the end.
+fn ops_slice_index(value: f64, len: usize) -> usize {
+    if value.is_nan() {
+        return 0;
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { len } else { 0 };
+    }
+    let truncated = value.trunc();
+    if truncated < 0.0 {
+        let from_end = len as f64 + truncated;
+        if from_end <= 0.0 {
+            0
+        } else {
+            from_end as usize
+        }
+    } else if truncated > len as f64 {
+        len
+    } else {
+        truncated as usize
+    }
+}
+
+/// The `rows` of a window object: the slice its computed bounds name, empty when they cross.
+fn ops_slice_rows(rows: &[Value], start: f64, end: f64) -> Vec<Value> {
+    let from = ops_slice_index(start, rows.len());
+    let mut to = ops_slice_index(end, rows.len());
+    if to < from {
+        to = from;
+    }
+    rows[from..to].to_vec()
+}
+
+/// Windowed rendering at a fixed row height: only the visible rows plus overscan are ever
+/// mounted. A non-positive row height falls back to 28 px, as it did.
+#[wasm_bindgen]
+pub fn ops_virtual_window_json(
+    rows_json: &str,
+    scroll_top: f64,
+    viewport_height: f64,
+    row_height: f64,
+    overscan: f64,
+) -> String {
+    let rows: Vec<Value> = match serde_json::from_str::<Value>(rows_json) {
+        Ok(Value::Array(rows)) => rows,
+        _ => Vec::new(),
+    };
+    let safe_row = if row_height > 0.0 { row_height } else { 28.0 };
+    let top = ops_js_max(0.0, scroll_top);
+    let start = ops_js_max(0.0, (top / safe_row).floor() - overscan);
+    let visible = (ops_js_max(0.0, viewport_height) / safe_row).ceil() + overscan * 2.0;
+    let end = ops_js_min(rows.len() as f64, start + visible);
+    to_json_string(&json!({
+        "start": start,
+        "end": end,
+        "total": rows.len(),
+        "rows": ops_slice_rows(&rows, start, end),
+    }))
+}
+
+/// Variable-height windowing: real heights (measured by the caller) replace the estimates,
+/// offsets accumulate from those heights, and the mounted window is the rows the pixel
+/// budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
+/// is absent, zero, negative or NaN reads as no measurement and takes the estimate.
+#[wasm_bindgen]
+pub fn ops_virtual_window_heights_json(
+    rows_json: &str,
+    scroll_top: f64,
+    viewport_height: f64,
+    heights_json: &str,
+    overscan_px: f64,
+) -> String {
+    let rows: Vec<Value> = match serde_json::from_str::<Value>(rows_json) {
+        Ok(Value::Array(rows)) => rows,
+        _ => Vec::new(),
+    };
+    let heights: Value = serde_json::from_str(heights_json).unwrap_or(Value::Null);
+    let mut offsets: Vec<f64> = vec![0.0];
+    for row in &rows {
+        let key = row.get("key").and_then(Value::as_str).unwrap_or("");
+        let measured = heights.get(key).and_then(Value::as_f64);
+        let height = match measured {
+            Some(value) if value > 0.0 => value,
+            _ => ops_estimate_height(row),
+        };
+        let next = offsets.last().copied().unwrap_or(0.0) + height;
+        offsets.push(next);
+    }
+    let total = offsets[rows.len()];
+    let top = ops_js_max(0.0, scroll_top - overscan_px);
+    let bottom = ops_js_min(
+        total,
+        scroll_top + ops_js_max(0.0, viewport_height) + overscan_px,
+    );
+    let mut start = 0;
+    while start < rows.len() && offsets[start + 1] <= top {
+        start += 1;
+    }
+    let mut end = start;
+    while end < rows.len() && offsets[end] < bottom {
+        end += 1;
+    }
+    let top_px = offsets[start];
+    let bottom_px = ops_js_max(0.0, total - offsets[end]);
+    to_json_string(&json!({
+        "start": start,
+        "end": end,
+        "total": rows.len(),
+        "rows": ops_slice_rows(&rows, start as f64, end as f64),
+        "topPx": top_px,
+        "bottomPx": bottom_px,
+    }))
 }
 
 #[cfg(test)]
@@ -13152,5 +13299,99 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(ops_row_height_json(r#"{"kind":"session","level":0}"#), 30.0);
         assert_eq!(ops_row_height_json(r#"{"kind":"call","level":2}"#), 24.0);
         assert_eq!(ops_row_height_json(r#"{"kind":"txn","level":1}"#), 24.0);
+    }
+
+    fn ops_window(rows_json: &str, scroll_top: f64, viewport: f64, row_height: f64, overscan: f64) -> Value {
+        serde_json::from_str(&ops_virtual_window_json(rows_json, scroll_top, viewport, row_height, overscan)).unwrap()
+    }
+
+    fn ops_keys(window: &Value) -> Vec<String> {
+        window["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["key"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn ops_virtual_window_mounts_only_the_visible_rows_plus_overscan() {
+        let rows: Vec<String> = (0..100).map(|i| format!(r#"{{"key":"r{i}","level":2,"kind":"call"}}"#)).collect();
+        let rows_json = format!("[{}]", rows.join(","));
+        let window = ops_window(&rows_json, 280.0, 112.0, 28.0, 2.0);
+        assert_eq!(window["start"], json!(8.0));
+        assert_eq!(window["end"], json!(16.0));
+        assert_eq!(window["total"], json!(100));
+        assert_eq!(ops_keys(&window)[0], "r8");
+        // At the very top and with a negative scroll the window starts at the first row, and
+        // a viewport of zero still mounts the overscan pair around it.
+        for scroll in [0.0, -50.0] {
+            let window = ops_window(&rows_json, scroll, 0.0, 28.0, 6.0);
+            assert_eq!(window["start"], json!(0.0), "scroll {scroll}");
+            assert_eq!(ops_keys(&window).len(), 12, "scroll {scroll}");
+        }
+        // Scrolled past the end everything is clamped to the last rows, then to none past it.
+        let past = ops_window(&rows_json, 1_000_000.0, 112.0, 28.0, 2.0);
+        assert_eq!(past["start"], json!(35712.0));
+        assert_eq!(past["end"], json!(100.0));
+        assert!(ops_keys(&past).is_empty());
+        // A non-positive row height falls back to 28 px, as it did.
+        let fallback = ops_window(&rows_json, 280.0, 112.0, 0.0, 2.0);
+        assert_eq!(fallback["start"], json!(8.0));
+        // An empty fleet windows to an empty slice at 0..0.
+        let empty = ops_window("[]", 100.0, 100.0, 28.0, 6.0);
+        assert_eq!(empty["total"], json!(0));
+        assert!(ops_keys(&empty).is_empty());
+    }
+
+    #[test]
+    fn ops_virtual_window_heights_accumulate_offsets_and_spacers() {
+        // Eight measured rows of 28 px, one expanded to 220: the window shifts above it.
+        let rows: Vec<String> = (0..8)
+            .map(|i| format!(r#"{{"key":"r{i}","level":2,"kind":"call"}}"#))
+            .collect();
+        let rows_json = format!("[{}]", rows.join(","));
+        let flat = format!(
+            "{{{}}}",
+            (0..8).map(|i| format!(r#""r{i}":28"#)).collect::<Vec<_>>().join(",")
+        );
+        let expanded = flat.replace("\"r0\":28", "\"r0\":220");
+        let uniform: Value = serde_json::from_str(&ops_virtual_window_heights_json(&rows_json, 200.0, 80.0, &flat, 40.0)).unwrap();
+        let measured: Value = serde_json::from_str(&ops_virtual_window_heights_json(&rows_json, 200.0, 80.0, &expanded, 40.0)).unwrap();
+        assert_eq!(uniform["topPx"], json!(140.0));
+        assert_eq!(measured["topPx"], json!(0.0));
+        assert!(ops_keys(&measured).contains(&"r0".to_string()));
+        // Spacer conservation: top + window + bottom is the fleet's total height.
+        let window_height: f64 = ops_keys(&measured)
+            .iter()
+            .map(|key| if key == "r0" { 220.0 } else { 28.0 })
+            .sum();
+        assert_eq!(
+            measured["topPx"].as_f64().unwrap() + window_height + measured["bottomPx"].as_f64().unwrap(),
+            220.0 + 7.0 * 28.0
+        );
+        // A row with no measurement, a zero, a negative or NaN takes its estimate (24 here).
+        let estimated: Value = serde_json::from_str(&ops_virtual_window_heights_json(
+            r#"[{"key":"a","level":2,"kind":"call"},{"key":"b","level":2,"kind":"call"},{"key":"c","level":3,"kind":"step"}]"#,
+            0.0,
+            10_000.0,
+            r#"{"a":0,"b":-5,"c":null}"#,
+            0.0,
+        ))
+        .unwrap();
+        assert_eq!(estimated["bottomPx"], json!(0.0));
+        assert_eq!(estimated["end"], json!(3));
+        // Past the end: every row above the window, no spacer below it.
+        let past: Value = serde_json::from_str(&ops_virtual_window_heights_json(&rows_json, 100_000.0, 80.0, &flat, 40.0)).unwrap();
+        assert_eq!(past["start"], json!(8));
+        assert_eq!(past["end"], json!(8));
+        assert_eq!(past["topPx"], json!(224.0));
+        assert_eq!(past["bottomPx"], json!(0.0));
+        assert!(ops_keys(&past).is_empty());
+        // Empty fleet: total height zero, spacers zero, nothing mounted.
+        let empty: Value = serde_json::from_str(&ops_virtual_window_heights_json("[]", 100.0, 100.0, "{}", 240.0)).unwrap();
+        assert_eq!(empty["topPx"], json!(0.0));
+        assert_eq!(empty["bottomPx"], json!(0.0));
+        assert!(ops_keys(&empty).is_empty());
     }
 }
