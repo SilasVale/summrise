@@ -34,4 +34,4 @@ device/device/src/update.rs 1510
 # Grandfathered existing file over the limit, missed by the plan's candidate
 # scan (its total is under the scan's 2000-line cutoff); same ratchet rule:
 # the cap only moves down, and the new-file limit does not apply to it.
-device/launch/src/win.rs 1600
+device/launch/src/win.rs 1370
