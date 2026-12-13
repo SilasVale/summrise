@@ -25,17 +25,14 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use ed25519_dalek::VerifyingKey;
 use reqwest::Url;
-use serde::Serialize;
 use serde_json::{Map, Value};
-use summrise_protocol::enrollment::{
-    Enrollment as WireEnrollment, EnrollmentEnvelope, EnrollmentError,
-};
+use summrise_protocol::enrollment::Enrollment as WireEnrollment;
 
 use crate::config::{merge_mesh_delivery, MeshDelivery};
 use crate::fsutil;
 
+mod credential;
 mod error;
 mod flow;
 mod types;
@@ -54,41 +51,9 @@ pub(crate) use flow::enroll;
 #[cfg(test)]
 use flow::enroll_with_key;
 
-/// The shape `<data>/console-token.json` holds: exactly the two values the channel needs.
-#[derive(Serialize)]
-struct TokenFile<'a> {
-    id: &'a str,
-    token: &'a str,
-    /// The verified credential, additive: an old reader ignores it and a legacy file has none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    enrollment: Option<&'a EnrollmentEnvelope>,
-}
+pub(crate) use credential::verify_credential;
 
-/// Verify a credential's signature and its two names for one identity before any write.
-///
-/// Both the node and the peer key must be this device's id; the signature must be the pinned
-/// console key's over the canonical message. Nothing here logs an id or a workspace, and the
-/// returned pin is the only thing that carries them forward.
-pub(crate) fn verify_credential(
-    envelope: &EnrollmentEnvelope,
-    own_id: &str,
-    key: &VerifyingKey,
-) -> Result<(), EnrollmentError> {
-    if envelope.enrollment.node != own_id {
-        return Err(EnrollmentError::NodeMismatch);
-    }
-    if envelope.enrollment.peer_key != own_id {
-        return Err(EnrollmentError::KeyMismatch);
-    }
-    let bytes = summrise_mesh::keys::hex_decode(&envelope.signature)
-        .ok()
-        .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
-        .ok_or(EnrollmentError::BadSignature)?;
-    let signature = ed25519_dalek::Signature::from_bytes(&bytes);
-    key.verify_strict(envelope.canonical_message().as_bytes(), &signature)
-        .map_err(|_| EnrollmentError::BadSignature)?;
-    Ok(())
-}
+use credential::TokenFile;
 
 /// Parse and validate the console base URL.
 ///
