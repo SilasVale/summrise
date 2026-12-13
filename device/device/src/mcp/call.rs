@@ -106,63 +106,13 @@ impl DeviceServer {
         // A built-in's flag is the registry's; a plugin tool's is the flag its running plugin
         // advertises. `None` from both is a name the device does not offer, and a name it does not
         // offer is denied before any capability runs.
-        let destructive = match registry::is_destructive(name) {
-            Some(destructive) => destructive,
-            None => match self.plugin_tool_destructive(name) {
-                Some(destructive) => destructive,
-                None => {
-                    let message = format!("unknown tool: {name}");
-                    let seq = self
-                        .deny(
-                            &call_audit,
-                            "deny",
-                            "unknown_tool",
-                            resolution.counted.as_ref(),
-                            resolution.carried.as_ref(),
-                            subject,
-                        )
-                        .await;
-                    return (Err(CallFailure::Arguments(message)), seq);
-                }
-            },
+        let subject = match self
+            .authorize_gate(&call_audit, caller, &resolution, now_ms, subject)
+            .await
+        {
+            Ok(subject) => subject,
+            Err(answer) => return answer,
         };
-
-        let policy = Self::caller_grant(caller);
-        let context = Self::caller_context(caller, &policy, arrival, now_ms);
-        let call = ToolCall::new(name.to_owned(), destructive);
-        #[cfg(test)]
-        record_authorize_call();
-        match authorize(&context, &call) {
-            Decision::Allow => {}
-            Decision::Deny { reason } => {
-                let detail = reason.to_string();
-                let seq = self
-                    .deny(
-                        &call_audit,
-                        "deny",
-                        "denied",
-                        resolution.counted.as_ref(),
-                        resolution.carried.as_ref(),
-                        subject,
-                    )
-                    .await;
-                return (Err(CallFailure::Denied(detail)), seq);
-            }
-            Decision::Ask { prompt } => {
-                let seq = self
-                    .deny(
-                        &call_audit,
-                        "ask",
-                        "approval_required",
-                        resolution.counted.as_ref(),
-                        resolution.carried.as_ref(),
-                        subject,
-                    )
-                    .await;
-                let prompt = Self::approval_prompt(caller, prompt);
-                return (Err(CallFailure::Approval(prompt)), seq);
-            }
-        }
 
         // The policy gate: a Required tool needs a working transaction of the right scope. The
         // refusal carries the resolved candidate and counts against it, exactly like an
@@ -321,6 +271,78 @@ impl DeviceServer {
                 Err((Err(CallFailure::Refused(message)), seq))
             }
         }
+    }
+
+    /// Decide whether the call may run: resolve the tool's destructive flag, denying a name the
+    /// device does not offer, then run `authorize`, denying or asking approval. Each refusal
+    /// writes its denial pair here and is returned as the answer.
+    async fn authorize_gate(
+        &self,
+        audit: &CallAudit<'_>,
+        caller: Caller<'_>,
+        resolution: &TxnResolution,
+        now_ms: i64,
+        subject: Option<Value>,
+    ) -> Result<Option<Value>, (Result<CallToolResult, CallFailure>, Option<u64>)> {
+        let CallAudit { name, arrival, .. } = *audit;
+        let destructive = match registry::is_destructive(name) {
+            Some(destructive) => destructive,
+            None => match self.plugin_tool_destructive(name) {
+                Some(destructive) => destructive,
+                None => {
+                    let message = format!("unknown tool: {name}");
+                    let seq = self
+                        .deny(
+                            audit,
+                            "deny",
+                            "unknown_tool",
+                            resolution.counted.as_ref(),
+                            resolution.carried.as_ref(),
+                            subject,
+                        )
+                        .await;
+                    return Err((Err(CallFailure::Arguments(message)), seq));
+                }
+            },
+        };
+
+        let policy = Self::caller_grant(caller);
+        let context = Self::caller_context(caller, &policy, arrival, now_ms);
+        let call = ToolCall::new(name.to_owned(), destructive);
+        #[cfg(test)]
+        record_authorize_call();
+        match authorize(&context, &call) {
+            Decision::Allow => {}
+            Decision::Deny { reason } => {
+                let detail = reason.to_string();
+                let seq = self
+                    .deny(
+                        audit,
+                        "deny",
+                        "denied",
+                        resolution.counted.as_ref(),
+                        resolution.carried.as_ref(),
+                        subject,
+                    )
+                    .await;
+                return Err((Err(CallFailure::Denied(detail)), seq));
+            }
+            Decision::Ask { prompt } => {
+                let seq = self
+                    .deny(
+                        audit,
+                        "ask",
+                        "approval_required",
+                        resolution.counted.as_ref(),
+                        resolution.carried.as_ref(),
+                        subject,
+                    )
+                    .await;
+                let prompt = Self::approval_prompt(caller, prompt);
+                return Err((Err(CallFailure::Approval(prompt)), seq));
+            }
+        }
+        Ok(subject)
     }
 
     /// Write the outcome of the one capability call: its audit half, its journal row and answer.
