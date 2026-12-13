@@ -44,6 +44,7 @@ import init, {
   terminal_rename_decision_json,
   terminal_tab_label_json,
   terminal_title_from_input_json,
+  terminal_typed_text_json,
   ops_virtual_window_heights_json,
   ops_virtual_window_json,
   audit_parse_range_query_json,
@@ -957,6 +958,11 @@ export function terminalTitleFromInputDecision(value: string): string | null {
 /** Which tabs a rename lands on, one match flag per tab, in order. */
 export function terminalRenameDecision(tabs: readonly unknown[], key: string): boolean[] {
   return json<boolean[]>(terminal_rename_decision_json(JSON.stringify(tabs), key));
+}
+
+/** What a person typed in one write: escapes removed whole, or null when nothing was typed. */
+export function terminalTypedTextDecision(input: string): string | null {
+  return terminal_typed_text_json(input) ?? null;
 }
 
 /** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
