@@ -2451,6 +2451,69 @@ export function session_activity_write_actor_key_json(line_json) {
 }
 
 /**
+ * The additive request field: `{sinceRev}` once this client has a safe revision to name.
+ * @param {string} cache_json
+ * @returns {string}
+ */
+export function session_list_args_json(cache_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(cache_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.session_list_args_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One list answer interpreted against a cache (or none), as `{cache, refetch}` JSON text.
+ * @param {string} cache_json
+ * @param {string} answer_json
+ * @returns {string}
+ */
+export function session_list_interpret_json(cache_json, answer_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(cache_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(answer_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.session_list_interpret_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Merge one delta answer into a cache, as JSON text, or nothing when it cannot be paired.
+ * @param {string} base_json
+ * @param {string} delta_json
+ * @returns {string | undefined}
+ */
+export function session_merge_delta_json(base_json, delta_json) {
+    const ptr0 = passStringToWasm0(base_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(delta_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.session_merge_delta_json(ptr0, len0, ptr1, len1);
+    let v3;
+    if (ret[0] !== 0) {
+        v3 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v3;
+}
+
+/**
  * Build the session document from the rows JSON text. Answers the `buildSessionSpine`
  * result with rows and groups referenced by index (see `spine_build`).
  * @param {string} rows_json
