@@ -1,4 +1,3 @@
-use super::client::*;
 use super::*;
 
 pub(crate) const TOKEN: [u8; 32] = [0x6b; 32];
