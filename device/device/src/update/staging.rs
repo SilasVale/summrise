@@ -14,7 +14,7 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use summrise_core::manifest::{Manifest, Version};
 
-use super::{hex_decode, sha256_hex, verify_manifest_signature, write_atomic};
+use super::shared::{hex_decode, sha256_hex, verify_manifest_signature, write_atomic};
 
 /// The staged artifact's file name under the install root.
 pub const STAGED_EXE: &str = "summrise-device.new.exe";
@@ -504,7 +504,7 @@ mod tests {
 
     use summrise_launch::{verify_signature as launcher_verify, Sidecar as LauncherSidecar};
 
-    use super::super::{hex_encode, swap_request_path};
+    use super::super::{shared::hex_encode, swap_request_path};
     use crate::test_support::TempDir;
     use crate::update::fixtures::{manifest_for, signing_key};
 

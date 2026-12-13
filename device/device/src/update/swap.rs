@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::shared::{now_ms, write_atomic};
 use super::staging::{launcher_exe, StageError, Staged, StagedRelease, APP_EXE};
-use super::{now_ms, write_atomic};
 
 /// The request file the supervisor polls (fix design F1).
 pub const SWAP_REQUEST: &str = "swap.request.json";

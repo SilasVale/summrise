@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{now_ms, sha256_hex};
+use super::shared::{now_ms, sha256_hex};
 
 /// The managed browser pack is pinned here, exactly as `installer.yml:248-253` pins it for setup.
 /// The zip digest is the download gate; the executable digest is what proves an already-installed
