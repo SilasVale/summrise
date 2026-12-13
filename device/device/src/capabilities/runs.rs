@@ -85,6 +85,10 @@ mod exec;
 
 mod process;
 
+mod capture;
+
+use capture::{join_capture, spawn_capture, CaptureTask};
+
 use process::{configure_process_group, kill_and_reap, platform_shell};
 
 /// How many bytes of a command's standard output are retained.
@@ -197,108 +201,6 @@ fn validate(request: &ExecRequest, limits: &Limits) -> Result<(), RunsError> {
         }
     }
     Ok(())
-}
-
-/// One stream's retained head, observed byte count, and possible omission of data.
-#[derive(Default)]
-struct Captured {
-    /// The head of the stream, at most the cap.
-    bytes: Vec<u8>,
-    /// Bytes published before handoff, including drained excess; possibly a lower bound.
-    total: u64,
-    /// The cap or incomplete capture may have omitted stream data.
-    truncated: bool,
-}
-
-#[derive(Default)]
-struct CaptureState {
-    captured: Captured,
-    eof: bool,
-    sealed: bool,
-}
-
-struct CaptureTask {
-    handle: thread::JoinHandle<()>,
-    state: Arc<Mutex<CaptureState>>,
-}
-
-fn spawn_capture(stream: impl Read + Send + 'static, cap: usize) -> CaptureTask {
-    let state = Arc::new(Mutex::new(CaptureState::default()));
-    let reader_state = Arc::clone(&state);
-    let handle = thread::spawn(move || capture(stream, cap, reader_state));
-    CaptureTask { handle, state }
-}
-
-/// Drain outside the lock, publishing bounded heads and observed totals until handoff.
-/// After sealing, continue draining without refilling the transferred head or changing its count.
-fn capture(mut stream: impl Read, cap: usize, state: Arc<Mutex<CaptureState>>) {
-    let mut chunk = [0u8; 8192];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => {
-                let mut state = lock(&state);
-                if !state.sealed {
-                    state.eof = true;
-                }
-                break;
-            }
-            Ok(read) => {
-                let mut state = lock(&state);
-                if state.sealed {
-                    continue;
-                }
-                let captured = &mut state.captured;
-                captured.total += read as u64;
-                let room = cap.saturating_sub(captured.bytes.len());
-                let keep = room.min(read);
-                captured.bytes.extend_from_slice(&chunk[..keep]);
-                if keep < read {
-                    captured.truncated = true;
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            // No clean EOF: the child's exit status still describes execution, while handoff
-            // marks the capture incomplete and preserves every previously published read.
-            Err(_) => break,
-        }
-    }
-}
-
-/// How long each capture thread may keep the call after the child has been reaped.
-///
-/// A descendant may hold an inherited write end indefinitely. Preserve the existing per-stream
-/// two-second grace (stdout then stderr), so both streams can add about four seconds to the call.
-const CAPTURE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Seal and transfer published progress, joining only a reader that has finished.
-/// An unfinished detached reader retains its read handle, thread and small state until it exits;
-/// this bounded handoff does not cancel a blocking read or promise leak-free cancellation.
-fn join_capture(task: Option<CaptureTask>) -> Captured {
-    let Some(task) = task else {
-        return Captured {
-            truncated: true,
-            ..Captured::default()
-        };
-    };
-    let deadline = Instant::now() + CAPTURE_GRACE;
-    while !task.handle.is_finished() {
-        if Instant::now() >= deadline {
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    let panicked = task.handle.is_finished() && task.handle.join().is_err();
-    // Inspect poison here rather than hiding it through the recovering lock helper. Recheck EOF
-    // under this final lock: it may have arrived as the grace expired. This lock is the snapshot
-    // boundary; chunks read but not yet published are deliberately outside the returned count.
-    let (mut state, poisoned) = match task.state.lock() {
-        Ok(state) => (state, false),
-        Err(error) => (error.into_inner(), true),
-    };
-    state.sealed = true;
-    let mut captured = std::mem::take(&mut state.captured);
-    captured.truncated |= !state.eof || panicked || poisoned;
-    captured
 }
 
 /// The rows of one history file, newest first.
@@ -713,6 +615,8 @@ mod tests {
     #[cfg(unix)]
     use std::path::PathBuf;
 
+    #[cfg(unix)]
+    use super::capture::{CaptureState, Captured};
     #[cfg(unix)]
     use super::*;
     #[cfg(unix)]
