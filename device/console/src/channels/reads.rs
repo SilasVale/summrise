@@ -48,7 +48,7 @@ impl ChannelRegistry {
     /// A device the console never heard has no moment, so the key is omitted rather than defaulted
     /// to zero or to the time the socket opened.
     pub(crate) fn last_frame(&self, device_id: &str) -> Option<u64> {
-        lock(&self.last_frames).get(device_id).copied()
+        lock(&self.state.last_frames).get(device_id).copied()
     }
 
     /// The host facts the device last sent, if it has sent any.
@@ -64,13 +64,13 @@ impl ChannelRegistry {
     /// The sequence a reopening subscription should ask the device for: one after the last row
     /// this console saw, or [`u64::MAX`] when it has seen none (a first connect is live-only).
     pub(super) fn events_from(&self, device_id: &str) -> u64 {
-        lock(&self.event_seqs)
+        lock(&self.state.event_seqs)
             .get(device_id)
             .map_or(u64::MAX, |seq| seq.saturating_add(1))
     }
 
     /// The current device claims, for a fleet read to merge with the audit's own pairs.
     pub(crate) fn device_gaps(&self) -> HashMap<String, DeviceGapClaim> {
-        lock(&self.device_gaps).clone()
+        lock(&self.state.device_gaps).clone()
     }
 }

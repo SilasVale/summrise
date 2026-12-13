@@ -728,3 +728,68 @@ async fn the_production_stream_open_attaches_the_uplink_writer() {
     .expect("the up frame writes");
     assert_eq!(written_frame(&mut written).await["id"].as_u64(), Some(id));
 }
+
+fn chunk(seq: u64, bytes: &[u8]) -> EntryStreamFrame {
+    EntryStreamFrame {
+        v: ENTRY_CALL_VERSION,
+        kind: StreamKind::Chunk,
+        seq,
+        body_b64: Some(crate::mcp::BASE64.encode(bytes)),
+        code: None,
+    }
+}
+
+fn end(seq: u64) -> EntryStreamFrame {
+    EntryStreamFrame {
+        v: ENTRY_CALL_VERSION,
+        kind: StreamKind::End,
+        seq,
+        body_b64: None,
+        code: None,
+    }
+}
+
+fn stream_count(link: &EntryLink) -> usize {
+    link.pending.lock().expect("the entry tables").streams.len()
+}
+
+fn relay_limits() -> RelayLimits {
+    RelayLimits {
+        max_frame: 1024,
+        feed_budget: 4096,
+        viewer_slots: 64,
+        viewers_per_feed: 8,
+        idle: Duration::from_secs(60),
+    }
+}
+
+async fn drain_viewer(viewer: &mut Viewer) -> Vec<FeedEvent> {
+    let mut events = Vec::new();
+    while let Some(event) = viewer.next().await {
+        let terminal = matches!(event, FeedEvent::End(_));
+        events.push(event);
+        if terminal {
+            break;
+        }
+    }
+    events
+}
+
+/// One written frame, as the serve loop would receive it.
+async fn written_frame(written: &mut tokio::sync::mpsc::Receiver<Outbound>) -> serde_json::Value {
+    match written.recv().await.expect("a written frame") {
+        Outbound::Answer(value) => value,
+        Outbound::Push { .. } => panic!("the entry writes a text frame"),
+    }
+}
+
+/// Open one stream and keep the id the wire frame allocated.
+async fn open_stream_with_up(
+    link: &EntryLink,
+    written: &mut tokio::sync::mpsc::Receiver<Outbound>,
+    route: &str,
+) -> (u64, ConsoleStreamSource) {
+    let (frame, source) = open_stream(link, written, route).await;
+    let id = frame["id"].as_u64().expect("an id");
+    (id, source)
+}

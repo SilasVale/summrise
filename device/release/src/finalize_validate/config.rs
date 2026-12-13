@@ -9,13 +9,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::core::{need, refusal};
+use super::fullmatch::{
+    fullmatch_char_class, fullmatch_hex, fullmatch_repository, fullmatch_version, get_str_for_regex,
+};
 use super::paths::{lexical_normalize, nonstrict_resolve};
 use super::py_value::{get, null_value, py_eq, py_str, py_truthy, require_object, strict_int};
-use super::{
-    fullmatch_char_class, fullmatch_hex, fullmatch_repository, fullmatch_version,
-    get_str_for_regex, names, need, precheck_authority, refusal, FinalizeValidateError,
-    TrustedPins, MAX_BYTES, ORIGIN,
-};
+use super::{names, precheck_authority, FinalizeValidateError, TrustedPins, MAX_BYTES, ORIGIN};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssetEntry {
