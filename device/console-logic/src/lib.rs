@@ -1811,6 +1811,303 @@ pub fn window_loading_sentence(machine: Option<String>) -> String {
     window_loading_sentence_value(machine.as_deref())
 }
 
+// ── The service namespace (the pure decisions of service-uri.ts) ────────────────────────────
+//
+// THE PAGE'S HALF OF `mcp://<service>` AND `panel://<authority>`. The grammar is the protocol's
+// (`device/protocol/src/service.rs`, ADR arch-a3-namespace-design): `://` is the marker, the
+// scheme is a closed set compared case-insensitively, the authority is the existing service-name
+// production, everything after it is reserved rather than truncated, and the door decides what
+// the scheme means. `service-uri.ts` keeps the public union types and the `isServiceUri` guard;
+// the parsing, the door check and the bounded refusal sentences are here.
+
+/// The reserved characters, refused in the order they appear in the authority.
+const SERVICE_RESERVED: &str = "/?#@%:";
+
+/// A name is at most this many bytes, the same bound the protocol's `ServiceName` has.
+const SERVICE_NAME_MAX: usize = 64;
+
+/// How much of a refused scheme a sentence echoes: a refusal names the problem, bounded.
+const SERVICE_SCHEME_SHOWN: usize = 16;
+
+/// The one name rule (P5), with a short reason a sentence can carry.
+fn service_name_error(name: &str) -> Option<Value> {
+    // TextEncoder counts UTF-8 bytes, which is what `&str` already is.
+    if name.len() > SERVICE_NAME_MAX {
+        return Some(json!({
+            "kind": "authority",
+            "reason": format!("a service name is at most {SERVICE_NAME_MAX} bytes"),
+        }));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+    {
+        return Some(json!({
+            "kind": "authority",
+            "reason": "a service name is a-z, 0-9, '.' and '-' only",
+        }));
+    }
+    if name.starts_with('.') || name.ends_with('.') || name.contains("..") {
+        return Some(json!({
+            "kind": "authority",
+            "reason": "a service name has no empty dot segment",
+        }));
+    }
+    None
+}
+
+/// Parse one device argument: `null` (no marker, the legacy bare-name path), a parsed address, or
+/// a refusal. Error objects carry exactly the fields `service-uri.ts`'s union names.
+fn service_parse_uri_value(value: &str) -> Value {
+    let Some(marker) = value.find("://") else {
+        return Value::Null;
+    };
+    let scheme_text = &value[..marker];
+    let scheme = scheme_text.to_lowercase();
+    if scheme != "mcp" && scheme != "panel" {
+        return json!({ "kind": "unknown_scheme", "scheme": scheme_text });
+    }
+    let authority = &value[marker + "://".len()..];
+    if authority.is_empty() {
+        return json!({ "kind": "missing_authority" });
+    }
+    if let Some(part) = authority.chars().find(|c| SERVICE_RESERVED.contains(*c)) {
+        return json!({ "kind": "reserved_part", "part": part.to_string() });
+    }
+    match service_name_error(authority) {
+        Some(error) => error,
+        None => json!({ "scheme": scheme, "name": authority }),
+    }
+}
+
+/// Whether a parsed address is at the door that serves it (D7): `device` is the aggregate MCP
+/// argument, `panel` is the device panel.
+fn service_door_refusal_value(scheme: &str, door: &str) -> Value {
+    let expected = if door == "device" { "mcp" } else { "panel" };
+    if scheme == expected {
+        Value::Null
+    } else {
+        json!({ "kind": "wrong_door", "scheme": scheme })
+    }
+}
+
+/// The name a value resolves as, or null when it is a `://` value the page refuses.
+fn service_name_of_value(value: &str) -> Value {
+    let read = service_parse_uri_value(value);
+    if read.is_null() {
+        return json!(value);
+    }
+    if read.get("scheme").is_some() && read.get("name").is_some() {
+        return read["name"].clone();
+    }
+    Value::Null
+}
+
+/// How much of a refused scheme a sentence echoes: at most 16 UTF-16 units, then an ellipsis.
+fn bounded_scheme(scheme: &str) -> String {
+    let units: Vec<u16> = scheme.encode_utf16().collect();
+    if units.len() <= SERVICE_SCHEME_SHOWN {
+        scheme.to_string()
+    } else {
+        let mut out = String::from_utf16_lossy(&units[..SERVICE_SCHEME_SHOWN]);
+        out.push('…');
+        out
+    }
+}
+
+/// One refusal as a sentence, in the console's bounded voice.
+fn service_uri_sentence_value(error: &Value, door: &str) -> String {
+    let hint = if door == "device" {
+        "mcp://<service> or a device id/name"
+    } else {
+        "panel://<device id> or a device id"
+    };
+    match error.get("kind").and_then(Value::as_str) {
+        Some("wrong_door") => {
+            if error.get("scheme").and_then(Value::as_str) == Some("panel") {
+                "panel:// addresses the device panel; pass mcp:// or a device id/name".to_string()
+            } else {
+                "mcp:// addresses an MCP service; pass panel:// or a device id".to_string()
+            }
+        }
+        Some("unknown_scheme") => {
+            let scheme = error.get("scheme").and_then(Value::as_str).unwrap_or("");
+            format!("{}:// is not a service address; pass {hint}", bounded_scheme(scheme))
+        }
+        Some("missing_authority") => {
+            format!("The service address names nothing after ://; pass {hint}")
+        }
+        Some("reserved_part") => {
+            let part = error.get("part").and_then(Value::as_str).unwrap_or("");
+            format!(
+                "The service address carries \"{part}\" after its name; only <scheme>://<name> is read in v1"
+            )
+        }
+        Some("authority") => {
+            let reason = error.get("reason").and_then(Value::as_str).unwrap_or("");
+            format!("The service name is not valid: {reason}; pass {hint}")
+        }
+        // The union is closed; a kind this build does not know says nothing rather than guessing.
+        _ => String::new(),
+    }
+}
+
+/// Parse one device argument as JSON: `null`, `{"scheme","name"}` or a refusal object.
+#[wasm_bindgen]
+pub fn service_parse_uri_json(value: &str) -> String {
+    to_json_string(&service_parse_uri_value(value))
+}
+
+/// The wrong-door refusal for a parsed scheme at a door, as JSON (`null` when it is the right one).
+#[wasm_bindgen]
+pub fn service_door_refusal_json(scheme: &str, door: &str) -> String {
+    to_json_string(&service_door_refusal_value(scheme, door))
+}
+
+/// The name a value resolves as as JSON: the bare name, the parsed authority, or `null`.
+#[wasm_bindgen]
+pub fn service_name_of_json(value: &str) -> String {
+    to_json_string(&service_name_of_value(value))
+}
+
+/// The canonical spelling: lowercase scheme, `://`, the authority as given.
+#[wasm_bindgen]
+pub fn service_format_uri(scheme: &str, name: &str) -> String {
+    format!("{scheme}://{name}")
+}
+
+/// One refusal as a sentence; `error_json` is the refusal object and `door` the door it was at.
+#[wasm_bindgen]
+pub fn service_uri_sentence(error_json: &str, door: &str) -> String {
+    let error: Value = serde_json::from_str(error_json).unwrap_or(Value::Null);
+    service_uri_sentence_value(&error, door)
+}
+
+// ── The fleet's rows (the merge decisions of fleetRecord.ts) ────────────────────────────────
+//
+// A FLEET WINDOW HAS NO SINGLE JOURNAL. Each online machine's newest page adds rows the console's
+// audit may not hold, and the merge draws one call once: the console's row wins a duplicate, the
+// trace is the join, and the composite key is the fallback for the half that has no trace. Across
+// a fleet the key names the machine (two machines' rows on one millisecond are two calls), and a
+// machine row is drawn at most once per `(machine, sequence)`. `fleetRecord.ts` keeps the public
+// signatures and the read-state sentences.
+
+/// A template interpolation's text for a field that may be nullish: `value ?? ""`.
+fn nullish_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        other => js_template_text(other),
+    }
+}
+
+/// The fallback key for a row with no trace: its machine, clock, tool and outcome.
+fn fleet_fallback_key(line: &Value) -> String {
+    format!(
+        "{}\u{0}{}\u{0}{}\u{0}{}",
+        nullish_text(line.get("device_id")),
+        js_template_text(line.get("ts_ms")),
+        nullish_text(line.get("tool")),
+        js_template_text(line.get("status"))
+    )
+}
+
+/// The machine rows the console's window does not already hold.
+fn fleet_contribution(console_lines: &[Value], machine_rows: &[Value]) -> Vec<Value> {
+    if machine_rows.is_empty() {
+        return Vec::new();
+    }
+    let mut traces: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut untraced_console_keys: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut every_console_key: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in console_lines {
+        let trace = line_field(line, "trace").filter(|trace| !trace.is_empty());
+        let traced = line_field(line, "kind") == Some("mcp") && trace.is_some();
+        if let (true, Some(trace)) = (traced, trace) {
+            traces.insert(trace.to_string());
+        }
+        let key = fleet_fallback_key(line);
+        every_console_key.insert(key.clone());
+        if !traced {
+            untraced_console_keys.insert(key);
+        }
+    }
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    machine_rows
+        .iter()
+        .filter(|row| {
+            // The machine's sequence is its own; two machines both numbering a row 1 are two rows.
+            if matches!(row.get("machine_seq"), Some(Value::Number(_))) {
+                let position = format!(
+                    "{}\u{0}{}",
+                    nullish_text(row.get("device_id")),
+                    js_template_text(row.get("machine_seq"))
+                );
+                if !seen.insert(position) {
+                    return false;
+                }
+            }
+            let trace = line_field(row, "trace").filter(|trace| !trace.is_empty());
+            let Some(trace) = trace else {
+                return !every_console_key.contains(&fleet_fallback_key(row));
+            };
+            if traces.contains(trace) {
+                return false;
+            }
+            !untraced_console_keys.contains(&fleet_fallback_key(row))
+        })
+        .cloned()
+        .collect()
+}
+
+/// JS's `sort((left, right) => right.ts_ms - left.ts_ms)`: a NaN difference is a tie, and the
+/// sort is stable, so rows sharing a millisecond keep the order they were drawn in.
+fn fleet_compare_newest_first(left: &Value, right: &Value) -> std::cmp::Ordering {
+    let ts = |line: &Value| line.get("ts_ms").and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let diff = ts(right) - ts(left);
+    if diff.is_nan() || diff == 0.0 {
+        std::cmp::Ordering::Equal
+    } else if diff < 0.0 {
+        std::cmp::Ordering::Less
+    } else {
+        std::cmp::Ordering::Greater
+    }
+}
+
+/// The console's rows and the fleet's machine rows, with the same call drawn once.
+fn merge_fleet_rows(console_lines: &[Value], machine_rows: &[Value]) -> Vec<Value> {
+    if machine_rows.is_empty() {
+        return console_lines.to_vec();
+    }
+    let contributed = fleet_contribution(console_lines, machine_rows);
+    if contributed.is_empty() {
+        return console_lines.to_vec();
+    }
+    let mut merged: Vec<Value> = console_lines
+        .iter()
+        .chain(contributed.iter())
+        .cloned()
+        .collect();
+    merged.sort_by(fleet_compare_newest_first);
+    merged
+}
+
+/// The fleet machine rows the console's window does not already hold, as a JSON array.
+#[wasm_bindgen]
+pub fn fleet_contribution_json(console_json: &str, rows_json: &str) -> String {
+    let console = parse_line_array(console_json);
+    let rows = parse_line_array(rows_json);
+    to_json_string(&json!(fleet_contribution(&console, &rows)))
+}
+
+/// The merged fleet window as a JSON array (unchanged length means nothing was appended).
+#[wasm_bindgen]
+pub fn merge_fleet_rows_json(console_json: &str, rows_json: &str) -> String {
+    let console = parse_line_array(console_json);
+    let rows = parse_line_array(rows_json);
+    to_json_string(&json!(merge_fleet_rows(&console, &rows)))
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -7945,6 +8242,235 @@ mod tests {
             cap_sentence(1000.0, None, "capped", "not json", "not json"),
             cap_sentence_value(1000.0, None, "capped", &Value::Null, &Value::Null)
         );
+    }
+
+    // ── The service namespace ────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`serviceUriWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    #[test]
+    fn service_uri_accepts_the_golden_addresses_and_keeps_the_bare_path() {
+        assert_eq!(
+            service_parse_uri_value("mcp://terminal"),
+            json!({ "scheme": "mcp", "name": "terminal" })
+        );
+        assert_eq!(
+            service_parse_uri_value("mcp://gpu-0.node-1"),
+            json!({ "scheme": "mcp", "name": "gpu-0.node-1" })
+        );
+        // The scheme normalizes; the authority never does.
+        assert_eq!(
+            service_parse_uri_value("MCP://terminal"),
+            json!({ "scheme": "mcp", "name": "terminal" })
+        );
+        for bare in ["files", "ALPHA", "", "mcp:terminal"] {
+            assert_eq!(service_parse_uri_value(bare), Value::Null);
+        }
+    }
+
+    #[test]
+    fn service_uri_refuses_in_the_grammar_s_own_order() {
+        assert_eq!(
+            service_parse_uri_value("http://terminal"),
+            json!({ "kind": "unknown_scheme", "scheme": "http" })
+        );
+        assert_eq!(
+            service_parse_uri_value("://terminal"),
+            json!({ "kind": "unknown_scheme", "scheme": "" })
+        );
+        assert_eq!(
+            service_parse_uri_value("mcp://"),
+            json!({ "kind": "missing_authority" })
+        );
+        // The FIRST reserved character in authority order is the one named.
+        assert_eq!(
+            service_parse_uri_value("mcp://x?y/z"),
+            json!({ "kind": "reserved_part", "part": "?" })
+        );
+        assert_eq!(
+            service_parse_uri_value("mcp://x:1"),
+            json!({ "kind": "reserved_part", "part": ":" })
+        );
+        assert_eq!(
+            service_parse_uri_value("mcp://A"),
+            json!({ "kind": "authority", "reason": "a service name is a-z, 0-9, '.' and '-' only" })
+        );
+        assert_eq!(
+            service_parse_uri_value("mcp://a..b"),
+            json!({ "kind": "authority", "reason": "a service name has no empty dot segment" })
+        );
+        assert_eq!(
+            service_parse_uri_value(&format!("mcp://{}", "a".repeat(65))),
+            json!({ "kind": "authority", "reason": "a service name is at most 64 bytes" })
+        );
+        // 64 bytes is allowed; a multibyte name is not.
+        assert_eq!(
+            service_parse_uri_value(&format!("mcp://{}", "a".repeat(64))),
+            json!({ "scheme": "mcp", "name": "a".repeat(64) })
+        );
+        assert_eq!(
+            service_parse_uri_value("mcp://ä")["kind"],
+            json!("authority")
+        );
+    }
+
+    #[test]
+    fn service_door_and_name_reads() {
+        assert_eq!(
+            service_door_refusal_value("panel", "device"),
+            json!({ "kind": "wrong_door", "scheme": "panel" })
+        );
+        assert_eq!(
+            service_door_refusal_value("mcp", "panel"),
+            json!({ "kind": "wrong_door", "scheme": "mcp" })
+        );
+        assert_eq!(service_door_refusal_value("mcp", "device"), Value::Null);
+        assert_eq!(service_door_refusal_value("panel", "panel"), Value::Null);
+
+        assert_eq!(service_name_of_value("files"), json!("files"));
+        assert_eq!(service_name_of_value("mcp://terminal"), json!("terminal"));
+        assert_eq!(service_name_of_value("mcp://A"), Value::Null);
+        assert_eq!(service_name_of_value("bad://x"), Value::Null);
+    }
+
+    #[test]
+    fn service_uri_sentence_speaks_both_doors_and_bounds_the_echo() {
+        assert_eq!(
+            service_uri_sentence_value(
+                &json!({ "kind": "wrong_door", "scheme": "panel" }),
+                "device"
+            ),
+            "panel:// addresses the device panel; pass mcp:// or a device id/name"
+        );
+        assert_eq!(
+            service_uri_sentence_value(&json!({ "kind": "wrong_door", "scheme": "mcp" }), "panel"),
+            "mcp:// addresses an MCP service; pass panel:// or a device id"
+        );
+        assert_eq!(
+            service_uri_sentence_value(&json!({ "kind": "missing_authority" }), "device"),
+            "The service address names nothing after ://; pass mcp://<service> or a device id/name"
+        );
+        assert_eq!(
+            service_uri_sentence_value(&json!({ "kind": "missing_authority" }), "panel"),
+            "The service address names nothing after ://; pass panel://<device id> or a device id"
+        );
+        assert_eq!(
+            service_uri_sentence_value(&json!({ "kind": "reserved_part", "part": "?" }), "device"),
+            "The service address carries \"?\" after its name; only <scheme>://<name> is read in v1"
+        );
+        // A long scheme is cut, never repeated.
+        let sentence = service_uri_sentence_value(
+            &json!({ "kind": "unknown_scheme", "scheme": "x".repeat(500) }),
+            "device",
+        );
+        assert!(sentence.chars().count() < 160);
+        assert!(sentence.contains('…'));
+        assert_eq!(sentence.matches('x').count(), 16);
+    }
+
+    #[test]
+    fn service_uri_json_boundaries_fail_closed() {
+        assert_eq!(
+            serde_json::from_str::<Value>(&service_parse_uri_json("mcp://terminal")).unwrap(),
+            json!({ "scheme": "mcp", "name": "terminal" })
+        );
+        assert_eq!(service_door_refusal_json("mcp", "device"), "null");
+        assert_eq!(service_name_of_json("mcp://A"), "null");
+        assert_eq!(service_format_uri("mcp", "terminal"), "mcp://terminal");
+        assert_eq!(
+            service_uri_sentence("not json", "device"),
+            ""
+        );
+    }
+
+    // ── The fleet's rows ────────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`fleetRecordWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    fn fleet_console(ts_ms: f64, device_id: &str, tool: &str, trace: Option<&str>) -> Value {
+        match trace {
+            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace }),
+            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200 }),
+        }
+    }
+
+    fn fleet_machine(
+        ts_ms: f64,
+        device_id: &str,
+        tool: &str,
+        trace: Option<&str>,
+        seq: Option<f64>,
+    ) -> Value {
+        let mut row = match trace {
+            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace, "door": "panel" }),
+            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "door": "panel" }),
+        };
+        if let Some(seq) = seq {
+            row["machine_seq"] = json!(seq);
+        }
+        row
+    }
+
+    #[test]
+    fn fleet_contribution_names_the_machine_and_joins_by_trace() {
+        // The console's row wins the same traced call.
+        let console = vec![fleet_console(2_000.0, "A", "files.read", Some("t-1"))];
+        let rows = vec![fleet_machine(2_000.0, "A", "files.read", Some("t-1"), Some(4.0))];
+        assert!(fleet_contribution(&console, &rows).is_empty());
+
+        // A call only the machine holds is contributed.
+        let rows = vec![fleet_machine(1_500.0, "A", "screen.capture", Some("t-2"), Some(5.0))];
+        assert_eq!(fleet_contribution(&console, &rows), rows);
+
+        // Two machines' untraced rows on one clock are not one call: the key names the machine.
+        let console = vec![fleet_console(1_000.0, "A", "files.read", None)];
+        let rows = vec![
+            fleet_machine(1_000.0, "A", "files.read", None, Some(1.0)),
+            fleet_machine(1_000.0, "B", "files.read", None, Some(1.0)),
+        ];
+        let contributed = fleet_contribution(&console, &rows);
+        assert_eq!(contributed.len(), 1);
+        assert_eq!(contributed[0]["device_id"], json!("B"));
+
+        // One machine row is drawn once, however many pages repeat its sequence.
+        let one = fleet_machine(1_000.0, "A", "x", Some("m-1"), Some(7.0));
+        let rows = vec![one.clone(), one.clone()];
+        assert_eq!(fleet_contribution(&[], &rows).len(), 1);
+
+        // A machine row with no sequence has nothing to dedupe on.
+        let rows = vec![
+            fleet_machine(1_000.0, "A", "x", Some("m-1"), None),
+            fleet_machine(1_000.0, "A", "x", Some("m-2"), None),
+        ];
+        assert_eq!(fleet_contribution(&[], &rows).len(), 2);
+
+        // No machine rows, no contribution.
+        assert!(fleet_contribution(&console, &[]).is_empty());
+    }
+
+    #[test]
+    fn fleet_rows_merge_in_time_order() {
+        let console = vec![fleet_console(4_000.0, "A", "a", Some("t-1"))];
+        let rows = vec![
+            fleet_machine(3_000.0, "A", "b", Some("t-2"), Some(1.0)),
+            fleet_machine(5_000.0, "B", "c", Some("t-3"), Some(1.0)),
+        ];
+        let merged = merge_fleet_rows(&console, &rows);
+        let moments: Vec<f64> = merged
+            .iter()
+            .map(|line| line["ts_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(moments, vec![5_000.0, 4_000.0, 3_000.0]);
+        // Nothing added: the console's rows come back unchanged (the shell keeps its array).
+        assert_eq!(merge_fleet_rows(&console, &[]), console);
+    }
+
+    #[test]
+    fn fleet_rows_json_boundaries_fail_closed() {
+        assert_eq!(fleet_contribution_json("not json", "not json"), "[]");
+        assert_eq!(merge_fleet_rows_json("not json", "not json"), "[]");
     }
 
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────
