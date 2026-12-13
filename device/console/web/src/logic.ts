@@ -28,6 +28,7 @@ import init, {
   audit_csv_name_json,
   audit_jsonl_json,
   audit_jsonl_name_json,
+  fleet_facts_json,
   audit_parse_range_query_json,
   audit_preset_range_json,
   audit_range_query_json,
@@ -769,6 +770,29 @@ export function auditJsonlNameDecision(lines: readonly { ts_ms?: number }[]): st
     JSON.stringify(lines.map((line) => utcMomentComponents(line.ts_ms as number))),
     JSON.stringify(lines.map((line) => utcMomentComponents((line.ts_ms as number) + 1))),
   );
+}
+
+// ── Fleet facts decisions ──────────────────────────────────────────────────────────────────
+//
+// The Rust side (`fleet_facts_json` in device/console-logic) computes the fleet's four counts
+// in one place: total machines, online among them (the field's JS truthiness), offline as the
+// remainder, and distinct problem device ids. No platform half crosses this seam; devices and
+// ids travel as their JSON values.
+
+/** The fleet's counts as the wasm reports them (structural copy of fleetFacts.ts's type). */
+export interface FleetFactsData {
+  total: number;
+  online: number;
+  offline: number;
+  needing: number;
+}
+
+/** The fleet's counts, computed once for every surface that reads them. */
+export function fleetFactsDecision(
+  devices: readonly unknown[],
+  problemDeviceIds: readonly unknown[],
+): FleetFactsData {
+  return json(fleet_facts_json(JSON.stringify(devices), JSON.stringify(problemDeviceIds)));
 }
 
 /** The one sentence a capped or full list shows. */
