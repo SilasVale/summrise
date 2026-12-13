@@ -7629,6 +7629,258 @@ pub fn fleet_facts_json(devices_json: &str, problem_ids_json: &str) -> String {
     }))
 }
 
+// ── Surface link decisions (the pure grammar of surface-link.ts) ─────────────────────────────
+//
+// The fragment grammar — destinations, Device tabs, the Tools sheet's tool, the Browser view,
+// legacy aliases, the retired capabilities/plugins landings and the tray's two one-shot
+// links — is decided here. Two pieces of platform work stay at the TypeScript seam, reusing
+// the wasm families that already own them: the `#activity?` range query is read and written by
+// the auditTime decisions (the seam dispatches that prefix before this parser and hands the
+// range text to the writer), and `encodeURIComponent` for a tool name is spelled by the seam
+// through `api_encode_component`. The Device tab list itself stays the rail's: the seam
+// passes `DEVICE_TABS` in, so the route table has one list. Reading a fragment needs nothing
+// else from the platform — there is no `location` read here.
+
+/// The fragment for a surface: `#home`, `#activity[?from=&to=]`, `#device/<tab>[/<tool>]`.
+///
+/// A one-shot request (`newSession`/`openBrowser`) is never written back: the destination is
+/// the whole fragment, exactly as the old writer's branch order spelled it. `encoded_tool`
+/// is the seam's `encodeURIComponent` spelling, present only when the surface names a tool
+/// on the Tools tab; `range_query_text` is the auditTime range spelling, present only for an
+/// Activity surface carrying a range.
+#[wasm_bindgen]
+pub fn surface_hash_json(
+    surface_json: &str,
+    encoded_tool: Option<String>,
+    range_query_text: Option<String>,
+) -> String {
+    let surface: Value = serde_json::from_str(surface_json).unwrap_or(Value::Null);
+    let page = surface.get("page").and_then(Value::as_str).unwrap_or("");
+    if page == "activity" {
+        if let Some(query) = range_query_text {
+            return format!("#activity?{query}");
+        }
+        return "#activity".to_string();
+    }
+    if page == "device" {
+        let tab = match surface.get("tab") {
+            Some(Value::String(tab)) => tab.clone(),
+            _ => "terminal".to_string(),
+        };
+        let tool = surface
+            .get("tool")
+            .and_then(Value::as_str)
+            .filter(|tool| !tool.is_empty());
+        if tab == "tools" {
+            if let (Some(tool), Some(encoded)) = (tool, encoded_tool) {
+                return format!("#device/tools/{encoded}");
+            }
+            if let Some(tool) = tool {
+                return format!("#device/tools/{tool}");
+            }
+        }
+        if tab == "screen"
+            && surface.get("view").and_then(Value::as_str) == Some("browser")
+        {
+            return "#device/screen/browser".to_string();
+        }
+        return format!("#device/{tab}");
+    }
+    format!("#{page}")
+}
+
+/// `decodeURIComponent`, exactly: percent escapes decode as strict UTF-8, anything malformed
+/// (a short or non-hex escape, an invalid or overlong sequence) is refused, never guessed.
+fn surface_decode_uri_component(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = |position: usize| -> Option<u8> {
+                let digit = *bytes.get(position)?;
+                match digit {
+                    b'0'..=b'9' => Some(digit - b'0'),
+                    b'a'..=b'f' => Some(digit - b'a' + 10),
+                    b'A'..=b'F' => Some(digit - b'A' + 10),
+                    _ => None,
+                }
+            };
+            let high = hex(index + 1)?;
+            let low = hex(index + 2)?;
+            decoded.push((high << 4) | low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// Whether an opened URL is one a fragment may name: `about:blank`, or an http(s) address —
+/// never `javascript:`, `file:` or a double-encoded scheme that is not http(s) after the one
+/// decode the contract allows.
+fn surface_is_http_url(url: &str) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    let bytes = url.as_bytes();
+    let has_prefix = |prefix: &[u8]| {
+        bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix)
+    };
+    has_prefix(b"http://") || has_prefix(b"https://")
+}
+
+/// The destinations a bare fragment may name.
+fn surface_is_page(name: &str) -> bool {
+    matches!(name, "home" | "machines" | "activity" | "access" | "device")
+}
+
+/// The fragments the previous shell shipped; a bookmark must keep working, so each old name
+/// is an alias onto its surface, never a second navigation.
+fn surface_legacy(name: &str) -> Option<Value> {
+    Some(match name {
+        "devices" => json!({ "page": "home" }),
+        "terminal" => json!({ "page": "device", "tab": "terminal" }),
+        "screen" => json!({ "page": "device", "tab": "screen" }),
+        "browser" => json!({ "page": "device", "tab": "screen", "view": "browser" }),
+        "files" => json!({ "page": "device", "tab": "files" }),
+        "runs" => json!({ "page": "device", "tab": "runs" }),
+        "system" => json!({ "page": "device", "tab": "machine" }),
+        "audit" => json!({ "page": "activity" }),
+        _ => return None,
+    })
+}
+
+/// Read a surface fragment; anything that is not a destination, tab or tool is not a link.
+///
+/// The grammar is the old regex's, spelled by hand: `#` then `[a-z]+`, then either the end or
+/// `/` and a non-empty rest with no line terminator (JS `.` stops at one). The `#activity?…`
+/// range form never reaches here — the seam reads it with the auditTime parser first.
+#[wasm_bindgen]
+pub fn surface_parse_hash_json(
+    hash: &str,
+    machine_selected: bool,
+    tabs_json: &str,
+) -> Option<String> {
+    let tabs: Vec<String> = match serde_json::from_str::<Value>(tabs_json) {
+        Ok(Value::Array(values)) => values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
+    surface_parse_hash_value(hash, machine_selected, &tabs).map(|surface| to_json_string(&surface))
+}
+
+fn surface_parse_hash_value(
+    hash: &str,
+    machine_selected: bool,
+    tabs: &[String],
+) -> Option<Value> {
+    let after = hash.strip_prefix('#')?;
+    let name_len = after
+        .bytes()
+        .take_while(|byte| byte.is_ascii_lowercase())
+        .count();
+    if name_len == 0 {
+        return None;
+    }
+    let name = &after[..name_len];
+    let remainder = &after[name_len..];
+    let rest: Option<&str> = if remainder.is_empty() {
+        None
+    } else if let Some(rest) = remainder.strip_prefix('/') {
+        if rest.is_empty()
+            || rest
+                .chars()
+                .any(|char| matches!(char, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+        {
+            return None;
+        }
+        Some(rest)
+    } else {
+        return None;
+    };
+
+    if name == "capabilities" || name == "plugins" {
+        if !machine_selected {
+            return Some(json!({ "page": "home" }));
+        }
+        // `#plugins` has no sub-link: a plugin is a row in the list, not an address.
+        if name == "plugins" && rest.is_some() {
+            return None;
+        }
+        return match rest {
+            None => Some(json!({ "page": "device", "tab": "tools" })),
+            Some(rest) => {
+                let tool = surface_decode_uri_component(rest)?;
+                if tool.is_empty() {
+                    None
+                } else {
+                    Some(json!({ "page": "device", "tab": "tools", "tool": tool }))
+                }
+            }
+        };
+    }
+
+    if let Some(rest) = rest {
+        if name != "device" {
+            return None;
+        }
+        // The tray's one-shot links are read before the tab checks: they name a request for a
+        // page that already exists, consumed into page state, never written back.
+        for kind in ["local", "ssh", "serial"] {
+            if rest == format!("terminal/new={kind}") {
+                return Some(json!({
+                    "page": "device",
+                    "tab": "terminal",
+                    "newSession": { "kind": kind },
+                }));
+            }
+        }
+        if let Some(encoded) = rest.strip_prefix("browser/open=") {
+            if !encoded.is_empty() {
+                let url = surface_decode_uri_component(encoded)?;
+                if surface_is_http_url(&url) {
+                    return Some(json!({
+                        "page": "device",
+                        "tab": "screen",
+                        "view": "browser",
+                        "openBrowser": { "url": url },
+                    }));
+                }
+                return None;
+            }
+        }
+        if rest == "browser" || rest == "screen/browser" {
+            return Some(json!({ "page": "device", "tab": "screen", "view": "browser" }));
+        }
+        if rest == "tools" {
+            return Some(json!({ "page": "device", "tab": "tools" }));
+        }
+        if let Some(encoded) = rest.strip_prefix("tools/") {
+            let tool = surface_decode_uri_component(encoded)?;
+            return if tool.is_empty() {
+                None
+            } else {
+                Some(json!({ "page": "device", "tab": "tools", "tool": tool }))
+            };
+        }
+        if tabs.iter().any(|tab| tab == rest) {
+            return Some(json!({ "page": "device", "tab": rest }));
+        }
+        return None;
+    }
+
+    if surface_is_page(name) {
+        return Some(json!({ "page": name }));
+    }
+    surface_legacy(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12302,5 +12554,182 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         // repeated nulls collapse.
         let facts = fleet_facts("[]", r#"[1,"1",1,null,null]"#);
         assert_eq!(facts["needing"], json!(3));
+    }
+
+    const SURFACE_TABS: &str =
+        r#"["overview","terminal","screen","files","runs","tools","memory","machine"]"#;
+
+    fn surface_parse(hash: &str, machine_selected: bool) -> Option<Value> {
+        surface_parse_hash_json(hash, machine_selected, SURFACE_TABS)
+            .map(|text| serde_json::from_str(&text).unwrap())
+    }
+
+    #[test]
+    fn surface_hash_writes_destinations_tabs_tools_and_ranges() {
+        let hash = |surface_json: &str, encoded: Option<&str>, range: Option<&str>| {
+            surface_hash_json(
+                surface_json,
+                encoded.map(str::to_string),
+                range.map(str::to_string),
+            )
+        };
+        assert_eq!(hash(r#"{"page":"home"}"#, None, None), "#home");
+        assert_eq!(hash(r#"{"page":"activity"}"#, None, None), "#activity");
+        assert_eq!(
+            hash(
+                r#"{"page":"activity","range":{"from":1,"to":2}}"#,
+                None,
+                Some("from=1&to=2"),
+            ),
+            "#activity?from=1&to=2"
+        );
+        // Device has no bare form: the tab is always named, terminal first.
+        assert_eq!(hash(r#"{"page":"device"}"#, None, None), "#device/terminal");
+        assert_eq!(
+            hash(r#"{"page":"device","tab":"machine"}"#, None, None),
+            "#device/machine"
+        );
+        assert_eq!(
+            hash(r#"{"page":"device","tab":"tools","tool":"files.read"}"#, Some("files.read"), None),
+            "#device/tools/files.read"
+        );
+        assert_eq!(
+            hash(r#"{"page":"device","tab":"screen","view":"browser"}"#, None, None),
+            "#device/screen/browser"
+        );
+        // A one-shot request is not an address: the writer spells the destination only.
+        assert_eq!(
+            hash(
+                r#"{"page":"device","tab":"terminal","newSession":{"kind":"local"}}"#,
+                None,
+                None,
+            ),
+            "#device/terminal"
+        );
+        assert_eq!(
+            hash(
+                r#"{"page":"device","tab":"screen","view":"browser","openBrowser":{"url":"https://example.test"}}"#,
+                None,
+                None,
+            ),
+            "#device/screen/browser"
+        );
+    }
+
+    #[test]
+    fn surface_parse_reads_destinations_tabs_and_legacy_aliases() {
+        for (hash, expected) in [
+            ("#home", json!({ "page": "home" })),
+            ("#machines", json!({ "page": "machines" })),
+            ("#access", json!({ "page": "access" })),
+            ("#activity", json!({ "page": "activity" })),
+            ("#device", json!({ "page": "device" })),
+            ("#device/overview", json!({ "page": "device", "tab": "overview" })),
+            ("#device/memory", json!({ "page": "device", "tab": "memory" })),
+            ("#devices", json!({ "page": "home" })),
+            ("#terminal", json!({ "page": "device", "tab": "terminal" })),
+            ("#screen", json!({ "page": "device", "tab": "screen" })),
+            (
+                "#browser",
+                json!({ "page": "device", "tab": "screen", "view": "browser" }),
+            ),
+            ("#files", json!({ "page": "device", "tab": "files" })),
+            ("#runs", json!({ "page": "device", "tab": "runs" })),
+            ("#system", json!({ "page": "device", "tab": "machine" })),
+            ("#audit", json!({ "page": "activity" })),
+        ] {
+            assert_eq!(surface_parse(hash, false), Some(expected), "{hash}");
+        }
+        for hash in [
+            "",
+            "#",
+            "#run",
+            "#run/a/b",
+            "#Files",
+            "#memory",
+            "#files/",
+            "#files?x",
+            "#device/",
+            "#device/camera",
+            "#activity?from=1&to=2",
+            "#device/tools/a\nb",
+            "#device123",
+        ] {
+            assert_eq!(surface_parse(hash, true), None, "{hash:?}");
+        }
+    }
+
+    #[test]
+    fn surface_parse_reads_tools_and_the_retired_destinations() {
+        assert_eq!(
+            surface_parse("#device/tools/hello%20greet", false),
+            Some(json!({ "page": "device", "tab": "tools", "tool": "hello greet" }))
+        );
+        assert_eq!(
+            surface_parse("#capabilities/files.read", true),
+            Some(json!({ "page": "device", "tab": "tools", "tool": "files.read" }))
+        );
+        assert_eq!(
+            surface_parse("#capabilities/%E2%9C%93", true),
+            Some(json!({ "page": "device", "tab": "tools", "tool": "✓" }))
+        );
+        // Without a machine the retired destinations land on Home, decode never attempted.
+        assert_eq!(
+            surface_parse("#capabilities/%E0%A4%A", false),
+            Some(json!({ "page": "home" }))
+        );
+        assert_eq!(surface_parse("#plugins", true), Some(json!({ "page": "device", "tab": "tools" })));
+        assert_eq!(surface_parse("#plugins", false), Some(json!({ "page": "home" })));
+        for hash in [
+            "#device/tools/%E0%A4%A",
+            "#device/tools/%ZZ",
+            "#device/tools/",
+            "#capabilities/",
+            "#capabilities/%C0%80",
+            "#plugins/extra",
+        ] {
+            assert_eq!(surface_parse(hash, true), None, "{hash}");
+        }
+    }
+
+    #[test]
+    fn surface_parse_reads_the_tray_one_shot_links() {
+        for kind in ["local", "ssh", "serial"] {
+            assert_eq!(
+                surface_parse(&format!("#device/terminal/new={kind}"), false),
+                Some(json!({ "page": "device", "tab": "terminal", "newSession": { "kind": kind } }))
+            );
+        }
+        assert_eq!(
+            surface_parse("#device/browser/open=https%3A%2F%2Fexample.test%2Fa%3Fb%3D1%26c%3D2", false),
+            Some(json!({
+                "page": "device", "tab": "screen", "view": "browser",
+                "openBrowser": { "url": "https://example.test/a?b=1&c=2" }
+            }))
+        );
+        assert_eq!(
+            surface_parse("#device/browser/open=about%3Ablank", false).map(|s| s["openBrowser"]["url"].clone()),
+            Some(json!("about:blank"))
+        );
+        assert_eq!(
+            surface_parse("#device/browser/open=HTTPS%3A%2F%2FEXAMPLE.TEST", false).map(|s| s["openBrowser"]["url"].clone()),
+            Some(json!("HTTPS://EXAMPLE.TEST"))
+        );
+        for hash in [
+            "#device/terminal/new=pty",
+            "#device/terminal/new=",
+            "#device/terminal/new=local/extra",
+            "#device/browser/open=javascript%3Aalert(1)",
+            "#device/browser/open=file%3A%2F%2Fx",
+            "#device/browser/open=%E0%A4%A",
+            "#device/browser/open=https%253A%252F%252Fexample.test",
+            "#device/browser/open=",
+        ] {
+            assert_eq!(surface_parse(hash, false), None, "{hash}");
+        }
+        assert_eq!(surface_decode_uri_component("%"), None);
+        assert_eq!(surface_decode_uri_component("%2"), None);
+        assert_eq!(surface_decode_uri_component("%u0041"), None);
+        assert_eq!(surface_decode_uri_component("plain"), Some("plain".to_string()));
     }
 }
