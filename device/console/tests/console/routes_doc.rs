@@ -870,7 +870,7 @@ fn every_registered_route_path_is_documented() {
         paths
     }
 
-    let control = registered_paths(include_str!("../../src/http.rs"));
+    let control = registered_paths(include_str!("../../src/http/console.rs"));
     let page = registered_paths(include_str!("../../../console-page/src/lib.rs"));
     let registered: std::collections::BTreeSet<String> = control.union(&page).cloned().collect();
     let documented: std::collections::BTreeSet<String> = documented_route_rows()
