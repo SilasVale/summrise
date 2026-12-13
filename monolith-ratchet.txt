@@ -31,14 +31,14 @@
 #   production under the default cut, matching the plan's measurement.
 # - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
 # - http.rs: 4860 -> 3850 -> 3460 -> 3180 -> 2880 -> 2730 -> 2580 -> 2430 ->
-#   2280 -> 2140 on 2026-12-13, after the panel files, panel browser, router,
-#   panel terminal, panel txn, app state, panel run, panel call, txn facts and
-#   ops splits (measured 3843, 3452, 3178, 2878, 2723, 2576, 2429, 2280 then
-#   2135 production lines, rounded up to 10 as above).
+#   2280 -> 2140 -> 2040 on 2026-12-13, after the panel files, panel browser,
+#   router, panel terminal, panel txn, app state, panel run, panel call, txn
+#   facts, ops and panel audit splits (measured 3843, 3452, 3178, 2878, 2723,
+#   2576, 2429, 2280, 2135 then 2035 production lines, rounded up to 10 above).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8630
-device/device/src/http.rs 2140
+device/device/src/http.rs 2040
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
