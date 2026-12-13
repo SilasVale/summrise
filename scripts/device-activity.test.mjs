@@ -13,6 +13,7 @@ assert.ok(script, 'the current Rust page must supply its production VIEW_SCRIPT'
 const panelSource = readFileSync(new URL('../device/device/src/panel.rs', import.meta.url), 'utf8');
 const panelViewSource = readFileSync(new URL('../device/device/src/panel/view.rs', import.meta.url), 'utf8');
 const workspaceSource = readFileSync(new URL('../device/device/src/panel_workspace.rs', import.meta.url), 'utf8');
+const workspaceTimelineSource = readFileSync(new URL('../device/device/src/panel_workspace/timeline.rs', import.meta.url), 'utf8');
 
 // Drain only finite promise continuations. Timers and HTTP remain manually driven;
 // these tests never use a real clock, browser, service or network.
@@ -315,7 +316,8 @@ test('device panel typed cards switch on the closed ten-value ui_card set only',
     'the rendered row must carry the server-derived card kind');
   assert.match(workspaceSource, /class="workspace-event ops-card"/,
     'one renderer produces the collapsed typed-card row');
-  assert.match(workspaceSource, /pub\(crate\) fn artifacts\(/, 'the artifacts pane is a first-class surface');
+  // The workspace split moved the artifacts pane into its own module: read both, like panel.rs + view.rs.
+  assert.match([workspaceSource, workspaceTimelineSource].join('\n'), /pub\(crate\) fn artifacts\(/, 'the artifacts pane is a first-class surface');
 });
 
 test('device panel has one four-destination nav, one version tile and the Activity preset', () => {
