@@ -185,6 +185,11 @@ mod wait;
 /// The workspace routes (`/workspace*`, `/peer/resolve`, `/members*`, `/join`): `http/workspace.rs`.
 mod workspace;
 
+/// The fixture the workspace tests share: one source for the integration test and the unit tests
+/// in `http/workspace.rs`.
+#[cfg(test)]
+mod workspace_test_support;
+
 use txn::{
     add_refusal_next_hint, attach_one_shot_ids, copy_transaction_answer, device_txn,
     exchange_tagged, finish_closed_session, forget_console_txn, request_arguments_mut, tag_request,
