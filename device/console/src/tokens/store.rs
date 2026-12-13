@@ -5,10 +5,17 @@
 //! The record shape is in [`super::record`]; the parent keeps the module surface
 //! (`pub(crate) use store::Tokens`) and the remaining helpers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::*;
+use crate::config::{self, StartupError};
+use crate::workspace::{Workspace, WorkspaceId, WS_TOKEN_DENIED};
+
+use super::{
+    index, issue, owned_by, quarantine_and_start_empty, same_hash, Draft, Scope, Token, TokenError,
+    TokenMeta, TokenScope, LAST_USED_SAVE_MS, MAX_NAME_CHARS, MAX_TOKENS, MAX_TOKEN_EXPIRY_S,
+    MIN_TOKEN_EXPIRY_S, TOKENS_FILE,
+};
 
 /// The in-memory token registry and the file it is persisted to.
 pub(crate) struct Tokens {
@@ -452,7 +459,10 @@ impl Tokens {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{aggregate, device_id, draft, is_token, other_device, tempdir};
+    use super::super::{hash_token, TOKEN_LEN};
     use super::*;
+
+    use crate::workspace::Role;
 
     /// The secret is shown once and stored as its hash: the file is not a credential, and the list
     /// carries neither the hash nor the secret.
@@ -714,6 +724,9 @@ mod tests {
         std::fs::remove_dir_all(&data).ok();
     }
 
+    /// A failed save is not a half rotation: `Storage` is returned, memory keeps the old record and
+    /// the file is untouched, so the old secret is still the one that works.
+    #[cfg(unix)]
     #[test]
     fn a_failed_rotation_write_leaves_the_old_token_valid() {
         use std::os::unix::fs::PermissionsExt;
@@ -1159,6 +1172,9 @@ mod tests {
         std::fs::remove_dir_all(&data).ok();
     }
 
+    /// A failed write is not a failed call: memory keeps the fact, the file keeps the old value, and
+    /// the next due use tries again.
+    #[cfg(unix)]
     #[test]
     fn a_failed_last_use_write_keeps_the_memory_fact() {
         use std::os::unix::fs::PermissionsExt;
@@ -1194,6 +1210,8 @@ mod tests {
         std::fs::remove_dir_all(&data).ok();
     }
 
+    /// A write that fails leaves memory exactly as the file still is.
+    #[cfg(unix)]
     #[test]
     fn a_failed_write_leaves_the_previous_list_serving() {
         use std::os::unix::fs::PermissionsExt;
