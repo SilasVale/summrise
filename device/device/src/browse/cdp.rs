@@ -6,8 +6,6 @@
 //! id and an outer `tokio::time::timeout`, so a hung renderer can never hold a broker request past
 //! its deadline. The timeout is a whole round trip, not one socket read.
 
-use std::fmt;
-
 use serde_json::Value;
 
 #[cfg(test)]
@@ -20,45 +18,17 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
 mod client;
+mod error;
 mod types;
 
 pub use client::CdpClient;
+pub use error::CdpError;
 pub use types::{AxBox, AxNode, EvalValue, NavigateResult};
 
 /// Screenshots are large; the JSON envelope still has a hard ceiling.
 pub const CDP_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Events buffered while one command is in flight; the queue is not a memory leak.
 const MAX_BUFFERED_EVENTS: usize = 64;
-
-/// Why a CDP operation failed. Each variant maps to one broker HTTP error in `broker.rs`.
-#[derive(Debug)]
-pub enum CdpError {
-    /// The deadline elapsed before the matching reply arrived.
-    Timeout { method: String, timeout_ms: u64 },
-    /// The transport failed or the browser closed the socket.
-    WebSocket(String),
-    /// Chrome answered with a CDP error or an unparsable frame.
-    Protocol { method: String, message: String },
-    /// A single message exceeded the ceiling.
-    MessageTooLarge { bytes: usize, max: usize },
-}
-
-impl fmt::Display for CdpError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Timeout { method, timeout_ms } => {
-                write!(f, "CDP {method} timed out after {timeout_ms} ms")
-            }
-            Self::WebSocket(message) => write!(f, "CDP socket failed: {message}"),
-            Self::Protocol { method, message } => write!(f, "CDP {method}: {message}"),
-            Self::MessageTooLarge { bytes, max } => {
-                write!(f, "CDP message of {bytes} bytes exceeds the {max} byte cap")
-            }
-        }
-    }
-}
-
-impl std::error::Error for CdpError {}
 
 fn string_field(result: &Value, field: &str, method: &str) -> Result<String, CdpError> {
     result
