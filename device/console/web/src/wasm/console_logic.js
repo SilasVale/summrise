@@ -1926,6 +1926,27 @@ export function merge_fleet_rows_json(console_json, rows_json) {
 }
 
 /**
+ * The local clock reading with its zone named, from the components and offset the seam read.
+ * @param {number} hours
+ * @param {number} minutes
+ * @param {number} seconds
+ * @param {number} offset_minutes
+ * @returns {string}
+ */
+export function ops_clock_json(hours, minutes, seconds, offset_minutes) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.ops_clock_json(hours, minutes, seconds, offset_minutes);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * The closed seven-key empty-state selection, or nothing when there is content to show.
  * @param {string} input_json
  * @returns {string | undefined}
@@ -1961,6 +1982,25 @@ export function ops_group_events_json(merged_events_json) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * A lease is a duration, not a timestamp: whole seconds read as `30 s`, anything else as
+ * milliseconds, with JS number spelling on both sides.
+ * @param {number} ms
+ * @returns {string}
+ */
+export function ops_lease_text_json(ms) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.ops_lease_text_json(ms);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
 }
 
@@ -2071,6 +2111,24 @@ export function ops_virtual_window_json(rows_json, scroll_top, viewport_height, 
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Which zone an offset reading names.
+ * @param {number} offset_minutes
+ * @returns {string}
+ */
+export function ops_zone_json(offset_minutes) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.ops_zone_json(offset_minutes);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
 }
 

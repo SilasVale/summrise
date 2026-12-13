@@ -505,6 +505,11 @@ export function merge_activity_window_json(audit_json: string, live_json: string
 export function merge_fleet_rows_json(console_json: string, rows_json: string): string;
 
 /**
+ * The local clock reading with its zone named, from the components and offset the seam read.
+ */
+export function ops_clock_json(hours: number, minutes: number, seconds: number, offset_minutes: number): string;
+
+/**
  * The closed seven-key empty-state selection, or nothing when there is content to show.
  */
 export function ops_empty_key_json(input_json: string): string | undefined;
@@ -515,6 +520,12 @@ export function ops_empty_key_json(input_json: string): string | undefined;
  * itself by its short id or says what is missing.
  */
 export function ops_group_events_json(merged_events_json: string): string;
+
+/**
+ * A lease is a duration, not a timestamp: whole seconds read as `30 s`, anything else as
+ * milliseconds, with JS number spelling on both sides.
+ */
+export function ops_lease_text_json(ms: number): string;
 
 /**
  * Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
@@ -548,6 +559,11 @@ export function ops_virtual_window_heights_json(rows_json: string, scroll_top: n
  * mounted. A non-positive row height falls back to 28 px, as it did.
  */
 export function ops_virtual_window_json(rows_json: string, scroll_top: number, viewport_height: number, row_height: number, overscan: number): string;
+
+/**
+ * Which zone an offset reading names.
+ */
+export function ops_zone_json(offset_minutes: number): string;
 
 /**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
@@ -1059,13 +1075,16 @@ export interface InitOutput {
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly merge_fleet_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly ops_clock_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly ops_empty_key_json: (a: number, b: number) => [number, number];
     readonly ops_group_events_json: (a: number, b: number) => [number, number];
+    readonly ops_lease_text_json: (a: number) => [number, number];
     readonly ops_merge_events_json: (a: number, b: number) => [number, number];
     readonly ops_row_height_json: (a: number, b: number) => number;
     readonly ops_short_id_json: (a: number, b: number) => [number, number];
     readonly ops_virtual_window_heights_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly ops_virtual_window_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly ops_zone_json: (a: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;
