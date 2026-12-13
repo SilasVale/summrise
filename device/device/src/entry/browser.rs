@@ -18,16 +18,23 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use ed25519_dalek::{Signature, VerifyingKey};
-use serde_json::{json, Value};
+use ed25519_dalek::VerifyingKey;
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 use summrise_protocol::route::RouteGrantEnvelope;
-use summrise_protocol::{PrincipalCredential, ServiceName};
+use summrise_protocol::PrincipalCredential;
+#[cfg(test)]
+use summrise_protocol::ServiceName;
 
+#[cfg(test)]
 use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
 
+mod facts;
 mod route;
 
+pub(crate) use facts::*;
 pub(crate) use route::*;
 
 /// The documented flag. `1` mounts the browser call door; anything else leaves the public entry
@@ -176,96 +183,6 @@ impl CallForwarder for MeshCall {
 }
 
 /// One refusal answer: a status and a bare code, never a name or a path.
-fn refuse(status: StatusCode, code: &'static str) -> Response {
-    (status, Json(json!({ "error": code }))).into_response()
-}
-
-/// Read the one portable credential a request carries.
-///
-/// Only the principal header is an authority here. A cookie or an edge JWT is *not* read at all:
-/// the entry has no console session to check one against, so presenting one is the same refusal
-/// as presenting nothing.
-fn principal(headers: &HeaderMap) -> Result<PrincipalCredential, (&'static str, StatusCode)> {
-    let mut values = headers.get_all(PRINCIPAL_CREDENTIAL_HEADER).iter();
-    let Some(value) = values.next() else {
-        return Err(("unauthorized", StatusCode::UNAUTHORIZED));
-    };
-    if values.next().is_some() {
-        return Err(("malformed", StatusCode::BAD_REQUEST));
-    }
-    let text = value
-        .to_str()
-        .map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?;
-    if text.len() > summrise_protocol::MAX_CREDENTIAL_BYTES {
-        return Err(("malformed", StatusCode::BAD_REQUEST));
-    }
-    let body: Value =
-        serde_json::from_str(text).map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?;
-    PrincipalCredential::from_value(&body).map_err(|_| ("malformed", StatusCode::BAD_REQUEST))
-}
-
-/// The call id shared by the entry's ingress row and the target's answer: the JSON-RPC id.
-///
-/// A request without one is refused: the entry cannot write a row a reader could join to the
-/// target's record.
-fn call_id(mcp: &Value) -> Option<String> {
-    match mcp.get("id")? {
-        Value::Number(number) => Some(number.to_string()),
-        Value::String(name) => Some(name.clone()),
-        _ => None,
-    }
-}
-
-/// The service a call names: the tool name, under the one `ServiceName` rule.
-fn requested_service(mcp: &Value) -> Option<ServiceName> {
-    let name = mcp
-        .get("params")
-        .and_then(|params| params.get("name"))
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())?;
-    ServiceName::parse(name).ok()
-}
-
-/// Check the route as a fact before anything in it is used.
-///
-/// The entry must know the target before it can verify a proof bound to it, so it reads the same
-/// signed value the dialer will read again. These are two readings of one fact, never two
-/// decisions: no authorization is made here, and the target still runs the one pass.
-fn check_route(
-    route: &RouteGrantEnvelope,
-    root_key: &VerifyingKey,
-    own_peer: &str,
-    now_ms: u64,
-) -> Result<(), &'static str> {
-    if !route.understood() {
-        return Err("bad_route");
-    }
-    let signature = hex_decode(&route.signature).ok_or("bad_route")?;
-    let signature = Signature::from_slice(&signature).map_err(|_| "bad_route")?;
-    root_key
-        .verify_strict(route.canonical_message().as_bytes(), &signature)
-        .map_err(|_| "bad_route")?;
-    let body = &route.route_grant;
-    if body.caller != own_peer || body.target == own_peer {
-        return Err("bad_route");
-    }
-    if now_ms >= body.expires_at_ms {
-        return Err("expired");
-    }
-    Ok(())
-}
-
-/// Decode one lowercase hex string into exactly the bytes its length names.
-fn hex_decode(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).ok())
-        .collect()
-}
-
 /// One browser call: verify the assertion offline, ask the router, dial, relay.
 ///
 /// The order is forced: the assertion's holder proof is bound to the target door, so the entry
