@@ -546,11 +546,7 @@ mod tests {
         state.service.started_at = "2026-01-01T00:00:00Z".to_owned();
 
         // A development run: no `--release-version`, so the standalone release claims nothing.
-        let standalone = Store::new(
-            dir.join("install"),
-            dir.join("data"),
-            crate::store::Release::standalone(),
-        );
+        let standalone = Store::new(dir.join("install"), dir.join("data"), Release::standalone());
         standalone.refresh_liveness(&mut state);
 
         assert_eq!(state.install.version, "2.0.3", "the identity survives");

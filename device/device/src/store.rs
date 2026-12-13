@@ -4,66 +4,28 @@
 //! the file trustworthy are both here: an absent file is a fresh document rather than an error, and
 //! a write is a random `.tmp` + fsync + rename that a reader can never catch half-done.
 
-use std::fmt;
-use std::io;
-use std::path::PathBuf;
 use std::time::Duration;
-
-use summrise_core::State;
-
-use crate::config::Release;
 
 mod audit;
 mod construct;
+mod document;
 mod ingest;
+mod model;
+mod tail;
+mod time;
 
 pub(crate) use audit::{
     append_update_event, record_force_reinstall, UpdateEvent, UpdateEventName, UpdateEventOutcome,
 };
 pub use construct::baseline_exe_for;
 pub(crate) use construct::{read_pointer, PointerVersion};
-mod document;
-mod tail;
-mod time;
-
 pub use ingest::spawn_swap_result_watcher;
+pub use model::{
+    Store, StoreError, BASELINE_EXE, CURRENT_POINTER, PREVIOUS_POINTER, REPAIR_LOG_FILE,
+    STATE_FILE, SWAP_REQUEST_FILE, SWAP_RESULT_FILE, VERSIONS_DIR, VERSION_SIDECAR,
+};
 pub(crate) use time::format_utc;
 use time::{now_ms, now_rfc3339};
-
-/// The state document's file name, relative to the data directory (design §4.2).
-pub const STATE_FILE: &str = "state.json";
-
-/// The app binary's file name inside the generation the launcher boots.
-pub const BASELINE_EXE: &str = "summrise-device.exe";
-
-/// The launcher's mutable pointer to the version directory it boots (`device/launch/src/paths.rs`).
-pub const CURRENT_POINTER: &str = "current.txt";
-
-/// The launcher's rollback pointer: the version `current.txt` named before the last switch.
-pub const PREVIOUS_POINTER: &str = "previous.txt";
-
-/// One immutable directory per release, under the install root.
-pub const VERSIONS_DIR: &str = "versions";
-
-/// The signed sidecar inside a version directory.
-pub const VERSION_SIDECAR: &str = "summrise-device.json";
-
-/// The supervisor's answer to a swap request, relative to the install root (fix design F1).
-pub const SWAP_RESULT_FILE: &str = "swap.result.json";
-
-/// The stager's swap request, relative to the install root (fix design F1).
-///
-/// The CLI writes this file; the app reads it and records `update.phase = staged`. It is the whole
-/// reason `--stage`/`--check-update` never open the state document for writing: the durable fact the
-/// CLI leaves is a file, and the serving app is the document's only writer.
-pub const SWAP_REQUEST_FILE: &str = "swap.request.json";
-
-/// The launcher's append-only repair log, relative to the install root (I3).
-///
-/// The launcher writes one JSON line per restore from the baseline; the app consumes new complete
-/// lines at start. It is the machine record cutover gate 1 asks for, and the launcher — not the app
-/// — is its one writer.
-pub const REPAIR_LOG_FILE: &str = "repair.log";
 
 /// How many trailing `events.jsonl` lines the local panel and `state.get` both show.
 ///
@@ -89,41 +51,6 @@ pub const MAX_TAIL_EVENTS: usize = 1_000;
 /// request that is missed anyway is not lost: the result still carries the version and the outcome.
 pub const SWAP_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Why a state document could not be loaded.
-#[derive(Debug)]
-pub enum StoreError {
-    /// The file exists but could not be read.
-    Io(io::Error),
-    /// The file was read but is not a document this build understands.
-    Corrupt(String),
-}
-
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            StoreError::Io(error) => write!(f, "could not read the state file: {error}"),
-            StoreError::Corrupt(detail) => write!(f, "the state file is corrupt: {detail}"),
-        }
-    }
-}
-
-impl std::error::Error for StoreError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            StoreError::Io(error) => Some(error),
-            StoreError::Corrupt(_) => None,
-        }
-    }
-}
-
-/// The state file's directory, and the install root the initial document names.
-#[derive(Clone, Debug)]
-pub struct Store {
-    install: PathBuf,
-    data: PathBuf,
-    release: Release,
-}
-
 /// Whether `value` is exactly 64 hex characters (either case).
 fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -134,10 +61,14 @@ mod tests {
     use super::*;
     use crate::test_support::TempDir;
 
+    use std::path::PathBuf;
+
     use summrise_core::{
         Baseline, Install, LastVerdict, Service, ServiceState, SessionKind, SessionRow,
-        SessionState, Update, UpdatePhase, VerdictOutcome,
+        SessionState, State, Update, UpdatePhase, VerdictOutcome,
     };
+
+    use crate::config::Release;
 
     /// A complete document, so a round trip compares real fields rather than defaults.
     pub(super) fn sample_state(store: &Store) -> State {
