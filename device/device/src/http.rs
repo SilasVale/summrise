@@ -44,6 +44,7 @@ use crate::store::{Store, EVENT_TAIL};
 use crate::watchdog;
 
 mod app_state;
+mod gate;
 mod panel_browser;
 mod panel_files;
 mod panel_run;
@@ -1495,13 +1496,8 @@ async fn panel_terminal(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    if !app.panel_authorized(&headers) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
-    }
+) -> Result<Response, Response> {
+    gate::panel_read_gate(&app, peer, &headers)?;
     let sessions: Vec<serde_json::Value> = app
         .terminal
         .list()
@@ -1517,7 +1513,7 @@ async fn panel_terminal(
             })
         })
         .collect();
-    Json(serde_json::json!({ "sessions": sessions })).into_response()
+    Ok(Json(serde_json::json!({ "sessions": sessions })).into_response())
 }
 
 #[derive(Deserialize)]

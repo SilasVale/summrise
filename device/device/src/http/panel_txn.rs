@@ -274,13 +274,8 @@ pub(super) async fn panel_snapshot(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    if !app.panel_authorized(&headers) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
-    }
+) -> Result<Response, Response> {
+    gate::panel_read_gate(&app, peer, &headers)?;
     let state = app.store.load().ok();
     // The same tail `state.get` answers, and the same reading of a failure: null says the device
     // could not read its log, which is not the same claim as "nothing was recorded".
@@ -300,7 +295,7 @@ pub(super) async fn panel_snapshot(
         Ok(events) => serde_json::json!(events),
         Err(_) => serde_json::Value::Null,
     };
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "version": app.release.version,
         "channel": app.release.channel,
         "sha256": app.release.sha256,
@@ -315,5 +310,5 @@ pub(super) async fn panel_snapshot(
         // machine, which is where an operator looks when the console says "offline".
         "console_attempt": crate::console::last_attempt(),
     }))
-    .into_response()
+    .into_response())
 }

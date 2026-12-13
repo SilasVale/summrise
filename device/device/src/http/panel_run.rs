@@ -44,23 +44,18 @@ pub(super) async fn panel_txns(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    if !app.panel_authorized(&headers) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
-    }
+) -> Result<Response, Response> {
+    gate::panel_read_gate(&app, peer, &headers)?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
         .unwrap_or(0);
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "txns_working": app.txns.working_count(),
         "txns_max": MAX_OPEN_TXNS,
         "txns": txn_facts(&app, None, now_ms),
     }))
-    .into_response()
+    .into_response())
 }
 
 /// `POST /api/panel/session/:id/end`: commit the Session's working record, leaving Terminal and
