@@ -8,7 +8,8 @@ use summrise_protocol::{
     RouteGrantEnvelope, MAX_RESOLVE_HOLDERS, RESOLVE_VERSION,
 };
 
-use super::{fixture, route_fixture};
+use super::fixture;
+use super::route_grant::route_fixture;
 
 // ---- Resolve v1: the inert versioned request and the bounded reply ----
 
