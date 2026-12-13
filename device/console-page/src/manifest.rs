@@ -28,6 +28,20 @@ pub const MANIFEST_FILE: &str = "page-manifest.json";
 /// The page every directory must list and serve.
 pub const INDEX_FILE: &str = "index.html";
 
+/// The deployment env naming the revocation floor, shared by the device
+/// entry door and the console page host so both read one spelling: the
+/// lowest epoch subkey a door still serves directory pages from.
+pub const MIN_EPOCH_ENV: &str = "SUMMRISE_PAGE_MANIFEST_MIN_EPOCH";
+
+/// The revocation floor as one pure decision: a decimal epoch, else 0
+/// (nothing revoked) — a malformed deployment value revokes nothing rather
+/// than bricking the door, and the signed chain still gates every file.
+pub fn min_epoch_from_env_value(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
 /// What a serving door pins: the workspace root public key and the epoch
 /// floor. `min_epoch` is the revocation lever — a subkey from an older epoch
 /// is refused however valid its signature.
@@ -411,6 +425,20 @@ mod tests {
         PageTrust {
             root_public_key: root.verifying_key().to_bytes(),
             min_epoch,
+        }
+    }
+
+    #[test]
+    fn the_revocation_floor_is_a_decimal_epoch_else_zero() {
+        assert_eq!(min_epoch_from_env_value(Some("3")), 3);
+        assert_eq!(min_epoch_from_env_value(Some(" 7 ")), 7);
+        assert_eq!(min_epoch_from_env_value(Some("0")), 0);
+        for off in [None, Some(""), Some("x"), Some("-1"), Some("1.5")] {
+            assert_eq!(
+                min_epoch_from_env_value(off),
+                0,
+                "{off:?} is not a decimal epoch"
+            );
         }
     }
 

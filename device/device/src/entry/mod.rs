@@ -33,15 +33,14 @@ use crate::config::Config;
 /// The deployment env naming the page-manifest revocation floor (B1/B5):
 /// the lowest epoch subkey this device still serves directory pages from.
 /// Raising it is how a compromised subkey epoch is revoked on this device.
-pub(crate) const PAGE_MANIFEST_MIN_EPOCH_FLAG: &str = "SUMMRISE_PAGE_MANIFEST_MIN_EPOCH";
+pub(crate) const PAGE_MANIFEST_MIN_EPOCH_FLAG: &str =
+    summrise_console_page::manifest::MIN_EPOCH_ENV;
 
 /// The revocation floor as one pure decision: a decimal epoch, else 0
 /// (nothing revoked) — a malformed deployment value revokes nothing rather
 /// than bricking the door, and the signed chain still gates every file.
 pub(crate) fn page_manifest_min_epoch(value: Option<&str>) -> u64 {
-    value
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(0)
+    summrise_console_page::manifest::min_epoch_from_env_value(value)
 }
 
 /// The entry door's configuration: `entry.json` under the data directory, overridden per fact by
@@ -282,23 +281,4 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
     };
     let router = door::public_router(state);
     door::serve(public_bind, tls.config, router).await.map(Some)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::page_manifest_min_epoch;
-
-    #[test]
-    fn the_revocation_floor_is_a_decimal_epoch_else_zero() {
-        assert_eq!(page_manifest_min_epoch(Some("3")), 3);
-        assert_eq!(page_manifest_min_epoch(Some(" 7 ")), 7);
-        assert_eq!(page_manifest_min_epoch(Some("0")), 0);
-        for off in [None, Some(""), Some("x"), Some("-1"), Some("1.5")] {
-            assert_eq!(
-                page_manifest_min_epoch(off),
-                0,
-                "{off:?} is not a decimal epoch"
-            );
-        }
-    }
 }
