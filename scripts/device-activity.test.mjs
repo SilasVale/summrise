@@ -15,6 +15,7 @@ const panelViewSource = readFileSync(new URL('../device/device/src/panel/view.rs
 const workspaceSource = readFileSync(new URL('../device/device/src/panel_workspace.rs', import.meta.url), 'utf8');
 const workspaceTimelineSource = readFileSync(new URL('../device/device/src/panel_workspace/timeline.rs', import.meta.url), 'utf8');
 const workspaceLiveSource = readFileSync(new URL('../device/device/src/panel_workspace/live.rs', import.meta.url), 'utf8');
+const workspaceActivitySource = readFileSync(new URL('../device/device/src/panel_workspace/activity.rs', import.meta.url), 'utf8');
 
 // Drain only finite promise continuations. Timers and HTTP remain manually driven;
 // these tests never use a real clock, browser, service or network.
@@ -313,9 +314,10 @@ test('device panel typed cards switch on the closed ten-value ui_card set only',
     'screen_op', 'file_op', 'release_ci', 'approval', 'decision']) {
     assert.ok(workspaceSource.includes(`"${kind}"`), `ui_card ${kind} is in the switch`);
   }
-  assert.match(workspaceSource, /data-ui-card=\(ui_card\(&event\.tool\)\)/,
+  // The activity pane now lives in its own module: read it alongside the parent.
+  assert.match([workspaceSource, workspaceActivitySource].join('\n'), /data-ui-card=\(ui_card\(&event\.tool\)\)/,
     'the rendered row must carry the server-derived card kind');
-  assert.match(workspaceSource, /class="workspace-event ops-card"/,
+  assert.match([workspaceSource, workspaceActivitySource].join('\n'), /class="workspace-event ops-card"/,
     'one renderer produces the collapsed typed-card row');
   // The workspace split moved the artifacts pane into its own module: read both, like panel.rs + view.rs.
   assert.match([workspaceSource, workspaceTimelineSource].join('\n'), /pub\(crate\) fn artifacts\(/, 'the artifacts pane is a first-class surface');
