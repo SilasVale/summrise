@@ -19,10 +19,12 @@
 #   named tests/*_tests (test_support, shared_table, fixtures) counts as
 #   production under the default cut, matching the plan's measurement.
 # - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
+# - http.rs: 4860 -> 3850 on 2026-12-13, after the panel files and panel browser
+#   splits (measured 3843 production lines, rounded up to 10 as above).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 7050
-device/device/src/http.rs 4860
+device/device/src/http.rs 3850
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
