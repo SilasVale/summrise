@@ -8,9 +8,10 @@ use std::path::{Component, Path};
 
 use serde_json::Value;
 
+use super::core::{need, refusal};
 use super::paths::{lexical_normalize, nonstrict_resolve};
 use super::py_value::{get, null_value, py_eq, py_str, require_key, require_object};
-use super::{need, pin, refusal, FinalizeValidateError, ORIGIN};
+use super::{pin, FinalizeValidateError, ORIGIN};
 
 /// `native_redirect_allowed(origin, next_url)`.
 pub fn native_redirect_allowed(origin: &str, next_url: &str) -> Result<(), FinalizeValidateError> {
