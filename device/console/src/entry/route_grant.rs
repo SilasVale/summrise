@@ -24,7 +24,7 @@ use crate::router::{
 };
 use crate::{auth, hex};
 
-use super::check_assertion;
+use super::verify::check_assertion;
 
 /// Whether a holder proof is bound to the device resolution settled on: the proof's signed
 /// target must be exactly `mcp:<resolved>`. One function for the named and the null-target
