@@ -1,12 +1,10 @@
-//! The console workspace test fixture and device-channel harness, shared by the integration
-//! test in `tests/workspace.rs` and the unit tests beside the workspace routes in
-//! `src/http/workspace.rs`.
+//! The console workspace test support: the fixture and the device-channel harness used by the
+//! tests beside the workspace routes in `src/http/workspace.rs`.
 //!
-//! It is declared once as a `#[cfg(test)]` module of `http`, and the integration test includes
-//! the same source with `#[path]`, so the fixture is written once instead of copied per test
-//! file. It is compiled inside whichever crate includes it, so it takes the console's names
-//! (`Config`, `Console`, ...) from its parent with `use super::*`: the unit tests import them
-//! through `crate::`, the integration test through `summrise_console::`.
+//! It is a `#[cfg(test)]` module of `http`, so it takes the console's names (`Config`,
+//! `Console`, ...) from its parent with `use super::*`. It began as a copy in the integration
+//! test `tests/workspace.rs`; that file was drained into the unit tests cut by cut, and this
+//! module is what the copies were consolidated into.
 
 // Each including test target uses a subset of this fixture, so an item unused in one
 // compilation (for example the lib test build) is not dead code.
