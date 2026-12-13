@@ -54,6 +54,7 @@ mod panel_reads;
 mod panel_run;
 mod panel_terminal;
 mod panel_txn;
+mod serve;
 mod txn_facts;
 
 use ops::{ops_frame, ops_frames_ws};
@@ -61,6 +62,7 @@ pub(crate) use panel_audit::panel_call_end;
 use panel_call::panel_call_begin;
 use panel_reads::{panel_ops_api, panel_workspace_api};
 use panel_run::{panel_run, panel_session_end, panel_txns};
+pub use serve::serve;
 use txn_facts::txn_facts;
 pub(crate) mod router;
 
@@ -73,9 +75,6 @@ use panel_terminal::{
     panel_terminal_write,
 };
 
-/// The upper bound on the shutdown drain of accepted `wait: false` workers.
-const DRAIN_DEADLINE_MS: u64 = 2_000;
-
 /// The `/mcp` token gate: the same bearer check as the JSON routes, before any MCP handling.
 async fn require_install_token(
     State(app): State<AppState>,
@@ -87,140 +86,6 @@ async fn require_install_token(
     }
 
     next.run(request).await
-}
-
-/// The run loop's last act: a bounded join of accepted `wait: false` workers after the browser is
-/// gone and before the served result is returned. Counts only — no id, pid or path — so the one
-/// stderr line carries nothing that identifies a run. `serve` is the production caller.
-fn shutdown_drain(runs: &Arc<capabilities::runs::Runs>) -> capabilities::runs::DrainSummary {
-    let summary = runs.drain_workers(DRAIN_DEADLINE_MS);
-    eprintln!(
-        "summrise-device: shutdown drain joined={} interrupted={}",
-        summary.joined, summary.interrupted
-    );
-    summary
-}
-
-/// Serve the API on `127.0.0.1:<port>` — the loopback interface only, never every interface.
-///
-/// Binding loopback is the local half of the security model (§9.1): the token makes `Owner` mean
-/// something, but only this address keeps the endpoint off the network in the first place.
-#[allow(clippy::too_many_arguments)] // one argument per capability the process owns, like `router_with`
-pub async fn serve(
-    config: Config,
-    store: Store,
-    console: Option<crate::console::ConsoleEndpoint>,
-    mesh: Option<crate::mesh::MeshLink>,
-    helper: Option<Arc<helper::Helper>>,
-    plugins: Arc<PluginHost>,
-    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
-    bus: Option<Arc<summrise_bus::Bus>>,
-    txn_boot: String,
-) -> io::Result<()> {
-    // A supervised app restarts through the launcher after the answer reaches the page or the MCP
-    // client; a standalone process has no supervisor to bring it back, so its handlers never call
-    // this hook. One closure serves both the enrollment and `host.restart`.
-    //
-    let restart = restart::exit_soon();
-    let (app, browser, _txns, runs) = router::router_with(
-        &config,
-        store,
-        terminal::Limits::default(),
-        console,
-        mesh,
-        helper,
-        restart,
-        plugins,
-        update_check,
-        bus,
-        txn_boot.as_str(),
-    );
-    // The restart thread bypasses the async shutdown drain, so the pre-exit step closes every still
-    // open run as `interrupted`. The registry exists only after `router_with` returns; arming here
-    // also covers the check-update handoff, which calls the same hook directly.
-    restart::set_before_exit(Arc::new({
-        let runs = Arc::clone(&runs);
-        move || {
-            let closed = runs.close_open_pending();
-            if closed > 0 {
-                eprintln!("summrise-device: restart closed {closed} open runs as interrupted");
-            }
-        }
-    }));
-    // The public entry door, when `entry.json` (or the `--entry-*` flags) turns it on. With no
-    // `public_bind` this reads nothing and binds nothing: the loopback surface below is the whole
-    // process. A half-configured or unbindable door is a startup error, never a silent downgrade.
-    let _entry = entry::serve_entry(&config)
-        .await
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let listener = bind(&config).await?;
-    let address = listener.local_addr()?;
-
-    // F5/I4: the supervisor notices an exit, not a hang. This thread is the half of the recovery the
-    // app owns: after two missed self-probes the app exits, the supervisor (which owns the child)
-    // sees that exit and restarts it. The SCM's failure actions apply to the supervisor, not to this
-    // process, and are reached only if the supervisor gives up and exits nonzero.
-    watchdog::spawn(address.port());
-
-    eprintln!("summrise-device: listening on http://{address}");
-    // ConnectInfo is what lets `/api/panel` tell a caller standing on this machine from one that
-    // reached it through something else. Without it every request looks equally local.
-    let served = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    // The interactive stop: Ctrl+C lets the run loop call `PluginHost::stop_all` before the process
-    // ends. A SCM stop or a kill is outside any process's destructor; the ownership type covers the
-    // browser on that path, and the launcher owns the rest.
-    .with_graceful_shutdown(shutdown_signal())
-    .await;
-
-    // The browser belongs to the app: close its pages (a page releases its own Web Serial handle on
-    // teardown) and then kill its tree, before `main` returns and the process exits. On the abrupt
-    // paths this call never runs, and the process-group / job-object ownership is what still ends
-    // the browser.
-    browser.shutdown().await;
-
-    // Accepted workers are the last thing this process owns. The bounded drain closes any still-live
-    // pending row `interrupted` before the listener's result is returned; no shutdown waits forever.
-    let _summary = shutdown_drain(&runs);
-    // Supervisors are device-owned probe loops. The graceful path stops them through the SAME
-    // composed pre-exit slot the abrupt path uses; the run registry is not closed a second time.
-    restart::stop_supervisors();
-
-    served
-}
-
-/// Wait for an orderly stop.
-///
-/// On Unix, SIGINT and SIGTERM let the run loop stop the plugin children before the process ends. On
-/// Windows a service stop is not a console event this process can observe (the launcher owns that
-/// lifecycle), and `ctrl_c` can fail on a process with no console: a failure must not mean "stop
-/// now", so the future then never completes and the device keeps serving until it is ended.
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut terminate = match signal(SignalKind::terminate()) {
-            Ok(terminate) => terminate,
-            Err(_) => {
-                if tokio::signal::ctrl_c().await.is_err() {
-                    std::future::pending::<()>().await;
-                }
-                return;
-            }
-        };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = terminate.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
-        }
-    }
 }
 
 fn loopback_addr(port: u16) -> SocketAddr {
