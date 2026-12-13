@@ -121,7 +121,7 @@ pub(super) async fn enroll_from_panel_form(
     let console_url = form.console_url.as_deref().unwrap_or("").trim().to_owned();
     let code = form.code.as_deref().unwrap_or("").trim().to_owned();
     if console_url.is_empty() || code.is_empty() {
-        return Redirect::to("/panel?error=usage").into_response();
+        return Redirect::to("/console-app?error=usage").into_response();
     }
 
     let invocation = crate::enroll::EnrollInvocation {
@@ -136,14 +136,14 @@ pub(super) async fn enroll_from_panel_form(
             // The answer is built before the hook is asked, exactly like `/api/enroll`: the hook's
             // delay is what lets the browser receive the redirect and issue the follow-up GET.
             let restarting = app.supervised;
-            let response = Redirect::to("/panel?enrolled=1").into_response();
+            let response = Redirect::to("/console-app?enrolled=1").into_response();
             if restarting {
                 (app.restart)();
             }
             response
         }
         Err(error) => {
-            Redirect::to(&format!("/panel?error={}", enroll_error_code(&error))).into_response()
+            Redirect::to(&format!("/console-app?error={}", enroll_error_code(&error))).into_response()
         }
     }
 }

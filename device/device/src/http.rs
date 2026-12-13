@@ -1346,7 +1346,7 @@ mod tests {
                 html.contains(&format!(r#"name="panel_token" value="{token}""#)),
                 "the confirmation form carries the token that authorized the ask: {html}"
             );
-            assert!(html.contains(r#"href="/activity""#), "{html}");
+            assert!(html.contains(r#"href="/console-app#activity""#), "{html}");
         }
 
         #[tokio::test]
@@ -1360,7 +1360,7 @@ mod tests {
                 assert_eq!(status, StatusCode::FORBIDDEN, "{html}");
                 assert!(html.contains("This panel is not authorized"), "{html}");
                 assert!(
-                    html.contains(r#"href="/activity""#),
+                    html.contains(r#"href="/console-app#activity""#),
                     "the refusal keeps a way back: {html}"
                 );
                 assert!(
@@ -1426,7 +1426,7 @@ mod tests {
             assert!(html.contains("Transaction aborted"), "{html}");
             assert!(html.contains(id.as_str()), "{html}");
             assert!(html.contains("ended from the device panel"), "{html}");
-            assert!(html.contains(r#"href="/activity""#), "{html}");
+            assert!(html.contains(r#"href="/console-app#activity""#), "{html}");
             assert!(
                 !html.contains(r#""state":"aborted""#),
                 "never the raw receipt: {html}"
@@ -1508,7 +1508,7 @@ mod tests {
                 assert_eq!(status, expected_status, "{html}");
                 assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
                 assert!(html.contains(expected_sentence), "{html}");
-                assert!(html.contains(r#"href="/activity""#), "{html}");
+                assert!(html.contains(r#"href="/console-app#activity""#), "{html}");
                 assert_eq!(
                     fixture.audit().len(),
                     before,
@@ -1851,7 +1851,7 @@ mod tests {
                 "the page carries the reason: {html}"
             );
             assert!(
-                html.contains(r#"href="/panel#updates""#),
+                html.contains(r#"href="/console-app#updates""#),
                 "the page carries the way back: {html}"
             );
             assert!(
@@ -8988,7 +8988,7 @@ mod tests {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok()),
-            Some("/panel?enrolled=1")
+            Some("/console-app?enrolled=1")
         );
         assert_eq!(console.requests().len(), 1, "the real enrollment ran");
 
@@ -9017,7 +9017,7 @@ mod tests {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok()),
-            Some("/panel?error=token_conflict")
+            Some("/console-app?error=token_conflict")
         );
 
         let (status, page) = get_text(
@@ -9048,7 +9048,7 @@ mod tests {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok()),
-            Some("/panel?enrolled=1"),
+            Some("/console-app?enrolled=1"),
             "force rotates the existing enrollment"
         );
         assert_eq!(
@@ -9071,7 +9071,7 @@ mod tests {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok()),
-            Some("/panel?error=usage")
+            Some("/console-app?error=usage")
         );
         assert_eq!(
             console.requests().len(),

@@ -29,7 +29,7 @@ pub(crate) fn action_page(
             }
             body class="app local-workspace" {
                 header class="topbar" {
-                    a class="brand" href="/panel" {
+                    a class="brand" href="/console-app" {
                         (PreEscaped(BRAND_MARK))
                         span class="brand-name" { "Summrise" }
                     }
@@ -54,7 +54,7 @@ pub(crate) fn action_page(
                             @if let Some(form) = form {
                                 (form)
                             }
-                            nav class="action-back" aria-label="Back to the panel" {
+                            nav class="action-back" aria-label="Back to this machine" {
                                 @for (href, label) in back_links {
                                     a class="button" href=(href) { (label) }
                                 }
@@ -89,7 +89,7 @@ pub(crate) fn update_error_page(reason: &str) -> Markup {
         Some("The scheduled checks still run. Retry from Updates, or check the update source in Machine details."),
         &[],
         None,
-        &[("/panel#updates", "Back to Updates"), ("/panel", "Open the panel")],
+        &[("/console-app#updates", "Back to Updates"), ("/console-app", "Open the device page")],
     )
 }
 

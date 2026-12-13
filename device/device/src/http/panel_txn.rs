@@ -31,8 +31,8 @@ fn abort_error_page(status: StatusCode, heading: &str, message: &str, next: &str
                 &[],
                 None,
                 &[
-                    ("/activity", "Back to Activity"),
-                    ("/panel", "Open the panel"),
+                    ("/console-app#activity", "Back to Activity"),
+                    ("/console-app", "Open the device page"),
                 ],
             )
             .into_string(),
@@ -128,8 +128,8 @@ pub(super) async fn panel_txn_abort(
                 ],
                 Some(panel::abort_confirm_form(id.as_str(), &presented)),
                 &[
-                    ("/activity", "Keep it running"),
-                    ("/panel", "Open the panel"),
+                    ("/console-app#activity", "Keep it running"),
+                    ("/console-app", "Open the device page"),
                 ],
             )
             .into_string(),
@@ -216,7 +216,7 @@ pub(super) async fn panel_txn_abort(
                         ),
                     ],
                     None,
-                    &[("/activity", "Back to Activity"), ("/panel", "Open the panel")],
+                    &[("/console-app#activity", "Back to Activity"), ("/console-app", "Open the device page")],
                 )
                 .into_string(),
             )
