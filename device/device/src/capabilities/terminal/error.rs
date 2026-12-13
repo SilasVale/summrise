@@ -4,6 +4,7 @@
 //! every existing path and every submodule's `super::*` glob keep resolving.
 
 use super::*;
+use std::io;
 
 /// Why a terminal operation was refused or failed.
 ///

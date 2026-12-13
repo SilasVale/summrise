@@ -6,6 +6,7 @@
 //! because this is the one place that knows the bytes are going to a console.
 
 use super::*;
+use std::io;
 
 /// Whether a Windows console needs the caller's line endings normalized.
 ///
