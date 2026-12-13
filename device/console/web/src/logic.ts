@@ -31,6 +31,10 @@ import init, {
   fleet_facts_json,
   surface_hash_json,
   surface_parse_hash_json,
+  ops_empty_key_json,
+  ops_group_events_json,
+  ops_merge_events_json,
+  ops_row_height_json,
   audit_parse_range_query_json,
   audit_preset_range_json,
   audit_range_query_json,
@@ -835,6 +839,36 @@ export function surfaceParseHashDecision(
 ): SurfaceData | null {
   const text = surface_parse_hash_json(hash, machineSelected, JSON.stringify(tabs));
   return text === undefined ? null : json<SurfaceData>(text);
+}
+
+// ── Ops merge decisions (first cut) ────────────────────────────────────────────────────────
+//
+// The Rust side (`ops_*` in device/console-logic) dedups events by id (a late half replacing
+// its earlier one in place), orders them by rank, seq and moment, lays merged events out as
+// session → txn → call → step rows, selects the one closed empty-state key, and estimates
+// first-paint row heights. The merge's final `localeCompare` id tie-break stays at the seam:
+// ICU collation is a platform service, so `opsMerge.ts` stable-re-sorts the Rust output with
+// the full old comparator, then groups over that end order. Virtualized windowing is the
+// second cut and stays in `opsMerge.ts` for now. Events cross the seam as JSON values.
+
+/** Events deduped and primary-ordered (rank, seq, moment); the seam applies the id tie-break. */
+export function opsMergeEventsDecision(events: readonly unknown[]): unknown[] {
+  return json(ops_merge_events_json(JSON.stringify(events)));
+}
+
+/** Already-merged events laid out as rows, in the order given. */
+export function opsGroupEventsDecision(mergedEvents: readonly unknown[]): unknown[] {
+  return json(ops_group_events_json(JSON.stringify(mergedEvents)));
+}
+
+/** The one closed empty-state key for an input, or `null` when there is content to show. */
+export function opsEmptyKeyDecision(input: unknown): string | null {
+  return ops_empty_key_json(JSON.stringify(input)) ?? null;
+}
+
+/** A conservative first-paint row height (step cards tall, session headers taller). */
+export function opsRowHeightDecision(row: unknown): number {
+  return ops_row_height_json(JSON.stringify(row));
 }
 
 /** The one sentence a capped or full list shows. */
