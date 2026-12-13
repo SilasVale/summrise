@@ -53,9 +53,20 @@ pub(super) fn broadcast_epoch(app: &AppState, workspace_id: &str, epoch: u64) {
 
 /// The C4 members one device row carries: the epoch the ledger says was applied, the moment
 /// the presence row confirmed it, and whether a fact is still owed.
+///
+/// Flattened into the fleet row, so the wire keeps these as its own top-level members.
+#[derive(serde::Serialize)]
 pub(super) struct DeviceEpochView {
+    /// The epoch the device reported applying, once it reports one. Omitted when it never said: a
+    /// device that sent nothing has no epoch, and zero would be an invented one.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) epoch: Option<u64>,
+    /// When that epoch was confirmed, when the console knows it. Omitted for the same reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) epoch_confirmed_at_ms: Option<u64>,
+    /// Whether the console still owes this device an epoch fact: it advertised control state and
+    /// has not reported applying the workspace's current epoch. `/health` carries the aggregate
+    /// counts; this is the per-device answer, and it is always a boolean, never a name.
     pub(super) control_pending: bool,
 }
 
@@ -129,4 +140,39 @@ pub(super) fn start_control_retry(app: &AppState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The C4 members are the row's own top-level keys once flattened: present when known, and
+    /// absent - not null, not zero - when the console never saw them.
+    #[test]
+    fn the_device_epoch_view_keeps_the_wire_shape() {
+        let confirmed = DeviceEpochView {
+            epoch: Some(7),
+            epoch_confirmed_at_ms: Some(2),
+            control_pending: true,
+        };
+        assert_eq!(
+            serde_json::to_value(confirmed).expect("the view serializes"),
+            serde_json::json!({
+                "epoch": 7,
+                "epoch_confirmed_at_ms": 2,
+                "control_pending": true,
+            })
+        );
+
+        let unknown = DeviceEpochView {
+            epoch: None,
+            epoch_confirmed_at_ms: None,
+            control_pending: false,
+        };
+        assert_eq!(
+            serde_json::to_value(unknown).expect("the view serializes"),
+            serde_json::json!({ "control_pending": false }),
+            "never said is an absence, never an invented epoch or moment"
+        );
+    }
 }
