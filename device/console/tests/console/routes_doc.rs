@@ -838,41 +838,18 @@ async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     );
 }
 
-/// The router is the list: every path the two routers register is in the doc. The runtime probes
-/// above prove the other direction, so together the doc and the routers name the same pairs.
+/// The router is the list: every path the assembled router registers is in the doc. The runtime
+/// probes above prove the other direction, so together the doc and the routers name the same
+/// pairs. The registered list comes from `Console::registered_route_paths`, which reads the
+/// same tables the routers are built from — no source text is scanned, so splitting a router
+/// across files cannot silently change what this contract sees.
 #[test]
 fn every_registered_route_path_is_documented() {
-    /// The value of the private `assertion::MINT_PATH`, read from its own source: the mint is
-    /// mounted through that constant behind a flag, so a literal scan cannot see it otherwise.
-    fn c1_mint_path() -> &'static str {
-        const SOURCE: &str = include_str!("../../src/assertion.rs");
-        const MARKER: &str = "const MINT_PATH: &str = \"";
-        let start = SOURCE.find(MARKER).expect("assertion.rs defines MINT_PATH") + MARKER.len();
-        let end = start + SOURCE[start..].find('"').expect("a closed literal");
-        &SOURCE[start..end]
-    }
-
-    fn registered_paths(source: &str) -> std::collections::BTreeSet<String> {
-        let mut paths = std::collections::BTreeSet::new();
-        let mut rest = source;
-        while let Some(index) = rest.find(".route(") {
-            rest = rest[index + ".route(".len()..].trim_start();
-            if rest.starts_with("assertion::MINT_PATH") {
-                // Flag-gated: mounted only when `SUMMRISE_C1_ASSERTIONS=1`. The runtime halves are
-                // `every_documented_route_enforces_its_documented_auth_class` (on) and
-                // `the_c1_mint_row_is_absent_when_its_flag_is_off` (off).
-                paths.insert(c1_mint_path().to_owned());
-            } else if let Some(literal) = rest.strip_prefix('"') {
-                let end = literal.find('"').expect("a closed path literal");
-                paths.insert(literal[..end].to_owned());
-            }
-        }
-        paths
-    }
-
-    let control = registered_paths(include_str!("../../src/http/console.rs"));
-    let page = registered_paths(include_str!("../../../console-page/src/lib.rs"));
-    let registered: std::collections::BTreeSet<String> = control.union(&page).cloned().collect();
+    let registered: std::collections::BTreeSet<String> =
+        summrise_console::Console::registered_route_paths()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
     let documented: std::collections::BTreeSet<String> = documented_route_rows()
         .into_iter()
         .map(|row| row.path)
