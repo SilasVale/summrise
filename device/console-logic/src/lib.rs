@@ -7973,6 +7973,13 @@ fn ops_short_id(id: &str) -> String {
     }
 }
 
+/// The ops sheet's short-id spelling, exported for the takeover surfaces that show a wire
+/// target id: the same eight-unit cut the grouping labels use, never a second implementation.
+#[wasm_bindgen]
+pub fn ops_short_id_json(id: &str) -> String {
+    ops_short_id(id)
+}
+
 /// A non-empty string field of one event, empty when absent (an empty string means "not
 /// recorded"; it is never printed as a raw placeholder).
 fn ops_group_field(event: &Value, key: &str) -> String {
