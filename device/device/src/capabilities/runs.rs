@@ -1611,9 +1611,12 @@ pub(crate) mod open_pipe_fixture {
     use std::sync::mpsc;
 
     // Payloads stay in the environment, so command/argv history cannot contain the markers.
+    // The paused holder stays stopped durably: a stopped member of a process group whose leader
+    // exits is sent SIGHUP (then SIGCONT) because the group is orphaned, so the holder ignores
+    // HUP and stops itself again instead of dying before the test can observe the state.
     const SCRIPT: &str = r#"
 printf '%s\n' "$$" > "$PIPE_PARENT" || { printf 'no-holder\n' > "$PIPE_REGISTRATION_FAILED"; exit 125; }
-sh -c 'if [ "${PIPE_PAUSE_REGISTRATION:-}" = 1 ]; then kill -STOP "$$"; fi; printf ready > "$PIPE_READY"; IFS= read -r release < "$PIPE_CONTROL"; printf "%s" "$PIPE_LATE_OUT"; printf "%s" "$PIPE_LATE_ERR" >&2' &
+sh -c 'if [ "${PIPE_PAUSE_REGISTRATION:-}" = 1 ]; then trap "" HUP; while :; do kill -STOP "$$"; done; fi; printf ready > "$PIPE_READY"; IFS= read -r release < "$PIPE_CONTROL"; printf "%s" "$PIPE_LATE_OUT"; printf "%s" "$PIPE_LATE_ERR" >&2' &
 holder=$!
 if [ -n "${PIPE_RESCUE_PID:-}" ]; then
     printf '%s %s\n' "$$" "$holder" > "$PIPE_RESCUE_PID" || { kill -KILL "$holder"; wait "$holder"; printf 'holder-reaped\n' > "$PIPE_REGISTRATION_FAILED"; exit 125; }
