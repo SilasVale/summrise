@@ -2365,6 +2365,53 @@ export function run_is_terminal(state) {
 }
 
 /**
+ * The fragment Activity writes when it opens a run, from the seam's encoded spellings.
+ * @param {string} device_id
+ * @param {string} run_id
+ * @param {string | null} [encoded_device]
+ * @param {string | null} [encoded_run]
+ * @returns {string}
+ */
+export function run_link_hash_json(device_id, run_id, encoded_device, encoded_run) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(run_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        var ptr2 = isLikeNone(encoded_device) ? 0 : passStringToWasm0(encoded_device, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len2 = WASM_VECTOR_LEN;
+        var ptr3 = isLikeNone(encoded_run) ? 0 : passStringToWasm0(encoded_run, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len3 = WASM_VECTOR_LEN;
+        const ret = wasm.run_link_hash_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * Read a run link; anything that is not exactly one device and one run is not a link, and
+ * a malformed escape is a malformed link, not a crash on boot.
+ * @param {string} hash
+ * @returns {string | undefined}
+ */
+export function run_parse_link_json(hash) {
+    const ptr0 = passStringToWasm0(hash, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.run_parse_link_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
  * A row's command, shortened for the table: whitespace runs collapse to one space, the line is
  * trimmed, and past 110 UTF-16 units it is cut at 109 with an ellipsis.
  * @param {string} line

@@ -636,6 +636,17 @@ export function run_exit_sentence_json(run_json: string): string;
 export function run_is_terminal(state: string): boolean;
 
 /**
+ * The fragment Activity writes when it opens a run, from the seam's encoded spellings.
+ */
+export function run_link_hash_json(device_id: string, run_id: string, encoded_device?: string | null, encoded_run?: string | null): string;
+
+/**
+ * Read a run link; anything that is not exactly one device and one run is not a link, and
+ * a malformed escape is a malformed link, not a crash on boot.
+ */
+export function run_parse_link_json(hash: string): string | undefined;
+
+/**
  * A row's command, shortened for the table: whitespace runs collapse to one space, the line is
  * trimmed, and past 110 UTF-16 units it is cut at 109 with an ellipsis.
  */
@@ -1016,6 +1027,8 @@ export interface InitOutput {
     readonly run_exit_chip_json: (a: number, b: number) => [number, number];
     readonly run_exit_sentence_json: (a: number, b: number) => [number, number];
     readonly run_is_terminal: (a: number, b: number) => number;
+    readonly run_link_hash_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly run_parse_link_json: (a: number, b: number) => [number, number];
     readonly run_short_command: (a: number, b: number) => [number, number];
     readonly run_spell_duration: (a: number) => [number, number];
     readonly run_state_chip: (a: number, b: number) => [number, number];
