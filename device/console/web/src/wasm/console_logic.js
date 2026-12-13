@@ -427,6 +427,51 @@ export function audit_range_text_json(from_json, to_json) {
 }
 
 /**
+ * The one line that says which file the window is read from, how far back it goes, and which
+ * span this page's window covers — or nothing when there is no file to read. A fact that
+ * could not be read is left out rather than replaced by a zero or an invented moment. The
+ * seam spells every finite moment the record carries into `moments_json` (see the seam
+ * note above); a moment it could not spell states no clause, never a guessed time.
+ * @param {string} source_json
+ * @param {string} window_json
+ * @param {string} moments_json
+ * @returns {string | undefined}
+ */
+export function audit_source_sentence_json(source_json, window_json, moments_json) {
+    const ptr0 = passStringToWasm0(source_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(window_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passStringToWasm0(moments_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ret = wasm.audit_source_sentence_json(ptr0, len0, ptr1, len1, ptr2, len2);
+    let v4;
+    if (ret[0] !== 0) {
+        v4 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v4;
+}
+
+/**
+ * The drawn window's own span: the oldest and newest finite line moments, or nothing when
+ * no line carries one. A line without a finite moment is not evidence for either end.
+ * @param {string} lines_json
+ * @returns {string | undefined}
+ */
+export function audit_window_span_json(lines_json) {
+    const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.audit_window_span_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  * @param {string} lines_json
  * @param {number} limit
