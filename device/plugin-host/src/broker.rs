@@ -11,11 +11,13 @@ use crate::ssh_profiles::{SshCommandClass, SshProfileStore};
 
 pub use crate::ssh_exec::SshExecutor;
 
+mod audit;
 mod handle;
 mod serve;
 mod tokens;
 mod wire;
 
+pub use audit::AuditSink;
 use handle::AuditGuard;
 pub use handle::{BrokerBindError, BrokerHandle};
 use serve::{constant_time_eq, refused, serve_stream};
@@ -30,10 +32,6 @@ const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_REQUEST_BYTES: usize = 512 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 32;
-
-pub trait AuditSink: Send + Sync {
-    fn record(&self, audit: BrokerAudit);
-}
 
 pub struct BrokerServer {
     plugin_id: String,
