@@ -18,6 +18,7 @@ pub enum Action {
     ZoomOut,
     ZoomReset,
     ToggleDevTools,
+    OpenActivity,
 }
 
 /// One menu row: the stable id (also the tray item's id), the label and chord the operator sees, and
@@ -70,6 +71,12 @@ static SECTIONS: [Section; 2] = [
     Section {
         label: "Window",
         rows: &[
+            Row {
+                id: "activity",
+                label: "Open transcript",
+                accelerator: None,
+                action: Action::OpenActivity,
+            },
             Row {
                 id: "close-window",
                 label: "Close Window",
@@ -167,12 +174,13 @@ mod tests {
         let section = &sections()[1];
         assert_eq!(section.label, "Window");
         let rows = section.rows;
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         assert_eq!(
             rows.iter()
                 .map(|r| (r.id, r.label, r.accelerator, r.action))
                 .collect::<Vec<_>>(),
             vec![
+                ("activity", "Open transcript", None, Action::OpenActivity),
                 (
                     "close-window",
                     "Close Window",
@@ -196,7 +204,7 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(rows[0].label, "Close Window");
+        assert_eq!(rows[0].label, "Open transcript");
     }
 
     #[test]

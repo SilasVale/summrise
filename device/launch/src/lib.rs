@@ -1493,16 +1493,13 @@ pub fn session_can_start_shell(state: u32) -> bool {
     matches!(state, 0 | 1 | 4)
 }
 
-/// Which local surface `--start-shell` runs: the installed desktop app when its payload is present,
-/// otherwise the Rust shell. One shell per session — the caller starts exactly this path, so the two
-/// surfaces can never both add a tray icon. The order is the product decision: the Electron app is
-/// the local surface the operator uses when it is installed; the Rust shell stays the fallback for
-/// installers that do not carry it.
+/// Which local surface `--start-shell` runs: the Rust shell, unconditionally. The Electron
+/// payload is no longer shipped or installed, and a stale `desktop\SummriseDesktop.exe` from an
+/// older install is deliberately ignored rather than resurrected — one shell per session, and
+/// the surface that starts is the one this release carries. The helper start that follows it
+/// anchors to this shell process in the session (see the shell crate's helper role), so the
+/// creator here is only ever the launcher.
 pub fn shell_executable(install: &Path) -> Option<PathBuf> {
-    let desktop = install.join("desktop").join("SummriseDesktop.exe");
-    if desktop.is_file() {
-        return Some(desktop);
-    }
     let shell = install.join("summrise-shell.exe");
     if shell.is_file() {
         return Some(shell);
@@ -1568,19 +1565,24 @@ mod shell_executable_tests {
     }
 
     #[test]
-    fn the_installed_desktop_app_wins() {
+    fn the_rust_shell_wins_over_a_stale_desktop_payload() {
         let dir = scratch("desktop");
         touch(&dir.join("desktop").join("SummriseDesktop.exe"));
         touch(&dir.join("summrise-shell.exe"));
-        assert_eq!(
-            shell_executable(&dir),
-            Some(dir.join("desktop").join("SummriseDesktop.exe"))
-        );
+        assert_eq!(shell_executable(&dir), Some(dir.join("summrise-shell.exe")));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_rust_shell_is_the_fallback() {
+    fn a_stale_desktop_payload_alone_is_no_shell() {
+        let dir = scratch("stale-desktop");
+        touch(&dir.join("desktop").join("SummriseDesktop.exe"));
+        assert_eq!(shell_executable(&dir), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rust_shell_is_the_surface() {
         let dir = scratch("shell");
         touch(&dir.join("summrise-shell.exe"));
         assert_eq!(shell_executable(&dir), Some(dir.join("summrise-shell.exe")));

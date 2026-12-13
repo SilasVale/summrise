@@ -445,7 +445,7 @@ fn parse_start_shell_args(args: &[String]) -> Result<PathBuf, String> {
         .ok_or("--start-shell: cannot find the install directory")?;
     if summrise_launch::shell_executable(&install).is_none() {
         return Err(format!(
-            "--start-shell: no desktop\\SummriseDesktop.exe or summrise-shell.exe in {}",
+            "--start-shell: no summrise-shell.exe in {}",
             install.display()
         ));
     }
@@ -552,12 +552,8 @@ unsafe fn start_shell_with_token(
 }
 
 fn shell_exe(install: &Path) -> Result<PathBuf, String> {
-    summrise_launch::shell_executable(install).ok_or_else(|| {
-        format!(
-            "no desktop\\SummriseDesktop.exe or summrise-shell.exe in {}",
-            install.display()
-        )
-    })
+    summrise_launch::shell_executable(install)
+        .ok_or_else(|| format!("no summrise-shell.exe in {}", install.display()))
 }
 
 /// Whether a `summrise-helper.exe` already runs in `session_id`. A snapshot that cannot be taken
