@@ -11,6 +11,12 @@
 # first entry to main (measured 7042 on the merged tree, cap 7050) because
 # main had grown the file past the introducing base before the gate landed;
 # from there its cap only moves down like every other entry.
+# Second documented one-time re-baseline (2026-12-13, the fmt chain merge): the
+# console-logic fmt chain (task-135) was rebased onto the api wasm chain, so its
+# merge carried that chain's code into main and measured 8689 production lines
+# on the merged tree; cap 8690 (ceil10), per the task-128 merge ruling. This is
+# the single raise for that chain: afterwards the cap only moves down as the
+# lib.rs family split chain (task-142 onward) shrinks the file.
 # Cap history:
 # - host.rs 2580 -> 1787 on 2026-12-13: the plugin-host split moved the
 #   state/view types (host/types.rs) and the registry helpers
@@ -29,7 +35,7 @@
 # - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
-device/console-logic/src/lib.rs 7050
+device/console-logic/src/lib.rs 8690
 device/device/src/http.rs 4860
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 1195
