@@ -1700,7 +1700,7 @@ async fn page_api_refusal_bodies_keep_their_wire_shape() {
     };
 
     // No session: the page API is behind the operator gate, and the refusal is the bare 401.
-    for uri in ["/audit", "/audit/source", "/denials"] {
+    for uri in ["/audit", "/audit/day", "/audit/source", "/denials"] {
         let (status, body) =
             json_body(router.clone().oneshot(get(uri, None)).await.unwrap()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
@@ -1713,6 +1713,14 @@ async fn page_api_refusal_bodies_keep_their_wire_shape() {
         ("/audit?from=abc&to=2", json!({ "error": "invalid_range" })),
         ("/audit?from=2&to=2", json!({ "error": "invalid_range" })),
         ("/audit/export", json!({ "error": "invalid_range" })),
+        ("/audit/export?from=abc&to=2", json!({ "error": "invalid_range" })),
+        ("/audit/export?from=2&to=1", json!({ "error": "invalid_range" })),
+        ("/audit/export?from=2", json!({ "error": "invalid_range" })),
+        (
+            // A u64 instant chrono cannot represent is refused, never formatted as a wrong date.
+            "/audit/export?from=0&to=9223372036854775807",
+            json!({ "error": "invalid_range" }),
+        ),
         ("/denials?limit=abc", json!({ "error": "invalid_limit" })),
     ] {
         let (status, body) = json_body(
