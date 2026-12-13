@@ -1,11 +1,11 @@
 //! The evidence for one proxied call: the structured detail behind its sentence.
 //!
-//! Only what the caller themselves sent, bounded and flattened through the parent
-//! module's `excerpt` — never the device's whole answer.
+//! Only what the caller themselves sent, bounded and flattened through the
+//! describe family's `excerpt` — never the device's whole answer.
 
 use serde_json::{json, Value};
 
-use super::excerpt;
+use super::describe::excerpt;
 
 /// Whether a raw write carries text a person typed, judged before [`excerpt`] flattens it.
 ///
