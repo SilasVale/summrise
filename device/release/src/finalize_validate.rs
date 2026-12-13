@@ -18,194 +18,25 @@
 //! (unbounded int) refuses, and a strict-int field holding such a literal is
 //! refused. Pinned by the `authority_bigint_id_deviation` corpus case.
 
-use std::collections::BTreeSet;
-use std::fmt;
-use std::path::Path;
-
-use serde_json::Value;
-
-use crate::sign::sha256_hex;
-
+mod assets;
 mod authority;
 mod config;
+mod core;
+mod fullmatch;
 mod mapping;
 mod paths;
 mod py_value;
 
-use py_value::{get, py_str, require_key, require_object};
-
+pub use assets::{names, pin};
 pub use authority::{
     authority_message, authority_shas, precheck_authority, validate_authority, AuthorityShas,
 };
 pub use config::{asset_map, validate_config, AssetEntry};
+pub use core::{
+    FinalizeValidateError, TrustedPins, GENERIC_MESSAGE, TRUSTED_CLI, TRUSTED_CLI_BYTES,
+    TRUSTED_CLI_SHA, TRUSTED_HELPER, TRUSTED_HELPER_SHA,
+};
 pub use mapping::{native_redirect_allowed, validate_mapping};
 
 pub const ORIGIN: &str = "https://console.saisi.online/installers/releases";
 pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
-// The trusted pins below are a port of `scripts/finalize-release.py`: that script is
-// the single authority for their values, and this side must never drift from it.
-// `trusted_pins_match_python_finalizer` in `tests/finalize_check_cli.rs` parses the
-// Python source and fails on any disagreement.
-pub const TRUSTED_HELPER: &str = "/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/release-bundle-prep/revision-8/helper/stage-release-bundle.py";
-pub const TRUSTED_HELPER_SHA: &str =
-    "6931397262940d2b86dc348c16cc25c2462b484858e1dea3d73f16ab30590282";
-pub const TRUSTED_CLI: &str = "/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/trusted-cli-copy-2/summrise-release";
-pub const TRUSTED_CLI_SHA: &str =
-    "699b07634285d39cb17d9d27b5bfe44b2182a125622bdedcc5f70fbf45f89764";
-pub const TRUSTED_CLI_BYTES: u64 = 1229752;
-
-pub const GENERIC_MESSAGE: &str = "invalid local configuration or operation";
-
-/// The trusted pins `validate_config` compares against. Production defaults
-/// are the Python module constants; the seam's `--allow-trusted-injection`
-/// switch (pack §5 M-5) may override fields individually.
-#[derive(Debug, Clone)]
-pub struct TrustedPins {
-    pub helper_path: String,
-    pub helper_sha256: String,
-    pub signer_path: String,
-    pub signer_sha256: String,
-    pub signer_bytes: Value,
-}
-
-impl Default for TrustedPins {
-    fn default() -> Self {
-        Self {
-            helper_path: TRUSTED_HELPER.to_string(),
-            helper_sha256: TRUSTED_HELPER_SHA.to_string(),
-            signer_path: TRUSTED_CLI.to_string(),
-            signer_sha256: TRUSTED_CLI_SHA.to_string(),
-            signer_bytes: Value::from(TRUSTED_CLI_BYTES),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FinalizeValidateError {
-    /// Python `Refusal` with its message verbatim.
-    Refusal(String),
-    /// Python catch-all (`except Exception` in `main()`).
-    Generic,
-}
-
-impl FinalizeValidateError {
-    pub fn message(&self) -> String {
-        match self {
-            Self::Refusal(message) => message.clone(),
-            Self::Generic => GENERIC_MESSAGE.to_string(),
-        }
-    }
-}
-
-impl fmt::Display for FinalizeValidateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message())
-    }
-}
-
-impl std::error::Error for FinalizeValidateError {}
-
-fn refusal(message: impl Into<String>) -> FinalizeValidateError {
-    FinalizeValidateError::Refusal(message.into())
-}
-
-fn need(condition: bool, message: impl Into<String>) -> Result<(), FinalizeValidateError> {
-    if condition {
-        Ok(())
-    } else {
-        Err(refusal(message))
-    }
-}
-
-fn get_str_for_regex(object: &Value, key: &str) -> Result<String, FinalizeValidateError> {
-    match get(object, key) {
-        None => Ok(String::new()),
-        Some(Value::String(text)) => Ok(text.clone()),
-        Some(_) => Err(FinalizeValidateError::Generic),
-    }
-}
-
-fn fullmatch_char_class(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
-}
-
-fn fullmatch_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .chars()
-            .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch))
-}
-
-fn fullmatch_version(text: &str) -> bool {
-    let mut parts = text.split('.');
-    let count = 3;
-    for _ in 0..count {
-        let Some(part) = parts.next() else {
-            return false;
-        };
-        let valid = match part {
-            "0" => true,
-            _ => {
-                !part.is_empty()
-                    && part.as_bytes()[0] != b'0'
-                    && part.chars().all(|ch| ch.is_ascii_digit())
-            }
-        };
-        if !valid {
-            return false;
-        }
-    }
-    parts.next().is_none()
-}
-
-fn fullmatch_repository(text: &str) -> bool {
-    let Some((left, right)) = text.split_once('/') else {
-        return false;
-    };
-    fullmatch_char_class(left) && fullmatch_char_class(right)
-}
-
-/// `pin(path)`: refuse symlink/non-regular input, return `{sha256, bytes}`.
-pub fn pin(path: &Path) -> Result<Value, FinalizeValidateError> {
-    let is_link = path
-        .symlink_metadata()
-        .map(|meta| meta.file_type().is_symlink())
-        .unwrap_or(false);
-    need(path.is_file() && !is_link, "non-regular input")?;
-    let bytes = std::fs::read(path).map_err(|_| FinalizeValidateError::Generic)?;
-    Ok(serde_json::json!({
-        "sha256": sha256_hex(&bytes),
-        "bytes": bytes.len(),
-    }))
-}
-
-/// `names(c)`: the 16 expected asset names for the config's version/channel.
-pub fn names(config: &Value) -> Result<BTreeSet<String>, FinalizeValidateError> {
-    require_object(config)?;
-    let version = require_key(config, "version").map(py_str)?;
-    let channel = require_key(config, "channel").map(py_str)?;
-    let mut stems = Vec::new();
-    for role in ["launch", "device", "console", "shell"] {
-        stems.push(format!("summrise-{role}-{version}-{channel}"));
-    }
-    stems.push(format!("SummriseSetup-{version}-{channel}"));
-    let mut set = BTreeSet::new();
-    for stem in &stems {
-        set.insert(format!("{stem}.exe"));
-        set.insert(format!("{stem}.sidecar.json"));
-    }
-    set.insert(format!("release-{version}-{channel}.json"));
-    set.insert(format!("release-{version}-{channel}.sidecar.json"));
-    for extra in [
-        "inventory.json",
-        "inventory.sidecar.json",
-        "SHA256SUMS",
-        "READY",
-    ] {
-        set.insert(extra.to_string());
-    }
-    Ok(set)
-}
