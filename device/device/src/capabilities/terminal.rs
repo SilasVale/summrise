@@ -77,6 +77,7 @@ use crate::txns::TxnRegistry;
 mod serial;
 
 use serial::*;
+pub use serial::{Parity, SerialTarget};
 
 /// How many sessions one device may have live at once.
 pub const MAX_SESSIONS: usize = 16;
@@ -281,80 +282,6 @@ pub enum CreateTarget<'a> {
     Ssh(SshTarget<'a>),
     /// A serial port the caller named; the capability never enumerates or guesses one.
     Serial(SerialTarget<'a>),
-}
-
-/// A serial line: the OS port path and the framing this build will apply to it.
-///
-/// The path is the caller's. On Windows that is a `COM3`-style name; on Unix any tty path the
-/// operator passes, conventionally `/dev/ttyUSB0`. This capability has no port list and never
-/// substitutes one: an absent or unknown path is the refusal, not a reason to probe for devices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SerialTarget<'a> {
-    /// The OS port path, e.g. `COM3` or `/dev/ttyUSB0`.
-    pub port: &'a str,
-    /// Bits per second. The port rejects a rate it cannot produce; this build does not fall back.
-    pub baud: u32,
-    /// The parity mode.
-    pub parity: Parity,
-    /// Data bits per character; `5`, `6`, `7` or `8`.
-    pub data_bits: u8,
-    /// Stop bits per character; `1` or `2`.
-    pub stop_bits: u8,
-}
-
-impl<'a> SerialTarget<'a> {
-    /// The conventional console default: 115200 baud, 8 data bits, no parity, 1 stop bit.
-    pub fn new(port: &'a str) -> SerialTarget<'a> {
-        SerialTarget {
-            port,
-            baud: DEFAULT_BAUD,
-            parity: Parity::None,
-            data_bits: DEFAULT_DATA_BITS,
-            stop_bits: DEFAULT_STOP_BITS,
-        }
-    }
-}
-
-/// The parity of a serial line. The wire spells it in lower case; parsing is case-insensitive
-/// because the old agent accepted either and refusing `Even` would only be a spelling test.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Parity {
-    /// No parity bit.
-    #[default]
-    None,
-    /// The parity bit makes the number of one bits odd.
-    Odd,
-    /// The parity bit makes the number of one bits even.
-    Even,
-}
-
-impl Parity {
-    /// Parse the `parity` a client sent, refusing an unrecognized mode instead of defaulting to
-    /// none: a typo must not open the port with a wire format that corrupts every frame.
-    pub fn parse(text: &str) -> Result<Parity, PtyError> {
-        if text.eq_ignore_ascii_case("none") {
-            Ok(Parity::None)
-        } else if text.eq_ignore_ascii_case("odd") {
-            Ok(Parity::Odd)
-        } else if text.eq_ignore_ascii_case("even") {
-            Ok(Parity::Even)
-        } else {
-            Err(PtyError::SerialConfig {
-                field: "parity",
-                value: text.to_owned(),
-                accepted: "none, odd or even",
-            })
-        }
-    }
-
-    /// The serialport spelling this build applies.
-    fn backend(self) -> SerialParity {
-        match self {
-            Parity::None => SerialParity::None,
-            Parity::Odd => SerialParity::Odd,
-            Parity::Even => SerialParity::Even,
-        }
-    }
 }
 
 /// The SSH half of a create.
@@ -3334,19 +3261,6 @@ pub(crate) fn goal_json(goal: &Goal) -> Value {
         "by": holder_json(goal.by()),
         "at_ms": goal.at_ms(),
     })
-}
-
-fn reject_serial_framing(arguments: &PtyCreateArgs, name: &str) -> Result<(), ToolError> {
-    if arguments.baud.is_some()
-        || arguments.parity.is_some()
-        || arguments.data_bits.is_some()
-        || arguments.stop_bits.is_some()
-    {
-        return Err(ToolError::Arguments(format!(
-            "{name}: baud, parity, data_bits and stop_bits are for kind serial"
-        )));
-    }
-    Ok(())
 }
 
 fn session_id(tool: &str, text: &str) -> Result<SessionId, ToolError> {
