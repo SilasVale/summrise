@@ -300,8 +300,8 @@ pub(super) fn router_with_browser(
         // runs history keeps no output bodies; this route answers the full command line and the
         // exit facts, and says the byte counts rather than inventing output it does not have.
         .route("/api/runs/:id", get(panel_run))
-        // The panel's read-only view of the live terminal sessions. Loopback-only like the page: it
-        // names the shell/serial ports a person standing at this machine can already reach.
+        // The panel's read-only view of the live terminal sessions: loopback and this boot's panel
+        // token, because it names the shell/serial ports a person standing at this machine can reach.
         .route("/api/terminal", get(panel_terminal))
         // The panel's terminal operations: the same PtyRegistry the MCP's terminal.* tools use, so
         // an operator at the machine can create, type into, read and close a session without a

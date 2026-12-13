@@ -264,15 +264,19 @@ pub(super) async fn panel_txn_abort(
 
 /// `GET /api/panel`: what this machine is doing, for a caller standing on it.
 ///
-/// Loopback-only by peer address. The shape is deliberately small and read-only: identity, build,
+/// Loopback and this boot's panel token. The shape is deliberately small and read-only: identity, build,
 /// how long it has been up, whether the console link is live, and the last few events — the questions
 /// `CONTEXT.md` says only the device can answer.
 pub(super) async fn panel_snapshot(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
     let state = app.store.load().ok();
     // The same tail `state.get` answers, and the same reading of a failure: null says the device
