@@ -530,6 +530,12 @@ export function ops_merge_events_json(events_json: string): string;
 export function ops_row_height_json(row_json: string): number;
 
 /**
+ * The ops sheet's short-id spelling, exported for the takeover surfaces that show a wire
+ * target id: the same eight-unit cut the grouping labels use, never a second implementation.
+ */
+export function ops_short_id_json(id: string): string;
+
+/**
  * Variable-height windowing: real heights (measured by the caller) replace the estimates,
  * offsets accumulate from those heights, and the mounted window is the rows the pixel
  * budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
@@ -993,6 +999,7 @@ export interface InitOutput {
     readonly ops_group_events_json: (a: number, b: number) => [number, number];
     readonly ops_merge_events_json: (a: number, b: number) => [number, number];
     readonly ops_row_height_json: (a: number, b: number) => number;
+    readonly ops_short_id_json: (a: number, b: number) => [number, number];
     readonly ops_virtual_window_heights_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly ops_virtual_window_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];

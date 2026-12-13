@@ -2000,6 +2000,27 @@ export function ops_row_height_json(row_json) {
 }
 
 /**
+ * The ops sheet's short-id spelling, exported for the takeover surfaces that show a wire
+ * target id: the same eight-unit cut the grouping labels use, never a second implementation.
+ * @param {string} id
+ * @returns {string}
+ */
+export function ops_short_id_json(id) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_short_id_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * Variable-height windowing: real heights (measured by the caller) replace the estimates,
  * offsets accumulate from those heights, and the mounted window is the rows the pixel
  * budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
