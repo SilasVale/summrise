@@ -8645,6 +8645,36 @@ pub fn ops_lease_text_json(ms: f64) -> String {
     }
 }
 
+// ── Terminal write batcher decisions (the pure rulings of terminalWriteBatcher.ts) ──────────
+//
+// The batcher sends terminal input as one MCP call without letting a slow link stack
+// keystrokes behind it: the first chunk goes out at once (no timer — it bought latency, not
+// merges), and anything typed while it is on the wire is accumulated and sent as one call
+// when it lands. The buffer, the in-flight promise and the timers-that-are-not-there stay
+// in the shell; the two rulings over its flags — start the next write or note that one is
+// owed, never two at once, and kick again after a drain when more arrived — are decided here.
+
+/// The kick ruling from the flags the pump already holds: a write on the wire means this one
+/// is owed (`pending`); nothing buffered means nothing to do (`idle`); otherwise the buffered
+/// text starts now and no further write is owed (`start`).
+#[wasm_bindgen]
+pub fn terminal_batcher_kick_json(has_buffered: bool, in_flight: bool) -> String {
+    if in_flight {
+        "pending".to_string()
+    } else if !has_buffered {
+        "idle".to_string()
+    } else {
+        "start".to_string()
+    }
+}
+
+/// After a drain completes, kick again exactly when a flush was asked for during the flight
+/// or more text arrived behind it.
+#[wasm_bindgen]
+pub fn terminal_batcher_after_drain_json(pending: bool, has_buffered: bool) -> bool {
+    pending || has_buffered
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14033,5 +14063,24 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(ops_lease_text_json(1_500.5), "1500.5 ms");
         assert_eq!(ops_lease_text_json(f64::NAN), "NaN ms");
         assert_eq!(ops_lease_text_json(f64::INFINITY), "Infinity ms");
+    }
+
+    #[test]
+    fn terminal_batcher_kick_never_starts_two_writes_at_once() {
+        // The first chunk goes out at once; a second kick while it is on the wire only
+        // notes that one more is owed, buffered or not.
+        assert_eq!(terminal_batcher_kick_json(true, false), "start");
+        assert_eq!(terminal_batcher_kick_json(true, true), "pending");
+        assert_eq!(terminal_batcher_kick_json(false, true), "pending");
+        // Nothing buffered and nothing in flight: nothing to do.
+        assert_eq!(terminal_batcher_kick_json(false, false), "idle");
+    }
+
+    #[test]
+    fn terminal_batcher_after_drain_kicks_only_when_more_is_owed() {
+        assert_eq!(terminal_batcher_after_drain_json(true, false), true);
+        assert_eq!(terminal_batcher_after_drain_json(false, true), true);
+        assert_eq!(terminal_batcher_after_drain_json(true, true), true);
+        assert_eq!(terminal_batcher_after_drain_json(false, false), false);
     }
 }
