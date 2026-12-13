@@ -339,6 +339,54 @@ export function cap_sentence(limit, machine, fact, counts_json, match_json) {
 }
 
 /**
+ * The tools whose name, description or capability contains the query, case-insensitively.
+ *
+ * `query.trim().toLowerCase()` and the per-tool `toLowerCase` are Unicode's default case
+ * mapping; Rust and V8 each implement it for the Unicode version they ship, so a character
+ * whose mapping changed between versions is the one boundary this mirror cannot close.
+ * @param {string} tools_json
+ * @param {string} query
+ * @returns {string}
+ */
+export function capability_filter_tools_json(tools_json, query) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(tools_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(query, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.capability_filter_tools_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The groups of an already-sorted tool list, in first-seen order, with each group's metadata,
+ * its members in the given order and its destructive count.
+ * @param {string} sorted_tools_json
+ * @returns {string}
+ */
+export function capability_groups_json(sorted_tools_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(sorted_tools_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.capability_groups_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  * @param {string} device_id
  * @param {string} mode
@@ -2478,6 +2526,80 @@ export function terminal_tool_failure(from_device, delivery, sentence) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The whole registry merge's primary order: each record once (the first copy a source carries
+ * wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
+ * `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
+ * @param {string} sources_json
+ * @returns {string}
+ */
+export function token_merge_rows_json(sources_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(sources_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.token_merge_rows_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Which endpoint a token belongs to, as `device`, `fleet` or `unknown`.
+ * @param {string} entry_json
+ * @returns {string}
+ */
+export function token_scope_json(entry_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(entry_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.token_scope_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The Scope cell's words: the door, the reach, and the title that keeps each label honest.
+ *
+ * `short_names_json` is the caller's `shortId` spelling per device id (see the seam note
+ * above); `current_device_id` is the sheet's own machine, when there is one.
+ * @param {string} entry_json
+ * @param {string} machines_json
+ * @param {string | null | undefined} current_device_id
+ * @param {string} short_names_json
+ * @returns {string}
+ */
+export function token_scope_label_json(entry_json, machines_json, current_device_id, short_names_json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(entry_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(machines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        var ptr2 = isLikeNone(current_device_id) ? 0 : passStringToWasm0(current_device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(short_names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.token_scope_label_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
     }
 }
 

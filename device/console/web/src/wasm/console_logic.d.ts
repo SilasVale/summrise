@@ -101,6 +101,21 @@ export function cap_activity_json(lines_json: string, limit: number): string;
 export function cap_sentence(limit: number, machine: string | null | undefined, fact: string, counts_json: string, match_json: string): string;
 
 /**
+ * The tools whose name, description or capability contains the query, case-insensitively.
+ *
+ * `query.trim().toLowerCase()` and the per-tool `toLowerCase` are Unicode's default case
+ * mapping; Rust and V8 each implement it for the Unicode version they ship, so a character
+ * whose mapping changed between versions is the one boundary this mirror cannot close.
+ */
+export function capability_filter_tools_json(tools_json: string, query: string): string;
+
+/**
+ * The groups of an already-sorted tool list, in first-seen order, with each group's metadata,
+ * its members in the given order and its destructive count.
+ */
+export function capability_groups_json(sorted_tools_json: string): string;
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  */
 export function entry_identity_canonical_message(device_id: string, mode: string, spki_sha256: string | null | undefined, host: string, nonce: string, issued_at_ms: string): string;
@@ -660,6 +675,26 @@ export function terminal_not_json(text: string, status: number): string;
 export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
 
 /**
+ * The whole registry merge's primary order: each record once (the first copy a source carries
+ * wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
+ * `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
+ */
+export function token_merge_rows_json(sources_json: string): string;
+
+/**
+ * Which endpoint a token belongs to, as `device`, `fleet` or `unknown`.
+ */
+export function token_scope_json(entry_json: string): string;
+
+/**
+ * The Scope cell's words: the door, the reach, and the title that keeps each label honest.
+ *
+ * `short_names_json` is the caller's `shortId` spelling per device id (see the seam note
+ * above); `current_device_id` is the sheet's own machine, when there is one.
+ */
+export function token_scope_label_json(entry_json: string, machines_json: string, current_device_id: string | null | undefined, short_names_json: string): string;
+
+/**
  * The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
  * the release JSON and whether the release was read at all (`undefined` vs `null`).
  */
@@ -720,6 +755,8 @@ export interface InitOutput {
     readonly api_query_json: (a: number, b: number) => [number, number];
     readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly cap_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly capability_filter_tools_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly capability_groups_json: (a: number, b: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];
@@ -821,6 +858,9 @@ export interface InitOutput {
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly token_merge_rows_json: (a: number, b: number) => [number, number];
+    readonly token_scope_json: (a: number, b: number) => [number, number];
+    readonly token_scope_label_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly update_card_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly update_channel_json: (a: number, b: number) => [number, number];
     readonly versions_below_json: (a: number, b: number, c: number, d: number) => number;
