@@ -21,6 +21,7 @@ mod activity;
 mod activity_contract;
 mod browse;
 mod capabilities;
+mod check_record;
 mod check_update;
 mod config;
 mod console;
@@ -74,6 +75,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use check_record::check_record_from_args;
 use check_update::{
     check_update_exit_code, check_update_from_args, report_check_update, CheckUpdateModeError,
     BASELINE_SIDECAR,
@@ -86,6 +88,7 @@ use startup::run;
 #[cfg(test)]
 use store::Store;
 use update::{StagedRelease, SwapOutcome, SwapResult};
+use update_source::{clear_update_source_from_args, set_update_source_from_args};
 
 /// The longest `--stage` waits for the supervisor's answer (fix design F1: at most 60 s).
 const SWAP_RESULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -212,38 +215,6 @@ fn report_swap(result: &SwapResult) {
     }
 }
 
-/// `--check-record <dir>`: verify the record a running build keeps, and print its facts.
-///
-/// The release milestone asks that a deployed build's record be verified, not assumed. This mode is
-/// that check: the same `record.db` the bus wrote, opened by the same crate, checked with SQLite's
-/// own integrity check and reported as one JSON line (path, size, schema, sequence bounds, moments).
-/// A missing record is a failure with exit 2, never an empty success.
-fn check_record_from_args(args: &[std::ffi::OsString]) -> Result<serde_json::Value, String> {
-    let dir = args
-        .first()
-        .ok_or_else(|| "--check-record needs <data dir>".to_owned())?;
-    let path = std::path::Path::new(dir).join(summrise_bus::RECORD_FILE);
-    if !path.exists() {
-        return Err(format!("no record at {}", path.display()));
-    }
-    let bus = summrise_bus::Bus::open(std::path::Path::new(dir))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    bus.check()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    let facts = bus
-        .facts()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    let (oldest, newest) = bus
-        .span()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(serde_json::json!({
-        "ok": true,
-        "record": facts,
-        "oldest_ts_ms": oldest,
-        "newest_ts_ms": newest,
-    }))
-}
-
 /// Hand a staged release to whichever install owns this layout.
 ///
 /// A legacy install asks the supervisor through `swap.request.json` and waits for its answer. A
@@ -301,122 +272,6 @@ fn recorded_port(data: &Path) -> Option<u16> {
 /// Whether `value` is exactly 64 hex characters (either case).
 fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-/// The hidden `--set-update-source` mode: write `<data>/update.json` so the serving app checks on a
-/// schedule.
-///
-/// A device with no source never looks for a release on its own; this is how an operator (or an
-/// installer) gives it one without editing the service's argv. The file is validated here, so a
-/// typo is a usage error at the moment it is written rather than a startup failure later.
-fn set_update_source_from_args(args: &[OsString]) -> ExitCode {
-    let mut url = None;
-    let mut channel = summrise_release::Channel::Stable;
-    let mut interval_s = update_source::DEFAULT_INTERVAL_S;
-    let mut allow_plaintext = false;
-    let mut data = None;
-    let mut arguments = args.iter();
-    while let Some(argument) = arguments.next() {
-        match argument.to_str() {
-            Some("--channel") => match arguments.next().and_then(|value| value.to_str()) {
-                Some(text) => match text.parse::<summrise_release::Channel>() {
-                    Ok(parsed) => channel = parsed,
-                    Err(_) => return usage_update_source(),
-                },
-                None => return usage_update_source(),
-            },
-            Some("--interval") => match arguments.next().and_then(|value| value.to_str()) {
-                Some(text) => match text.parse::<u64>() {
-                    Ok(parsed) => interval_s = parsed,
-                    Err(_) => return usage_update_source(),
-                },
-                None => return usage_update_source(),
-            },
-            Some("--allow-plaintext") => allow_plaintext = true,
-            Some("--data") => match arguments.next() {
-                Some(value) => data = Some(PathBuf::from(value)),
-                None => return usage_update_source(),
-            },
-            Some(flag) if flag.starts_with("--") => return usage_update_source(),
-            _ => match argument.to_str() {
-                Some(text) if url.is_none() => url = Some(text.to_owned()),
-                Some(_) => return usage_update_source(),
-                None => return usage_update_source(),
-            },
-        }
-    }
-    let Some(url) = url else {
-        return usage_update_source();
-    };
-    let data = data.or_else(|| std::env::var_os("SUMMRISE_DATA").map(PathBuf::from));
-    let Some(data) = data else {
-        eprintln!(
-            "summrise-device: --set-update-source needs --data <data> (or SUMMRISE_DATA) naming \
-             the directory that holds state.json"
-        );
-        return ExitCode::from(2);
-    };
-    let source = update_source::UpdateSource {
-        url,
-        channel,
-        interval_s,
-        allow_plaintext,
-    };
-    match update_source::UpdateSource::write(&data, &source) {
-        Ok(path) => {
-            println!("update source written to {}", path.display());
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("summrise-device: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// The hidden `--update-source-clear` mode: stop checking on a schedule.
-fn clear_update_source_from_args(args: &[OsString]) -> ExitCode {
-    let mut data = None;
-    let mut arguments = args.iter();
-    while let Some(argument) = arguments.next() {
-        match argument.to_str() {
-            Some("--data") => match arguments.next() {
-                Some(value) => data = Some(PathBuf::from(value)),
-                None => return ExitCode::from(2),
-            },
-            _ => return ExitCode::from(2),
-        }
-    }
-    let data = data.or_else(|| std::env::var_os("SUMMRISE_DATA").map(PathBuf::from));
-    let Some(data) = data else {
-        eprintln!("summrise-device: --update-source-clear needs --data <data>");
-        return ExitCode::from(2);
-    };
-    let path = update_source::UpdateSource::path(&data);
-    match std::fs::remove_file(&path) {
-        Ok(()) => {
-            println!("update source removed: {}", path.display());
-            ExitCode::SUCCESS
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            println!("no update source at {}", path.display());
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("summrise-device: cannot remove {}: {error}", path.display());
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn usage_update_source() -> ExitCode {
-    eprintln!(
-        "summrise-device: --set-update-source needs <url> [--channel stable|canary] \
-         [--interval <seconds>, {min}..{max}] [--allow-plaintext] [--data <data>]",
-        min = update_source::MIN_INTERVAL_S,
-        max = update_source::MAX_INTERVAL_S
-    );
-    ExitCode::from(2)
 }
 
 #[cfg(test)]
