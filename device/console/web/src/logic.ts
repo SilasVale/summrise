@@ -29,6 +29,8 @@ import init, {
   audit_jsonl_json,
   audit_jsonl_name_json,
   fleet_facts_json,
+  surface_hash_json,
+  surface_parse_hash_json,
   audit_parse_range_query_json,
   audit_preset_range_json,
   audit_range_query_json,
@@ -793,6 +795,46 @@ export function fleetFactsDecision(
   problemDeviceIds: readonly unknown[],
 ): FleetFactsData {
   return json(fleet_facts_json(JSON.stringify(devices), JSON.stringify(problemDeviceIds)));
+}
+
+// ── Surface link decisions ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`surface_*` in device/console-logic) decides the fragment grammar: writing
+// a surface and reading one back, legacy aliases, the retired destinations and the tray's
+// one-shot links included. This seam keeps only what other wasm families already own — the
+// caller pre-spells the tool's `encodeURIComponent` (via `apiEncodeComponent` above) and the
+// Activity range's query text (via auditTime's decision), and dispatches the `#activity?`
+// prefix to the auditTime range parser before the grammar decision runs. The Device tab
+// list is the rail's (`DEVICE_TABS`), handed in so the route table keeps one list.
+
+/** A surface as the grammar decisions read and report it (structural copy of the TS type). */
+export interface SurfaceData {
+  page: string;
+  tab?: string | null;
+  tool?: string | null;
+  view?: string | null;
+  range?: unknown;
+  newSession?: unknown;
+  openBrowser?: unknown;
+}
+
+/** The fragment for a surface, from the seam's pre-spelled tool encoding and range text. */
+export function surfaceHashDecision(
+  surface: SurfaceData,
+  encodedTool: string | null,
+  rangeQueryText: string | null,
+): string {
+  return surface_hash_json(JSON.stringify(surface), encodedTool, rangeQueryText);
+}
+
+/** Read a surface fragment (the `#activity?…` form is the caller's to dispatch first). */
+export function surfaceParseHashDecision(
+  hash: string,
+  machineSelected: boolean,
+  tabs: readonly string[],
+): SurfaceData | null {
+  const text = surface_parse_hash_json(hash, machineSelected, JSON.stringify(tabs));
+  return text === undefined ? null : json<SurfaceData>(text);
 }
 
 /** The one sentence a capped or full list shows. */
