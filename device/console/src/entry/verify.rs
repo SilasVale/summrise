@@ -24,7 +24,7 @@ use super::EntryPrincipal;
 /// The holder proof is not checked here: the entry already checked it offline before forwarding,
 /// and this is an identity mapping for the handler that runs next, not an authorization decision.
 /// The root signature, the workspace and the validity window are.
-pub(super) fn verify_assertion(
+pub(crate) fn verify_assertion(
     app: &AppState,
     text: &str,
     now_ms: u64,
