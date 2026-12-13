@@ -171,6 +171,37 @@ export function entry_identity_signature_decision(outcome: string, device_id: st
 export function entry_identity_validate_document_json(raw_json: string, expected_nonce: string, expected_host: string): string;
 
 /**
+ * The aggregate control counts as one sentence each; zero and absent draw nothing, and a stuck
+ * count wins over a pending one because stuck is a subset of it.
+ */
+export function epoch_aggregate_control_json(counts_json?: string | null): string;
+
+/**
+ * How long ago an epoch was confirmed, bounded by the credential's life when one is given.
+ */
+export function epoch_confirmed_text(at_ms: number | null | undefined, now_ms: number, bound_ms?: number | null): string | undefined;
+
+/**
+ * Whether the console still owes this machine an epoch fact: only `true` is owed.
+ */
+export function epoch_control_pending_json(view_json: string): boolean;
+
+/**
+ * A positive duration in the page's one age spelling, or null (zero and negative draw nothing).
+ */
+export function epoch_duration_text(ms?: number | null): string | undefined;
+
+/**
+ * `#12 · confirmed 8s ago`, `#12`, or null when the machine never reported an epoch.
+ */
+export function epoch_line(view_json: string, now_ms: number, bound_ms?: number | null): string | undefined;
+
+/**
+ * A whole, non-negative epoch, or null.
+ */
+export function epoch_number(epoch?: number | null): number | undefined;
+
+/**
  * The fleet's day sentence for a present day record, coverage clause already spelled.
  */
 export function format_calls_line(client_calls: number, failed: number, coverage: string): string;
@@ -242,6 +273,26 @@ export function format_short_device_name(name: string, fleet_names: string[]): s
  * `spanText`: how long a slice of the record is.
  */
 export function format_span_text(span_ms: number): string;
+
+/**
+ * `{"control":"target","applied":true,...}` -> a typed control ack, or nothing.
+ */
+export function frame_parse_control_json(raw_json: string): string | undefined;
+
+/**
+ * The envelope as the stream reads it, or nothing when the message is not an object at all.
+ */
+export function frame_parse_envelope_json(raw_json: string): string | undefined;
+
+/**
+ * `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal, or nothing.
+ */
+export function frame_parse_error_json(raw_json: string): string | undefined;
+
+/**
+ * A target list: a redacted viewer's entries keep their id and gain no fabricated title or url.
+ */
+export function frame_parse_targets_json(raw_json: string): string | undefined;
 
 /**
  * The hub's one window sentence from its bucket counts.
@@ -425,6 +476,60 @@ export function recovery_story_json(device_json: string, console_started_at: num
  * The one sentence both surfaces use for a link that came back.
  */
 export function retry_sentence(attempts: number, reason: string): string;
+
+/**
+ * "0 B", "812 B", "4.2 KiB", "1.0 MiB" — binary units, the console's one size vocabulary.
+ */
+export function run_bytes(count: number): string;
+
+/**
+ * A history row's command line: the shell line as it was, or the argv array with each word
+ * quoted only where it would otherwise split (`/[\s"']/`).
+ */
+export function run_command_line_json(row_json: string): string;
+
+/**
+ * The chip that colours the same phrase: 0 is success, any other exit is a failure, and a run
+ * with no exit status is neither.
+ */
+export function run_exit_chip_json(run_json: string): string;
+
+/**
+ * The exit as one phrase: a timeout is named, a signal leaves no exit status.
+ */
+export function run_exit_sentence_json(run_json: string): string;
+
+/**
+ * Only an observed result, or the device saying the id does not exist, ends the search.
+ */
+export function run_is_terminal(state: string): boolean;
+
+/**
+ * A row's command, shortened for the table: whitespace runs collapse to one space, the line is
+ * trimmed, and past 110 UTF-16 units it is cut at 109 with an ellipsis.
+ */
+export function run_short_command(line: string): string;
+
+/**
+ * "42 ms", "1.5 s", "2m 03s" — a duration, read at a glance next to a byte count.
+ */
+export function run_spell_duration(ms: number): string;
+
+/**
+ * The matching chip: only an observed exit may claim `chip-ok`.
+ */
+export function run_state_chip(state: string): string;
+
+/**
+ * Read one device answer into the closed vocabulary. Strict: a shape that cannot be fully
+ * confirmed becomes `unknown`, never `succeeded`. `None` is JS `undefined` (not an object).
+ */
+export function run_state_of_json(value_json?: string | null): string;
+
+/**
+ * Fixed copy: no command, argument, path, secret, output body or invented exit code.
+ */
+export function run_state_sentence(state: string): string;
 
 /**
  * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
@@ -619,6 +724,12 @@ export interface InitOutput {
     readonly entry_identity_pin_key: (a: number, b: number) => [number, number];
     readonly entry_identity_signature_decision: (a: number, b: number, c: number, d: number) => [number, number];
     readonly entry_identity_validate_document_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly epoch_aggregate_control_json: (a: number, b: number) => [number, number];
+    readonly epoch_confirmed_text: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly epoch_control_pending_json: (a: number, b: number) => number;
+    readonly epoch_duration_text: (a: number, b: number) => [number, number];
+    readonly epoch_line: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly epoch_number: (a: number, b: number) => [number, number];
     readonly format_calls_line: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_clock_time: (a: number, b: number) => [number, number];
     readonly format_clock_time_seconds: (a: number, b: number, c: number) => [number, number];
@@ -633,6 +744,10 @@ export interface InitOutput {
     readonly format_seen_ago: (a: number, b: number) => [number, number];
     readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_span_text: (a: number) => [number, number];
+    readonly frame_parse_control_json: (a: number, b: number) => [number, number];
+    readonly frame_parse_envelope_json: (a: number, b: number) => [number, number];
+    readonly frame_parse_error_json: (a: number, b: number) => [number, number];
+    readonly frame_parse_targets_json: (a: number, b: number) => [number, number];
     readonly hub_window_sentence: (a: number, b: number) => [number, number];
     readonly join_counts_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly join_kind: (a: number, b: number, c: number, d: number) => [number, number];
@@ -666,6 +781,16 @@ export interface InitOutput {
     readonly process_start_ms_json: (a: number, b: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
+    readonly run_bytes: (a: number) => [number, number];
+    readonly run_command_line_json: (a: number, b: number) => [number, number];
+    readonly run_exit_chip_json: (a: number, b: number) => [number, number];
+    readonly run_exit_sentence_json: (a: number, b: number) => [number, number];
+    readonly run_is_terminal: (a: number, b: number) => number;
+    readonly run_short_command: (a: number, b: number) => [number, number];
+    readonly run_spell_duration: (a: number) => [number, number];
+    readonly run_state_chip: (a: number, b: number) => [number, number];
+    readonly run_state_of_json: (a: number, b: number) => [number, number];
+    readonly run_state_sentence: (a: number, b: number) => [number, number];
     readonly session_activity_actor_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_derive_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
     readonly session_activity_holder_label_json: (a: number, b: number, c: number, d: number) => [number, number];

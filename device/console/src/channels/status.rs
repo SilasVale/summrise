@@ -29,7 +29,7 @@ impl ChannelRegistry {
             })
             .unwrap_or_default();
         self.announce_caps(device_id, caps);
-        lock(&self.hosts).insert(device_id.to_owned(), facts);
+        lock(&self.announced.hosts).insert(device_id.to_owned(), facts);
     }
 
     /// Record the update story a device sent in its host frame.
@@ -40,7 +40,7 @@ impl ChannelRegistry {
     /// empty one — a device that sends nothing must read as "never said", not "said nothing".
     pub(crate) fn announce_update(&self, device_id: &str, update: serde_json::Value) {
         if update.is_object() {
-            lock(&self.updates).insert(device_id.to_owned(), update);
+            lock(&self.announced.updates).insert(device_id.to_owned(), update);
         }
     }
 
@@ -59,14 +59,14 @@ impl ChannelRegistry {
         // "this generation is live" and "store its names": [`Self::open`] takes the same lock to
         // replace the channel and clear the row, so either this registration lands first (and the
         // open clears it) or the open lands first (and this returns).
-        let live = lock(&self.live);
+        let live = lock(&self.state.live);
         match live.get(device_id) {
             Some(channel) if channel.generation == generation => {}
             _ => return,
         }
         // The row belongs to the workspace that owns the channel, recorded at connect from the
         // registry - never to a workspace the frame could name.
-        let owner = lock(&self.owners)
+        let owner = lock(&self.state.owners)
             .get(device_id)
             .copied()
             .unwrap_or(self.local);
@@ -80,7 +80,7 @@ impl ChannelRegistry {
     /// The sequence is monotonic, so a late frame from a replaced socket cannot move the cursor
     /// backwards.
     pub(super) fn record_event_seq(&self, device_id: &str, seq: u64) {
-        let mut seqs = lock(&self.event_seqs);
+        let mut seqs = lock(&self.state.event_seqs);
         let entry = seqs.entry(device_id.to_owned()).or_insert(seq);
         if *entry < seq {
             *entry = seq;
@@ -94,13 +94,13 @@ impl ChannelRegistry {
     /// first measurement, and a new join clears the old claim in [`Self::open`].
     pub(crate) fn record_channel_gap(&self, device_id: &str, generation: u64, gap_ms: u64) {
         let joined_at_ms = {
-            let live = lock(&self.live);
+            let live = lock(&self.state.live);
             match live.get(device_id) {
                 Some(channel) if channel.generation == generation => channel.joined_at_ms,
                 _ => return,
             }
         };
-        let mut claims = lock(&self.device_gaps);
+        let mut claims = lock(&self.state.device_gaps);
         if claims
             .get(device_id)
             .is_some_and(|claim| claim.generation == generation)

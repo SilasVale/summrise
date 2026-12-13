@@ -213,20 +213,12 @@ pub struct RetryNote {
     pub reason: String,
 }
 
-pub(crate) struct ChannelRegistry {
-    next_request: AtomicU64,
-    next_generation: AtomicU64,
-    live: Mutex<HashMap<String, Live>>,
-    /// The moment the console last saw any frame from each device, since it started.
-    ///
-    /// This outlives a channel: closing the socket must not erase when the device was last heard.
-    /// It is a record, not a presence claim — [`online`](Self::online) asks the live channel, so a
-    /// reopened channel that has sent nothing still reads offline even while this moment is recent.
-    last_frames: Mutex<HashMap<String, u64>>,
-    /// Requests in flight per device, including the wait for a channel.
-    in_flight: Mutex<HashMap<String, usize>>,
-    /// The deepest the outbound queues have ever been, for the operator's health route.
-    peak_queued: AtomicUsize,
+/// What each device announced on its channel, one map per section of the frame.
+///
+/// Grouped so the registry's own state stays the channels and their ledgers, and these per-device
+/// facts are read and written as one block. A map outlives its channel: "last known" is what an
+/// operator reads for a device that is down.
+struct Announced {
     /// The version each device announced when it opened its channel, for the operator's device list.
     versions: Mutex<HashMap<String, String>>,
     /// The machine name each device announced, for an operator list that reads like a list of machines.
@@ -244,15 +236,6 @@ pub(crate) struct ChannelRegistry {
     /// a device cannot report a failure over the connection that failed, so the story is one attempt
     /// behind, and the label in the page says so.
     retries: Mutex<HashMap<String, RetryNote>>,
-    /// Where a channel's two boundaries are written, when the console gave the registry a sink.
-    ///
-    /// **THE OUTAGE IS NOT KEPT HERE.** The registry used to hold the pair in a map, so a console
-    /// restarted between a close and the reopen forgot the start and the fleet could not say how long
-    /// the machine was gone. The two moments are audit lines ([`Audit`]) now, and the registry's only
-    /// job is to write them at the moment each happens.
-    audit: Option<Audit>,
-    /// The console's clock, so a boundary line carries the same time as the audit's other lines.
-    now: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
     /// The capability list each device announced. The console offers a terminal stream only to a
     /// device that names `terminal.stream`; an older build would fail to parse the frame and say
     /// nothing, which is a hung stream rather than a fallback.
@@ -262,12 +245,24 @@ pub(crate) struct ChannelRegistry {
     control_features: Mutex<HashMap<String, u32>>,
     /// The revocation version each device advertised; absent is an old device.
     revocation_features: Mutex<HashMap<String, u32>>,
-    /// What each device has applied and what it is still owed: the epoch delivery ledger.
+}
+
+/// The per-device channel state: who is live, what was last seen, and what each channel holds.
+///
+/// Grouped so the registry's own fields are its clock, its bounds and its doors, while everything
+/// that lives and dies with a device's socket is one block. Every map is keyed by device id except
+/// `streams`, keyed by the frame id that opened the subscription.
+struct ChannelState {
+    live: Mutex<HashMap<String, Live>>,
+    /// The moment the console last saw any frame from each device, since it started.
     ///
-    /// One record per device, never a queue of frames: a device is owed the newest epoch, and the
-    /// epoch it reports applying is the acknowledgement that clears it.
-    control: Mutex<ControlDelivery>,
-    revocation: Mutex<RevocationDelivery>,
+    /// This outlives a channel: closing the socket must not erase when the device was last heard.
+    /// It is a record, not a presence claim — [`online`](Self::online) asks the live channel, so a
+    /// reopened channel that has sent nothing still reads offline even while this moment is recent.
+    last_frames: Mutex<HashMap<String, u64>>,
+    /// Which workspace owns each device's channel. A follow is served only to that workspace.
+    /// Owners are in-process facts, never put on a frame, in an error, or on disk.
+    owners: Mutex<HashMap<String, WorkspaceId>>,
     /// The live terminal subscriptions, by the frame id that opened each one. A `term` frame on the
     /// channel is delivered here and never mistaken for an answer.
     streams: Mutex<HashMap<u64, mpsc::Sender<Value>>>,
@@ -280,6 +275,30 @@ pub(crate) struct ChannelRegistry {
     /// Process-local and derived at read time: a claim is not an audit row, so a console restart
     /// withholds the duration rather than inventing one from another clock.
     device_gaps: Mutex<HashMap<String, DeviceGapClaim>>,
+}
+
+pub(crate) struct ChannelRegistry {
+    next_request: AtomicU64,
+    next_generation: AtomicU64,
+    /// Requests in flight per device, including the wait for a channel.
+    in_flight: Mutex<HashMap<String, usize>>,
+    /// The deepest the outbound queues have ever been, for the operator's health route.
+    peak_queued: AtomicUsize,
+    /// Where a channel's two boundaries are written, when the console gave the registry a sink.
+    ///
+    /// **THE OUTAGE IS NOT KEPT HERE.** The registry used to hold the pair in a map, so a console
+    /// restarted between a close and the reopen forgot the start and the fleet could not say how long
+    /// the machine was gone. The two moments are audit lines ([`Audit`]) now, and the registry's only
+    /// job is to write them at the moment each happens.
+    audit: Option<Audit>,
+    /// The console's clock, so a boundary line carries the same time as the audit's other lines.
+    now: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// What each device has applied and what it is still owed: the epoch delivery ledger.
+    ///
+    /// One record per device, never a queue of frames: a device is owed the newest epoch, and the
+    /// epoch it reports applying is the acknowledgement that clears it.
+    control: Mutex<ControlDelivery>,
+    revocation: Mutex<RevocationDelivery>,
     /// Wakes a request waiting for a channel to open.
     changed: Notify,
     send_timeout: Duration,
@@ -297,9 +316,6 @@ pub(crate) struct ChannelRegistry {
     /// calls from the panel's, a mesh peer's and a direct loopback client's, which must still reach
     /// the page.
     minted_traces: Mutex<VecDeque<String>>,
-    /// Which workspace owns each device's channel. A follow is served only to that workspace.
-    /// Owners are in-process facts, never put on a frame, in an error, or on disk.
-    owners: Mutex<HashMap<String, WorkspaceId>>,
     /// The service names each device's live channel registered, bounded by the directory's own
     /// ceilings. A row belongs to one channel: it is cleared when that channel is replaced or
     /// closed, because a name nobody is serving any more must not resolve.
@@ -316,6 +332,10 @@ pub(crate) struct ChannelRegistry {
     entry_stream: Mutex<Option<crate::entry::EntryStreamHandler>>,
     /// The entry door's upstream receive arm, installed with the stream dispatch.
     entry_stream_up: Mutex<Option<crate::entry::EntryStreamUpHandler>>,
+    /// What each device announced on its channel, grouped by frame section.
+    announced: Announced,
+    /// The live channels and everything that belongs to one device's socket.
+    state: ChannelState,
 }
 
 /// How many of this process's traces the relay remembers.
@@ -340,23 +360,28 @@ impl ChannelRegistry {
         Self {
             next_request: AtomicU64::new(0),
             next_generation: AtomicU64::new(0),
-            live: Mutex::new(HashMap::new()),
-            last_frames: Mutex::new(HashMap::new()),
+            state: ChannelState {
+                live: Mutex::new(HashMap::new()),
+                last_frames: Mutex::new(HashMap::new()),
+                owners: Mutex::new(HashMap::new()),
+                streams: Mutex::new(HashMap::new()),
+                event_seqs: Mutex::new(HashMap::new()),
+                device_gaps: Mutex::new(HashMap::new()),
+            },
             in_flight: Mutex::new(HashMap::new()),
             peak_queued: AtomicUsize::new(0),
-            versions: Mutex::new(HashMap::new()),
-            names: Mutex::new(HashMap::new()),
-            retries: Mutex::new(HashMap::new()),
-            hosts: Mutex::new(HashMap::new()),
-            updates: Mutex::new(HashMap::new()),
-            caps: Mutex::new(HashMap::new()),
-            control_features: Mutex::new(HashMap::new()),
+            announced: Announced {
+                versions: Mutex::new(HashMap::new()),
+                names: Mutex::new(HashMap::new()),
+                hosts: Mutex::new(HashMap::new()),
+                updates: Mutex::new(HashMap::new()),
+                retries: Mutex::new(HashMap::new()),
+                caps: Mutex::new(HashMap::new()),
+                control_features: Mutex::new(HashMap::new()),
+                revocation_features: Mutex::new(HashMap::new()),
+            },
             control: Mutex::new(ControlDelivery::default()),
-            revocation_features: Mutex::new(HashMap::new()),
             revocation: Mutex::new(RevocationDelivery::default()),
-            streams: Mutex::new(HashMap::new()),
-            event_seqs: Mutex::new(HashMap::new()),
-            device_gaps: Mutex::new(HashMap::new()),
             audit: None,
             now: std::sync::Arc::new(system_now_ms),
             changed: Notify::new(),
@@ -365,7 +390,6 @@ impl ChannelRegistry {
             trace_prefix: mint_trace_prefix(),
             next_trace: AtomicU64::new(0),
             minted_traces: Mutex::new(VecDeque::new()),
-            owners: Mutex::new(HashMap::new()),
             directory: Mutex::new(ServiceDirectory::new()),
             local: WorkspaceId::mint(),
             entry: Mutex::new(None),
@@ -539,7 +563,7 @@ impl ChannelRegistry {
     /// small, in-process, and never serialized.
     // Task 8 wires the only production caller; until then the ownership tests exercise it.
     pub(crate) fn admit_for(&self, device_id: &str, workspace: &WorkspaceId) {
-        lock(&self.owners).insert(device_id.to_owned(), *workspace);
+        lock(&self.state.owners).insert(device_id.to_owned(), *workspace);
     }
 
     /// Record the version a device announced on its channel URL.
@@ -547,22 +571,22 @@ impl ChannelRegistry {
     /// The version is metadata the device volunteers; a device that sends none simply has none, which
     /// the operator's list shows as unknown rather than guessing from the install.
     pub(crate) fn announce_version(&self, device_id: &str, version: &str) {
-        lock(&self.versions).insert(device_id.to_owned(), version.to_owned());
+        lock(&self.announced.versions).insert(device_id.to_owned(), version.to_owned());
     }
 
     /// Record how the attempt before this channel ended.
     pub(crate) fn announce_retry(&self, device_id: &str, note: RetryNote) {
-        lock(&self.retries).insert(device_id.to_owned(), note);
+        lock(&self.announced.retries).insert(device_id.to_owned(), note);
     }
 
     /// Record the name the device announced on its channel URL, when the registry has none.
     pub(crate) fn announce_name(&self, device_id: &str, name: &str) {
-        lock(&self.names).insert(device_id.to_owned(), name.to_owned());
+        lock(&self.announced.names).insert(device_id.to_owned(), name.to_owned());
     }
 
     /// Record the capabilities a device announced in its host frame.
     pub(crate) fn announce_caps(&self, device_id: &str, caps: Vec<String>) {
-        lock(&self.caps).insert(device_id.to_owned(), caps);
+        lock(&self.announced.caps).insert(device_id.to_owned(), caps);
     }
 
     /// The service names the device's live channel registered in `workspace`, sorted.
@@ -641,7 +665,7 @@ impl ChannelRegistry {
     /// deliver a frame while it closes, and that frame must not prove the replacement alive.
     fn record_frame(&self, device_id: &str, generation: u64) {
         let at = (self.now)();
-        let mut live = lock(&self.live);
+        let mut live = lock(&self.state.live);
         let Some(channel) = live.get_mut(device_id) else {
             return;
         };
@@ -649,7 +673,7 @@ impl ChannelRegistry {
             return;
         }
         channel.last_frame_ms = Some(at);
-        lock(&self.last_frames).insert(device_id.to_owned(), at);
+        lock(&self.state.last_frames).insert(device_id.to_owned(), at);
     }
 
     /// Open a terminal subscription on a device's channel for the local workspace.
