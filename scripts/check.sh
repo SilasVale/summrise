@@ -9,6 +9,13 @@
 #
 # It is the *portable* half. The Windows lifecycle suite only runs on Windows, in CI's
 # `device-windows` job, and `--windows` proves that half compiles rather than that it passes.
+# NOT replayed here, so a green local run is not the whole `device` job: that job's single-line
+# `node` / `python3` / `bash` gates (the activity-contract checks, the device-UI node suites,
+# the signed-bundle regressions and the browser-acceptance script) and its multi-line `run: |`
+# blocks (console-logic fmt+test, the real-sshd forward proof, the panel layout gate) are CI-only;
+# so are the workflow's other jobs (`console-web`, `landing`, the provisional `device-macos`, and
+# `device-windows` beyond the `--windows` compile check). The two wasm-freshness gates near the
+# end of this script are the reverse: local-only, and intentionally not CI steps (see below).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
