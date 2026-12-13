@@ -41,7 +41,7 @@ device/device/src/capabilities/runs.rs 1870
 device/device/src/main.rs 1600
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 1580
-device/device/src/update.rs 450
+device/device/src/update.rs 90
 # Grandfathered existing file over the limit, missed by the plan's candidate
 # scan (its total is under the scan's 2000-line cutoff); same ratchet rule:
 # the cap only moves down, and the new-file limit does not apply to it.
