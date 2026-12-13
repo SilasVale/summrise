@@ -8,7 +8,9 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use summrise_core::txn::{Txn, TxnError, TxnId, TxnState};
+use summrise_core::txn::{Txn, TxnError};
+#[cfg(test)]
+use summrise_core::txn::{TxnId, TxnState};
 use summrise_core::{Goal, Holder, SessionRef};
 
 use crate::capabilities::terminal::{PtyError, PtyRegistry, SessionId};
@@ -16,11 +18,13 @@ use crate::mcp::ToolError;
 use crate::txns::TxnRegistry;
 
 mod begin;
+mod records;
 mod tool;
 
 use begin::begin;
 #[cfg(test)]
 use begin::AFTER_BEGIN_CHECK;
+use records::{abort, end};
 
 #[cfg(test)]
 pub use tool::names;
@@ -45,70 +49,6 @@ struct CommitArgs {
 struct AbortArgs {
     txn: String,
     reason: Option<String>,
-}
-
-fn end(
-    terminal: &PtyRegistry,
-    txns: &TxnRegistry,
-    by: &Holder,
-    tool: &str,
-    arguments: CommitArgs,
-    state: TxnState,
-) -> Result<String, ToolError> {
-    let id = TxnId::new(&arguments.txn);
-    let txn = working(txns, tool, &id)?;
-    let receipt = txns
-        .end(
-            &id,
-            by,
-            state,
-            None,
-            goal_now(terminal, &txn),
-            crate::http::now_ms(),
-        )
-        .map_err(|error| txn_error(tool, error))?;
-    Ok(receipt.to_json().to_string())
-}
-
-fn abort(
-    terminal: &PtyRegistry,
-    txns: &TxnRegistry,
-    by: &Holder,
-    arguments: AbortArgs,
-) -> Result<String, ToolError> {
-    let tool = "txn.abort";
-    let id = TxnId::new(&arguments.txn);
-    let txn = working(txns, tool, &id)?;
-    let receipt = txns
-        .end(
-            &id,
-            by,
-            TxnState::Aborted,
-            arguments.reason.as_deref(),
-            goal_now(terminal, &txn),
-            crate::http::now_ms(),
-        )
-        .map_err(|error| txn_error(tool, error))?;
-    Ok(receipt.to_json().to_string())
-}
-
-/// The record `txn.commit`/`txn.abort` names, or the typed refusal that says why there is none.
-fn working(txns: &TxnRegistry, tool: &str, id: &TxnId) -> Result<Txn, ToolError> {
-    let Some(txn) = txns.get(id) else {
-        return Err(declined(
-            tool,
-            "txn_unknown",
-            "no transaction with that id is open on this device",
-        ));
-    };
-    if txn.state().is_ended() {
-        return Err(declined(
-            tool,
-            "txn_ended",
-            "that transaction has ended; begin a new one",
-        ));
-    }
-    Ok(txn)
 }
 
 /// The session's goal now, so the receipt can say whether the umbrella changed under the work.
