@@ -38,6 +38,8 @@ import init, {
   ops_short_id_json,
   run_link_hash_json,
   run_parse_link_json,
+  run_limitation_json,
+  run_limit_detail_json,
   token_fact_json,
   token_label_json,
   tools_read_state_json,
@@ -963,6 +965,22 @@ export function terminalRenameDecision(tabs: readonly unknown[], key: string): b
 /** What a person typed in one write: escapes removed whole, or null when nothing was typed. */
 export function terminalTypedTextDecision(input: string): string | null {
   return terminal_typed_text_json(input) ?? null;
+}
+
+// ── Run honesty decisions (runHonesty.ts) ──────────────────────────────────────────────────
+//
+// Rust holds the fixed caveat sentences from the run-limits contract and decides what a
+// state carries. The seam hands over only the state name (already a runFormat wasm
+// decision); the TS const tables stay as the parity surface the contract gate reads.
+
+/** The limitation a state still carries, or "" once an observed result needs no caveat. */
+export function runLimitationDecision(state: string): string {
+  return run_limitation_json(state);
+}
+
+/** The whole fixed caveat a non-terminal state still carries, in one stable order. */
+export function runLimitDetailDecision(state: string): string {
+  return run_limit_detail_json(state);
 }
 
 /** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
