@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::helpers::{now_ms, write_atomic};
 use super::release::{StageError, StagedRelease, SWAP_REQUEST, SWAP_RESULT};
-use super::{now_ms, write_atomic};
 
 /// `<install>/swap.request.json` — the request the supervisor polls.
 pub fn swap_request_path(install: &Path) -> PathBuf {

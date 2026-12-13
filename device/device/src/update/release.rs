@@ -3,19 +3,19 @@
 //!
 //! [`stage`] is the only writer. It verifies the manifest and the artifact before touching the
 //! disk, and the destination comes from the install root ([`layout`]), never from the manifest.
-//! The helpers it shares with the rest of the update module stay in the parent: [`hex_decode`],
-//! [`sha256_hex`], [`verify_manifest_signature`] and [`write_atomic`].
+//! The signature check and the hex decoding it needs live here with it; the digest and the atomic
+//! write it shares with the rest of the update module are in [`super::helpers`].
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use summrise_core::manifest::{Manifest, Version};
 
-use super::{hex_decode, sha256_hex, verify_manifest_signature, write_atomic};
+use super::helpers::{sha256_hex, write_atomic};
 
 /// The staged artifact's file name under the install root.
 pub const STAGED_EXE: &str = "summrise-device.new.exe";
@@ -501,4 +501,33 @@ pub fn staged_exe_path(install: &Path) -> PathBuf {
 /// `<install>/summrise-device.new.json` — the sidecar beside [`staged_exe_path`].
 pub fn staged_sidecar_path(install: &Path) -> PathBuf {
     install.join(STAGED_SIDECAR)
+}
+
+/// Verify the manifest's signature over exactly `"{version}\n{channel}\n{sha256}"`.
+fn verify_manifest_signature(manifest: &Manifest, pubkey: &VerifyingKey) -> Result<(), StageError> {
+    let bytes = hex_decode(&manifest.signature)
+        .filter(|bytes| bytes.len() == 64)
+        .ok_or(StageError::Signature)?;
+    let signature = Signature::from_slice(&bytes).map_err(|_| StageError::Signature)?;
+    let message = format!(
+        "{}\n{}\n{}",
+        manifest.version, manifest.channel, manifest.sha256
+    );
+    pubkey
+        .verify_strict(message.as_bytes(), &signature)
+        .map_err(|_| StageError::Signature)
+}
+
+/// Decode a hex string; `None` for an odd length, non-ASCII or a non-hex character.
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().as_chunks::<2>().0 {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        bytes.push((high * 16 + low) as u8);
+    }
+    Some(bytes)
 }
