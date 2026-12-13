@@ -872,6 +872,13 @@ export function terminal_title_from_input_json(value: string): string | undefine
 export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
 
 /**
+ * What a person typed in one `terminal.write`, or null when the write carried no keystroke:
+ * the text left after removing every escape sequence, kept whole (a trailing Enter stays)
+ * when anything in it is outside the C0/C1 control ranges. A space is a keystroke.
+ */
+export function terminal_typed_text_json(input: string): string | undefined;
+
+/**
  * The record's Token fact: its named token, else the audience `caller` names, else a dash.
  */
 export function token_fact_json(line_json: string, names_json: string, short_id: string): string;
@@ -1100,6 +1107,7 @@ export interface InitOutput {
     readonly terminal_tab_label_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly terminal_title_from_input_json: (a: number, b: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly terminal_typed_text_json: (a: number, b: number) => [number, number];
     readonly token_fact_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly token_label_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly token_merge_rows_json: (a: number, b: number) => [number, number];
