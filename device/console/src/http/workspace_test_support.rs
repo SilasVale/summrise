@@ -38,6 +38,7 @@ pub(crate) const DEVICE_B_KEY: u8 = 0xb2;
 pub(crate) const ACCESS_AUDIENCE: &str = "test-audience-tag";
 pub(crate) const ACCESS_ISSUER: &str = "https://test-team.cloudflareaccess.com";
 pub(crate) const ACCESS_JWKS: &str = include_str!("../../tests/fixtures/access-test-jwks.json");
+pub(crate) const ACCESS_KEY_PEM: &str = include_str!("../../tests/fixtures/access-test-key.pem");
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -624,4 +625,46 @@ pub(crate) async fn audit_lines(fixture: &Fixture) -> Vec<Value> {
     let (status, body) = send(fixture.app(), get_bearer("/audit?limit=200", &session)).await;
     assert_eq!(status, StatusCode::OK, "the audit reads: {body}");
     body.as_array().cloned().unwrap_or_default()
+}
+
+/// Register `names` on a device's channel, as a real device does.
+pub(crate) async fn register_services(socket: &mut DeviceSocket, names: &[&str]) {
+    socket
+        .send(WsMessage::Text(
+            json!({ "services": { "v": 1, "names": names } }).to_string(),
+        ))
+        .await
+        .expect("the registration is sent");
+}
+
+/// Wait until `/fleet` serves exactly `expected` as the device's services.
+pub(crate) async fn wait_for_services(
+    fixture: &Fixture,
+    session: &str,
+    device_id: &str,
+    expected: Option<&[&str]>,
+) {
+    let expected: Option<Vec<String>> =
+        expected.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
+    for _ in 0..100 {
+        let (status, fleet) = send(fixture.app(), get_bearer("/fleet", session)).await;
+        assert_eq!(status, StatusCode::OK, "the fleet reads: {fleet}");
+        let served: Option<Vec<String>> = fleet
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == json!(device_id)))
+            .and_then(|row| {
+                row.get("services").and_then(Value::as_array).map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+            });
+        if served == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("services never became {expected:?} for {device_id}");
 }
