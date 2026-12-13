@@ -101,6 +101,21 @@ export function cap_activity_json(lines_json: string, limit: number): string;
 export function cap_sentence(limit: number, machine: string | null | undefined, fact: string, counts_json: string, match_json: string): string;
 
 /**
+ * The tools whose name, description or capability contains the query, case-insensitively.
+ *
+ * `query.trim().toLowerCase()` and the per-tool `toLowerCase` are Unicode's default case
+ * mapping; Rust and V8 each implement it for the Unicode version they ship, so a character
+ * whose mapping changed between versions is the one boundary this mirror cannot close.
+ */
+export function capability_filter_tools_json(tools_json: string, query: string): string;
+
+/**
+ * The groups of an already-sorted tool list, in first-seen order, with each group's metadata,
+ * its members in the given order and its destructive count.
+ */
+export function capability_groups_json(sorted_tools_json: string): string;
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  */
 export function entry_identity_canonical_message(device_id: string, mode: string, spki_sha256: string | null | undefined, host: string, nonce: string, issued_at_ms: string): string;
@@ -685,6 +700,8 @@ export interface InitOutput {
     readonly api_query_json: (a: number, b: number) => [number, number];
     readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly cap_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly capability_filter_tools_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly capability_groups_json: (a: number, b: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];
