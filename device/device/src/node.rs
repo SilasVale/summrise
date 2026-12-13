@@ -16,12 +16,20 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
 
 use summrise_protocol::{ServiceName, ServiceRegistration};
 
 use crate::config::Config;
 use crate::identity;
+
+mod epoch;
+#[cfg(test)]
+pub(crate) use self::epoch::EPOCH_TEST_LOCK;
+#[allow(unused_imports)] // raise/confirm are named by the inline tests only
+pub(crate) use self::epoch::{
+    admit_credential_epoch, admit_epoch, confirm, confirm_pin, current_pin, raise, raise_pin,
+    seed_pin, EpochRefusal,
+};
 
 /// A node's id: this device's Ed25519 peer id, exactly 64 lowercase hex characters.
 ///
@@ -331,201 +339,6 @@ impl std::error::Error for NodeError {
             NodeError::InvalidId { source, .. } => Some(source),
         }
     }
-}
-
-/// Why an epoch-bearing credential was refused. Fieldless: no workspace, device id or number
-/// reaches a caller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EpochRefusal {
-    /// The credential's epoch is below the pin.
-    Stale,
-    /// The credential's epoch equals the pin, but no signed fact has confirmed that pin. A device
-    /// that was offline during a bump may hold a pin that is behind, so an equal epoch proves
-    /// nothing on its own.
-    Unconfirmed,
-}
-
-impl EpochRefusal {
-    /// The closed-set name an audit row or a door may record.
-    pub(crate) fn code(self) -> &'static str {
-        match self {
-            Self::Stale => "stale_epoch",
-            Self::Unconfirmed => "epoch_unconfirmed",
-        }
-    }
-}
-
-impl fmt::Display for EpochRefusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Stale => "the credential predates this device's epoch",
-            Self::Unconfirmed => "this device has not confirmed its epoch with the console yet",
-        })
-    }
-}
-
-impl std::error::Error for EpochRefusal {}
-
-/// Move P3-2's credential pin to a verified signed fact; `Ok(true)` only when it moved.
-///
-/// A different workspace is refused outright, a lower or equal epoch is a no-op, and only a higher
-/// epoch for the pinned workspace raises the floor. A raise is also the confirmation: the fact that
-/// raised the floor is signed and current, so it proves the pin. The workspace itself is never
-/// re-adopted.
-pub(crate) fn raise(
-    pin: &mut Option<WorkspacePin>,
-    workspace: &str,
-    epoch: u64,
-    now_ms: u64,
-) -> Result<bool, PinMismatch> {
-    match pin {
-        None => {
-            *pin = Some(WorkspacePin {
-                workspace: workspace.to_owned(),
-                grant_epoch: epoch,
-                confirmed_at_ms: Some(now_ms),
-            });
-            Ok(true)
-        }
-        Some(current) => {
-            if workspace != current.workspace() {
-                return Err(PinMismatch::Workspace);
-            }
-            if epoch <= current.grant_epoch() {
-                return Ok(false);
-            }
-            current.grant_epoch = epoch;
-            current.confirmed_at_ms = Some(now_ms);
-            Ok(true)
-        }
-    }
-}
-
-/// Confirm the pin from a signed control fact: an equal epoch confirms it, a higher one raises and
-/// confirms it, and a lower one is a replay that changes nothing.
-///
-/// This is the one path that may confirm an equal epoch: the console writes its current epoch on
-/// the channel, so a fact at the pinned epoch is the console's statement that the pin is current.
-/// A credential at the same epoch is not that statement and never confirms (see [`raise`]).
-pub(crate) fn confirm(
-    pin: &mut Option<WorkspacePin>,
-    workspace: &str,
-    epoch: u64,
-    now_ms: u64,
-) -> Result<bool, PinMismatch> {
-    if pin.is_none() {
-        *pin = Some(WorkspacePin {
-            workspace: workspace.to_owned(),
-            grant_epoch: epoch,
-            confirmed_at_ms: Some(now_ms),
-        });
-        return Ok(true);
-    }
-    let current = pin.as_mut().expect("the pin was just set");
-    if workspace != current.workspace() {
-        return Err(PinMismatch::Workspace);
-    }
-    if epoch < current.grant_epoch() {
-        return Ok(false);
-    }
-    let raised = epoch > current.grant_epoch();
-    if raised {
-        current.grant_epoch = epoch;
-    }
-    // The first confirmation stands: a replay of the same fact must not extend it.
-    let confirmed = raised || current.confirmed_at_ms.is_none();
-    if confirmed {
-        current.confirmed_at_ms = Some(now_ms);
-    }
-    Ok(raised || confirmed)
-}
-
-/// The one epoch admission both credential doors call.
-///
-/// Epoch 0 means a signer that predates the field: the legacy grant is admitted exactly as before.
-/// With a pin, a lower epoch is stale and a higher one is admitted (the caller confirms the pin to
-/// it). An equal epoch is admitted only once a signed fact has confirmed the pin; while it is
-/// unconfirmed, `enforce_confirm` turns it into [`EpochRefusal::Unconfirmed`]. The flag is the
-/// documented `SUMMRISE_C4_EPOCH_CONFIRM` rollback: off is today's admission.
-pub(crate) fn admit_epoch(
-    grant_epoch: u64,
-    pin: Option<&WorkspacePin>,
-    enforce_confirm: bool,
-) -> Result<(), EpochRefusal> {
-    if grant_epoch == 0 {
-        return Ok(());
-    }
-    let Some(pin) = pin else {
-        return Ok(());
-    };
-    if pin.admits(pin.workspace(), grant_epoch).is_err() {
-        return Err(EpochRefusal::Stale);
-    }
-    if grant_epoch == pin.grant_epoch() && enforce_confirm && !pin.is_confirmed() {
-        return Err(EpochRefusal::Unconfirmed);
-    }
-    Ok(())
-}
-
-static EPOCH_PIN: OnceLock<Mutex<Option<WorkspacePin>>> = OnceLock::new();
-
-/// The one lock for tests that read or move the process-wide pin.
-///
-/// The pin is a process global, so tests in different modules of this binary (the console's
-/// control frames, the remote assertion doors) would otherwise race: one test's raise is
-/// another's stale refusal. Test-only; no production path takes it.
-#[cfg(test)]
-pub(crate) static EPOCH_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-fn pin_state() -> &'static Mutex<Option<WorkspacePin>> {
-    EPOCH_PIN.get_or_init(|| Mutex::new(None))
-}
-
-/// Seed the boot's pin from the verified enrollment credential at channel open.
-pub(crate) fn seed_pin(pin: WorkspacePin) {
-    *pin_state().lock().expect("the epoch pin") = Some(pin);
-}
-
-/// The current pin, copied out so a check never holds a lock across a decision.
-pub(crate) fn current_pin() -> Option<WorkspacePin> {
-    pin_state().lock().expect("the epoch pin").clone()
-}
-
-/// Apply a verified control-state fact to the boot's pin. Silent on a mismatch or replay.
-pub(crate) fn raise_pin(workspace: &str, epoch: u64, now_ms: u64) -> bool {
-    let mut pin = pin_state().lock().expect("the epoch pin");
-    raise(&mut pin, workspace, epoch, now_ms).unwrap_or(false)
-}
-
-/// Confirm the boot's pin from a signed control fact. Silent on a mismatch or replay.
-pub(crate) fn confirm_pin(workspace: &str, epoch: u64, now_ms: u64) -> bool {
-    let mut pin = pin_state().lock().expect("the epoch pin");
-    confirm(&mut pin, workspace, epoch, now_ms).unwrap_or(false)
-}
-
-/// Admit one credential epoch against the boot's pin and, when it is a higher signed fact, raise
-/// and confirm the pin to it in the same lock: the pin cannot move between the check and the raise.
-///
-/// This is the one admission the grant doors call. A caller that holds a copy of the pin (the
-/// principal door) keeps its own outcome path instead.
-pub(crate) fn admit_credential_epoch(
-    grant_epoch: u64,
-    enforce_confirm: bool,
-    now_ms: u64,
-) -> Result<(), EpochRefusal> {
-    let mut pin = pin_state().lock().expect("the epoch pin");
-    admit_epoch(grant_epoch, pin.as_ref(), enforce_confirm)?;
-    let Some((workspace, pinned)) = pin
-        .as_ref()
-        .map(|pin| (pin.workspace().to_owned(), pin.grant_epoch()))
-    else {
-        return Ok(());
-    };
-    if grant_epoch > pinned {
-        raise(&mut pin, &workspace, grant_epoch, now_ms)
-            .expect("the fact names the pinned workspace");
-    }
-    Ok(())
 }
 
 #[cfg(test)]
