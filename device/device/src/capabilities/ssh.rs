@@ -13,10 +13,8 @@
 //! a half-written file must not silently become an empty trust table, because that would re-open
 //! the window a changed key was refused to close.
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,10 +22,15 @@ use russh::client::Msg;
 use russh::client::{self, Handle};
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
-use serde::Deserialize;
 
 use crate::capabilities::terminal::{PortArg, PtyCreateArgs, SshTarget};
 use crate::mcp::ToolError;
+
+mod known_hosts;
+mod types;
+
+pub use known_hosts::KnownHosts;
+pub use types::{Auth, SshError};
 
 /// How long the whole connect, authentication and shell-open sequence may take.
 ///
@@ -50,152 +53,6 @@ const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30);
 /// would be declared dead between probes.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 
-/// The SSH credentials a create may use.
-///
-/// The `Debug` implementation is redacted: a password and a private-key path are configuration a
-/// log line must never carry, and this type is the one place they are held.
-#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Auth {
-    /// Password authentication.
-    Password {
-        /// The password. Never rendered by `Debug`.
-        password: String,
-    },
-    /// Public-key authentication.
-    Key {
-        /// An absolute path to an OpenSSH private key. Never rendered by `Debug`.
-        path: PathBuf,
-    },
-}
-
-impl fmt::Debug for Auth {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Auth::Password { .. } => f.write_str("Auth::Password { password: <redacted> }"),
-            Auth::Key { .. } => f.write_str("Auth::Key { path: <redacted> }"),
-        }
-    }
-}
-
-/// The host-key pinning store at `<data>/known_hosts.json`.
-///
-/// One store per device: the lock is what serializes the trust table's read-modify-write. The
-/// handle is cheap to clone; every clone shares the one file and the one lock.
-#[derive(Clone)]
-pub struct KnownHosts {
-    inner: Arc<KnownHostsInner>,
-}
-
-struct KnownHostsInner {
-    path: PathBuf,
-    lock: Mutex<()>,
-}
-
-impl KnownHosts {
-    /// The store a device writes at `<data>/known_hosts.json`.
-    pub fn at(data: &Path) -> KnownHosts {
-        KnownHosts {
-            inner: Arc::new(KnownHostsInner {
-                path: data.join("known_hosts.json"),
-                lock: Mutex::new(()),
-            }),
-        }
-    }
-
-    /// The file the pins are kept in.
-    pub fn path(&self) -> &Path {
-        &self.inner.path
-    }
-
-    /// Check `fingerprint` against the pin for `host:port`, recording it on first use.
-    ///
-    /// `expected` is the caller's explicit fingerprint: when it is present the store is neither
-    /// read nor written, because the caller already supplied the trust decision. A mismatch is
-    /// [`SshError::HostKeyMismatch`] naming both fingerprints; it never rewrites the pin.
-    fn verify(
-        &self,
-        host: &str,
-        port: u16,
-        fingerprint: &str,
-        expected: Option<&str>,
-    ) -> Result<(), SshError> {
-        if let Some(expected) = expected {
-            return compare(host, port, expected, fingerprint);
-        }
-
-        let _guard = self
-            .inner
-            .lock
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let mut pins = self.load()?;
-        let key = trust_key(host, port);
-        match pins.get(&key) {
-            Some(pinned) => compare(host, port, pinned, fingerprint),
-            None => {
-                pins.insert(key, fingerprint.to_owned());
-                self.save(&pins)
-            }
-        }
-    }
-
-    /// Read the trust table; a missing file is a fresh table, a malformed one is a refusal.
-    fn load(&self) -> Result<BTreeMap<String, String>, SshError> {
-        match std::fs::read(self.path()) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| SshError::HostKeyStore {
-                message: format!(
-                    "{} is not a JSON host-key table; refusing to trust it",
-                    self.path().display()
-                ),
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(error) => Err(SshError::HostKeyStore {
-                message: format!(
-                    "cannot read {}: {error}; refusing to connect",
-                    self.path().display()
-                ),
-            }),
-        }
-    }
-
-    /// Replace the trust table atomically: temp sibling, flush, rename.
-    fn save(&self, pins: &BTreeMap<String, String>) -> Result<(), SshError> {
-        let path = self.path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| SshError::HostKeyStore {
-                message: format!(
-                    "cannot create {} for the host-key table: {error}",
-                    parent.display()
-                ),
-            })?;
-        }
-        let bytes = serde_json::to_vec(pins).map_err(|error| SshError::HostKeyStore {
-            message: format!("cannot encode the host-key table: {error}"),
-        })?;
-        let (temporary, mut file) =
-            crate::fsutil::create_new_sibling(path).map_err(|error| SshError::HostKeyStore {
-                message: format!("cannot create a temporary host-key table: {error}"),
-            })?;
-        if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-            drop(file);
-            let _ = std::fs::remove_file(&temporary);
-            return Err(SshError::HostKeyStore {
-                message: format!("cannot write the host-key table: {error}"),
-            });
-        }
-        drop(file);
-        if let Err(error) = std::fs::rename(&temporary, path) {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(SshError::HostKeyStore {
-                message: format!("cannot replace the host-key table: {error}"),
-            });
-        }
-        Ok(())
-    }
-}
-
-/// The store key for a host:port. A bare IPv6 address is bracketed so the port is unambiguous.
 /// Load an OpenSSH private key, tolerating the line endings a Windows editor writes.
 ///
 /// The canary proved this matters: `ssh-keygen` on the same Windows machine the device runs on writes
@@ -209,125 +66,6 @@ fn load_private_key(path: &Path) -> Result<PrivateKey, String> {
     let normalized = text.replace("\r\n", "\n");
     PrivateKey::from_openssh(&normalized)
         .map_err(|_| "the file is not a readable OpenSSH private key".to_owned())
-}
-
-fn trust_key(host: &str, port: u16) -> String {
-    if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
-/// The typed refusal for a fingerprint that is not the pinned one.
-fn compare(host: &str, port: u16, expected: &str, actual: &str) -> Result<(), SshError> {
-    if expected == actual {
-        Ok(())
-    } else {
-        Err(SshError::HostKeyMismatch {
-            host: host.to_owned(),
-            port,
-            expected: expected.to_owned(),
-            actual: actual.to_owned(),
-        })
-    }
-}
-
-/// Why an SSH operation was refused or failed.
-#[derive(Debug)]
-pub enum SshError {
-    /// The target is not something this device will connect to.
-    InvalidTarget {
-        /// What is wrong, with no credential in it.
-        message: String,
-    },
-    /// The private key could not be read. The message deliberately does not contain its path.
-    Key {
-        /// Why the key was refused.
-        message: String,
-    },
-    /// The server's host key did not match the pinned or supplied fingerprint.
-    HostKeyMismatch {
-        /// The host the connection was for.
-        host: String,
-        /// The port the connection was for.
-        port: u16,
-        /// The fingerprint that was expected.
-        expected: String,
-        /// The fingerprint the server presented.
-        actual: String,
-    },
-    /// The pinning store could not be read or written, so trust could not be established.
-    HostKeyStore {
-        /// What failed, with no credential in it.
-        message: String,
-    },
-    /// The connection or its key exchange failed.
-    Connect {
-        /// The host the connection was for.
-        host: String,
-        /// The transport's report.
-        reason: String,
-    },
-    /// The server rejected the credentials.
-    Authentication {
-        /// The host the connection was for.
-        host: String,
-        /// The server's answer.
-        reason: String,
-    },
-    /// The shell channel could not be opened.
-    Channel {
-        /// The transport's report.
-        message: String,
-    },
-    /// A write did not finish before its deadline.
-    WriteTimeout,
-    /// The channel could not carry an operation.
-    Backend {
-        /// The transport's report.
-        message: String,
-    },
-}
-
-impl fmt::Display for SshError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SshError::InvalidTarget { message } => write!(f, "invalid SSH target: {message}"),
-            SshError::Key { message } => write!(f, "the SSH private key was refused: {message}"),
-            SshError::HostKeyMismatch {
-                host,
-                port,
-                expected,
-                actual,
-            } => write!(
-                f,
-                "the host key for {host}:{port} does not match: expected {expected}, the server presented {actual}"
-            ),
-            SshError::HostKeyStore { message } => {
-                write!(f, "the known-hosts store refused the connection: {message}")
-            }
-            SshError::Connect { host, reason } => {
-                write!(f, "cannot connect to {host}: {reason}")
-            }
-            SshError::Authentication { host, reason } => {
-                write!(f, "the server {host} rejected the credentials: {reason}")
-            }
-            SshError::Channel { message } => write!(f, "cannot open a shell channel: {message}"),
-            SshError::WriteTimeout => f.write_str("the SSH write did not finish before its deadline"),
-            SshError::Backend { message } => write!(f, "the SSH channel failed: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for SshError {}
-
-impl From<russh::Error> for SshError {
-    fn from(error: russh::Error) -> Self {
-        SshError::Backend {
-            message: error.to_string(),
-        }
-    }
 }
 
 /// What the key exchange observed, so the session can report the fingerprint that was checked.
