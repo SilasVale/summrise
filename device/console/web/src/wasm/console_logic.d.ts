@@ -530,6 +530,20 @@ export function ops_merge_events_json(events_json: string): string;
 export function ops_row_height_json(row_json: string): number;
 
 /**
+ * Variable-height windowing: real heights (measured by the caller) replace the estimates,
+ * offsets accumulate from those heights, and the mounted window is the rows the pixel
+ * budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
+ * is absent, zero, negative or NaN reads as no measurement and takes the estimate.
+ */
+export function ops_virtual_window_heights_json(rows_json: string, scroll_top: number, viewport_height: number, heights_json: string, overscan_px: number): string;
+
+/**
+ * Windowed rendering at a fixed row height: only the visible rows plus overscan are ever
+ * mounted. A non-positive row height falls back to 28 px, as it did.
+ */
+export function ops_virtual_window_json(rows_json: string, scroll_top: number, viewport_height: number, row_height: number, overscan: number): string;
+
+/**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
  * the assertion must name it, and it must not already be expired.
  */
@@ -979,6 +993,8 @@ export interface InitOutput {
     readonly ops_group_events_json: (a: number, b: number) => [number, number];
     readonly ops_merge_events_json: (a: number, b: number) => [number, number];
     readonly ops_row_height_json: (a: number, b: number) => number;
+    readonly ops_virtual_window_heights_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+    readonly ops_virtual_window_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;

@@ -2000,6 +2000,60 @@ export function ops_row_height_json(row_json) {
 }
 
 /**
+ * Variable-height windowing: real heights (measured by the caller) replace the estimates,
+ * offsets accumulate from those heights, and the mounted window is the rows the pixel
+ * budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
+ * is absent, zero, negative or NaN reads as no measurement and takes the estimate.
+ * @param {string} rows_json
+ * @param {number} scroll_top
+ * @param {number} viewport_height
+ * @param {string} heights_json
+ * @param {number} overscan_px
+ * @returns {string}
+ */
+export function ops_virtual_window_heights_json(rows_json, scroll_top, viewport_height, heights_json, overscan_px) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(heights_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_virtual_window_heights_json(ptr0, len0, scroll_top, viewport_height, ptr1, len1, overscan_px);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Windowed rendering at a fixed row height: only the visible rows plus overscan are ever
+ * mounted. A non-positive row height falls back to 28 px, as it did.
+ * @param {string} rows_json
+ * @param {number} scroll_top
+ * @param {number} viewport_height
+ * @param {number} row_height
+ * @param {number} overscan
+ * @returns {string}
+ */
+export function ops_virtual_window_json(rows_json, scroll_top, viewport_height, row_height, overscan) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_virtual_window_json(ptr0, len0, scroll_top, viewport_height, row_height, overscan);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
  * the assertion must name it, and it must not already be expired.
  * @param {boolean} holder_ready
