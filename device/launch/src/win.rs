@@ -80,6 +80,7 @@ mod child_job;
 mod cli;
 mod commands;
 mod control;
+mod data;
 mod process;
 mod repair;
 mod service;
@@ -91,6 +92,7 @@ pub use cli::entry;
 use cli::{config_from_args, exit_for, fail};
 use commands::{apply, install_version_mode, migrate_layout_mode};
 use control::{open_installed_service, start_service, stop_service};
+use data::ensure_install_token;
 use process::{stop_console_owner, stop_owner, wait_for_pid_file, CandidateProbe};
 use repair::ensure_repair_task;
 use service::{run_console, run_service_entry, service_main, SupervisorLock};
@@ -132,115 +134,6 @@ windows_service::define_windows_service!(ffi_service_main, service_main);
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 // Install / uninstall
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-// The install token (review I9)
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-/// Harden `<data>` so every file written under it inherits a safe DACL.
-///
-/// On Windows a file's protection is its parent's inheritable ACEs unless someone replaces the child's
-/// DACL. The install token, `identity.key` and `console-token.json` are all credentials written under
-/// `<data>`, so the directory itself is protected with inheritable SYSTEM/Administrators ACEs before
-/// any of them is created (review C1). The read-back inside `protect_dir` is what makes a failure
-/// here a refusal rather than a warning.
-fn protect_data_dir(data: &Path) -> Result<(), String> {
-    fs::create_dir_all(data).map_err(|error| {
-        format!(
-            "cannot create the data directory {}: {error}",
-            data.display()
-        )
-    })?;
-    summrise_winsec::protect_dir(data).map_err(|error| {
-        format!(
-            "cannot protect the data directory {} ({error}); refusing to install under an \
-             unprotected directory",
-            data.display()
-        )
-    })
-}
-
-/// Mint `<data>/token` once and protect it, or leave an existing token exactly alone.
-///
-/// The file is the root of the `Owner` subject. It is 32 CSPRNG bytes as 64 lower-hex characters and
-/// a newline, created with `create_new` so two concurrent installers cannot both mint, and its DACL
-/// is replaced with a protected one that grants full control only to SYSTEM and Administrators. If
-/// anything after creation fails the file is removed, because an install that leaves an unprotected
-/// token behind fails the security model rather than papering over it.
-///
-/// `<data>` is hardened even when the token already exists: the installer is the one place that runs
-/// on every install and upgrade, and the files enrollment writes later must inherit a safe DACL.
-fn ensure_install_token(data: &Path) -> Result<bool, String> {
-    let path = install_token(data);
-    protect_data_dir(data)?;
-    match token_action(path.exists()) {
-        TokenAction::Keep => Ok(false),
-        TokenAction::Create => {
-            let mut bytes = [0u8; TOKEN_BYTES];
-            random_token_bytes(&mut bytes)?;
-            let text = token_text(&bytes);
-            let mut file = match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(file) => file,
-                // Another installer won the race between `exists` and `create_new`: its token is
-                // the install token, and the contract is to leave an existing token alone.
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-                Err(error) => {
-                    return Err(format!("cannot create {}: {error}", path.display()));
-                }
-            };
-            // Protect the empty file before the secret is written, so a crash can at worst leave an
-            // empty protected token (a fail-closed 401), never readable key material under the
-            // directory's inherited DACL.
-            if let Err(error) = summrise_winsec::protect_file(&path) {
-                drop(file);
-                let _ = fs::remove_file(&path);
-                return Err(format!(
-                    "cannot protect {} ({error}); refusing to install an unprotected token",
-                    path.display()
-                ));
-            }
-            if let Err(error) = file
-                .write_all(text.as_bytes())
-                .and_then(|()| file.sync_all())
-            {
-                let _ = fs::remove_file(&path);
-                return Err(format!("cannot write {}: {error}", path.display()));
-            }
-            drop(file);
-            Ok(true)
-        }
-    }
-}
-
-/// 32 bytes from the OS CSPRNG. `BCryptGenRandom` with the system-preferred RNG needs no algorithm
-/// handle and is the documented Win32 primitive for this.
-fn random_token_bytes(bytes: &mut [u8; TOKEN_BYTES]) -> Result<(), String> {
-    use windows_sys::Win32::Security::Cryptography::{
-        BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-    };
-
-    // SAFETY: with BCRYPT_USE_SYSTEM_PREFERRED_RNG the algorithm handle must be NULL (documented),
-    // and `bytes` is a live 32-byte array whose pointer and length match.
-    let status = unsafe {
-        BCryptGenRandom(
-            std::ptr::null_mut(),
-            bytes.as_mut_ptr(),
-            bytes.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "BCryptGenRandom failed (NTSTATUS 0x{status:08x}); refusing to mint a weak token"
-        ))
-    }
-}
 
 /// `--install-service`: give the install a baseline generation, create the service (or point an
 /// existing one at this binary), and configure the SCM failure actions that restart a supervisor
