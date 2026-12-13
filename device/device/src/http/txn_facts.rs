@@ -2,7 +2,7 @@
 //!
 //! [`txn_facts`] joins a working registry record with what the retained audit rows still say about
 //! it, so a transaction whose `txn.begin` row has rotated out is still listed as retained. The
-//! router mounts the handlers that read it; the tail reader and its [`crate::http::AuditTail`]
+//! router mounts the handlers that read it; the tail reader and its [`crate::http::reads::AuditTail`]
 //! stay in [`crate::http`] because activity and journal reads use them too.
 
 use super::*;
