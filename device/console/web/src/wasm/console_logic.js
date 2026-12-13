@@ -2476,6 +2476,80 @@ export function terminal_tool_failure(from_device, delivery, sentence) {
 }
 
 /**
+ * The whole registry merge's primary order: each record once (the first copy a source carries
+ * wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
+ * `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
+ * @param {string} sources_json
+ * @returns {string}
+ */
+export function token_merge_rows_json(sources_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(sources_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.token_merge_rows_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Which endpoint a token belongs to, as `device`, `fleet` or `unknown`.
+ * @param {string} entry_json
+ * @returns {string}
+ */
+export function token_scope_json(entry_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(entry_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.token_scope_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The Scope cell's words: the door, the reach, and the title that keeps each label honest.
+ *
+ * `short_names_json` is the caller's `shortId` spelling per device id (see the seam note
+ * above); `current_device_id` is the sheet's own machine, when there is one.
+ * @param {string} entry_json
+ * @param {string} machines_json
+ * @param {string | null | undefined} current_device_id
+ * @param {string} short_names_json
+ * @returns {string}
+ */
+export function token_scope_label_json(entry_json, machines_json, current_device_id, short_names_json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(entry_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(machines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        var ptr2 = isLikeNone(current_device_id) ? 0 : passStringToWasm0(current_device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(short_names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.token_scope_label_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
  * The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
  * the release JSON and whether the release was read at all (`undefined` vs `null`).
  * @param {string} device_json

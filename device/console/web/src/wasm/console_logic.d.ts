@@ -669,6 +669,26 @@ export function terminal_not_json(text: string, status: number): string;
 export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
 
 /**
+ * The whole registry merge's primary order: each record once (the first copy a source carries
+ * wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
+ * `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
+ */
+export function token_merge_rows_json(sources_json: string): string;
+
+/**
+ * Which endpoint a token belongs to, as `device`, `fleet` or `unknown`.
+ */
+export function token_scope_json(entry_json: string): string;
+
+/**
+ * The Scope cell's words: the door, the reach, and the title that keeps each label honest.
+ *
+ * `short_names_json` is the caller's `shortId` spelling per device id (see the seam note
+ * above); `current_device_id` is the sheet's own machine, when there is one.
+ */
+export function token_scope_label_json(entry_json: string, machines_json: string, current_device_id: string | null | undefined, short_names_json: string): string;
+
+/**
  * The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
  * the release JSON and whether the release was read at all (`undefined` vs `null`).
  */
@@ -830,6 +850,9 @@ export interface InitOutput {
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly token_merge_rows_json: (a: number, b: number) => [number, number];
+    readonly token_scope_json: (a: number, b: number) => [number, number];
+    readonly token_scope_label_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly update_card_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly update_channel_json: (a: number, b: number) => [number, number];
     readonly versions_below_json: (a: number, b: number, c: number, d: number) => number;
