@@ -16,6 +16,7 @@ const workspaceSource = readFileSync(new URL('../device/device/src/panel_workspa
 const workspaceTimelineSource = readFileSync(new URL('../device/device/src/panel_workspace/timeline.rs', import.meta.url), 'utf8');
 const workspaceLiveSource = readFileSync(new URL('../device/device/src/panel_workspace/live.rs', import.meta.url), 'utf8');
 const workspaceActivitySource = readFileSync(new URL('../device/device/src/panel_workspace/activity.rs', import.meta.url), 'utf8');
+const workspaceEmptySource = readFileSync(new URL('../device/device/src/panel_workspace/empty.rs', import.meta.url), 'utf8');
 
 // Drain only finite promise continuations. Timers and HTTP remain manually driven;
 // these tests never use a real clock, browser, service or network.
@@ -299,7 +300,8 @@ const EMPTY_COPY = {
 };
 
 test('device panel owns the closed E1-E7 empty set with exact §6 copy and no eighth key', () => {
-  const renderer = workspaceSource.split('#[cfg(test)]')[0];
+  // The empty-state vocabulary now lives in its own module: read it directly.
+  const renderer = workspaceEmptySource;
   assert.match(renderer, /EMPTY_STATE_KEYS: \[&str; 7\] = \["E1", "E2", "E3", "E4", "E5", "E6", "E7"\]/);
   for (const [key, copy] of Object.entries(EMPTY_COPY)) {
     assert.ok(renderer.includes(`"${key}" => "${copy}"`), `${key} copy must be exact`);
@@ -312,7 +314,7 @@ test('device panel owns the closed E1-E7 empty set with exact §6 copy and no ei
 test('device panel typed cards switch on the closed ten-value ui_card set only', () => {
   for (const kind of ['agent_step', 'browser', 'screenshot', 'terminal', 'file_diff',
     'screen_op', 'file_op', 'release_ci', 'approval', 'decision']) {
-    assert.ok(workspaceSource.includes(`"${kind}"`), `ui_card ${kind} is in the switch`);
+    assert.ok(workspaceEmptySource.includes(`"${kind}"`), `ui_card ${kind} is in the switch`);
   }
   // The activity pane now lives in its own module: read it alongside the parent.
   assert.match([workspaceSource, workspaceActivitySource].join('\n'), /data-ui-card=\(ui_card\(&event\.tool\)\)/,

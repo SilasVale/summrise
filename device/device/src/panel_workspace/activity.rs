@@ -7,9 +7,19 @@ use crate::panel;
 use crate::panel::PanelFacts;
 
 use super::{
-    diff_path_from_args, empty_state, event_status_label, session_kind_attr, session_link_label,
-    session_option_label, ui_card, WorkspaceView,
+    diff_path_from_args, empty_state, session_kind_attr, session_link_label, session_option_label,
+    ui_card, WorkspaceView,
 };
+
+fn event_status_label(status: &str) -> &'static str {
+    match status {
+        "running" => "Working",
+        "ok" => "Done",
+        "failed" => "Failed",
+        "refused" => "Refused",
+        _ => "Unknown",
+    }
+}
 
 /// The left AI activity pane: Session selection, current goal/state, bounded natural-language events
 /// and their evidence. It renders the same projection the JSON endpoint serves.
