@@ -241,7 +241,6 @@ mod tests {
     use summrise_core::grant::{canonical_message, Grant};
 
     use super::*;
-    use crate::ops_console::ingress_row;
 
     const SEED: [u8; 32] = [0x51; 32];
     const NOW: u64 = 1_700_000_000_000;
@@ -729,28 +728,5 @@ mod tests {
             ),
             Ok(Admission::Principal(_))
         ));
-    }
-
-    #[tokio::test]
-    async fn the_ingress_row_is_one_deferred_routing_line() {
-        let dir = crate::test_support::TempDir::new("ops-ingress");
-        let audit = crate::mcp::Audit::new(dir.as_ref());
-        let target = "cd".repeat(32);
-
-        assert!(ingress_row(&audit, &target, "call-77").await);
-
-        let contents =
-            std::fs::read_to_string(dir.join("events.jsonl")).expect("the ingress row is written");
-        let lines: Vec<serde_json::Value> = contents
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
-            .collect();
-        assert_eq!(lines.len(), 1, "one row, no end line: {lines:?}");
-        assert_eq!(lines[0]["event"], "begin");
-        assert_eq!(lines[0]["tool"], "mesh.dial");
-        assert_eq!(lines[0]["decision"], "defer");
-        assert_eq!(lines[0]["transport"], "mesh");
-        assert_eq!(lines[0]["peer"], target);
-        assert_eq!(lines[0]["call"], "call-77");
     }
 }

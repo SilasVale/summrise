@@ -34,47 +34,6 @@ mod admission;
 
 pub(crate) use admission::{authorize_with_principal, Admission, ConsoleAuth, Refusal};
 
-/// Write the one ingress/routing audit row a dialed call leaves at the caller.
-///
-/// It is deliberately a single `begin` line with no end: the caller is not the authorization
-/// point, so there is no decision to close. `decision` is `defer` (never `allow`/`deny`) and the
-/// target's own admission pass writes the call's real begin/end pair. `call` is the shared request
-/// id a reader joins this row to the target's record with, and `target` is the peer the route
-/// names - never a workspace id or a device label.
-pub(crate) async fn ingress_row(audit: &crate::mcp::Audit, target: &str, call: &str) -> bool {
-    let id = audit.next_id();
-    audit
-        .begin_traced(
-            id,
-            crate::http::now_ms(),
-            "mesh.dial",
-            "defer",
-            crate::mcp::Arrival::Mesh,
-            Some(target),
-            None,
-            None,
-            None,
-            Some(call),
-            false,
-        )
-        .await
-}
+mod ingress;
 
-/// One ingress row for a dial this device refused before it opened anything: the closed reason
-/// travels in the row, and no device call was made.
-pub(crate) async fn ingress_refused_row(
-    audit: &crate::mcp::Audit,
-    target: &str,
-    call: &str,
-    reason: &'static str,
-) -> bool {
-    audit
-        .begin_refused(
-            "mesh.dial",
-            reason,
-            crate::mcp::Arrival::Mesh,
-            Some(target),
-            Some(call),
-        )
-        .await
-}
+pub(crate) use ingress::{ingress_refused_row, ingress_row};
