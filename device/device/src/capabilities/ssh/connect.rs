@@ -6,11 +6,10 @@ use std::time::Duration;
 
 use russh::client::Msg;
 use russh::client::{self, Handle};
-use russh::keys::PrivateKeyWithHashAlg;
 
 use super::handler::ObservedKey;
+use super::key;
 use super::known_hosts::KnownHosts;
-use super::load_private_key;
 use super::session::SshSession;
 use super::types::{Auth, SshError};
 use super::ClientHandler;
@@ -65,18 +64,7 @@ pub async fn open(
 
     // Load the key before a socket exists: an unreadable path is a configuration error, not a
     // connection attempt. The error deliberately has no path in it.
-    let private_key = match auth {
-        Auth::Password { .. } => None,
-        Auth::Key { path } => {
-            if !path.is_absolute() {
-                return Err(SshError::Key {
-                    message: "the key path is not absolute".to_owned(),
-                });
-            }
-            let key = load_private_key(path).map_err(|message| SshError::Key { message })?;
-            Some(PrivateKeyWithHashAlg::new(Arc::new(key), None))
-        }
-    };
+    let private_key = key::private_key(auth)?;
 
     let config = Arc::new(client::Config {
         inactivity_timeout: Some(INACTIVITY_TIMEOUT),
@@ -111,39 +99,7 @@ pub async fn open(
         },
     })?;
 
-    match auth {
-        Auth::Password { password } => {
-            let answer = handle
-                .authenticate_password(user, password)
-                .await
-                .map_err(|error| SshError::Authentication {
-                    host: host.to_owned(),
-                    reason: error.to_string(),
-                })?;
-            if !answer.success() {
-                return Err(SshError::Authentication {
-                    host: host.to_owned(),
-                    reason: "the password was rejected".to_owned(),
-                });
-            }
-        }
-        Auth::Key { .. } => {
-            let key = private_key.expect("the key was loaded before the connection");
-            let answer = handle
-                .authenticate_publickey(user, key)
-                .await
-                .map_err(|error| SshError::Authentication {
-                    host: host.to_owned(),
-                    reason: error.to_string(),
-                })?;
-            if !answer.success() {
-                return Err(SshError::Authentication {
-                    host: host.to_owned(),
-                    reason: "the public key was rejected".to_owned(),
-                });
-            }
-        }
-    }
+    key::authenticate(&mut handle, host, user, auth, private_key).await?;
 
     // A completed handshake must have presented a key; without one the key check never ran, and
     // the connection is not something this module can vouch for.
