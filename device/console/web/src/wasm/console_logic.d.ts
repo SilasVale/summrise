@@ -853,6 +853,16 @@ export function terminal_not_json(text: string, status: number): string;
 export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
 
 /**
+ * The record's Token fact: its named token, else the audience `caller` names, else a dash.
+ */
+export function token_fact_json(line_json: string, names_json: string, short_id: string): string;
+
+/**
+ * What to call one token in a cell, a filter or a record.
+ */
+export function token_label_json(id: string, names_json: string, short_id: string): string;
+
+/**
  * The whole registry merge's primary order: each record once (the first copy a source carries
  * wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
  * `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
@@ -871,6 +881,11 @@ export function token_scope_json(entry_json: string): string;
  * above); `current_device_id` is the sheet's own machine, when there is one.
  */
 export function token_scope_label_json(entry_json: string, machines_json: string, current_device_id: string | null | undefined, short_names_json: string): string;
+
+/**
+ * The tools read's three states from its count and flags.
+ */
+export function tools_read_state_json(tool_count: number, loading: boolean, error_is_null: boolean): string;
 
 /**
  * The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
@@ -1063,9 +1078,12 @@ export interface InitOutput {
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly token_fact_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly token_label_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly token_merge_rows_json: (a: number, b: number) => [number, number];
     readonly token_scope_json: (a: number, b: number) => [number, number];
     readonly token_scope_label_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly tools_read_state_json: (a: number, b: number, c: number) => [number, number];
     readonly update_card_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly update_channel_json: (a: number, b: number) => [number, number];
     readonly versions_below_json: (a: number, b: number, c: number, d: number) => number;

@@ -3167,6 +3167,58 @@ export function terminal_tool_failure(from_device, delivery, sentence) {
 }
 
 /**
+ * The record's Token fact: its named token, else the audience `caller` names, else a dash.
+ * @param {string} line_json
+ * @param {string} names_json
+ * @param {string} short_id
+ * @returns {string}
+ */
+export function token_fact_json(line_json, names_json, short_id) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(line_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(short_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.token_fact_json(ptr0, len0, ptr1, len1, ptr2, len2);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * What to call one token in a cell, a filter or a record.
+ * @param {string} id
+ * @param {string} names_json
+ * @param {string} short_id
+ * @returns {string}
+ */
+export function token_label_json(id, names_json, short_id) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(short_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.token_label_json(ptr0, len0, ptr1, len1, ptr2, len2);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
  * The whole registry merge's primary order: each record once (the first copy a source carries
  * wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
  * `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
@@ -3237,6 +3289,26 @@ export function token_scope_label_json(entry_json, machines_json, current_device
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * The tools read's three states from its count and flags.
+ * @param {number} tool_count
+ * @param {boolean} loading
+ * @param {boolean} error_is_null
+ * @returns {string}
+ */
+export function tools_read_state_json(tool_count, loading, error_is_null) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.tools_read_state_json(tool_count, loading, error_is_null);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
 }
 
