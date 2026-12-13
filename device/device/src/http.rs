@@ -52,6 +52,7 @@ mod ops;
 mod panel_audit;
 mod panel_browser;
 mod panel_call;
+mod panel_call_error;
 mod panel_facts;
 mod panel_files;
 mod panel_reads;
@@ -69,6 +70,7 @@ use journal_read::journal_read_api;
 use ops::{ops_frame, ops_frames_ws};
 pub(crate) use panel_audit::panel_call_end;
 use panel_call::panel_call_begin;
+use panel_call_error::PanelCallError;
 use panel_facts::panel_facts;
 use panel_reads::{panel_ops_api, panel_workspace_api};
 use panel_run::{panel_run, panel_session_end, panel_txns};
@@ -819,54 +821,6 @@ impl Drop for PanelCall<'_> {
                 None => Some("the panel request was cancelled before its outcome was known"),
             };
             let _ = self.release(reason);
-        }
-    }
-}
-
-enum PanelCallError {
-    SessionMissing(String),
-    Txn(summrise_core::TxnError),
-    AuditUnwritable,
-}
-
-impl PanelCallError {
-    fn code(&self) -> &'static str {
-        use summrise_core::TxnError;
-        match self {
-            Self::SessionMissing(_) => "unknown_session",
-            Self::AuditUnwritable => "audit_unwritable",
-            Self::Txn(error) => match error {
-                TxnError::Unknown => "txn_unknown",
-                TxnError::Ended => "txn_ended",
-                TxnError::NotAuthor => "txn_not_author",
-                TxnError::AlreadyOpen => "txn_already_open",
-                TxnError::SessionRequired => "session_required",
-                TxnError::SessionMismatch => "txn_session_mismatch",
-                TxnError::ScopeMismatch => "txn_scope_mismatch",
-                TxnError::TooManyOpen => "too_many_txns",
-                TxnError::TooManyText => "arguments",
-            },
-        }
-    }
-
-    fn response(self) -> Response {
-        let code = self.code();
-        match self {
-            Self::AuditUnwritable => panel_not_audited(),
-            Self::SessionMissing(id) => error_response(
-                StatusCode::BAD_REQUEST,
-                code,
-                Some(terminal::PtyError::UnknownSession { id }.to_string()),
-            ),
-            Self::Txn(error) => error_response(
-                if error == summrise_core::TxnError::TooManyOpen {
-                    StatusCode::CONFLICT
-                } else {
-                    StatusCode::BAD_REQUEST
-                },
-                code,
-                Some(error.to_string()),
-            ),
         }
     }
 }
