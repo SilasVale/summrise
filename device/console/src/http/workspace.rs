@@ -1194,6 +1194,17 @@ mod tests {
 
     use super::super::middleware::not_found;
     use super::super::session::hash_of;
+    use crate::{Config, Console, OpsPolicy};
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_json::{json, Value};
+    use std::fs;
+    use std::net::Ipv4Addr;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use tower::ServiceExt;
 
     /// The workspace write guard is a role AND a workspace check, driven through the real guard
     /// and the real audit: a member or operator of this workspace and an admin of another are all
@@ -1375,5 +1386,567 @@ mod tests {
             let answer = not_found(Uri::from_static(path)).await;
             assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
         }
+    }
+    const OPERATOR_TOKEN: [u8; 32] = [0x31; 32];
+    const GRANT_SEED: [u8; 32] = [0x32; 32];
+    const START_MS: u64 = 1_000_000;
+    const DEVICE_A_KEY: u8 = 0xa1;
+    const DEVICE_B_KEY: u8 = 0xb2;
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "summrise-console-ws-{}-{unique}-{label}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("the test directory is creatable");
+            Self { path }
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.path.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    struct Fixture {
+        _dir: TempDir,
+        config: Config,
+        console: Console,
+        clock: Arc<AtomicU64>,
+    }
+
+    impl Fixture {
+        fn new(label: &str) -> Self {
+            let dir = TempDir::new(label);
+            let data = dir.join("data");
+            fs::create_dir_all(&data).expect("the data directory is creatable");
+            let token_file = dir.join("operator.token");
+            write_private(&token_file, hex(&OPERATOR_TOKEN));
+            let grant_key_file = dir.join("grant.key");
+            write_private(&grant_key_file, hex(&GRANT_SEED));
+            let config = Config {
+                operator_token_file: token_file,
+                grant_key_file,
+                data,
+                bind: Ipv4Addr::LOCALHOST.into(),
+                port: 0,
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                entry_listener: false,
+                access: None,
+                trusted_proxy: None,
+                ops_policy: OpsPolicy::default(),
+                mesh_broker: None,
+                mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
+                ops_frame_upstream: None,
+                ops_device_token_file: None,
+                ops_frame_device: None,
+            };
+            let clock = Arc::new(AtomicU64::new(START_MS));
+            let console = Self::load(&config, &clock);
+            Self {
+                _dir: dir,
+                config,
+                console,
+                clock,
+            }
+        }
+
+        fn load(config: &Config, clock: &Arc<AtomicU64>) -> Console {
+            let reader = clock.clone();
+            Console::load_with_clock(config, move || reader.load(Ordering::Relaxed))
+                .expect("the fixture console loads")
+        }
+
+        fn reload(&mut self) {
+            self.console = Self::load(&self.config, &self.clock);
+        }
+
+        /// The hex of this console's persisted workspace id — the only identity the test needs, and
+        /// the same form the registries write into their owner fields.
+        fn workspace_hex(&self) -> String {
+            let raw = fs::read_to_string(self._dir.join("data").join("workspace.json"))
+                .expect("the workspace id is persisted");
+            let stored: Value = serde_json::from_str(&raw).expect("valid workspace JSON");
+            stored["id"].as_str().expect("a hex id").to_owned()
+        }
+
+        fn registry_path(&self) -> PathBuf {
+            self._dir.join("data").join("devices.json")
+        }
+
+        /// Insert a device row with an explicit owner and reload, preserving rows already on disk. The
+        /// registry adopts ownerless rows into the local workspace but honours an explicit foreign
+        /// owner — that is the seam a guessed id from another workspace crosses.
+        fn seed_device(&mut self, owner_hex: &str, key: &SigningKey, name: &str) -> String {
+            let device_id = public_hex(key);
+            let row = json!({
+                "id": device_id,
+                "public_key": device_id,
+                "name": name,
+                "registered_at_ms": START_MS,
+                "last_seen_ms": START_MS,
+                "owner": owner_hex,
+            });
+            let mut rows: Vec<Value> = fs::read(self.registry_path())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            rows.retain(|existing| existing["id"] != json!(device_id));
+            rows.push(row);
+            write_private(
+                &self.registry_path(),
+                serde_json::to_string(&rows).expect("the rows serialize"),
+            );
+            self.reload();
+            device_id
+        }
+
+        /// Rewrite every session row's role and reload: the session token stays valid, only the
+        /// authority it carries changes. It writes the same private file the console writes.
+        fn set_session_role(&mut self, role: &str) {
+            let path = self._dir.join("data").join("sessions.json");
+            let mut rows: Vec<Value> =
+                serde_json::from_slice(&fs::read(&path).expect("the session file")).expect("JSON");
+            for row in &mut rows {
+                row["role"] = json!(role);
+            }
+            write_private(
+                &path,
+                serde_json::to_string(&rows).expect("the rows serialize"),
+            );
+            self.reload();
+        }
+
+        fn app(&self) -> axum::Router {
+            self.console.router()
+        }
+
+        fn now_ms(&self) -> u64 {
+            self.clock.load(Ordering::Relaxed)
+        }
+
+        async fn authenticate(&self) -> String {
+            authenticate_on(&self.console).await
+        }
+
+        async fn enroll(&self, session: &str) -> String {
+            let (status, body) =
+                send(self.app(), post_json_bearer("/enroll", session, json!({}))).await;
+            assert_eq!(status, StatusCode::OK, "enroll: {body}");
+            body["code"].as_str().expect("a code").to_owned()
+        }
+
+        /// Register a device end to end in this workspace, returning `(id, channel_token)`.
+        async fn register(&self, key: &SigningKey) -> (String, String) {
+            let session = self.authenticate().await;
+            let code = self.enroll(&session).await;
+            let (status, body) = self.register_with_code(key, &code, self.now_ms()).await;
+            assert_eq!(status, StatusCode::OK, "register: {body}");
+            (
+                body["id"].as_str().expect("an id").to_owned(),
+                body["token"].as_str().expect("a token").to_owned(),
+            )
+        }
+
+        async fn register_with_code(
+            &self,
+            key: &SigningKey,
+            code: &str,
+            ts_ms: u64,
+        ) -> (StatusCode, Value) {
+            let message = format!("register\n{}\n{code}\n{ts_ms}", public_hex(key));
+            let signature = hex(&key.sign(message.as_bytes()).to_bytes());
+            let body = json!({
+                "id": public_hex(key),
+                "public_key": public_hex(key),
+                "code": code,
+                "ts_ms": ts_ms,
+                "signature": signature,
+            });
+            send(self.app(), post_json("/devices", body)).await
+        }
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn write_private(path: &Path, body: String) {
+        fs::write(path, body).expect("the fixture is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .expect("the fixture is private");
+        }
+    }
+
+    fn signing_key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn public_hex(key: &SigningKey) -> String {
+        hex(key.verifying_key().as_bytes())
+    }
+
+    fn get(uri: &str) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .method("GET")
+            .body(Body::empty())
+            .expect("a request")
+    }
+
+    /// The workspace file as it stands on disk: an admin write is only real once it is here.
+    fn stored_workspace(fixture: &Fixture) -> Value {
+        let raw = fs::read_to_string(fixture._dir.join("data").join("workspace.json"))
+            .expect("the workspace is persisted");
+        serde_json::from_str(&raw).expect("valid workspace JSON")
+    }
+
+    /// The authenticated audit lines, newest first, read through the route the page uses: the record
+    /// is a database, not a text file, so the file on disk is not the audit's shape.
+    async fn audit_lines(fixture: &Fixture) -> Vec<Value> {
+        let session = fixture.authenticate().await;
+        let (status, body) = send(fixture.app(), get_bearer("/audit?limit=200", &session)).await;
+        assert_eq!(status, StatusCode::OK, "the audit reads: {body}");
+        body.as_array().cloned().unwrap_or_default()
+    }
+
+    fn get_bearer(uri: &str, token: &str) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .method("GET")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("a request")
+    }
+
+    fn post_json_bearer(uri: &str, session: &str, body: Value) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {session}"))
+            .body(Body::from(body.to_string()))
+            .expect("a request")
+    }
+
+    fn post_json(uri: &str, body: Value) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("a request")
+    }
+
+    async fn authenticate_on(console: &Console) -> String {
+        let body = json!({ "token": hex(&OPERATOR_TOKEN) });
+        let request = Request::builder()
+            .uri("/auth")
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("a request");
+        let response = console
+            .router()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::OK, "the operator signs in");
+        let (_, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 64 * 1024).await.expect("a body");
+        let answer: Value = serde_json::from_slice(&bytes).expect("JSON");
+        answer["token"]
+            .as_str()
+            .expect("a session token")
+            .to_owned()
+    }
+
+    async fn send(app: axum::Router, request: Request<Body>) -> (StatusCode, Value) {
+        let response = app.oneshot(request).await.expect("the router answers");
+        let status = response.status();
+        let (_, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+            .await
+            .expect("a bounded body");
+        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, value)
+    }
+
+    /// B's owner hex is a fixed, well-formed id: it need not be minted by a running B console to be a
+    /// foreign owner in A's registry.
+    fn workspace_b_hex() -> String {
+        "bb".repeat(16)
+    }
+
+    #[tokio::test]
+    async fn the_workspace_read_answers_the_profile_principals_and_grants() {
+        let fixture = Fixture::new("policy-read");
+        let session = fixture.authenticate().await;
+        let (status, body) = send(fixture.app(), get_bearer("/workspace", &session)).await;
+        assert_eq!(status, StatusCode::OK, "the member reads: {body}");
+        // One principal is the single-owner default, so the profile in force is open with no grants.
+        assert_eq!(body["policy"], json!("open"));
+        assert_eq!(body["principals"], json!(1));
+        assert_eq!(body["granted"], json!([]));
+        assert_eq!(body["id"], json!(fixture.workspace_hex()));
+    }
+
+    #[tokio::test]
+    async fn only_a_session_reaches_the_workspace_routes_never_a_device_token() {
+        let fixture = Fixture::new("policy-no-token");
+        let (_, channel_token) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+
+        // A device token is not a workspace credential: it never widens what it may reach.
+        let (status, body) = send(fixture.app(), get_bearer("/workspace", &channel_token)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "a device token reads nothing"
+        );
+        assert_eq!(body["error"], json!("unauthorized"));
+
+        let (status, body) = send(fixture.app(), get("/workspace")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "no session, no read");
+        assert_eq!(body["error"], json!("unauthorized"));
+    }
+
+    #[tokio::test]
+    async fn an_admin_sets_the_policy_and_the_change_is_persisted_and_audited() {
+        let mut fixture = Fixture::new("policy-set");
+        let session = fixture.authenticate().await;
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin sets: {body}");
+        assert_eq!(body["policy"], json!("strict"));
+        assert_eq!(stored_workspace(&fixture)["policy"], json!("strict"));
+
+        // The new profile survives a reload and is what the read answers afterwards.
+        fixture.reload();
+        let session = fixture.authenticate().await;
+        let (_, body) = send(fixture.app(), get_bearer("/workspace", &session)).await;
+        assert_eq!(body["policy"], json!("strict"));
+
+        let row = audit_lines(&fixture)
+            .await
+            .into_iter()
+            .rev()
+            .find(|row| row["kind"] == json!("workspace.policy"))
+            .expect("the change is audited");
+        assert_eq!(row["actor"], json!("session"));
+        assert_eq!(
+            row["detail"],
+            json!("workspace_policy open -> strict; grants=0")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_operator_session_calls_a_service_but_cannot_administer() {
+        let mut fixture = Fixture::new("operator-role");
+        let session = fixture.authenticate().await;
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+
+        // The same session, demoted: the token on disk is unchanged, only its role is.
+        fixture.set_session_role("operator");
+
+        for (path, body) in [
+            ("/workspace/policy", json!({ "policy": "strict" })),
+            (
+                "/tokens",
+                json!({
+                    "name": "an-operator-token",
+                    "device_id": device_id,
+                    "tools": ["files.read"],
+                    "allow_destructive": false,
+                }),
+            ),
+        ] {
+            let (status, refusal) = send(fixture.app(), post_json_bearer(path, &session, body)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {refusal}");
+            assert_eq!(
+                refusal["error"],
+                json!("workspace_policy_denied"),
+                "{path}: an operator does not administer"
+            );
+        }
+
+        // A service call is the operator's job: asking the console to sign a grant is allowed.
+        let (status, granted) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/grants",
+                &session,
+                json!({ "device_id": device_id, "tools": ["files.read"], "expires_in_s": 60 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "an operator may call: {granted}");
+        assert_eq!(granted["grant"]["device_id"], json!(device_id));
+
+        // A member is below the service rung: the same call is refused and audited.
+        fixture.set_session_role("member");
+        let (status, refusal) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/grants",
+                &session,
+                json!({ "device_id": device_id, "tools": ["files.read"], "expires_in_s": 60 }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "a member may not call: {refusal}"
+        );
+        assert_eq!(refusal["error"], json!("operator_required"));
+    }
+
+    #[tokio::test]
+    async fn an_invalid_policy_is_refused_audited_and_changes_nothing() {
+        let fixture = Fixture::new("policy-invalid");
+        let session = fixture.authenticate().await;
+        for bad in ["STRICT", "closed", ""] {
+            let (status, body) = send(
+                fixture.app(),
+                post_json_bearer("/workspace/policy", &session, json!({ "policy": bad })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
+            assert_eq!(body["error"], json!("invalid_policy"), "{bad:?}");
+        }
+        assert!(
+            stored_workspace(&fixture).get("policy").is_none(),
+            "nothing set"
+        );
+        let refusals = audit_lines(&fixture)
+            .await
+            .into_iter()
+            .filter(|row| row["kind"] == json!("denied") && row["detail"] == json!("invalid_policy"))
+            .count();
+        assert_eq!(refusals, 3, "every refusal is audited");
+    }
+
+    #[tokio::test]
+    async fn a_grant_is_recorded_persisted_and_audited_once() {
+        let fixture = Fixture::new("policy-grant");
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+        for _ in 0..2 {
+            let (status, body) = send(
+                fixture.app(),
+                post_json_bearer(
+                    "/workspace/grants",
+                    &session,
+                    json!({ "device_id": device_id }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+            assert_eq!(body["granted"], json!([device_id]));
+        }
+        assert_eq!(stored_workspace(&fixture)["granted"], json!([device_id]));
+
+        // One row, not one per repeat: the second grant was already recorded.
+        let rows: Vec<Value> = audit_lines(&fixture)
+            .await
+            .into_iter()
+            .filter(|row| row["kind"] == json!("workspace.grant"))
+            .collect();
+        assert_eq!(rows.len(), 1, "the repeat wrote no second row");
+        assert_eq!(rows[0]["device_id"], json!(device_id));
+    }
+
+    #[tokio::test]
+    async fn a_grant_beyond_the_cap_is_refused_and_audited() {
+        let mut fixture = Fixture::new("policy-cap");
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        // Fill the list directly: the cap is a property of the list, and 64 real registrations would
+        // only test the registry. 64 is MAX_WORKSPACE_GRANTS in http.rs.
+        let path = fixture._dir.join("data").join("workspace.json");
+        let mut stored: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("the workspace file"))
+                .expect("JSON");
+        stored["granted"] = json!((0..64)
+            .map(|index| format!("{index:064x}"))
+            .collect::<Vec<_>>());
+        write_private(&path, serde_json::to_string(&stored).expect("JSON"));
+        fixture.reload();
+
+        let session = fixture.authenticate().await;
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "the cap refuses: {body}");
+        assert_eq!(body["error"], json!("grant_limit_reached"));
+        assert_eq!(
+            stored_workspace(&fixture)["granted"]
+                .as_array()
+                .unwrap()
+                .len(),
+            64
+        );
+        assert!(
+            audit_lines(&fixture)
+                .await
+                .iter()
+                .any(|row| row["kind"] == json!("denied")
+                    && row["detail"] == json!("grant_limit_reached"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_grant_of_a_foreign_or_malformed_device_is_refused_without_content() {
+        let mut fixture = Fixture::new("policy-grant-foreign");
+        let b_id = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+        let session = fixture.authenticate().await;
+
+        // A foreign id is absent from this workspace's registry view, so the read names it no more
+        // than it names an id that exists nowhere: the same 404, no workspace and no device.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer("/workspace/grants", &session, json!({ "device_id": b_id })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "a foreign device: {body}");
+        assert_eq!(body["error"], json!("unknown_device"));
+        assert!(body.get("device").is_none());
+
+        // Anything that is not a canonical 32-byte hex id is refused before a lookup.
+        for bad in ["not-hex", "", &"zz".repeat(32)] {
+            let (status, body) = send(
+                fixture.app(),
+                post_json_bearer("/workspace/grants", &session, json!({ "device_id": bad })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
+            assert_eq!(body["error"], json!("invalid_device_id"), "{bad:?}");
+        }
+        assert!(stored_workspace(&fixture).get("granted").is_none());
     }
 }
