@@ -15,20 +15,23 @@
 
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use russh::client::Msg;
 use russh::client::{self, Handle};
-use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 
 use crate::capabilities::terminal::{PortArg, PtyCreateArgs, SshTarget};
 use crate::mcp::ToolError;
 
+mod handler;
 mod known_hosts;
 mod types;
 
+pub use handler::ClientHandler;
+use handler::ObservedKey;
 pub use known_hosts::KnownHosts;
 pub use types::{Auth, SshError};
 
@@ -66,65 +69,6 @@ fn load_private_key(path: &Path) -> Result<PrivateKey, String> {
     let normalized = text.replace("\r\n", "\n");
     PrivateKey::from_openssh(&normalized)
         .map_err(|_| "the file is not a readable OpenSSH private key".to_owned())
-}
-
-/// What the key exchange observed, so the session can report the fingerprint that was checked.
-#[derive(Clone, Default)]
-struct ObservedKey(Arc<Mutex<Option<String>>>);
-
-impl ObservedKey {
-    fn set(&self, fingerprint: &str) {
-        *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(fingerprint.to_owned());
-    }
-
-    fn take(&self) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-    }
-}
-
-/// The client half of the host-key check: every key the server presents is verified before the
-/// connection can continue.
-pub struct ClientHandler {
-    host: String,
-    port: u16,
-    /// The caller's explicit fingerprint; `None` means the store decides.
-    expected: Option<String>,
-    known_hosts: KnownHosts,
-    observed: ObservedKey,
-}
-
-impl client::Handler for ClientHandler {
-    type Error = SshError;
-
-    async fn check_server_key(
-        &mut self,
-        key: &PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
-        // A certificate is not a pinned key: the store records a bare key fingerprint, and
-        // reading a certificate as its inner key would pin something weaker than the identity the
-        // CA vouched for. Certificate host keys are not a supported feature, so the connection is
-        // refused rather than trusted on an interpretation the pin does not imply.
-        if key.certificate().is_some() {
-            return Err(SshError::Connect {
-                host: self.host.clone(),
-                reason: "the server presented a certificate host key, which this client does not \
-                         accept"
-                    .to_owned(),
-            });
-        }
-        let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
-        self.observed.set(&fingerprint);
-        self.known_hosts.verify(
-            &self.host,
-            self.port,
-            &fingerprint,
-            self.expected.as_deref(),
-        )?;
-        Ok(true)
-    }
 }
 
 /// A remote shell, with the host key that was checked for it.
@@ -855,6 +799,7 @@ mod tests {
 
     use russh::client::Handler as _;
     use russh::keys::ssh_key::LineEnding;
+    use russh::keys::PublicKeyOrCertificate;
 
     use crate::test_support::TempDir;
 
