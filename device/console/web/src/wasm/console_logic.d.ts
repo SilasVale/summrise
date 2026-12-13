@@ -641,6 +641,21 @@ export function session_activity_tone_json(line_json: string): string;
 export function session_activity_write_actor_key_json(line_json: string): string;
 
 /**
+ * The additive request field: `{sinceRev}` once this client has a safe revision to name.
+ */
+export function session_list_args_json(cache_json: string): string;
+
+/**
+ * One list answer interpreted against a cache (or none), as `{cache, refetch}` JSON text.
+ */
+export function session_list_interpret_json(cache_json: string, answer_json: string): string;
+
+/**
+ * Merge one delta answer into a cache, as JSON text, or nothing when it cannot be paired.
+ */
+export function session_merge_delta_json(base_json: string, delta_json: string): string | undefined;
+
+/**
  * Build the session document from the rows JSON text. Answers the `buildSessionSpine`
  * result with rows and groups referenced by index (see `spine_build`).
  */
@@ -903,6 +918,9 @@ export interface InitOutput {
     readonly session_activity_session_of_json: (a: number, b: number) => [number, number];
     readonly session_activity_tone_json: (a: number, b: number) => [number, number];
     readonly session_activity_write_actor_key_json: (a: number, b: number) => [number, number];
+    readonly session_list_args_json: (a: number, b: number) => [number, number];
+    readonly session_list_interpret_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly session_merge_delta_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_spine_build_json: (a: number, b: number) => [number, number];
     readonly session_spine_drift_json: (a: number, b: number) => [number, number];
     readonly session_spine_group_end_json: (a: number, b: number) => [number, number];
