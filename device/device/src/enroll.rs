@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use ed25519_dalek::VerifyingKey;
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value};
 use summrise_protocol::enrollment::{
     Enrollment as WireEnrollment, EnrollmentEnvelope, EnrollmentError,
@@ -39,6 +39,7 @@ use crate::identity;
 
 mod error;
 mod types;
+mod wire;
 
 use types::{CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, TOKEN_FILE, TOTAL_TIMEOUT};
 
@@ -46,35 +47,7 @@ pub(crate) use types::{EnrollInvocation, Enrollment};
 
 pub(crate) use error::{ConsoleRefusal, EnrollError};
 
-/// The registration request the console's `POST /devices` accepts.
-#[derive(Serialize)]
-struct RegisterBody<'a> {
-    id: &'a str,
-    public_key: &'a str,
-    code: &'a str,
-    ts_ms: u64,
-    signature: &'a str,
-}
-
-/// The registration response, of which this mode keeps the id and token.
-#[derive(Deserialize)]
-struct RegisterResponse {
-    id: String,
-    token: String,
-    /// The signed credential, absent in a legacy answer. Kept as a value so the P3-1 dual-read
-    /// type applies all its validation rules (including whole-value refusal of an unknown `v`).
-    #[serde(default)]
-    enrollment: Option<Value>,
-    /// The workspace's mesh broker record, absent when the workspace has none.
-    #[serde(default)]
-    mesh: Option<MeshDelivery>,
-}
-
-/// The console's refusal body: `{"error":"<closed-set code>"}`.
-#[derive(Deserialize)]
-struct ErrorBody {
-    error: String,
-}
+use wire::{ErrorBody, RegisterBody, RegisterResponse};
 
 /// Enrol this device with the console at `invocation.console_url`.
 pub(crate) async fn enroll(invocation: &EnrollInvocation) -> Result<Enrollment, EnrollError> {
