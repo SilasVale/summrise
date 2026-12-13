@@ -5,11 +5,38 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{json, Value};
-use summrise_kiln::{run_preflight, run_projects, DriftStatus, PreflightReport, WorkConfig};
+use summrise_kiln::{
+    run_preflight as kiln_run_preflight, run_projects, CliResult, DriftStatus, PreflightReport,
+    WorkConfig,
+};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Serializes fixture creation against forks.
+///
+/// A thread that forks while another thread has a script open for writing hands
+/// the write descriptor to its child, and that child's `execve` of the script
+/// then fails `ETXTBSY` ("Text file busy") even though the file is complete.
+/// Measured under load on 2026-12-13: a child of this test process held the
+/// write fd of a script another test had just written. The suite is flake-free
+/// single-threaded and failed about one run in ten with six threads, so every
+/// write and every fork here takes this one lock.
+static FORK_LOCK: Mutex<()> = Mutex::new(());
+
+fn fork_guard() -> MutexGuard<'static, ()> {
+    FORK_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// [`kiln_run_preflight`] under the fork lock: the library spawns the script.
+fn run_preflight(config: &WorkConfig, project_id: &str) -> CliResult<PreflightReport> {
+    let _guard = fork_guard();
+    kiln_run_preflight(config, project_id)
+}
 
 struct TempDir(PathBuf);
 
@@ -67,6 +94,7 @@ fn make_config(root: &Path, script: &str, env_file: Option<&str>) -> WorkConfig 
 }
 
 fn script(root: &Path, name: &str, body: &str) {
+    let _guard = fork_guard();
     let path = root.join(name);
     fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     set_mode(&path, 0o755);
@@ -102,6 +130,7 @@ fn run_cli(config: &Path, args: &[&str]) -> Output {
 
 /// Runs the shipped CLI with extra environment variables set in the CLI's own process.
 fn run_cli_with_env(config: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let _guard = fork_guard();
     std::process::Command::new(env!("CARGO_BIN_EXE_kiln"))
         .env("KILN_CONFIG", config)
         .envs(env.iter().copied())
@@ -490,6 +519,7 @@ fn non_utf8_arguments_are_refused_without_panicking() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
+    let _guard = fork_guard();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_kiln"))
         .arg(OsStr::from_bytes(b"\xff"))
         .output()
