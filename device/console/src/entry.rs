@@ -30,8 +30,8 @@ use sha2::{Digest, Sha256};
 use summrise_protocol::principal::{AssertionEnvelope, Audience, Policy, ProofEnvelope, Role};
 use summrise_protocol::{
     EntryCall, EntryCallError, EntryReply, EntryStreamFrame, EntryStreamUp, ResolveRequest,
-    ResolveRequestV1, ServiceName, ServiceRef, UriScheme,
-    ENTRY_OP_EXCHANGE, ENTRY_OP_HTTP_REQUEST, ENTRY_OP_REFRESH, ENTRY_OP_ROUTE_GRANT,
+    ResolveRequestV1, ServiceName, ServiceRef, UriScheme, ENTRY_OP_EXCHANGE, ENTRY_OP_HTTP_REQUEST,
+    ENTRY_OP_REFRESH, ENTRY_OP_ROUTE_GRANT,
 };
 
 use crate::http::AppState;
@@ -612,16 +612,16 @@ fn verify_credential(
 
 #[cfg(test)]
 mod tests {
-    use axum::body::Body;
-    use axum::http::{header, HeaderMap};
-    use summrise_protocol::{StreamKind, MAX_ENTRY_HTTP_REPLY_BYTES};
-    use crate::entry::http_dispatch::{base64_encode, http_header_forwarded};
-    use crate::entry::stream::StreamUpOutcome;
     use super::http_dispatch::{entry_reply_body, http_dispatch, reply_headers};
     use super::stream::frames_stream;
     use super::*;
     use crate::config::{Config, OpsPolicy};
+    use crate::entry::http_dispatch::{base64_encode, http_header_forwarded};
+    use crate::entry::stream::StreamUpOutcome;
     use crate::http::Console;
+    use axum::body::Body;
+    use axum::http::{header, HeaderMap};
+    use summrise_protocol::{StreamKind, MAX_ENTRY_HTTP_REPLY_BYTES};
 
     pub(super) const NOW: u64 = 1_700_000_000_000;
 
