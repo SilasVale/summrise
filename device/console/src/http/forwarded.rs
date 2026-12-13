@@ -9,182 +9,26 @@
 //! decisions. It reaches into the parent read-only for the session cookie's
 //! name, the trusted-proxy identity header and the two env var names.
 
-use axum::http::{header, HeaderMap, HeaderValue};
-
-use crate::auth::SESSION_LIFETIME_MS;
-use crate::config::StartupError;
-use crate::hex;
-
-use super::{Inner, ALLOWED_ORIGINS_ENV, PROXY_IDENTITY_HEADER, SECURE_COOKIE_ENV, SESSION_COOKIE};
-
+mod cookie;
+pub(super) use self::cookie::{
+    clear_session_cookie, parse_secure_cookie, secure_cookie, session_cookie, SecureCookieMode,
+};
+mod csrf;
+pub(super) use self::csrf::{csrf_origin_ok, login_link_cross_site, sign_in_origin_refused};
 mod origin;
 pub(super) use self::origin::parse_allowed_origins;
-use self::origin::{forwarded_https, is_loopback_host, origin_matches};
 
-/// How the session cookie earns its `Secure` attribute (CSRF-1 §8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SecureCookieMode {
-    /// `SUMMRISE_CONSOLE_SECURE_COOKIE=1`: always `Secure`.
-    Always,
-    /// `=0`: never `Secure`, the plaintext-deployment escape hatch. Loading
-    /// this mode warns once at startup.
-    Never,
-    /// Unset: `Secure` by default, except plain-HTTP loopback development.
-    Auto,
-}
+// The inline tests below use these directly; they used to arrive through the production import
+// block, which the cluster split emptied.
+#[cfg(test)]
+use crate::config::StartupError;
+#[cfg(test)]
+use crate::hex;
+#[cfg(test)]
+use crate::http::{ALLOWED_ORIGINS_ENV, SECURE_COOKIE_ENV};
+#[cfg(test)]
+use axum::http::HeaderMap;
 
-/// Parse `SUMMRISE_CONSOLE_SECURE_COOKIE`: unset is automatic, `1`/`0` are
-/// the two forced modes, and anything else fails startup naming the var.
-pub(super) fn parse_secure_cookie(value: Option<String>) -> Result<SecureCookieMode, StartupError> {
-    match value.as_deref().map(str::trim) {
-        None => Ok(SecureCookieMode::Auto),
-        Some("1") => Ok(SecureCookieMode::Always),
-        Some("0") => Ok(SecureCookieMode::Never),
-        Some(other) => Err(StartupError::EnvValue {
-            name: SECURE_COOKIE_ENV,
-            value: other.to_owned(),
-        }),
-    }
-}
-
-/// Whether the session cookie minted or cleared for this request carries
-/// `Secure` (CSRF-1 §8, replacing the old proto-only `secure_request`).
-///
-/// Auto is secure by default — an edge that forgets `x-forwarded-proto`, and
-/// any future direct-TLS deployment, get the attribute — with one exception:
-/// a loopback Host with no HTTPS signal keeps plain-HTTP local development
-/// working. A plaintext LAN deployment therefore fails closed (browsers
-/// refuse the cookie) until the operator sets `SECURE_COOKIE_ENV=0`.
-pub(super) fn secure_cookie(inner: &Inner, headers: &HeaderMap) -> bool {
-    match inner.secure_cookie {
-        SecureCookieMode::Always => true,
-        SecureCookieMode::Never => false,
-        SecureCookieMode::Auto => forwarded_https(headers) || !is_loopback_host(headers),
-    }
-}
-
-/// Whether any ambient credential rides this request (existence only; the
-/// handler still verifies the value): the session cookie in any Cookie
-/// header segment, a configured Access assertion header, or a configured
-/// trusted proxy's identity header.
-fn has_ambient_credential(
-    headers: &HeaderMap,
-    access_configured: bool,
-    trusted_proxy_configured: bool,
-) -> bool {
-    let cookie = headers.get_all(header::COOKIE).iter().any(|value| {
-        value.to_str().is_ok_and(|text| {
-            text.split(';').any(|part| {
-                part.trim()
-                    .strip_prefix(SESSION_COOKIE)
-                    .is_some_and(|rest| rest.starts_with('='))
-            })
-        })
-    });
-    cookie
-        || (access_configured && headers.contains_key(crate::access::ACCESS_HEADER))
-        || (trusted_proxy_configured && headers.contains_key(PROXY_IDENTITY_HEADER))
-}
-
-/// The CSRF-1 predicate, in order: safe methods pass; a verified entry
-/// principal passes (L2 Q5 — the dispatch is itself the authentication); a
-/// Bearer Authorization passes (a browser cross-site request cannot forge
-/// the custom header); with no ambient credential there is nothing to ride,
-/// so the request passes; otherwise the Origin must match, and a missing
-/// or unreadable Origin refuses — deliberately stricter than the device
-/// door, which lets `Sec-Fetch-Site: same-origin` stand in (pack D1).
-///
-/// Pure: no I/O, no locks, no clock. `origin_gate` is its only caller beside
-/// the tests.
-pub(super) fn csrf_origin_ok(
-    method: &axum::http::Method,
-    headers: &HeaderMap,
-    has_entry_principal: bool,
-    allowed: Option<&[String]>,
-    access_configured: bool,
-    trusted_proxy_configured: bool,
-) -> bool {
-    use axum::http::Method;
-    if matches!(
-        *method,
-        Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
-    ) {
-        return true;
-    }
-    if has_entry_principal {
-        return true;
-    }
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split_whitespace()
-                .next()
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
-        });
-    if bearer {
-        return true;
-    }
-    if !has_ambient_credential(headers, access_configured, trusted_proxy_configured) {
-        return true;
-    }
-    origin_matches(headers, allowed)
-}
-
-/// CSRF-1 phase 2 for the credential-bearing sign-ins (`/auth`, `/join`):
-/// an Origin present must match the expected set; absent that, a
-/// `Sec-Fetch-Site` present must say `same-origin` (`none` does not pass —
-/// these are fetch POSTs, not navigations); with neither marker the caller
-/// is not a browser riding ambient authority and the credential in the body
-/// decides, as today (the entry exchange arrives exactly this way).
-pub(super) fn sign_in_origin_refused(headers: &HeaderMap, allowed: Option<&[String]>) -> bool {
-    if headers.contains_key(header::ORIGIN) {
-        return !origin_matches(headers, allowed);
-    }
-    if let Some(site) = headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-    {
-        return !site.trim().eq_ignore_ascii_case("same-origin");
-    }
-    false
-}
-
-/// CSRF-1 phase 2 for `GET /next?code=…`: only a top-level navigation
-/// (`none`, `same-origin`, or no marker) may redeem the code. A cross-site
-/// or same-site fetch marker refuses before the code is spent.
-pub(super) fn login_link_cross_site(headers: &HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.trim().eq_ignore_ascii_case("cross-site")
-                || value.trim().eq_ignore_ascii_case("same-site")
-        })
-}
-
-pub(super) fn session_cookie(token: &[u8; 32], secure: bool) -> HeaderValue {
-    let mut cookie = format!(
-        "{SESSION_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
-        hex::encode(token),
-        SESSION_LIFETIME_MS / 1000
-    );
-    if secure {
-        cookie.push_str("; Secure");
-    }
-    HeaderValue::from_str(&cookie).expect("a valid Set-Cookie")
-}
-
-/// The clear mirrors [`session_cookie`]'s attributes, `Secure` included: a clear that drops them is
-/// a different cookie in every browser that checks.
-pub(super) fn clear_session_cookie(secure: bool) -> HeaderValue {
-    let mut cookie = format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
-    if secure {
-        cookie.push_str("; Secure");
-    }
-    HeaderValue::from_str(&cookie).expect("a valid Set-Cookie")
-}
 #[cfg(test)]
 mod tests {
     use super::*;
