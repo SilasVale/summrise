@@ -146,6 +146,32 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_never_sees_another_workspaces_rows() {
+        let mut directory = ServiceDirectory::new();
+        directory
+            .register(&ws(), "dev1", &names(&["terminal"]))
+            .expect("under the caps");
+
+        // The same device id in another workspace is a different row, and it is empty.
+        assert!(labelled(&directory, &other_ws(), "dev1").is_empty());
+        assert_eq!(
+            directory.resolve(&other_ws(), "dev1", &name("terminal")),
+            None
+        );
+        assert!(directory.holders(&other_ws(), &name("terminal")).is_empty());
+        assert!(!directory.remove(&other_ws(), "dev1"), "no foreign row");
+        assert_eq!(labelled(&directory, &ws(), "dev1"), ["terminal"]);
+
+        // Two workspaces may hold the same device id and the same name independently.
+        directory
+            .register(&other_ws(), "dev1", &names(&["terminal"]))
+            .expect("under the caps");
+        assert_eq!(directory.total, 2, "one name per workspace, counted twice");
+        assert!(directory.remove(&other_ws(), "dev1"));
+        assert_eq!(labelled(&directory, &ws(), "dev1"), ["terminal"]);
+    }
+
+    #[test]
     fn rows_in_the_owner_workspace_that_hold_are_kept_in_order() {
         let rows = [
             ("ws1", "dev2", true),

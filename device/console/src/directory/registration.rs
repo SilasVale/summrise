@@ -158,6 +158,23 @@ mod tests {
     }
 
     #[test]
+    fn register_then_list_and_resolve() {
+        let mut directory = ServiceDirectory::new();
+        directory
+            .register(&ws(), "dev1", &names(&["terminal", "files"]))
+            .expect("under the caps");
+
+        assert_eq!(labelled(&directory, &ws(), "dev1"), ["files", "terminal"]);
+        assert_eq!(
+            directory
+                .resolve(&ws(), "dev1", &name("terminal"))
+                .map(ServiceName::as_str),
+            Some("terminal")
+        );
+        assert_eq!(directory.total, 2);
+    }
+
+    #[test]
     fn duplicate_registration_is_idempotent() {
         let mut directory = ServiceDirectory::new();
         directory

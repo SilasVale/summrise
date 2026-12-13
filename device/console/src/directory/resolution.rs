@@ -69,8 +69,64 @@ impl ServiceDirectory {
 
 #[cfg(test)]
 mod tests {
-    use super::admitted_resolution;
-    use crate::directory::D2dResolution;
+    use super::super::ServiceDirectory;
+    use super::{admitted_resolution, D2dResolution};
+    use crate::workspace::{Workspace, WorkspaceId};
+    use summrise_protocol::ServiceName;
+
+    fn name(value: &str) -> ServiceName {
+        ServiceName::parse(value).expect("test name is valid")
+    }
+
+    fn names(values: &[&str]) -> Vec<ServiceName> {
+        values.iter().map(|value| name(value)).collect()
+    }
+
+    /// Two deterministic, distinct workspaces; the directory never mixes them.
+    fn ws() -> WorkspaceId {
+        Workspace::fixture(1).id
+    }
+
+    fn other_ws() -> WorkspaceId {
+        Workspace::fixture(2).id
+    }
+
+    /// One node-to-node answer: the directory finds the workspace's holders and the admission
+    /// rule (the workspace's own decision) keeps at most the ones a caller may reach. Nothing
+    /// unadmitted is ever returned - a no-share answer is the same empty answer as an unknown
+    /// name, never a distinct "it exists but you may not".
+    #[test]
+    fn only_an_admitted_holder_resolves_and_an_unadmitted_one_stays_unknown() {
+        let mut directory = ServiceDirectory::new();
+        directory
+            .register(&ws(), "dev-b", &names(&["files.read"]))
+            .expect("under the caps");
+        directory
+            .register(&ws(), "dev-c", &names(&["files.read"]))
+            .expect("under the caps");
+
+        // No admission rule: the holders exist but none is reachable.
+        assert_eq!(
+            directory.resolve_admitted(&ws(), &name("files.read"), |_| false),
+            D2dResolution::Unknown
+        );
+        // Exactly one admitted: that one, and never the other.
+        assert_eq!(
+            directory.resolve_admitted(&ws(), &name("files.read"), |id| id == "dev-c"),
+            D2dResolution::Resolved("dev-c".to_owned())
+        );
+        // Both admitted: a count, never a guess between them.
+        assert_eq!(
+            directory.resolve_admitted(&ws(), &name("files.read"), |_| true),
+            D2dResolution::Ambiguous(2)
+        );
+        // A name registered only in another workspace is not a candidate here at all.
+        assert_eq!(
+            directory.resolve_admitted(&other_ws(), &name("files.read"), |_| true),
+            D2dResolution::Unknown,
+            "another workspace's rows are never this target's holders"
+        );
+    }
 
     #[test]
     fn no_holders_is_unknown() {
