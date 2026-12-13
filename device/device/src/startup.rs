@@ -345,8 +345,6 @@ pub(super) fn ensure_state(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     /// A source-reading test on purpose: the wiring lives in `run()`, which needs a live Config,
     /// Store and DeviceLock, so a behavioural unit test could only observe it by booting the whole
     /// service. `ignored_tests_have_a_runner.rs` already uses this source-scan style in this crate.

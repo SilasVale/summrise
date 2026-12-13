@@ -33,6 +33,8 @@
 # Down move (2026-12-13, the device main.rs split lane): the startup assembly (run, the
 # startup error, the files root and the state document) moved to main/startup.rs, leaving
 # main.rs at 1275 measured production lines; cap 1600 -> 1280 (ceil10).
+# Then the stage mode moved to stage.rs in the same lane, leaving main.rs at 1037 measured
+# production lines; cap 1280 -> 1040 (ceil10).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8630
@@ -41,7 +43,7 @@ device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
 device/device/src/capabilities/runs.rs 1870
-device/device/src/main.rs 1280
+device/device/src/main.rs 1040
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 1580
 device/device/src/update.rs 1510
