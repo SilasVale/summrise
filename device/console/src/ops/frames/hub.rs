@@ -616,7 +616,8 @@ impl FeedRegistry {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{message, signing, test_feed};
-    use super::super::{e6_message, FeedError, FEED_BYTE_BUDGET, MESSAGE_CEILING_BYTES};
+    use super::super::wire::e6_message;
+    use super::super::{FeedError, FEED_BYTE_BUDGET, MESSAGE_CEILING_BYTES};
     use super::*;
 
     #[test]

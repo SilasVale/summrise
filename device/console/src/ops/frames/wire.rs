@@ -173,6 +173,21 @@ pub(crate) fn malformed_gap(rejection: &FrameRejection) -> Value {
     json!({ "gap": { "reason": "relay_rejected", "detail": rejection.code() } })
 }
 
+/// The E6 empty state relayed verbatim from the device. The UI swaps the viewport for an install
+/// hint; there is no button that can be pressed to no effect.
+pub(crate) fn e6_message() -> Value {
+    json!({
+        "empty_state": {
+            "code": "E6-no-managed-chrome",
+            "key": "E6",
+            "detail": "No managed Chrome pack on this machine. Install the pack to see a live viewport.",
+            "remedy": "How to install",
+        },
+        "transport": "none",
+        "label": "no managed Chrome pack",
+    })
+}
+
 /// A polled tier must say so in the label; the UI never labels a 1.5 s poll as live.
 pub(crate) fn is_live_label(label: &str) -> bool {
     !label.starts_with("polled, not live")
@@ -225,7 +240,7 @@ pub(super) fn bounded_upstream(text: &str) -> Result<Value, FrameRejection> {
 #[cfg(test)]
 mod tests {
     use super::super::tests::message;
-    use super::super::{e6_message, FRAMES_PATH};
+    use super::super::FRAMES_PATH;
     use super::*;
 
     #[test]
