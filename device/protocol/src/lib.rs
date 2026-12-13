@@ -29,6 +29,8 @@ pub mod principal;
 
 pub mod route;
 
+pub mod subkey;
+
 pub mod revocations;
 
 pub use enrollment::{
@@ -50,6 +52,8 @@ pub use route::{
     CandidateKind, RouteCandidate, RouteError, RouteGrantEnvelope, RouteGrantV1,
     MAX_ROUTE_CANDIDATES, MAX_ROUTE_TTL_MS, ROUTE_VERSION,
 };
+
+pub use subkey::{sign_subkey, SubkeyCertificate, SubkeyError, MAX_SUBKEY_CERT_AGE_MS};
 
 pub use revocations::{
     PeerRevocationsV1, RevocationsError, MAX_REVOKED_PEERS, REVOCATIONS_VERSION,
