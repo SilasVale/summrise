@@ -32,16 +32,16 @@
 # - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
 # - http.rs: 4860 -> 3850 -> 3460 -> 3180 -> 2880 -> 2730 -> 2580 -> 2430 ->
 #   2280 -> 2140 -> 2040 -> 1940 -> 1810 -> 1740 -> 1660 -> 1590 -> 1530 ->
-#   1350 on 2026-12-13, after the panel files, panel browser, router, panel
-#   terminal, panel txn, app state, panel run, panel call, txn facts, ops,
+#   1350 -> 1300 on 2026-12-13, after the panel files, panel browser, router,
+#   panel terminal, panel txn, app state, panel run, panel call, txn facts, ops,
 #   panel audit, panel reads, serve, activity, journal read, tail reader, panel
-#   facts and enrollment splits (measured 3843, 3452, 3178, 2878, 2723, 2576,
-#   2429, 2280, 2135, 2035, 1937, 1802, 1733, 1654, 1581, 1523 then 1347
-#   production lines, rounded up to 10 above).
+#   facts, enrollment and session projection splits (measured 3843, 3452, 3178,
+#   2878, 2723, 2576, 2429, 2280, 2135, 2035, 1937, 1802, 1733, 1654, 1581, 1523,
+#   1347 then 1300 production lines, rounded up to 10 above).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8630
-device/device/src/http.rs 1350
+device/device/src/http.rs 1300
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
