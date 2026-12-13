@@ -45,7 +45,7 @@ impl ChannelRegistry {
         workspace: &WorkspaceId,
     ) -> Result<(u64, mpsc::Receiver<Value>, Reply), StreamDenied> {
         {
-            let mut owners = lock(&self.owners);
+            let mut owners = lock(&self.state.owners);
             if let Some(owner) = owners.get(device_id) {
                 if *owner != *workspace {
                     return Err(StreamDenied::WorkspaceDenied(WS_STREAM_DENIED));
@@ -64,9 +64,9 @@ impl ChannelRegistry {
             .ok_or(StreamDenied::Request(RequestError::Offline))?;
         // The sink exists before the frame is sent: a device may push before the ack is read.
         let (sink, stream) = mpsc::channel::<Value>(CHANNEL_CAPACITY);
-        lock(&self.streams).insert(id, sink);
+        lock(&self.state.streams).insert(id, sink);
         let guard = StreamSubscription {
-            streams: &self.streams,
+            streams: &self.state.streams,
             id,
             armed: true,
         };
@@ -113,8 +113,8 @@ impl ChannelRegistry {
     /// It is deliberately not awaited: a closed tab must not wait on a device, and the frames that
     /// race the unsubscribe find no sink and are dropped.
     pub(crate) fn unsubscribe(&self, device_id: &str, sub: u64) {
-        lock(&self.streams).remove(&sub);
-        let outbound = lock(&self.live)
+        lock(&self.state.streams).remove(&sub);
+        let outbound = lock(&self.state.live)
             .get(device_id)
             .map(|live| live.outbound.clone());
         let Some(outbound) = outbound else {
