@@ -53,6 +53,7 @@ mod guards;
 mod inbound;
 mod lifecycle;
 mod reads;
+mod registry;
 mod request;
 mod serve;
 mod state;
@@ -64,9 +65,13 @@ mod types;
 use control::{ControlDelivery, RevocationDelivery};
 use inbound::query_target;
 pub use state::RetryNote;
-use state::{mint_trace_prefix, system_now_ms, Announced, ChannelState, Live};
+use state::{Announced, ChannelState};
 use types::{Answer, OpenChannel, Outbound, Pending};
 pub(crate) use types::{Answered, PumpItem, Reply, RequestError};
+pub(crate) use types::{
+    EntryIngress, StreamDenied, StreamRegistration, CHANNEL_CAPACITY, MAX_IN_FLIGHT_PER_DEVICE,
+    RECONNECT_WAIT, REPLY_TIMEOUT, SEND_TIMEOUT,
+};
 
 /// What authorizes one request on the wire: the legacy signed grant, the console's permanent token
 /// scope, or the C1 portable principal credential. The device accepts all three
@@ -124,55 +129,6 @@ pub(crate) use presence::{PresenceRow, MAX_PRESENCE_ROWS, PRESENCE_WINDOW};
 // only readers in this module; nothing in the lib build reads it directly.
 #[allow(unused_imports)]
 pub(crate) use presence::DEVICE_REPORT_INTERVAL;
-
-/// How long a request waits for a channel to exist before it is refused as retryable.
-pub(crate) const RECONNECT_WAIT: Duration = Duration::from_secs(2);
-
-/// How many outbound frames may wait for one device's socket.
-pub(crate) const CHANNEL_CAPACITY: usize = 64;
-
-/// What one inbound text frame was: intercepted by the entry door, or left to the answer parser.
-pub(crate) enum EntryIngress {
-    Handled,
-    PassThrough,
-}
-
-/// One open stream's registration on this channel: the feed its upstream frames ask, and the
-/// cursor it opened at.
-///
-/// This map is the N3 same-shape table's passthrough half (ruling C2): this slice only inserts
-/// what the request already validated; the table's implementation and lookups are N3's.
-pub(crate) struct StreamRegistration {
-    pub(crate) feed_key: Option<crate::entry::FeedKey>,
-    /// Read by the N3 registry slice, not here: N2 registers the validated value unchanged.
-    #[allow(dead_code)]
-    pub(crate) cursor: Option<u64>,
-}
-
-/// How many requests may be in flight for one device, counting the wait for a channel.
-pub(crate) const MAX_IN_FLIGHT_PER_DEVICE: usize = 32;
-
-/// How long one socket has to accept a frame before the channel is treated as wedged.
-pub(crate) const SEND_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long a device has to answer a frame the socket accepted.
-///
-/// The console is the operator's proxy, not the device's execution host: a device busy with a PTY or
-/// a slow disk must not hang the operator's request for ever. Thirty seconds is the design's bound on
-/// the proxied call; the answer is a 504 that says the device may still be working.
-pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Why a follow on a device's channel was refused before it could reach the device.
-///
-/// `Copy + Eq` so Task 8 can match it in a handler and map only the workspace arm to
-/// `WS_STREAM_DENIED`; neither arm ever carries an owner id or a frame body.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum StreamDenied {
-    /// The calling workspace does not own the device. The code is the wire code, nothing else.
-    WorkspaceDenied(&'static str),
-    /// The channel could not serve the follow for an existing transport reason.
-    Request(RequestError),
-}
 
 pub(crate) struct ChannelRegistry {
     next_request: AtomicU64,
@@ -236,59 +192,6 @@ pub(crate) struct ChannelRegistry {
 }
 
 impl ChannelRegistry {
-    pub(crate) fn new() -> Self {
-        Self::with_send_timeout(SEND_TIMEOUT)
-    }
-
-    /// The registry with an injected send bound, so a test can observe a wedged socket without
-    /// waiting five seconds.
-    pub(crate) fn with_send_timeout(send_timeout: Duration) -> Self {
-        Self::with_timeouts(send_timeout, REPLY_TIMEOUT)
-    }
-
-    /// The registry with both bounds injected: the socket's accept and the device's answer.
-    pub(crate) fn with_timeouts(send_timeout: Duration, reply_timeout: Duration) -> Self {
-        Self {
-            next_request: AtomicU64::new(0),
-            next_generation: AtomicU64::new(0),
-            state: ChannelState {
-                live: Mutex::new(HashMap::new()),
-                last_frames: Mutex::new(HashMap::new()),
-                owners: Mutex::new(HashMap::new()),
-                streams: Mutex::new(HashMap::new()),
-                event_seqs: Mutex::new(HashMap::new()),
-                device_gaps: Mutex::new(HashMap::new()),
-            },
-            in_flight: Mutex::new(HashMap::new()),
-            peak_queued: AtomicUsize::new(0),
-            announced: Announced {
-                versions: Mutex::new(HashMap::new()),
-                names: Mutex::new(HashMap::new()),
-                hosts: Mutex::new(HashMap::new()),
-                updates: Mutex::new(HashMap::new()),
-                retries: Mutex::new(HashMap::new()),
-                caps: Mutex::new(HashMap::new()),
-                control_features: Mutex::new(HashMap::new()),
-                revocation_features: Mutex::new(HashMap::new()),
-            },
-            control: Mutex::new(ControlDelivery::default()),
-            revocation: Mutex::new(RevocationDelivery::default()),
-            audit: None,
-            now: std::sync::Arc::new(system_now_ms),
-            changed: Notify::new(),
-            send_timeout,
-            reply_timeout,
-            trace_prefix: mint_trace_prefix(),
-            next_trace: AtomicU64::new(0),
-            minted_traces: Mutex::new(VecDeque::new()),
-            directory: Mutex::new(ServiceDirectory::new()),
-            local: WorkspaceId::mint(),
-            entry: Mutex::new(None),
-            entry_stream: Mutex::new(None),
-            entry_stream_up: Mutex::new(None),
-        }
-    }
-
     /// Install the entry dispatch (the router owns it; a later install replaces an earlier one).
     pub(crate) fn set_entry(&self, handler: crate::entry::EntryHandler) {
         *lock(&self.entry) = Some(handler);
@@ -395,24 +298,6 @@ impl ChannelRegistry {
             }
         }));
         EntryIngress::Handled
-    }
-
-    /// Note that a frame arrived on the channel `generation` opened.
-    ///
-    /// Any frame counts — a host report, an answer, a ping — because presence is transport-level:
-    /// the device spoke, whatever it said. The generation is the guard: a replaced socket can still
-    /// deliver a frame while it closes, and that frame must not prove the replacement alive.
-    fn record_frame(&self, device_id: &str, generation: u64) {
-        let at = (self.now)();
-        let mut live = lock(&self.state.live);
-        let Some(channel) = live.get_mut(device_id) else {
-            return;
-        };
-        if channel.generation != generation {
-            return;
-        }
-        channel.last_frame_ms = Some(at);
-        lock(&self.state.last_frames).insert(device_id.to_owned(), at);
     }
 }
 

@@ -150,4 +150,22 @@ impl ChannelRegistry {
             },
         );
     }
+
+    /// Note that a frame arrived on the channel `generation` opened.
+    ///
+    /// Any frame counts — a host report, an answer, a ping — because presence is transport-level:
+    /// the device spoke, whatever it said. The generation is the guard: a replaced socket can still
+    /// deliver a frame while it closes, and that frame must not prove the replacement alive.
+    pub(super) fn record_frame(&self, device_id: &str, generation: u64) {
+        let at = (self.now)();
+        let mut live = lock(&self.state.live);
+        let Some(channel) = live.get_mut(device_id) else {
+            return;
+        };
+        if channel.generation != generation {
+            return;
+        }
+        channel.last_frame_ms = Some(at);
+        lock(&self.state.last_frames).insert(device_id.to_owned(), at);
+    }
 }
