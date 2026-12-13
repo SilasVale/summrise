@@ -1182,3 +1182,198 @@ fn drop_sessions_for(app: &AppState, target: &PrincipalId) {
         eprintln!("summrise-console: the dropped sessions could not be persisted: {error}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::workspace;
+
+    use axum::http::HeaderValue;
+
+    use crate::auth::Session;
+
+    use super::super::middleware::not_found;
+    use super::super::session::hash_of;
+
+    /// The workspace write guard is a role AND a workspace check, driven through the real guard
+    /// and the real audit: a member or operator of this workspace and an admin of another are all
+    /// refused `workspace_policy_denied`, and each refusal is a `denied` audit row.
+    #[tokio::test]
+    async fn a_non_admin_workspace_write_is_refused_and_audited() {
+        let console = super::super::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+
+        assert!(
+            workspace::require_admin(&app, &Principal::admin(here))
+                .await
+                .is_ok(),
+            "this workspace's admin may write"
+        );
+
+        for principal in [
+            Principal::member(here),
+            Principal::operator(here),
+            Principal::admin(Workspace::fixture(0x22).id),
+            Principal::operator(Workspace::fixture(0x22).id),
+        ] {
+            let refusal = workspace::require_admin(&app, &principal)
+                .await
+                .expect_err("only this workspace's admin may write");
+            assert_eq!(refusal.code, "workspace_policy_denied");
+            assert_eq!(refusal.status, StatusCode::FORBIDDEN);
+        }
+
+        let rows = app.audit.newest(4).await;
+        assert_eq!(rows.len(), 4, "one denied row per refusal: {rows:?}");
+        for row in rows {
+            assert_eq!(row["kind"], "denied");
+            assert_eq!(row["detail"], "workspace_policy_denied");
+        }
+    }
+
+    /// The service guard is the lower rung: an operator may call, a member may not, and a foreign
+    /// operator is refused by workspace first. Its refusal is audited like the admin guard's.
+    #[tokio::test]
+    async fn an_operator_calls_services_but_a_member_is_refused_and_audited() {
+        let console = super::super::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+
+        for principal in [Principal::operator(here), Principal::admin(here)] {
+            assert!(
+                workspace::require_operator(&app, &principal).await.is_ok(),
+                "{principal:?} may call"
+            );
+        }
+        for principal in [
+            Principal::member(here),
+            Principal::operator(Workspace::fixture(0x22).id),
+        ] {
+            let refusal = workspace::require_operator(&app, &principal)
+                .await
+                .expect_err("a member and a foreign operator may not call");
+            assert_eq!(refusal.code, "operator_required");
+            assert_eq!(refusal.status, StatusCode::FORBIDDEN);
+        }
+
+        let rows = app.audit.newest(2).await;
+        assert_eq!(rows.len(), 2, "one denied row per refusal: {rows:?}");
+        for row in rows {
+            assert_eq!(row["kind"], "denied");
+            assert_eq!(row["detail"], "operator_required");
+        }
+    }
+
+    /// A token's role claim is its ceiling at the MCP door: a member token is refused with its own
+    /// detail, while operator, admin and legacy (no claim) tokens are admitted as before.
+    #[tokio::test]
+    async fn a_member_token_cannot_call_a_service_but_operator_and_legacy_tokens_can() {
+        use crate::tokens::{Draft, TokenScope};
+
+        let console = super::super::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+        let mint = |role: Option<Role>| {
+            let draft = Draft {
+                name: "door".to_owned(),
+                scope: TokenScope::Device("ab".repeat(32)),
+                tools: vec!["files.read".to_owned()],
+                advertised_tools: std::collections::BTreeSet::new(),
+                allow_destructive: false,
+                expires_in_s: None,
+                grant_epoch: None,
+                role,
+            };
+            lock(&app.tokens)
+                .create_for(draft, |_| true, 1_000, &here)
+                .expect("a token is minted")
+                .1
+        };
+
+        let member = mint(Some(Role::Member));
+        assert!(
+            matches!(
+                live_token(&app, &member),
+                Err(TokenRefusal::Unauthenticated("member_api_token"))
+            ),
+            "a member token may not call a service"
+        );
+
+        for secret in [
+            mint(Some(Role::Operator)),
+            mint(Some(Role::Admin)),
+            mint(None),
+        ] {
+            assert!(
+                live_token(&app, &secret).is_ok(),
+                "an operator, admin or legacy token calls"
+            );
+        }
+    }
+
+    /// A session's stored role is what its verified principal carries: no route can widen it.
+    #[tokio::test]
+    async fn a_session_role_reaches_the_principal() {
+        let console = super::super::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+        let secret = [0x5a; 32];
+        let headers: HeaderMap = [(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", hex::encode(&secret)))
+                .expect("a header value"),
+        )]
+        .into_iter()
+        .collect();
+
+        for role in [Role::Member, Role::Operator, Role::Admin] {
+            {
+                let mut sessions = lock(&app.sessions);
+                sessions.clear();
+                sessions.push(Session {
+                    token_hash: hash_of(&secret),
+                    expires_at_ms: 2_000,
+                    csrf: [0; 32],
+                    workspace: here,
+                    role,
+                    principal: PrincipalId::OWNER,
+                });
+            }
+            assert_eq!(
+                app.operator_from(&headers, None, None)
+                    .expect("a session")
+                    .role,
+                role,
+                "the session's role is the principal's role"
+            );
+        }
+    }
+
+    /// **A TYPED PATH LANDS ON THE PAGE IT NAMES; AN API PATH STAYS A 404** (the hundred-and-forty-fourth list). Measured
+    /// live 2026-11-12: `GET /activity` answered 404 with an empty body, because this console routes in the hash.
+    #[tokio::test]
+    async fn a_typed_path_lands_on_its_page_and_an_api_path_stays_a_404() {
+        use axum::http::{StatusCode, Uri};
+
+        let typed = not_found(Uri::from_static("/activity")).await;
+        assert_eq!(typed.status(), StatusCode::SEE_OTHER);
+        assert_eq!(typed.headers().get("location").unwrap(), "/#activity");
+
+        // A nested destination keeps its whole path; nothing is guessed away.
+        let nested = not_found(Uri::from_static("/device/abc")).await;
+        assert_eq!(nested.headers().get("location").unwrap(), "/#device/abc");
+
+        // The API, the transport and files keep the honest answer.
+        for path in [
+            "/api/nope",
+            "/mcp",
+            "/fleet/x/y",
+            "/files/a.png",
+            "/activity/shot/d/1",
+        ] {
+            let answer = not_found(Uri::from_static(path)).await;
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+}
