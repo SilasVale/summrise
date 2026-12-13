@@ -8,9 +8,6 @@
 //! Optional members are omitted, not sent as `null`: a `null` is a value a reader cannot tell from a
 //! field it has not learned yet.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 pub use summrise_core::grant::GrantEnvelope;
 
 pub mod directory;
@@ -34,11 +31,15 @@ pub use frame::Frame;
 mod entry;
 
 pub use entry::{
-    EntryCall, EntryCallError, ENTRY_CALL_VERSION, ENTRY_OP_EXCHANGE, ENTRY_OP_HTTP_REQUEST,
-    ENTRY_OP_REFRESH, ENTRY_OP_ROUTE_GRANT, ENTRY_OP_STREAM_REQUEST, MAX_ENTRY_BODY_BYTES,
-    MAX_ENTRY_HTTP_BODY_BYTES, MAX_ENTRY_HTTP_REPLY_BYTES, MAX_ENTRY_STREAM_BODY_BYTES,
-    MAX_ENTRY_STREAM_CHUNK_BYTES, MAX_ENTRY_STREAM_UP_BYTES,
+    EntryCall, EntryCallError, EntryReply, ENTRY_CALL_VERSION, ENTRY_OP_EXCHANGE,
+    ENTRY_OP_HTTP_REQUEST, ENTRY_OP_REFRESH, ENTRY_OP_ROUTE_GRANT, ENTRY_OP_STREAM_REQUEST,
+    MAX_ENTRY_BODY_BYTES, MAX_ENTRY_HTTP_BODY_BYTES, MAX_ENTRY_HTTP_REPLY_BYTES,
+    MAX_ENTRY_STREAM_BODY_BYTES, MAX_ENTRY_STREAM_CHUNK_BYTES, MAX_ENTRY_STREAM_UP_BYTES,
 };
+
+mod answer;
+
+pub use answer::{Answer, Body};
 
 mod token_scope;
 
@@ -93,41 +94,6 @@ pub use service::{
     SERVICE_REGISTRATION_VERSION,
 };
 
-/// The control plane's answer to one [`EntryCall`], correlated by the frame id.
-///
-/// On the wire it rides a frame of its own: `{"id": N, "entry_reply": {"v": 1, "ok": true, ...}}`.
-/// A refusal carries a closed code in `body.error` and never the assertion, a credential or a path.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EntryReply {
-    /// The schema version; the same one the call carried.
-    pub v: u8,
-    /// Whether the operation succeeded.
-    pub ok: bool,
-    /// The operation's answer, or `{"error": <closed code>}`.
-    pub body: Value,
-}
-
-impl EntryReply {
-    /// A successful answer.
-    pub fn ok(body: Value) -> Self {
-        Self {
-            v: ENTRY_CALL_VERSION,
-            ok: true,
-            body,
-        }
-    }
-
-    /// A refusal that names one closed code.
-    pub fn refused(code: &str) -> Self {
-        Self {
-            v: ENTRY_CALL_VERSION,
-            ok: false,
-            body: serde_json::json!({ "error": code }),
-        }
-    }
-}
-
 /// Exactly `bytes` ASCII characters from `[0-9a-f]`.
 fn is_lower_hex(value: &str, bytes: usize) -> bool {
     value.len() == bytes
@@ -136,33 +102,10 @@ fn is_lower_hex(value: &str, bytes: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-/// The answer a device sends back for a frame.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Answer {
-    /// The correlation id the frame carried.
-    pub id: u64,
-    /// The machine journal's `seq` for the outcome half, when the device named one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub journal_seq: Option<u64>,
-    /// The JSON-RPC body: exactly one of `result` and `error`.
-    #[serde(flatten)]
-    pub body: Body,
-}
-
-/// The JSON-RPC body of an answer.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Body {
-    /// A successful call's body.
-    Result { result: Value },
-    /// A failed call's body.
-    Error { error: Value },
-}
-
 #[cfg(test)]
 mod entry_tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     #[test]
     fn an_entry_reply_names_one_code_and_never_echoes_a_credential() {

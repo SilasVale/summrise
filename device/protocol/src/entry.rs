@@ -649,3 +649,38 @@ mod tests {
         assert_eq!(over_cap.validate(), Err(EntryCallError::Malformed));
     }
 }
+
+/// The control plane's answer to one [`EntryCall`], correlated by the frame id.
+///
+/// On the wire it rides a frame of its own: `{"id": N, "entry_reply": {"v": 1, "ok": true, ...}}`.
+/// A refusal carries a closed code in `body.error` and never the assertion, a credential or a path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryReply {
+    /// The schema version; the same one the call carried.
+    pub v: u8,
+    /// Whether the operation succeeded.
+    pub ok: bool,
+    /// The operation's answer, or `{"error": <closed code>}`.
+    pub body: Value,
+}
+
+impl EntryReply {
+    /// A successful answer.
+    pub fn ok(body: Value) -> Self {
+        Self {
+            v: ENTRY_CALL_VERSION,
+            ok: true,
+            body,
+        }
+    }
+
+    /// A refusal that names one closed code.
+    pub fn refused(code: &str) -> Self {
+        Self {
+            v: ENTRY_CALL_VERSION,
+            ok: false,
+            body: serde_json::json!({ "error": code }),
+        }
+    }
+}
