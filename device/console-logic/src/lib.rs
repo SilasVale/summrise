@@ -8675,6 +8675,155 @@ pub fn terminal_batcher_after_drain_json(pending: bool, has_buffered: bool) -> b
     pending || has_buffered
 }
 
+// ── Terminal pump pure helpers (terminalStream/Output/Transcript) ────────────────────────────
+//
+// The three pump modules keep their stateful bodies in the shell — EventSource wiring, the
+// per-frame queue, the async read-and-retry — and hand over only their pure decisions: the
+// stream route with its replay offset, the write slicing that never halves a surrogate pair,
+// the two refusal-sentence readings, and the transcript file's fixed assembly. Encoding
+// spellings and the export timestamp stay the seam's, as with the surface links.
+
+/// The route the console serves, with the session encoded into its two path segments and the
+/// replay offset floored and clamped at zero the way `Math.max`/`Math.floor` spelled it.
+#[wasm_bindgen]
+pub fn terminal_stream_path_json(
+    device_id: &str,
+    session_id: &str,
+    encoded_device: Option<String>,
+    encoded_session: Option<String>,
+    from: f64,
+) -> String {
+    let start = ops_js_max(0.0, from.floor());
+    format!(
+        "/terminal/{}/{}/stream?from={}",
+        encoded_device.as_deref().unwrap_or(device_id),
+        encoded_session.as_deref().unwrap_or(session_id),
+        js_number_string(start),
+    )
+}
+
+/// Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
+/// when it would halve a surrogate pair. A non-positive size hands the text back whole, as
+/// before. Sizes are the write-slice budget (or tests' small integers): the old loop could
+/// not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
+/// would-be slice advances one unit instead of hanging — unreachable under that contract.
+#[wasm_bindgen]
+pub fn terminal_split_slices_json(text: &str, size: f64) -> String {
+    if !(size > 0.0) {
+        return to_json_string(&json!([text]));
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let total = units.len() as f64;
+    let mut slices: Vec<Value> = Vec::new();
+    let mut start: usize = 0;
+    while (start as f64) < total {
+        let end_float = (start as f64 + size).min(total);
+        let mut end = end_float.trunc() as usize;
+        if end < units.len() && end > start && (0xdc00..=0xdfff).contains(&units[end]) {
+            end -= 1;
+        }
+        if end == start {
+            end = start + 1;
+        }
+        slices.push(Value::String(String::from_utf16_lossy(&units[start..end])));
+        start = end;
+    }
+    to_json_string(&Value::Array(slices))
+}
+
+/// The ASCII digits at `bytes[index..]`, as (their end index, their text), when there is at
+/// least one — JS `\d` is ASCII only.
+fn terminal_digit_run(bytes: &[u8], index: usize) -> Option<(usize, &str)> {
+    let mut end = index;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == index {
+        return None;
+    }
+    std::str::from_utf8(&bytes[index..end]).ok().map(|digits| (end, digits))
+}
+
+/// The start of the retained output when the sentence is the device's too-old refusal, else
+/// null: the first leftmost match of the fixed refusal wording, its number read as JS read it.
+#[wasm_bindgen]
+pub fn terminal_earliest_cursor_json(sentence: &str) -> Option<f64> {
+    let bytes = sentence.as_bytes();
+    let lead = b"the cursor ";
+    let middle = b" is older than the retained output, which starts at ";
+    let mut search = 0;
+    while search + lead.len() <= bytes.len() {
+        let Some(at) = find_bytes(&bytes[search..], lead) else {
+            return None;
+        };
+        let lead_end = search + at + lead.len();
+        if let Some((digits_end, _)) = terminal_digit_run(bytes, lead_end) {
+            if bytes[digits_end..].starts_with(middle) {
+                if let Some((_, digits)) = terminal_digit_run(bytes, digits_end + middle.len()) {
+                    return digits.parse::<f64>().ok();
+                }
+            }
+        }
+        search += at + 1;
+    }
+    None
+}
+
+/// The session's end when the sentence is the device's past-the-end refusal, else null.
+#[wasm_bindgen]
+pub fn terminal_end_cursor_json(sentence: &str) -> Option<f64> {
+    let bytes = sentence.as_bytes();
+    let lead = b"past the session's end (";
+    let mut search = 0;
+    while search + lead.len() <= bytes.len() {
+        let Some(at) = find_bytes(&bytes[search..], lead) else {
+            return None;
+        };
+        let lead_end = search + at + lead.len();
+        if let Some((digits_end, digits)) = terminal_digit_run(bytes, lead_end) {
+            if bytes.get(digits_end) == Some(&b')') {
+                return digits.parse::<f64>().ok();
+            }
+        }
+        search += at + 1;
+    }
+    None
+}
+
+/// Find a byte needle (all needles here are ASCII, so UTF-8 content cannot false-match).
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+/// The transcript as one file: what was read, from where, and what the ring no longer has.
+/// The export timestamp arrives already spelled by the seam's `Date`; the retained size is
+/// handed over as the MiB figure the shell computed from its own constant.
+#[wasm_bindgen]
+pub fn terminal_transcript_file_json(
+    text: &str,
+    session: &str,
+    exported_iso: &str,
+    from: f64,
+    to: f64,
+    dropped: f64,
+    retained_mib: f64,
+) -> String {
+    let dropped_line = if dropped == 0.0 {
+        "dropped: none — the whole session is retained".to_string()
+    } else {
+        format!(
+            "dropped: {} bytes — older output is no longer retained and cannot be recovered",
+            js_number_string(dropped)
+        )
+    };
+    format!(
+        "Summrise terminal transcript\nsession: {session}\nexported: {exported_iso}\nrange: bytes {}..{} of this session's output\nretained: the machine keeps the newest {} MiB of a session's output\n{dropped_line}\n---\n{text}",
+        js_number_string(from),
+        js_number_string(to),
+        js_number_string(retained_mib),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14082,5 +14231,101 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(terminal_batcher_after_drain_json(false, true), true);
         assert_eq!(terminal_batcher_after_drain_json(true, true), true);
         assert_eq!(terminal_batcher_after_drain_json(false, false), false);
+    }
+
+    #[test]
+    fn terminal_stream_path_encodes_segments_and_clamps_the_offset() {
+        assert_eq!(
+            terminal_stream_path_json("dev/ice", "ses/sion", Some("dev%2Fice".to_string()), Some("ses%2Fsion".to_string()), 4096.9),
+            "/terminal/dev%2Fice/ses%2Fsion/stream?from=4096"
+        );
+        assert_eq!(
+            terminal_stream_path_json("d1", "s1", None, None, -12.5),
+            "/terminal/d1/s1/stream?from=0"
+        );
+        assert_eq!(
+            terminal_stream_path_json("d1", "s1", None, None, 0.0),
+            "/terminal/d1/s1/stream?from=0"
+        );
+        // JS spelled a NaN offset straight into the query; the floor/max chain keeps it NaN.
+        assert_eq!(
+            terminal_stream_path_json("d1", "s1", None, None, f64::NAN),
+            "/terminal/d1/s1/stream?from=NaN"
+        );
+    }
+
+    #[test]
+    fn terminal_split_slices_never_halves_a_surrogate_pair() {
+        let parse = |text: &str, size: f64| -> Vec<String> {
+            serde_json::from_str(&terminal_split_slices_json(text, size)).unwrap()
+        };
+        assert_eq!(parse("", 4.0), Vec::<String>::new());
+        assert_eq!(parse("hello world", 5.0), ["hello", " worl", "d"]);
+        assert_eq!(parse("hello", 0.0), ["hello"]);
+        assert_eq!(parse("hello", -3.0), ["hello"]);
+        // A pair straddling the cut moves the boundary back: "ab😀cd" is 6 UTF-16 units.
+        assert_eq!(parse("ab😀cd", 3.0), ["ab", "😀c", "d"]);
+        assert_eq!(parse("ab😀cd", 4.0), ["ab😀", "cd"]);
+        assert_eq!(parse("😀😀😀", 4.0), ["😀😀", "😀"]);
+        // An exact fit ends cleanly with no trailing empty slice.
+        assert_eq!(parse("abcd", 4.0), ["abcd"]);
+        assert_eq!(parse("abcdefgh", 4.0), ["abcd", "efgh"]);
+    }
+
+    #[test]
+    fn terminal_cursors_read_the_fixed_refusal_sentences() {
+        assert_eq!(
+            terminal_earliest_cursor_json(
+                "terminal.read: the cursor 0 is older than the retained output, which starts at 4096"
+            ),
+            Some(4096.0)
+        );
+        assert_eq!(
+            terminal_earliest_cursor_json(
+                "the cursor 9007199254740991 is older than the retained output, which starts at 0008192"
+            ),
+            Some(8192.0)
+        );
+        for sentence in [
+            "The machine is unreachable: Failed to fetch.",
+            "the cursor is older than the retained output, which starts at 5",
+            "the cursor 7 is older than the retained output, which starts at ",
+            "past the session's end (4096)",
+            "",
+        ] {
+            assert_eq!(terminal_earliest_cursor_json(sentence), None, "{sentence}");
+        }
+        // A failed first wording does not stop the search for a later, whole one.
+        assert_eq!(
+            terminal_earliest_cursor_json(
+                "the cursor x is older than the retained output, which starts at 5; the cursor 1 is older than the retained output, which starts at 77"
+            ),
+            Some(77.0)
+        );
+        assert_eq!(
+            terminal_end_cursor_json("terminal.read: the cursor 9007199254740991 is past the session's end (4096)"),
+            Some(4096.0)
+        );
+        for sentence in [
+            "past the session's end (4096",
+            "past the session's end ()",
+            "past the session's end (many)",
+            "the cursor 0 is older than the retained output, which starts at 4096",
+            "",
+        ] {
+            assert_eq!(terminal_end_cursor_json(sentence), None, "{sentence}");
+        }
+    }
+
+    #[test]
+    fn terminal_transcript_file_assembles_the_fixed_header() {
+        assert_eq!(
+            terminal_transcript_file_json("hello\nworld", "s-1", "2026-12-07T00:59:19.000Z", 0.0, 11.0, 0.0, 1.0),
+            "Summrise terminal transcript\nsession: s-1\nexported: 2026-12-07T00:59:19.000Z\nrange: bytes 0..11 of this session's output\nretained: the machine keeps the newest 1 MiB of a session's output\ndropped: none — the whole session is retained\n---\nhello\nworld"
+        );
+        assert_eq!(
+            terminal_transcript_file_json("", "s-2", "2026-12-07T01:00:00.000Z", 4096.0, 8192.0, 4096.0, 1.0),
+            "Summrise terminal transcript\nsession: s-2\nexported: 2026-12-07T01:00:00.000Z\nrange: bytes 4096..8192 of this session's output\nretained: the machine keeps the newest 1 MiB of a session's output\ndropped: 4096 bytes — older output is no longer retained and cannot be recovered\n---\n"
+        );
     }
 }
