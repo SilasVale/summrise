@@ -41,6 +41,9 @@ import init, {
   token_fact_json,
   token_label_json,
   tools_read_state_json,
+  terminal_rename_decision_json,
+  terminal_tab_label_json,
+  terminal_title_from_input_json,
   ops_virtual_window_heights_json,
   ops_virtual_window_json,
   audit_parse_range_query_json,
@@ -928,6 +931,32 @@ export function tokenFactDecision(
   shortId: string,
 ): string {
   return token_fact_json(JSON.stringify(line), JSON.stringify(names), shortId);
+}
+
+// ── Terminal tab decisions (terminalTabs.ts) ───────────────────────────────────────────────
+//
+// Rust decides what a tab says, what the rename field means and which tabs a rename lands
+// on. The seam hands over only live facts: the tab record, the age spelling the format
+// family computed from the page clock (present exactly when the start is a number), the
+// raw field value, and the tab list's keys. Rename returns match flags only, so the shell
+// applies them to its own tab objects and untouched tabs keep their identity.
+
+/** What a tab says: its name, else kind and seam-spelled age, else kind only. */
+export function terminalTabLabelDecision(
+  tab: { title?: unknown; kind?: unknown; startedAtMs?: unknown },
+  ageSpelling: string | null,
+): string {
+  return terminal_tab_label_json(JSON.stringify(tab), ageSpelling);
+}
+
+/** What the rename field means: trimmed, collapsed, capped — or null for no custom title. */
+export function terminalTitleFromInputDecision(value: string): string | null {
+  return terminal_title_from_input_json(value) ?? null;
+}
+
+/** Which tabs a rename lands on, one match flag per tab, in order. */
+export function terminalRenameDecision(tabs: readonly unknown[], key: string): boolean[] {
+  return json<boolean[]>(terminal_rename_decision_json(JSON.stringify(tabs), key));
 }
 
 /** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
