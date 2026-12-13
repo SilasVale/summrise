@@ -33,32 +33,32 @@ test("offline.html is self-contained: no src/href assets and a locked-down CSP",
   assert.match(policy, /script-src 'unsafe-inline'/);
 });
 
-test("the inline script renders the requested address and page", () => {
+test("the inline script renders the requested address", () => {
   const dom = createDom(OFFLINE, { search: "?address=agent%3A8437&page=panel" });
   dom.runInlineScripts();
   assert.equal(dom.document.getElementById("address").textContent, "agent:8437");
   assert.equal(
     dom.document.getElementById("note").textContent,
-    "Retrying automatically. The panel page opens as soon as the device answers.",
+    "Retrying automatically. The device page opens as soon as the device answers.",
   );
 });
 
-test("the inline script defaults to this machine and the activity page", () => {
+test("the inline script defaults to this machine", () => {
   const dom = createDom(OFFLINE);
   dom.runInlineScripts();
   assert.equal(dom.document.getElementById("address").textContent, "this machine");
   assert.equal(
     dom.document.getElementById("note").textContent,
-    "Retrying automatically. The activity page opens as soon as the device answers.",
+    "Retrying automatically. The device page opens as soon as the device answers.",
   );
 });
 
-test("an unknown page parameter falls back to activity, not to markup", () => {
+test("an unknown page parameter changes no markup", () => {
   const dom = createDom(OFFLINE, { search: "?page=<b>panel</b>" });
   dom.runInlineScripts();
   assert.equal(
     dom.document.getElementById("note").textContent,
-    "Retrying automatically. The activity page opens as soon as the device answers.",
+    "Retrying automatically. The device page opens as soon as the device answers.",
   );
 });
 

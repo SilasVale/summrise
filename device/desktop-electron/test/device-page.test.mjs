@@ -5,9 +5,13 @@ import { isDevicePage } from "../src/device-page.js";
 
 const base = "http://127.0.0.1:18090";
 
-test("the device page predicate admits only /activity and /panel on the agent's own origin", () => {
+test("the device page predicate admits the React local mount on the agent's own origin", () => {
+  assert.equal(isDevicePage(`${base}/console-app`, base), true);
+  assert.equal(isDevicePage(`${base}/console-app#activity`, base), true);
+  assert.equal(isDevicePage(`${base}/console-app/device`, base), true);
+  assert.equal(isDevicePage(`${base}/`, base), true, "the root after the S3 root flip");
+  // One release of transition: the retiring aliases still redirect to the React page.
   assert.equal(isDevicePage(`${base}/activity`, base), true);
-  assert.equal(isDevicePage(`${base}/activity?theme=dark`, base), true);
   assert.equal(isDevicePage(`${base}/panel`, base), true);
 
   for (const url of [
@@ -18,10 +22,11 @@ test("the device page predicate admits only /activity and /panel on the agent's 
     `${base}/desktop/`,
     `${base}/activity/`,
     `${base}/api/activity`,
+    `${base}/console-app-evil`,
     "not a url",
   ]) {
     assert.equal(isDevicePage(url, base), false, url);
   }
 
-  assert.equal(isDevicePage(`${base}/activity`, "not a url"), false, "a malformed base is refused");
+  assert.equal(isDevicePage(`${base}/console-app`, "not a url"), false, "a malformed base is refused");
 });

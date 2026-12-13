@@ -3,7 +3,7 @@
 // launching Electron. `main.ts` maps `action` to the one thing that row does; anything without an
 // action is a label the poll fills in (version, health).
 //
-// TWO SURFACES, TWO WINDOWS: the two device pages (transcript = /activity, panel) and the two panes
+// TWO SURFACES, TWO WINDOWS: the two device surfaces (transcript = React Activity, device page) and the two panes
 // of the thin host window (Browser, Harness). There is no "Open" row: a row that means "focus
 // whatever is already there" is the tray icon's own click, and the terminal is gone with the SPA.
 //
@@ -15,7 +15,7 @@ function trayMenuRows(facts) {
   const health = facts && typeof facts.health === "string" ? facts.health : "";
   const rows = [
     { label: "Open transcript", action: "transcript" },
-    { label: "Open panel", action: "panel" },
+    { label: "Open device page", action: "panel" },
     { label: "Browser", action: "browser" },
     { label: "Harness", action: "harness" },
     // The installed Rust shell, window only: one explicit click, never a boot path. It is a FALLBACK

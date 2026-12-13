@@ -96,10 +96,9 @@
     "use strict";
     var query = new URLSearchParams(location.search);
     var address = query.get("address") || "this machine";
-    var page = query.get("page") === "panel" ? "panel" : "activity";
     document.getElementById("address").textContent = address;
     document.getElementById("note").textContent =
-      "Retrying automatically. The " + page + " page opens as soon as the device answers.";
+      "Retrying automatically. The device page opens as soon as the device answers.";
     document.getElementById("retry").addEventListener("click", function () {
       location.reload();
     });

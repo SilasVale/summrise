@@ -1,12 +1,12 @@
 // Summrise Desktop — the thin Electron host (B2).
 //
 // RUST OWNS THE DEVICE; THIS FILE OWNS WINDOWS, BOUNDS, THE TRAY AND RETRIES. The device pages,
-// data, grouping, counts, tokens and the `/activity`/`/panel` contracts are the Rust shell's. This
+// data, grouping, counts, tokens and the `/console-app` page contract is the Rust shell's. This
 // file is view/host glue only, and it holds no page server, no SPA, no shim and no page translation.
 //
 // TWO WINDOWS, ONE PRIVILEGED FRAME:
-//   * the MAIN window loads a Rust device page (`/activity` by default, `/panel` from the tray "Open
-//     panel" row) or the static `offline.html` when the device does not answer. It has NO preload, so
+//   * the MAIN window loads the device's React local page (`/console-app#activity` by default, the
+//     Device workspace from the tray row) or the static `offline.html` when the device does not answer. It has NO preload, so
 //     a device page — or anything a device page navigates to — cannot reach IPC at all.
 //   * the HOST window (`hostWin`) is hidden at boot and loads `src/host.html`. It is the ONLY frame
 //     with `preload.js`, and it hosts the two native `WebContentsView`s: the browser an AI also
@@ -115,7 +115,8 @@ import { readDevicePort } from "./device-port";
 const START_VISIBLE = process.argv.includes("--show") || process.env.SUMMRISE_START_VISIBLE === "1";
 /** `--browser`/`--harness` open the thin host window on that tab (the tray is hidden by Windows 11 by
  *  default and the deploy needs to photograph the panes). A SECOND instance routes them too. `--panel`
- *  is gone: the default page is `/activity`, and the tray's "Open panel" is the door to `/panel`. */
+ *  is gone: the default page is the React local Activity surface, and the tray's "Open device page"
+ *  is the door to the Device workspace. */
 type DesktopPhase = "waiting" | "running" | "closing" | "quit-ready";
 type StartupIntent = "main" | "browser" | "harness" | "fallback";
 let phase: DesktopPhase = "waiting";
@@ -205,20 +206,22 @@ let hostTab: "browser" | "harness" = "browser";
 /** `ready-to-show` fires once per window; a second open must SHOW, not wait for an event that will
  *  never fire again. */
 let hostReady = false;
-/** The main window's requested device page. The tray's transcript/panel rows set it; the offline
- *  page carries it in its query and the eventual load uses it. */
+/** The main window's requested device surface. The tray's transcript/device rows set it; the
+ *  offline page carries it in its query and the eventual load uses it. */
 type DevicePage = "activity" | "panel";
 let desiredPage: DevicePage = "activity";
 const hostPageFile = path.join(__dirname, "host.html");
 const offlinePageFile = path.join(__dirname, "offline.html");
 const offlinePageName = path.basename(offlinePageFile);
 
-/** The device's operations transcript or panel on the agent's actual origin. */
+/** The device's React local page, on the agent's actual origin: the Activity surface or the
+ *  Device workspace (`desiredPage` names the tray intent, not a path). */
 function devicePageUrl(): string {
-  return new URL(`/${desiredPage}`, agentBase()).toString();
+  const surface = desiredPage === "activity" ? "#activity" : "#device";
+  return new URL(`/console-app${surface}`, agentBase()).toString();
 }
-/** The device's own pages (`/activity`, `/panel`) on the agent's origin — that is, pages this window
- *  may keep. */
+/** The device's own pages (the React local mount, or the retiring aliases) on the agent's origin —
+ *  that is, pages this window may keep. */
 function onDevicePage(url: string): boolean {
   return isBaseOrigin(url) && isDevicePage(url, agentBase());
 }
@@ -815,7 +818,7 @@ if (gotTheLock) {
       loadOfflinePage();
       scheduleRetry();
     };
-    /** The tray's transcript/panel rows: remember the requested page, bring the window forward, and
+    /** The tray's transcript/device rows: remember the requested surface, bring the window forward, and
      *  probe/reload through the one loop. If the offline page is showing and the requested page
      *  CHANGED, reload that page once so its label names the page that will open — otherwise the
      *  operator reads the old page name until the device answers. */

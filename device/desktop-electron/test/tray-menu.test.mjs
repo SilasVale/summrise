@@ -9,7 +9,7 @@ const { fallbackShellPath, launchFallbackShell } = require("../src/fallback-shel
 test("the tray menu carries the two device pages, the two panes, the fallback, the version and the update door", () => {
   const rows = trayMenuRows({ version: "2.0.3", health: "running" });
   const labels = rows.map((row) => row.label).filter(Boolean);
-  for (const label of ["Open transcript", "Open panel", "Browser", "Harness", "Open fallback shell (window only)", "Check for updates…"]) {
+  for (const label of ["Open transcript", "Open device page", "Browser", "Harness", "Open fallback shell (window only)", "Check for updates…"]) {
     assert.ok(labels.includes(label), `${label} missing — labels: ${labels.join(", ")}`);
   }
   // The rows the deleted surfaces used to own are GONE, not merely unused.
