@@ -5,14 +5,17 @@
  *
  * The merge, grouping, empty-key and height-estimate decisions are Rust's (`ops_*` in
  * device/console-logic, via `./logic`); the merge's `localeCompare` id tie-break and the
- * virtualized windowing stay at this seam. `shortId` below is this sheet's own cut and stays.
+ * virtualized windowing are Rust's too, with the merge's `localeCompare` id tie-break the
+ * one seam decision left. `shortId` below is this sheet's own cut and stays.
  */
 import type { OpsEmptyKey, OpsEventView } from "./opsTypes";
 import {
   opsEmptyKeyDecision,
   opsGroupEventsDecision,
   opsMergeEventsDecision,
-  opsRowHeightDecision
+  opsRowHeightDecision,
+  opsVirtualWindowDecision,
+  opsVirtualWindowHeightsDecision
 } from "./logic";
 
 export interface OpsRow {
@@ -76,12 +79,8 @@ export function virtualizeOpsRows(
   rowHeight = 28,
   overscan = 6
 ): OpsVirtualWindow {
-  const safeRow = rowHeight > 0 ? rowHeight : 28;
-  const top = Math.max(0, scrollTop);
-  const start = Math.max(0, Math.floor(top / safeRow) - overscan);
-  const visible = Math.ceil(Math.max(0, viewportHeight) / safeRow) + overscan * 2;
-  const end = Math.min(rows.length, start + visible);
-  return { start, end, total: rows.length, rows: rows.slice(start, end) };
+  const window = opsVirtualWindowDecision(rows, scrollTop, viewportHeight, rowHeight, overscan);
+  return { start: window.start, end: window.end, total: window.total, rows: rows.slice(window.start, window.end) };
 }
 
 export interface OpsEmptyInput {
@@ -119,25 +118,13 @@ export function virtualizeOpsRowsByHeights(
   heights: OpsRowHeights,
   overscanPx = 240
 ): OpsVirtualWindow {
-  const offsets: number[] = [0];
-  for (let i = 0; i < rows.length; i += 1) {
-    const measured = heights[rows[i].key];
-    const height = measured && measured > 0 ? measured : estimateOpsRowHeight(rows[i]);
-    offsets.push(offsets[i] + height);
-  }
-  const total = offsets[rows.length] ?? 0;
-  const top = Math.max(0, scrollTop - overscanPx);
-  const bottom = Math.min(total, scrollTop + Math.max(0, viewportHeight) + overscanPx);
-  let start = 0;
-  while (start < rows.length && offsets[start + 1] <= top) start += 1;
-  let end = start;
-  while (end < rows.length && offsets[end] < bottom) end += 1;
+  const window = opsVirtualWindowHeightsDecision(rows, scrollTop, viewportHeight, heights, overscanPx);
   return {
-    start,
-    end,
-    total: rows.length,
-    rows: rows.slice(start, end),
-    topPx: offsets[start],
-    bottomPx: Math.max(0, total - offsets[end])
+    start: window.start,
+    end: window.end,
+    total: window.total,
+    rows: rows.slice(window.start, window.end),
+    topPx: window.topPx,
+    bottomPx: window.bottomPx
   };
 }

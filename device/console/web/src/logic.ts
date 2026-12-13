@@ -35,6 +35,8 @@ import init, {
   ops_group_events_json,
   ops_merge_events_json,
   ops_row_height_json,
+  ops_virtual_window_heights_json,
+  ops_virtual_window_json,
   audit_parse_range_query_json,
   audit_preset_range_json,
   audit_range_query_json,
@@ -869,6 +871,53 @@ export function opsEmptyKeyDecision(input: unknown): string | null {
 /** A conservative first-paint row height (step cards tall, session headers taller). */
 export function opsRowHeightDecision(row: unknown): number {
   return ops_row_height_json(JSON.stringify(row));
+}
+
+/** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
+export interface OpsVirtualWindowData {
+  start: number;
+  end: number;
+  total: number;
+  topPx?: number;
+  bottomPx?: number;
+}
+
+/** The fixed-height window bounds for a scroll position; the shell slices its own rows. */
+export function opsVirtualWindowDecision(
+  rows: readonly unknown[],
+  scrollTop: number,
+  viewportHeight: number,
+  rowHeight: number,
+  overscan: number,
+): OpsVirtualWindowData {
+  return json<OpsVirtualWindowData>(
+    ops_virtual_window_json(
+      JSON.stringify(rows),
+      scrollTop,
+      viewportHeight,
+      rowHeight,
+      overscan,
+    ),
+  );
+}
+
+/** The variable-height window bounds, with spacers above and below the mounted rows. */
+export function opsVirtualWindowHeightsDecision(
+  rows: readonly unknown[],
+  scrollTop: number,
+  viewportHeight: number,
+  heights: Readonly<Record<string, number | undefined>>,
+  overscanPx: number,
+): OpsVirtualWindowData {
+  return json<OpsVirtualWindowData>(
+    ops_virtual_window_heights_json(
+      JSON.stringify(rows),
+      scrollTop,
+      viewportHeight,
+      JSON.stringify(heights),
+      overscanPx,
+    ),
+  );
 }
 
 /** The one sentence a capped or full list shows. */
