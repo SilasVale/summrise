@@ -9,6 +9,7 @@ use super::*;
 // The declaration's implementation: the device side of `summrise_core::capabilities::memory`.
 // ---------------------------------------------------------------------------------------------
 
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use summrise_core::capabilities::memory::{CAPABILITY, DEFAULT_RESULTS};
 
