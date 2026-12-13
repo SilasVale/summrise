@@ -64,7 +64,7 @@ async fn revoking_an_accepted_subscription_is_disconnected_and_cleans_its_sink()
     let (result, frame) = tokio::join!(subscription, accept_then_revoke(&registry, &mut open));
     assert_eq!(frame["mcp"]["params"]["name"], json!("terminal.read"));
     assert_eq!(result.err().unwrap(), RequestError::Disconnected);
-    assert!(lock(&registry.streams).is_empty());
+    assert!(lock(&registry.state.streams).is_empty());
     assert!(lock(&open.pending).is_empty());
     assert!(lock(&registry.in_flight).is_empty());
 }
@@ -133,7 +133,7 @@ async fn a_b_session_cannot_subscribe_to_as_stream_or_read_its_events() {
         "a refused subscription must write no frame bytes"
     );
     assert!(lock(&registry.in_flight).is_empty());
-    assert!(lock(&registry.streams).is_empty());
+    assert!(lock(&registry.state.streams).is_empty());
 
     // The same calls from A succeed, without reclassifying B's refusal.
     assert!(captures.get_for(&device, &shot, &a.id).is_some());
