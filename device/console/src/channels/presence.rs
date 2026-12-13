@@ -120,7 +120,7 @@ impl ChannelRegistry {
         let window_ms = PRESENCE_WINDOW.as_millis() as u64;
         // The owner map is the registry's device set: it is written at connect from the verified
         // registry row and never from a frame. Sorted so the answer (and the cut) is deterministic.
-        let mut ids: Vec<String> = lock(&self.owners)
+        let mut ids: Vec<String> = lock(&self.state.owners)
             .iter()
             .filter(|(_, owner)| *owner == workspace)
             .map(|(device_id, _)| device_id.clone())
@@ -134,7 +134,7 @@ impl ChannelRegistry {
             // Re-read the owner: a reconnect may have moved the id to another workspace since the
             // candidate list was taken, and then this workspace does not own its channel - so the
             // id is left out of the answer entirely, never listed as this workspace's offline row.
-            if lock(&self.owners).get(&device_id) != Some(workspace) {
+            if lock(&self.state.owners).get(&device_id) != Some(workspace) {
                 continue;
             }
             // The same authority [`Self::online_for`] is: the owner re-read above already left
@@ -144,7 +144,7 @@ impl ChannelRegistry {
             // here. The id is already this workspace's, so the read cannot cross a workspace.
             let services = self.services(workspace, &device_id);
             devices.push(PresenceRow {
-                last_frame_ms: lock(&self.last_frames).get(&device_id).copied(),
+                last_frame_ms: lock(&self.state.last_frames).get(&device_id).copied(),
                 last_left_ms: None,
                 id: device_id,
                 online,
@@ -172,11 +172,13 @@ impl ChannelRegistry {
     pub(super) fn online(&self, device_id: &str) -> bool {
         let now = (self.now)();
         let window_ms = PRESENCE_WINDOW.as_millis() as u64;
-        lock(&self.live).get(device_id).is_some_and(|channel| {
-            channel
-                .last_frame_ms
-                .is_some_and(|at| now.saturating_sub(at) <= window_ms)
-        })
+        lock(&self.state.live)
+            .get(device_id)
+            .is_some_and(|channel| {
+                channel
+                    .last_frame_ms
+                    .is_some_and(|at| now.saturating_sub(at) <= window_ms)
+            })
     }
 
     /// Whether the channel owned by `workspace` sent a frame within [`PRESENCE_WINDOW`].
@@ -186,7 +188,7 @@ impl ChannelRegistry {
     /// reads it exactly like an unknown device. A channel with no recorded owner is the legacy
     /// in-memory case and is adopted into this store's own namespace, the rule [`Self::open`] uses.
     pub(crate) fn online_for(&self, workspace: &WorkspaceId, device_id: &str) -> bool {
-        let owner = *lock(&self.owners)
+        let owner = *lock(&self.state.owners)
             .entry(device_id.to_owned())
             .or_insert(self.local);
         owner == *workspace && self.online(device_id)
