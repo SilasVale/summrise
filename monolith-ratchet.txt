@@ -41,6 +41,9 @@
 # - runs.rs 1390 -> 1330 on 2026-12-13: the history read/write face (list,
 #   get, status, append) moved to capabilities/runs/history.rs; 1330 is the
 #   measured production count at the split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 1330 -> 1053 on 2026-12-13: the two halves of one run (accept,
+#   finish) moved to capabilities/runs/lifecycle.rs; 1053 is the measured
+#   production count at the split's tip (scripts/check-monolith-ratchet.py).
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
 #   (console_line_endings, end_facts, serial_refusals) with production code
@@ -56,7 +59,7 @@ device/device/src/http.rs 4860
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
-device/device/src/capabilities/runs.rs 1330
+device/device/src/capabilities/runs.rs 1053
 device/device/src/main.rs 1600
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 1580
