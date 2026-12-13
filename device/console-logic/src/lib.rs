@@ -8538,6 +8538,56 @@ pub fn terminal_typed_text_json(input: &str) -> Option<String> {
     }
 }
 
+// ── Run honesty decisions (the pure decisions of runHonesty.ts) ──────────────────────────────
+//
+// The one place the console says what a run answer does not prove. Every sentence is fixed
+// copy from the one contract in `device/run-limits/v1.json` (dedupe=durable512,
+// exit=supervisor, worker=typedRefusal at this base) — no command, argument, run id, path,
+// token or output is ever inserted, so no caller can turn a recovery hint into a second
+// output channel or a blind-retry instruction. The TS const tables stay as the parity
+// surface the contract gate reads; the state-to-caveat mapping lives here.
+
+const RUN_LIMIT_ACCEPTED: &str = "The device accepted this run in memory for this boot only; the answer is not exit-durable, and the result is not recorded until you observe a terminal status or a history row.";
+const RUN_LIMIT_UNKNOWN: &str = "The result is not confirmed: it is never a success, a failure, or a zero exit, and no exit code has been verified. Do not run it again to find out; check the run id instead.";
+const RUN_LIMIT_REPLAYED: &str = "A replay names the original run but carries no exit code; it is not a new result and adds no exit fact.";
+const RUN_LIMIT_FINAL_RECORD: &str = "A finished record lives in runs.get on this run id; until you see that row, nothing here is a durable result.";
+const RUN_LIMIT_DEDUPE: &str = "Dedupe is a bounded 512-row digest ledger on the device: after the oldest rows are evicted, a retry can still start a second process with side effects.";
+const RUN_LIMIT_EXIT: &str = "A graceful device stop drains the worker within a bounded deadline and closes an unfinished run as interrupted with no exit code; a forced exit or a deadline overrun can still leave only an interrupted record, never an observed success, and writes already made are not undone.";
+const RUN_LIMIT_WORKER: &str = "If the worker thread cannot be created, the device stops the child and refuses the call; no accepted answer is returned without an owning worker.";
+
+/// The limitation a state still carries, or "" once an observed result needs no caveat.
+#[wasm_bindgen]
+pub fn run_limitation_json(state: &str) -> String {
+    match state {
+        "accepted" => RUN_LIMIT_ACCEPTED.to_string(),
+        "unknown" => RUN_LIMIT_UNKNOWN.to_string(),
+        "no_such_run" => RUN_LIMIT_FINAL_RECORD.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The same limitations at full length, in one stable order: the state's own sentence first
+/// (`unknown` alone adds the replay sentence), then dedupe, exit and worker. Observed
+/// results carry no caveat.
+#[wasm_bindgen]
+pub fn run_limit_detail_json(state: &str) -> String {
+    if state == "succeeded" || state == "failed" {
+        return String::new();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    match state {
+        "accepted" => parts.push(RUN_LIMIT_ACCEPTED),
+        "unknown" => parts.push(RUN_LIMIT_UNKNOWN),
+        "no_such_run" => parts.push(RUN_LIMIT_FINAL_RECORD),
+        _ => {}
+    }
+    if state == "unknown" {
+        parts.push(RUN_LIMIT_REPLAYED);
+    }
+    parts.extend([RUN_LIMIT_DEDUPE, RUN_LIMIT_EXIT, RUN_LIMIT_WORKER]);
+    parts.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13853,5 +13903,42 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(typed(&format!("{esc}Pa\u{7}b{esc}\\")), None);
         // An incomplete SS3 falls back to the generic escape over ESC and `O`.
         assert_eq!(typed(&format!("{esc}O")), None);
+    }
+
+    #[test]
+    fn run_honesty_maps_each_state_to_its_fixed_caveat() {
+        // Short mapping: accepted and unknown are unconfirmed, no_such_run points at the record.
+        assert_eq!(run_limitation_json("accepted"), RUN_LIMIT_ACCEPTED);
+        assert_eq!(run_limitation_json("unknown"), RUN_LIMIT_UNKNOWN);
+        assert_eq!(run_limitation_json("no_such_run"), RUN_LIMIT_FINAL_RECORD);
+        for state in ["running", "succeeded", "failed", "replayed", "", "bogus"] {
+            assert_eq!(run_limitation_json(state), "", "{state}");
+        }
+        // Full detail: terminal results carry nothing.
+        assert_eq!(run_limit_detail_json("succeeded"), "");
+        assert_eq!(run_limit_detail_json("failed"), "");
+        // The state's sentence leads; unknown alone adds the replay sentence.
+        assert_eq!(
+            run_limit_detail_json("accepted"),
+            format!("{RUN_LIMIT_ACCEPTED} {RUN_LIMIT_DEDUPE} {RUN_LIMIT_EXIT} {RUN_LIMIT_WORKER}")
+        );
+        assert_eq!(
+            run_limit_detail_json("unknown"),
+            format!(
+                "{RUN_LIMIT_UNKNOWN} {RUN_LIMIT_REPLAYED} {RUN_LIMIT_DEDUPE} {RUN_LIMIT_EXIT} {RUN_LIMIT_WORKER}"
+            )
+        );
+        assert_eq!(
+            run_limit_detail_json("no_such_run"),
+            format!("{RUN_LIMIT_FINAL_RECORD} {RUN_LIMIT_DEDUPE} {RUN_LIMIT_EXIT} {RUN_LIMIT_WORKER}")
+        );
+        // Every other state gets the three variant sentences and no state sentence.
+        let variants_only = format!("{RUN_LIMIT_DEDUPE} {RUN_LIMIT_EXIT} {RUN_LIMIT_WORKER}");
+        for state in ["running", "replayed", "", "bogus"] {
+            assert_eq!(run_limit_detail_json(state), variants_only, "{state}");
+        }
+        // The unknown detail forbids a blind retry exactly once, and no sentence claims exit 0.
+        assert_eq!(run_limit_detail_json("unknown").matches("run it again").count(), 1);
+        assert!(!run_limit_detail_json("unknown").contains("exit 0"));
     }
 }
