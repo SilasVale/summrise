@@ -276,8 +276,11 @@ python3 -m json.tool "$CFG" >/dev/null && echo "json ok"
 jq -r '[.authority.main_sha,.authority.tag_sha,.source_sha,.authority.draft_target_commitish]|unique|length' "$CFG"   # 1
 ```
 
-The artifact root comes from the mapping receipt; `--artifact-root` overrides it and must agree with
-the receipt. The publication lock is outside the public artifact root by contract.
+The artifact root comes from the mapping receipt; `--artifact-root` supplies it when the receipt
+carries none and must agree with the receipt when the receipt carries one. The publication lock is
+outside the public artifact root by contract: the builder refuses a lock inside the artifact root
+whenever a mapping block is built, and the finalizer re-checks it before the finalize phase takes
+the lock.
 
 The HOLD gate (no `--execute`; never `--skip-authority-precheck`):
 
