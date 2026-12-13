@@ -9,16 +9,17 @@
 //! The door is flag-gated (`SUMMRISE_P5_ENTRY=1`) and the entry's router answer is injected: the
 //! console issues the signed `RouteGrant` (P5-2's `issue_route`), and this module only reads it.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+#[cfg(test)]
 use axum::routing::post;
-use axum::{Json, Router};
-use ed25519_dalek::VerifyingKey;
+use axum::Json;
+#[cfg(test)]
+use axum::Router;
 #[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
@@ -34,107 +35,15 @@ use summrise_protocol::ServiceName;
 use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
 
 mod dial;
+mod door;
 mod facts;
 mod route;
 
 pub(crate) use dial::*;
+pub(crate) use door::*;
 pub(crate) use facts::*;
 pub(crate) use route::*;
 
-/// The documented flag. `1` mounts the browser call door; anything else leaves the public entry
-/// exactly as it was (the page and the identity document only).
-pub(crate) const BROWSER_ENTRY_FLAG: &str = "SUMMRISE_P5_ENTRY";
-
-/// The largest call body the door reads: the mesh's own frame ceiling, so a body the target could
-/// never receive is refused before it is buffered.
-const MAX_CALL_BYTES: usize = 1024 * 1024;
-
-/// The flag's value as one pure decision, so a test never mutates the process environment.
-pub(crate) fn p5_entry_from(value: Option<&str>) -> bool {
-    value == Some("1")
-}
-
-/// Whether the browser entry is on in this process.
-pub(crate) fn enabled() -> bool {
-    p5_entry_from(std::env::var(BROWSER_ENTRY_FLAG).ok().as_deref())
-}
-
-/// Everything one browser call reads. Built by `serve_entry` from the process facts, or by a test.
-pub(crate) struct BrowserEntry {
-    /// The key every assertion and route is verified against (the console grant key).
-    pub root_key: VerifyingKey,
-    /// The pin this call checks against, or `None` to read the boot's pin at request time.
-    ///
-    /// Production passes `None`: the entry door starts before the console channel seeds the pin,
-    /// and a door that captured an absent pin at startup would refuse every call forever. A test
-    /// passes one so the fixture is explicit.
-    pub pin: Option<crate::node::WorkspacePin>,
-    /// This entry node's mesh peer id: the `caller` a route must name.
-    pub peer_id: String,
-    /// The router leg.
-    pub routes: Arc<dyn RouteSource>,
-    /// The dial leg.
-    pub calls: Arc<dyn CallForwarder>,
-    /// The data directory the one ingress row is written to.
-    pub data: PathBuf,
-    /// One-shot holder proofs, so a replayed assertion is refused here too.
-    pub replay: crate::principal::ReplayLog,
-}
-
-/// The browser call door: one bounded POST, and nothing else.
-pub(crate) fn router(entry: Arc<BrowserEntry>) -> Router {
-    Router::new()
-        .route("/entry/mcp", post(call))
-        .layer(DefaultBodyLimit::max(MAX_CALL_BYTES))
-        .with_state(entry)
-}
-
-/// Build the door's state from the process facts, or `None` when the flag is off or a fact is
-/// missing.
-///
-/// Every missing fact is one log line and no door: a half-armed public call door is worse than
-/// none, and the flag-off process stays byte-for-byte what it was.
-pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserEntry>> {
-    if !enabled() {
-        return None;
-    }
-    let root_key = match crate::console::pinned_console_key() {
-        Ok(key) => key,
-        Err(error) => {
-            eprintln!("summrise-device: the browser entry is off: {error}");
-            return None;
-        }
-    };
-    let link = match crate::mesh::MeshLink::from_config(config) {
-        Ok(Some(link)) => link,
-        Ok(None) => {
-            eprintln!("summrise-device: the browser entry is off: no mesh broker is configured");
-            return None;
-        }
-        Err(error) => {
-            eprintln!("summrise-device: the browser entry is off: {error}");
-            return None;
-        }
-    };
-    let peer_id = link.peer_id();
-    Some(Arc::new(BrowserEntry {
-        root_key,
-        pin: None,
-        peer_id,
-        routes: route_source(config),
-        calls: Arc::new(MeshCall {
-            dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(
-                link,
-                crate::revocations::shared(&config.data),
-            )),
-            key: root_key,
-        }),
-        data: config.data.clone(),
-        replay: crate::principal::ReplayLog::new(),
-    }))
-}
-
-/// One refusal answer: a status and a bare code, never a name or a path.
 /// One browser call: verify the assertion offline, ask the router, dial, relay.
 ///
 /// The order is forced: the assertion's holder proof is bound to the target door, so the entry

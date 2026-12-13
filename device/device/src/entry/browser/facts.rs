@@ -15,6 +15,7 @@ use summrise_protocol::{PrincipalCredential, ServiceName};
 
 use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
 
+/// One refusal answer: a status and a bare code, never a name or a path.
 pub(crate) fn refuse(status: StatusCode, code: &'static str) -> Response {
     (status, Json(json!({ "error": code }))).into_response()
 }
