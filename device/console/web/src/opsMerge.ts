@@ -14,6 +14,7 @@ import {
   opsGroupEventsDecision,
   opsMergeEventsDecision,
   opsRowHeightDecision,
+  opsShortIdDecision,
   opsVirtualWindowDecision,
   opsVirtualWindowHeightsDecision
 } from "./logic";
@@ -52,7 +53,7 @@ export function mergeOpsEvents(events: readonly OpsEventView[]): OpsEventView[] 
 
 /** O12: a wire id is not a label. The full id stays in `detail`; the label shows a short form. */
 export function shortId(id: string): string {
-  return id.length <= 12 ? id : `${id.slice(0, 8)}…`;
+  return opsShortIdDecision(id);
 }
 
 /** session → txn → call → step. Events with no session fold into one collapsed `Unassigned` group. */

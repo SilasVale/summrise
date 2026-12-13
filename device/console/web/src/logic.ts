@@ -35,6 +35,7 @@ import init, {
   ops_group_events_json,
   ops_merge_events_json,
   ops_row_height_json,
+  ops_short_id_json,
   ops_virtual_window_heights_json,
   ops_virtual_window_json,
   audit_parse_range_query_json,
@@ -871,6 +872,11 @@ export function opsEmptyKeyDecision(input: unknown): string | null {
 /** A conservative first-paint row height (step cards tall, session headers taller). */
 export function opsRowHeightDecision(row: unknown): number {
   return ops_row_height_json(JSON.stringify(row));
+}
+
+/** The ops sheet's short-id spelling: eight UTF-16 units, ellipsised past twelve. */
+export function opsShortIdDecision(id: string): string {
+  return ops_short_id_json(id);
 }
 
 /** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
