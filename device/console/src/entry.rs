@@ -24,18 +24,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use ed25519_dalek::{Signature, VerifyingKey};
-use futures_util::StreamExt as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use summrise_protocol::principal::{AssertionEnvelope, Audience, Policy, ProofEnvelope, Role};
 use summrise_protocol::{
     EntryCall, EntryCallError, EntryReply, EntryStreamFrame, EntryStreamUp, ResolveRequest,
-    ResolveRequestV1, ServiceName, ServiceRef, StreamKind, UriScheme, ENTRY_CALL_VERSION,
+    ResolveRequestV1, ServiceName, ServiceRef, UriScheme,
     ENTRY_OP_EXCHANGE, ENTRY_OP_HTTP_REQUEST, ENTRY_OP_REFRESH, ENTRY_OP_ROUTE_GRANT,
-    MAX_ENTRY_HTTP_REPLY_BYTES,
 };
 use tower::ServiceExt as _;
 
@@ -50,12 +48,12 @@ use crate::{auth, hex};
 
 mod http_dispatch;
 
-use http_dispatch::{audit_http_dispatch, base64_encode, http_header_forwarded, http_request};
+use http_dispatch::{audit_http_dispatch, http_request};
 
 mod stream;
 
 use stream::stream_request;
-pub(crate) use stream::{stream_cursor, stream_up_receive, StreamUpOutcome};
+pub(crate) use stream::{stream_cursor, stream_up_receive};
 
 /// The future one entry call answers with.
 pub(crate) type EntryFuture = Pin<Box<dyn Future<Output = EntryReply> + Send>>;
@@ -852,6 +850,10 @@ fn verify_credential(
 
 #[cfg(test)]
 mod tests {
+    use axum::http::{HeaderMap};
+    use summrise_protocol::{StreamKind, MAX_ENTRY_HTTP_REPLY_BYTES};
+    use crate::entry::http_dispatch::{base64_encode, http_header_forwarded};
+    use crate::entry::stream::StreamUpOutcome;
     use super::http_dispatch::{entry_reply_body, http_dispatch, reply_headers};
     use super::stream::frames_stream;
     use super::*;

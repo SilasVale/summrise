@@ -25,7 +25,7 @@ use super::http_dispatch::{audit_http_dispatch, base64_encode, http_header_forwa
 use super::{verify_assertion, EntryStreamSink, FeedKey};
 
 /// What opening one stream settled: the inner response to carry, or the one pre-open refusal.
-enum StreamOpen {
+pub(super) enum StreamOpen {
     /// The inner request answered: its status is the audit row's status and its body is the
     /// frame source. Response headers have no carrying place in the frozen frame shape
     /// (ruling ②), so they are not forwarded - the S3 stop this slice registers.
