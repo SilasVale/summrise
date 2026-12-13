@@ -56,12 +56,11 @@ use crate::joins::JoinCodes;
 use crate::mcp::{DeviceRef, McpWorkspaceDenied};
 use crate::tokens::{Token, TokenError, TokenKind, TokenMeta, Tokens};
 use crate::workspace::{
-    owns, MeshTrust, Principal, PrincipalId, Role, StoredMesh, Workspace, WorkspaceId,
+    owns, MeshTrust, Principal, PrincipalId, Role, Workspace, WorkspaceId,
     WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
 use summrise_console_page::Page;
 use summrise_core::session_arg;
-use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{ServiceUri, UriScheme};
 
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
@@ -184,6 +183,8 @@ mod txn;
 /// How long a parked call may take: the wait bounds for `runs.exec` and `terminal.read`:
 /// `http/wait.rs`.
 mod wait;
+/// The request and answer shapes of the operator's own doors: `http/wire.rs`.
+mod wire;
 /// The workspace routes (`/workspace*`, `/peer/resolve`, `/members*`, `/join`): `http/workspace.rs`.
 mod workspace;
 
@@ -195,6 +196,7 @@ use txn::{
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
 use wait::{call_wait, poll_is_silent, RUNS_MAX_PROXY_WAIT};
+use wire::{AuthRequest, AuthResponse, EnrollResponse, RegisterDevice, RegisterResponse};
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -756,61 +758,6 @@ impl Inner {
 /// something that is not a 32-byte id at all. The audit is not a place for an arbitrary string.
 fn audit_device_id(presented: &str) -> Option<String> {
     hex::decode_32(presented).map(|bytes| hex::encode(&bytes))
-}
-
-#[derive(Deserialize)]
-struct AuthRequest {
-    /// The operator token, typed into the sign-in form.
-    #[serde(default)]
-    token: Option<String>,
-    /// A one-time code from `--login-link`, which the link puts in the URL.
-    #[serde(default)]
-    code: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct RegisterDevice {
-    id: String,
-    public_key: String,
-    /// The one-time code the operator minted; spent by this registration.
-    code: String,
-    /// The device's clock when it signed, in Unix milliseconds.
-    ts_ms: u64,
-    /// The Ed25519 signature over `register\n{id}\n{code}\n{ts_ms}`, in hex.
-    signature: String,
-    /// An optional display name. It is not covered by the signature; it is presentation only.
-    #[serde(default)]
-    name: Option<String>,
-}
-
-#[derive(Serialize)]
-struct AuthResponse {
-    token: String,
-    expires_at_ms: u64,
-}
-
-#[derive(Serialize)]
-struct EnrollResponse {
-    code: String,
-    expires_at_ms: u64,
-    #[serde(flatten)]
-    status: EnrollmentStatus,
-}
-
-#[derive(Serialize)]
-struct RegisterResponse {
-    #[serde(flatten)]
-    device: Device,
-    /// The channel token. Returned once, never again; the registry keeps only its hash.
-    token: String,
-    /// P3-2: the signed `(workspace, node, peer key)` credential, emitted only under
-    /// `SUMMRISE_P3_CLAIMS=1`; absent is today's response, byte for byte.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    enrollment: Option<EnrollmentEnvelope>,
-    /// T4: the workspace's mesh broker record, so a device enrolled into a TLS workspace needs no
-    /// per-device pin flag. Absent when the workspace has no record - never null.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mesh: Option<StoredMesh>,
 }
 
 /// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
