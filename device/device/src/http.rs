@@ -320,8 +320,8 @@ fn router_with_browser(
         // runs history keeps no output bodies; this route answers the full command line and the
         // exit facts, and says the byte counts rather than inventing output it does not have.
         .route("/api/runs/:id", get(panel_run))
-        // The panel's read-only view of the live terminal sessions. Loopback-only like the page: it
-        // names the shell/serial ports a person standing at this machine can already reach.
+        // The panel's read-only view of the live terminal sessions: loopback and this boot's panel
+        // token, because it names the shell/serial ports a person standing at this machine can reach.
         .route("/api/terminal", get(panel_terminal))
         // The panel's terminal operations: the same PtyRegistry the MCP's terminal.* tools use, so
         // an operator at the machine can create, type into, read and close a session without a
@@ -5323,6 +5323,42 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{value}");
             assert!(value["version"].is_string(), "{value}");
             assert!(value["state"].is_object(), "{value}");
+        }
+
+        #[tokio::test]
+        async fn panel_terminal_needs_the_panel_token_and_refuses_remote_peers() {
+            let fixture = RouteFixture::new("panel-terminal-token").await;
+
+            let (status, value) = send(fixture.app.clone(), peer(get("/api/terminal", None))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "panel_only");
+
+            // A wrong 64-hex token is refused exactly like an absent one.
+            let wrong = Request::builder()
+                .method("GET")
+                .uri("/api/terminal")
+                .header(PANEL_TOKEN_HEADER, "0".repeat(64))
+                .body(Body::empty())
+                .expect("the request builds");
+            let (status, value) = send(fixture.app.clone(), peer(wrong)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "panel_only");
+
+            let mut remote = get("/api/terminal", None);
+            remote
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+            let (status, value) = send(fixture.app.clone(), remote).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "loopback_only");
+
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/terminal", None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert!(value["sessions"].is_array(), "{value}");
         }
 
         fn abort_form_with(id: &TxnId, panel_token: Option<&str>, confirm: bool) -> Request<Body> {

@@ -347,9 +347,9 @@ esac
 [ "${#PANEL_TOKEN}" -eq 64 ] || fail "the panel token is ${#PANEL_TOKEN} characters, not 64"
 pass "device /panel meta carries a 64-hex panel token"
 
-# `/api/panel` is a loopback-only read in this build; the panel token gates the mutating routes
-# (`/api/panel/update`, `/api/enroll`, `/api/terminal/*`). The header is sent here anyway: it is the
-# credential the page carries, and a future gate would then be exercised rather than skipped.
+# `/api/panel` is a loopback read gated by this boot's panel token, like the other panel routes
+# (`/api/panel/update`, `/api/enroll`, `/api/terminal/*`). The header is the credential the page
+# carries; a read without it answers 403.
 request device-api-panel GET "$DEVICE_BASE/api/panel" "" -H "x-summrise-panel: $PANEL_TOKEN"
 assert_status 200 "device GET /api/panel with the panel token"
 if ! PANEL_SUMMARY="$(python3 - "$LAST_BODY" <<'PY'

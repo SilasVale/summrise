@@ -1,7 +1,9 @@
 # C3 follow-up: the loopback-only panel reads
 
-Status: design note only, no code changed. Branch `feat/c3-panel-principal`,
-worktree `/home/zss/wt-c3-l3033`, at `fe3622d5` (main merged).
+Status: implemented. The note was written at `fe3622d5` (main merged) as a
+design note only; branch `feat/c3-panel-principal` (worktree
+`/home/zss/wt-c3-l3033`) now carries the gate (`5cce548a`) and its tests
+(`925bf796`).
 
 The three routes below are the panel reads the C3 slice did not touch: they
 check the peer address and nothing else. This note asks whether they should
