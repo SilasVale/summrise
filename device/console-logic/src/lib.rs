@@ -7881,6 +7881,268 @@ fn surface_parse_hash_value(
     surface_legacy(name)
 }
 
+// ── Ops merge decisions (the first-cut pure halves of opsMerge.ts) ───────────────────────────
+//
+// The Ops timeline's event merge and row grouping are decided here. The order's primary keys
+// are Rust's — lifecycle rank, then `seq`, then `at_ms`, all stable — and the final
+// `localeCompare` id tie-break stays at the TypeScript seam (ICU collation), which stable
+// re-sorts the merged list with the full old comparator; the grouping then runs over that
+// end order in Rust. Virtualized windowing is the second cut and stays TypeScript here.
+// Events cross the seam as their JSON values, lossless for the wire's JSON objects.
+
+/// An event's lifecycle rank: its server `source_rank` when recorded, else the lifecycle's
+/// place (`recorded` < `relayed` < `reported`), else last.
+fn ops_rank(event: &Value) -> f64 {
+    match event.get("source_rank") {
+        Some(value) if !value.is_null() => value.as_f64().unwrap_or(f64::NAN),
+        _ => match event.get("lifecycle").and_then(Value::as_str) {
+            Some("recorded") => 0.0,
+            Some("relayed") => 1.0,
+            Some("reported") => 2.0,
+            _ => 3.0,
+        },
+    }
+}
+
+/// A numeric event field, NaN when the wire sent none — JS comparisons against NaN read
+/// equal, and the chained comparisons below fall through the same way.
+fn ops_number(event: &Value, key: &str) -> f64 {
+    event.get(key).and_then(Value::as_f64).unwrap_or(f64::NAN)
+}
+
+/// The sequence a half of an event answers to: its `end_seq` when recorded, else its `seq`.
+fn ops_seq_key(event: &Value) -> f64 {
+    match event.get("end_seq") {
+        Some(value) if !value.is_null() => value.as_f64().unwrap_or(f64::NAN),
+        _ => ops_number(event, "seq"),
+    }
+}
+
+/// An event's wire id; a row the wire sent without a string id groups under the empty id.
+fn ops_event_id(event: &Value) -> &str {
+    event.get("id").and_then(Value::as_str).unwrap_or("")
+}
+
+/// Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
+/// the `localeCompare` id tie-break on top). A late half replaces its earlier one in place
+/// when its end-or-seq key reaches the cached copy's — equal keys replace, later arrival wins.
+#[wasm_bindgen]
+pub fn ops_merge_events_json(events_json: &str) -> String {
+    let events: Value = serde_json::from_str(events_json).unwrap_or(Value::Null);
+    let Value::Array(events) = events else {
+        return "[]".to_string();
+    };
+    let mut order: Vec<Value> = Vec::new();
+    let mut positions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for event in events {
+        let id = ops_event_id(&event).to_string();
+        match positions.get(&id) {
+            None => {
+                positions.insert(id, order.len());
+                order.push(event);
+            }
+            Some(&index) => {
+                if ops_seq_key(&event) >= ops_seq_key(&order[index]) {
+                    order[index] = event;
+                }
+            }
+        }
+    }
+    let num_cmp = |left: f64, right: f64| {
+        left.partial_cmp(&right)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    };
+    order.sort_by(|left, right| {
+        num_cmp(ops_rank(left), ops_rank(right))
+            .then_with(|| num_cmp(ops_number(left, "seq"), ops_number(right, "seq")))
+            .then_with(|| num_cmp(ops_number(left, "at_ms"), ops_number(right, "at_ms")))
+    });
+    to_json_string(&Value::Array(order))
+}
+
+/// O12: a wire id is not a label — the first eight UTF-16 units with an ellipsis when the id
+/// runs past twelve (the ops sheet's own cut, distinct from the format family's).
+fn ops_short_id(id: &str) -> String {
+    let units: Vec<u16> = id.encode_utf16().collect();
+    if units.len() > 12 {
+        let mut out = String::from_utf16_lossy(&units[..8]);
+        out.push('…');
+        out
+    } else {
+        id.to_string()
+    }
+}
+
+/// A non-empty string field of one event, empty when absent (an empty string means "not
+/// recorded"; it is never printed as a raw placeholder).
+fn ops_group_field(event: &Value, key: &str) -> String {
+    event
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Lay already-merged events out as session → txn → call → step rows, in the order given:
+/// events with no session fold into one collapsed `Unassigned` group, and each group names
+/// itself by its short id or says what is missing.
+#[wasm_bindgen]
+pub fn ops_group_events_json(merged_events_json: &str) -> String {
+    let events: Value = serde_json::from_str(merged_events_json).unwrap_or(Value::Null);
+    let Value::Array(events) = events else {
+        return "[]".to_string();
+    };
+    // (session, [(txn, [(call, [steps])])]) in first-seen order at every level.
+    let mut sessions: Vec<(String, Vec<(String, Vec<(String, Vec<Value>)>)>)> = Vec::new();
+    for event in &events {
+        let session_field = ops_group_field(event, "session");
+        let session = if session_field.is_empty() {
+            "Unassigned".to_string()
+        } else {
+            session_field
+        };
+        let txn = ops_group_field(event, "txn");
+        let call = ops_group_field(event, "call");
+        let session_at = match sessions.iter().position(|(known, _)| known == &session) {
+            Some(at) => at,
+            None => {
+                sessions.push((session.clone(), Vec::new()));
+                sessions.len() - 1
+            }
+        };
+        let txn_at = match sessions[session_at]
+            .1
+            .iter()
+            .position(|(known, _)| known == &txn)
+        {
+            Some(at) => at,
+            None => {
+                sessions[session_at].1.push((txn.clone(), Vec::new()));
+                sessions[session_at].1.len() - 1
+            }
+        };
+        let call_at = match sessions[session_at].1[txn_at]
+            .1
+            .iter()
+            .position(|(known, _)| known == &call)
+        {
+            Some(at) => at,
+            None => {
+                sessions[session_at].1[txn_at].1.push((call.clone(), Vec::new()));
+                sessions[session_at].1[txn_at].1.len() - 1
+            }
+        };
+        sessions[session_at].1[txn_at].1[call_at].1.push(event.clone());
+    }
+    let unassigned = "Unassigned";
+    let mut rows: Vec<Value> = Vec::new();
+    for (session, txns) in &sessions {
+        let mut session_row = json!({
+            "key": format!("s:{session}"),
+            "level": 0,
+            "kind": "session",
+            "label": if session == unassigned {
+                unassigned.to_string()
+            } else {
+                format!("Session {}", ops_short_id(session))
+            },
+        });
+        if session != unassigned {
+            session_row["detail"] = Value::String(session.clone());
+        }
+        rows.push(session_row);
+        for (txn, calls) in txns {
+            let mut txn_row = json!({
+                "key": format!("t:{session}:{txn}"),
+                "level": 1,
+                "kind": "txn",
+                "label": if txn.is_empty() {
+                    "No transaction".to_string()
+                } else {
+                    format!("Transaction {}", ops_short_id(txn))
+                },
+            });
+            if !txn.is_empty() {
+                txn_row["detail"] = Value::String(txn.clone());
+            }
+            rows.push(txn_row);
+            for (call, steps) in calls {
+                let mut call_row = json!({
+                    "key": format!("c:{session}:{txn}:{call}"),
+                    "level": 2,
+                    "kind": "call",
+                    "label": if call.is_empty() {
+                        "No call".to_string()
+                    } else {
+                        format!("Call {}", ops_short_id(call))
+                    },
+                });
+                if !call.is_empty() {
+                    call_row["detail"] = Value::String(call.clone());
+                }
+                rows.push(call_row);
+                for event in steps {
+                    rows.push(json!({
+                        "key": format!("e:{}", ops_event_id(event)),
+                        "level": 3,
+                        "kind": "step",
+                        "label": event.get("ui_card").and_then(Value::as_str).unwrap_or(""),
+                        "event": event.clone(),
+                    }));
+                }
+            }
+        }
+    }
+    to_json_string(&Value::Array(rows))
+}
+
+/// Whether a JSON value is exactly the number zero, as `=== 0` read it.
+fn ops_is_zero(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_f64) == Some(0.0)
+}
+
+/// The closed seven-key empty-state selection, or nothing when there is content to show.
+#[wasm_bindgen]
+pub fn ops_empty_key_json(input_json: &str) -> Option<String> {
+    let input: Value = serde_json::from_str(input_json).unwrap_or(Value::Null);
+    let flag = |key: &str| js_truthy(input.get(key));
+    let calls_zero = ops_is_zero(input.get("calls"));
+    let key = if !flag("readable") {
+        "E3"
+    } else if ops_is_zero(input.get("sessions")) {
+        "E7"
+    } else if flag("filterActive") && calls_zero {
+        "E5"
+    } else if calls_zero && flag("reportedOnly") {
+        "E2"
+    } else if calls_zero {
+        "E1"
+    } else if !flag("managedChrome") {
+        "E6"
+    } else if flag("capReached") {
+        "E4"
+    } else {
+        return None;
+    };
+    Some(key.to_string())
+}
+
+/// A conservative first-paint row height until the real element height has been measured:
+/// a step card is tall, a session header taller than the rest.
+#[wasm_bindgen]
+pub fn ops_row_height_json(row_json: &str) -> f64 {
+    let row: Value = serde_json::from_str(row_json).unwrap_or(Value::Null);
+    if row.get("kind").and_then(Value::as_str) == Some("step") {
+        return 96.0;
+    }
+    if row.get("level").and_then(Value::as_f64) == Some(0.0) {
+        30.0
+    } else {
+        24.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12731,5 +12993,164 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(surface_decode_uri_component("%2"), None);
         assert_eq!(surface_decode_uri_component("%u0041"), None);
         assert_eq!(surface_decode_uri_component("plain"), Some("plain".to_string()));
+    }
+
+    fn ops_merged(events_json: &str) -> Value {
+        serde_json::from_str(&ops_merge_events_json(events_json)).unwrap()
+    }
+
+    fn ops_ids(merged: &Value) -> Vec<String> {
+        merged
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn ops_merge_dedups_by_id_with_the_late_half_winning() {
+        // A late end replaces its earlier half, in either arrival order.
+        let begin = r#"{"id":"e1","seq":1,"lifecycle":"recorded","at_ms":10,"status":"running"}"#;
+        let end = r#"{"id":"e1","seq":2,"end_seq":2,"lifecycle":"recorded","at_ms":10,"status":"ok"}"#;
+        for events in [format!("[{end},{begin}]"), format!("[{begin},{end}]")] {
+            let merged = ops_merged(&events);
+            assert_eq!(merged.as_array().unwrap().len(), 1, "{events}");
+            assert_eq!(merged[0]["status"], json!("ok"), "{events}");
+        }
+        // A half whose end-or-seq key falls short of the cached copy's does not replace it.
+        let stale_end = r#"{"id":"e1","seq":9,"end_seq":0,"lifecycle":"recorded","at_ms":10,"status":"stale"}"#;
+        let merged = ops_merged(&format!("[{begin},{stale_end}]"));
+        assert_eq!(merged[0]["status"], json!("running"));
+        // Equal keys replace — the later arrival is the later half.
+        let same_key = r#"{"id":"e1","seq":1,"lifecycle":"recorded","at_ms":10,"status":"later"}"#;
+        let merged = ops_merged(&format!("[{begin},{same_key}]"));
+        assert_eq!(merged[0]["status"], json!("later"));
+        assert_eq!(ops_merge_events_json("[]"), "[]");
+        assert_eq!(ops_merge_events_json("null"), "[]");
+    }
+
+    #[test]
+    fn ops_merge_orders_by_rank_then_seq_then_moment() {
+        // Rank first, by source_rank or lifecycle: never raw timestamp across sources.
+        let events = r#"[
+            {"id":"a","seq":9,"source_rank":1,"lifecycle":"reported","at_ms":0},
+            {"id":"b","seq":3,"source_rank":0,"lifecycle":"reported","at_ms":99999},
+            {"id":"c","seq":1,"lifecycle":"relayed","at_ms":5},
+            {"id":"d","seq":1,"lifecycle":"recorded","at_ms":7},
+            {"id":"e","seq":1,"lifecycle":"mystery","at_ms":1}
+        ]"#;
+        assert_eq!(ops_ids(&ops_merged(events)), ["d", "b", "c", "a", "e"]);
+        // Seq breaks ties inside one rank, the moment inside equal seq; full ties keep the
+        // arrival order here — the seam's localeCompare pass is the final word (oracle-pinned).
+        let tied = r#"[
+            {"id":"z","seq":2,"lifecycle":"recorded","at_ms":5},
+            {"id":"y","seq":2,"lifecycle":"recorded","at_ms":5},
+            {"id":"x","seq":1,"lifecycle":"recorded","at_ms":9}
+        ]"#;
+        assert_eq!(ops_ids(&ops_merged(tied)), ["x", "z", "y"]);
+        // A null source_rank falls back to the lifecycle rank.
+        let null_rank = r#"[
+            {"id":"p","seq":1,"source_rank":null,"lifecycle":"reported","at_ms":0},
+            {"id":"q","seq":1,"lifecycle":"recorded","at_ms":0}
+        ]"#;
+        assert_eq!(ops_ids(&ops_merged(null_rank)), ["q", "p"]);
+    }
+
+    #[test]
+    fn ops_group_lays_out_session_txn_call_step_rows() {
+        let merged = r#"[
+            {"id":"a","session":"s1","txn":"t1","call":"c1","ui_card":"terminal"},
+            {"id":"b","session":"s1","txn":"t1","call":"c2","ui_card":"file_op"},
+            {"id":"c","ui_card":"terminal"},
+            {"id":"d","session":"s1","ui_card":"terminal"}
+        ]"#;
+        let rows: Value = serde_json::from_str(&ops_group_events_json(merged)).unwrap();
+        let kinds: Vec<&str> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["session", "txn", "call", "step", "call", "step", "txn", "call", "step", "session", "txn", "call", "step"]
+        );
+        assert_eq!(rows[0]["label"], json!("Session s1"));
+        assert_eq!(rows[0]["detail"], json!("s1"));
+        assert_eq!(rows[6]["label"], json!("No transaction"));
+        assert!(rows[6].get("detail").is_none());
+        assert_eq!(rows[7]["label"], json!("No call"));
+        // The sessionless event folds into the one collapsed Unassigned group, named as such.
+        let unassigned: Vec<&Value> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["label"] == json!("Unassigned"))
+            .collect();
+        assert_eq!(unassigned.len(), 1);
+        assert!(unassigned[0].get("detail").is_none());
+        // Step rows carry their event and the wire id key.
+        assert_eq!(rows[3]["key"], json!("e:a"));
+        assert_eq!(rows[3]["event"]["id"], json!("a"));
+        assert_eq!(ops_group_events_json("[]"), "[]");
+    }
+
+    #[test]
+    fn ops_group_labels_use_the_eight_unit_short_form() {
+        let session = "session-0123456789abcdef0123456789abcdef";
+        let merged = format!(
+            r#"[{{"id":"a","session":"{session}","txn":"txn-0123456789abcdef0123456789abcdef","call":"call-0123456789abcdef0123456789abcdef","ui_card":"terminal"}}]"#
+        );
+        let rows: Value = serde_json::from_str(&ops_group_events_json(&merged)).unwrap();
+        assert_eq!(rows[0]["label"], json!("Session session-…"));
+        assert_eq!(rows[0]["detail"], json!(session));
+        assert_eq!(rows[1]["label"], json!("Transaction txn-0123…"));
+        assert_eq!(rows[2]["label"], json!("Call call-012…"));
+        assert_eq!(ops_short_id("0123456789ab"), "0123456789ab");
+        assert_eq!(ops_short_id("0123456789abc"), "01234567…");
+    }
+
+    #[test]
+    fn ops_empty_key_selects_exactly_one_closed_key() {
+        let key = |input: &str| ops_empty_key_json(input);
+        let base = r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#;
+        assert_eq!(key(base), None);
+        assert_eq!(
+            key(r#"{"readable":false,"sessions":0,"calls":0,"reportedOnly":true,"capReached":true,"filterActive":true,"managedChrome":false}"#),
+            Some("E3".to_string())
+        );
+        assert_eq!(
+            key(r#"{"readable":true,"sessions":0,"calls":1,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#),
+            Some("E7".to_string())
+        );
+        assert_eq!(
+            key(r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":false,"capReached":false,"filterActive":true,"managedChrome":true}"#),
+            Some("E5".to_string())
+        );
+        assert_eq!(
+            key(r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":true,"capReached":false,"filterActive":false,"managedChrome":true}"#),
+            Some("E2".to_string())
+        );
+        assert_eq!(
+            key(r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#),
+            Some("E1".to_string())
+        );
+        assert_eq!(
+            key(r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":true,"filterActive":false,"managedChrome":false}"#),
+            Some("E6".to_string())
+        );
+        assert_eq!(
+            key(r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":true,"filterActive":false,"managedChrome":true}"#),
+            Some("E4".to_string())
+        );
+    }
+
+    #[test]
+    fn ops_row_height_estimates_step_and_header_rows() {
+        assert_eq!(ops_row_height_json(r#"{"kind":"step","level":3}"#), 96.0);
+        assert_eq!(ops_row_height_json(r#"{"kind":"session","level":0}"#), 30.0);
+        assert_eq!(ops_row_height_json(r#"{"kind":"call","level":2}"#), 24.0);
+        assert_eq!(ops_row_height_json(r#"{"kind":"txn","level":1}"#), 24.0);
     }
 }
