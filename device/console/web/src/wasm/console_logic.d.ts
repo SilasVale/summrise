@@ -88,6 +88,40 @@ export function api_encode_component(value: string): string;
 export function api_query_json(entries_json: string): string;
 
 /**
+ * A moment as a `datetime-local` value, from its local fields: local, to the minute.
+ */
+export function audit_clock_input_json(fields_json: string): string;
+
+/**
+ * Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
+ * integers, with the start before the end. The shell extracts the two params; this decides.
+ */
+export function audit_parse_range_query_json(from_json: string, to_json: string): string;
+
+/**
+ * The range a preset names at `now`, or `null` for a preset the Time control does not offer.
+ * The two local day starts are the shell's (`Date`'s local calendar is the platform's); which
+ * window each preset draws from them and from `now` is decided here: `hour` and `week` are
+ * rolling instants, `today` and `yesterday` are the calendar days the shell bounded.
+ */
+export function audit_preset_range_json(preset: string, now: number, today_start: number, yesterday_start: number): string;
+
+/**
+ * The query part of an Activity range fragment: exact milliseconds, truncated.
+ */
+export function audit_range_query_json(from: number, to: number): string;
+
+/**
+ * The range sentence, from the two ends' fields, the count, the facts and the filter's counts.
+ */
+export function audit_range_sentence_json(from_json: string, to_json: string, count: number, facts_json: string, match_json: string): string;
+
+/**
+ * The range in the sentence's words, from the two ends' local fields.
+ */
+export function audit_range_text_json(from_json: string, to_json: string): string;
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  */
 export function cap_activity_json(lines_json: string, limit: number): string;
@@ -99,6 +133,21 @@ export function cap_activity_json(lines_json: string, limit: number): string;
  * `"at-limit"`; `counts_json` and `match_json` are the page's objects or `null`.
  */
 export function cap_sentence(limit: number, machine: string | null | undefined, fact: string, counts_json: string, match_json: string): string;
+
+/**
+ * The tools whose name, description or capability contains the query, case-insensitively.
+ *
+ * `query.trim().toLowerCase()` and the per-tool `toLowerCase` are Unicode's default case
+ * mapping; Rust and V8 each implement it for the Unicode version they ship, so a character
+ * whose mapping changed between versions is the one boundary this mirror cannot close.
+ */
+export function capability_filter_tools_json(tools_json: string, query: string): string;
+
+/**
+ * The groups of an already-sorted tool list, in first-seen order, with each group's metadata,
+ * its members in the given order and its destructive count.
+ */
+export function capability_groups_json(sorted_tools_json: string): string;
 
 /**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
@@ -174,6 +223,11 @@ export function epoch_line(view_json: string, now_ms: number, bound_ms?: number 
  * A whole, non-negative epoch, or null.
  */
 export function epoch_number(epoch?: number | null): number | undefined;
+
+/**
+ * The fleet machine rows the console's window does not already hold, as a JSON array.
+ */
+export function fleet_contribution_json(console_json: string, rows_json: string): string;
 
 /**
  * The fleet's day sentence for a present day record, coverage clause already spelled.
@@ -393,6 +447,11 @@ export function merge_activity_report_json(audit_json: string, live_json: string
 export function merge_activity_window_json(audit_json: string, live_json: string, limit: number): string;
 
 /**
+ * The merged fleet window as a JSON array (unchanged length means nothing was appended).
+ */
+export function merge_fleet_rows_json(console_json: string, rows_json: string): string;
+
+/**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
  * the assertion must name it, and it must not already be expired.
  */
@@ -504,6 +563,31 @@ export function run_state_of_json(value_json?: string | null): string;
  * Fixed copy: no command, argument, path, secret, output body or invented exit code.
  */
 export function run_state_sentence(state: string): string;
+
+/**
+ * The wrong-door refusal for a parsed scheme at a door, as JSON (`null` when it is the right one).
+ */
+export function service_door_refusal_json(scheme: string, door: string): string;
+
+/**
+ * The canonical spelling: lowercase scheme, `://`, the authority as given.
+ */
+export function service_format_uri(scheme: string, name: string): string;
+
+/**
+ * The name a value resolves as as JSON: the bare name, the parsed authority, or `null`.
+ */
+export function service_name_of_json(value: string): string;
+
+/**
+ * Parse one device argument as JSON: `null`, `{"scheme","name"}` or a refusal object.
+ */
+export function service_parse_uri_json(value: string): string;
+
+/**
+ * One refusal as a sentence; `error_json` is the refusal object and `door` the door it was at.
+ */
+export function service_uri_sentence(error_json: string, door: string): string;
 
 /**
  * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
@@ -625,6 +709,26 @@ export function terminal_not_json(text: string, status: number): string;
 export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
 
 /**
+ * The whole registry merge's primary order: each record once (the first copy a source carries
+ * wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
+ * `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
+ */
+export function token_merge_rows_json(sources_json: string): string;
+
+/**
+ * Which endpoint a token belongs to, as `device`, `fleet` or `unknown`.
+ */
+export function token_scope_json(entry_json: string): string;
+
+/**
+ * The Scope cell's words: the door, the reach, and the title that keeps each label honest.
+ *
+ * `short_names_json` is the caller's `shortId` spelling per device id (see the seam note
+ * above); `current_device_id` is the sheet's own machine, when there is one.
+ */
+export function token_scope_label_json(entry_json: string, machines_json: string, current_device_id: string | null | undefined, short_names_json: string): string;
+
+/**
  * The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
  * the release JSON and whether the release was read at all (`undefined` vs `null`).
  */
@@ -683,8 +787,16 @@ export interface InitOutput {
     readonly api_call_decision_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly api_encode_component: (a: number, b: number) => [number, number];
     readonly api_query_json: (a: number, b: number) => [number, number];
+    readonly audit_clock_input_json: (a: number, b: number) => [number, number];
+    readonly audit_parse_range_query_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly audit_preset_range_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly audit_range_query_json: (a: number, b: number) => [number, number];
+    readonly audit_range_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly audit_range_text_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly cap_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly capability_filter_tools_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly capability_groups_json: (a: number, b: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];
@@ -699,6 +811,7 @@ export interface InitOutput {
     readonly epoch_duration_text: (a: number, b: number) => [number, number];
     readonly epoch_line: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly epoch_number: (a: number, b: number) => [number, number];
+    readonly fleet_contribution_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_calls_line: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_clock_time: (a: number, b: number) => [number, number];
     readonly format_clock_time_seconds: (a: number, b: number, c: number) => [number, number];
@@ -741,6 +854,7 @@ export interface InitOutput {
     readonly match_clause_json: (a: number, b: number) => [number, number];
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly merge_fleet_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;
@@ -760,6 +874,11 @@ export interface InitOutput {
     readonly run_state_chip: (a: number, b: number) => [number, number];
     readonly run_state_of_json: (a: number, b: number) => [number, number];
     readonly run_state_sentence: (a: number, b: number) => [number, number];
+    readonly service_door_refusal_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly service_format_uri: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly service_name_of_json: (a: number, b: number) => [number, number];
+    readonly service_parse_uri_json: (a: number, b: number) => [number, number];
+    readonly service_uri_sentence: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_actor_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_derive_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
     readonly session_activity_holder_label_json: (a: number, b: number, c: number, d: number) => [number, number];
@@ -779,6 +898,9 @@ export interface InitOutput {
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly token_merge_rows_json: (a: number, b: number) => [number, number];
+    readonly token_scope_json: (a: number, b: number) => [number, number];
+    readonly token_scope_label_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly update_card_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly update_channel_json: (a: number, b: number) => [number, number];
     readonly versions_below_json: (a: number, b: number, c: number, d: number) => number;

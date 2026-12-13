@@ -1,4 +1,5 @@
 import type { LiveTool } from "./api";
+import { capabilityFilterTools, capabilityGroups } from "./logic";
 
 /**
  * The pure decisions behind the Tools catalogue: grouping, filtering and the schema
@@ -8,20 +9,6 @@ import type { LiveTool } from "./api";
 
 /** The operator's order for the built-in groups; anything unnamed follows alphabetically. */
 const BUILTIN_ORDER = ["terminal", "files", "screen", "browser", "runs", "host", "plugins"];
-
-const JOBS: Record<string, string> = {
-  terminal: "Run commands in a real shell.",
-  files: "Read, write and create files.",
-  screen: "See and capture the machine's screen.",
-  browser: "Drive a browser page.",
-  runs: "Run a command and keep its result.",
-  host: "Read the machine's facts and restart the app.",
-  plugins: "Install and supervise plugin tools.",
-  state: "Read and set state the AI can resume.",
-  memory: "Remember facts across calls.",
-  monitor: "Watch a port or path for a change.",
-  system: "List and end processes, test a port."
-};
 
 export type CapabilityGroup = {
   name: string;
@@ -33,48 +20,32 @@ export type CapabilityGroup = {
 };
 
 export function groupByCapability(tools: LiveTool[]): CapabilityGroup[] {
-  const groups = new Map<string, LiveTool[]>();
-  for (const tool of tools) {
-    const name = tool.capability || tool.name.split(".")[0] || "other";
-    const list = groups.get(name);
-    if (list) list.push(tool);
-    else groups.set(name, [tool]);
-  }
-
-  const built: CapabilityGroup[] = [];
-  const plugins: CapabilityGroup[] = [];
-  for (const [name, list] of groups) {
-    const sorted = [...list].sort((left, right) => left.name.localeCompare(right.name));
-    const source = sorted[0]?.source ?? "builtin";
-    const plugin = source.startsWith("plugin:") ? source.slice("plugin:".length) : null;
-    const group: CapabilityGroup = {
-      name,
-      source,
-      plugin,
-      description: JOBS[name] ?? (plugin ? `Tools from the ${plugin} plugin.` : `Tools in ${name}.`),
-      tools: sorted,
-      destructive: sorted.filter((tool) => tool.destructive).length
-    };
-    if (plugin) plugins.push(group);
-    else built.push(group);
-  }
+  // `localeCompare` is ICU collation, a platform service: the order is decided here, in JS, and
+  // the wasm groups the list it is given (so "first member" means "first alphabetically").
+  const sorted = [...tools].sort((left, right) => left.name.localeCompare(right.name));
+  const groups = capabilityGroups(JSON.stringify(sorted)) as CapabilityGroup[];
 
   const rank = (name: string) => {
     const at = BUILTIN_ORDER.indexOf(name);
     return at >= 0 ? at : BUILTIN_ORDER.length;
   };
-  built.sort((left, right) => rank(left.name) - rank(right.name) || left.name.localeCompare(right.name));
-  plugins.sort((left, right) => left.name.localeCompare(right.name));
+  // An empty plugin name is falsy in JS: it is a built-in group, as it always was.
+  const built = groups
+    .filter((group) => !group.plugin)
+    .sort((left, right) => rank(left.name) - rank(right.name) || left.name.localeCompare(right.name));
+  const plugins = groups
+    .filter((group) => group.plugin)
+    .sort((left, right) => left.name.localeCompare(right.name));
   return [...built, ...plugins];
 }
 
 /** Filter on name, description or capability. The capability name is what the group line shows. */
 export function filterTools(tools: LiveTool[], query: string): LiveTool[] {
-  const needle = query.trim().toLowerCase();
-  if (needle === "") return tools;
-  return tools.filter((tool) =>
-    `${tool.name} ${tool.description} ${tool.capability}`.toLowerCase().includes(needle)
-  );
+  // A blank query is the catalogue ITSELF, not an equal copy of it: callers compare the array.
+  // The wasm applies the same rule to the matching (trim + lowercase); the identity is a JS
+  // contract it cannot express, so it is kept here.
+  if (query.trim() === "") return tools;
+  return capabilityFilterTools(JSON.stringify(tools), query) as LiveTool[];
 }
 
 export type FieldType = "string" | "number" | "integer" | "boolean" | "enum" | "array" | "object" | "unknown";
