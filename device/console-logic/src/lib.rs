@@ -6732,6 +6732,203 @@ pub fn service_uri_sentence_json(error_json: &str, door: &str) -> String {
     }
 }
 
+// ── Token scope decisions (the pure decisions of tokenScopes.ts) ─────────────────────────────
+//
+// Which endpoint a token opens, the Scope cell's words and the registry merge are decided here.
+// Two spellings stay at the TypeScript seam, by the tool-catalogue precedent: `shortId` (the
+// format family's twelve-unit cut, already wasm-backed as `short_id`) is spelled by the caller
+// and handed over as a per-id map, and the merge's `localeCompare` tie-break is ICU collation —
+// Rust stable-sorts by the numeric primary key (`created_at_ms` descending, insertion order
+// kept inside a tie) and the seam stable-re-sorts with the full old comparator, so the final
+// order is the old order byte for byte, collate-equal distinct ids included.
+
+/// The door a record opens: the written `kind` first, then the scope shape, else `unknown` —
+/// a door the page cannot prove is never printed as the other one.
+fn token_scope_kind(entry: &Value) -> &'static str {
+    match entry.get("kind").and_then(Value::as_str) {
+        Some("device") => "device",
+        Some("fleet") => "fleet",
+        _ => {
+            let scoped = entry
+                .get("device_ids")
+                .and_then(Value::as_array)
+                .map(|ids| ids.len())
+                .unwrap_or(0);
+            if scoped > 0 {
+                "fleet"
+            } else if entry
+                .get("device_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty())
+            {
+                "device"
+            } else {
+                "unknown"
+            }
+        }
+    }
+}
+
+/// The first machine with this id, by its non-empty name: an empty name is no name in JS.
+fn token_machine_name<'a>(machines: &'a [Value], id: &str) -> Option<&'a str> {
+    machines
+        .iter()
+        .find(|machine| machine.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(|machine| machine.get("name").and_then(Value::as_str))
+        .filter(|name| !name.is_empty())
+}
+
+/// The seam-spelled short id for an id it was given; the id itself when it was not (the seam
+/// spells every id of the record, so the fallback only guards a caller that did not).
+fn token_short_name<'a>(short_names: &'a Map<String, Value>, id: &'a str) -> &'a str {
+    short_names
+        .get(id)
+        .and_then(Value::as_str)
+        .unwrap_or(id)
+}
+
+/// Which endpoint a token belongs to, as `device`, `fleet` or `unknown`.
+#[wasm_bindgen]
+pub fn token_scope_json(entry_json: &str) -> String {
+    let entry: Value = serde_json::from_str(entry_json).unwrap_or(Value::Null);
+    token_scope_kind(&entry).to_string()
+}
+
+/// The Scope cell's words: the door, the reach, and the title that keeps each label honest.
+///
+/// `short_names_json` is the caller's `shortId` spelling per device id (see the seam note
+/// above); `current_device_id` is the sheet's own machine, when there is one.
+#[wasm_bindgen]
+pub fn token_scope_label_json(
+    entry_json: &str,
+    machines_json: &str,
+    current_device_id: Option<String>,
+    short_names_json: &str,
+) -> String {
+    let entry: Value = serde_json::from_str(entry_json).unwrap_or(Value::Null);
+    let machines: Vec<Value> = serde_json::from_str::<Value>(machines_json)
+        .ok()
+        .and_then(|parsed| match parsed {
+            Value::Array(machines) => Some(machines),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let short_names: Map<String, Value> = serde_json::from_str::<Value>(short_names_json)
+        .ok()
+        .and_then(|parsed| match parsed {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let device_id = entry.get("device_id").and_then(Value::as_str).unwrap_or("");
+    let device_ids: Vec<String> = entry
+        .get("device_ids")
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let named = |id: &str| -> String {
+        token_machine_name(&machines, id)
+            .map(str::to_string)
+            .unwrap_or_else(|| token_short_name(&short_names, id).to_string())
+    };
+    let words = match token_scope_kind(&entry) {
+        "fleet" => {
+            let names: Vec<String> = device_ids.iter().map(|id| named(id)).collect();
+            let shown = &names[..names.len().min(3)];
+            let more = names.len() - shown.len();
+            let label = if names.is_empty() {
+                "no machines recorded".to_string()
+            } else {
+                let mut label = shown.join(", ");
+                if more > 0 {
+                    label.push_str(&format!(" and {more} more"));
+                }
+                label
+            };
+            json!({
+                "door": "fleet · /mcp/all",
+                "label": label,
+                "title": format!(
+                    "This token is accepted at /mcp/all. Covers {} machine{}: {}. It reaches only the machines recorded on it; a machine enrolled after it was minted is not covered.",
+                    names.len(),
+                    if names.len() == 1 { "" } else { "s" },
+                    names.join(", ")
+                ),
+            })
+        }
+        "unknown" => json!({
+            "door": "unknown · endpoint not recorded",
+            "label": "scope not recorded",
+            "title": "This record carries neither a token kind nor a device, so the page cannot name the endpoint it opens.",
+        }),
+        _ => {
+            if device_id.is_empty() {
+                // A written device kind with no machine is not a door this page can print.
+                json!({
+                    "door": "device · endpoint not recorded",
+                    "label": "machine not recorded",
+                    "title": "This record says it is a device token but names no machine, so the page cannot name the URL it opens.",
+                })
+            } else if current_device_id.as_deref() == Some(device_id) {
+                json!({
+                    "door": format!("device · /mcp/{}", token_short_name(&short_names, device_id)),
+                    "label": "this machine",
+                    "title": format!("This token is accepted at /mcp/{device_id}. Minted for the machine this sheet was opened on."),
+                })
+            } else {
+                let machine_name = named(device_id);
+                json!({
+                    "door": format!("device · /mcp/{}", token_short_name(&short_names, device_id)),
+                    "label": machine_name,
+                    "title": format!("This token is accepted at /mcp/{device_id}. Minted for {machine_name}."),
+                })
+            }
+        }
+    };
+    to_json_string(&words)
+}
+
+/// The whole registry merge's primary order: each record once (the first copy a source carries
+/// wins), newest first by `created_at_ms`, ties kept in first-seen order. The seam applies the
+/// `localeCompare` tie-break on top with a stable re-sort (see the seam note above).
+#[wasm_bindgen]
+pub fn token_merge_rows_json(sources_json: &str) -> String {
+    let sources: Value = serde_json::from_str(sources_json).unwrap_or(Value::Null);
+    let Value::Array(sources) = sources else {
+        return "[]".to_string();
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
+    for source in &sources {
+        let Some(entries) = source.as_array() else {
+            continue;
+        };
+        for entry in entries {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+            if !seen.iter().any(|known| known == id) {
+                seen.push(id.to_string());
+                rows.push(entry.clone());
+            }
+        }
+    }
+    let created = |row: &Value| {
+        row.get("created_at_ms")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+    };
+    rows.sort_by(|left, right| {
+        created(right)
+            .partial_cmp(&created(left))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    to_json_string(&Value::Array(rows))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10961,5 +11158,118 @@ mod tests {
             service_uri_bounded_scheme(&"x".repeat(17)),
             format!("{}…", "x".repeat(16))
         );
+    }
+
+    fn token_words(entry_json: &str, machines_json: &str, current: Option<&str>, shorts_json: &str) -> Value {
+        serde_json::from_str(&token_scope_label_json(
+            entry_json,
+            machines_json,
+            current.map(str::to_string),
+            shorts_json,
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn token_scope_reads_kind_then_shape_then_unknown() {
+        // The written kind wins over a contradicting scope shape.
+        assert_eq!(token_scope_json(r#"{"kind":"fleet","device_id":"d1"}"#), "fleet");
+        assert_eq!(token_scope_json(r#"{"kind":"device","device_id":""}"#), "device");
+        // Otherwise the shape: recorded ids are the fleet scope, a device_id the single machine.
+        assert_eq!(token_scope_json(r#"{"device_id":"","device_ids":["d1"]}"#), "fleet");
+        assert_eq!(token_scope_json(r#"{"device_id":"d1","device_ids":[]}"#), "device");
+        assert_eq!(token_scope_json(r#"{"device_ids":["d1"],"device_id":"d1"}"#), "fleet");
+        assert_eq!(token_scope_json(r#"{"kind":"other","device_id":"d1"}"#), "device");
+        // Neither fact proven is unknown, never a guessed door.
+        assert_eq!(token_scope_json(r#"{"device_id":""}"#), "unknown");
+        assert_eq!(token_scope_json(r#"{}"#), "unknown");
+        assert_eq!(token_scope_json("null"), "unknown");
+    }
+
+    #[test]
+    fn token_scope_label_names_the_door_and_the_reach() {
+        let machines = r#"[{"id":"d1","name":"workshop"},{"id":"d2","name":"attic"}]"#;
+        let shorts = r#"{"d1":"d1","d2":"d2","d3":"d3"}"#;
+        // The sheet's own machine, and another machine by name.
+        let own = token_words(r#"{"device_id":"d1"}"#, machines, Some("d1"), shorts);
+        assert_eq!(own["label"], json!("this machine"));
+        assert_eq!(own["door"], json!("device · /mcp/d1"));
+        assert_eq!(
+            own["title"],
+            json!("This token is accepted at /mcp/d1. Minted for the machine this sheet was opened on.")
+        );
+        let other = token_words(r#"{"device_id":"d2"}"#, machines, Some("d1"), shorts);
+        assert_eq!(other["label"], json!("attic"));
+        assert_eq!(
+            other["title"],
+            json!("This token is accepted at /mcp/d2. Minted for attic.")
+        );
+        // A machine with an empty name falls back to the seam's short spelling.
+        let unnamed = token_words(
+            r#"{"device_id":"d9"}"#,
+            r#"[{"id":"d9","name":""}]"#,
+            None,
+            r#"{"d9":"d9short"}"#,
+        );
+        assert_eq!(unnamed["label"], json!("d9short"));
+        assert_eq!(unnamed["door"], json!("device · /mcp/d9short"));
+        // The fleet: names in recorded order, capped at three shown with the rest counted.
+        let fleet = token_words(
+            r#"{"device_id":"","device_ids":["d1","d2","d3","d4","d5"]}"#,
+            machines,
+            Some("d1"),
+            r#"{"d1":"d1","d2":"d2","d3":"d3","d4":"d4","d5":"d5"}"#,
+        );
+        assert_eq!(fleet["door"], json!("fleet · /mcp/all"));
+        assert_eq!(fleet["label"], json!("workshop, attic, d3 and 2 more"));
+        assert_eq!(
+            fleet["title"],
+            json!("This token is accepted at /mcp/all. Covers 5 machines: workshop, attic, d3, d4, d5. It reaches only the machines recorded on it; a machine enrolled after it was minted is not covered.")
+        );
+        let one = token_words(r#"{"device_id":"","device_ids":["d1"]}"#, machines, None, shorts);
+        assert_eq!(one["label"], json!("workshop"));
+        assert!(one["title"].as_str().unwrap().contains("Covers 1 machine: workshop."));
+        // No recorded machines is said plainly, and the title still carries the rule.
+        let none = token_words(r#"{"kind":"fleet","device_id":""}"#, machines, None, shorts);
+        assert_eq!(none["label"], json!("no machines recorded"));
+        assert_eq!(
+            none["title"],
+            json!("This token is accepted at /mcp/all. Covers 0 machines: . It reaches only the machines recorded on it; a machine enrolled after it was minted is not covered.")
+        );
+        // Unknown, and a written device kind with no machine, each name their missing fact.
+        let unknown = token_words(r#"{"device_id":""}"#, machines, None, shorts);
+        assert_eq!(unknown["door"], json!("unknown · endpoint not recorded"));
+        assert_eq!(unknown["label"], json!("scope not recorded"));
+        let nameless = token_words(r#"{"kind":"device","device_id":""}"#, machines, None, shorts);
+        assert_eq!(nameless["door"], json!("device · endpoint not recorded"));
+        assert_eq!(nameless["label"], json!("machine not recorded"));
+    }
+
+    #[test]
+    fn token_merge_rows_keeps_the_first_copy_and_the_primary_order() {
+        // The read's copy wins over the created row's copy of the same record.
+        let merged: Value = serde_json::from_str(&token_merge_rows_json(
+            r#"[[{"id":"a","name":"from read","created_at_ms":5}],[{"id":"a","name":"from create","created_at_ms":5},{"id":"b","name":"newer","created_at_ms":9}]]"#,
+        ))
+        .unwrap();
+        let rows = merged.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], json!("b"));
+        assert_eq!(rows[1]["name"], json!("from read"));
+        // Equal creation moments keep first-seen order here; the seam's stable re-sort is what
+        // applies the localeCompare tie-break (its oracle test pins that end state).
+        let tied: Value = serde_json::from_str(&token_merge_rows_json(
+            r#"[[{"id":"b","created_at_ms":5}],[{"id":"a","created_at_ms":5},{"id":"c","created_at_ms":1}]]"#,
+        ))
+        .unwrap();
+        let ids: Vec<&str> = tied
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["b", "a", "c"]);
+        assert_eq!(token_merge_rows_json("[]"), "[]");
+        assert_eq!(token_merge_rows_json("null"), "[]");
     }
 }
