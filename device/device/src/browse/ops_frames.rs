@@ -18,10 +18,9 @@
 // Staged M1 seams remain pending the separate split-delete batch. Each retained item carries a
 // narrow `#[allow(dead_code)]` so the compiler proves nothing else in this module relies on it.
 
-use std::fmt;
-use std::path::{Path, PathBuf};
-
-// The inline tests below time the pump; nothing in production names it.
+// The inline tests below name these; nothing in production does any more.
+#[cfg(test)]
+use std::path::PathBuf;
 #[cfg(test)]
 use std::time::Duration;
 
@@ -33,6 +32,13 @@ pub use self::fallback::FallbackTier;
 pub use self::fallback::select_fallback;
 
 mod budget;
+
+mod error;
+pub use self::error::FrameError;
+
+mod managed;
+#[allow(unused_imports)]
+pub use self::managed::{pack_version, require_managed_pack};
 
 // The budget keeps its `browse::ops_frames` path.
 #[allow(unused_imports)]
@@ -85,56 +91,6 @@ pub const CAST_CACHE_POLL_MS: u64 = 20;
 /// One CDP JSON message bound, mirroring the browse broker's own cap.
 #[allow(dead_code)]
 const CDP_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
-
-/// A pack is *managed* only when the pinned headless shell is under `<install>/browser/current`.
-/// A system Chrome is never silently substituted for it (§10: system fallback is opt-in only).
-#[allow(dead_code)]
-pub fn require_managed_pack(install: Option<&Path>) -> Result<PathBuf, EmptyState> {
-    let Some(install) = install else {
-        return Err(E6_NO_MANAGED_CHROME);
-    };
-    let current = install.join("browser").join("current");
-    ["chrome-headless-shell.exe", "chrome-headless-shell"]
-        .into_iter()
-        .map(|name| current.join(name))
-        .find(|path| path.is_file())
-        .ok_or(E6_NO_MANAGED_CHROME)
-}
-
-/// The version marker, when the installer laid one down. Absent means "untagged", which is not a
-/// reason to hide a working pinned pack; a *present* mismatched marker is reported to the caller.
-#[allow(dead_code)]
-pub fn pack_version(install: &Path) -> Option<String> {
-    std::fs::read_to_string(install.join("browser").join("current").join("version"))
-        .ok()
-        .map(|text| text.trim().to_owned())
-}
-
-/// What failed in the CDP driver. Each variant is a labelled degradation input, not a silent error.
-#[derive(Debug)]
-#[allow(dead_code)]
-pub enum FrameError {
-    WebSocket(String),
-    Protocol(String),
-    Timeout {
-        method: &'static str,
-        timeout_ms: u64,
-    },
-}
-
-impl fmt::Display for FrameError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::WebSocket(message) => write!(f, "frame websocket: {message}"),
-            Self::Protocol(message) => write!(f, "frame protocol: {message}"),
-            Self::Timeout { method, timeout_ms } => {
-                write!(f, "frame {method} timed out after {timeout_ms} ms")
-            }
-        }
-    }
-}
-
-impl std::error::Error for FrameError {}
 
 #[cfg(test)]
 mod tests {
