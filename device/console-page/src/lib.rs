@@ -488,27 +488,54 @@ impl Page {
 /// This is the router a device-hosted door mounts. It carries no `/events`: the live stream needs
 /// a [`PageSource`], which is the console's state, not the page's.
 pub fn static_router(page: Arc<StaticPage>) -> Router {
-    Router::new()
-        .route("/", get(root))
+    let mut router = Router::new();
+    for (path, route) in static_route_table() {
+        router = router.route(path, route);
+    }
+    router.with_state(page)
+}
+
+/// The static page's route table, in registration order: the one place the paths and their
+/// handlers are named together, so the router built from it and [`route_paths`] cannot drift
+/// apart.
+fn static_route_table() -> Vec<(&'static str, axum::routing::MethodRouter<Arc<StaticPage>>)> {
+    vec![
+        ("/", get(root)),
         // The conventional favicon path: a browser asks for it on every page, and a 404 there is a
         // console error in every page that does not declare an icon. It is the same PNG.
-        .route("/favicon.ico", get(favicon))
-        .route("/assets/icon.png", get(icon))
+        ("/favicon.ico", get(favicon)),
+        ("/assets/icon.png", get(icon)),
         // The tab-sized faces the page declares beside the 128 px one.
-        .route("/assets/icon-16.png", get(icon_16))
-        .route("/assets/icon-32.png", get(icon_32))
-        .route("/app", get(react_page))
-        .with_state(page)
+        ("/assets/icon-16.png", get(icon_16)),
+        ("/assets/icon-32.png", get(icon_32)),
+        ("/app", get(react_page)),
+    ]
+}
+
+/// The live stream's route table, in the same one-place form as [`static_route_table`].
+fn events_route_table() -> Vec<(&'static str, axum::routing::MethodRouter<Arc<Page>>)> {
+    vec![("/events", get(event_stream))]
+}
+
+/// Every path this crate's routers register, read from the same tables [`static_router`] and
+/// [`router`] are built from. The console's routes-document contract compares this list against
+/// `docs/CONSOLE-ROUTES.md`; a path added here is registered by construction, never by a copy.
+pub fn route_paths() -> Vec<&'static str> {
+    static_route_table()
+        .into_iter()
+        .map(|(path, _route)| path)
+        .chain(events_route_table().into_iter().map(|(path, _route)| path))
+        .collect()
 }
 
 /// The page role's routes, as the console mounts them (see [`Page::router`]).
 pub fn router(page: Arc<Page>) -> Router {
     let static_page = page.static_page();
-    static_router(static_page).merge(
-        Router::new()
-            .route("/events", get(event_stream))
-            .with_state(page),
-    )
+    let mut events = Router::new();
+    for (path, route) in events_route_table() {
+        events = events.route(path, route);
+    }
+    static_router(static_page).merge(events.with_state(page))
 }
 
 /// `GET /`: the React workspace. A `code` query still goes to `/next`, because `--login-link`
