@@ -14,7 +14,6 @@ use crate::store::Store;
 use crate::update_source::UpdateSource;
 use crate::updater::{UpdateConfig, UpdateError};
 
-use super::millis;
 use super::probe::live_probe;
 
 /// At most one check in this window, whichever trigger asked for it.
@@ -244,4 +243,9 @@ impl UpdateChecker {
         guard.in_flight = false;
         guard.backoff_until_ms = Some(now.saturating_add(millis(FAILURE_BACKOFF)));
     }
+}
+
+/// Milliseconds in a duration, saturating rather than panicking on an absurd value.
+fn millis(duration: Duration) -> u64 {
+    duration.as_millis().try_into().unwrap_or(u64::MAX)
 }
