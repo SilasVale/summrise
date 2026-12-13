@@ -18,9 +18,8 @@ use super::executor::{AcceptDecision, StartedRun};
 use super::types::{ExecRequest, ExecResult, Record};
 use super::worker::ChildSlot;
 use super::{
-    capture, configure_process_group, elapsed_ms, join_capture, kill_and_reap, lock, now_ms,
-    platform_shell, preview_of, record_event, spawn_capture, validate, Runs, RunsError,
-    POLL_INTERVAL_MS,
+    configure_process_group, elapsed_ms, join_capture, kill_and_reap, lock, now_ms, platform_shell,
+    preview_of, record_event, spawn_capture, validate, Runs, RunsError, POLL_INTERVAL_MS,
 };
 
 impl Runs {
