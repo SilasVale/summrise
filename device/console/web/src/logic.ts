@@ -38,6 +38,9 @@ import init, {
   ops_short_id_json,
   run_link_hash_json,
   run_parse_link_json,
+  token_fact_json,
+  token_label_json,
+  tools_read_state_json,
   ops_virtual_window_heights_json,
   ops_virtual_window_json,
   audit_parse_range_query_json,
@@ -895,6 +898,36 @@ export function runLinkHashDecision(
 export function runParseLinkDecision(hash: string): { deviceId: string; runId: string } | null {
   const text = run_parse_link_json(hash);
   return text === undefined ? null : json<{ deviceId: string; runId: string }>(text);
+}
+
+// ── Tools read and token fact decisions (micro faces) ──────────────────────────────────────
+//
+// The Rust side (`tools_read_state_json`, `token_*` in device/console-logic) decides the
+// tools read's three states and what to call one token. The seam hands over only facts it
+// already holds: the tool count and read flags, the name table as a record, and the format
+// family's short-id spelling per token id (computed by the caller, as in tokenScopes).
+
+/** The tools read's state from its count and flags: reading, failed, or ready. */
+export function toolsReadStateDecision(toolCount: number, loading: boolean, errorIsNull: boolean): string {
+  return tools_read_state_json(toolCount, loading, errorIsNull);
+}
+
+/** What to call one token: its known name, else the seam's short spelling. */
+export function tokenLabelDecision(
+  id: string,
+  names: Readonly<Record<string, string | null>>,
+  shortId: string,
+): string {
+  return token_label_json(id, JSON.stringify(names), shortId);
+}
+
+/** The record's Token fact: its named token, else its audience, else a dash. */
+export function tokenFactDecision(
+  line: { token_id?: unknown; caller?: unknown },
+  names: Readonly<Record<string, string | null>>,
+  shortId: string,
+): string {
+  return token_fact_json(JSON.stringify(line), JSON.stringify(names), shortId);
 }
 
 /** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
