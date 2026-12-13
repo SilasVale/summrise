@@ -24,6 +24,10 @@ import init, {
   token_scope_label_json,
   age as wasmAge,
   audit_clock_input_json,
+  audit_csv_json,
+  audit_csv_name_json,
+  audit_jsonl_json,
+  audit_jsonl_name_json,
   audit_parse_range_query_json,
   audit_preset_range_json,
   audit_range_query_json,
@@ -692,6 +696,78 @@ export function sessionListInterpretDecision(
 ): SessionListInterpretedData {
   return json(
     session_list_interpret_json(frameJson(cache), frameJson(answer)),
+  );
+}
+
+// ── Audit export decisions ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`audit_csv_*` / `audit_jsonl_*` in device/console-logic) decides the CSV's
+// column order, quoting and assembly, the JSONL's stable moment order and join, and both
+// filenames' spellings. This seam keeps the platform work only the shell can do: each line's
+// UTC ISO timestamp (`toISOString`, throwing on an invalid moment exactly where it did), the
+// per-line JSON texts (`JSON.stringify`'s key order and number spelling), the local/UTC
+// `Date` component reads the filenames consume, and — in `audit-export.ts` — the name
+// resolver callbacks, pre-resolved there into per-line arrays for the CSV decision.
+
+/** The audit table as CSV, from the seam's per-line timestamps and pre-resolved names. */
+export function auditCsvDecision(
+  lines: readonly unknown[],
+  deviceNames: readonly (string | null | undefined)[],
+  tokenNames: readonly (string | null | undefined)[],
+): string {
+  const timestamps = lines.map(
+    (line) => new Date((line as { ts_ms?: number }).ts_ms as number).toISOString(),
+  );
+  return audit_csv_json(
+    JSON.stringify(lines),
+    JSON.stringify(timestamps),
+    JSON.stringify(deviceNames),
+    JSON.stringify(tokenNames),
+  );
+}
+
+/** A stable, human-readable CSV filename, from the moment's local components. */
+export function auditCsvNameDecision(at: Date): string {
+  return audit_csv_name_json(
+    JSON.stringify([
+      at.getFullYear(),
+      at.getMonth(),
+      at.getDate(),
+      at.getHours(),
+      at.getMinutes(),
+      at.getSeconds(),
+    ]),
+  );
+}
+
+/** One audit line per line, oldest first, each line's JSON text spelled by the shell. */
+export function auditJsonlDecision(lines: readonly unknown[]): string {
+  return audit_jsonl_json(
+    JSON.stringify(lines),
+    JSON.stringify(lines.map((line) => JSON.stringify(line))),
+  );
+}
+
+/** One moment's UTC components for the compact filename spelling. */
+function utcMomentComponents(ts: number): number[] {
+  const at = new Date(ts);
+  return [
+    at.getUTCFullYear(),
+    at.getUTCMonth(),
+    at.getUTCDate(),
+    at.getUTCHours(),
+    at.getUTCMinutes(),
+    at.getUTCSeconds(),
+    at.getUTCMilliseconds(),
+  ];
+}
+
+/** The window's filename, named by the moments it spans; the Rust side picks the ends. */
+export function auditJsonlNameDecision(lines: readonly { ts_ms?: number }[]): string {
+  return audit_jsonl_name_json(
+    JSON.stringify(lines),
+    JSON.stringify(lines.map((line) => utcMomentComponents(line.ts_ms as number))),
+    JSON.stringify(lines.map((line) => utcMomentComponents((line.ts_ms as number) + 1))),
   );
 }
 
