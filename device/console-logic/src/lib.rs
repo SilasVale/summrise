@@ -4954,6 +4954,322 @@ pub fn versions_release_target_json(devices_json: &str, installer_json: &str) ->
     ))
 }
 
+// ── Machine rows (machineRows.ts) ──────────────────────────────────────────────────────────
+//
+// The shell resolves `Date.parse(row.ts)` and `Date.now()` (the platform's clock); these
+// functions decide everything else: which summary rows are drawable, what they read like, and
+// how the console's record and the machine's merge.
+
+/// The doors that prove the console never proxied a call.
+fn machine_device_door(door: &str) -> bool {
+    matches!(door, "panel" | "mesh" | "loopback")
+}
+
+/// The key the live merge uses for a row with no trace (`fallbackKey`).
+fn machine_fallback_key(line: &Value) -> String {
+    format!(
+        "{}-{}-{}",
+        js_value_string(line.get("ts_ms")),
+        js_or_empty(line.get("tool")),
+        js_value_string(line.get("status")),
+    )
+}
+
+/// A call row as the timeline draws it (`callRow`); `ts_ms` is the shell's parsed moment.
+fn machine_call_row(row: &Value, device_id: &str, device_name: &str, ts_ms: f64) -> Value {
+    let ok = matches!(row.get("ok"), Some(Value::Bool(true)));
+    let ty = match str_field(row, "type") {
+        Some(ty @ ("call.finished" | "call.denied")) => ty,
+        _ => return Value::Null,
+    };
+    let Some(tool) = str_field(row, "tool").filter(|tool| !tool.is_empty()) else {
+        return Value::Null;
+    };
+    // A door the console does not own, or no door at all: the row cannot prove the console never
+    // had it, and drawing it would guess at the one fact it exists to state.
+    let door = match row.get("door") {
+        Some(Value::String(door)) => door.as_str(),
+        _ => "",
+    };
+    if !machine_device_door(door) {
+        return Value::Null;
+    }
+    let mut line = Map::new();
+    line.insert("ts_ms".to_string(), num_value(ts_ms));
+    line.insert("kind".to_string(), json!("mcp"));
+    line.insert("status".to_string(), num_value(if ok { 200.0 } else { 424.0 }));
+    line.insert("ok".to_string(), Value::Bool(ok));
+    line.insert("device_id".to_string(), json!(device_id));
+    line.insert("tool".to_string(), json!(tool));
+    if let Some(trace) = str_field(row, "trace").filter(|trace| !trace.is_empty()) {
+        line.insert("trace".to_string(), json!(trace));
+    }
+    if !door.is_empty() {
+        line.insert("door".to_string(), json!(door));
+    }
+    if let Some(seq) = row.get("seq") {
+        line.insert("machine_seq".to_string(), seq.clone());
+    }
+    // The same function the live rows use: one call reads one way whichever record drew it.
+    line.insert(
+        "sentence".to_string(),
+        json!(live_call_sentence(
+            device_name,
+            ty,
+            tool,
+            str_field(row, "reason")
+        )),
+    );
+    Value::Object(line)
+}
+
+/// The drawable rows of summary pairs (`machineRowLines`); each item is `{row, tsMs}` where
+/// `tsMs` is the shell's `Date.parse` or `null` when it is not a moment.
+fn machine_row_lines(pairs: &Value, device_id: &str, device_name: &str, now_ms: f64) -> Value {
+    let mut lines = Vec::new();
+    for pair in pairs.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let row = pair.get("row").unwrap_or(&Value::Null);
+        // The machine's clock, or this page's when the row's time cannot be read.
+        let ts_ms = pair
+            .get("tsMs")
+            .and_then(Value::as_f64)
+            .filter(|ts| ts.is_finite())
+            .unwrap_or(now_ms);
+        let line = machine_call_row(row, device_id, device_name, ts_ms);
+        if !line.is_null() {
+            lines.push(line);
+        }
+    }
+    Value::Array(lines)
+}
+
+/// The machine's window as rows (`machineCallRows`), where the answer's rows arrive as pairs.
+fn machine_call_rows(
+    answer: &Value,
+    pairs: &Value,
+    device_id: &str,
+    device_name: &str,
+    now_ms: f64,
+) -> Value {
+    if answer.is_null() || js_truthy(answer.get("unknown")) || !js_truthy(answer.get("journal")) {
+        return json!([]);
+    }
+    machine_row_lines(pairs, device_id, device_name, now_ms)
+}
+
+/// The machine rows this window does not already hold (`machineContribution`). The console's row
+/// always wins a duplicate: by `trace.call` when both have one, by the composite key otherwise.
+fn machine_contribution(console_lines: &Value, machine_rows: &Value) -> Vec<Value> {
+    let console_lines = console_lines.as_array().map(Vec::as_slice).unwrap_or_default();
+    let machine_rows = machine_rows.as_array().map(Vec::as_slice).unwrap_or_default();
+    if machine_rows.is_empty() {
+        return Vec::new();
+    }
+    let mut traces: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut untraced_console_keys: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut every_console_key: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in console_lines {
+        let traced = str_field(line, "kind") == Some("mcp")
+            && str_field(line, "trace").is_some_and(|trace| !trace.is_empty());
+        if traced {
+            if let Some(trace) = str_field(line, "trace") {
+                traces.insert(trace.to_string());
+            }
+        }
+        let key = machine_fallback_key(line);
+        if !traced {
+            untraced_console_keys.insert(key.clone());
+        }
+        every_console_key.insert(key);
+    }
+    machine_rows
+        .iter()
+        .filter(|row| match str_field(row, "trace").filter(|trace| !trace.is_empty()) {
+            None => !every_console_key.contains(&machine_fallback_key(row)),
+            Some(trace) => {
+                if traces.contains(trace) {
+                    return false;
+                }
+                !untraced_console_keys.contains(&machine_fallback_key(row))
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+/// The console's rows and the machine's, with the same call drawn once (`mergeMachineRows`).
+fn merge_machine_rows(console_lines: &Value, machine_rows: &Value) -> Value {
+    let console_rows: Vec<Value> = console_lines.as_array().cloned().unwrap_or_default();
+    let machine_rows_arr: Vec<Value> = machine_rows.as_array().cloned().unwrap_or_default();
+    if machine_rows_arr.is_empty() {
+        return Value::Array(console_rows);
+    }
+    let contributed = machine_contribution(console_lines, machine_rows);
+    if contributed.is_empty() {
+        return Value::Array(console_rows);
+    }
+    let mut merged: Vec<Value> = console_rows.into_iter().chain(contributed).collect();
+    // Stable, so rows that share a millisecond keep the order the console drew them in.
+    merged.sort_by(|left, right| {
+        match right
+            .get("ts_ms")
+            .and_then(Value::as_f64)
+            .partial_cmp(&left.get("ts_ms").and_then(Value::as_f64))
+        {
+            Some(order) => order,
+            None => std::cmp::Ordering::Equal,
+        }
+    });
+    Value::Array(merged)
+}
+
+/// The footer's counts, from the read and how many of its rows the merge kept (`machineCounts`).
+fn machine_counts(read: &Value, contributed: f64) -> Value {
+    let answer = read.get("answer").unwrap_or(&Value::Null);
+    let unknown = matches!(answer.get("unknown"), Some(Value::Bool(true)));
+    let journal = str_field(read, "state") == Some("read")
+        && !answer.is_null()
+        && js_truthy(answer.get("journal"))
+        && !js_truthy(answer.get("unknown"));
+    let mut counts = Map::new();
+    counts.insert("contributed".to_string(), num_value(contributed));
+    if let Some(state) = read.get("state") {
+        counts.insert("state".to_string(), state.clone());
+    }
+    counts.insert("unknown".to_string(), Value::Bool(unknown));
+    counts.insert("journal".to_string(), Value::Bool(journal));
+    if let Some(error) = read.get("error") {
+        counts.insert("error".to_string(), error.clone());
+    }
+    for (key, field) in [
+        ("more", "more"),
+        ("paged", "paged"),
+        ("readingOlder", "readingOlder"),
+    ] {
+        counts.insert(
+            key.to_string(),
+            Value::Bool(matches!(read.get(field), Some(Value::Bool(true)))),
+        );
+    }
+    counts.insert(
+        "olderError".to_string(),
+        read.get("olderError").cloned().unwrap_or(Value::Null),
+    );
+    Value::Object(counts)
+}
+
+/// The line under the timeline, or `null` when there is nothing to say (`machineSentence`).
+fn machine_sentence(counts: &Value) -> Value {
+    if str_field(counts, "state") == Some("failed") {
+        let reason = match counts.get("error") {
+            Some(Value::String(error)) => error.clone(),
+            Some(Value::Null) | None => "the console could not read it".to_string(),
+            other => js_value_string(other),
+        };
+        let reason = reason.strip_suffix('.').unwrap_or(&reason);
+        return json!(format!("The machine's own journal was not read: {reason}."));
+    }
+    if js_truthy(counts.get("unknown")) {
+        return json!("The machine's own journal was not read: this machine does not offer it.");
+    }
+    let contributed_value = counts.get("contributed");
+    let contributed = contributed_value.and_then(Value::as_f64).unwrap_or(f64::NAN);
+    if contributed <= 0.0 {
+        return Value::Null;
+    }
+    let verb = if contributed == 1.0 { "is" } else { "are" };
+    json!(format!(
+        "{} of these calls {verb} on the machine's record, not this console's.",
+        js_value_string(contributed_value)
+    ))
+}
+
+/// What the opened record says about a row only the machine holds (`machineRecordSentence`).
+fn machine_record_sentence(row: &Value) -> Value {
+    if !matches!(row.get("machine_seq"), Some(Value::Number(_))) || row.get("door").is_none() {
+        return Value::Null;
+    }
+    let base = "This call is only in the machine's own journal; the console never proxied it.";
+    match row.get("door") {
+        Some(Value::String(door)) if !door.is_empty() => {
+            json!(format!("{base} It arrived through the {door}."))
+        }
+        _ => json!(base),
+    }
+}
+
+/// The machine's window as timeline rows (`machineCallRows`), from the answer JSON (its rows as
+/// `{row, tsMs}` pairs), the two ids and the shell's clock.
+#[wasm_bindgen]
+pub fn machine_call_rows_json(
+    answer_json: &str,
+    pairs_json: &str,
+    device_id: &str,
+    device_name: &str,
+    now_ms: f64,
+) -> String {
+    to_json_string(&machine_call_rows(
+        &parse_json_or_null(answer_json),
+        &parse_json_or_null(pairs_json),
+        device_id,
+        device_name,
+        now_ms,
+    ))
+}
+
+/// The drawable rows of summary pairs (`machineRowLines`), from the pairs JSON and the two ids.
+#[wasm_bindgen]
+pub fn machine_row_lines_json(
+    pairs_json: &str,
+    device_id: &str,
+    device_name: &str,
+    now_ms: f64,
+) -> String {
+    to_json_string(&machine_row_lines(
+        &parse_json_or_null(pairs_json),
+        device_id,
+        device_name,
+        now_ms,
+    ))
+}
+
+/// The machine rows this window does not already hold (`machineContribution`).
+#[wasm_bindgen]
+pub fn machine_contribution_json(console_lines_json: &str, machine_rows_json: &str) -> String {
+    to_json_string(&Value::Array(machine_contribution(
+        &parse_json_or_null(console_lines_json),
+        &parse_json_or_null(machine_rows_json),
+    )))
+}
+
+/// The console's rows and the machine's, one newest-first list (`mergeMachineRows`).
+#[wasm_bindgen]
+pub fn machine_merge_rows_json(console_lines_json: &str, machine_rows_json: &str) -> String {
+    to_json_string(&merge_machine_rows(
+        &parse_json_or_null(console_lines_json),
+        &parse_json_or_null(machine_rows_json),
+    ))
+}
+
+/// The footer's counts (`machineCounts`), from the read JSON and the merged contribution count.
+#[wasm_bindgen]
+pub fn machine_counts_json(read_json: &str, contributed: f64) -> String {
+    to_json_string(&machine_counts(&parse_json_or_null(read_json), contributed))
+}
+
+/// The line under the timeline (`machineSentence`), from the counts JSON.
+#[wasm_bindgen]
+pub fn machine_sentence_json(counts_json: &str) -> String {
+    to_json_string(&machine_sentence(&parse_json_or_null(counts_json)))
+}
+
+/// What the opened record says about a machine-only row (`machineRecordSentence`).
+#[wasm_bindgen]
+pub fn machine_record_sentence_json(row_json: &str) -> String {
+    to_json_string(&machine_record_sentence(&parse_json_or_null(row_json)))
+}
+
 // ── Principal canonical bytes (the pure half of principal.ts) ─────────────────────────────────
 //
 // The TypeScript shell stringifies the typed claims/proof/value (the same JSON-text seam as
@@ -5592,6 +5908,549 @@ pub fn api_query_json(entries_json: &str) -> String {
     } else {
         format!("?{}", parts.join("&"))
     }
+}
+
+// ── The runs vocabulary (the pure decisions of runFormat.ts) ────────────────────────────────
+//
+// The exec form and the history page are two readers of the same three tools, so the answer
+// parsing, the fixed sentences and the chip colours live once here. What stays in TypeScript is
+// the fetch, the `runs.*` tool names and the React that draws the strings.
+
+const RUN_STATES: [&str; 6] = [
+    "accepted",
+    "running",
+    "succeeded",
+    "failed",
+    "unknown",
+    "no_such_run",
+];
+
+fn run_state_sentence_of(state: &str) -> &'static str {
+    match state {
+        "accepted" => "The machine accepted this run; the result is not recorded yet",
+        "running" => "The run is still running",
+        "succeeded" => "The run completed with exit 0",
+        "failed" => "The run failed with a non-zero exit",
+        "no_such_run" => "No run has that id",
+        _ => "The result is not confirmed",
+    }
+}
+
+fn run_state_chip_of(state: &str) -> &'static str {
+    match state {
+        "succeeded" => "chip chip-ok",
+        "failed" => "chip chip-bad",
+        _ => "chip chip-warn",
+    }
+}
+
+/// JS `Number.isSafeInteger`: an integer whose magnitude a double holds exactly.
+fn is_safe_integer(value: f64) -> bool {
+    value.is_finite() && value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0
+}
+
+/// Read one device answer into the closed vocabulary. Strict: a shape that cannot be fully
+/// confirmed becomes `unknown`, never `succeeded`. `None` is JS `undefined` (not an object).
+#[wasm_bindgen]
+pub fn run_state_of_json(value_json: Option<String>) -> String {
+    let Some(text) = value_json else {
+        return "unknown".to_string();
+    };
+    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let Value::Object(map) = &value else {
+        return "unknown".to_string();
+    };
+    if matches!(map.get("code"), Some(Value::String(code)) if code == "no_such_run") {
+        return "no_such_run".to_string();
+    }
+    match map.get("id") {
+        Some(Value::String(id)) if !id.is_empty() => {}
+        _ => return "unknown".to_string(),
+    }
+    let Some(Value::String(state)) = map.get("state") else {
+        return "unknown".to_string();
+    };
+    if !RUN_STATES.contains(&state.as_str()) {
+        return "unknown".to_string();
+    }
+    if state == "accepted" {
+        return if matches!(map.get("accepted"), Some(Value::Bool(true))) {
+            "accepted".to_string()
+        } else {
+            "unknown".to_string()
+        };
+    }
+    if state == "no_such_run" {
+        return "no_such_run".to_string();
+    }
+    // A missing `exit_code` is not `null`: the old strict `!== null` read it as an unusable field.
+    let exit = map.get("exit_code");
+    match exit {
+        Some(Value::Null) => {}
+        Some(Value::Number(number)) if number.as_f64().is_some_and(is_safe_integer) => {}
+        _ => return "unknown".to_string(),
+    }
+    // A result state with no observed exit would let the fixed copy claim an exit nobody saw.
+    if matches!(state.as_str(), "succeeded" | "failed") && matches!(exit, Some(Value::Null)) {
+        return "unknown".to_string();
+    }
+    if !matches!(map.get("output"), Some(Value::String(_))) {
+        return "unknown".to_string();
+    }
+    // Byte offsets are u64 JSON integers; a negative cursor is not a resumable page.
+    match map.get("cursor") {
+        Some(Value::Number(number))
+            if number
+                .as_f64()
+                .is_some_and(|value| is_safe_integer(value) && value >= 0.0) => {}
+        _ => return "unknown".to_string(),
+    }
+    // Absent is not `null` here either: only an explicit null or a safe integer passes.
+    match map.get("next_cursor") {
+        Some(Value::Null) => {}
+        Some(Value::Number(number)) if number.as_f64().is_some_and(is_safe_integer) => {}
+        _ => return "unknown".to_string(),
+    }
+    for key in ["truncated", "pruned", "history_recorded"] {
+        if !matches!(map.get(key), Some(Value::Bool(_))) {
+            return "unknown".to_string();
+        }
+    }
+    state.clone()
+}
+
+/// Only an observed result, or the device saying the id does not exist, ends the search.
+#[wasm_bindgen]
+pub fn run_is_terminal(state: &str) -> bool {
+    matches!(state, "succeeded" | "failed" | "no_such_run")
+}
+
+/// Fixed copy: no command, argument, path, secret, output body or invented exit code.
+#[wasm_bindgen]
+pub fn run_state_sentence(state: &str) -> String {
+    run_state_sentence_of(state).to_string()
+}
+
+/// The matching chip: only an observed exit may claim `chip-ok`.
+#[wasm_bindgen]
+pub fn run_state_chip(state: &str) -> String {
+    run_state_chip_of(state).to_string()
+}
+
+/// A row's command, shortened for the table: whitespace runs collapse to one space, the line is
+/// trimmed, and past 110 UTF-16 units it is cut at 109 with an ellipsis.
+#[wasm_bindgen]
+pub fn run_short_command(line: &str) -> String {
+    let mut one = String::with_capacity(line.len());
+    let mut pending_space = false;
+    for c in line.chars() {
+        if is_js_whitespace(c) {
+            pending_space = true;
+        } else {
+            if pending_space && !one.is_empty() {
+                one.push(' ');
+            }
+            pending_space = false;
+            one.push(c);
+        }
+    }
+    let units: Vec<u16> = one.encode_utf16().collect();
+    if units.len() <= 110 {
+        one
+    } else {
+        // A cut that splits a surrogate pair loses a half the JS string would keep; the page
+        // cannot draw it either way, and Rust cannot hold a lone surrogate (see `short_id`).
+        let mut out = String::from_utf16_lossy(&units[..109]);
+        out.push('…');
+        out
+    }
+}
+
+/// A history row's command line: the shell line as it was, or the argv array with each word
+/// quoted only where it would otherwise split (`/[\s"']/`).
+#[wasm_bindgen]
+pub fn run_command_line_json(row_json: &str) -> String {
+    let row: Value = serde_json::from_str(row_json).unwrap_or(Value::Null);
+    let Some(Value::String(command)) = row.get("command") else {
+        return String::new();
+    };
+    let Some(Value::Array(args)) = row.get("args") else {
+        // Typed edge: the row type says `args: string[]`; the old code threw on anything else.
+        return command.clone();
+    };
+    if args.is_empty() {
+        return command.clone();
+    }
+    let mut parts = vec![command.clone()];
+    for arg in args {
+        let text = js_value_string(Some(arg));
+        let needs_quotes = text
+            .chars()
+            .any(|c| is_js_whitespace(c) || c == '"' || c == '\'');
+        parts.push(if needs_quotes {
+            serde_json::to_string(&text).unwrap_or_else(|_| text.clone())
+        } else {
+            text
+        });
+    }
+    parts.join(" ")
+}
+
+/// The exit as one phrase: a timeout is named, a signal leaves no exit status.
+#[wasm_bindgen]
+pub fn run_exit_sentence_json(run_json: &str) -> String {
+    let run: Value = serde_json::from_str(run_json).unwrap_or(Value::Null);
+    if js_truthy(run.get("timed_out")) {
+        return "timed out".to_string();
+    }
+    match run.get("exit_code") {
+        Some(Value::Null) => "no exit status".to_string(),
+        exit => format!("exit {}", js_value_string(exit)),
+    }
+}
+
+/// The chip that colours the same phrase: 0 is success, any other exit is a failure, and a run
+/// with no exit status is neither.
+#[wasm_bindgen]
+pub fn run_exit_chip_json(run_json: &str) -> String {
+    let run: Value = serde_json::from_str(run_json).unwrap_or(Value::Null);
+    if js_truthy(run.get("timed_out")) || matches!(run.get("exit_code"), Some(Value::Null)) {
+        return "chip chip-warn".to_string();
+    }
+    let exit = run.get("exit_code").and_then(Value::as_f64);
+    if exit == Some(0.0) {
+        "chip chip-ok".to_string()
+    } else {
+        "chip chip-bad".to_string()
+    }
+}
+
+/// JS `Number.prototype.toFixed(fraction_digits)` for a finite `value` in `[0, 1e21)`.
+///
+/// The spec picks the integer `n` closest to `value * 10^f`, ties to the larger `n`; Rust's
+/// `{:.f}` rounds ties to even, which disagrees at exactly-representable halves like 1.125. The
+/// exact double is `mantissa * 2^exponent`, so the scaling is integer arithmetic on that.
+fn js_to_fixed(value: f64, fraction_digits: usize) -> String {
+    debug_assert!(value.is_finite() && (0.0..1e21).contains(&value));
+    let bits = value.to_bits();
+    let raw_exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mantissa, exponent) = if raw_exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1u64 << 52), raw_exponent - 1023 - 52)
+    };
+    let numerator = mantissa as u128 * 10u128.pow(fraction_digits as u32);
+    let rounded: u128 = if exponent >= 0 {
+        numerator << exponent as u32
+    } else {
+        let shift = (-exponent) as u32;
+        if shift >= 128 {
+            // The value is below half of one unit in the last place; nothing rounds up.
+            0
+        } else {
+            let denominator = 1u128 << shift;
+            let quotient = numerator >> shift;
+            let remainder = numerator & (denominator - 1);
+            if remainder >= denominator / 2 {
+                quotient + 1
+            } else {
+                quotient
+            }
+        }
+    };
+    let digits = rounded.to_string();
+    if fraction_digits == 0 {
+        return digits;
+    }
+    let padded = if digits.len() <= fraction_digits {
+        format!("{}{}", "0".repeat(fraction_digits - digits.len() + 1), digits)
+    } else {
+        digits
+    };
+    let split = padded.len() - fraction_digits;
+    format!("{}.{}", &padded[..split], &padded[split..])
+}
+
+/// "42 ms", "1.5 s", "2m 03s" — a duration, read at a glance next to a byte count.
+#[wasm_bindgen]
+pub fn run_spell_duration(ms: f64) -> String {
+    if ms < 1000.0 {
+        return format!("{} ms", js_number_string(ms));
+    }
+    if ms < 60_000.0 {
+        // `.replace(/\.?0+$/, "")`: the fixed form always has a dot here, so strip zeros then it.
+        let fixed = js_to_fixed(ms / 1000.0, 2);
+        let mut trimmed = fixed.as_str();
+        while let Some(stripped) = trimmed.strip_suffix('0') {
+            trimmed = stripped;
+        }
+        let trimmed = trimmed.strip_suffix('.').unwrap_or(trimmed);
+        return format!("{trimmed} s");
+    }
+    let seconds = (ms / 1000.0).floor();
+    let minutes = (seconds / 60.0).floor();
+    format!(
+        "{}m {}s",
+        js_number_string(minutes),
+        js_pad_start(seconds % 60.0, 2)
+    )
+}
+
+/// "0 B", "812 B", "4.2 KiB", "1.0 MiB" — binary units, the console's one size vocabulary.
+#[wasm_bindgen]
+pub fn run_bytes(count: f64) -> String {
+    if count < 1024.0 {
+        return format!("{} B", js_number_string(count));
+    }
+    if count < 1024.0 * 1024.0 {
+        return format!("{} KiB", js_to_fixed(count / 1024.0, 1));
+    }
+    format!("{} MiB", js_to_fixed(count / (1024.0 * 1024.0), 1))
+}
+
+// ── Epoch facts (the pure decisions of epochFacts.ts) ───────────────────────────────────────
+//
+// Every reader answers "nothing" for an absent member an older console may not send, never a
+// zero or an invented moment. The words for an age are the format family's own.
+
+/// A JSON member only when it is a number (JS `typeof value === "number"`).
+fn json_number_field(value: &Value, key: &str) -> Option<f64> {
+    match value.get(key) {
+        Some(Value::Number(number)) => number.as_f64(),
+        _ => None,
+    }
+}
+
+/// A whole, non-negative epoch, or nothing: a fraction, a negative or a NaN is not an epoch.
+fn epoch_number_value(epoch: Option<f64>) -> Option<f64> {
+    match epoch {
+        Some(value) if value.is_finite() && value.fract() == 0.0 && value >= 0.0 => Some(value),
+        _ => None,
+    }
+}
+
+/// A bound that can be compared against: only a positive finite number is one.
+fn usable_bound(ms: Option<f64>) -> Option<f64> {
+    match ms {
+        Some(value) if value.is_finite() && value > 0.0 => Some(value),
+        _ => None,
+    }
+}
+
+fn confirmed_text_value(at_ms: Option<f64>, now_ms: f64, bound_ms: Option<f64>) -> Option<String> {
+    let at = at_ms.filter(|value| value.is_finite())?;
+    let age = (now_ms - at).max(0.0);
+    if let Some(bound) = usable_bound(bound_ms) {
+        if age > bound {
+            return Some(format!("more than {} ago", span_text_value(bound)));
+        }
+    }
+    Some(seen_ago_value(at, now_ms))
+}
+
+/// A whole, non-negative epoch, or null.
+#[wasm_bindgen]
+pub fn epoch_number(epoch: Option<f64>) -> Option<f64> {
+    epoch_number_value(epoch)
+}
+
+/// A positive duration in the page's one age spelling, or null (zero and negative draw nothing).
+#[wasm_bindgen]
+pub fn epoch_duration_text(ms: Option<f64>) -> Option<String> {
+    match ms {
+        Some(value) if value.is_finite() && value > 0.0 => Some(span_text_value(value)),
+        _ => None,
+    }
+}
+
+/// How long ago an epoch was confirmed, bounded by the credential's life when one is given.
+#[wasm_bindgen]
+pub fn epoch_confirmed_text(
+    at_ms: Option<f64>,
+    now_ms: f64,
+    bound_ms: Option<f64>,
+) -> Option<String> {
+    confirmed_text_value(at_ms, now_ms, bound_ms)
+}
+
+/// `#12 · confirmed 8s ago`, `#12`, or null when the machine never reported an epoch.
+#[wasm_bindgen]
+pub fn epoch_line(view_json: &str, now_ms: f64, bound_ms: Option<f64>) -> Option<String> {
+    let view: Value = serde_json::from_str(view_json).unwrap_or(Value::Null);
+    let epoch = epoch_number_value(json_number_field(&view, "epoch"))?;
+    let confirmed = confirmed_text_value(
+        json_number_field(&view, "epoch_confirmed_at_ms"),
+        now_ms,
+        bound_ms,
+    );
+    Some(match confirmed {
+        None => format!("#{}", js_number_string(epoch)),
+        Some(text) => format!("#{} · confirmed {}", js_number_string(epoch), text),
+    })
+}
+
+/// Whether the console still owes this machine an epoch fact: only `true` is owed.
+#[wasm_bindgen]
+pub fn epoch_control_pending_json(view_json: &str) -> bool {
+    let view: Value = serde_json::from_str(view_json).unwrap_or(Value::Null);
+    matches!(view.get("control_pending"), Some(Value::Bool(true)))
+}
+
+/// A count worth stating, or nothing: zero is "nothing owed", and an absent field is not a zero.
+fn positive_count(value: Option<f64>) -> Option<f64> {
+    match value {
+        Some(number) if number.fract() == 0.0 && number > 0.0 => Some(number),
+        _ => None,
+    }
+}
+
+/// The aggregate control counts as one sentence each; zero and absent draw nothing, and a stuck
+/// count wins over a pending one because stuck is a subset of it.
+#[wasm_bindgen]
+pub fn epoch_aggregate_control_json(counts_json: Option<String>) -> String {
+    let Some(text) = counts_json else {
+        return "[]".to_string();
+    };
+    let counts: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if counts.is_null() {
+        return "[]".to_string();
+    }
+    if let Some(stuck) = positive_count(json_number_field(&counts, "control_stuck")) {
+        let noun = if stuck == 1.0 { "fact" } else { "facts" };
+        return to_json_string(&json!([format!(
+            "{} epoch {} stuck past the delivery gate",
+            js_number_string(stuck),
+            noun
+        )]));
+    }
+    if let Some(pending) = positive_count(json_number_field(&counts, "control_pending")) {
+        let noun = if pending == 1.0 { "fact" } else { "facts" };
+        return to_json_string(&json!([format!(
+            "{} epoch {} still being delivered",
+            js_number_string(pending),
+            noun
+        )]));
+    }
+    "[]".to_string()
+}
+
+// ── Frame parsing (the pure half of frame.ts) ───────────────────────────────────────────────
+//
+// The `/ops/frames` envelope is the wire's own JSON shape: these functions only recognise it
+// and copy the fields the viewport reads, never inventing one. The socket, the object URL and
+// the DOM stay in the TypeScript shell.
+
+/// JS `value !== null && typeof value === "object" && !Array.isArray(value)`.
+fn frame_record(value: &Value) -> Option<&Map<String, Value>> {
+    match value {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+fn parse_raw(raw_json: &str) -> Value {
+    serde_json::from_str(raw_json).unwrap_or(Value::Null)
+}
+
+/// The envelope as the stream reads it, or nothing when the message is not an object at all.
+#[wasm_bindgen]
+pub fn frame_parse_envelope_json(raw_json: &str) -> Option<String> {
+    let raw = parse_raw(raw_json);
+    frame_record(&raw).map(|_| to_json_string(&raw))
+}
+
+/// A target list: a redacted viewer's entries keep their id and gain no fabricated title or url.
+#[wasm_bindgen]
+pub fn frame_parse_targets_json(raw_json: &str) -> Option<String> {
+    let raw = parse_raw(raw_json);
+    let envelope = frame_record(&raw)?;
+    let inner = envelope
+        .get("targets")
+        .and_then(frame_record)
+        .unwrap_or(envelope);
+    if let Some(Value::String(error)) = inner.get("error") {
+        if !error.is_empty() {
+            return Some(to_json_string(&json!({ "available": [], "error": error })));
+        }
+    }
+    let rows: &[Value] = match inner.get("available") {
+        Some(Value::Array(rows)) => rows,
+        _ => &[],
+    };
+    let mut available: Vec<Value> = Vec::new();
+    for row in rows {
+        let Some(entry) = frame_record(row) else {
+            continue;
+        };
+        let Some(Value::String(id)) = entry.get("id") else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let mut target = Map::new();
+        target.insert("id".to_string(), Value::String(id.clone()));
+        if let Some(Value::String(title)) = entry.get("title") {
+            target.insert("title".to_string(), Value::String(title.clone()));
+        }
+        if let Some(Value::String(url)) = entry.get("url") {
+            target.insert("url".to_string(), Value::String(url.clone()));
+        }
+        available.push(Value::Object(target));
+    }
+    let current = match inner.get("current") {
+        Some(Value::String(current)) if !current.is_empty() => Some(current.clone()),
+        _ => None,
+    };
+    Some(match current {
+        None => to_json_string(&json!({ "available": available })),
+        Some(current) => to_json_string(&json!({ "available": available, "current": current })),
+    })
+}
+
+/// `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal, or nothing.
+#[wasm_bindgen]
+pub fn frame_parse_error_json(raw_json: &str) -> Option<String> {
+    let raw = parse_raw(raw_json);
+    let envelope = frame_record(&raw)?;
+    let Some(Value::String(code)) = envelope.get("error") else {
+        return None;
+    };
+    if code.is_empty() {
+        return None;
+    }
+    let mut error = Map::new();
+    error.insert("code".to_string(), Value::String(code.clone()));
+    if let Some(Value::String(required)) = envelope.get("required") {
+        error.insert("required".to_string(), Value::String(required.clone()));
+    }
+    Some(to_json_string(&Value::Object(error)))
+}
+
+/// `{"control":"target","applied":true,...}` -> a typed control ack, or nothing.
+#[wasm_bindgen]
+pub fn frame_parse_control_json(raw_json: &str) -> Option<String> {
+    let raw = parse_raw(raw_json);
+    let envelope = frame_record(&raw)?;
+    if !matches!(envelope.get("control"), Some(Value::String(control)) if control == "target") {
+        return None;
+    }
+    let mut control = Map::new();
+    control.insert(
+        "applied".to_string(),
+        Value::Bool(matches!(envelope.get("applied"), Some(Value::Bool(true)))),
+    );
+    if let Some(Value::String(target)) = envelope.get("target") {
+        control.insert("target".to_string(), Value::String(target.clone()));
+    }
+    if let Some(Value::Number(gen)) = envelope.get("gen") {
+        control.insert("gen".to_string(), Value::Number(gen.clone()));
+    }
+    if let Some(Value::String(reason)) = envelope.get("reason") {
+        control.insert("reason".to_string(), Value::String(reason.clone()));
+    }
+    Some(to_json_string(&Value::Object(control)))
 }
 
 #[cfg(test)]
@@ -8772,6 +9631,312 @@ mod tests {
         assert_eq!(query("not json"), "");
         assert_eq!(query("null"), "");
     }
+
+    #[test]
+    fn run_state_of_reads_only_a_fully_confirmed_answer() {
+        let state = |text: &str| run_state_of_json(Some(text.to_string()));
+        assert_eq!(run_state_of_json(None), "unknown");
+        assert_eq!(state("null"), "unknown");
+        assert_eq!(state("[]"), "unknown");
+        assert_eq!(state("not json"), "unknown");
+        // The code names a missing run before the id is read.
+        assert_eq!(state(r#"{"code":"no_such_run"}"#), "no_such_run");
+        // `accepted` needs the strict boolean proof.
+        assert_eq!(state(r#"{"id":"r1","state":"accepted","accepted":true}"#), "accepted");
+        assert_eq!(state(r#"{"id":"r1","state":"accepted","accepted":"yes"}"#), "unknown");
+        assert_eq!(state(r#"{"id":"r1","state":"accepted"}"#), "unknown");
+        assert_eq!(state(r#"{"id":"r1","state":"no_such_run"}"#), "no_such_run");
+        // A window state is only readable with the whole shape.
+        let window = r#""id":"r1","output":"","cursor":0,"next_cursor":null,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{window},"state":"running","exit_code":null}}"#)), "running");
+        assert_eq!(state(&format!(r#"{{{window},"state":"unknown","exit_code":null}}"#)), "unknown");
+        assert_eq!(state(&format!(r#"{{{window},"state":"succeeded","exit_code":0}}"#)), "succeeded");
+        // A result state with no observed exit is not a result.
+        assert_eq!(state(&format!(r#"{{{window},"state":"succeeded","exit_code":null}}"#)), "unknown");
+        // A missing exit is not an explicit null.
+        assert_eq!(state(&format!(r#"{{{window},"state":"failed"}}"#)), "unknown");
+        // A negative or fractional cursor is not a page anyone can resume from.
+        let negative = r#""id":"r1","output":"","cursor":-1,"next_cursor":null,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{negative},"state":"running","exit_code":null}}"#)), "unknown");
+        let fractional = r#""id":"r1","output":"","cursor":0.5,"next_cursor":null,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{fractional},"state":"running","exit_code":null}}"#)), "unknown");
+        // A missing next_cursor is not an explicit null.
+        let no_next = r#""id":"r1","output":"","cursor":0,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{no_next},"state":"running","exit_code":null}}"#)), "unknown");
+        let next = r#""id":"r1","output":"","cursor":0,"next_cursor":5,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{next},"state":"running","exit_code":null}}"#)), "running");
+        // An empty id is no id, and a bad state word is not coerced.
+        assert_eq!(state(r#"{"id":"","state":"running"}"#), "unknown");
+        assert_eq!(state(r#"{"id":"r1","state":"done"}"#), "unknown");
+    }
+
+    #[test]
+    fn run_vocabulary_sentences_and_chips_are_closed() {
+        for state in RUN_STATES {
+            assert_eq!(run_state_sentence(state), run_state_sentence_of(state));
+            assert_eq!(run_state_chip(state), run_state_chip_of(state));
+        }
+        assert_eq!(run_state_sentence("bogus"), "The result is not confirmed");
+        assert_eq!(run_state_chip("bogus"), "chip chip-warn");
+        assert_eq!(run_state_chip("succeeded"), "chip chip-ok");
+        assert_eq!(run_state_chip("failed"), "chip chip-bad");
+        assert!(run_is_terminal("succeeded"));
+        assert!(run_is_terminal("failed"));
+        assert!(run_is_terminal("no_such_run"));
+        for state in ["accepted", "running", "unknown", "bogus"] {
+            assert!(!run_is_terminal(state), "state={state}");
+        }
+    }
+
+    #[test]
+    fn run_short_command_collapses_trims_and_cuts_at_110_utf16_units() {
+        assert_eq!(run_short_command("  a   b\t\n c  "), "a b c");
+        assert_eq!(run_short_command(""), "");
+        assert_eq!(run_short_command(&"x".repeat(110)), "x".repeat(110));
+        assert_eq!(run_short_command(&"x".repeat(111)), format!("{}…", "x".repeat(109)));
+        // 60 astral scalars are 120 units; the cut at 109 splits one, which the lossy read replaces.
+        let astral = "😀".repeat(60);
+        assert_eq!(run_short_command(&astral), format!("{}�…", "😀".repeat(54)));
+    }
+
+    #[test]
+    fn run_command_line_quotes_only_words_that_would_split() {
+        let line = |text: &str| run_command_line_json(text);
+        assert_eq!(line(r#"{"command":"ls","args":[]}"#), "ls");
+        assert_eq!(
+            line(r#"{"command":"ls","args":["-la","a b","q\"x","it's"]}"#),
+            r#"ls -la "a b" "q\"x" "it's""#
+        );
+        // Typed edge: a row without args is the command alone (the old code threw).
+        assert_eq!(line(r#"{"command":"ls"}"#), "ls");
+        assert_eq!(line("null"), "");
+    }
+
+    #[test]
+    fn run_exit_sentence_and_chip_name_only_observed_exits() {
+        let sentence = |text: &str| run_exit_sentence_json(text);
+        let chip = |text: &str| run_exit_chip_json(text);
+        assert_eq!(sentence(r#"{"exit_code":0,"timed_out":false}"#), "exit 0");
+        assert_eq!(sentence(r#"{"exit_code":7,"timed_out":false}"#), "exit 7");
+        assert_eq!(sentence(r#"{"exit_code":null,"timed_out":false}"#), "no exit status");
+        assert_eq!(sentence(r#"{"exit_code":0,"timed_out":true}"#), "timed out");
+        // Truthiness, as the old `if (run.timed_out)` had it.
+        assert_eq!(sentence(r#"{"exit_code":0,"timed_out":"yes"}"#), "timed out");
+        assert_eq!(chip(r#"{"exit_code":0,"timed_out":false}"#), "chip chip-ok");
+        assert_eq!(chip(r#"{"exit_code":7,"timed_out":false}"#), "chip chip-bad");
+        assert_eq!(chip(r#"{"exit_code":null,"timed_out":false}"#), "chip chip-warn");
+        assert_eq!(chip(r#"{"exit_code":0,"timed_out":true}"#), "chip chip-warn");
+        // A missing exit is not an explicit null: neither proves anything, so it is a failure chip.
+        assert_eq!(chip("{}"), "chip chip-bad");
+    }
+
+    #[test]
+    fn js_to_fixed_rounds_ties_to_the_larger_integer_like_js() {
+        assert_eq!(js_to_fixed(1.005, 2), "1.00");
+        assert_eq!(js_to_fixed(1.125, 2), "1.13");
+        assert_eq!(js_to_fixed(0.5, 0), "1");
+        assert_eq!(js_to_fixed(8.575, 2), "8.57");
+        assert_eq!(js_to_fixed(0.0, 2), "0.00");
+        assert_eq!(js_to_fixed(2.5, 2), "2.50");
+    }
+
+    #[test]
+    fn run_spellings_match_the_js_formatters() {
+        for (ms, want) in [
+            (0.0, "0 ms"),
+            (999.0, "999 ms"),
+            (1000.0, "1 s"),
+            (1125.0, "1.13 s"),
+            (1500.0, "1.5 s"),
+            (1005.0, "1 s"),
+            (2675.0, "2.67 s"),
+            (59999.0, "60 s"),
+            (60000.0, "1m 00s"),
+            (61000.0, "1m 01s"),
+            (125000.0, "2m 05s"),
+        ] {
+            assert_eq!(run_spell_duration(ms), want, "ms={ms}");
+        }
+        for (count, want) in [
+            (0.0, "0 B"),
+            (1023.0, "1023 B"),
+            (1024.0, "1.0 KiB"),
+            (1536.0, "1.5 KiB"),
+            (1048575.0, "1024.0 KiB"),
+            (1048576.0, "1.0 MiB"),
+            (1234567.0, "1.2 MiB"),
+        ] {
+            assert_eq!(run_bytes(count), want, "count={count}");
+        }
+    }
+
+    #[test]
+    fn epoch_number_accepts_only_a_whole_non_negative_number() {
+        assert_eq!(epoch_number(None), None);
+        assert_eq!(epoch_number(Some(0.0)), Some(0.0));
+        assert_eq!(epoch_number(Some(12.0)), Some(12.0));
+        assert_eq!(epoch_number(Some(1e21)), Some(1e21));
+        for bad in [1.5, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(epoch_number(Some(bad)), None, "bad={bad}");
+        }
+    }
+
+    #[test]
+    fn epoch_duration_text_draws_only_a_positive_finite_duration() {
+        assert_eq!(epoch_duration_text(None), None);
+        assert_eq!(epoch_duration_text(Some(0.0)), None);
+        assert_eq!(epoch_duration_text(Some(-5.0)), None);
+        assert_eq!(epoch_duration_text(Some(f64::INFINITY)), None);
+        assert_eq!(epoch_duration_text(Some(1500.0)), Some(span_text_value(1500.0)));
+    }
+
+    #[test]
+    fn epoch_confirmed_text_bounds_the_age_when_a_bound_is_usable() {
+        assert_eq!(epoch_confirmed_text(None, 5000.0, None), None);
+        assert_eq!(
+            epoch_confirmed_text(Some(1000.0), 5000.0, None),
+            Some(seen_ago_value(1000.0, 5000.0))
+        );
+        // A future moment is age zero, not a negative age.
+        assert_eq!(
+            epoch_confirmed_text(Some(9000.0), 5000.0, None),
+            Some(seen_ago_value(9000.0, 5000.0))
+        );
+        let bounded = epoch_confirmed_text(Some(1000.0), 5000.0, Some(500.0)).unwrap();
+        assert!(bounded.starts_with("more than "), "{bounded}");
+        assert!(bounded.ends_with(" ago"), "{bounded}");
+        // An unusable bound is no bound.
+        assert_eq!(
+            epoch_confirmed_text(Some(1000.0), 5000.0, Some(0.0)),
+            Some(seen_ago_value(1000.0, 5000.0))
+        );
+        assert_eq!(
+            epoch_confirmed_text(Some(1000.0), 5000.0, Some(f64::NAN)),
+            Some(seen_ago_value(1000.0, 5000.0))
+        );
+    }
+
+    #[test]
+    fn epoch_line_names_the_epoch_and_its_confirmation() {
+        let line = |text: &str| epoch_line(text, 5000.0, None);
+        assert_eq!(line(r#"{"epoch":12}"#), Some("#12".to_string()));
+        assert_eq!(
+            line(r#"{"epoch":12,"epoch_confirmed_at_ms":1000}"#),
+            Some(format!("#12 · confirmed {}", seen_ago_value(1000.0, 5000.0)))
+        );
+        assert_eq!(line(r#"{}"#), None);
+        assert_eq!(line(r#"{"epoch":null}"#), None);
+        assert_eq!(line(r#"{"epoch":"12"}"#), None);
+        assert_eq!(line(r#"{"epoch":12.5}"#), None);
+        // JS number spelling for a huge integer epoch.
+        assert_eq!(line(r#"{"epoch":1e21}"#), Some("#1e+21".to_string()));
+    }
+
+    #[test]
+    fn epoch_control_counts_state_only_what_is_owed() {
+        assert!(epoch_control_pending_json(r#"{"control_pending":true}"#));
+        assert!(!epoch_control_pending_json(r#"{"control_pending":false}"#));
+        assert!(!epoch_control_pending_json(r#"{"control_pending":"true"}"#));
+        assert!(!epoch_control_pending_json(r#"{}"#));
+
+        let control = |text: Option<&str>| epoch_aggregate_control_json(text.map(str::to_string));
+        assert_eq!(control(None), "[]");
+        assert_eq!(control(Some("null")), "[]");
+        assert_eq!(control(Some("{}")), "[]");
+        assert_eq!(
+            control(Some(r#"{"control_stuck":0,"control_pending":3}"#)),
+            r#"["3 epoch facts still being delivered"]"#
+        );
+        assert_eq!(
+            control(Some(r#"{"control_pending":1}"#)),
+            r#"["1 epoch fact still being delivered"]"#
+        );
+        assert_eq!(
+            control(Some(r#"{"control_stuck":1}"#)),
+            r#"["1 epoch fact stuck past the delivery gate"]"#
+        );
+        assert_eq!(
+            control(Some(r#"{"control_stuck":2}"#)),
+            r#"["2 epoch facts stuck past the delivery gate"]"#
+        );
+        // Stuck wins over pending: the same facts are not counted twice.
+        assert_eq!(
+            control(Some(r#"{"control_stuck":2,"control_pending":5}"#)),
+            r#"["2 epoch facts stuck past the delivery gate"]"#
+        );
+        assert_eq!(control(Some(r#"{"control_stuck":1.5}"#)), "[]");
+    }
+
+    #[test]
+    fn frame_parsers_recognise_only_the_documented_shapes() {
+        // Only an object is an envelope.
+        for raw in ["null", "[]", "\"x\"", "5", "true"] {
+            assert_eq!(frame_parse_envelope_json(raw), None, "raw={raw}");
+        }
+        let envelope: Value =
+            serde_json::from_str(&frame_parse_envelope_json(r#"{"a":1}"#).unwrap()).unwrap();
+        assert_eq!(envelope["a"], json!(1));
+    }
+
+    #[test]
+    fn frame_targets_keep_ids_and_drop_invented_fields() {
+        let targets = |text: &str| {
+            serde_json::from_str::<Value>(
+                &frame_parse_targets_json(text).unwrap_or_else(|| "null".to_string()),
+            )
+            .unwrap()
+        };
+        let parsed = targets(
+            r#"{"targets":{"available":[{"id":"a","title":"T","url":"u"},{"id":""},{"id":7},{"title":"only"}],"current":"a"}}"#,
+        );
+        assert_eq!(parsed["available"], json!([{"id":"a","title":"T","url":"u"}]));
+        assert_eq!(parsed["current"], json!("a"));
+        // An empty current is not a current.
+        let no_current = targets(r#"{"targets":{"available":[],"current":""}}"#);
+        assert_eq!(no_current.get("current"), None);
+        // An error names the failed fetch and is never an empty success.
+        let failed = targets(r#"{"targets":{"error":"boom","available":[{"id":"a"}]}}"#);
+        assert_eq!(failed["available"], json!([]));
+        assert_eq!(failed["error"], json!("boom"));
+        // No `targets` member: the envelope itself is the payload.
+        assert_eq!(
+            targets(r#"{"available":[{"id":"x"}]}"#)["available"],
+            json!([{"id":"x"}])
+        );
+        assert_eq!(frame_parse_targets_json("[]"), None);
+    }
+
+    #[test]
+    fn frame_error_and_control_envelopes_are_typed() {
+        let error = |text: &str| {
+            frame_parse_error_json(text).map(|json| serde_json::from_str::<Value>(&json).unwrap())
+        };
+        assert_eq!(
+            error(r#"{"error":"capability_refused","required":"ops:takeover"}"#),
+            Some(json!({"code":"capability_refused","required":"ops:takeover"}))
+        );
+        // A required member is kept as a string even when empty; other shapes are dropped.
+        assert_eq!(error(r#"{"error":"x","required":""}"#), Some(json!({"code":"x","required":""})));
+        assert_eq!(error(r#"{"error":"x","required":5}"#), Some(json!({"code":"x"})));
+        assert_eq!(error(r#"{"error":""}"#), None);
+        assert_eq!(error(r#"{"error":5}"#), None);
+        assert_eq!(error("{}"), None);
+
+        let control = |text: &str| {
+            frame_parse_control_json(text)
+                .map(|json| serde_json::from_str::<Value>(&json).unwrap())
+        };
+        assert_eq!(
+            control(r#"{"control":"target","applied":true,"target":"cdp-2","gen":43,"reason":"r"}"#),
+            Some(json!({"applied":true,"target":"cdp-2","gen":43,"reason":"r"}))
+        );
+        // `applied` is strictly true; a non-target control is not an ack.
+        assert_eq!(control(r#"{"control":"target"}"#), Some(json!({"applied":false})));
+        assert_eq!(control(r#"{"control":"target","applied":"yes"}"#), Some(json!({"applied":false})));
+        assert_eq!(control(r#"{"control":"other","applied":true}"#), None);
+        assert_eq!(control("null"), None);
+    }
+
     fn sa_json(text: &str) -> Value {
         serde_json::from_str(text).expect("test session activity value is JSON")
     }
@@ -9101,6 +10266,145 @@ mod tests {
                 r#"{"available":false,"version":"0.3.292"}"#
             ),
             json!({"version":"0.3.290","from":"fleet"})
+        );
+    }
+
+    fn machine_json(text: &str) -> Value {
+        serde_json::from_str(text).expect("test machine value is JSON")
+    }
+
+    #[test]
+    fn machine_rows_draw_only_outcome_rows_from_foreign_doors() {
+        let pairs = machine_json(
+            r#"[
+              {"row":{"seq":1,"ts":"2026-01-01T00:00:00Z","type":"call.finished","tool":"files.read","ok":true,"door":"panel"},"tsMs":1000},
+              {"row":{"seq":2,"ts":"x","type":"call.denied","tool":"runs.exec","ok":false,"door":"mesh","reason":"nope"},"tsMs":null},
+              {"row":{"seq":3,"ts":"x","type":"call.started","tool":"files.read","door":"panel"},"tsMs":1000},
+              {"row":{"seq":4,"ts":"x","type":"call.finished","tool":"files.read","door":"console"},"tsMs":1000},
+              {"row":{"seq":5,"ts":"x","type":"call.finished","tool":"files.read"},"tsMs":1000},
+              {"row":{"seq":6,"ts":"x","type":"call.finished","door":"panel"},"tsMs":1000}
+            ]"#,
+        );
+        let lines = machine_row_lines(&pairs, "dev", "Machine", 5000.0);
+        let lines = lines.as_array().expect("rows");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["ts_ms"].as_f64(), Some(1000.0));
+        assert_eq!(lines[0]["status"].as_f64(), Some(200.0));
+        assert_eq!(lines[0]["machine_seq"], json!(1));
+        assert_eq!(lines[0]["door"], json!("panel"));
+        assert_eq!(lines[0]["device_id"], json!("dev"));
+        // An unreadable moment falls back to this page's clock, never to a guessed one.
+        assert_eq!(lines[1]["ts_ms"].as_f64(), Some(5000.0));
+        assert_eq!(lines[1]["status"].as_f64(), Some(424.0));
+        assert_eq!(
+            lines[1]["sentence"],
+            json!(live_call_sentence(
+                "Machine",
+                "call.denied",
+                "runs.exec",
+                Some("nope")
+            ))
+        );
+    }
+
+    #[test]
+    fn machine_merge_keeps_the_consoles_row_and_orders_the_rest() {
+        let console = machine_json(
+            r#"[
+              {"ts_ms":300,"kind":"mcp","tool":"a","status":200,"trace":"t1"},
+              {"ts_ms":100,"kind":"mcp","tool":"b","status":200}
+            ]"#,
+        );
+        let machine = machine_json(
+            r#"[
+              {"ts_ms":300,"tool":"a","status":200,"trace":"t1"},
+              {"ts_ms":100,"tool":"b","status":200},
+              {"ts_ms":200,"tool":"c","status":200},
+              {"ts_ms":50,"tool":"d","status":200}
+            ]"#,
+        );
+        // The trace joins the proxied call; the composite key catches the untraced half.
+        let contributed = machine_contribution(&console, &machine);
+        assert_eq!(contributed.len(), 2);
+        let merged = merge_machine_rows(&console, &machine);
+        let merged = merged.as_array().expect("merged");
+        let moments: Vec<f64> = merged
+            .iter()
+            .map(|line| line["ts_ms"].as_f64().expect("moment"))
+            .collect();
+        assert_eq!(moments, vec![300.0, 200.0, 100.0, 50.0]);
+        // Nothing to add: the console's own list comes back as it was.
+        assert_eq!(
+            merge_machine_rows(&console, &json!([])),
+            Value::Array(console.as_array().unwrap().clone())
+        );
+    }
+
+    #[test]
+    fn machine_counts_and_sentence_state_what_was_read() {
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"failed","error":"boom.","answer":null}"#),
+            0.0,
+        );
+        assert_eq!(counts["journal"], json!(false));
+        assert_eq!(counts["unknown"], json!(false));
+        assert_eq!(
+            machine_sentence(&counts),
+            json!("The machine's own journal was not read: boom.")
+        );
+        // An answer that names no journal is not a record the page read.
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"read","answer":{"journal":true,"unknown":true}}"#),
+            0.0,
+        );
+        assert_eq!(counts["journal"], json!(false));
+        assert_eq!(
+            machine_sentence(&counts),
+            json!("The machine's own journal was not read: this machine does not offer it.")
+        );
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"read","answer":{"journal":true,"unknown":false}}"#),
+            2.0,
+        );
+        assert_eq!(counts["journal"], json!(true));
+        assert_eq!(
+            machine_sentence(&counts),
+            json!("2 of these calls are on the machine's record, not this console's.")
+        );
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"read","answer":{"journal":true}}"#),
+            1.0,
+        );
+        assert_eq!(
+            machine_sentence(&counts),
+            json!("1 of these calls is on the machine's record, not this console's.")
+        );
+        // Nothing to say when the console's own record already holds the calls.
+        let counts = machine_counts(
+            &machine_json(r#"{"state":"read","answer":{"journal":true}}"#),
+            0.0,
+        );
+        assert_eq!(machine_sentence(&counts), Value::Null);
+    }
+
+    #[test]
+    fn machine_record_sentence_explains_the_missing_console_line() {
+        assert_eq!(
+            machine_record_sentence(&machine_json(r#"{"machine_seq":3,"door":"panel"}"#)),
+            json!("This call is only in the machine's own journal; the console never proxied it. It arrived through the panel.")
+        );
+        // An audit row that now carries a machine_seq is still the console's row.
+        assert_eq!(
+            machine_record_sentence(&machine_json(r#"{"machine_seq":3}"#)),
+            Value::Null
+        );
+        assert_eq!(
+            machine_record_sentence(&machine_json(r#"{"machine_seq":3,"door":null}"#)),
+            json!("This call is only in the machine's own journal; the console never proxied it.")
+        );
+        assert_eq!(
+            machine_record_sentence(&machine_json(r#"{"door":"panel"}"#)),
+            Value::Null
         );
     }
 }
