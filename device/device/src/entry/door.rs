@@ -58,7 +58,8 @@ pub struct DoorState {
     pub version: Arc<str>,
     /// When the door started, so `/health` can report an uptime.
     pub started: std::time::Instant,
-    /// The browser call door, when `SUMMRISE_P5_ENTRY=1` and its facts exist.
+    /// The browser call door, when it is enabled (the default; `SUMMRISE_P5_ENTRY=0`
+    /// disables) and its facts exist.
     pub browser: Option<Arc<super::browser::BrowserEntry>>,
     /// The C3-3 browser authentication, when this entry has a control plane to ask.
     ///
@@ -203,8 +204,8 @@ pub(crate) fn public_router(state: DoorState) -> Router {
     let mut router = static_router(Arc::clone(&state.page))
         .merge(identity)
         .merge(local_router(state.clone()));
-    // The browser call door is a separate opt-in router, mounted beside the matrix like the page
-    // and identity routers: with the flag off it is not there at all.
+    // The browser call door is a separate router, mounted beside the matrix like the page
+    // and identity routers: with the kill switch on it is not there at all.
     if let Some(browser) = state.browser.clone() {
         router = router.merge(super::browser::router(browser));
     }

@@ -1,5 +1,6 @@
 //! The public entry door: a TLS listener that serves the secret-free operator page and the
-//! device's signed identity document, plus the opt-in browser call door (`SUMMRISE_P5_ENTRY=1`).
+//! device's signed identity document, plus the browser call door (on by default;
+//! `SUMMRISE_P5_ENTRY=0` disables it).
 //!
 //! The loopback API in [`crate::http`] is unchanged by this module: the door owns its own
 //! listener, its own router and its own address. `entry.json` (or the `--entry-*` flags) turns it
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 pub(crate) mod audit;
 pub(crate) mod auth;
 pub(crate) mod browser;
+pub(crate) mod directory;
 pub(crate) mod door;
 pub(crate) mod events;
 pub(crate) mod frames;

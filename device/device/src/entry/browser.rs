@@ -6,8 +6,10 @@
 //! row, dials the target and relays the answer. The target's one admission pass still runs the one
 //! `authorize` and writes the one audit begin/end pair.
 //!
-//! The door is flag-gated (`SUMMRISE_P5_ENTRY=1`) and the entry's router answer is injected: the
-//! console issues the signed `RouteGrant` (P5-2's `issue_route`), and this module only reads it.
+//! The door is on by default (`SUMMRISE_P5_ENTRY=0` disables) when its facts exist, and the
+//! entry's router answer is injected: the console issues the signed `RouteGrant` (P5-2's
+//! `issue_route`), and this module only reads it. Without a console router leg the entry
+//! directory (`super::directory`) still answers who offers a service — it never mints a route.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,8 +28,9 @@ use summrise_protocol::{PrincipalCredential, ServiceName};
 
 use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
 
-/// The documented flag. `1` mounts the browser call door; anything else leaves the public entry
-/// exactly as it was (the page and the identity document only).
+/// The documented flag. The browser call door is mounted by default when its facts exist
+/// (pinned root key and mesh link, see [`from_config`]); only an explicit `=0` disables it,
+/// the deployment rollback lever. There is no per-boot opt-in to remember.
 pub(crate) const BROWSER_ENTRY_FLAG: &str = "SUMMRISE_P5_ENTRY";
 
 /// The largest call body the door reads: the mesh's own frame ceiling, so a body the target could
@@ -36,7 +39,7 @@ const MAX_CALL_BYTES: usize = 1024 * 1024;
 
 /// The flag's value as one pure decision, so a test never mutates the process environment.
 pub(crate) fn p5_entry_from(value: Option<&str>) -> bool {
-    value == Some("1")
+    value != Some("0")
 }
 
 /// Whether the browser entry is on in this process.
@@ -137,6 +140,9 @@ pub(crate) struct BrowserEntry {
     pub data: PathBuf,
     /// One-shot holder proofs, so a replayed assertion is refused here too.
     pub replay: crate::principal::ReplayLog,
+    /// The entry directory: offers learned from verified route grants, answered
+    /// through the protocol directory wire (see `super::directory`).
+    pub directory: Arc<super::directory::DirectoryStore>,
 }
 
 /// The browser call door: one bounded POST, and nothing else.
@@ -175,11 +181,12 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
         }
     };
     let peer_id = link.peer_id();
+    let directory = Arc::new(super::directory::DirectoryStore::new());
     Some(Arc::new(BrowserEntry {
         root_key,
         pin: None,
         peer_id,
-        routes: route_source(config),
+        routes: route_source(config, directory.clone()),
         calls: Arc::new(MeshCall {
             dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(
                 link,
@@ -189,16 +196,20 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
         }),
         data: config.data.clone(),
         replay: crate::principal::ReplayLog::new(),
+        directory,
     }))
 }
 
 /// The router leg this process can run: the console's peer door when the console URL and this
-/// node's token are both configured, else the typed `Unavailable`.
+/// node's token are both configured, else the entry directory.
 ///
 /// The token file is the console channel's own registration response, read by the channel's
 /// loader so there is one parser and one private-file rule. A process without a console link has
-/// nothing to ask, and says so instead of inventing a route.
-fn route_source(config: &crate::config::Config) -> Arc<dyn RouteSource> {
+/// nothing to ask the console and falls back to its own directory's refusal spelling.
+fn route_source(
+    config: &crate::config::Config,
+    directory: Arc<super::directory::DirectoryStore>,
+) -> Arc<dyn RouteSource> {
     let endpoint = crate::console::ConsoleEndpoint::from_config(config)
         .ok()
         .flatten();
@@ -211,7 +222,7 @@ fn route_source(config: &crate::config::Config) -> Arc<dyn RouteSource> {
             token: endpoint.token,
             client: route_client(),
         }),
-        _ => Arc::new(UnavailableRoute),
+        _ => Arc::new(DirectoryRoute { directory }),
     }
 }
 
@@ -292,16 +303,32 @@ fn http_origin(console_url: &str) -> Option<String> {
     Some(format!("{scheme}://{rest}"))
 }
 
-/// The router leg when this process cannot ask one.
+/// The router leg when this process cannot ask the console.
 ///
-/// A typed `Unavailable` is the only honest answer: the entry cannot mint a route (the signing
-/// key is the console's and never travels), and a plaintext broker lookup is not a routing fact.
-struct UnavailableRoute;
+/// The entry directory decides only the refusal spelling: no known offerer in this
+/// workspace is the closed `Unknown` (the same answer the console router gives an
+/// unresolved name), and a known offerer is `Unavailable` — the entry cannot mint a
+/// signed route (the signing key never travels to it), so a directory fact alone
+/// never dials. A plaintext broker lookup is not a routing fact either.
+struct DirectoryRoute {
+    directory: Arc<super::directory::DirectoryStore>,
+}
 
 #[axum::async_trait]
-impl RouteSource for UnavailableRoute {
-    async fn route(&self, _request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal> {
-        Err(RouteRefusal::Unavailable)
+impl RouteSource for DirectoryRoute {
+    async fn route(&self, request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal> {
+        // The epoch floor is 1: staleness against the caller's pin is enforced where
+        // the pin lives (the signed grant's epoch floor and the assertion verify),
+        // not by a router leg that holds no pin fact. The directory's own resolve
+        // still drops every foreign-workspace entry before this spelling is chosen.
+        let answer = self
+            .directory
+            .query(request.workspace, request.service.clone(), 1);
+        if answer.candidates.is_empty() {
+            Err(RouteRefusal::Unknown)
+        } else {
+            Err(RouteRefusal::Unavailable)
+        }
     }
 }
 
@@ -474,6 +501,18 @@ async fn call(State(entry): State<Arc<BrowserEntry>>, headers: HeaderMap, body: 
     let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
     if let Err(code) = check_route(&route, &entry.root_key, &entry.peer_id, now) {
         return refuse(StatusCode::BAD_GATEWAY, code);
+    }
+    // The verified route is this entry's directory fact: who offers this service in
+    // this workspace, at this epoch. Recorded before the credential is verified —
+    // the signature is already believed, whatever the holder proof then decides.
+    if let Ok(registration) = summrise_protocol::directory::DirectoryRegistration::new(
+        &route.route_grant.workspace,
+        &route.route_grant.target,
+        route.route_grant.service.name.clone(),
+        &route.route_grant.target,
+        route.route_grant.grant_epoch,
+    ) {
+        entry.directory.insert(registration);
     }
     let target = route.route_grant.target.clone();
     let door = format!("mcp:{target}");
@@ -708,6 +747,7 @@ mod tests {
             calls: calls.clone(),
             data: dir.join("data"),
             replay: crate::principal::ReplayLog::new(),
+            directory: Arc::new(super::super::directory::DirectoryStore::new()),
         });
         (entry, routes, calls, dir)
     }
@@ -752,11 +792,15 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_entry_flag_is_off_unless_it_is_exactly_one() {
+    fn the_browser_entry_flag_is_on_unless_explicitly_disabled() {
+        assert!(
+            p5_entry_from(None),
+            "unset is the default deployment: mounted"
+        );
         assert!(p5_entry_from(Some("1")));
-        for off in [None, Some("0"), Some("true"), Some("on"), Some("")] {
-            assert!(!p5_entry_from(off), "{off:?} is not 1");
-        }
+        assert!(p5_entry_from(Some("true")));
+        assert!(p5_entry_from(Some("")));
+        assert!(!p5_entry_from(Some("0")), "the explicit kill switch");
     }
 
     #[tokio::test]
@@ -774,6 +818,72 @@ mod tests {
         assert_eq!(seen[0].1, format!("mcp:{}", target_peer()));
         assert_eq!(seen[0].2, mcp);
         assert_eq!(seen[0].3, "7");
+    }
+
+    /// C4: a call whose route verified leaves its directory fact behind — the entry
+    /// learns who offers `state.get` in this workspace from the signed grant, with
+    /// no console in the data plane of this door.
+    #[tokio::test]
+    async fn a_verified_route_registers_its_target_in_the_entry_directory() {
+        let (entry, _, _, _dir) = entry(Ok(route_to(&target_peer())));
+        let mcp = call_request(11);
+        let credential = credential_for(&target_peer(), &mcp);
+        let (status, _) = request(entry.clone(), &[credential_header(&credential)], mcp).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let service = ServiceName::parse("state.get").expect("a service name");
+        let answer = entry.directory.query(&workspace(), service, 1);
+        assert_eq!(answer.candidates.len(), 1, "{answer:?}");
+        assert_eq!(answer.candidates[0].peer_id, target_peer());
+        assert_eq!(answer.candidates[0].epoch, 1);
+    }
+
+    /// C4: with no console router leg, the directory decides only the refusal
+    /// spelling — `unknown` before any offerer is known, `unavailable` once one
+    /// is, because a directory fact alone never mints the signed route a dial needs.
+    #[tokio::test]
+    async fn the_directory_route_answers_unknown_then_unavailable_without_a_router_leg() {
+        use summrise_protocol::directory::DirectoryRegistration;
+
+        let store = Arc::new(super::super::directory::DirectoryStore::new());
+        let route = DirectoryRoute {
+            directory: store.clone(),
+        };
+        let request_value = call_request(12);
+        let credential = credential_for(&target_peer(), &request_value);
+        let workspace = workspace();
+        let service = ServiceName::parse("state.get").expect("a service name");
+        assert_eq!(
+            route
+                .route(RouteRequest {
+                    credential: &credential,
+                    service: &service,
+                    workspace: &workspace,
+                })
+                .await,
+            Err(RouteRefusal::Unknown)
+        );
+
+        let registration = DirectoryRegistration::new(
+            &workspace,
+            &target_peer(),
+            service.clone(),
+            &target_peer(),
+            1,
+        )
+        .expect("a registration");
+        assert!(store.insert(registration));
+
+        assert_eq!(
+            route
+                .route(RouteRequest {
+                    credential: &credential,
+                    service: &service,
+                    workspace: &workspace,
+                })
+                .await,
+            Err(RouteRefusal::Unavailable)
+        );
     }
 
     #[tokio::test]
