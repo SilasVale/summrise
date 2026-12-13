@@ -4,14 +4,14 @@
 //! A document is written only by `summrise-device` (atomically) and read only through the API; this
 //! module owns its shape, not its storage.
 
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 
+mod error;
 mod service;
 mod session;
 mod update;
 
+pub use error::StateError;
 pub use service::{LastVerdict, Service, ServiceState, VerdictOutcome};
 pub use session::{SessionKind, SessionRow, SessionState};
 pub use update::{
@@ -96,38 +96,6 @@ pub struct Baseline {
     pub sha256: String,
     /// The baseline binary's path in the generation the launcher boots.
     pub exe: String,
-}
-
-/// Why a document was refused.
-#[derive(Debug)]
-pub enum StateError {
-    /// The document's `schema` is not [`SCHEMA_VERSION`].
-    UnsupportedSchema,
-    /// The document is not JSON or does not match the schema.
-    Invalid(serde_json::Error),
-}
-
-impl fmt::Display for StateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            StateError::UnsupportedSchema => {
-                write!(
-                    f,
-                    "unsupported state schema; this build understands {SCHEMA_VERSION}"
-                )
-            }
-            StateError::Invalid(error) => write!(f, "invalid state document: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for StateError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            StateError::UnsupportedSchema => None,
-            StateError::Invalid(error) => Some(error),
-        }
-    }
 }
 
 impl State {
