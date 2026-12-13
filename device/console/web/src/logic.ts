@@ -19,6 +19,11 @@ import init, {
   activity_is_unattributed,
   capability_filter_tools_json,
   capability_groups_json,
+  service_uri_door_refusal_json,
+  service_uri_format,
+  service_uri_name_of_json,
+  service_uri_parse_json,
+  service_uri_sentence_json,
   age as wasmAge,
   cap_activity_json,
   entry_identity_canonical_message,
@@ -1728,4 +1733,59 @@ export function capabilityGroups(sortedToolsJson: string): CapabilityGroupData[]
 /** The tools whose name, description or capability contains the query, case-insensitively. */
 export function capabilityFilterTools(toolsJson: string, query: string): unknown[] {
   return json(capability_filter_tools_json(toolsJson, query));
+}
+
+// ── Service URI decisions ───────────────────────────────────────────────────────────────────
+//
+// The Rust side (`service_uri_*` in device/console-logic) parses the v1 service namespace
+// (`mcp://<service>`, `panel://<authority>`), decides which door serves a scheme and speaks each
+// refusal as its bounded sentence. The shapes below are structural copies of service-uri.ts's
+// types on purpose: logic.ts must not import from a module that imports it. service-uri.ts
+// keeps the public API and the structural `isServiceUri` guard.
+
+/** A parsed address as the wasm reports it (structural copy of service-uri.ts's `ServiceUri`). */
+export interface ServiceUriData {
+  scheme: string;
+  name: string;
+}
+
+/** A refused `://` value as the wasm reports it (structural copy of `ServiceUriError`). */
+export type ServiceUriErrorData =
+  | { kind: "unknown_scheme"; scheme: string }
+  | { kind: "missing_authority" }
+  | { kind: "reserved_part"; part: string }
+  | { kind: "authority"; reason: string }
+  | { kind: "wrong_door"; scheme: string };
+
+/** What one value read as (structural copy of service-uri.ts's `ServiceUriRead`). */
+export type ServiceUriReadData = ServiceUriData | ServiceUriErrorData;
+
+/** Parse one device argument, or `null` when it carries no `://` (the legacy bare-name path). */
+export function parseServiceUriDecision(value: string): ServiceUriReadData | null {
+  return wasmJsonOrNull(service_uri_parse_json(value)) as ServiceUriReadData | null;
+}
+
+/** Whether a parsed URI is at the door that serves it, or the wrong-door refusal. */
+export function doorRefusalDecision(
+  uri: ServiceUriData,
+  door: string,
+): ServiceUriErrorData | null {
+  return wasmJsonOrNull(service_uri_door_refusal_json(JSON.stringify(uri), door)) as
+    | ServiceUriErrorData
+    | null;
+}
+
+/** The canonical spelling: the scheme as recorded, `://`, the authority as given. */
+export function formatServiceUriDecision(uri: ServiceUriData): string {
+  return service_uri_format(JSON.stringify(uri));
+}
+
+/** The name a value resolves as, or `null` when it is a `://` value the page refuses. */
+export function serviceNameOfDecision(value: string): string | null {
+  return service_uri_name_of_json(value) ?? null;
+}
+
+/** One refusal as a sentence, in the console's bounded voice. */
+export function serviceUriSentenceDecision(error: ServiceUriErrorData, door: string): string {
+  return service_uri_sentence_json(JSON.stringify(error), door);
 }
