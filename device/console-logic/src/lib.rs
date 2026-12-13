@@ -37,8 +37,10 @@ use wasm_bindgen::prelude::*;
 mod window_sentences;
 mod ops_time;
 mod run_link;
+mod tools_read;
 pub use ops_time::{ops_clock_json, ops_lease_text_json, ops_zone_json};
 pub use run_link::{run_link_hash_json, run_parse_link_json};
+pub use tools_read::tools_read_state_json;
 
 pub use window_sentences::{
     cap_sentence, hub_window_sentence, match_clause_json, window_loading_sentence,
@@ -7985,27 +7987,6 @@ pub fn ops_short_id_json(id: &str) -> String {
 }
 
 
-// ── Tools-read state decision (the pure decision of toolsRead.ts) ────────────────────────────
-//
-// A list in hand is `ready` even while a refresh is in flight; an empty list is `reading`
-// until the read answers, `failed` when it did not, and `ready` when it answered with no
-// tools — that last zero is the machine's own truth, not a placeholder. The seam hands over
-// the count and the two flags it already holds; a zero must never be drawn from a read that
-// has not answered.
-
-/// The tools read's three states from its count and flags.
-#[wasm_bindgen]
-pub fn tools_read_state_json(tool_count: u32, loading: bool, error_is_null: bool) -> String {
-    if tool_count > 0 {
-        "ready".to_string()
-    } else if loading {
-        "reading".to_string()
-    } else if error_is_null {
-        "ready".to_string()
-    } else {
-        "failed".to_string()
-    }
-}
 
 // ── Token fact decisions (the pure decisions of tokenFact.ts) ───────────────────────────────
 //
@@ -13839,18 +13820,6 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(empty["topPx"], json!(0.0));
         assert_eq!(empty["bottomPx"], json!(0.0));
         assert_eq!(empty["start"], json!(0));
-    }
-
-    #[test]
-    fn tools_read_state_never_draws_a_zero_from_an_unanswered_read() {
-        // A list in hand is ready even while a refresh is in flight.
-        assert_eq!(tools_read_state_json(2, true, true), "ready");
-        assert_eq!(tools_read_state_json(2, false, false), "ready");
-        // Empty and still loading: reading. Empty with an error: failed.
-        assert_eq!(tools_read_state_json(0, true, true), "reading");
-        assert_eq!(tools_read_state_json(0, false, false), "failed");
-        // Empty and answered with no tools: ready — that zero is the catalogue's own truth.
-        assert_eq!(tools_read_state_json(0, false, true), "ready");
     }
 
     #[test]
