@@ -62,6 +62,9 @@ import init, {
   session_activity_session_of_json,
   session_activity_tone_json,
   session_activity_write_actor_key_json,
+  session_list_args_json,
+  session_list_interpret_json,
+  session_merge_delta_json,
   update_card_rows_json,
   versions_below_json,
   versions_equal_json,
@@ -643,6 +646,53 @@ export function auditSourceSentenceDecision(
     JSON.stringify(moments),
   );
   return text === undefined ? null : text;
+}
+
+// ── Session revision cache decisions ───────────────────────────────────────────────────────
+//
+// The Rust side (`session_*` in device/console-logic) decides the additive `sinceRev` field,
+// the delta merge by session id, and how one list answer reads against a cache (full list,
+// delta, or a miss). `sessionRevCache.ts` keeps the transport: the reads in sequence and the
+// throw when the second answer is still a miss. Rows cross the seam as JSON values, lossless
+// for the JSON-shaped entries the wire carries. The shapes below are structural copies of
+// sessionRevCache.ts's types on purpose: logic.ts must not import from a module that imports it.
+
+/** A cached session list as the decision reads it (structural copy of `SessionListCache`). */
+export interface SessionListCacheData {
+  rev?: number;
+  items: readonly unknown[];
+}
+
+/** One interpreted answer (structural copy of sessionRevCache.ts's internal reading). */
+export interface SessionListInterpretedData {
+  cache: SessionListCacheData;
+  refetch: boolean;
+}
+
+/** The additive request field: `{sinceRev}` once a safe revision is cached, else `{}`. */
+export function sessionListArgsDecision(
+  cache: SessionListCacheData | null,
+): Record<string, unknown> {
+  return json(session_list_args_json(JSON.stringify(cache ?? null)));
+}
+
+/** A delta merged into its base cache, or `null` when it cannot be paired with the base rev. */
+export function sessionMergeDeltaDecision(
+  base: SessionListCacheData,
+  delta: unknown,
+): SessionListCacheData | null {
+  const text = session_merge_delta_json(JSON.stringify(base), JSON.stringify(delta));
+  return text === undefined ? null : json<SessionListCacheData>(text);
+}
+
+/** One list answer read against a cache (or none): the new cache, and whether to refetch. */
+export function sessionListInterpretDecision(
+  cache: SessionListCacheData | null,
+  answer: unknown,
+): SessionListInterpretedData {
+  return json(
+    session_list_interpret_json(frameJson(cache), frameJson(answer)),
+  );
 }
 
 /** The one sentence a capped or full list shows. */
