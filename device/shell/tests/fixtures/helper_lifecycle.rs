@@ -178,23 +178,23 @@ mod fixture {
                 .as_u64()
                 .ok_or("own creation")?;
             check(
-                helper_role::PinnedParent::discover(&expected, session, creation).is_ok(),
-                "actual parent identity refused",
+                helper_role::PinnedShell::discover(&expected, session, creation).is_ok(),
+                "actual shell identity refused",
             )?;
             check(
-                helper_role::PinnedParent::discover(&expected, 0, creation).is_err(),
-                "session0 parent admitted",
+                helper_role::PinnedShell::discover(&expected, 0, creation).is_err(),
+                "session0 shell admitted",
             )?;
             check(
-                helper_role::PinnedParent::discover(&expected, session + 1, creation).is_err(),
+                helper_role::PinnedShell::discover(&expected, session + 1, creation).is_err(),
                 "wrong session admitted",
             )?;
             check(
-                helper_role::PinnedParent::discover(&expected, session, 0).is_err(),
-                "recycled/newer parent admitted",
+                helper_role::PinnedShell::discover(&expected, session, 0).is_err(),
+                "recycled/newer shell admitted",
             )?;
             check(
-                helper_role::PinnedParent::discover(&exe, session, creation).is_err(),
+                helper_role::PinnedShell::discover(&exe, session, creation).is_err(),
                 "wrong image admitted",
             )?;
             return Ok(());
@@ -309,7 +309,7 @@ mod fixture {
                 && exe
                     .file_name()
                     .unwrap()
-                    .eq_ignore_ascii_case("SummriseDesktop.exe"),
+                    .eq_ignore_ascii_case("summrise-shell.exe"),
             "unknown fixture command",
         )?;
         check(
@@ -327,9 +327,8 @@ mod fixture {
     fn layout(exe: &Path, root: &Path, label: &str, addr: &str) -> Result<PathBuf> {
         let dir = root.join(label);
         fs::create_dir(&dir)?;
-        fs::create_dir(dir.join("desktop"))?;
         for path in [
-            dir.join("desktop/SummriseDesktop.exe"),
+            dir.join("summrise-shell.exe"),
             dir.join("summrise-helper.exe"),
             dir.join("fixture-control.exe"),
             dir.join("sentinel.exe"),
@@ -375,7 +374,7 @@ mod fixture {
             let expected = if args.is_empty() { 77 } else { 64 };
             check(
                 wait(&mut child, Duration::from_secs(5))? == expected,
-                "strict helper argv/session/parent refusal",
+                "strict helper argv/session/shell refusal",
             )?;
         }
         check(
@@ -386,8 +385,11 @@ mod fixture {
             !dir.join("profile").exists(),
             "refusal created a UI/browser profile",
         )?;
-        // Wrong image is also tested interactively: the parent here is never the expected image.
-        results.push("strict argv64 and session0/wrong-parent77: passed; no token/profile/listener admission".into());
+        // Wrong image is also tested interactively: no shell image is in session here.
+        results.push(
+            "strict argv64 and session0/no-shell77: passed; no token/profile/listener admission"
+                .into(),
+        );
         Ok(())
     }
     fn ready(child: &mut Child) -> Result {
@@ -414,7 +416,7 @@ mod fixture {
             )?;
             return Ok(());
         }
-        // This owner is the real canonical private desktop image; its OS child is the shared role.
+        // This owner is the real canonical private shell image; its OS child is the shared role.
         ready(&mut child)?;
         fs::write(root.join("helper.pid"), child.id().to_string())?;
         if mode == "eof" {
@@ -583,7 +585,7 @@ mod fixture {
             wait(&mut identity, Duration::from_secs(5))? == 0,
             "native identity matrix",
         )?;
-        results.push("actual parent image/session/creation-order matrix passed".into());
+        results.push("actual shell image/session/creation-order matrix passed".into());
         for mode in ["eof", "parent", "inflight"] {
             let (listener, address) = registrar()?;
             let (tx, rx) = mpsc::channel();
@@ -616,7 +618,7 @@ mod fixture {
                 .arg("--sentinel")
                 .spawn()?;
             let mut browser_handle = None;
-            let mut owner = cmd(&dir.join("desktop/SummriseDesktop.exe"), &dir)
+            let mut owner = cmd(&dir.join("summrise-shell.exe"), &dir)
                 .args(["--owner", if mode == "eof" { "eof" } else { "wait" }])
                 .spawn()?;
             if mode == "eof" {
@@ -702,7 +704,7 @@ mod fixture {
                 check(
                     unsafe { WaitForSingleObject(handle, 5000) } != WAIT_TIMEOUT
                         && before.elapsed() < Duration::from_secs(5),
-                    "parent exit helper deadline",
+                    "shell exit helper deadline",
                 )?;
                 // SAFETY: `handle` is the same identity-verified owned handle, closed exactly once here after the wait above and never used afterward.
                 unsafe {
@@ -710,7 +712,7 @@ mod fixture {
                 }
                 check(
                     TcpStream::connect(("127.0.0.1", port)).is_err(),
-                    "helper listener survived parent exit",
+                    "helper listener survived shell exit",
                 )?;
                 if let Some(request) = inflight.as_mut() {
                     // Asserted while the POST is still pending, immediately after the
@@ -746,7 +748,7 @@ mod fixture {
                 "native helper entered UI startup",
             )?;
             results.push(format!(
-                "{mode}: native parent/EOF exit, {} and browser/unrelated survival passed",
+                "{mode}: native shell/EOF exit, {} and browser/unrelated survival passed",
                 if mode == "inflight" {
                     "pending POST cancelled without hang"
                 } else {
@@ -770,7 +772,7 @@ mod fixture {
             RoleLease::acquire(&name, Duration::from_millis(100))?.is_none(),
             "unowned mutex admits a competing owner",
         )?;
-        let mut conflict = cmd(&dir.join("desktop/SummriseDesktop.exe"), &dir)
+        let mut conflict = cmd(&dir.join("summrise-shell.exe"), &dir)
             .args(["--owner", "conflict"])
             .spawn()?;
         let conflict_start = Instant::now();
@@ -779,7 +781,7 @@ mod fixture {
                 && conflict_start.elapsed() >= Duration::from_secs(8),
             "native eight-second live conflict",
         )?;
-        let mut owner = cmd(&dir.join("desktop/SummriseDesktop.exe"), &dir)
+        let mut owner = cmd(&dir.join("summrise-shell.exe"), &dir)
             .args(["--owner", "eof"])
             .spawn()?;
         std::thread::sleep(Duration::from_millis(300));
