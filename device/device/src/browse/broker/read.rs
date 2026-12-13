@@ -164,3 +164,76 @@ pub(super) fn truncate_nodes(nodes: Vec<AxNode>, max_bytes: usize) -> (Vec<Value
     }
     (kept, truncated)
 }
+
+/// A navigation that becomes a download is a refusal. `Page.setDownloadBehavior(deny)` already
+/// stops the file from being written; this rejects the tool call as well.
+pub(super) fn refuse_download(cdp: &CdpClient) -> ApiResult<()> {
+    if cdp.download_seen() {
+        Err(ApiError::bad(
+            "download_refused",
+            "the navigation turned into a download",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Re-check the final main-frame URL after every navigation: a redirect to `file:`, `data:`,
+/// `chrome:`, `devtools:` or `javascript:` must not reach a client as a successful read.
+pub(super) async fn final_url(
+    cdp: &mut CdpClient,
+    session: &str,
+    timeout: Duration,
+) -> ApiResult<String> {
+    let raw = eval_string(cdp, session, "location.href", timeout).await?;
+    validate_url(&raw)?;
+    Ok(scrub(&raw))
+}
+
+/// Cap the serialized body so a base64 image plus page text can never cross the MCP 8 MiB cap.
+pub(super) fn fit_wire(response: &mut Value) {
+    if response.to_string().len() <= MAX_WIRE_BYTES {
+        return;
+    }
+    if response.get("screenshot_b64").is_some() {
+        response["screenshot_b64"] = Value::Null;
+        response["screenshot_truncated"] = Value::Bool(true);
+    }
+    response["truncated"] = Value::Bool(true);
+}
+
+pub(super) fn random_u64() -> u64 {
+    OsRng.next_u64()
+}
+
+pub(super) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(super) fn instant_ms(instant: Instant) -> u64 {
+    let now = Instant::now();
+    match instant.checked_duration_since(now) {
+        Some(remaining) => now_ms().saturating_add(remaining.as_millis() as u64),
+        None => now_ms().saturating_sub(now.duration_since(instant).as_millis() as u64),
+    }
+}
+
+/// Working set in MiB. A failure reports 0: health stays renderable on kernels without `statm`.
+pub(super) fn rss_mb() -> u64 {
+    #[cfg(unix)]
+    {
+        if let Ok(statm) = fs::read_to_string("/proc/self/statm") {
+            if let Some(pages) = statm
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                return pages.saturating_mul(4096) / (1024 * 1024);
+            }
+        }
+    }
+    0
+}
