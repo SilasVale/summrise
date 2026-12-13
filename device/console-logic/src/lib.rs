@@ -34,7 +34,19 @@
 use serde_json::{json, Map, Number, Value};
 use wasm_bindgen::prelude::*;
 
+mod ops_time;
+mod run_link;
+mod terminal_tabs;
+mod token_fact;
+mod tools_read;
 mod window_sentences;
+pub use ops_time::{ops_clock_json, ops_lease_text_json, ops_zone_json};
+pub use run_link::{run_link_hash_json, run_parse_link_json};
+pub use terminal_tabs::{
+    terminal_rename_decision_json, terminal_tab_label_json, terminal_title_from_input_json,
+};
+pub use token_fact::{token_fact_json, token_label_json};
+pub use tools_read::tools_read_state_json;
 
 pub use window_sentences::{
     cap_sentence, hub_window_sentence, match_clause_json, window_loading_sentence,
@@ -7986,109 +7998,6 @@ pub fn ops_short_id_json(id: &str) -> String {
     ops_short_id(id)
 }
 
-// ── Run link decisions (the pure grammar of run-link.ts) ───────────────────────────────────
-//
-// A run named in the URL: `#run/<device>/<run>`, both percent-encoded — a fragment, not a
-// path, so it is never sent to the console on reload. The encoding spellings are the seam's
-// (`api_encode_component`, as with surface links); the assembly and the strict
-// one-device-one-run reading, with the surface family's percent decoder, are here.
-
-/// The fragment Activity writes when it opens a run, from the seam's encoded spellings.
-#[wasm_bindgen]
-pub fn run_link_hash_json(
-    device_id: &str,
-    run_id: &str,
-    encoded_device: Option<String>,
-    encoded_run: Option<String>,
-) -> String {
-    format!(
-        "#run/{}/{}",
-        encoded_device.as_deref().unwrap_or(device_id),
-        encoded_run.as_deref().unwrap_or(run_id),
-    )
-}
-
-/// Read a run link; anything that is not exactly one device and one run is not a link, and
-/// a malformed escape is a malformed link, not a crash on boot.
-#[wasm_bindgen]
-pub fn run_parse_link_json(hash: &str) -> Option<String> {
-    let rest = hash.strip_prefix("#run/")?;
-    let mut segments = rest.split('/');
-    let device = segments.next()?;
-    let run = segments.next()?;
-    if segments.next().is_some() || device.is_empty() || run.is_empty() {
-        return None;
-    }
-    let device_id = surface_decode_uri_component(device)?;
-    let run_id = surface_decode_uri_component(run)?;
-    Some(to_json_string(
-        &json!({ "deviceId": device_id, "runId": run_id }),
-    ))
-}
-
-// ── Tools-read state decision (the pure decision of toolsRead.ts) ────────────────────────────
-//
-// A list in hand is `ready` even while a refresh is in flight; an empty list is `reading`
-// until the read answers, `failed` when it did not, and `ready` when it answered with no
-// tools — that last zero is the machine's own truth, not a placeholder. The seam hands over
-// the count and the two flags it already holds; a zero must never be drawn from a read that
-// has not answered.
-
-/// The tools read's three states from its count and flags.
-#[wasm_bindgen]
-pub fn tools_read_state_json(tool_count: u32, loading: bool, error_is_null: bool) -> String {
-    if tool_count > 0 {
-        "ready".to_string()
-    } else if loading {
-        "reading".to_string()
-    } else if error_is_null {
-        "ready".to_string()
-    } else {
-        "failed".to_string()
-    }
-}
-
-// ── Token fact decisions (the pure decisions of tokenFact.ts) ───────────────────────────────
-//
-// What to call one token in a cell, a filter or a record: the operator's name from the table
-// when the page knows it, the format family's short id (spelled by the seam and handed over)
-// otherwise. A line's Token fact names its audience from `caller` when it carries no token,
-// and says an em dash rather than guessing when it does not.
-
-/// One token's display name: the table's non-empty name, else the seam's short spelling.
-fn token_label_value(id: &str, names: &Value, short_id: &str) -> String {
-    match names.get(id).and_then(Value::as_str) {
-        Some(name) if !name.is_empty() => name.to_string(),
-        _ => short_id.to_string(),
-    }
-}
-
-/// What to call one token in a cell, a filter or a record.
-#[wasm_bindgen]
-pub fn token_label_json(id: &str, names_json: &str, short_id: &str) -> String {
-    let names: Value = serde_json::from_str(names_json).unwrap_or(Value::Null);
-    token_label_value(id, &names, short_id)
-}
-
-/// The record's Token fact: its named token, else the audience `caller` names, else a dash.
-#[wasm_bindgen]
-pub fn token_fact_json(line_json: &str, names_json: &str, short_id: &str) -> String {
-    let line: Value = serde_json::from_str(line_json).unwrap_or(Value::Null);
-    let names: Value = serde_json::from_str(names_json).unwrap_or(Value::Null);
-    if let Some(token_id) = line
-        .get("token_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    {
-        return token_label_value(token_id, &names, short_id);
-    }
-    match line.get("caller").and_then(Value::as_str) {
-        Some("console") => "operator session".to_string(),
-        Some("client") => "signed grant".to_string(),
-        _ => "—".to_string(),
-    }
-}
-
 /// A non-empty string field of one event, empty when absent (an empty string means "not
 /// recorded"; it is never printed as a raw placeholder).
 fn ops_group_field(event: &Value, key: &str) -> String {
@@ -8376,79 +8285,6 @@ pub fn ops_virtual_window_heights_json(
     }))
 }
 
-// ── Terminal tab decisions (the pure decisions of terminalTabs.ts) ───────────────────────────
-//
-// What a tab says, what the rename field means and which tabs a rename lands on are decided
-// here. The label's age spelling is the format family's (wasm `compact_age`), computed by
-// the seam from the page clock and handed over — this code decides only which branch speaks.
-// The rename decision returns per-tab match flags only: the seam applies them to its own
-// tab objects, so untouched tabs keep their identity and a missing key still copies the list.
-
-/// What a tab says: the operator's name when there is one, otherwise the kind and the
-/// session's age as the seam spelled it, otherwise only the kind — a missing start is not a
-/// licence to invent an age.
-#[wasm_bindgen]
-pub fn terminal_tab_label_json(tab_json: &str, age_spelling: Option<String>) -> String {
-    let tab: Value = serde_json::from_str(tab_json).unwrap_or(Value::Null);
-    if let Some(Value::String(title)) = tab.get("title") {
-        return title.clone();
-    }
-    let kind = tab.get("kind").and_then(Value::as_str).unwrap_or("");
-    match age_spelling {
-        Some(age) => format!("{kind} · {age}"),
-        None => kind.to_string(),
-    }
-}
-
-/// JS whitespace for the rename field: the crate's `\s` set plus U+FEFF, which JS `\s` and
-/// `trim` also count (the crate helper predates that edge and leaves it to this local check).
-fn terminal_is_space(char: char) -> bool {
-    is_js_whitespace(char) || char == '\u{feff}'
-}
-
-/// What the rename field means: trimmed, runs collapsed to one space, empty means no custom
-/// title, at most 60 code points (never a sliced surrogate pair).
-#[wasm_bindgen]
-pub fn terminal_title_from_input_json(value: &str) -> Option<String> {
-    let mut collapsed = String::new();
-    let mut pending_space = false;
-    let mut seen_any = false;
-    for char in value.chars() {
-        if terminal_is_space(char) {
-            if seen_any {
-                pending_space = true;
-            }
-        } else {
-            if pending_space {
-                collapsed.push(' ');
-                pending_space = false;
-            }
-            collapsed.push(char);
-            seen_any = true;
-        }
-    }
-    if collapsed.is_empty() {
-        None
-    } else {
-        Some(collapsed.chars().take(60).collect())
-    }
-}
-
-/// Which tabs a rename lands on: per-tab match flags for the key, applied by the seam to its
-/// own tab objects so untouched tabs keep their identity.
-#[wasm_bindgen]
-pub fn terminal_rename_decision_json(tabs_json: &str, key: &str) -> String {
-    let tabs: Vec<Value> = match serde_json::from_str::<Value>(tabs_json) {
-        Ok(Value::Array(values)) => values,
-        _ => Vec::new(),
-    };
-    let flags: Vec<Value> = tabs
-        .iter()
-        .map(|tab| json!(tab.get("key").and_then(Value::as_str) == Some(key)))
-        .collect();
-    to_json_string(&Value::Array(flags))
-}
-
 // ── Typed-text decision (the pure decision of terminalInput.ts) ──────────────────────────────
 //
 // What a person typed in one `terminal.write`: xterm sends focus reports and cursor/function
@@ -8600,63 +8436,6 @@ pub fn run_limit_detail_json(state: &str) -> String {
     parts.join(" ")
 }
 
-// ── Ops clock decisions (the pure decisions of opsTime.ts) ───────────────────────────────────
-//
-// The one O1 clock. A time is never printed bare: it always names its zone, `UTC` when the
-// machine runs in UTC and `local` otherwise. The local readings themselves — the hour/minute/
-// second components and the zone offset, DST edges included — are platform facts only the
-// page's `Date` can give, so the seam hands them over and this code decides the label and
-// spells the padded `HH:MM:SS` exactly as the old string concatenation did.
-
-/// The zone a `getTimezoneOffset()` reading names: exactly 0 only when local time IS UTC.
-fn ops_zone_label(offset_minutes: f64) -> &'static str {
-    if offset_minutes == 0.0 {
-        "UTC"
-    } else {
-        "local"
-    }
-}
-
-/// One clock component, zero-padded to two characters the way `padStart(2, "0")` spelled the
-/// JS number (an invalid Date's NaN components stay "NaN").
-fn ops_pad2(value: f64) -> String {
-    let spelled = js_number_string(value);
-    if spelled.chars().count() < 2 {
-        format!("0{spelled}")
-    } else {
-        spelled
-    }
-}
-
-/// Which zone an offset reading names.
-#[wasm_bindgen]
-pub fn ops_zone_json(offset_minutes: f64) -> String {
-    ops_zone_label(offset_minutes).to_string()
-}
-
-/// The local clock reading with its zone named, from the components and offset the seam read.
-#[wasm_bindgen]
-pub fn ops_clock_json(hours: f64, minutes: f64, seconds: f64, offset_minutes: f64) -> String {
-    format!(
-        "{}:{}:{} {}",
-        ops_pad2(hours),
-        ops_pad2(minutes),
-        ops_pad2(seconds),
-        ops_zone_label(offset_minutes)
-    )
-}
-
-/// A lease is a duration, not a timestamp: whole seconds read as `30 s`, anything else as
-/// milliseconds, with JS number spelling on both sides.
-#[wasm_bindgen]
-pub fn ops_lease_text_json(ms: f64) -> String {
-    if ms > 0.0 && ms % 1000.0 == 0.0 {
-        format!("{} s", js_number_string(ms / 1000.0))
-    } else {
-        format!("{} ms", js_number_string(ms))
-    }
-}
-
 // ── Terminal write batcher decisions (the pure rulings of terminalWriteBatcher.ts) ──────────
 //
 // The batcher sends terminal input as one MCP call without letting a slow link stack
@@ -8685,6 +8464,159 @@ pub fn terminal_batcher_kick_json(has_buffered: bool, in_flight: bool) -> String
 #[wasm_bindgen]
 pub fn terminal_batcher_after_drain_json(pending: bool, has_buffered: bool) -> bool {
     pending || has_buffered
+}
+
+// ── Terminal pump pure helpers (terminalStream/Output/Transcript) ────────────────────────────
+//
+// The three pump modules keep their stateful bodies in the shell — EventSource wiring, the
+// per-frame queue, the async read-and-retry — and hand over only their pure decisions: the
+// stream route with its replay offset, the write slicing that never halves a surrogate pair,
+// the two refusal-sentence readings, and the transcript file's fixed assembly. Encoding
+// spellings and the export timestamp stay the seam's, as with the surface links.
+
+/// The route the console serves, with the session encoded into its two path segments and the
+/// replay offset floored and clamped at zero the way `Math.max`/`Math.floor` spelled it.
+#[wasm_bindgen]
+pub fn terminal_stream_path_json(
+    device_id: &str,
+    session_id: &str,
+    encoded_device: Option<String>,
+    encoded_session: Option<String>,
+    from: f64,
+) -> String {
+    let start = ops_js_max(0.0, from.floor());
+    format!(
+        "/terminal/{}/{}/stream?from={}",
+        encoded_device.as_deref().unwrap_or(device_id),
+        encoded_session.as_deref().unwrap_or(session_id),
+        js_number_string(start),
+    )
+}
+
+/// Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
+/// when it would halve a surrogate pair. A non-positive size hands the text back whole, as
+/// before. Sizes are the write-slice budget (or tests' small integers): the old loop could
+/// not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
+/// would-be slice advances one unit instead of hanging — unreachable under that contract.
+#[wasm_bindgen]
+pub fn terminal_split_slices_json(text: &str, size: f64) -> String {
+    if !(size > 0.0) {
+        return to_json_string(&json!([text]));
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let total = units.len() as f64;
+    let mut slices: Vec<Value> = Vec::new();
+    let mut start: usize = 0;
+    while (start as f64) < total {
+        let end_float = (start as f64 + size).min(total);
+        let mut end = end_float.trunc() as usize;
+        if end < units.len() && end > start && (0xdc00..=0xdfff).contains(&units[end]) {
+            end -= 1;
+        }
+        if end == start {
+            end = start + 1;
+        }
+        slices.push(Value::String(String::from_utf16_lossy(&units[start..end])));
+        start = end;
+    }
+    to_json_string(&Value::Array(slices))
+}
+
+/// The ASCII digits at `bytes[index..]`, as (their end index, their text), when there is at
+/// least one — JS `\d` is ASCII only.
+fn terminal_digit_run(bytes: &[u8], index: usize) -> Option<(usize, &str)> {
+    let mut end = index;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == index {
+        return None;
+    }
+    std::str::from_utf8(&bytes[index..end])
+        .ok()
+        .map(|digits| (end, digits))
+}
+
+/// The start of the retained output when the sentence is the device's too-old refusal, else
+/// null: the first leftmost match of the fixed refusal wording, its number read as JS read it.
+#[wasm_bindgen]
+pub fn terminal_earliest_cursor_json(sentence: &str) -> Option<f64> {
+    let bytes = sentence.as_bytes();
+    let lead = b"the cursor ";
+    let middle = b" is older than the retained output, which starts at ";
+    let mut search = 0;
+    while search + lead.len() <= bytes.len() {
+        let Some(at) = find_bytes(&bytes[search..], lead) else {
+            return None;
+        };
+        let lead_end = search + at + lead.len();
+        if let Some((digits_end, _)) = terminal_digit_run(bytes, lead_end) {
+            if bytes[digits_end..].starts_with(middle) {
+                if let Some((_, digits)) = terminal_digit_run(bytes, digits_end + middle.len()) {
+                    return digits.parse::<f64>().ok();
+                }
+            }
+        }
+        search += at + 1;
+    }
+    None
+}
+
+/// The session's end when the sentence is the device's past-the-end refusal, else null.
+#[wasm_bindgen]
+pub fn terminal_end_cursor_json(sentence: &str) -> Option<f64> {
+    let bytes = sentence.as_bytes();
+    let lead = b"past the session's end (";
+    let mut search = 0;
+    while search + lead.len() <= bytes.len() {
+        let Some(at) = find_bytes(&bytes[search..], lead) else {
+            return None;
+        };
+        let lead_end = search + at + lead.len();
+        if let Some((digits_end, digits)) = terminal_digit_run(bytes, lead_end) {
+            if bytes.get(digits_end) == Some(&b')') {
+                return digits.parse::<f64>().ok();
+            }
+        }
+        search += at + 1;
+    }
+    None
+}
+
+/// Find a byte needle (all needles here are ASCII, so UTF-8 content cannot false-match).
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// The transcript as one file: what was read, from where, and what the ring no longer has.
+/// The export timestamp arrives already spelled by the seam's `Date`; the retained size is
+/// handed over as the MiB figure the shell computed from its own constant.
+#[wasm_bindgen]
+pub fn terminal_transcript_file_json(
+    text: &str,
+    session: &str,
+    exported_iso: &str,
+    from: f64,
+    to: f64,
+    dropped: f64,
+    retained_mib: f64,
+) -> String {
+    let dropped_line = if dropped == 0.0 {
+        "dropped: none — the whole session is retained".to_string()
+    } else {
+        format!(
+            "dropped: {} bytes — older output is no longer retained and cannot be recovered",
+            js_number_string(dropped)
+        )
+    };
+    format!(
+        "Summrise terminal transcript\nsession: {session}\nexported: {exported_iso}\nrange: bytes {}..{} of this session's output\nretained: the machine keeps the newest {} MiB of a session's output\n{dropped_line}\n---\n{text}",
+        js_number_string(from),
+        js_number_string(to),
+        js_number_string(retained_mib),
+    )
 }
 
 #[cfg(test)]
@@ -14199,192 +14131,6 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(empty["start"], json!(0));
     }
 
-    fn run_parse(hash: &str) -> Option<Value> {
-        run_parse_link_json(hash).map(|text| serde_json::from_str(&text).unwrap())
-    }
-
-    #[test]
-    fn run_link_writes_and_reads_one_device_and_one_run() {
-        assert_eq!(
-            run_link_hash_json(
-                "dev/ice",
-                "run 1",
-                Some("dev%2Fice".to_string()),
-                Some("run%201".to_string())
-            ),
-            "#run/dev%2Fice/run%201"
-        );
-        // Fallbacks spell the raw ids when the seam supplied no encoding.
-        assert_eq!(run_link_hash_json("d1", "r1", None, None), "#run/d1/r1");
-        assert_eq!(
-            run_parse("#run/dev%2Fice/run%201"),
-            Some(json!({ "deviceId": "dev/ice", "runId": "run 1" }))
-        );
-        assert_eq!(
-            run_parse("#run/%E2%9C%93/%E2%9C%93"),
-            Some(json!({ "deviceId": "✓", "runId": "✓" }))
-        );
-        for hash in [
-            "",
-            "#run",
-            "#run/",
-            "#run/d1",
-            "#run/d1/",
-            "#run//r1",
-            "#run/d1/r1/extra",
-            "#run/%E0%A4%A/r1",
-            "#run/d1/%ZZ",
-            "#run/d1/%C0%80",
-            "#other/d1/r1",
-        ] {
-            assert_eq!(run_parse(hash), None, "{hash}");
-        }
-    }
-
-    #[test]
-    fn tools_read_state_never_draws_a_zero_from_an_unanswered_read() {
-        // A list in hand is ready even while a refresh is in flight.
-        assert_eq!(tools_read_state_json(2, true, true), "ready");
-        assert_eq!(tools_read_state_json(2, false, false), "ready");
-        // Empty and still loading: reading. Empty with an error: failed.
-        assert_eq!(tools_read_state_json(0, true, true), "reading");
-        assert_eq!(tools_read_state_json(0, false, false), "failed");
-        // Empty and answered with no tools: ready — that zero is the catalogue's own truth.
-        assert_eq!(tools_read_state_json(0, false, true), "ready");
-    }
-
-    #[test]
-    fn token_label_and_fact_name_the_token_or_its_audience() {
-        let names = r#"{"tok-1":"operator laptop","tok-empty":"","tok-null":null}"#;
-        // A known non-empty name wins; empty, null and absent fall back to the short form.
-        assert_eq!(
-            token_label_json("tok-1", names, "tok-1short"),
-            "operator laptop"
-        );
-        assert_eq!(
-            token_label_json("tok-empty", names, "tok-emptyshort"),
-            "tok-emptyshort"
-        );
-        assert_eq!(
-            token_label_json("tok-null", names, "tok-nullshort"),
-            "tok-nullshort"
-        );
-        assert_eq!(
-            token_label_json("revoked", names, "revokedshort"),
-            "revokedshort"
-        );
-        assert_eq!(
-            token_label_json("tok-1", "null", "tok-1short"),
-            "tok-1short"
-        );
-        // A token-bearing line names its token either way.
-        assert_eq!(
-            token_fact_json(
-                r#"{"token_id":"tok-1","caller":"client"}"#,
-                names,
-                "tok-1short"
-            ),
-            "operator laptop"
-        );
-        assert_eq!(
-            token_fact_json(
-                r#"{"token_id":"revoked","caller":"console"}"#,
-                names,
-                "revokedshort"
-            ),
-            "revokedshort"
-        );
-        // No token: the audience the caller field keeps apart, or a dash rather than a guess.
-        assert_eq!(
-            token_fact_json(r#"{"token_id":null,"caller":"console"}"#, names, ""),
-            "operator session"
-        );
-        assert_eq!(
-            token_fact_json(r#"{"token_id":"","caller":"client"}"#, names, ""),
-            "signed grant"
-        );
-        assert_eq!(token_fact_json(r#"{"caller":"operator"}"#, names, ""), "—");
-        assert_eq!(token_fact_json(r#"{}"#, names, ""), "—");
-        assert_eq!(token_fact_json("null", names, ""), "—");
-    }
-
-    #[test]
-    fn terminal_tab_label_prefers_the_name_then_kind_and_age() {
-        // The operator's name wins exactly, empty string included.
-        assert_eq!(
-            terminal_tab_label_json(
-                r#"{"title":"prod db","kind":"pty"}"#,
-                Some("1d".to_string())
-            ),
-            "prod db"
-        );
-        assert_eq!(
-            terminal_tab_label_json(r#"{"title":"","kind":"pty"}"#, Some("1d".to_string())),
-            ""
-        );
-        // No name: kind and the seam-spelled age; no start spelled: kind only.
-        assert_eq!(
-            terminal_tab_label_json(r#"{"title":null,"kind":"pty"}"#, Some("12m".to_string())),
-            "pty · 12m"
-        );
-        assert_eq!(
-            terminal_tab_label_json(r#"{"title":null,"kind":"pty"}"#, None),
-            "pty"
-        );
-    }
-
-    #[test]
-    fn terminal_title_from_input_trims_collapses_and_caps() {
-        assert_eq!(
-            terminal_title_from_input_json("  prod   db  "),
-            Some("prod db".to_string())
-        );
-        assert_eq!(terminal_title_from_input_json("   "), None);
-        assert_eq!(terminal_title_from_input_json(""), None);
-        // Tabs, newlines and Unicode spaces collapse; U+FEFF is JS whitespace too.
-        assert_eq!(
-            terminal_title_from_input_json("\t a\u{00a0}\u{3000}b\nc\u{feff}d "),
-            Some("a b c d".to_string())
-        );
-        // U+0085 is not JS whitespace and survives inside a word.
-        assert_eq!(
-            terminal_title_from_input_json("a\u{0085}b"),
-            Some("a\u{0085}b".to_string())
-        );
-        // The cap counts code points, never cutting an emoji in half.
-        assert_eq!(
-            terminal_title_from_input_json(&"x".repeat(70)),
-            Some("x".repeat(60))
-        );
-        assert_eq!(
-            terminal_title_from_input_json(&"😀".repeat(70)),
-            Some("😀".repeat(60))
-        );
-        assert_eq!(
-            terminal_title_from_input_json(&format!("{} tail", "y".repeat(59))),
-            Some(format!("{} ", "y".repeat(59)))
-        );
-    }
-
-    #[test]
-    fn terminal_rename_decision_flags_only_the_named_tabs() {
-        let tabs = r#"[{"key":"a"},{"key":"b"},{"key":"a"}]"#;
-        assert_eq!(
-            terminal_rename_decision_json(tabs, "a"),
-            "[true,false,true]"
-        );
-        assert_eq!(
-            terminal_rename_decision_json(tabs, "b"),
-            "[false,true,false]"
-        );
-        assert_eq!(
-            terminal_rename_decision_json(tabs, "missing"),
-            "[false,false,false]"
-        );
-        assert_eq!(terminal_rename_decision_json("[]", "a"), "[]");
-        assert_eq!(terminal_rename_decision_json("null", "a"), "[]");
-    }
-
     fn typed(input: &str) -> Option<String> {
         terminal_typed_text_json(input)
     }
@@ -14509,42 +14255,6 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
     }
 
     #[test]
-    fn ops_zone_names_utc_only_at_a_zero_offset() {
-        assert_eq!(ops_zone_json(0.0), "UTC");
-        assert_eq!(ops_zone_json(-0.0), "UTC");
-        assert_eq!(ops_zone_json(60.0), "local");
-        assert_eq!(ops_zone_json(-345.0), "local");
-        assert_eq!(ops_zone_json(f64::NAN), "local");
-    }
-
-    #[test]
-    fn ops_clock_pads_components_and_always_names_the_zone() {
-        assert_eq!(ops_clock_json(0.0, 59.0, 19.0, 0.0), "00:59:19 UTC");
-        assert_eq!(ops_clock_json(5.0, 4.0, 9.0, -60.0), "05:04:09 local");
-        assert_eq!(ops_clock_json(23.0, 59.0, 59.0, 330.0), "23:59:59 local");
-        // An invalid Date hands NaN components and a NaN offset, spelled as JS spelled them.
-        assert_eq!(
-            ops_clock_json(f64::NAN, f64::NAN, f64::NAN, f64::NAN),
-            "NaN:NaN:NaN local"
-        );
-    }
-
-    #[test]
-    fn ops_lease_text_reads_whole_seconds_as_seconds() {
-        assert_eq!(ops_lease_text_json(30_000.0), "30 s");
-        assert_eq!(ops_lease_text_json(1_000.0), "1 s");
-        assert_eq!(ops_lease_text_json(1_000_000.0), "1000 s");
-        // Zero, negatives and non-multiples stay milliseconds, JS-spelled.
-        assert_eq!(ops_lease_text_json(0.0), "0 ms");
-        assert_eq!(ops_lease_text_json(-0.0), "0 ms");
-        assert_eq!(ops_lease_text_json(-5_000.0), "-5000 ms");
-        assert_eq!(ops_lease_text_json(1_500.0), "1500 ms");
-        assert_eq!(ops_lease_text_json(1_500.5), "1500.5 ms");
-        assert_eq!(ops_lease_text_json(f64::NAN), "NaN ms");
-        assert_eq!(ops_lease_text_json(f64::INFINITY), "Infinity ms");
-    }
-
-    #[test]
     fn terminal_batcher_kick_never_starts_two_writes_at_once() {
         // The first chunk goes out at once; a second kick while it is on the wire only
         // notes that one more is owed, buffered or not.
@@ -14561,5 +14271,109 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(terminal_batcher_after_drain_json(false, true), true);
         assert_eq!(terminal_batcher_after_drain_json(true, true), true);
         assert_eq!(terminal_batcher_after_drain_json(false, false), false);
+    }
+
+    #[test]
+    fn terminal_stream_path_encodes_segments_and_clamps_the_offset() {
+        assert_eq!(
+            terminal_stream_path_json(
+                "dev/ice",
+                "ses/sion",
+                Some("dev%2Fice".to_string()),
+                Some("ses%2Fsion".to_string()),
+                4096.9
+            ),
+            "/terminal/dev%2Fice/ses%2Fsion/stream?from=4096"
+        );
+        assert_eq!(
+            terminal_stream_path_json("d1", "s1", None, None, -12.5),
+            "/terminal/d1/s1/stream?from=0"
+        );
+        assert_eq!(
+            terminal_stream_path_json("d1", "s1", None, None, 0.0),
+            "/terminal/d1/s1/stream?from=0"
+        );
+        // JS spelled a NaN offset straight into the query; the floor/max chain keeps it NaN.
+        assert_eq!(
+            terminal_stream_path_json("d1", "s1", None, None, f64::NAN),
+            "/terminal/d1/s1/stream?from=NaN"
+        );
+    }
+
+    #[test]
+    fn terminal_split_slices_never_halves_a_surrogate_pair() {
+        let parse = |text: &str, size: f64| -> Vec<String> {
+            serde_json::from_str(&terminal_split_slices_json(text, size)).unwrap()
+        };
+        assert_eq!(parse("", 4.0), Vec::<String>::new());
+        assert_eq!(parse("hello world", 5.0), ["hello", " worl", "d"]);
+        assert_eq!(parse("hello", 0.0), ["hello"]);
+        assert_eq!(parse("hello", -3.0), ["hello"]);
+        // A pair straddling the cut moves the boundary back: "ab😀cd" is 6 UTF-16 units.
+        assert_eq!(parse("ab😀cd", 3.0), ["ab", "😀c", "d"]);
+        assert_eq!(parse("ab😀cd", 4.0), ["ab😀", "cd"]);
+        assert_eq!(parse("😀😀😀", 4.0), ["😀😀", "😀"]);
+        // An exact fit ends cleanly with no trailing empty slice.
+        assert_eq!(parse("abcd", 4.0), ["abcd"]);
+        assert_eq!(parse("abcdefgh", 4.0), ["abcd", "efgh"]);
+    }
+
+    #[test]
+    fn terminal_cursors_read_the_fixed_refusal_sentences() {
+        assert_eq!(
+            terminal_earliest_cursor_json(
+                "terminal.read: the cursor 0 is older than the retained output, which starts at 4096"
+            ),
+            Some(4096.0)
+        );
+        assert_eq!(
+            terminal_earliest_cursor_json(
+                "the cursor 9007199254740991 is older than the retained output, which starts at 0008192"
+            ),
+            Some(8192.0)
+        );
+        for sentence in [
+            "The machine is unreachable: Failed to fetch.",
+            "the cursor is older than the retained output, which starts at 5",
+            "the cursor 7 is older than the retained output, which starts at ",
+            "past the session's end (4096)",
+            "",
+        ] {
+            assert_eq!(terminal_earliest_cursor_json(sentence), None, "{sentence}");
+        }
+        // A failed first wording does not stop the search for a later, whole one.
+        assert_eq!(
+            terminal_earliest_cursor_json(
+                "the cursor x is older than the retained output, which starts at 5; the cursor 1 is older than the retained output, which starts at 77"
+            ),
+            Some(77.0)
+        );
+        assert_eq!(
+            terminal_end_cursor_json(
+                "terminal.read: the cursor 9007199254740991 is past the session's end (4096)"
+            ),
+            Some(4096.0)
+        );
+        for sentence in [
+            "past the session's end (4096",
+            "past the session's end ()",
+            "past the session's end (many)",
+            "the cursor 0 is older than the retained output, which starts at 4096",
+            "",
+        ] {
+            assert_eq!(terminal_end_cursor_json(sentence), None, "{sentence}");
+        }
+    }
+
+    #[test]
+    fn terminal_transcript_file_assembles_the_fixed_header() {
+        assert_eq!(
+            terminal_transcript_file_json("hello\nworld", "s-1", "2026-12-07T00:59:19.000Z", 0.0, 11.0, 0.0, 1.0),
+            "Summrise terminal transcript\nsession: s-1\nexported: 2026-12-07T00:59:19.000Z\nrange: bytes 0..11 of this session's output\nretained: the machine keeps the newest 1 MiB of a session's output\ndropped: none — the whole session is retained\n---\nhello\nworld"
+        );
+        assert_eq!(
+            terminal_transcript_file_json("", "s-2", "2026-12-07T01:00:00.000Z", 4096.0, 8192.0, 4096.0, 1.0),
+            "Summrise terminal transcript\nsession: s-2\nexported: 2026-12-07T01:00:00.000Z\nrange: bytes 4096..8192 of this session's output\nretained: the machine keeps the newest 1 MiB of a session's output\ndropped: 4096 bytes — older output is no longer retained and cannot be recovered\n---\n"
+        );
     }
 }
