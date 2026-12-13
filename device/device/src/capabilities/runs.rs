@@ -76,6 +76,10 @@ mod worker;
 
 use worker::{ChildSlot, RegisterError, WorkerRegistry};
 
+mod executor;
+
+pub use executor::Runs;
+use executor::{AcceptDecision, StartedRun};
 /// How many bytes of a command's standard output are retained.
 pub const MAX_STDOUT_BYTES: usize = 1024 * 1024;
 
@@ -138,64 +142,6 @@ pub(crate) struct DrainSummary {
     pub joined: usize,
     /// Still-live runs whose group was killed and whose row was closed `interrupted`.
     pub interrupted: usize,
-}
-
-/// The device's one runs registry: the files root `cwd` resolves against and the history file.
-///
-/// Every field is `Arc`-shared so a clone is a cheap handle to the *same* registry. `wait: false`
-/// gives that clone to the blocking worker that reaps the child and writes the history row after
-/// the caller has already been answered; the lock, counter and live store stay single and shared.
-#[derive(Clone)]
-pub struct Runs {
-    /// The root `files` is sandboxed to.
-    files_root: Arc<PathBuf>,
-    /// `<data>/runs.jsonl` and `<data>/runs.1.jsonl`.
-    data: Arc<PathBuf>,
-    limits: Arc<Limits>,
-    /// Serializes appends, rotation and history reads, so a list never sees a half-rotated pair.
-    history_lock: Arc<Mutex<()>>,
-    /// Makes an id unique within the process even when two runs start in the same millisecond.
-    next: Arc<AtomicU64>,
-    /// The boot-scoped record of runs this executor accepted: their confirmed state and a bounded
-    /// window of captured output. Shared by `Arc` so a caller can observe it after an exec returns.
-    live: Arc<LiveRuns>,
-    /// The exit-durable acceptance ledger. `Arc`-shared so every clone writes to the same two
-    /// files under one lock, including the worker that answers `wait: false`.
-    pending: Arc<PendingLog>,
-    /// The bounded set of `wait: false` workers. A slot is reserved before its thread exists and
-    /// ended threads are reaped before a new slot is handed out, so this holds only runs still
-    /// being reaped.
-    workers: Arc<WorkerRegistry>,
-    /// Every accepted child stays reachable here until it is reaped, so the shutdown drain can
-    /// kill a still-live group without owning the worker that would otherwise reap it.
-    children: Arc<Mutex<HashMap<String, ChildSlot>>>,
-}
-
-/// What the accept half decided before any wait happens.
-enum AcceptDecision {
-    /// A child was spawned and its capture threads started; the blocking half still owes a reap,
-    /// a terminal state and a durable row.
-    Started(StartedRun),
-    /// A live key replayed an earlier run; no child was spawned by this call.
-    Replayed { id: String, state: RunState },
-}
-
-/// Everything the blocking half owns after the accept half hands it a child. `Child` and the two
-/// capture tasks are `Send`, so the worker can own this on a thread of its own.
-struct StartedRun {
-    id: String,
-    command: String,
-    args: Vec<String>,
-    cwd: PathBuf,
-    started_at_ms: u64,
-    started: Instant,
-    timeout_ms: u64,
-    /// The child stays behind this shared lock so a shutdown drain can reach its group while the
-    /// worker is still reaping it. The worker borrows it, never hides it.
-    child: ChildSlot,
-    pid: u32,
-    stdout_reader: Option<CaptureTask>,
-    stderr_reader: Option<CaptureTask>,
 }
 
 impl Runs {

@@ -35,6 +35,9 @@
 # - runs.rs 1550 -> 1444 on 2026-12-13: the worker registry moved to
 #   capabilities/runs/worker.rs; 1444 is the measured production count at the
 #   split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 1444 -> 1390 on 2026-12-13: the Runs handle and its accept-half
+#   shapes moved to capabilities/runs/executor.rs; 1390 is the measured
+#   production count at the split's tip (scripts/check-monolith-ratchet.py).
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
 #   (console_line_endings, end_facts, serial_refusals) with production code
@@ -50,7 +53,7 @@ device/device/src/http.rs 4860
 device/device/src/capabilities/terminal.rs 3210 minus-test-mods
 device/plugin-host/src/host.rs 2580
 device/console/src/ops/frames.rs 1930
-device/device/src/capabilities/runs.rs 1444
+device/device/src/capabilities/runs.rs 1390
 device/device/src/main.rs 1600
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 1580
