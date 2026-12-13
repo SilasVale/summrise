@@ -237,7 +237,7 @@ fn route_incoming(
             // A subscription is a long-lived frame, so it is counted against
             // its own cap rather than the in-flight semaphore a one-shot call
             // takes.
-            if lock_streams(&streams).len() >= MAX_SUBSCRIPTIONS {
+            if lock_streams(streams).len() >= MAX_SUBSCRIPTIONS {
                 let refusal = json!({
                     "id": frame.id,
                     "error": json!({
@@ -268,7 +268,7 @@ fn route_incoming(
         Some(frame) if frame.events.is_some() => {
             // A device-event subscription shares the terminal subscriptions'
             // cap: both are one long-lived read on one socket.
-            if lock_streams(&streams).len() >= MAX_SUBSCRIPTIONS {
+            if lock_streams(streams).len() >= MAX_SUBSCRIPTIONS {
                 let refusal = json!({
                     "id": frame.id,
                     "error": json!({
@@ -291,7 +291,7 @@ fn route_incoming(
         }
         Some(frame) if frame.unsubscribe.is_some() => {
             let sub = frame.unsubscribe.as_ref().map(|u| u.sub).unwrap_or(0);
-            let stopped = lock_streams(&streams).remove(&sub).is_some();
+            let stopped = lock_streams(streams).remove(&sub).is_some();
             let reply = json!({
                 "id": frame.id,
                 "result": { "unsubscribed": stopped },
