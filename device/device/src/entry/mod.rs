@@ -208,6 +208,7 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
                 .map_err(|error| EntryError::Auth(error.to_string()))?;
             let pin = crate::node::current_pin()
                 .map(|pin| (pin.workspace().to_owned(), pin.grant_epoch()));
+            let root_key = crate::console::pinned_console_key().ok();
             let page_id: String = identity.public_hex().chars().take(32).collect();
             let now = || {
                 std::time::SystemTime::now()
@@ -215,10 +216,25 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
                     .map(|elapsed| elapsed.as_millis() as u64)
                     .unwrap_or(0)
             };
+            // The cookie path's epoch subkey is pinned in the data directory and verified once,
+            // here: a certificate that does not chain refuses startup (the B5 rule - a configured
+            // artifact that fails verification is an error, never a silent fallback to the root).
+            let subkey = subkey::load_pinned(
+                &config.data,
+                root_key,
+                subkey::min_epoch_from(
+                    std::env::var(subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
+                        .ok()
+                        .as_deref(),
+                ),
+                now(),
+            )
+            .map_err(EntryError::Auth)?;
             Some(std::sync::Arc::new(auth::EntryAuth::new(
                 sessions,
                 std::sync::Arc::new(crate::console_entry::LinkedControlPlane),
-                crate::console::pinned_console_key().ok(),
+                root_key,
+                subkey,
                 pin,
                 format!("page:{page_id}"),
                 std::sync::Arc::new(config.entry.allowed_hosts.clone()),

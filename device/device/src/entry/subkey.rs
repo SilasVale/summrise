@@ -18,6 +18,17 @@ use summrise_protocol::{SubkeyCertificate, SubkeyError};
 /// re-pin of the root - the same lever the B5 page trust carries.
 pub(crate) const ENTRY_SUBKEY_MIN_EPOCH_FLAG: &str = "SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH";
 
+/// The file, under the entry's data directory, holding the pinned epoch subkey certificate.
+///
+/// Its content is the protocol's [`SubkeyCertificate`] JSON:
+/// `{"epoch": <u64>, "public_key": "<64 lowercase hex>", "issued_at_ms": <u64>,
+/// "signature": "<128 lowercase hex>"}`, the signature being the workspace root's over
+/// `summrise-subkey-v1\n{epoch}\n{public_key}\n{issued_at_ms}`. The name and the one-file-per-
+/// fact shape follow the B5 page-subkey precedent (`page-subkey.json` beside the page it
+/// vouches for); here the directory is the entry's data directory and the certificate vouches
+/// for the assertions the page's sign-in cookie carries.
+pub(crate) const ENTRY_SUBKEY_FILE: &str = "entry-subkey.json";
+
 /// The revocation floor as one pure decision: a decimal epoch, else 0 (nothing revoked).
 ///
 /// A malformed deployment value revokes nothing rather than bricking the entry; the
@@ -26,6 +37,45 @@ pub(crate) fn min_epoch_from(value: Option<&str>) -> u64 {
     value
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(0)
+}
+
+/// Read and verify the pinned certificate, answering the subkey the door may believe.
+///
+/// `None` when the file is absent: the root path, unchanged. A file that exists but does not
+/// verify is an error, never a silent fallback to the root - an operator who pinned one asked
+/// for it, and falling back would undo exactly the revocation the epoch floor exists for.
+///
+/// The chain is checked once here (root signature, epoch floor, expiry); the per-request pass
+/// then checks the assertion's signature with the returned key and everything else it always
+/// checked. The epoch match is trivial at this point by construction - the certificate is
+/// verified against its own epoch - because the assertion's workspace epoch is the verifier's
+/// pin check, not the subkey rotation counter.
+pub(crate) fn load_pinned(
+    data: &std::path::Path,
+    root: Option<VerifyingKey>,
+    min_epoch: u64,
+    now_ms: u64,
+) -> Result<Option<VerifyingKey>, String> {
+    let path = data.join(ENTRY_SUBKEY_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let root = root.ok_or_else(|| {
+        format!(
+            "{} is pinned but this build pins no workspace root key",
+            path.display()
+        )
+    })?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| format!("{}: not a JSON document", path.display()))?;
+    let certificate = SubkeyCertificate::from_value(&value)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    certificate
+        .verify_chain(&root, min_epoch, certificate.epoch, now_ms)
+        .map_err(|error| format!("{}: {error}", path.display()))
+        .map(Some)
 }
 
 /// What the entry pins for a subkey chain: the workspace root key and the epoch floor.
@@ -176,5 +226,52 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn the_pinned_certificate_file_is_optional_verified_and_never_a_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-entry-subkey-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = SigningKey::from_bytes(&ROOT_SEED);
+        let subkey = SigningKey::from_bytes(&SUBKEY_SEED).verifying_key();
+
+        // Absent file: the root path, no error.
+        assert_eq!(
+            load_pinned(&dir, Some(root.verifying_key()), 0, NOW),
+            Ok(None)
+        );
+        // A good certificate pins its subkey.
+        let certificate = certificate(3, NOW);
+        std::fs::write(
+            dir.join(ENTRY_SUBKEY_FILE),
+            serde_json::to_vec(&certificate).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            load_pinned(&dir, Some(root.verifying_key()), 0, NOW),
+            Ok(Some(subkey))
+        );
+        // Below the floor, expired, another root, or no pinned root: each is an error.
+        assert!(load_pinned(&dir, Some(root.verifying_key()), 4, NOW).is_err());
+        assert!(load_pinned(
+            &dir,
+            Some(root.verifying_key()),
+            0,
+            NOW + summrise_protocol::MAX_SUBKEY_CERT_AGE_MS + 1
+        )
+        .is_err());
+        let other_root = SigningKey::from_bytes(&[0x53; 32]);
+        assert!(load_pinned(&dir, Some(other_root.verifying_key()), 0, NOW).is_err());
+        assert!(load_pinned(&dir, None, 0, NOW).is_err());
+        // A file that is not a certificate is an error too, never a silent root.
+        std::fs::write(dir.join(ENTRY_SUBKEY_FILE), b"not json").unwrap();
+        assert!(load_pinned(&dir, Some(root.verifying_key()), 0, NOW).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
