@@ -1949,6 +1949,107 @@ export function run_state_sentence(state) {
 }
 
 /**
+ * Whether a parsed URI is at the door that serves it: `device` serves `mcp`, any other door
+ * the page names is the panel door, which serves `panel`. A wrong-door URI is the typed
+ * refusal, or nothing when the scheme is the door's own.
+ * @param {string} uri_json
+ * @param {string} door
+ * @returns {string | undefined}
+ */
+export function service_uri_door_refusal_json(uri_json, door) {
+    const ptr0 = passStringToWasm0(uri_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(door, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.service_uri_door_refusal_json(ptr0, len0, ptr1, len1);
+    let v3;
+    if (ret[0] !== 0) {
+        v3 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v3;
+}
+
+/**
+ * The canonical spelling: the scheme as recorded, `://`, the authority as given.
+ * @param {string} uri_json
+ * @returns {string}
+ */
+export function service_uri_format(uri_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(uri_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.service_uri_format(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The name a value resolves as: the bare value itself when it is no URI attempt, the parsed
+ * authority when it is one, and nothing when it is a `://` value the page refuses.
+ * @param {string} value
+ * @returns {string | undefined}
+ */
+export function service_uri_name_of_json(value) {
+    const ptr0 = passStringToWasm0(value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.service_uri_name_of_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * One value read as a service URI, as JSON text, or nothing when it carries no `://`.
+ * @param {string} value
+ * @returns {string | undefined}
+ */
+export function service_uri_parse_json(value) {
+    const ptr0 = passStringToWasm0(value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.service_uri_parse_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * One refusal as a sentence, in the console's bounded voice. The wrong-door sentences are the
+ * console's own, so the page and the door do not say one refusal two ways.
+ * @param {string} error_json
+ * @param {string} door
+ * @returns {string}
+ */
+export function service_uri_sentence_json(error_json, door) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(error_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(door, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.service_uri_sentence_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
  * @param {string} line_json
  * @param {string} names_json

@@ -521,6 +521,35 @@ export function run_state_of_json(value_json?: string | null): string;
 export function run_state_sentence(state: string): string;
 
 /**
+ * Whether a parsed URI is at the door that serves it: `device` serves `mcp`, any other door
+ * the page names is the panel door, which serves `panel`. A wrong-door URI is the typed
+ * refusal, or nothing when the scheme is the door's own.
+ */
+export function service_uri_door_refusal_json(uri_json: string, door: string): string | undefined;
+
+/**
+ * The canonical spelling: the scheme as recorded, `://`, the authority as given.
+ */
+export function service_uri_format(uri_json: string): string;
+
+/**
+ * The name a value resolves as: the bare value itself when it is no URI attempt, the parsed
+ * authority when it is one, and nothing when it is a `://` value the page refuses.
+ */
+export function service_uri_name_of_json(value: string): string | undefined;
+
+/**
+ * One value read as a service URI, as JSON text, or nothing when it carries no `://`.
+ */
+export function service_uri_parse_json(value: string): string | undefined;
+
+/**
+ * One refusal as a sentence, in the console's bounded voice. The wrong-door sentences are the
+ * console's own, so the page and the door do not say one refusal two ways.
+ */
+export function service_uri_sentence_json(error_json: string, door: string): string;
+
+/**
  * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
  */
 export function session_activity_actor_json(line_json: string, names_json: string): string;
@@ -777,6 +806,11 @@ export interface InitOutput {
     readonly run_state_chip: (a: number, b: number) => [number, number];
     readonly run_state_of_json: (a: number, b: number) => [number, number];
     readonly run_state_sentence: (a: number, b: number) => [number, number];
+    readonly service_uri_door_refusal_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly service_uri_format: (a: number, b: number) => [number, number];
+    readonly service_uri_name_of_json: (a: number, b: number) => [number, number];
+    readonly service_uri_parse_json: (a: number, b: number) => [number, number];
+    readonly service_uri_sentence_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_actor_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_derive_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
     readonly session_activity_holder_label_json: (a: number, b: number, c: number, d: number) => [number, number];
