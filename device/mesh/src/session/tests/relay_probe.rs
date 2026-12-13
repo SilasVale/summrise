@@ -169,3 +169,85 @@ async fn two_peers_meet_on_the_relay_named_in_the_note() {
     serve.abort();
     drop(dead_udp);
 }
+
+#[tokio::test]
+async fn a_revoked_requester_note_takes_no_slot() {
+    // The same relayed pair as above, with a caller filter that refuses everyone: the note is
+    // asked about at intake and dropped before it can take a serve slot or reach the handler.
+    let broker = start_broker().await;
+    let dead = start_dead_relay().await;
+    let live = start_relay().await;
+    let relays = vec![dead, live];
+    let listener_identity = Identity::generate();
+    let listener_peer = listener_identity.public_hex();
+    let listener = Arc::new(
+        MeshSession::join(
+            listener_identity.clone(),
+            config_with_relays(&broker, relays.clone(), FALLBACK_TIMEOUT_MS),
+        )
+        .await
+        .expect("the listener joins"),
+    );
+    let (seen_tx, mut seen_rx) = mpsc::unbounded_channel::<String>();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&asked);
+    let filter: PeerFilter = Arc::new(move |_peer: &str| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        false
+    });
+    let serve = {
+        let listener = Arc::clone(&listener);
+        tokio::spawn(async move {
+            listener
+                .serve_with_filter(HANDSHAKE_TIMEOUT, filter, move |peer_id, channel| {
+                    let seen_tx = seen_tx.clone();
+                    async move {
+                        let _ = seen_tx.send(peer_id);
+                        echo_frames(channel).await;
+                    }
+                })
+                .await
+        })
+    };
+
+    // A published candidate nobody answers: the direct punch must fail so the path orders
+    // the relay and the note is what the poller reads.
+    let dead_udp = UdpSocket::bind(loopback()).await.expect("a dead UDP port");
+    Rendezvous::new(
+        listener_identity.clone(),
+        vec![Candidate::new(
+            CandidateKind::Udp,
+            dead_udp.local_addr().expect("the dead address").to_string(),
+            now_ms(),
+        )],
+        REGISTRATION_TTL_MS,
+    )
+    .register(&broker)
+    .await
+    .expect("the dead candidate is registered");
+
+    let dialer_identity = dialer_for(&listener_identity.public_bytes());
+    let mut dialer = MeshSession::join(
+        dialer_identity,
+        config_with_relays(&broker, relays, FALLBACK_TIMEOUT_MS),
+    )
+    .await
+    .expect("the dialer joins");
+    // The filtered note never pairs, so the dialer's connect does not succeed; the timeout
+    // is the test's bound, not the session's patience.
+    let _pending = timeout(
+        Duration::from_secs(3),
+        dialer.connect(&listener_peer, now_ms()),
+    )
+    .await;
+    assert!(
+        asked.load(Ordering::SeqCst) >= 1,
+        "the filter was asked at note intake"
+    );
+    assert!(
+        seen_rx.try_recv().is_err(),
+        "the handler never ran for a refused requester"
+    );
+    serve.abort();
+    drop(dead_udp);
+}
