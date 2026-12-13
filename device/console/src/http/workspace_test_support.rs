@@ -172,6 +172,31 @@ impl Fixture {
         });
         send(self.app(), post_json("/devices", body)).await
     }
+
+    /// A permanent token for one device, the credential an AI client presents on `/mcp/:id`.
+    pub(crate) async fn create_device_token(&self, session: &str, device_id: &str) -> String {
+        self.create_device_token_with_id(session, device_id).await.1
+    }
+
+    /// The same token with the record id, for a test that revokes or edits that row.
+    pub(crate) async fn create_device_token_with_id(
+        &self,
+        session: &str,
+        device_id: &str,
+    ) -> (String, String) {
+        let body = json!({
+            "name": "standard",
+            "device_id": device_id,
+            "tools": ["files.read"],
+            "allow_destructive": false,
+        });
+        let (status, created) = send(self.app(), post_json_bearer("/tokens", session, body)).await;
+        assert_eq!(status, StatusCode::CREATED, "create token: {created}");
+        (
+            created["id"].as_str().expect("the record id").to_owned(),
+            created["token"].as_str().expect("the plaintext").to_owned(),
+        )
+    }
 }
 
 pub(crate) fn write_private(path: &Path, body: String) {
