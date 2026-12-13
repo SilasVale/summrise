@@ -847,6 +847,19 @@ export function surface_hash_json(surface_json: string, encoded_tool?: string | 
 export function surface_parse_hash_json(hash: string, machine_selected: boolean, tabs_json: string): string | undefined;
 
 /**
+ * After a drain completes, kick again exactly when a flush was asked for during the flight
+ * or more text arrived behind it.
+ */
+export function terminal_batcher_after_drain_json(pending: boolean, has_buffered: boolean): boolean;
+
+/**
+ * The kick ruling from the flags the pump already holds: a write on the wire means this one
+ * is owed (`pending`); nothing buffered means nothing to do (`idle`); otherwise the buffered
+ * text starts now and no further write is owed (`start`).
+ */
+export function terminal_batcher_kick_json(has_buffered: boolean, in_flight: boolean): string;
+
+/**
  * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
  * `"null"` for an empty body) at one HTTP status. Answers one of:
  * `result` (the text to return, or null), `device_error` (the machine's own refusal
@@ -1133,6 +1146,8 @@ export interface InitOutput {
     readonly started_story_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly surface_hash_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly surface_parse_hash_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly terminal_batcher_after_drain_json: (a: number, b: number) => number;
+    readonly terminal_batcher_kick_json: (a: number, b: number) => [number, number];
     readonly terminal_classify_body_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];

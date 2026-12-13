@@ -3165,6 +3165,39 @@ export function surface_parse_hash_json(hash, machine_selected, tabs_json) {
 }
 
 /**
+ * After a drain completes, kick again exactly when a flush was asked for during the flight
+ * or more text arrived behind it.
+ * @param {boolean} pending
+ * @param {boolean} has_buffered
+ * @returns {boolean}
+ */
+export function terminal_batcher_after_drain_json(pending, has_buffered) {
+    const ret = wasm.terminal_batcher_after_drain_json(pending, has_buffered);
+    return ret !== 0;
+}
+
+/**
+ * The kick ruling from the flags the pump already holds: a write on the wire means this one
+ * is owed (`pending`); nothing buffered means nothing to do (`idle`); otherwise the buffered
+ * text starts now and no further write is owed (`start`).
+ * @param {boolean} has_buffered
+ * @param {boolean} in_flight
+ * @returns {string}
+ */
+export function terminal_batcher_kick_json(has_buffered, in_flight) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.terminal_batcher_kick_json(has_buffered, in_flight);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
  * `"null"` for an empty body) at one HTTP status. Answers one of:
  * `result` (the text to return, or null), `device_error` (the machine's own refusal
