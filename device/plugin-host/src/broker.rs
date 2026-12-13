@@ -1,4 +1,3 @@
-use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -8,16 +7,19 @@ use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
 };
 use tokio::sync::Semaphore;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 
 use crate::ssh_exec::ExecLimits;
 use crate::ssh_profiles::{SshCommandClass, SshProfileStore};
 
 pub use crate::ssh_exec::SshExecutor;
 
+mod handle;
 mod tokens;
 mod wire;
 
+use handle::AuditGuard;
+pub use handle::{BrokerBindError, BrokerHandle};
 pub use tokens::{new_broker_token, CallContext, CallTokenRegistry};
 pub use wire::{
     AuditCommandClass, AuditOutcome, BrokerAudit, BrokerRequest, BrokerResponse, SafeBrokerError,
@@ -250,81 +252,6 @@ impl BrokerServer {
             endpoint,
             task: Arc::new(task),
         })
-    }
-}
-
-struct AuditGuard<'a> {
-    server: &'a BrokerServer,
-    started: Instant,
-    audit: BrokerAudit,
-}
-
-impl Drop for AuditGuard<'_> {
-    fn drop(&mut self) {
-        if self.audit.duration_ms == 0 {
-            self.audit.duration_ms = self.started.elapsed().as_millis();
-        }
-        if let Some(sink) = &self.server.audit {
-            sink.record(self.audit.clone());
-        }
-    }
-}
-
-pub struct BrokerHandle {
-    endpoint: String,
-    task: Arc<JoinHandle<()>>,
-}
-
-impl BrokerHandle {
-    pub fn endpoint(&self) -> &str {
-        &self.endpoint
-    }
-
-    pub fn stop(&self) {
-        self.task.abort();
-        #[cfg(unix)]
-        let _ = std::fs::remove_file(&self.endpoint);
-    }
-}
-
-impl Drop for BrokerHandle {
-    fn drop(&mut self) {
-        self.task.abort();
-        #[cfg(unix)]
-        let _ = std::fs::remove_file(&self.endpoint);
-    }
-}
-
-/// The broker's listening endpoint could not be created, with the endpoint and the OS reason kept:
-/// "could not bind" alone hides the actionable cases (a socket path over `sun_path`, a stale file).
-#[derive(Debug)]
-pub struct BrokerBindError {
-    endpoint: String,
-    source: io::Error,
-}
-
-impl BrokerBindError {
-    fn new(endpoint: &str, source: io::Error) -> Self {
-        Self {
-            endpoint: endpoint.to_owned(),
-            source,
-        }
-    }
-}
-
-impl fmt::Display for BrokerBindError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "the plugin capability broker could not bind {}: {}",
-            self.endpoint, self.source
-        )
-    }
-}
-
-impl std::error::Error for BrokerBindError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.source)
     }
 }
 
