@@ -5,6 +5,15 @@
 
 use super::*;
 
+// ---------------------------------------------------------------------------------------------
+// The declaration's implementation: the device side of `summrise_core::capabilities::monitor`.
+// ---------------------------------------------------------------------------------------------
+
+use serde_json::{Map, Value};
+
+use crate::mcp::{parse, ToolError};
+use summrise_core::capabilities::monitor::CAPABILITY;
+
 /// Whether `tool` is one this capability declares.
 pub fn owns(tool: &str) -> bool {
     CAPABILITY
