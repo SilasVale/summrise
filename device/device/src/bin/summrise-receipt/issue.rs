@@ -333,3 +333,11 @@ pub(crate) fn write_owner_only(path: &Path, line: &str) -> Result<(), IssueError
     // Windows DACL enforcement for an exported receipt is unexecuted, like the identity check.
     Ok(())
 }
+
+/// Refusals (missing run, unusable key, invalid facts) exit 1; usage and I/O errors exit 2.
+pub(crate) fn exit_code(error: &IssueError) -> i32 {
+    match error {
+        IssueError::Usage(_) | IssueError::Io(_) => 2,
+        _ => 1,
+    }
+}
