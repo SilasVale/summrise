@@ -17,6 +17,8 @@ import init, {
   activity_is_console_read,
   activity_is_poll,
   activity_is_unattributed,
+  capability_filter_tools_json,
+  capability_groups_json,
   age as wasmAge,
   cap_activity_json,
   entry_identity_canonical_message,
@@ -1699,4 +1701,31 @@ export function frameParseControl(raw: unknown): FrameTargetControlData | null {
   return wasmJsonOrNull(frame_parse_control_json(JSON.stringify(raw) ?? "null")) as
     | FrameTargetControlData
     | null;
+}
+
+// ── Tool catalogue decisions ────────────────────────────────────────────────────────────────
+//
+// The Rust side (`capability_*` in device/console-logic) groups an already-sorted tool list and
+// decides each group's metadata and destructive count, and filters the list by a query. The
+// ORDER is `localeCompare`'s (ICU collation, a platform service), so sorting stays in the shell.
+// The shapes below are structural copies of capabilities.ts's types on purpose: logic.ts must
+// not import from a module that imports it.
+
+export interface CapabilityGroupData {
+  name: string;
+  source: string;
+  plugin: string | null;
+  description: string;
+  tools: unknown[];
+  destructive: number;
+}
+
+/** The groups of an already-sorted tool list, in first-seen order. */
+export function capabilityGroups(sortedToolsJson: string): CapabilityGroupData[] {
+  return json(capability_groups_json(sortedToolsJson));
+}
+
+/** The tools whose name, description or capability contains the query, case-insensitively. */
+export function capabilityFilterTools(toolsJson: string, query: string): unknown[] {
+  return json(capability_filter_tools_json(toolsJson, query));
 }
