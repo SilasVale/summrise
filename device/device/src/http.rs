@@ -2581,7 +2581,7 @@ async fn panel_txns(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Result<Response, Response> {
+) -> Result<Response, gate::PanelRefusal> {
     gate::panel_read_gate(&app, peer, &headers)?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2958,7 +2958,7 @@ async fn panel_snapshot(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Result<Response, Response> {
+) -> Result<Response, gate::PanelRefusal> {
     gate::panel_read_gate(&app, peer, &headers)?;
     let state = app.store.load().ok();
     // The same tail `state.get` answers, and the same reading of a failure: null says the device
@@ -3012,7 +3012,7 @@ async fn panel_terminal(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Result<Response, Response> {
+) -> Result<Response, gate::PanelRefusal> {
     gate::panel_read_gate(&app, peer, &headers)?;
     let sessions: Vec<serde_json::Value> = app
         .terminal
