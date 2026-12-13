@@ -305,6 +305,116 @@ export function audit_clock_input_json(fields_json) {
 }
 
 /**
+ * The audit table as CSV: the header row, one quoted row per line in the order given, CRLF
+ * between rows and a trailing CRLF — so a field holding a comma, a quote or a newline cannot
+ * shift the columns. The timestamp, device-name and token-name columns are the seam's
+ * per-line spellings; the id columns sit beside the names so a spreadsheet can join.
+ * @param {string} lines_json
+ * @param {string} timestamps_json
+ * @param {string} device_names_json
+ * @param {string} token_names_json
+ * @returns {string}
+ */
+export function audit_csv_json(lines_json, timestamps_json, device_names_json, token_names_json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(timestamps_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(device_names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(token_names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_csv_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * A stable, human-readable filename: the operator can tell two exports apart in a downloads
+ * folder. The year is never padded; every other field is two digits.
+ * @param {string} components_json
+ * @returns {string}
+ */
+export function audit_csv_name_json(components_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(components_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_csv_name_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One audit line per line, oldest first, with no header row: the seam's per-line JSON texts
+ * in stable `ts_ms` order (equal moments keep the given order), joined by newlines with a
+ * trailing newline; an empty window is an empty file. A text the seam could not spell is an
+ * empty line, as `Array.join` spelled `undefined`.
+ * @param {string} lines_json
+ * @param {string} texts_json
+ * @returns {string}
+ */
+export function audit_jsonl_json(lines_json, texts_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(texts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_jsonl_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The window's filename, named by the moments it actually spans: the earliest line's moment
+ * to one millisecond past the latest (a line exactly at `to` is outside the range the file
+ * proves). The seam supplies each line's UTC components for its own moment and for the
+ * moment one millisecond later; this decides which lines those are. An empty window names
+ * the empty file, and a line with no numeric moment contaminates both ends to NaN, as
+ * `Math.min`/`Math.max` did.
+ * @param {string} lines_json
+ * @param {string} from_components_json
+ * @param {string} to_components_json
+ * @returns {string}
+ */
+export function audit_jsonl_name_json(lines_json, from_components_json, to_components_json) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(from_components_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(to_components_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_jsonl_name_json(ptr0, len0, ptr1, len1, ptr2, len2);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
  * Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
  * integers, with the start before the end. The shell extracts the two params; this decides.
  * @param {string} from_json

@@ -93,6 +93,38 @@ export function api_query_json(entries_json: string): string;
 export function audit_clock_input_json(fields_json: string): string;
 
 /**
+ * The audit table as CSV: the header row, one quoted row per line in the order given, CRLF
+ * between rows and a trailing CRLF — so a field holding a comma, a quote or a newline cannot
+ * shift the columns. The timestamp, device-name and token-name columns are the seam's
+ * per-line spellings; the id columns sit beside the names so a spreadsheet can join.
+ */
+export function audit_csv_json(lines_json: string, timestamps_json: string, device_names_json: string, token_names_json: string): string;
+
+/**
+ * A stable, human-readable filename: the operator can tell two exports apart in a downloads
+ * folder. The year is never padded; every other field is two digits.
+ */
+export function audit_csv_name_json(components_json: string): string;
+
+/**
+ * One audit line per line, oldest first, with no header row: the seam's per-line JSON texts
+ * in stable `ts_ms` order (equal moments keep the given order), joined by newlines with a
+ * trailing newline; an empty window is an empty file. A text the seam could not spell is an
+ * empty line, as `Array.join` spelled `undefined`.
+ */
+export function audit_jsonl_json(lines_json: string, texts_json: string): string;
+
+/**
+ * The window's filename, named by the moments it actually spans: the earliest line's moment
+ * to one millisecond past the latest (a line exactly at `to` is outside the range the file
+ * proves). The seam supplies each line's UTC components for its own moment and for the
+ * moment one millisecond later; this decides which lines those are. An empty window names
+ * the empty file, and a line with no numeric moment contaminates both ends to NaN, as
+ * `Math.min`/`Math.max` did.
+ */
+export function audit_jsonl_name_json(lines_json: string, from_components_json: string, to_components_json: string): string;
+
+/**
  * Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
  * integers, with the start before the end. The shell extracts the two params; this decides.
  */
@@ -818,6 +850,10 @@ export interface InitOutput {
     readonly api_encode_component: (a: number, b: number) => [number, number];
     readonly api_query_json: (a: number, b: number) => [number, number];
     readonly audit_clock_input_json: (a: number, b: number) => [number, number];
+    readonly audit_csv_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly audit_csv_name_json: (a: number, b: number) => [number, number];
+    readonly audit_jsonl_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly audit_jsonl_name_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly audit_parse_range_query_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly audit_preset_range_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly audit_range_query_json: (a: number, b: number) => [number, number];
