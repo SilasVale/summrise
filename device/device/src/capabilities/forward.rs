@@ -40,6 +40,8 @@ use super::ssh::{self, Auth, KnownHosts, SshError};
 mod cancel;
 mod error;
 mod executor;
+#[cfg(test)]
+mod gate;
 mod health;
 mod limits;
 mod listener;
@@ -53,6 +55,8 @@ mod types;
 use cancel::Cancel;
 pub use error::ForwardError;
 use error::Persisted;
+#[cfg(test)]
+use gate::{gated_probe, GATE_WAIT, PROBE_GATE};
 pub use health::ForwardRegistry;
 pub use health::ForwardState;
 use health::{EndpointRefusal, SupervisionState, SupervisorToken};
@@ -67,49 +71,18 @@ use store::{
     effective_health_target, endpoint_refusal, health_of, load, lock, now_ms, record_event,
     record_event_async, save, state_of, validate_loaded, Inner,
 };
+pub(crate) use surface::forward_list_row;
+#[cfg(test)]
+pub(crate) use surface::forward_row;
 #[cfg(test)]
 pub use surface::names;
 pub use surface::{call, owns, pipe_bidirectional};
-pub(crate) use surface::{forward_list_row, forward_row};
 use types::{backoff_delay, restart_allowed};
 // HealthConfig and LogConfig keep their forward:: paths though only types.rs names them today.
 #[allow(unused_imports)]
 pub use types::{
     hostport, ForwardHealth, HealthConfig, LogConfig, Rule, RuleSpec, SuperviseConfig, ViaSpec,
 };
-
-/// Test-only gate for `probe_through_tunnel`: a live probe hands the test a one-shot it must answer
-/// with the verdict instead of dialing the listener. This exists so the generation-guard test can
-/// hold a verdict in flight while `reconcile` replaces the supervisor — the exact race a real
-/// listener cannot schedule deterministically. Compiled out of the device build.
-#[cfg(test)]
-static PROBE_GATE: std::sync::OnceLock<
-    std::sync::Mutex<
-        HashMap<String, tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<bool>>>,
-    >,
-> = std::sync::OnceLock::new();
-
-/// How long a gated test waits for its probe to reach the gate. The probe task cannot start
-/// until the supervisor has installed its executor (and, on a loaded runner, been scheduled at
-/// all), so this is a liveness guard with real margin over the 2 s health timeout - not a
-/// latency assertion. At 2 s it lost the race under load (`Elapsed(())`, F14).
-#[cfg(test)]
-const GATE_WAIT: Duration = Duration::from_secs(10);
-
-/// Keyed by the rule's `listen`: tests run in parallel, so two gated supervisors must not steal
-/// each other's verdicts.
-#[cfg(test)]
-fn gated_probe(listen: &str) -> Option<tokio::sync::oneshot::Receiver<bool>> {
-    let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let sender = slot
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .get(listen)?
-        .clone();
-    let (verdict, receiver) = tokio::sync::oneshot::channel();
-    sender.send(verdict).ok()?;
-    Some(receiver)
-}
 
 #[cfg(test)]
 mod tests {
