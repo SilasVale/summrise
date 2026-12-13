@@ -107,12 +107,12 @@ fn control_ack_enabled() -> bool {
 impl ChannelRegistry {
     /// Record the control-state version a device advertised. An absence is an old device.
     pub(crate) fn announce_control_state(&self, device_id: &str, version: u32) {
-        lock(&self.control_features).insert(device_id.to_owned(), version);
+        lock(&self.announced.control_features).insert(device_id.to_owned(), version);
     }
 
     /// Whether this device asked for signed epoch facts.
     pub(crate) fn supports_control(&self, device_id: &str) -> bool {
-        lock(&self.control_features)
+        lock(&self.announced.control_features)
             .get(device_id)
             .is_some_and(|version| *version >= 1)
     }
@@ -264,12 +264,12 @@ impl ChannelRegistry {
 
     /// Record the revocation version a device advertised. An absence is an old device.
     pub(crate) fn announce_revocations(&self, device_id: &str, version: u32) {
-        lock(&self.revocation_features).insert(device_id.to_owned(), version);
+        lock(&self.announced.revocation_features).insert(device_id.to_owned(), version);
     }
 
     /// Whether this device asked for signed revocation snapshots.
     pub(crate) fn supports_revocations(&self, device_id: &str) -> bool {
-        lock(&self.revocation_features)
+        lock(&self.announced.revocation_features)
             .get(device_id)
             .is_some_and(|version| *version >= 1)
     }

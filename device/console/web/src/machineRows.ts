@@ -1,6 +1,14 @@
 import type { AuditLine, MachineReadAnswer, MachineRow } from "./api";
-import { callSentence } from "./liveActivity";
-import { machineContributionDecision, mergeMachineRowsDecision } from "./logic";
+import {
+  machineCallRowsDecision,
+  machineContributionDecision,
+  machineCountsDecision,
+  machineMergeRowsDecision,
+  machineRecordSentenceDecision,
+  machineRowLinesDecision,
+  machineSentenceDecision,
+  type MachineRowPairData
+} from "./logic";
 
 /**
  * **THE MACHINE'S OWN RECORD ON THE PAGE (round 8).**
@@ -92,48 +100,6 @@ export const EMPTY_MACHINE: MachineCounts = {
 };
 
 /**
- * The doors that prove the console never proxied a call.
- *
- * A journal row's door is the machine's own word for how the call arrived, and `console` means the
- * console's channel — so that call has a console record, one way or another. Drawing it from the
- * journal would either duplicate an audit row the merge could not match (a rotated audit) or, worse,
- * draw the console's own reads of the machine (`tools/list`, `journal.get`, this very read) as if
- * they were the operator's work. The journal is drawn for the doors the console cannot have.
- */
-const DEVICE_DOORS: ReadonlySet<string> = new Set(["panel", "mesh", "loopback"]);
-
-/** A call row as the timeline draws it, built from the machine's summary of the call. */
-function callRow(row: MachineRow, deviceId: string, deviceName: string): AuditLine | null {
-  // The console records a tool-level failure as 424, so a call the machine refused reads failed with
-  // every other failed call in the list rather than as a green 200.
-  const ok = row.ok === true;
-  const type = row.type === "call.finished" || row.type === "call.denied" ? row.type : null;
-  if (type === null) return null;
-  if (typeof row.tool !== "string" || row.tool === "") return null;
-  // A door the console does not own, or no door at all: without one the row cannot prove the console
-  // never had it, and drawing it would guess at the one fact the row exists to state.
-  if (!DEVICE_DOORS.has(row.door ?? "")) return null;
-  // The machine's `ts` is its own clock. A row whose time cannot be read falls back to this page's,
-  // which is newer than the row, never older — the same rule the live device rows use.
-  const parsed = Date.parse(row.ts);
-  const ts_ms = Number.isFinite(parsed) ? parsed : Date.now();
-  return {
-    ts_ms,
-    kind: "mcp",
-    status: ok ? 200 : 424,
-    ok,
-    device_id: deviceId,
-    tool: row.tool,
-    ...(typeof row.trace === "string" && row.trace !== "" ? { trace: row.trace } : {}),
-    ...(typeof row.door === "string" && row.door !== "" ? { door: row.door } : {}),
-    machine_seq: row.seq,
-    // The same function the live rows use, not a second wording: the record is the machine's but the
-    // sentence the reader sees must not depend on which of the two records drew the call.
-    sentence: callSentence(deviceName, type, row.tool, row.reason)
-  };
-}
-
-/**
  * The machine's window as rows, or `[]` when the window says nothing can be drawn.
  *
  * An `unknown` answer and a machine with no journal draw nothing — but they are not silence, which is
@@ -145,8 +111,14 @@ export function machineCallRows(
   deviceId: string,
   deviceName: string
 ): AuditLine[] {
-  if (answer === null || answer.unknown || !answer.journal) return [];
-  return machineRowLines(answer.rows, deviceId, deviceName);
+  const rows = answer?.rows ?? [];
+  return machineCallRowsDecision<AuditLine>(
+    answer,
+    parsedRows(rows),
+    deviceId,
+    deviceName,
+    Date.now()
+  );
 }
 
 /**
@@ -160,13 +132,18 @@ export function machineRowLines(
   deviceId: string,
   deviceName: string
 ): AuditLine[] {
-  const lines: AuditLine[] = [];
-  for (const row of rows) {
-    // A window arrives newest first; mapping in order keeps it that way.
-    const line = callRow(row, deviceId, deviceName);
-    if (line !== null) lines.push(line);
-  }
-  return lines;
+  return machineRowLinesDecision<AuditLine>(parsedRows(rows), deviceId, deviceName, Date.now());
+}
+
+/**
+ * The rows prepared for the seam: each summary with its parsed moment, or null when `Date.parse`
+ * cannot read it. The parse is the platform conversion; which moment to use stays a Rust decision.
+ */
+function parsedRows(rows: readonly MachineRow[]): MachineRowPairData[] {
+  return rows.map((row) => {
+    const parsed = Date.parse(row.ts);
+    return { row, tsMs: Number.isFinite(parsed) ? parsed : null };
+  });
 }
 
 /**
@@ -187,16 +164,17 @@ export function machineContribution(
   consoleLines: AuditLine[],
   machineRows: readonly AuditLine[]
 ): AuditLine[] {
-  return machineContributionDecision(consoleLines, machineRows);
+  return machineContributionDecision<AuditLine>(consoleLines, machineRows);
 }
 
 export function mergeMachineRows(
   consoleLines: AuditLine[],
   machineRows: readonly AuditLine[]
 ): AuditLine[] {
-  const merged = mergeMachineRowsDecision(consoleLines, machineRows);
-  // Nothing was added: the console's own array is kept, as its identity is what callers had.
-  return merged === null ? consoleLines : merged;
+  const merged = machineMergeRowsDecision<AuditLine>(consoleLines, machineRows);
+  // The merge only ever appends the machine's rows, so an unchanged length means it appended
+  // none: hand back the caller's own list, which a JSON round trip cannot preserve.
+  return merged.length === consoleLines.length ? consoleLines : merged;
 }
 
 /** The footer's counts, from the read and how many of its rows the merge kept. */
@@ -213,18 +191,7 @@ export function machineCounts(
   },
   contributed: number
 ): MachineCounts {
-  const answer = read.answer;
-  return {
-    contributed,
-    state: read.state,
-    unknown: answer?.unknown === true,
-    journal: read.state === "read" && answer !== null && answer.journal && !answer.unknown,
-    error: read.error,
-    more: read.more === true,
-    paged: read.paged === true,
-    readingOlder: read.readingOlder === true,
-    olderError: read.olderError ?? null
-  };
+  return machineCountsDecision(read, contributed);
 }
 
 /**
@@ -236,18 +203,7 @@ export function machineCounts(
  * nobody could read are different facts, and the page must not let the first be mistaken for the second.
  */
 export function machineSentence(counts: MachineCounts): string | null {
-  if (counts.state === "failed") {
-    const reason = counts.error === null ? "the console could not read it" : counts.error;
-    return `The machine's own journal was not read: ${reason.replace(/\.$/, "")}.`;
-  }
-  if (counts.unknown) {
-    return "The machine's own journal was not read: this machine does not offer it.";
-  }
-  if (counts.contributed <= 0) return null;
-  const verb = counts.contributed === 1 ? "is" : "are";
-  return (
-    `${counts.contributed} of these calls ${verb} on the machine's record, not this console's.`
-  );
+  return machineSentenceDecision(counts);
 }
 
 /**
@@ -257,10 +213,5 @@ export function machineSentence(counts: MachineCounts): string | null {
  * line: a call the panel made never had one to write.
  */
 export function machineRecordSentence(row: AuditLine): string | null {
-  // A `door` is set only on a row the journal drew; an audit line that now carries `machine_seq`
-  // is still this console's row, and its sentence is the read-back's, not this one's.
-  if (typeof row.machine_seq !== "number" || row.door === undefined) return null;
-  const base = "This call is only in the machine's own journal; the console never proxied it.";
-  if (typeof row.door !== "string" || row.door === "") return base;
-  return `${base} It arrived through the ${row.door}.`;
+  return machineRecordSentenceDecision(row);
 }
