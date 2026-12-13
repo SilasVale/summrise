@@ -122,6 +122,21 @@ export function audit_range_sentence_json(from_json: string, to_json: string, co
 export function audit_range_text_json(from_json: string, to_json: string): string;
 
 /**
+ * The one line that says which file the window is read from, how far back it goes, and which
+ * span this page's window covers — or nothing when there is no file to read. A fact that
+ * could not be read is left out rather than replaced by a zero or an invented moment. The
+ * seam spells every finite moment the record carries into `moments_json` (see the seam
+ * note above); a moment it could not spell states no clause, never a guessed time.
+ */
+export function audit_source_sentence_json(source_json: string, window_json: string, moments_json: string): string | undefined;
+
+/**
+ * The drawn window's own span: the oldest and newest finite line moments, or nothing when
+ * no line carries one. A line without a finite moment is not evidence for either end.
+ */
+export function audit_window_span_json(lines_json: string): string | undefined;
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  */
 export function cap_activity_json(lines_json: string, limit: number): string;
@@ -793,6 +808,8 @@ export interface InitOutput {
     readonly audit_range_query_json: (a: number, b: number) => [number, number];
     readonly audit_range_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly audit_range_text_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly audit_source_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly audit_window_span_json: (a: number, b: number) => [number, number];
     readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly cap_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly capability_filter_tools_json: (a: number, b: number, c: number, d: number) => [number, number];
