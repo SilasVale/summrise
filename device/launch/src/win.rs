@@ -60,15 +60,19 @@ use windows_service::service_control_handler::{
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FALSE, HANDLE, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FALSE, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ALL_ACCESS,
 };
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::RemoteDesktop::{
-    WTSActive, WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTS_CURRENT_SERVER_HANDLE,
-    WTS_SESSION_INFOW,
+    ProcessIdToSessionId, WTSActive, WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken,
+    WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateProcessAsUserW, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
@@ -498,7 +502,7 @@ fn start_shell_in_active_sessions(install: &Path) -> Result<usize, String> {
                 // not a failure to start a shell, it is a session with nobody to start it for.
                 continue;
             }
-            let outcome = start_shell_with_token(install, user_token);
+            let outcome = start_shell_with_token(install, session.SessionId, user_token);
             CloseHandle(user_token);
             match outcome {
                 Ok(()) => started += 1,
@@ -515,80 +519,161 @@ fn start_shell_in_active_sessions(install: &Path) -> Result<usize, String> {
     }
 }
 
-unsafe fn start_shell_with_token(install: &Path, user_token: HANDLE) -> Result<(), String> {
-    let mut primary: HANDLE = 0;
-    if DuplicateTokenEx(
-        user_token,
-        TOKEN_ALL_ACCESS,
-        std::ptr::null(),
-        SecurityImpersonation,
-        TokenPrimary,
-        &mut primary,
-    ) == 0
-    {
-        return Err(format!(
-            "cannot duplicate the user's token: {}",
-            io::Error::last_os_error()
-        ));
+unsafe fn start_shell_with_token(
+    install: &Path,
+    session_id: u32,
+    user_token: HANDLE,
+) -> Result<(), String> {
+    let exe = shell_exe(install)?;
+    create_process_in_session(user_token, &exe, install)?;
+    // The per-user helper, in the same session and under the same token: the device's screen and
+    // visible-browser capabilities register through it, and on a machine where the Electron shell
+    // is not the surface being started nothing else starts it. A missing payload, an already-
+    // running helper (the snapshot check), or a failed spawn is logged and never fails the shell
+    // start: there is no admission gate here (the Electron host's quit-on-unavailable door is the
+    // desktop's business, not the launcher's), and the helper's own named lease refuses a second
+    // live owner even if the snapshot raced. The helper lives in the session exactly like the
+    // shell: its parent and stdin watchers end it when its owner goes away, and session teardown
+    // ends what remains; the launcher keeps no handle to reclaim.
+    if let Some(helper) = summrise_launch::helper_executable(install) {
+        let already_running = helper_running_in_session(session_id);
+        if summrise_launch::helper_should_start(true, already_running) {
+            match create_process_in_session(user_token, &helper, install) {
+                Ok(pid) => {
+                    println!("start-shell: started summrise-helper.exe pid={pid} in session {session_id}")
+                }
+                Err(error) => {
+                    eprintln!("start-shell: helper not started in session {session_id}: {error}")
+                }
+            }
+        }
     }
+    Ok(())
+}
 
-    let mut environment: *mut std::ffi::c_void = std::ptr::null_mut();
-    let has_environment = CreateEnvironmentBlock(&mut environment, primary, FALSE) != 0;
-
-    let mut desktop: Vec<u16> = OsStr::new("winsta0\\default")
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    let exe = summrise_launch::shell_executable(install).ok_or_else(|| {
+fn shell_exe(install: &Path) -> Result<PathBuf, String> {
+    summrise_launch::shell_executable(install).ok_or_else(|| {
         format!(
             "no desktop\\SummriseDesktop.exe or summrise-shell.exe in {}",
             install.display()
         )
-    })?;
-    let mut command: Vec<u16> = format!("\"{}\"", exe.display())
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    let current: Vec<u16> = install.as_os_str().encode_wide().chain(Some(0)).collect();
+    })
+}
 
-    let mut startup: STARTUPINFOW = std::mem::zeroed();
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-    startup.lpDesktop = desktop.as_mut_ptr();
-    let mut process: PROCESS_INFORMATION = std::mem::zeroed();
-    let started = CreateProcessAsUserW(
-        primary,
-        std::ptr::null(),
-        command.as_mut_ptr(),
-        std::ptr::null(),
-        std::ptr::null(),
-        FALSE,
-        CREATE_UNICODE_ENVIRONMENT,
+/// Whether a `summrise-helper.exe` already runs in `session_id`. A snapshot that cannot be taken
+/// answers `false`: spawning anyway is safe (the helper's lease refuses a second owner), and
+/// refusing to spawn on a transient snapshot error would silently drop the capability.
+fn helper_running_in_session(session_id: u32) -> bool {
+    // SAFETY: the snapshot handle is checked against INVALID_HANDLE_VALUE and closed once, on
+    // every path out; PROCESSENTRY32W is plain-old-data, zero-initialised here and given its
+    // size before Process32FirstW/NextW read it, and each pid handed to ProcessIdToSessionId
+    // comes straight from the snapshot row just read.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = Process32FirstW(snapshot, &mut entry);
+        let mut running = false;
+        while found != 0 {
+            let name = String::from_utf16_lossy(&entry.szExeFile);
+            let name = name.split('\0').next().unwrap_or("");
+            if name.eq_ignore_ascii_case("summrise-helper.exe") {
+                let mut pid_session = 0u32;
+                if ProcessIdToSessionId(entry.th32ProcessID, &mut pid_session) != 0
+                    && pid_session == session_id
+                {
+                    running = true;
+                    break;
+                }
+            }
+            found = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+        running
+    }
+}
+
+/// Create one process in the user's session: the user's primary token, environment block and
+/// `winsta0\\default` desktop, fire-and-forget like the shell start has always been. Returns the
+/// new process id; every handle taken here is closed here.
+unsafe fn create_process_in_session(
+    user_token: HANDLE,
+    exe: &Path,
+    install: &Path,
+) -> Result<u32, String> {
+    // SAFETY: (see the callers) `user_token` is a live impersonation token from
+    // WTSQueryUserToken, closed by the caller; everything else is owned and freed in this fn.
+    unsafe {
+        let mut primary: HANDLE = 0;
+        if DuplicateTokenEx(
+            user_token,
+            TOKEN_ALL_ACCESS,
+            std::ptr::null(),
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        ) == 0
+        {
+            return Err(format!(
+                "cannot duplicate the user's token: {}",
+                io::Error::last_os_error()
+            ));
+        }
+
+        let mut environment: *mut std::ffi::c_void = std::ptr::null_mut();
+        let has_environment = CreateEnvironmentBlock(&mut environment, primary, FALSE) != 0;
+
+        let mut desktop: Vec<u16> = OsStr::new("winsta0\\default")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let mut command: Vec<u16> = format!("\"{}\"", exe.display())
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let current: Vec<u16> = install.as_os_str().encode_wide().chain(Some(0)).collect();
+
+        let mut startup: STARTUPINFOW = std::mem::zeroed();
+        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        startup.lpDesktop = desktop.as_mut_ptr();
+        let mut process: PROCESS_INFORMATION = std::mem::zeroed();
+        let started = CreateProcessAsUserW(
+            primary,
+            std::ptr::null(),
+            command.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            FALSE,
+            CREATE_UNICODE_ENVIRONMENT,
+            if has_environment {
+                environment
+            } else {
+                std::ptr::null()
+            },
+            current.as_ptr(),
+            &startup,
+            &mut process,
+        );
+        let error = io::Error::last_os_error();
+        let pid = process.dwProcessId;
+
         if has_environment {
-            environment
-        } else {
-            std::ptr::null()
-        },
-        current.as_ptr(),
-        &startup,
-        &mut process,
-    );
-    let error = io::Error::last_os_error();
+            DestroyEnvironmentBlock(environment);
+        }
+        if started != 0 {
+            CloseHandle(process.hProcess);
+            CloseHandle(process.hThread);
+        }
+        CloseHandle(primary);
 
-    if has_environment {
-        DestroyEnvironmentBlock(environment);
+        if started == 0 {
+            return Err(format!("cannot start {}: {error}", exe.display()));
+        }
+        Ok(pid)
     }
-    if started != 0 {
-        CloseHandle(process.hProcess);
-        CloseHandle(process.hThread);
-    }
-    CloseHandle(primary);
-
-    if started == 0 {
-        return Err(format!(
-            "cannot start the local shell in the user session: {error}"
-        ));
-    }
-    Ok(())
 }
 
 fn parse_install_args(

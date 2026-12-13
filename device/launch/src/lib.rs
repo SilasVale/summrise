@@ -1510,6 +1510,27 @@ pub fn shell_executable(install: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Where the per-user helper lives: the install root, beside `summrise-shell.exe` (the NSIS
+/// payload's layout, and the same `../summrise-helper.exe` the Electron host resolved from its
+/// own `desktop\` directory). The helper is the native child the device's screen and visible-
+/// browser capabilities register through; `--start-shell` starts it in the user's session so the
+/// capability does not depend on the Electron shell having been the surface that launched it.
+pub fn helper_executable(install: &Path) -> Option<PathBuf> {
+    let helper = install.join("summrise-helper.exe");
+    if helper.is_file() {
+        return Some(helper);
+    }
+    None
+}
+
+/// Whether `--start-shell` should start the helper in one session: only when the payload carries
+/// it and no helper is already running there. Re-running install-time start-shell (or a second
+/// sign-in path racing the first) must not stack helpers; the helper's own named lease refuses a
+/// second live owner, but the launcher does not spend a spawn to learn that.
+pub fn helper_should_start(installed: bool, already_running: bool) -> bool {
+    installed && !already_running
+}
+
 #[cfg(test)]
 mod session_tests {
     use super::session_can_start_shell;
@@ -1571,5 +1592,40 @@ mod shell_executable_tests {
         let dir = scratch("empty");
         assert_eq!(shell_executable(&dir), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod helper_executable_tests {
+    use super::{helper_executable, helper_should_start};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("summrise-launch-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_helper_is_resolved_at_the_install_root() {
+        let dir = scratch("helper");
+        assert_eq!(helper_executable(&dir), None);
+        fs::write(dir.join("summrise-helper.exe"), b"x").unwrap();
+        assert_eq!(
+            helper_executable(&dir),
+            Some(dir.join("summrise-helper.exe"))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_helper_starts_only_when_installed_and_not_already_running() {
+        assert!(helper_should_start(true, false));
+        assert!(!helper_should_start(true, true));
+        assert!(!helper_should_start(false, false));
+        assert!(!helper_should_start(false, true));
     }
 }
