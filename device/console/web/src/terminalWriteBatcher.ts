@@ -13,6 +13,8 @@
  * it lands. Order is preserved (the shell must never see two writes swapped), and a burst becomes
  * one write because the previous one is still in flight, not because the sender waited.
  */
+import { terminalBatcherAfterDrainDecision, terminalBatcherKickDecision } from "./logic";
+
 export type TerminalWriteBatcher = {
   push: (data: string) => void;
   flush: () => Promise<void>;
@@ -41,18 +43,24 @@ export function createTerminalWriteBatcher(
     }
   };
 
-  /** Start the next write, or note that one is owed. Never two at once. */
+  /**
+   * Start the next write, or note that one is owed. Never two at once.
+   *
+   * The ruling is Rust's (`terminal_batcher_kick_json` in device/console-logic, via `./logic`);
+   * this pump owns only the buffer, the in-flight promise and the send.
+   */
   const kick = () => {
-    if (inFlight) {
+    const ruling = terminalBatcherKickDecision(buffered !== "", inFlight !== null);
+    if (ruling === "pending") {
       pending = true;
       return;
     }
-    if (!buffered) return;
+    if (ruling === "idle") return;
     pending = false;
     inFlight = drain().finally(() => {
       inFlight = null;
       // Text that arrived while this write was on the wire: one call, now.
-      if (pending || buffered) kick();
+      if (terminalBatcherAfterDrainDecision(pending, buffered !== "")) kick();
     });
   };
 
