@@ -119,18 +119,18 @@ pub(super) fn build_tray(tooltip: &str) -> Result<tray_icon::TrayIcon, Box<dyn s
     let model_rows = model_menu_items();
     // The labels are the model's names for its groups; the tray renders the sections flat, so the
     // startup line is where a reader sees which rows came from where.
-    let labels: Vec<&str> = menu::sections()
+    let labels: Vec<&str> = crate::menu::sections()
         .iter()
         .map(|section| section.label)
         .collect();
     crate::note(&format!("tray sections: {}", labels.join(", ")));
     let mut items: Vec<&dyn IsMenuItem> = Vec::with_capacity(model_rows.len() + 12);
     let mut next = 0;
-    let section_separators: Vec<PredefinedMenuItem> = menu::sections()
+    let section_separators: Vec<PredefinedMenuItem> = crate::menu::sections()
         .iter()
         .map(|_| PredefinedMenuItem::separator())
         .collect();
-    for (index, section) in menu::sections().iter().enumerate() {
+    for (index, section) in crate::menu::sections().iter().enumerate() {
         for _ in section.rows {
             items.push(&model_rows[next]);
             next += 1;
