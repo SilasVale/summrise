@@ -5,17 +5,19 @@
 //! are derived from the request id, so an idempotent retry needs no index.
 
 use std::fs;
-use std::io::{self, Write};
-use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod lock;
 mod record;
 mod store;
 
+use lock::{
+    create_private_file, prepare_directory, read_lock_again, read_lock_file, sync_directory,
+    write_atomically, LockFile, LockHolder,
+};
 pub use record::{JobError, JobRecord, JobState};
 pub use store::JobStore;
 
@@ -41,117 +43,6 @@ const MAX_LOCK_BYTES: u64 = 4 * 1024;
 const LOCK_HANDOFF_GRACE_MS: u64 = 5_000;
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Whether a project lock names a live job.
-enum LockHolder {
-    Live(String),
-    Stale,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct LockFile {
-    job_id: String,
-    pid: u32,
-    created_at: u64,
-}
-
-/// Reads one bounded lock file, or `None` when no lock file exists.
-fn read_lock_file(path: &Path) -> Result<Option<Vec<u8>>, JobError> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(JobError::Io),
-    };
-    if !metadata.is_file() || metadata.len() > MAX_LOCK_BYTES {
-        return Err(JobError::Corrupt);
-    }
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(JobError::Io),
-    }
-}
-
-fn read_lock_again(path: &Path) -> Result<Option<LockFile>, JobError> {
-    for _ in 0..LOCK_READ_ATTEMPTS {
-        std::thread::sleep(LOCK_READ_DELAY);
-        let Some(bytes) = read_lock_file(path)? else {
-            return Ok(None);
-        };
-        if let Ok(lock) = serde_json::from_slice::<LockFile>(&bytes) {
-            return Ok(Some(lock));
-        }
-    }
-    Ok(None)
-}
-
-fn prepare_directory(path: &Path) -> Result<(), JobError> {
-    fs::create_dir_all(path).map_err(|_| JobError::Io)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|_| JobError::Io)?;
-        let metadata = fs::metadata(path).map_err(|_| JobError::Io)?;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(JobError::Io);
-        }
-    }
-    Ok(())
-}
-
-fn create_private_file(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        options.mode(0o600);
-    }
-    options.open(path)
-}
-
-fn write_atomically(temporary: &Path, destination: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = create_private_file(temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    replace_file(temporary, destination)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        fs::set_permissions(destination, fs::Permissions::from_mode(0o600))?;
-    }
-    sync_directory(destination)
-}
-
-fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    if destination.exists() {
-        // Windows cannot rename over an existing file. Kiln runs on Linux; this
-        // keeps the crate usable on a compile-only Windows host.
-        fs::remove_file(destination)?;
-    }
-    fs::rename(temporary, destination)
-}
-
-fn sync_directory(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        fs::File::open(parent)?.sync_all()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(())
-    }
-}
 
 fn now_ms() -> u64 {
     SystemTime::now()
