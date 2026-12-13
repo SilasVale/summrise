@@ -2812,6 +2812,63 @@ export function started_story_json(update_json, context_json) {
 }
 
 /**
+ * The fragment for a surface: `#home`, `#activity[?from=&to=]`, `#device/<tab>[/<tool>]`.
+ *
+ * A one-shot request (`newSession`/`openBrowser`) is never written back: the destination is
+ * the whole fragment, exactly as the old writer's branch order spelled it. `encoded_tool`
+ * is the seam's `encodeURIComponent` spelling, present only when the surface names a tool
+ * on the Tools tab; `range_query_text` is the auditTime range spelling, present only for an
+ * Activity surface carrying a range.
+ * @param {string} surface_json
+ * @param {string | null} [encoded_tool]
+ * @param {string | null} [range_query_text]
+ * @returns {string}
+ */
+export function surface_hash_json(surface_json, encoded_tool, range_query_text) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(surface_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        var ptr1 = isLikeNone(encoded_tool) ? 0 : passStringToWasm0(encoded_tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len1 = WASM_VECTOR_LEN;
+        var ptr2 = isLikeNone(range_query_text) ? 0 : passStringToWasm0(range_query_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len2 = WASM_VECTOR_LEN;
+        const ret = wasm.surface_hash_json(ptr0, len0, ptr1, len1, ptr2, len2);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * Read a surface fragment; anything that is not a destination, tab or tool is not a link.
+ *
+ * The grammar is the old regex's, spelled by hand: `#` then `[a-z]+`, then either the end or
+ * `/` and a non-empty rest with no line terminator (JS `.` stops at one). The `#activity?…`
+ * range form never reaches here — the seam reads it with the auditTime parser first.
+ * @param {string} hash
+ * @param {boolean} machine_selected
+ * @param {string} tabs_json
+ * @returns {string | undefined}
+ */
+export function surface_parse_hash_json(hash, machine_selected, tabs_json) {
+    const ptr0 = passStringToWasm0(hash, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(tabs_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.surface_parse_hash_json(ptr0, len0, machine_selected, ptr1, len1);
+    let v3;
+    if (ret[0] !== 0) {
+        v3 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v3;
+}
+
+/**
  * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
  * `"null"` for an empty body) at one HTTP status. Answers one of:
  * `result` (the text to return, or null), `device_error` (the machine's own refusal

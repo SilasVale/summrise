@@ -743,6 +743,26 @@ export function short_id(id: string): string;
 export function started_story_json(update_json: string, context_json: string): string;
 
 /**
+ * The fragment for a surface: `#home`, `#activity[?from=&to=]`, `#device/<tab>[/<tool>]`.
+ *
+ * A one-shot request (`newSession`/`openBrowser`) is never written back: the destination is
+ * the whole fragment, exactly as the old writer's branch order spelled it. `encoded_tool`
+ * is the seam's `encodeURIComponent` spelling, present only when the surface names a tool
+ * on the Tools tab; `range_query_text` is the auditTime range spelling, present only for an
+ * Activity surface carrying a range.
+ */
+export function surface_hash_json(surface_json: string, encoded_tool?: string | null, range_query_text?: string | null): string;
+
+/**
+ * Read a surface fragment; anything that is not a destination, tab or tool is not a link.
+ *
+ * The grammar is the old regex's, spelled by hand: `#` then `[a-z]+`, then either the end or
+ * `/` and a non-empty rest with no line terminator (JS `.` stops at one). The `#activity?…`
+ * range form never reaches here — the seam reads it with the auditTime parser first.
+ */
+export function surface_parse_hash_json(hash: string, machine_selected: boolean, tabs_json: string): string | undefined;
+
+/**
  * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
  * `"null"` for an empty body) at one HTTP status. Answers one of:
  * `result` (the text to return, or null), `device_error` (the machine's own refusal
@@ -972,6 +992,8 @@ export interface InitOutput {
     readonly session_spine_receipt_parts_json: (a: number, b: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
     readonly started_story_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly surface_hash_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly surface_parse_hash_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly terminal_classify_body_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
