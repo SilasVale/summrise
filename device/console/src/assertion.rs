@@ -28,6 +28,12 @@ use crate::workspace::{Principal, Role, Workspace, WorkspacePolicy};
 /// appear in that table as if it were always mounted. C1-7 owns the documented row.
 pub(crate) const MINT_PATH: &str = "/principal/assertion";
 
+/// The response header carrying the epoch subkey certificate beside a minted assertion.
+///
+/// It is the certificate, not a credential: an epoch, the subkey's public key, its issue time
+/// and the root's signature. The subkey's seed never leaves its private file.
+pub(crate) const SUBKEY_HEADER: &str = "x-summrise-subkey";
+
 /// The lifetime a mint gets when the caller asks for none: five minutes.
 ///
 /// Short by design: revocation lag is bounded by the assertion's life, and a client that needs

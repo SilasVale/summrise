@@ -815,7 +815,7 @@ async fn mint_assertion(
     State(app): State<AppState>,
     MintCaller { caller, credential }: MintCaller,
     Json(request): Json<MintRequest>,
-) -> Result<Json<AssertionEnvelope>, ApiError> {
+) -> Result<(HeaderMap, Json<AssertionEnvelope>), ApiError> {
     // A credential the page carried is only a holder-binding fact: the console has no pin to verify
     // it, so it never grants authority here. It must name the key this mint is for, or the client
     // would receive an assertion its proof can never satisfy.
@@ -862,7 +862,28 @@ async fn mint_assertion(
             actor: Some(caller.principal.role.as_str()),
         })
         .await;
-    Ok(Json(minted.envelope))
+    // The epoch subkey certificate rides a response header, never the body: the envelope stays
+    // the one wire shape it always was, and a client that does not read the header is exactly as
+    // it was. The header is public material (epoch, subkey public key, issue time, root
+    // signature) - the subkey's seed is never written anywhere.
+    let mut headers = HeaderMap::new();
+    if let Some(subkey) = &minted.subkey {
+        headers.insert(
+            assertion::SUBKEY_HEADER,
+            HeaderValue::from_str(&serde_json::to_string(subkey).unwrap_or_default())
+                .expect("the certificate JSON is ASCII with no control bytes"),
+        );
+        // Only the response that carries the header needs to expose it to a cross-origin
+        // reader. This console has no CORS layer of its own (the page is same-origin, where
+        // every header is readable); a deployment that serves the page from another origin
+        // adds `Access-Control-Allow-Origin` in front, and this line is what makes the
+        // certificate readable there rather than silently filtered by the browser.
+        headers.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static(assertion::SUBKEY_HEADER),
+        );
+    }
+    Ok((headers, Json(minted.envelope)))
 }
 
 #[derive(Deserialize)]
