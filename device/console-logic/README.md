@@ -127,6 +127,44 @@ starts the shell supplies. A local calendar field set is the platform's
 — and everything decided from those fields is here; `URLSearchParams` and `parseDateTimeInput`'s
 `new Date(...)` rollover check stay in TypeScript. Equivalence: Rust unit tests, the existing
 `auditTime.test.ts`, and `auditTimeWasm.test.ts`'s verbatim oracle over the moment tables.
+The Activity window's sentences (the cap/match/hub/loading wording of `activityMerge.ts` /
+`auditTime.ts`) live in `src/window_sentences.rs`, moved verbatim out of `lib.rs` and re-exported
+at the crate root, so every public path is unchanged.
+
+The thirteenth family is the service namespace (`service-uri.ts`): `service_parse_uri_json`,
+`service_door_refusal_json`, `service_name_of_json`, `service_format_uri` and
+`service_uri_sentence` decide the v1 grammar (`mcp://<service>`, `panel://<authority>`) case for
+case with the pre-migration TypeScript — the closed scheme set, the one service-name rule, the
+reserved characters refused in authority order, the door check and the bounded refusal sentences.
+`service-uri.ts` keeps the public union types and the structural `isServiceUri` guard. Equivalence
+is pinned the same three ways: Rust unit tests, the pre-existing `service-uri.test.ts` suite now
+running through wasm, and `serviceUriWasm.test.ts` running the verbatim pre-migration logic as an
+oracle.
+
+The fourteenth family is the fleet rows merge (`fleetRecord.ts`): `fleet_contribution_json` and
+`merge_fleet_rows_json` decide which of the machines' rows the console's window does not already
+hold and the merged time order — the trace as the join, the composite key naming the machine as
+the fallback, one row per `(machine, sequence)`, the console's row winning a duplicate.
+`fleetRecord.ts` keeps the public signatures and hands back the caller's own list when the merge
+appended none. Equivalence is pinned the same three ways: Rust unit tests, the pre-existing
+`fleetRecord.test.ts` suite now running through wasm, and `fleetRecordWasm.test.ts` running the
+verbatim pre-migration logic as an oracle.
+
+The fifteenth family is the tool catalogue (`capabilities.ts`): `capability_groups_json` and
+`capability_filter_tools_json` mirror the grouping and filtering decisions — capability groups in
+order, and the tools whose name, description or capability contains the query, case-insensitively.
+`capabilities.ts` keeps the public types and signatures. Equivalence is pinned the same three
+ways: Rust unit tests, the pre-existing `capabilities.test.ts` suite now running through wasm, and
+`capabilitiesWasm.test.ts` running the verbatim pre-migration logic as an oracle.
+
+The sixteenth family is the token scopes and registry merge (`tokenScopes.ts`): `token_scope_json`,
+`token_scope_label_json` and `token_merge_rows_json` decide which endpoint a token opens (the
+written kind first, then the scope shape, else `unknown`), the Scope cell's words, and the merge's
+dedupe and primary order. Two spellings stay at the TypeScript seam: `shortId` is handed over as a
+per-id map, and the merge's `localeCompare` tie-break is ICU collation, so the seam stable-re-sorts
+with the full old comparator. Equivalence is pinned the same three ways: Rust unit tests, the
+pre-existing `tokenScopes.test.ts` suite now running through wasm, and `tokenScopesWasm.test.ts`
+running the verbatim pre-migration logic as an oracle.
 
 ## Build
 
