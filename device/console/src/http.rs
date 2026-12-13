@@ -44,6 +44,8 @@ use crate::channels::{
 use crate::codes::{
     ConsumeError, EnrollmentCodes, EnrollmentStatus, IssueError, ENROLLMENT_TTL_MS,
 };
+#[cfg(test)]
+use crate::config::AccessConfig;
 use crate::config::{
     load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
 };

@@ -1197,12 +1197,14 @@ mod tests {
     use axum::body::Body;
     use axum::http::{header, Request};
     use ed25519_dalek::{Signer, SigningKey};
+    use futures_util::SinkExt;
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Mutex;
     use summrise_protocol::enrollment::EnrollmentEnvelope;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
     use tower::ServiceExt;
 
     use super::super::workspace_test_support::*;
@@ -1387,85 +1389,6 @@ mod tests {
             let answer = not_found(Uri::from_static(path)).await;
             assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
         }
-    }
-
-    impl Fixture {
-        fn registry_path(&self) -> PathBuf {
-            self._dir.join("data").join("devices.json")
-        }
-
-        /// Insert a device row with an explicit owner and reload, preserving rows already on disk. The
-        /// registry adopts ownerless rows into the local workspace but honours an explicit foreign
-        /// owner — that is the seam a guessed id from another workspace crosses.
-        fn seed_device(&mut self, owner_hex: &str, key: &SigningKey, name: &str) -> String {
-            let device_id = public_hex(key);
-            let row = json!({
-                "id": device_id,
-                "public_key": device_id,
-                "name": name,
-                "registered_at_ms": START_MS,
-                "last_seen_ms": START_MS,
-                "owner": owner_hex,
-            });
-            let mut rows: Vec<Value> = fs::read(self.registry_path())
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
-            rows.retain(|existing| existing["id"] != json!(device_id));
-            rows.push(row);
-            write_private(
-                &self.registry_path(),
-                serde_json::to_string(&rows).expect("the rows serialize"),
-            );
-            self.reload();
-            device_id
-        }
-
-        /// Rewrite every session row's role and reload: the session token stays valid, only the
-        /// authority it carries changes. It writes the same private file the console writes.
-        fn set_session_role(&mut self, role: &str) {
-            let path = self._dir.join("data").join("sessions.json");
-            let mut rows: Vec<Value> =
-                serde_json::from_slice(&fs::read(&path).expect("the session file")).expect("JSON");
-            for row in &mut rows {
-                row["role"] = json!(role);
-            }
-            write_private(
-                &path,
-                serde_json::to_string(&rows).expect("the rows serialize"),
-            );
-            self.reload();
-        }
-    }
-
-    fn get(uri: &str) -> Request<Body> {
-        Request::builder()
-            .uri(uri)
-            .method("GET")
-            .body(Body::empty())
-            .expect("a request")
-    }
-
-    /// The workspace file as it stands on disk: an admin write is only real once it is here.
-    fn stored_workspace(fixture: &Fixture) -> Value {
-        let raw = fs::read_to_string(fixture._dir.join("data").join("workspace.json"))
-            .expect("the workspace is persisted");
-        serde_json::from_str(&raw).expect("valid workspace JSON")
-    }
-
-    /// The authenticated audit lines, newest first, read through the route the page uses: the record
-    /// is a database, not a text file, so the file on disk is not the audit's shape.
-    async fn audit_lines(fixture: &Fixture) -> Vec<Value> {
-        let session = fixture.authenticate().await;
-        let (status, body) = send(fixture.app(), get_bearer("/audit?limit=200", &session)).await;
-        assert_eq!(status, StatusCode::OK, "the audit reads: {body}");
-        body.as_array().cloned().unwrap_or_default()
-    }
-
-    /// B's owner hex is a fixed, well-formed id: it need not be minted by a running B console to be a
-    /// foreign owner in A's registry.
-    fn workspace_b_hex() -> String {
-        "bb".repeat(16)
     }
 
     #[tokio::test]
@@ -2845,5 +2768,695 @@ mod tests {
             summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS,
             "the one-hour request is clamped to the epoch credential max"
         );
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // The six denial-matrix cases.
+    // --------------------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn a_valid_session_cannot_read_b_devices_captures_or_journal() {
+        let mut fixture = Fixture::new("session-a");
+        let b_id = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+        let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+
+        // A name from B is refused at each device-shaped read exactly as an unknown id is: the
+        // registry is keyed by (owner, id), so a foreign row is absent here, never a hint. No bytes.
+        let (status, body) = send(
+            fixture.app(),
+            get_bearer(&format!("/fleet/{b_id}/tools"), &session),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "a foreign tool catalogue: {body}"
+        );
+        assert_eq!(body["error"], json!("unknown_device"));
+        assert!(body["tools"].is_null(), "no B tools cross");
+
+        let (status, body) = send(
+            fixture.app(),
+            get_bearer(&format!("/journal/read?device={b_id}"), &session),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "a foreign journal cursor: {body}"
+        );
+        assert_eq!(body["error"], json!("unknown_device"));
+        assert!(body["rows"].is_null(), "no B journal rows cross");
+
+        let (status, body) = send(
+            fixture.app(),
+            get_bearer(&format!("/activity/shot/{b_id}/deadbeef"), &session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "a foreign capture: {body}");
+        assert_eq!(body["error"], json!("unknown_device"));
+        assert!(
+            body.as_str().is_none() && body.get("data").is_none(),
+            "no PNG bytes cross: {body}"
+        );
+
+        // A guessed id cannot even be renamed: the mutation guard denies it before touching the row.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                &format!("/fleet/{b_id}/name"),
+                &session,
+                json!({ "name": "hijacked" }),
+            ),
+        )
+        .await;
+        // A mutation guard is not a forwarding door: it answers a foreign row with the bare tenancy
+        // code (the registry's own `owned_elsewhere`), never with content.
+        assert_eq!(status, StatusCode::FORBIDDEN, "a foreign rename: {body}");
+        assert_eq!(body["error"], json!("workspace_device_denied"));
+
+        // The A-path twins succeed in the same test: one console, one principal, only A's rows.
+        let (status, fleet) = send(fixture.app(), get_bearer("/fleet", &session)).await;
+        assert_eq!(status, StatusCode::OK, "A's fleet reads: {fleet}");
+        let rows = fleet.as_array().expect("an array");
+        assert!(
+            rows.iter().any(|row| row["id"] == json!(a_id)),
+            "A is listed"
+        );
+        assert!(
+            rows.iter().all(|row| row["id"] != json!(b_id)),
+            "B is never listed"
+        );
+        let (status, body) = send(
+            fixture.app(),
+            get_bearer(&format!("/journal/read?device={a_id}"), &session),
+        )
+        .await;
+        assert_ne!(
+            status,
+            StatusCode::FORBIDDEN,
+            "A's own journal door is not denied: {status} {body}"
+        );
+        assert_ne!(body["error"], json!("workspace_audit_denied"));
+        assert!(
+            body["rows"].is_array() || body["error"] == json!("device reconnecting"),
+            "A's journal door returns a window or the ordinary offline answer: {status} {body}"
+        );
+    }
+
+    /// The fleet-wide presence read names no workspace and no device: the caller's verified workspace
+    /// is the only scope, so putting another workspace's id (or device id) in the query changes
+    /// nothing and never leaks a row.
+    #[tokio::test]
+    async fn the_presence_request_names_no_workspace_and_no_device() {
+        let mut fixture = Fixture::new("presence-query");
+        let b_id = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+        let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+
+        let (status, plain) = send(fixture.app(), get_bearer("/fleet", &session)).await;
+        assert_eq!(status, StatusCode::OK, "{plain}");
+        let (status, named) = send(
+            fixture.app(),
+            get_bearer(
+                &format!("/fleet?workspace={}&device={b_id}", workspace_b_hex()),
+                &session,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{named}");
+        assert_eq!(
+            named, plain,
+            "a client-named workspace or device changes nothing"
+        );
+
+        let rows = plain.as_array().expect("an array");
+        assert!(
+            rows.iter().any(|row| row["id"] == json!(a_id)),
+            "A is listed"
+        );
+        assert!(
+            rows.iter().all(|row| row["id"] != json!(b_id)),
+            "B is never listed"
+        );
+        assert!(
+            !plain.to_string().contains(&b_id),
+            "B's id appears nowhere in the answer"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_a_code_cannot_enroll_a_b_device_and_replay_fails() {
+        let mut issuer = Fixture::new("code-a");
+        let mut other = Fixture::new("code-b");
+        let session = issuer.authenticate().await;
+        let code = issuer.enroll(&session).await;
+        other.copy_codes_from(&issuer);
+        let b_key = signing_key(DEVICE_B_KEY);
+
+        // The same code presented to B's enrollment door is refused and stays pending at its issuer.
+        let (status, body) = other
+            .register_with_code(&b_key, &code, other.now_ms())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a foreign code: {body}");
+        assert_eq!(body["error"], json!("workspace_code_denied"));
+        assert!(body["token"].is_null(), "no device token crossed");
+
+        // One node id can never enroll a different Ed25519 key: the id is the public key, and the
+        // refusal comes before the one-time code is touched.
+        let (status, body) = issuer
+            .register_with_mismatched_key(
+                &signing_key(DEVICE_A_KEY),
+                &b_key,
+                &code,
+                issuer.now_ms(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a different key: {body}");
+        assert_eq!(body["error"], json!("id_mismatch"));
+        assert!(body["token"].is_null(), "no device token crossed");
+
+        // The owner can still spend it; a replay is refused by wire code alone.
+        let (status, body) = issuer
+            .register_with_code(&signing_key(DEVICE_A_KEY), &code, issuer.now_ms())
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the issuer's own code works: {body}"
+        );
+        let a_id = body["id"].as_str().expect("an id").to_owned();
+        let a_token = body["token"].as_str().expect("a token").to_owned();
+
+        // A name only A's workspace knows: it must never appear in a refusal B writes.
+        let (status, body) = send(
+            issuer.app(),
+            post_json_bearer(
+                &format!("/fleet/{a_id}/name"),
+                &session,
+                json!({ "name": "a-only-name" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "A names its own device: {body}");
+
+        // B's registry now physically holds A's row (id, key, token hash, name) under A's owner hex.
+        other.copy_devices_from(&issuer);
+        let b_server = TestServer::start(&other.console).await;
+
+        // A's enrollment token presented at B's channel is refused: the row is there, the owner is not.
+        let error = try_open_channel(&b_server, &a_id, &a_token)
+            .await
+            .expect_err("A's token is refused at B");
+        let (status, text) = http_refusal(&error);
+        assert_eq!(status, 401, "a foreign credential: {text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).expect("a JSON refusal"),
+            json!({ "error": "unauthorized" }),
+            "the refusal is the bare wire code: {text}"
+        );
+        let issuer_hex = issuer.workspace_hex();
+        let other_hex = other.workspace_hex();
+        for secret in [
+            a_id.as_str(),
+            a_token.as_str(),
+            "a-only-name",
+            issuer_hex.as_str(),
+            other_hex.as_str(),
+        ] {
+            assert!(
+                !text.contains(secret),
+                "the refusal names nothing it did not own ({secret}): {text}"
+            );
+        }
+        assert!(text.len() <= 64, "the refusal text is bounded: {text}");
+
+        // The refusal is a denial line: the door's code, never a workspace.
+        let b_session = other.authenticate().await;
+        let (status, denials) =
+            send(other.app(), get_bearer("/denials?limit=50", &b_session)).await;
+        assert_eq!(status, StatusCode::OK, "the denial log reads: {denials}");
+        let denial = denials
+            .as_array()
+            .expect("an array")
+            .iter()
+            .find(|row| {
+                row["detail"] == json!("bad_device_token") && row["device_id"] == json!(a_id)
+            })
+            .expect("the refused channel is one denial line");
+        assert_eq!(denial["kind"], json!("denied"));
+        assert_eq!(denial["status"], json!(401));
+
+        // The A-path twin: the same bytes at A's channel are admitted.
+        let a_server = TestServer::start(&issuer.console).await;
+        let _admitted = open_channel(&a_server, &a_id, &a_token).await;
+
+        let (status, body) = issuer
+            .register_with_code(&b_key, &code, issuer.now_ms())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a replay is refused: {body}");
+        assert_eq!(body["error"], json!("unknown_code"));
+        assert!(body["token"].is_null(), "a replay mints nothing");
+
+        // A restart keeps the row's owner A: B's copy of the row is never rewritten into B.
+        issuer.reload();
+        other.reload();
+        let issuer_hex = issuer.workspace_hex();
+        assert_eq!(
+            stored_owner(&issuer, &a_id),
+            Some(issuer_hex.clone()),
+            "A's own registry keeps A as owner"
+        );
+        assert_eq!(
+            stored_owner(&other, &a_id),
+            Some(issuer_hex),
+            "B's registry still records A as the owner of the copied row"
+        );
+    }
+
+    /// The channel's one credential check is (workspace, id): a device token minted in B is refused
+    /// at A's channel route exactly like an unknown one, and neither the answer nor the denial row
+    /// names a workspace.
+    #[tokio::test]
+    async fn a_device_token_from_another_workspace_is_refused_at_the_channel() {
+        let a = Fixture::new("channel-a");
+        let b = Fixture::new("channel-b");
+        let (_a_id, a_token) = a.register(&signing_key(DEVICE_A_KEY)).await;
+        let (b_id, b_token) = b.register(&signing_key(DEVICE_B_KEY)).await;
+
+        let a_server = TestServer::start(&a.console).await;
+        let error = try_open_channel(&a_server, &b_id, &b_token)
+            .await
+            .expect_err("B's device token is refused at A's channel");
+        let (status, text) = http_refusal(&error);
+        assert_eq!(status, 401, "a foreign credential: {text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).expect("a JSON refusal"),
+            json!({ "error": "unauthorized" }),
+            "the refusal is the bare wire code: {text}"
+        );
+        let a_hex = a.workspace_hex();
+        let b_hex = b.workspace_hex();
+        for secret in [
+            a_hex.as_str(),
+            b_hex.as_str(),
+            a_token.as_str(),
+            b_token.as_str(),
+        ] {
+            assert!(
+                !text.contains(secret),
+                "the refusal names nothing it did not own ({secret}): {text}"
+            );
+        }
+        assert!(text.len() <= 64, "the refusal text is bounded: {text}");
+
+        // The denial row keeps the door's code and the presented id, never a workspace.
+        let session = a.authenticate().await;
+        let (status, denials) = send(a.app(), get_bearer("/denials?limit=50", &session)).await;
+        assert_eq!(status, StatusCode::OK, "the denial log reads: {denials}");
+        let denial = denials
+            .as_array()
+            .expect("an array")
+            .iter()
+            .find(|row| {
+                row["detail"] == json!("bad_device_token") && row["device_id"] == json!(b_id)
+            })
+            .expect("the refused channel is one denial line");
+        assert_eq!(denial["kind"], json!("denied"));
+        assert_eq!(denial["status"], json!(401));
+        let row = denial.to_string();
+        for workspace in [a_hex.as_str(), b_hex.as_str()] {
+            assert!(
+                !row.contains(workspace),
+                "the denial row names no workspace ({workspace}): {row}"
+            );
+        }
+
+        // The A-path twin at B: the same token opens the channel of the workspace that minted it.
+        let b_server = TestServer::start(&b.console).await;
+        let _admitted = open_channel(&b_server, &b_id, &b_token).await;
+    }
+
+    #[tokio::test]
+    async fn an_a_token_cannot_call_b_mcp() {
+        let a = Fixture::new("token-a");
+        let b = Fixture::new("token-b");
+        let (a_id, _) = a.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = a.authenticate().await;
+        let token = a
+            .create_aggregate_token(&session, std::slice::from_ref(&a_id))
+            .await;
+
+        let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+        // A's bearer on A's aggregate door still works.
+        let (status, body) =
+            send(a.app(), post_json_bearer("/mcp/all", &token, ping.clone())).await;
+        assert_eq!(status, StatusCode::OK, "A's token works at A: {body}");
+        assert_eq!(body["result"], json!({}), "A's twin is a real answer");
+
+        // The same bytes on B's door fail authentication: B never finds A's hash in its workspace.
+        let (status, body) = send(b.app(), post_json_bearer("/mcp/all", &token, ping)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "A's token is refused by B: {body}"
+        );
+        assert_eq!(body["error"], json!("unauthorized"));
+        let serialized = body.to_string();
+        assert!(!serialized.contains(&token), "the token never crosses");
+        assert!(!serialized.contains(&a_id), "A's device never crosses");
+    }
+
+    /// The workspace profile is enforced on the standard door too, not only on `/mcp/all`: `open`
+    /// admits a device token at its own device, `strict` refuses it until the workspace records a
+    /// grant for that device.
+    #[tokio::test]
+    async fn the_workspace_profile_is_enforced_on_the_standard_mcp_door() {
+        let fixture = Fixture::new("mcp-id-policy");
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+        let token = fixture.create_device_token(&session, &device_id).await;
+        let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+        let door = format!("/mcp/{device_id}");
+
+        // Open is the single-owner default: the device token reaches its own device.
+        let (status, body) =
+            send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+        assert_eq!(status, StatusCode::OK, "open admits: {body}");
+        assert_eq!(body["result"], json!({}), "open's answer is the device's");
+
+        // Strict is the multi-principal profile: with no workspace grant the same call is refused.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin sets strict: {body}");
+        let (status, body) =
+            send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "strict refuses: {body}");
+        assert_eq!(body["error"], json!("workspace_policy_denied"));
+        assert!(
+            body["result"].is_null(),
+            "nothing reached the device: {body}"
+        );
+        assert!(
+            audit_lines(&fixture)
+                .await
+                .iter()
+                .any(|row| row["kind"] == json!("denied")
+                    && row["detail"] == json!("workspace_policy_denied")),
+            "the refusal is audited"
+        );
+
+        // The explicit grant is what strict admits: the same call succeeds once it is recorded.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+        let (status, body) = send(fixture.app(), post_json_bearer(&door, &token, ping)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "strict admits a granted device: {body}"
+        );
+        assert_eq!(body["result"], json!({}));
+    }
+
+    /// The one composition rule at the door: the credential (and its own tool allow-list) decides
+    /// first, the workspace profile is applied after it, and no profile or grant ever widens the
+    /// allow-list. Each refusal stays the bare wire code plus the caller's own input.
+    #[tokio::test]
+    async fn the_workspace_policy_is_checked_after_the_credential_and_never_widens_it() {
+        let fixture = Fixture::new("policy-order");
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+        // This token permits exactly one tool: files.read.
+        let token = fixture.create_device_token(&session, &device_id).await;
+        let door = format!("/mcp/{device_id}");
+        let call = |tool: &str| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": {} },
+            })
+        };
+
+        // `open` has no workspace grant to give: the allow-list alone refuses a tool outside it.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(&door, &token, call("terminal.read")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "open narrows: {body}");
+        assert_eq!(body["error"]["code"], json!(-32001));
+        assert_eq!(body["error"]["data"]["tool"], json!("terminal.read"));
+        assert!(
+            !body.to_string().contains(&device_id),
+            "the allow-list refusal names the tool, not the machine: {body}"
+        );
+
+        // `strict` without a grant refuses the device even for the tool the token permits: the
+        // profile is applied after the credential admitted it, and it is the stricter rule.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin sets strict: {body}");
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(&door, &token, call("files.read")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "strict refuses: {body}");
+        assert_eq!(body["error"], json!("workspace_policy_denied"));
+
+        // The grant admits the device, and the token's allow-list still narrows it: a grant is a
+        // second rule, never a replacement for the credential's own list.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(&door, &token, call("terminal.read")),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "the grant does not widen the token: {body}"
+        );
+        assert_eq!(
+            body["error"]["code"],
+            json!(-32001),
+            "the allow-list is still the rule that refused: {body}"
+        );
+    }
+
+    /// One peer-door call: a node token or a session, and the service it asks for.
+    async fn peer_resolve(fixture: &Fixture, bearer: &str, service: &str) -> (StatusCode, Value) {
+        send(
+            fixture.app(),
+            post_json_bearer("/peer/resolve", bearer, json!({ "service": service })),
+        )
+        .await
+    }
+
+    /// Retry the peer door until the serving node's registration reaches the directory: the first
+    /// answer that is not the policy refusal is the settled one.
+    async fn wait_for_peer(fixture: &Fixture, bearer: &str, service: &str) -> (StatusCode, Value) {
+        for _ in 0..100 {
+            let answer = peer_resolve(fixture, bearer, service).await;
+            if answer.0 != StatusCode::FORBIDDEN {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the service registration never reached the directory");
+    }
+
+    /// **A NODE CALLS A NODE, AND A SHARE IS THE ONLY WAY ACROSS.**
+    ///
+    /// The peer door is one tenancy decision: a service another node registered in the same
+    /// workspace is callable by default under `open`, `strict` narrows that to the admin's service
+    /// ACL, and the caller's own tool list narrows either. A share is the explicit cross-workspace
+    /// object, audited and revocable; its admission rule is proven in `workspace`'s unit tests because
+    /// a foreign principal cannot be a session of this console (the session store refuses a row owned
+    /// by another workspace), so this HTTP test covers the same-workspace decision and the share's
+    /// lifecycle.
+    #[tokio::test]
+    async fn same_workspace_devices_are_callable_by_default_and_shares_are_explicit() {
+        let fixture = Fixture::new("d2d");
+        let (caller_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let (service_id, service_token) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+        let session = fixture.authenticate().await;
+        // The caller is a node: a permanent token naming exactly this machine, and both services.
+        let caller = fixture
+            .create_node_token(&session, &caller_id, &["files.read", "terminal.read"])
+            .await;
+
+        // The serving node comes online and registers what it offers.
+        let server = TestServer::start(&fixture.console).await;
+        let mut node = open_channel(&server, &service_id, &service_token).await;
+        node.send(WsMessage::Text(
+            json!({ "services": { "v": 1, "names": ["files.read", "terminal.read"] } }).to_string(),
+        ))
+        .await
+        .expect("the node registers its services");
+
+        // Open is the single-owner default: the peer's services are callable with no grant at all.
+        let (status, body) = wait_for_peer(&fixture, &caller, "files.read").await;
+        assert_eq!(status, StatusCode::OK, "open admits the peer: {body}");
+        assert_eq!(body["resolution"], json!("resolved"));
+        assert_eq!(
+            body["device"],
+            json!(service_id),
+            "the serving node answers"
+        );
+        assert!(body.get("name").is_none(), "no node label is disclosed");
+        let (status, body) = peer_resolve(&fixture, &caller, "terminal.read").await;
+        assert_eq!(status, StatusCode::OK, "open admits both services: {body}");
+
+        // Strict narrows the default: the same call is refused until the ACL records the service.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin sets strict: {body}");
+        let (status, body) = peer_resolve(&fixture, &caller, "files.read").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "strict refuses: {body}");
+        assert_eq!(body["error"], json!("workspace_policy_denied"));
+        let text = body.to_string();
+        for secret in [service_id.as_str(), caller_id.as_str()] {
+            assert!(
+                !text.contains(secret),
+                "the refusal names no node ({secret}): {text}"
+            );
+        }
+
+        // The admin's service ACL admits exactly the service it names.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/services",
+                &session,
+                json!({ "device_id": service_id, "service": "files.read" }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the admin grants the service: {body}"
+        );
+        let (status, body) = peer_resolve(&fixture, &caller, "files.read").await;
+        assert_eq!(status, StatusCode::OK, "the ACL admits: {body}");
+        assert_eq!(body["device"], json!(service_id));
+        let (status, body) = peer_resolve(&fixture, &caller, "terminal.read").await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "the ACL admits one service only: {body}"
+        );
+
+        // A share is the explicit cross-workspace object: one service, one peer, audited, revocable.
+        let peer = workspace_b_hex();
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/shares",
+                &session,
+                json!({ "peer": peer, "device_id": service_id, "service": "files.read" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin shares: {body}");
+        let share_id = body["shares"][0]["id"]
+            .as_str()
+            .expect("the share id")
+            .to_owned();
+        assert_eq!(body["shares"][0]["service"], json!("files.read"));
+        assert!(
+            body["shares"][0].get("peer").is_none(),
+            "the peer workspace is not on the wire: {body}"
+        );
+        let rows = audit_lines(&fixture).await;
+        assert!(
+            rows.iter()
+                .any(|row| row["kind"] == json!("workspace.share")),
+            "the share is audited: {rows:?}"
+        );
+
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/shares/revoke",
+                &session,
+                json!({ "id": share_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin revokes: {body}");
+        assert!(
+            body["shares"].as_array().expect("a list").is_empty(),
+            "the share is gone: {body}"
+        );
+        let rows = audit_lines(&fixture).await;
+        assert!(
+            rows.iter()
+                .any(|row| row["kind"] == json!("workspace.share_revoke")),
+            "the revocation is audited: {rows:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn aggregate_proxy_never_names_a_b_device() {
+        let mut fixture = Fixture::new("aggregate-a");
+        let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let local_hex = fixture.workspace_hex();
+        // First present B's id as owned so the token can name it, then move the row to B and reload.
+        let b_id = fixture.seed_device(&local_hex, &signing_key(DEVICE_B_KEY), "B desk");
+        let session = fixture.authenticate().await;
+        let token = fixture
+            .create_aggregate_token(&session, &[a_id.clone(), b_id.clone()])
+            .await;
+        fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+        assert_eq!(b_id, public_hex(&signing_key(DEVICE_B_KEY)));
+
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/mcp/all",
+                &token,
+                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "A's aggregate initialize works: {body}"
+        );
+        let text = body.to_string();
+        assert!(text.contains(&a_id), "A's device is named: {text}");
+        assert!(!text.contains(&b_id), "B's device is never named: {text}");
+        assert!(!text.contains("B desk"), "B's name is never named: {text}");
     }
 }
