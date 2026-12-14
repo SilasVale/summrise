@@ -847,6 +847,19 @@ export function surface_hash_json(surface_json: string, encoded_tool?: string | 
 export function surface_parse_hash_json(hash: string, machine_selected: boolean, tabs_json: string): string | undefined;
 
 /**
+ * After a drain completes, kick again exactly when a flush was asked for during the flight
+ * or more text arrived behind it.
+ */
+export function terminal_batcher_after_drain_json(pending: boolean, has_buffered: boolean): boolean;
+
+/**
+ * The kick ruling from the flags the pump already holds: a write on the wire means this one
+ * is owed (`pending`); nothing buffered means nothing to do (`idle`); otherwise the buffered
+ * text starts now and no further write is owed (`start`).
+ */
+export function terminal_batcher_kick_json(has_buffered: boolean, in_flight: boolean): string;
+
+/**
  * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
  * `"null"` for an empty body) at one HTTP status. Answers one of:
  * `result` (the text to return, or null), `device_error` (the machine's own refusal
@@ -867,6 +880,17 @@ export function terminal_classify_body_json(status: number, status_text: string,
 export function terminal_default_delivery(from_device: boolean, status: number): string;
 
 /**
+ * The start of the retained output when the sentence is the device's too-old refusal, else
+ * null: the first leftmost match of the fixed refusal wording, its number read as JS read it.
+ */
+export function terminal_earliest_cursor_json(sentence: string): number | undefined;
+
+/**
+ * The session's end when the sentence is the device's past-the-end refusal, else null.
+ */
+export function terminal_end_cursor_json(sentence: string): number | undefined;
+
+/**
  * The sentence for a non-JSON answer: a web page names who answered and the status (the
  * page is never quoted); one short line of text is the proxy's own sentence, kept;
  * anything else is bounded to the status.
@@ -878,6 +902,21 @@ export function terminal_not_json(text: string, status: number): string;
  * own tab objects so untouched tabs keep their identity.
  */
 export function terminal_rename_decision_json(tabs_json: string, key: string): string;
+
+/**
+ * Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
+ * when it would halve a surrogate pair. A non-positive size hands the text back whole, as
+ * before. Sizes are the write-slice budget (or tests' small integers): the old loop could
+ * not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
+ * would-be slice advances one unit instead of hanging — unreachable under that contract.
+ */
+export function terminal_split_slices_json(text: string, size: number): string;
+
+/**
+ * The route the console serves, with the session encoded into its two path segments and the
+ * replay offset floored and clamped at zero the way `Math.max`/`Math.floor` spelled it.
+ */
+export function terminal_stream_path_json(device_id: string, session_id: string, encoded_device: string | null | undefined, encoded_session: string | null | undefined, from: number): string;
 
 /**
  * What a tab says: the operator's name when there is one, otherwise the kind and the
@@ -898,6 +937,13 @@ export function terminal_title_from_input_json(value: string): string | undefine
  * answered) keeps its own sentence. The `instanceof` gate stays in the shell.
  */
 export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
+
+/**
+ * The transcript as one file: what was read, from where, and what the ring no longer has.
+ * The export timestamp arrives already spelled by the seam's `Date`; the retained size is
+ * handed over as the MiB figure the shell computed from its own constant.
+ */
+export function terminal_transcript_file_json(text: string, session: string, exported_iso: string, from: number, to: number, dropped: number, retained_mib: number): string;
 
 /**
  * What a person typed in one `terminal.write`, or null when the write carried no keystroke:
@@ -1133,13 +1179,20 @@ export interface InitOutput {
     readonly started_story_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly surface_hash_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly surface_parse_hash_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly terminal_batcher_after_drain_json: (a: number, b: number) => number;
+    readonly terminal_batcher_kick_json: (a: number, b: number) => [number, number];
     readonly terminal_classify_body_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
+    readonly terminal_earliest_cursor_json: (a: number, b: number) => [number, number];
+    readonly terminal_end_cursor_json: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_rename_decision_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly terminal_split_slices_json: (a: number, b: number, c: number) => [number, number];
+    readonly terminal_stream_path_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly terminal_tab_label_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly terminal_title_from_input_json: (a: number, b: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly terminal_transcript_file_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number];
     readonly terminal_typed_text_json: (a: number, b: number) => [number, number];
     readonly token_fact_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly token_label_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];

@@ -3165,6 +3165,39 @@ export function surface_parse_hash_json(hash, machine_selected, tabs_json) {
 }
 
 /**
+ * After a drain completes, kick again exactly when a flush was asked for during the flight
+ * or more text arrived behind it.
+ * @param {boolean} pending
+ * @param {boolean} has_buffered
+ * @returns {boolean}
+ */
+export function terminal_batcher_after_drain_json(pending, has_buffered) {
+    const ret = wasm.terminal_batcher_after_drain_json(pending, has_buffered);
+    return ret !== 0;
+}
+
+/**
+ * The kick ruling from the flags the pump already holds: a write on the wire means this one
+ * is owed (`pending`); nothing buffered means nothing to do (`idle`); otherwise the buffered
+ * text starts now and no further write is owed (`start`).
+ * @param {boolean} has_buffered
+ * @param {boolean} in_flight
+ * @returns {string}
+ */
+export function terminal_batcher_kick_json(has_buffered, in_flight) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.terminal_batcher_kick_json(has_buffered, in_flight);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
  * `"null"` for an empty body) at one HTTP status. Answers one of:
  * `result` (the text to return, or null), `device_error` (the machine's own refusal
@@ -3218,6 +3251,31 @@ export function terminal_default_delivery(from_device, status) {
 }
 
 /**
+ * The start of the retained output when the sentence is the device's too-old refusal, else
+ * null: the first leftmost match of the fixed refusal wording, its number read as JS read it.
+ * @param {string} sentence
+ * @returns {number | undefined}
+ */
+export function terminal_earliest_cursor_json(sentence) {
+    const ptr0 = passStringToWasm0(sentence, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.terminal_earliest_cursor_json(ptr0, len0);
+    return ret[0] === 0 ? undefined : ret[1];
+}
+
+/**
+ * The session's end when the sentence is the device's past-the-end refusal, else null.
+ * @param {string} sentence
+ * @returns {number | undefined}
+ */
+export function terminal_end_cursor_json(sentence) {
+    const ptr0 = passStringToWasm0(sentence, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.terminal_end_cursor_json(ptr0, len0);
+    return ret[0] === 0 ? undefined : ret[1];
+}
+
+/**
  * The sentence for a non-JSON answer: a web page names who answered and the status (the
  * page is never quoted); one short line of text is the proxy's own sentence, kept;
  * anything else is bounded to the status.
@@ -3261,6 +3319,62 @@ export function terminal_rename_decision_json(tabs_json, key) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
+ * when it would halve a surrogate pair. A non-positive size hands the text back whole, as
+ * before. Sizes are the write-slice budget (or tests' small integers): the old loop could
+ * not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
+ * would-be slice advances one unit instead of hanging — unreachable under that contract.
+ * @param {string} text
+ * @param {number} size
+ * @returns {string}
+ */
+export function terminal_split_slices_json(text, size) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_split_slices_json(ptr0, len0, size);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The route the console serves, with the session encoded into its two path segments and the
+ * replay offset floored and clamped at zero the way `Math.max`/`Math.floor` spelled it.
+ * @param {string} device_id
+ * @param {string} session_id
+ * @param {string | null | undefined} encoded_device
+ * @param {string | null | undefined} encoded_session
+ * @param {number} from
+ * @returns {string}
+ */
+export function terminal_stream_path_json(device_id, session_id, encoded_device, encoded_session, from) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(session_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        var ptr2 = isLikeNone(encoded_device) ? 0 : passStringToWasm0(encoded_device, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len2 = WASM_VECTOR_LEN;
+        var ptr3 = isLikeNone(encoded_session) ? 0 : passStringToWasm0(encoded_session, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len3 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_stream_path_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, from);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
     }
 }
 
@@ -3330,6 +3444,38 @@ export function terminal_tool_failure(from_device, delivery, sentence) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The transcript as one file: what was read, from where, and what the ring no longer has.
+ * The export timestamp arrives already spelled by the seam's `Date`; the retained size is
+ * handed over as the MiB figure the shell computed from its own constant.
+ * @param {string} text
+ * @param {string} session
+ * @param {string} exported_iso
+ * @param {number} from
+ * @param {number} to
+ * @param {number} dropped
+ * @param {number} retained_mib
+ * @returns {string}
+ */
+export function terminal_transcript_file_json(text, session, exported_iso, from, to, dropped, retained_mib) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(session, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(exported_iso, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_transcript_file_json(ptr0, len0, ptr1, len1, ptr2, len2, from, to, dropped, retained_mib);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 

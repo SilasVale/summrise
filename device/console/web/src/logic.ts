@@ -50,6 +50,13 @@ import init, {
   terminal_tab_label_json,
   terminal_title_from_input_json,
   terminal_typed_text_json,
+  terminal_batcher_after_drain_json,
+  terminal_batcher_kick_json,
+  terminal_earliest_cursor_json,
+  terminal_end_cursor_json,
+  terminal_split_slices_json,
+  terminal_stream_path_json,
+  terminal_transcript_file_json,
   ops_virtual_window_heights_json,
   ops_virtual_window_json,
   audit_parse_range_query_json,
@@ -1005,6 +1012,69 @@ export function opsClockDecision(hours: number, minutes: number, seconds: number
 /** A lease as a duration: whole seconds read as seconds, everything else as milliseconds. */
 export function opsLeaseTextDecision(ms: number): string {
   return ops_lease_text_json(ms);
+}
+
+// ── Terminal write batcher rulings (terminalWriteBatcher.ts) ─────────────────────────────────
+//
+// Rust decides the pump's two flag rulings — start the next write or note that one is owed,
+// never two at once, and kick again after a drain when more arrived. The buffer, the
+// in-flight promise and the send itself stay in the shell, which hands over only the flags.
+
+/** Start now, note one owed, or nothing to do — from buffered text and the wire state. */
+export function terminalBatcherKickDecision(hasBuffered: boolean, inFlight: boolean): string {
+  return terminal_batcher_kick_json(hasBuffered, inFlight);
+}
+
+/** After a drain, whether another write is owed: a flush was asked for, or text arrived. */
+export function terminalBatcherAfterDrainDecision(pending: boolean, hasBuffered: boolean): boolean {
+  return terminal_batcher_after_drain_json(pending, hasBuffered);
+}
+
+// ── Terminal pump pure helpers (terminalStream/Output/Transcript) ────────────────────────────
+//
+// Rust decides the stream route with its replay offset, the write slicing that never halves
+// a surrogate pair, the two refusal-sentence readings and the transcript file assembly. The
+// pumps' stateful bodies stay in the shell; the seam hands over only the ids, the text, the
+// sentence, the transcript fields, the already-spelled export timestamp, and the encoded
+// path segments (the seam's encoder, as with the surface and run links).
+
+/** The stream route for one session, replay offset floored and clamped at zero. */
+export function terminalStreamPathDecision(
+  deviceId: string,
+  sessionId: string,
+  from: number,
+  encodedDevice: string,
+  encodedSession: string,
+): string {
+  return terminal_stream_path_json(deviceId, sessionId, encodedDevice, encodedSession, from);
+}
+
+/** Cut text into slices the display pump can hand over one frame at a time. */
+export function terminalSplitSlicesDecision(text: string, size: number): string[] {
+  return json<string[]>(terminal_split_slices_json(text, size));
+}
+
+/** The retained start named by a too-old refusal sentence, or null. */
+export function terminalEarliestCursorDecision(sentence: string): number | null {
+  return terminal_earliest_cursor_json(sentence) ?? null;
+}
+
+/** The session end named by a past-the-end refusal sentence, or null. */
+export function terminalEndCursorDecision(sentence: string): number | null {
+  return terminal_end_cursor_json(sentence) ?? null;
+}
+
+/** The transcript as one file, from its fields and the seam-spelled export time. */
+export function terminalTranscriptFileDecision(
+  text: string,
+  session: string,
+  exportedIso: string,
+  from: number,
+  to: number,
+  dropped: number,
+  retainedMib: number,
+): string {
+  return terminal_transcript_file_json(text, session, exportedIso, from, to, dropped, retainedMib);
 }
 
 /** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */

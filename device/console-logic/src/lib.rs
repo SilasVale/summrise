@@ -34,7 +34,19 @@
 use serde_json::{json, Map, Number, Value};
 use wasm_bindgen::prelude::*;
 
+mod ops_time;
+mod run_link;
+mod terminal_tabs;
+mod token_fact;
+mod tools_read;
 mod window_sentences;
+pub use ops_time::{ops_clock_json, ops_lease_text_json, ops_zone_json};
+pub use run_link::{run_link_hash_json, run_parse_link_json};
+pub use terminal_tabs::{
+    terminal_rename_decision_json, terminal_tab_label_json, terminal_title_from_input_json,
+};
+pub use token_fact::{token_fact_json, token_label_json};
+pub use tools_read::tools_read_state_json;
 
 pub use window_sentences::{
     cap_sentence, hub_window_sentence, match_clause_json, window_loading_sentence,
@@ -667,11 +679,7 @@ fn console_restarted_in(began_at: f64, back_at: f64, console_started_at: Option<
 }
 
 /// The journal fallback: the gap between the app start at the host's own boot and the boot before.
-fn journal_recovery(
-    device: &Value,
-    console_started_at: Option<f64>,
-    now_ms: f64,
-) -> Value {
+fn journal_recovery(device: &Value, console_started_at: Option<f64>, now_ms: f64) -> Value {
     let host = json_field(device, "host");
     let Some(restarts) = json_field(host, "restarts").as_array() else {
         return Value::Null;
@@ -731,11 +739,7 @@ fn journal_recovery(
 }
 
 /// The decision, mirroring `recoveryStory`: `null`, a restart, an outage pair or a journal gap.
-fn recovery_story_value(
-    device: &Value,
-    console_started_at: Option<f64>,
-    now_ms: f64,
-) -> Value {
+fn recovery_story_value(device: &Value, console_started_at: Option<f64>, now_ms: f64) -> Value {
     if device.is_null() {
         return Value::Null;
     }
@@ -895,7 +899,10 @@ fn activity_counts(lines: &[Value], start_ms: f64) -> Value {
     let mut unattributed_failed = 0u64;
     for line in lines {
         // JS comparisons are false for NaN/undefined: a missing moment is not "before start".
-        let ts_ms = line.get("ts_ms").and_then(Value::as_f64).unwrap_or(f64::NAN);
+        let ts_ms = line
+            .get("ts_ms")
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::NAN);
         if ts_ms < start_ms {
             continue;
         }
@@ -912,7 +919,10 @@ fn activity_counts(lines: &[Value], start_ms: f64) -> Value {
             Some(Value::Bool(ok)) => Some(*ok),
             _ => None,
         };
-        let status = line.get("status").and_then(Value::as_f64).unwrap_or(f64::NAN);
+        let status = line
+            .get("status")
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::NAN);
         let failed = audit_failed(status, ok, line_field(line, "detail"));
         if poll_line(kind) {
             poll += 1;
@@ -1094,7 +1104,9 @@ fn join_kind_value(answer: &Value, trace: &str) -> &'static str {
     if answer.is_null() {
         return "unknown";
     }
-    if js_truthy_value(json_field(answer, "unknown")) || !js_truthy_value(json_field(answer, "journal")) {
+    if js_truthy_value(json_field(answer, "unknown"))
+        || !js_truthy_value(json_field(answer, "journal"))
+    {
         return "unknown";
     }
     if array_includes(answer.get("joined"), trace) {
@@ -1279,10 +1291,16 @@ fn update_clause(
         return None;
     }
     match json_field(last, "outcome").as_str() {
-        Some("refused") => Some(match last.get("to").and_then(Value::as_str).filter(|to| !to.is_empty()) {
-            Some(to) => format!("update to {to} refused"),
-            None => "update refused".to_string(),
-        }),
+        Some("refused") => Some(
+            match last
+                .get("to")
+                .and_then(Value::as_str)
+                .filter(|to| !to.is_empty())
+            {
+                Some(to) => format!("update to {to} refused"),
+                None => "update refused".to_string(),
+            },
+        ),
         Some("applied") => {
             let at = json_number(json_field(last, "at_ms"));
             // **AN APPLY THAT IS THE START IS SAID ONCE**: `(updated 2h ago)` beside
@@ -1574,7 +1592,6 @@ pub fn merge_activity_window_json(audit_json: &str, live_json: &str, limit: usiz
     to_json_string(&merge_activity_window(&audit, &live, limit))
 }
 
-
 // ── The service namespace (the pure decisions of service-uri.ts) ────────────────────────────
 //
 // THE PAGE'S HALF OF `mcp://<service>` AND `panel://<authority>`. The grammar is the protocol's
@@ -1696,7 +1713,10 @@ fn service_uri_sentence_value(error: &Value, door: &str) -> String {
         }
         Some("unknown_scheme") => {
             let scheme = error.get("scheme").and_then(Value::as_str).unwrap_or("");
-            format!("{}:// is not a service address; pass {hint}", bounded_scheme(scheme))
+            format!(
+                "{}:// is not a service address; pass {hint}",
+                bounded_scheme(scheme)
+            )
         }
         Some("missing_authority") => {
             format!("The service address names nothing after ://; pass {hint}")
@@ -1827,7 +1847,11 @@ fn fleet_contribution(console_lines: &[Value], machine_rows: &[Value]) -> Vec<Va
 /// JS's `sort((left, right) => right.ts_ms - left.ts_ms)`: a NaN difference is a tie, and the
 /// sort is stable, so rows sharing a millisecond keep the order they were drawn in.
 fn fleet_compare_newest_first(left: &Value, right: &Value) -> std::cmp::Ordering {
-    let ts = |line: &Value| line.get("ts_ms").and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let ts = |line: &Value| {
+        line.get("ts_ms")
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::NAN)
+    };
     let diff = ts(right) - ts(left);
     if diff.is_nan() || diff == 0.0 {
         std::cmp::Ordering::Equal
@@ -4335,7 +4359,9 @@ fn session_actor() -> Value {
 
 /// A member of the call's bounded evidence, when the evidence is an object.
 fn evidence_field<'a>(line: &'a Value, key: &str) -> Option<&'a Value> {
-    line.get("evidence").filter(|item| is_record(item))?.get(key)
+    line.get("evidence")
+        .filter(|item| is_record(item))?
+        .get(key)
 }
 
 /// A non-empty string in the evidence (`evidenceText`).
@@ -4501,10 +4527,7 @@ fn row_from_running(call: &Value, names: &Value) -> Value {
     let mut row = Map::new();
     row.insert(
         "id".to_string(),
-        Value::String(format!(
-            "running:{}",
-            js_value_string(call.get("id"))
-        )),
+        Value::String(format!("running:{}", js_value_string(call.get("id")))),
     );
     row.insert(
         "atMs".to_string(),
@@ -4512,7 +4535,10 @@ fn row_from_running(call: &Value, names: &Value) -> Value {
     );
     row.insert("actor".to_string(), actor_of(call, names));
     row.insert("tone".to_string(), json!("running"));
-    row.insert("title".to_string(), title.map_or(Value::Null, Value::String));
+    row.insert(
+        "title".to_string(),
+        title.map_or(Value::Null, Value::String),
+    );
     row.insert("facts".to_string(), json!(facts));
     if let Some(txn) = str_field(call, "txn").filter(|txn| !txn.is_empty()) {
         row.insert("txn".to_string(), Value::String(txn.to_string()));
@@ -4610,12 +4636,10 @@ fn session_activity_derive(
         if row.is_null() {
             continue;
         }
-        let key = typed
-            .as_ref()
-            .and_then(|_| match write_actor_key(line) {
-                Value::String(actor) => Some(actor),
-                _ => None,
-            });
+        let key = typed.as_ref().and_then(|_| match write_actor_key(line) {
+            Value::String(actor) => Some(actor),
+            _ => None,
+        });
         if let (Some(key), Some(typed)) = (&key, &typed) {
             if let Some(&index) = open_writes.get(key) {
                 if let Some((_, at_ms)) = entries[index].write.as_ref() {
@@ -4642,12 +4666,7 @@ fn session_activity_derive(
                 }
             }
         }
-        let write = key.map(|key| {
-            (
-                key,
-                num_field(line, "ts_ms").unwrap_or(f64::NAN),
-            )
-        });
+        let write = key.map(|key| (key, num_field(line, "ts_ms").unwrap_or(f64::NAN)));
         if let Some((key, _)) = &write {
             open_writes.insert(key.clone(), entries.len());
         }
@@ -5170,7 +5189,10 @@ fn machine_call_row(row: &Value, device_id: &str, device_name: &str, ts_ms: f64)
     let mut line = Map::new();
     line.insert("ts_ms".to_string(), num_value(ts_ms));
     line.insert("kind".to_string(), json!("mcp"));
-    line.insert("status".to_string(), num_value(if ok { 200.0 } else { 424.0 }));
+    line.insert(
+        "status".to_string(),
+        num_value(if ok { 200.0 } else { 424.0 }),
+    );
     line.insert("ok".to_string(), Value::Bool(ok));
     line.insert("device_id".to_string(), json!(device_id));
     line.insert("tool".to_string(), json!(tool));
@@ -5233,8 +5255,14 @@ fn machine_call_rows(
 /// The machine rows this window does not already hold (`machineContribution`). The console's row
 /// always wins a duplicate: by `trace.call` when both have one, by the composite key otherwise.
 fn machine_contribution(console_lines: &Value, machine_rows: &Value) -> Vec<Value> {
-    let console_lines = console_lines.as_array().map(Vec::as_slice).unwrap_or_default();
-    let machine_rows = machine_rows.as_array().map(Vec::as_slice).unwrap_or_default();
+    let console_lines = console_lines
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let machine_rows = machine_rows
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     if machine_rows.is_empty() {
         return Vec::new();
     }
@@ -5258,15 +5286,17 @@ fn machine_contribution(console_lines: &Value, machine_rows: &Value) -> Vec<Valu
     }
     machine_rows
         .iter()
-        .filter(|row| match str_field(row, "trace").filter(|trace| !trace.is_empty()) {
-            None => !every_console_key.contains(&machine_fallback_key(row)),
-            Some(trace) => {
-                if traces.contains(trace) {
-                    return false;
+        .filter(
+            |row| match str_field(row, "trace").filter(|trace| !trace.is_empty()) {
+                None => !every_console_key.contains(&machine_fallback_key(row)),
+                Some(trace) => {
+                    if traces.contains(trace) {
+                        return false;
+                    }
+                    !untraced_console_keys.contains(&machine_fallback_key(row))
                 }
-                !untraced_console_keys.contains(&machine_fallback_key(row))
-            }
-        })
+            },
+        )
         .cloned()
         .collect()
 }
@@ -5347,7 +5377,9 @@ fn machine_sentence(counts: &Value) -> Value {
         return json!("The machine's own journal was not read: this machine does not offer it.");
     }
     let contributed_value = counts.get("contributed");
-    let contributed = contributed_value.and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let contributed = contributed_value
+        .and_then(Value::as_f64)
+        .unwrap_or(f64::NAN);
     if contributed <= 0.0 {
         return Value::Null;
     }
@@ -5684,7 +5716,8 @@ fn terminal_delivery_json(
 pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &str) -> String {
     let body: Value = serde_json::from_str(body_json).unwrap_or(Value::Null);
     let first = terminal_first_text(&body);
-    let result_is_error = body.get("result")
+    let result_is_error = body
+        .get("result")
         .and_then(|result| result.get("isError"))
         .map(js_truthy_value)
         .unwrap_or(false);
@@ -5962,7 +5995,10 @@ pub fn principal_accept_assertion_json(
     // `envelope.assertion?.holder !== key.publicHex`: a missing holder is a mismatch, and a
     // non-string one never equals a string.
     if envelope_holder.as_deref() != Some(holder_public_hex) {
-        return refusal("holder_mismatch", "the assertion names a different holder key");
+        return refusal(
+            "holder_mismatch",
+            "the assertion names a different holder key",
+        );
     }
     if matches!(expires_at_ms, Some(expires) if now >= expires) {
         return refusal(
@@ -6064,9 +6100,7 @@ pub fn api_query_json(entries_json: &str) -> String {
         let spelled = match value {
             Value::Null => continue,
             Value::String(text) => api_encode_component(text),
-            Value::Number(number) => {
-                js_number_string(number.as_f64().unwrap_or(f64::NAN).trunc())
-            }
+            Value::Number(number) => js_number_string(number.as_f64().unwrap_or(f64::NAN).trunc()),
             Value::Array(items) => items
                 .iter()
                 .map(|item| api_encode_component(item.as_str().unwrap_or("")))
@@ -6337,7 +6371,11 @@ fn js_to_fixed(value: f64, fraction_digits: usize) -> String {
         return digits;
     }
     let padded = if digits.len() <= fraction_digits {
-        format!("{}{}", "0".repeat(fraction_digits - digits.len() + 1), digits)
+        format!(
+            "{}{}",
+            "0".repeat(fraction_digits - digits.len() + 1),
+            digits
+        )
     } else {
         digits
     };
@@ -6802,10 +6840,7 @@ fn token_machine_name<'a>(machines: &'a [Value], id: &str) -> Option<&'a str> {
 /// The seam-spelled short id for an id it was given; the id itself when it was not (the seam
 /// spells every id of the record, so the fallback only guards a caller that did not).
 fn token_short_name<'a>(short_names: &'a Map<String, Value>, id: &'a str) -> &'a str {
-    short_names
-        .get(id)
-        .and_then(Value::as_str)
-        .unwrap_or(id)
+    short_names.get(id).and_then(Value::as_str).unwrap_or(id)
 }
 
 /// Which endpoint a token belongs to, as `device`, `fleet` or `unknown`.
@@ -7026,9 +7061,9 @@ pub fn audit_window_span_json(lines_json: &str) -> Option<String> {
         }
     }
     match (oldest, newest) {
-        (Some(oldest), Some(newest)) => {
-            Some(to_json_string(&json!({ "oldest_ts_ms": oldest, "newest_ts_ms": newest })))
-        }
+        (Some(oldest), Some(newest)) => Some(to_json_string(
+            &json!({ "oldest_ts_ms": oldest, "newest_ts_ms": newest }),
+        )),
         _ => None,
     }
 }
@@ -7051,7 +7086,8 @@ pub fn audit_source_sentence_json(
     }
     let moments: Value = serde_json::from_str(moments_json).unwrap_or(Value::Null);
     let minute = |key: &str| {
-        audit_moment_components(&moments, key).map(|components| audit_month_day_minute(components, false))
+        audit_moment_components(&moments, key)
+            .map(|components| audit_month_day_minute(components, false))
     };
     let mut head = format!("Reading {file}");
     if let Some(bytes) = source.get("bytes") {
@@ -7152,9 +7188,7 @@ pub fn session_list_args_json(cache_json: &str) -> String {
 /// row is appended in delta order (each arrival of a new id appends), removed ids are dropped.
 /// `None` when the delta cannot be paired with the base revision.
 fn session_merge_delta_value(base: &Value, delta: &Value) -> Option<Value> {
-    if !session_rev_is_safe(base.get("rev")?)
-        || !session_rev_is_safe(delta.get("rev")?)
-    {
+    if !session_rev_is_safe(base.get("rev")?) || !session_rev_is_safe(delta.get("rev")?) {
         return None;
     }
     let base_items = base.get("items")?.as_array()?;
@@ -7205,10 +7239,7 @@ pub fn session_merge_delta_json(base_json: &str, delta_json: &str) -> Option<Str
 fn session_rows_of(answer: &Value) -> Option<Vec<Value>> {
     match answer {
         Value::Array(rows) => Some(rows.clone()),
-        Value::Object(_) => answer
-            .get("items")
-            .and_then(Value::as_array)
-            .cloned(),
+        Value::Object(_) => answer.get("items").and_then(Value::as_array).cloned(),
         _ => None,
     }
 }
@@ -7220,9 +7251,7 @@ fn session_rows_of(answer: &Value) -> Option<Vec<Value>> {
 /// `rev` — safe or not, that pairing is the merge's to judge) merges or misses likewise. Any
 /// other rowed answer is a full list: its revision is kept only when it is a safe integer.
 fn session_interpret_value(cache: Option<&Value>, answer: &Value) -> Value {
-    let cached = cache
-        .cloned()
-        .unwrap_or_else(|| json!({ "items": [] }));
+    let cached = cache.cloned().unwrap_or_else(|| json!({ "items": [] }));
     let miss = |cached: Value| json!({ "cache": cached, "refetch": true });
     if matches!(answer.get("stale"), Some(Value::Bool(true))) {
         return miss(cached);
@@ -7230,10 +7259,7 @@ fn session_interpret_value(cache: Option<&Value>, answer: &Value) -> Value {
     let Some(rows) = session_rows_of(answer) else {
         return miss(cached);
     };
-    let is_delta = answer
-        .get("removed")
-        .and_then(Value::as_array)
-        .is_some()
+    let is_delta = answer.get("removed").and_then(Value::as_array).is_some()
         && answer.get("rev").and_then(Value::as_f64).is_some();
     if is_delta {
         return match session_merge_delta_value(&cached, answer) {
@@ -7284,10 +7310,7 @@ fn audit_string_field(line: &Value, key: &str) -> String {
 
 /// The `i`-th string of a seam-supplied per-line array, empty when it has no such entry.
 fn audit_line_string(values: &[Value], index: usize) -> &str {
-    values
-        .get(index)
-        .and_then(Value::as_str)
-        .unwrap_or("")
+    values.get(index).and_then(Value::as_str).unwrap_or("")
 }
 
 /// The audit table as CSV: the header row, one quoted row per line in the order given, CRLF
@@ -7322,13 +7345,11 @@ pub fn audit_csv_json(
         "status",
         "detail",
     ];
-    let mut rows: Vec<String> = vec![
-        header
-            .iter()
-            .map(|cell| audit_csv_cell(cell))
-            .collect::<Vec<_>>()
-            .join(","),
-    ];
+    let mut rows: Vec<String> = vec![header
+        .iter()
+        .map(|cell| audit_csv_cell(cell))
+        .collect::<Vec<_>>()
+        .join(",")];
     for (index, line) in lines.iter().enumerate() {
         let cells = [
             audit_line_string(&timestamps, index).to_string(),
@@ -7413,7 +7434,10 @@ pub fn audit_jsonl_json(lines_json: &str, texts_json: &str) -> String {
         .iter()
         .enumerate()
         .map(|(index, line)| {
-            let ts = line.get("ts_ms").and_then(Value::as_f64).unwrap_or(f64::NAN);
+            let ts = line
+                .get("ts_ms")
+                .and_then(Value::as_f64)
+                .unwrap_or(f64::NAN);
             (ts, audit_line_string(&texts, index).to_string())
         })
         .collect();
@@ -7589,9 +7613,7 @@ pub fn surface_hash_json(
                 return format!("#device/tools/{tool}");
             }
         }
-        if tab == "screen"
-            && surface.get("view").and_then(Value::as_str) == Some("browser")
-        {
+        if tab == "screen" && surface.get("view").and_then(Value::as_str) == Some("browser") {
             return "#device/screen/browser".to_string();
         }
         return format!("#device/{tab}");
@@ -7685,11 +7707,7 @@ pub fn surface_parse_hash_json(
     surface_parse_hash_value(hash, machine_selected, &tabs).map(|surface| to_json_string(&surface))
 }
 
-fn surface_parse_hash_value(
-    hash: &str,
-    machine_selected: bool,
-    tabs: &[String],
-) -> Option<Value> {
+fn surface_parse_hash_value(hash: &str, machine_selected: bool, tabs: &[String]) -> Option<Value> {
     let after = hash.strip_prefix('#')?;
     let name_len = after
         .bytes()
@@ -7890,107 +7908,6 @@ pub fn ops_short_id_json(id: &str) -> String {
     ops_short_id(id)
 }
 
-// ── Run link decisions (the pure grammar of run-link.ts) ───────────────────────────────────
-//
-// A run named in the URL: `#run/<device>/<run>`, both percent-encoded — a fragment, not a
-// path, so it is never sent to the console on reload. The encoding spellings are the seam's
-// (`api_encode_component`, as with surface links); the assembly and the strict
-// one-device-one-run reading, with the surface family's percent decoder, are here.
-
-/// The fragment Activity writes when it opens a run, from the seam's encoded spellings.
-#[wasm_bindgen]
-pub fn run_link_hash_json(
-    device_id: &str,
-    run_id: &str,
-    encoded_device: Option<String>,
-    encoded_run: Option<String>,
-) -> String {
-    format!(
-        "#run/{}/{}",
-        encoded_device.as_deref().unwrap_or(device_id),
-        encoded_run.as_deref().unwrap_or(run_id),
-    )
-}
-
-/// Read a run link; anything that is not exactly one device and one run is not a link, and
-/// a malformed escape is a malformed link, not a crash on boot.
-#[wasm_bindgen]
-pub fn run_parse_link_json(hash: &str) -> Option<String> {
-    let rest = hash.strip_prefix("#run/")?;
-    let mut segments = rest.split('/');
-    let device = segments.next()?;
-    let run = segments.next()?;
-    if segments.next().is_some() || device.is_empty() || run.is_empty() {
-        return None;
-    }
-    let device_id = surface_decode_uri_component(device)?;
-    let run_id = surface_decode_uri_component(run)?;
-    Some(to_json_string(&json!({ "deviceId": device_id, "runId": run_id })))
-}
-
-// ── Tools-read state decision (the pure decision of toolsRead.ts) ────────────────────────────
-//
-// A list in hand is `ready` even while a refresh is in flight; an empty list is `reading`
-// until the read answers, `failed` when it did not, and `ready` when it answered with no
-// tools — that last zero is the machine's own truth, not a placeholder. The seam hands over
-// the count and the two flags it already holds; a zero must never be drawn from a read that
-// has not answered.
-
-/// The tools read's three states from its count and flags.
-#[wasm_bindgen]
-pub fn tools_read_state_json(tool_count: u32, loading: bool, error_is_null: bool) -> String {
-    if tool_count > 0 {
-        "ready".to_string()
-    } else if loading {
-        "reading".to_string()
-    } else if error_is_null {
-        "ready".to_string()
-    } else {
-        "failed".to_string()
-    }
-}
-
-// ── Token fact decisions (the pure decisions of tokenFact.ts) ───────────────────────────────
-//
-// What to call one token in a cell, a filter or a record: the operator's name from the table
-// when the page knows it, the format family's short id (spelled by the seam and handed over)
-// otherwise. A line's Token fact names its audience from `caller` when it carries no token,
-// and says an em dash rather than guessing when it does not.
-
-/// One token's display name: the table's non-empty name, else the seam's short spelling.
-fn token_label_value(id: &str, names: &Value, short_id: &str) -> String {
-    match names.get(id).and_then(Value::as_str) {
-        Some(name) if !name.is_empty() => name.to_string(),
-        _ => short_id.to_string(),
-    }
-}
-
-/// What to call one token in a cell, a filter or a record.
-#[wasm_bindgen]
-pub fn token_label_json(id: &str, names_json: &str, short_id: &str) -> String {
-    let names: Value = serde_json::from_str(names_json).unwrap_or(Value::Null);
-    token_label_value(id, &names, short_id)
-}
-
-/// The record's Token fact: its named token, else the audience `caller` names, else a dash.
-#[wasm_bindgen]
-pub fn token_fact_json(line_json: &str, names_json: &str, short_id: &str) -> String {
-    let line: Value = serde_json::from_str(line_json).unwrap_or(Value::Null);
-    let names: Value = serde_json::from_str(names_json).unwrap_or(Value::Null);
-    if let Some(token_id) = line
-        .get("token_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    {
-        return token_label_value(token_id, &names, short_id);
-    }
-    match line.get("caller").and_then(Value::as_str) {
-        Some("console") => "operator session".to_string(),
-        Some("client") => "signed grant".to_string(),
-        _ => "—".to_string(),
-    }
-}
-
 /// A non-empty string field of one event, empty when absent (an empty string means "not
 /// recorded"; it is never printed as a raw placeholder).
 fn ops_group_field(event: &Value, key: &str) -> String {
@@ -8047,11 +7964,15 @@ pub fn ops_group_events_json(merged_events_json: &str) -> String {
         {
             Some(at) => at,
             None => {
-                sessions[session_at].1[txn_at].1.push((call.clone(), Vec::new()));
+                sessions[session_at].1[txn_at]
+                    .1
+                    .push((call.clone(), Vec::new()));
                 sessions[session_at].1[txn_at].1.len() - 1
             }
         };
-        sessions[session_at].1[txn_at].1[call_at].1.push(event.clone());
+        sessions[session_at].1[txn_at].1[call_at]
+            .1
+            .push(event.clone());
     }
     let unassigned = "Unassigned";
     let mut rows: Vec<Value> = Vec::new();
@@ -8274,79 +8195,6 @@ pub fn ops_virtual_window_heights_json(
     }))
 }
 
-// ── Terminal tab decisions (the pure decisions of terminalTabs.ts) ───────────────────────────
-//
-// What a tab says, what the rename field means and which tabs a rename lands on are decided
-// here. The label's age spelling is the format family's (wasm `compact_age`), computed by
-// the seam from the page clock and handed over — this code decides only which branch speaks.
-// The rename decision returns per-tab match flags only: the seam applies them to its own
-// tab objects, so untouched tabs keep their identity and a missing key still copies the list.
-
-/// What a tab says: the operator's name when there is one, otherwise the kind and the
-/// session's age as the seam spelled it, otherwise only the kind — a missing start is not a
-/// licence to invent an age.
-#[wasm_bindgen]
-pub fn terminal_tab_label_json(tab_json: &str, age_spelling: Option<String>) -> String {
-    let tab: Value = serde_json::from_str(tab_json).unwrap_or(Value::Null);
-    if let Some(Value::String(title)) = tab.get("title") {
-        return title.clone();
-    }
-    let kind = tab.get("kind").and_then(Value::as_str).unwrap_or("");
-    match age_spelling {
-        Some(age) => format!("{kind} · {age}"),
-        None => kind.to_string(),
-    }
-}
-
-/// JS whitespace for the rename field: the crate's `\s` set plus U+FEFF, which JS `\s` and
-/// `trim` also count (the crate helper predates that edge and leaves it to this local check).
-fn terminal_is_space(char: char) -> bool {
-    is_js_whitespace(char) || char == '\u{feff}'
-}
-
-/// What the rename field means: trimmed, runs collapsed to one space, empty means no custom
-/// title, at most 60 code points (never a sliced surrogate pair).
-#[wasm_bindgen]
-pub fn terminal_title_from_input_json(value: &str) -> Option<String> {
-    let mut collapsed = String::new();
-    let mut pending_space = false;
-    let mut seen_any = false;
-    for char in value.chars() {
-        if terminal_is_space(char) {
-            if seen_any {
-                pending_space = true;
-            }
-        } else {
-            if pending_space {
-                collapsed.push(' ');
-                pending_space = false;
-            }
-            collapsed.push(char);
-            seen_any = true;
-        }
-    }
-    if collapsed.is_empty() {
-        None
-    } else {
-        Some(collapsed.chars().take(60).collect())
-    }
-}
-
-/// Which tabs a rename lands on: per-tab match flags for the key, applied by the seam to its
-/// own tab objects so untouched tabs keep their identity.
-#[wasm_bindgen]
-pub fn terminal_rename_decision_json(tabs_json: &str, key: &str) -> String {
-    let tabs: Vec<Value> = match serde_json::from_str::<Value>(tabs_json) {
-        Ok(Value::Array(values)) => values,
-        _ => Vec::new(),
-    };
-    let flags: Vec<Value> = tabs
-        .iter()
-        .map(|tab| json!(tab.get("key").and_then(Value::as_str) == Some(key)))
-        .collect();
-    to_json_string(&Value::Array(flags))
-}
-
 // ── Typed-text decision (the pure decision of terminalInput.ts) ──────────────────────────────
 //
 // What a person typed in one `terminal.write`: xterm sends focus reports and cursor/function
@@ -8498,61 +8346,187 @@ pub fn run_limit_detail_json(state: &str) -> String {
     parts.join(" ")
 }
 
-// ── Ops clock decisions (the pure decisions of opsTime.ts) ───────────────────────────────────
+// ── Terminal write batcher decisions (the pure rulings of terminalWriteBatcher.ts) ──────────
 //
-// The one O1 clock. A time is never printed bare: it always names its zone, `UTC` when the
-// machine runs in UTC and `local` otherwise. The local readings themselves — the hour/minute/
-// second components and the zone offset, DST edges included — are platform facts only the
-// page's `Date` can give, so the seam hands them over and this code decides the label and
-// spells the padded `HH:MM:SS` exactly as the old string concatenation did.
+// The batcher sends terminal input as one MCP call without letting a slow link stack
+// keystrokes behind it: the first chunk goes out at once (no timer — it bought latency, not
+// merges), and anything typed while it is on the wire is accumulated and sent as one call
+// when it lands. The buffer, the in-flight promise and the timers-that-are-not-there stay
+// in the shell; the two rulings over its flags — start the next write or note that one is
+// owed, never two at once, and kick again after a drain when more arrived — are decided here.
 
-/// The zone a `getTimezoneOffset()` reading names: exactly 0 only when local time IS UTC.
-fn ops_zone_label(offset_minutes: f64) -> &'static str {
-    if offset_minutes == 0.0 {
-        "UTC"
+/// The kick ruling from the flags the pump already holds: a write on the wire means this one
+/// is owed (`pending`); nothing buffered means nothing to do (`idle`); otherwise the buffered
+/// text starts now and no further write is owed (`start`).
+#[wasm_bindgen]
+pub fn terminal_batcher_kick_json(has_buffered: bool, in_flight: bool) -> String {
+    if in_flight {
+        "pending".to_string()
+    } else if !has_buffered {
+        "idle".to_string()
     } else {
-        "local"
+        "start".to_string()
     }
 }
 
-/// One clock component, zero-padded to two characters the way `padStart(2, "0")` spelled the
-/// JS number (an invalid Date's NaN components stay "NaN").
-fn ops_pad2(value: f64) -> String {
-    let spelled = js_number_string(value);
-    if spelled.chars().count() < 2 {
-        format!("0{spelled}")
-    } else {
-        spelled
-    }
+/// After a drain completes, kick again exactly when a flush was asked for during the flight
+/// or more text arrived behind it.
+#[wasm_bindgen]
+pub fn terminal_batcher_after_drain_json(pending: bool, has_buffered: bool) -> bool {
+    pending || has_buffered
 }
 
-/// Which zone an offset reading names.
-#[wasm_bindgen]
-pub fn ops_zone_json(offset_minutes: f64) -> String {
-    ops_zone_label(offset_minutes).to_string()
-}
+// ── Terminal pump pure helpers (terminalStream/Output/Transcript) ────────────────────────────
+//
+// The three pump modules keep their stateful bodies in the shell — EventSource wiring, the
+// per-frame queue, the async read-and-retry — and hand over only their pure decisions: the
+// stream route with its replay offset, the write slicing that never halves a surrogate pair,
+// the two refusal-sentence readings, and the transcript file's fixed assembly. Encoding
+// spellings and the export timestamp stay the seam's, as with the surface links.
 
-/// The local clock reading with its zone named, from the components and offset the seam read.
+/// The route the console serves, with the session encoded into its two path segments and the
+/// replay offset floored and clamped at zero the way `Math.max`/`Math.floor` spelled it.
 #[wasm_bindgen]
-pub fn ops_clock_json(hours: f64, minutes: f64, seconds: f64, offset_minutes: f64) -> String {
+pub fn terminal_stream_path_json(
+    device_id: &str,
+    session_id: &str,
+    encoded_device: Option<String>,
+    encoded_session: Option<String>,
+    from: f64,
+) -> String {
+    let start = ops_js_max(0.0, from.floor());
     format!(
-        "{}:{}:{} {}",
-        ops_pad2(hours),
-        ops_pad2(minutes),
-        ops_pad2(seconds),
-        ops_zone_label(offset_minutes)
+        "/terminal/{}/{}/stream?from={}",
+        encoded_device.as_deref().unwrap_or(device_id),
+        encoded_session.as_deref().unwrap_or(session_id),
+        js_number_string(start),
     )
 }
 
-/// A lease is a duration, not a timestamp: whole seconds read as `30 s`, anything else as
-/// milliseconds, with JS number spelling on both sides.
+/// Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
+/// when it would halve a surrogate pair. A non-positive size hands the text back whole, as
+/// before. Sizes are the write-slice budget (or tests' small integers): the old loop could
+/// not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
+/// would-be slice advances one unit instead of hanging — unreachable under that contract.
 #[wasm_bindgen]
-pub fn ops_lease_text_json(ms: f64) -> String {
-    if ms > 0.0 && ms % 1000.0 == 0.0 {
-        format!("{} s", js_number_string(ms / 1000.0))
-    } else {
-        format!("{} ms", js_number_string(ms))
+pub fn terminal_split_slices_json(text: &str, size: f64) -> String {
+    if !(size > 0.0) {
+        return to_json_string(&json!([text]));
     }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let total = units.len() as f64;
+    let mut slices: Vec<Value> = Vec::new();
+    let mut start: usize = 0;
+    while (start as f64) < total {
+        let end_float = (start as f64 + size).min(total);
+        let mut end = end_float.trunc() as usize;
+        if end < units.len() && end > start && (0xdc00..=0xdfff).contains(&units[end]) {
+            end -= 1;
+        }
+        if end == start {
+            end = start + 1;
+        }
+        slices.push(Value::String(String::from_utf16_lossy(&units[start..end])));
+        start = end;
+    }
+    to_json_string(&Value::Array(slices))
+}
+
+/// The ASCII digits at `bytes[index..]`, as (their end index, their text), when there is at
+/// least one — JS `\d` is ASCII only.
+fn terminal_digit_run(bytes: &[u8], index: usize) -> Option<(usize, &str)> {
+    let mut end = index;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == index {
+        return None;
+    }
+    std::str::from_utf8(&bytes[index..end])
+        .ok()
+        .map(|digits| (end, digits))
+}
+
+/// The start of the retained output when the sentence is the device's too-old refusal, else
+/// null: the first leftmost match of the fixed refusal wording, its number read as JS read it.
+#[wasm_bindgen]
+pub fn terminal_earliest_cursor_json(sentence: &str) -> Option<f64> {
+    let bytes = sentence.as_bytes();
+    let lead = b"the cursor ";
+    let middle = b" is older than the retained output, which starts at ";
+    let mut search = 0;
+    while search + lead.len() <= bytes.len() {
+        let Some(at) = find_bytes(&bytes[search..], lead) else {
+            return None;
+        };
+        let lead_end = search + at + lead.len();
+        if let Some((digits_end, _)) = terminal_digit_run(bytes, lead_end) {
+            if bytes[digits_end..].starts_with(middle) {
+                if let Some((_, digits)) = terminal_digit_run(bytes, digits_end + middle.len()) {
+                    return digits.parse::<f64>().ok();
+                }
+            }
+        }
+        search += at + 1;
+    }
+    None
+}
+
+/// The session's end when the sentence is the device's past-the-end refusal, else null.
+#[wasm_bindgen]
+pub fn terminal_end_cursor_json(sentence: &str) -> Option<f64> {
+    let bytes = sentence.as_bytes();
+    let lead = b"past the session's end (";
+    let mut search = 0;
+    while search + lead.len() <= bytes.len() {
+        let Some(at) = find_bytes(&bytes[search..], lead) else {
+            return None;
+        };
+        let lead_end = search + at + lead.len();
+        if let Some((digits_end, digits)) = terminal_digit_run(bytes, lead_end) {
+            if bytes.get(digits_end) == Some(&b')') {
+                return digits.parse::<f64>().ok();
+            }
+        }
+        search += at + 1;
+    }
+    None
+}
+
+/// Find a byte needle (all needles here are ASCII, so UTF-8 content cannot false-match).
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// The transcript as one file: what was read, from where, and what the ring no longer has.
+/// The export timestamp arrives already spelled by the seam's `Date`; the retained size is
+/// handed over as the MiB figure the shell computed from its own constant.
+#[wasm_bindgen]
+pub fn terminal_transcript_file_json(
+    text: &str,
+    session: &str,
+    exported_iso: &str,
+    from: f64,
+    to: f64,
+    dropped: f64,
+    retained_mib: f64,
+) -> String {
+    let dropped_line = if dropped == 0.0 {
+        "dropped: none — the whole session is retained".to_string()
+    } else {
+        format!(
+            "dropped: {} bytes — older output is no longer retained and cannot be recovered",
+            js_number_string(dropped)
+        )
+    };
+    format!(
+        "Summrise terminal transcript\nsession: {session}\nexported: {exported_iso}\nrange: bytes {}..{} of this session's output\nretained: the machine keeps the newest {} MiB of a session's output\n{dropped_line}\n---\n{text}",
+        js_number_string(from),
+        js_number_string(to),
+        js_number_string(retained_mib),
+    )
 }
 
 #[cfg(test)]
@@ -9023,7 +8997,10 @@ mod tests {
         );
         // Exactly the floor is a recovery; one millisecond under it is a blip.
         assert_eq!(
-            recovery(json!({ "last_outage": { "away_ms": RECOVERY_FLOOR_MS, "back_at_ms": back_at } }), None),
+            recovery(
+                json!({ "last_outage": { "away_ms": RECOVERY_FLOOR_MS, "back_at_ms": back_at } }),
+                None
+            ),
             json!({ "kind": "outage", "title_ms": back_at, "source": "console", "away_ms": RECOVERY_FLOOR_MS })
         );
         assert_eq!(
@@ -9059,7 +9036,10 @@ mod tests {
             json!("outage")
         );
         assert_eq!(
-            recovery(json!({ "last_outage": { "away_ms": away, "back_at_ms": back_at } }), None)["kind"],
+            recovery(
+                json!({ "last_outage": { "away_ms": away, "back_at_ms": back_at } }),
+                None
+            )["kind"],
             json!("outage")
         );
     }
@@ -9070,22 +9050,34 @@ mod tests {
         assert_eq!(recovery(json!({}), None), Value::Null);
         // A blip is not a recovery.
         assert_eq!(
-            recovery(json!({ "last_outage": { "away_ms": 2_000.0, "back_at_ms": 1_790_700_000_000.0 } }), None),
+            recovery(
+                json!({ "last_outage": { "away_ms": 2_000.0, "back_at_ms": 1_790_700_000_000.0 } }),
+                None
+            ),
             Value::Null
         );
         // An unusable moment (the page's NaN becomes null across JSON).
         assert_eq!(
-            recovery(json!({ "last_outage": { "away_ms": 41.0 * MINUTE, "back_at_ms": null } }), None),
+            recovery(
+                json!({ "last_outage": { "away_ms": 41.0 * MINUTE, "back_at_ms": null } }),
+                None
+            ),
             Value::Null
         );
         // A non-positive duration falls through to the journal, which has none here.
         assert_eq!(
-            recovery(json!({ "last_outage": { "away_ms": -1_000.0, "back_at_ms": 1_790_700_000_000.0 } }), None),
+            recovery(
+                json!({ "last_outage": { "away_ms": -1_000.0, "back_at_ms": 1_790_700_000_000.0 } }),
+                None
+            ),
             Value::Null
         );
         // A string is not a number the old code accepted.
         assert_eq!(
-            recovery(json!({ "last_outage": { "away_ms": "2460000", "back_at_ms": 1_790_700_000_000.0 } }), None),
+            recovery(
+                json!({ "last_outage": { "away_ms": "2460000", "back_at_ms": 1_790_700_000_000.0 } }),
+                None
+            ),
             Value::Null
         );
     }
@@ -9160,8 +9152,17 @@ mod tests {
 
     #[test]
     fn recovery_requires_a_frame_uptime_and_journal() {
-        assert_eq!(recovery(json!({ "host": { "restarts": cph()["host"]["restarts"] } }), None), Value::Null);
-        assert_eq!(recovery(json!({ "host": { "uptime_s": 5 } }), None), Value::Null);
+        assert_eq!(
+            recovery(
+                json!({ "host": { "restarts": cph()["host"]["restarts"] } }),
+                None
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            recovery(json!({ "host": { "uptime_s": 5 } }), None),
+            Value::Null
+        );
         assert_eq!(recovery(json!({ "host": null }), None), Value::Null);
         // A negative uptime is not a machine uptime.
         assert_eq!(
@@ -9251,7 +9252,13 @@ mod tests {
         // A caller-less line is proven by a token, or by the machine's loopback door (round 13).
         assert!(client_call(None, true, None, Some("mcp"), None));
         assert!(!client_call(None, false, None, Some("mcp"), None));
-        assert!(client_call(None, false, None, Some("mcp"), Some("loopback")));
+        assert!(client_call(
+            None,
+            false,
+            None,
+            Some("mcp"),
+            Some("loopback")
+        ));
         assert!(!client_call(None, false, None, Some("mcp"), Some("panel")));
         // A boundary and a failed poll are in no bucket, whatever else they say.
         assert!(!client_call(
@@ -9407,7 +9414,10 @@ mod tests {
             join_kind_value(&json!({ "unknown": true, "journal": true }), "a"),
             "unknown"
         );
-        assert_eq!(join_kind_value(&json!({ "journal": false }), "a"), "unknown");
+        assert_eq!(
+            join_kind_value(&json!({ "journal": false }), "a"),
+            "unknown"
+        );
         assert_eq!(
             join_kind_value(&json!({ "journal": true, "joined": ["a"] }), "a"),
             "one"
@@ -9417,12 +9427,18 @@ mod tests {
             "console"
         );
         assert_eq!(
-            join_kind_value(&json!({ "journal": true, "missing": ["a"], "bounded": true }), "a"),
+            join_kind_value(
+                &json!({ "journal": true, "missing": ["a"], "bounded": true }),
+                "a"
+            ),
             "unknown"
         );
         // Presence is proof wherever the scan met it; only the negative is weakened by the bound.
         assert_eq!(
-            join_kind_value(&json!({ "journal": true, "joined": ["a"], "bounded": true }), "a"),
+            join_kind_value(
+                &json!({ "journal": true, "joined": ["a"], "bounded": true }),
+                "a"
+            ),
             "one"
         );
         assert_eq!(join_kind_value(&json!({ "journal": true }), "a"), "unknown");
@@ -9603,9 +9619,11 @@ mod tests {
     fn update_story_never_attaches_an_answer_to_a_start_it_predates() {
         let start = json!({ "verdict": { "detail": "started 0.3.277" } });
         let mut predating = start.clone();
-        predating["last_update"] =
-            json!({ "to": "0.3.273", "outcome": "applied", "at_ms": UPDATE_START - 30.0 * 60_000.0 });
-        assert_eq!(started(predating, update_context())["text"], json!("started 2h ago"));
+        predating["last_update"] = json!({ "to": "0.3.273", "outcome": "applied", "at_ms": UPDATE_START - 30.0 * 60_000.0 });
+        assert_eq!(
+            started(predating, update_context())["text"],
+            json!("started 2h ago")
+        );
 
         let mut inside = start.clone();
         inside["last_update"] =
@@ -9617,15 +9635,22 @@ mod tests {
 
         // The apply that IS the start is one moment, said once.
         let mut the_start = start.clone();
-        the_start["last_update"] = json!({ "to": "0.3.277", "outcome": "applied", "at_ms": UPDATE_START });
-        assert_eq!(started(the_start, update_context())["text"], json!("started 2h ago"));
+        the_start["last_update"] =
+            json!({ "to": "0.3.277", "outcome": "applied", "at_ms": UPDATE_START });
+        assert_eq!(
+            started(the_start, update_context())["text"],
+            json!("started 2h ago")
+        );
 
         // Without the start's moment the console cannot prove the answer belongs to it.
         let mut unclear = start.clone();
         unclear["last_update"] =
             json!({ "to": "0.3.277", "outcome": "applied", "at_ms": UPDATE_NOW - 12.0 * 60_000.0 });
         assert_eq!(
-            started(unclear, json!({ "startedAtMs": null, "shownVersion": "0.3.277", "nowMs": UPDATE_NOW })),
+            started(
+                unclear,
+                json!({ "startedAtMs": null, "shownVersion": "0.3.277", "nowMs": UPDATE_NOW })
+            ),
             Value::Null
         );
     }
@@ -9738,13 +9763,21 @@ mod tests {
     #[test]
     fn process_start_is_the_newest_journal_entry_or_nothing() {
         assert_eq!(
-            process_start_value(&json!({ "host": { "restarts": [{ "at_ms": 5.0 }, { "at_ms": 1.0 }] } })),
+            process_start_value(
+                &json!({ "host": { "restarts": [{ "at_ms": 5.0 }, { "at_ms": 1.0 }] } })
+            ),
             Some(5.0)
         );
-        assert_eq!(process_start_value(&json!({ "host": { "restarts": [] } })), None);
+        assert_eq!(
+            process_start_value(&json!({ "host": { "restarts": [] } })),
+            None
+        );
         assert_eq!(process_start_value(&json!({ "host": null })), None);
         // A non-positive or unreadable moment is not a start.
-        assert_eq!(process_start_value(&json!({ "host": { "restarts": [{ "at_ms": 0.0 }] } })), None);
+        assert_eq!(
+            process_start_value(&json!({ "host": { "restarts": [{ "at_ms": 0.0 }] } })),
+            None
+        );
         assert_eq!(
             process_start_value(&json!({ "host": { "restarts": [{ "at_ms": "5" }] } })),
             None
@@ -9815,7 +9848,10 @@ mod tests {
         let short: Vec<Value> = (0..999)
             .map(|index| audit_line((1000 - index) as f64, "files.read", 200.0))
             .collect();
-        assert_eq!(merge_activity_window(&short, &[], 1000)["atLimit"], json!(false));
+        assert_eq!(
+            merge_activity_window(&short, &[], 1000)["atLimit"],
+            json!(false)
+        );
 
         // A duplicate collapses before the cap: the request still filled the window.
         let mut duplicated = fetched.clone();
@@ -9866,7 +9902,6 @@ mod tests {
         assert_eq!(window["atLimit"], json!(false));
         assert_eq!(window["fetched"], json!(0));
     }
-
 
     // ── The service namespace ────────────────────────────────────────────────────────────────
     //
@@ -10002,10 +10037,7 @@ mod tests {
         assert_eq!(service_door_refusal_json("mcp", "device"), "null");
         assert_eq!(service_name_of_json("mcp://A"), "null");
         assert_eq!(service_format_uri("mcp", "terminal"), "mcp://terminal");
-        assert_eq!(
-            service_uri_sentence("not json", "device"),
-            ""
-        );
+        assert_eq!(service_uri_sentence("not json", "device"), "");
     }
 
     // ── The fleet's rows ────────────────────────────────────────────────────────────────────
@@ -10015,8 +10047,12 @@ mod tests {
 
     fn fleet_console(ts_ms: f64, device_id: &str, tool: &str, trace: Option<&str>) -> Value {
         match trace {
-            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace }),
-            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200 }),
+            Some(trace) => {
+                json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace })
+            }
+            None => {
+                json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200 })
+            }
         }
     }
 
@@ -10028,8 +10064,12 @@ mod tests {
         seq: Option<f64>,
     ) -> Value {
         let mut row = match trace {
-            Some(trace) => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace, "door": "panel" }),
-            None => json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "door": "panel" }),
+            Some(trace) => {
+                json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "trace": trace, "door": "panel" })
+            }
+            None => {
+                json!({ "ts_ms": ts_ms, "kind": "mcp", "device_id": device_id, "tool": tool, "status": 200, "door": "panel" })
+            }
         };
         if let Some(seq) = seq {
             row["machine_seq"] = json!(seq);
@@ -10041,11 +10081,23 @@ mod tests {
     fn fleet_contribution_names_the_machine_and_joins_by_trace() {
         // The console's row wins the same traced call.
         let console = vec![fleet_console(2_000.0, "A", "files.read", Some("t-1"))];
-        let rows = vec![fleet_machine(2_000.0, "A", "files.read", Some("t-1"), Some(4.0))];
+        let rows = vec![fleet_machine(
+            2_000.0,
+            "A",
+            "files.read",
+            Some("t-1"),
+            Some(4.0),
+        )];
         assert!(fleet_contribution(&console, &rows).is_empty());
 
         // A call only the machine holds is contributed.
-        let rows = vec![fleet_machine(1_500.0, "A", "screen.capture", Some("t-2"), Some(5.0))];
+        let rows = vec![fleet_machine(
+            1_500.0,
+            "A",
+            "screen.capture",
+            Some("t-2"),
+            Some(5.0),
+        )];
         assert_eq!(fleet_contribution(&console, &rows), rows);
 
         // Two machines' untraced rows on one clock are not one call: the key names the machine.
@@ -11608,7 +11660,10 @@ mod tests {
         let empty_failed = api_decision(500.0, false, "Server Error", "");
         assert_eq!(empty_failed["code"], json!("Server Error"));
         // A 200 with a JSON body is ok; the shell parses `T` itself.
-        assert_eq!(api_decision(200.0, true, "OK", r#"{"a":1}"#)["kind"], json!("ok"));
+        assert_eq!(
+            api_decision(200.0, true, "OK", r#"{"a":1}"#)["kind"],
+            json!("ok")
+        );
         // A non-2xx answer extracts the console's code and additive sentence.
         let refused = api_decision(
             403.0,
@@ -11635,19 +11690,35 @@ mod tests {
 
     #[test]
     fn api_audit_day_guard_requires_a_numeric_client_calls() {
-        let guard = |body: &str| serde_json::from_str::<Value>(&api_audit_day_guard_json(body)).unwrap();
+        let guard =
+            |body: &str| serde_json::from_str::<Value>(&api_audit_day_guard_json(body)).unwrap();
         assert_eq!(guard(r#"{"client_calls":0}"#)["ok"], json!(true));
         assert_eq!(guard(r#"{"client_calls":12}"#)["ok"], json!(true));
-        for body in ["null", "[]", "5", r#""x""#, r#"{}"#, r#"{"client_calls":"12"}"#, r#"{"client_calls":null}"#] {
+        for body in [
+            "null",
+            "[]",
+            "5",
+            r#""x""#,
+            r#"{}"#,
+            r#"{"client_calls":"12"}"#,
+            r#"{"client_calls":null}"#,
+        ] {
             let answer = guard(body);
             assert_eq!(answer["ok"], json!(false), "body={body}");
-            assert_eq!(answer["reason"], json!("the day's answer carried no counts"), "body={body}");
+            assert_eq!(
+                answer["reason"],
+                json!("the day's answer carried no counts"),
+                "body={body}"
+            );
         }
     }
 
     #[test]
     fn api_audit_export_error_splits_json_from_the_status_text() {
-        let split = |body: &str| serde_json::from_str::<Value>(&api_audit_export_error_json("Payload Too Large", body)).unwrap();
+        let split = |body: &str| {
+            serde_json::from_str::<Value>(&api_audit_export_error_json("Payload Too Large", body))
+                .unwrap()
+        };
         let json_refusal = split(r#"{"error":"too_big","message":"the window is too large"}"#);
         assert_eq!(json_refusal["code"], json!("too_big"));
         assert_eq!(json_refusal["message"], json!("the window is too large"));
@@ -11672,13 +11743,22 @@ mod tests {
             "summrise-audit-2026-12-01.ndjson"
         );
         assert_eq!(api_audit_export_filename(""), "summrise-audit.ndjson");
-        assert_eq!(api_audit_export_filename("attachment"), "summrise-audit.ndjson");
-        assert_eq!(api_audit_export_filename(r#"filename="""#), "summrise-audit.ndjson");
+        assert_eq!(
+            api_audit_export_filename("attachment"),
+            "summrise-audit.ndjson"
+        );
+        assert_eq!(
+            api_audit_export_filename(r#"filename="""#),
+            "summrise-audit.ndjson"
+        );
         assert_eq!(
             api_audit_export_filename(r#"filename=""; filename="second.ndjson""#),
             "second.ndjson"
         );
-        assert_eq!(api_audit_export_filename(r#"filename="unterminated"#), "summrise-audit.ndjson");
+        assert_eq!(
+            api_audit_export_filename(r#"filename="unterminated"#),
+            "summrise-audit.ndjson"
+        );
         assert_eq!(
             api_audit_export_filename(r#"filename="first.ndjson"; filename="second.ndjson""#),
             "first.ndjson"
@@ -11689,23 +11769,36 @@ mod tests {
     fn principal_assertion_stale_only_when_an_expiry_is_known() {
         let skew = 300_000.0;
         assert!(!principal_assertion_stale(None, 1_000_000.0, skew));
-        assert!(!principal_assertion_stale(Some(1_000_000.0), 699_999.0, skew));
-        assert!(principal_assertion_stale(Some(1_000_000.0), 700_000.0, skew));
-        assert!(principal_assertion_stale(Some(1_000_000.0), 1_000_001.0, skew));
+        assert!(!principal_assertion_stale(
+            Some(1_000_000.0),
+            699_999.0,
+            skew
+        ));
+        assert!(principal_assertion_stale(
+            Some(1_000_000.0),
+            700_000.0,
+            skew
+        ));
+        assert!(principal_assertion_stale(
+            Some(1_000_000.0),
+            1_000_001.0,
+            skew
+        ));
     }
 
     #[test]
     fn principal_accept_assertion_keeps_the_order_of_the_chain() {
-        let accept = |ready: bool, holder: &str, envelope: Option<&str>, expires: Option<f64>, now: f64| {
-            serde_json::from_str::<Value>(&principal_accept_assertion_json(
-                ready,
-                holder,
-                envelope.map(str::to_string),
-                expires,
-                now,
-            ))
-            .expect("decision is JSON text")
-        };
+        let accept =
+            |ready: bool, holder: &str, envelope: Option<&str>, expires: Option<f64>, now: f64| {
+                serde_json::from_str::<Value>(&principal_accept_assertion_json(
+                    ready,
+                    holder,
+                    envelope.map(str::to_string),
+                    expires,
+                    now,
+                ))
+                .expect("decision is JSON text")
+            };
         let no_holder = accept(false, "aa", Some("aa"), Some(0.0), 1.0);
         assert_eq!(no_holder["kind"], json!("refused"));
         assert_eq!(no_holder["code"], json!("holder_mismatch"));
@@ -11726,10 +11819,15 @@ mod tests {
     #[test]
     fn principal_credential_gate_answers_each_state() {
         let gate = |kind: &str, present: bool, expires: Option<f64>, now: f64| {
-            serde_json::from_str::<Value>(&principal_credential_gate_json(kind, present, expires, now))
-                .expect("decision is JSON text")
+            serde_json::from_str::<Value>(&principal_credential_gate_json(
+                kind, present, expires, now,
+            ))
+            .expect("decision is JSON text")
         };
-        assert_eq!(gate("refused", false, None, 0.0)["kind"], json!("holder_refused"));
+        assert_eq!(
+            gate("refused", false, None, 0.0)["kind"],
+            json!("holder_refused")
+        );
         assert_eq!(gate("absent", false, None, 0.0)["kind"], json!("none"));
         let missing = gate("ready", false, None, 0.0);
         assert_eq!(missing["code"], json!("no_assertion"));
@@ -11737,7 +11835,10 @@ mod tests {
         let expired = gate("ready", true, Some(5.0), 5.0);
         assert_eq!(expired["code"], json!("assertion_expired"));
         assert_eq!(expired["clear"], json!(true));
-        assert_eq!(gate("ready", true, Some(5.0), 4.0)["kind"], json!("proceed"));
+        assert_eq!(
+            gate("ready", true, Some(5.0), 4.0)["kind"],
+            json!("proceed")
+        );
         // A present assertion with no expiry proceeds (`now >= undefined` is false).
         assert_eq!(gate("ready", true, None, 5.0)["kind"], json!("proceed"));
     }
@@ -11747,7 +11848,10 @@ mod tests {
         // The full unreserved set is untouched.
         assert_eq!(api_encode_component("AZaz09-_.!~*'()"), "AZaz09-_.!~*'()");
         // Reserved and structural characters are percent-encoded, uppercase hex.
-        assert_eq!(api_encode_component(" /?&=#[]@:+,;$"), "%20%2F%3F%26%3D%23%5B%5D%40%3A%2B%2C%3B%24");
+        assert_eq!(
+            api_encode_component(" /?&=#[]@:+,;$"),
+            "%20%2F%3F%26%3D%23%5B%5D%40%3A%2B%2C%3B%24"
+        );
         // Multi-byte scalars are their UTF-8 bytes, one %XX per byte.
         assert_eq!(api_encode_component("中"), "%E4%B8%AD");
         assert_eq!(api_encode_component("😀"), "%F0%9F%98%80");
@@ -11792,29 +11896,76 @@ mod tests {
         // The code names a missing run before the id is read.
         assert_eq!(state(r#"{"code":"no_such_run"}"#), "no_such_run");
         // `accepted` needs the strict boolean proof.
-        assert_eq!(state(r#"{"id":"r1","state":"accepted","accepted":true}"#), "accepted");
-        assert_eq!(state(r#"{"id":"r1","state":"accepted","accepted":"yes"}"#), "unknown");
+        assert_eq!(
+            state(r#"{"id":"r1","state":"accepted","accepted":true}"#),
+            "accepted"
+        );
+        assert_eq!(
+            state(r#"{"id":"r1","state":"accepted","accepted":"yes"}"#),
+            "unknown"
+        );
         assert_eq!(state(r#"{"id":"r1","state":"accepted"}"#), "unknown");
         assert_eq!(state(r#"{"id":"r1","state":"no_such_run"}"#), "no_such_run");
         // A window state is only readable with the whole shape.
         let window = r#""id":"r1","output":"","cursor":0,"next_cursor":null,"truncated":false,"pruned":false,"history_recorded":false"#;
-        assert_eq!(state(&format!(r#"{{{window},"state":"running","exit_code":null}}"#)), "running");
-        assert_eq!(state(&format!(r#"{{{window},"state":"unknown","exit_code":null}}"#)), "unknown");
-        assert_eq!(state(&format!(r#"{{{window},"state":"succeeded","exit_code":0}}"#)), "succeeded");
+        assert_eq!(
+            state(&format!(
+                r#"{{{window},"state":"running","exit_code":null}}"#
+            )),
+            "running"
+        );
+        assert_eq!(
+            state(&format!(
+                r#"{{{window},"state":"unknown","exit_code":null}}"#
+            )),
+            "unknown"
+        );
+        assert_eq!(
+            state(&format!(
+                r#"{{{window},"state":"succeeded","exit_code":0}}"#
+            )),
+            "succeeded"
+        );
         // A result state with no observed exit is not a result.
-        assert_eq!(state(&format!(r#"{{{window},"state":"succeeded","exit_code":null}}"#)), "unknown");
+        assert_eq!(
+            state(&format!(
+                r#"{{{window},"state":"succeeded","exit_code":null}}"#
+            )),
+            "unknown"
+        );
         // A missing exit is not an explicit null.
-        assert_eq!(state(&format!(r#"{{{window},"state":"failed"}}"#)), "unknown");
+        assert_eq!(
+            state(&format!(r#"{{{window},"state":"failed"}}"#)),
+            "unknown"
+        );
         // A negative or fractional cursor is not a page anyone can resume from.
         let negative = r#""id":"r1","output":"","cursor":-1,"next_cursor":null,"truncated":false,"pruned":false,"history_recorded":false"#;
-        assert_eq!(state(&format!(r#"{{{negative},"state":"running","exit_code":null}}"#)), "unknown");
+        assert_eq!(
+            state(&format!(
+                r#"{{{negative},"state":"running","exit_code":null}}"#
+            )),
+            "unknown"
+        );
         let fractional = r#""id":"r1","output":"","cursor":0.5,"next_cursor":null,"truncated":false,"pruned":false,"history_recorded":false"#;
-        assert_eq!(state(&format!(r#"{{{fractional},"state":"running","exit_code":null}}"#)), "unknown");
+        assert_eq!(
+            state(&format!(
+                r#"{{{fractional},"state":"running","exit_code":null}}"#
+            )),
+            "unknown"
+        );
         // A missing next_cursor is not an explicit null.
         let no_next = r#""id":"r1","output":"","cursor":0,"truncated":false,"pruned":false,"history_recorded":false"#;
-        assert_eq!(state(&format!(r#"{{{no_next},"state":"running","exit_code":null}}"#)), "unknown");
+        assert_eq!(
+            state(&format!(
+                r#"{{{no_next},"state":"running","exit_code":null}}"#
+            )),
+            "unknown"
+        );
         let next = r#""id":"r1","output":"","cursor":0,"next_cursor":5,"truncated":false,"pruned":false,"history_recorded":false"#;
-        assert_eq!(state(&format!(r#"{{{next},"state":"running","exit_code":null}}"#)), "running");
+        assert_eq!(
+            state(&format!(r#"{{{next},"state":"running","exit_code":null}}"#)),
+            "running"
+        );
         // An empty id is no id, and a bad state word is not coerced.
         assert_eq!(state(r#"{"id":"","state":"running"}"#), "unknown");
         assert_eq!(state(r#"{"id":"r1","state":"done"}"#), "unknown");
@@ -11843,7 +11994,10 @@ mod tests {
         assert_eq!(run_short_command("  a   b\t\n c  "), "a b c");
         assert_eq!(run_short_command(""), "");
         assert_eq!(run_short_command(&"x".repeat(110)), "x".repeat(110));
-        assert_eq!(run_short_command(&"x".repeat(111)), format!("{}…", "x".repeat(109)));
+        assert_eq!(
+            run_short_command(&"x".repeat(111)),
+            format!("{}…", "x".repeat(109))
+        );
         // 60 astral scalars are 120 units; the cut at 109 splits one, which the lossy read replaces.
         let astral = "😀".repeat(60);
         assert_eq!(run_short_command(&astral), format!("{}�…", "😀".repeat(54)));
@@ -11868,14 +12022,29 @@ mod tests {
         let chip = |text: &str| run_exit_chip_json(text);
         assert_eq!(sentence(r#"{"exit_code":0,"timed_out":false}"#), "exit 0");
         assert_eq!(sentence(r#"{"exit_code":7,"timed_out":false}"#), "exit 7");
-        assert_eq!(sentence(r#"{"exit_code":null,"timed_out":false}"#), "no exit status");
+        assert_eq!(
+            sentence(r#"{"exit_code":null,"timed_out":false}"#),
+            "no exit status"
+        );
         assert_eq!(sentence(r#"{"exit_code":0,"timed_out":true}"#), "timed out");
         // Truthiness, as the old `if (run.timed_out)` had it.
-        assert_eq!(sentence(r#"{"exit_code":0,"timed_out":"yes"}"#), "timed out");
+        assert_eq!(
+            sentence(r#"{"exit_code":0,"timed_out":"yes"}"#),
+            "timed out"
+        );
         assert_eq!(chip(r#"{"exit_code":0,"timed_out":false}"#), "chip chip-ok");
-        assert_eq!(chip(r#"{"exit_code":7,"timed_out":false}"#), "chip chip-bad");
-        assert_eq!(chip(r#"{"exit_code":null,"timed_out":false}"#), "chip chip-warn");
-        assert_eq!(chip(r#"{"exit_code":0,"timed_out":true}"#), "chip chip-warn");
+        assert_eq!(
+            chip(r#"{"exit_code":7,"timed_out":false}"#),
+            "chip chip-bad"
+        );
+        assert_eq!(
+            chip(r#"{"exit_code":null,"timed_out":false}"#),
+            "chip chip-warn"
+        );
+        assert_eq!(
+            chip(r#"{"exit_code":0,"timed_out":true}"#),
+            "chip chip-warn"
+        );
         // A missing exit is not an explicit null: neither proves anything, so it is a failure chip.
         assert_eq!(chip("{}"), "chip chip-bad");
     }
@@ -11937,7 +12106,10 @@ mod tests {
         assert_eq!(epoch_duration_text(Some(0.0)), None);
         assert_eq!(epoch_duration_text(Some(-5.0)), None);
         assert_eq!(epoch_duration_text(Some(f64::INFINITY)), None);
-        assert_eq!(epoch_duration_text(Some(1500.0)), Some(span_text_value(1500.0)));
+        assert_eq!(
+            epoch_duration_text(Some(1500.0)),
+            Some(span_text_value(1500.0))
+        );
     }
 
     #[test]
@@ -11972,7 +12144,10 @@ mod tests {
         assert_eq!(line(r#"{"epoch":12}"#), Some("#12".to_string()));
         assert_eq!(
             line(r#"{"epoch":12,"epoch_confirmed_at_ms":1000}"#),
-            Some(format!("#12 · confirmed {}", seen_ago_value(1000.0, 5000.0)))
+            Some(format!(
+                "#12 · confirmed {}",
+                seen_ago_value(1000.0, 5000.0)
+            ))
         );
         assert_eq!(line(r#"{}"#), None);
         assert_eq!(line(r#"{"epoch":null}"#), None);
@@ -12039,7 +12214,10 @@ mod tests {
         let parsed = targets(
             r#"{"targets":{"available":[{"id":"a","title":"T","url":"u"},{"id":""},{"id":7},{"title":"only"}],"current":"a"}}"#,
         );
-        assert_eq!(parsed["available"], json!([{"id":"a","title":"T","url":"u"}]));
+        assert_eq!(
+            parsed["available"],
+            json!([{"id":"a","title":"T","url":"u"}])
+        );
         assert_eq!(parsed["current"], json!("a"));
         // An empty current is not a current.
         let no_current = targets(r#"{"targets":{"available":[],"current":""}}"#);
@@ -12066,23 +12244,36 @@ mod tests {
             Some(json!({"code":"capability_refused","required":"ops:takeover"}))
         );
         // A required member is kept as a string even when empty; other shapes are dropped.
-        assert_eq!(error(r#"{"error":"x","required":""}"#), Some(json!({"code":"x","required":""})));
-        assert_eq!(error(r#"{"error":"x","required":5}"#), Some(json!({"code":"x"})));
+        assert_eq!(
+            error(r#"{"error":"x","required":""}"#),
+            Some(json!({"code":"x","required":""}))
+        );
+        assert_eq!(
+            error(r#"{"error":"x","required":5}"#),
+            Some(json!({"code":"x"}))
+        );
         assert_eq!(error(r#"{"error":""}"#), None);
         assert_eq!(error(r#"{"error":5}"#), None);
         assert_eq!(error("{}"), None);
 
         let control = |text: &str| {
-            frame_parse_control_json(text)
-                .map(|json| serde_json::from_str::<Value>(&json).unwrap())
+            frame_parse_control_json(text).map(|json| serde_json::from_str::<Value>(&json).unwrap())
         };
         assert_eq!(
-            control(r#"{"control":"target","applied":true,"target":"cdp-2","gen":43,"reason":"r"}"#),
+            control(
+                r#"{"control":"target","applied":true,"target":"cdp-2","gen":43,"reason":"r"}"#
+            ),
             Some(json!({"applied":true,"target":"cdp-2","gen":43,"reason":"r"}))
         );
         // `applied` is strictly true; a non-target control is not an ack.
-        assert_eq!(control(r#"{"control":"target"}"#), Some(json!({"applied":false})));
-        assert_eq!(control(r#"{"control":"target","applied":"yes"}"#), Some(json!({"applied":false})));
+        assert_eq!(
+            control(r#"{"control":"target"}"#),
+            Some(json!({"applied":false}))
+        );
+        assert_eq!(
+            control(r#"{"control":"target","applied":"yes"}"#),
+            Some(json!({"applied":false}))
+        );
         assert_eq!(control(r#"{"control":"other","applied":true}"#), None);
         assert_eq!(control("null"), None);
     }
@@ -12107,11 +12298,20 @@ mod tests {
             .collect();
         assert_eq!(names, ["files", "mystery", "plain", "terminal"]);
         assert_eq!(groups[0]["destructive"], json!(1));
-        assert_eq!(groups[0]["description"], json!("Read, write and create files."));
+        assert_eq!(
+            groups[0]["description"],
+            json!("Read, write and create files.")
+        );
         assert_eq!(groups[1]["plugin"], json!("mystery"));
-        assert_eq!(groups[1]["description"], json!("Tools from the mystery plugin."));
+        assert_eq!(
+            groups[1]["description"],
+            json!("Tools from the mystery plugin.")
+        );
         assert_eq!(groups[2]["description"], json!("Tools in plain."));
-        assert_eq!(groups[3]["description"], json!("Run commands in a real shell."));
+        assert_eq!(
+            groups[3]["description"],
+            json!("Run commands in a real shell.")
+        );
         // Members keep the order given.
         assert_eq!(groups[0]["tools"][0]["name"], json!("files.read"));
         // A dotted name with no capability groups by its first segment.
@@ -12120,7 +12320,8 @@ mod tests {
         assert_eq!(dotted[0]["name"], json!("runs"));
         // An empty source is not nullish: it is kept as the source string.
         let empty_source: Value =
-            serde_json::from_str(&capability_groups_json(r#"[{"name":"a.b","source":""}]"#)).unwrap();
+            serde_json::from_str(&capability_groups_json(r#"[{"name":"a.b","source":""}]"#))
+                .unwrap();
         assert_eq!(empty_source[0]["source"], json!(""));
         // `source: "plugin:"` names an empty plugin, which is falsy for the description.
         let empty_plugin: Value = serde_json::from_str(&capability_groups_json(
@@ -12168,10 +12369,7 @@ mod tests {
 
     #[test]
     fn session_activity_typed_text_uses_the_terminal_escape_core() {
-        assert_eq!(
-            typed("echo audit37\r"),
-            Some("echo audit37\r".to_string())
-        );
+        assert_eq!(typed("echo audit37\r"), Some("echo audit37\r".to_string()));
         assert_eq!(typed("\u{1b}[I"), None);
         assert_eq!(typed("\u{1b}[O"), None);
         assert_eq!(typed("ab\u{1b}[Icd\u{1b}[O"), Some("abcd".to_string()));
@@ -12184,10 +12382,7 @@ mod tests {
         assert_eq!(typed(" "), Some(" ".to_string()));
         // OSC closed by BEL or ST, and a bare ESC: the regex's own alternatives.
         assert_eq!(typed("\u{1b}]0;title\u{07}ls"), Some("ls".to_string()));
-        assert_eq!(
-            typed("\u{1b}]0;title\u{1b}\\ls"),
-            Some("ls".to_string())
-        );
+        assert_eq!(typed("\u{1b}]0;title\u{1b}\\ls"), Some("ls".to_string()));
         assert_eq!(typed("x\u{1b}"), Some("x".to_string()));
     }
 
@@ -12633,7 +12828,12 @@ mod tests {
         );
     }
 
-    fn token_words(entry_json: &str, machines_json: &str, current: Option<&str>, shorts_json: &str) -> Value {
+    fn token_words(
+        entry_json: &str,
+        machines_json: &str,
+        current: Option<&str>,
+        shorts_json: &str,
+    ) -> Value {
         serde_json::from_str(&token_scope_label_json(
             entry_json,
             machines_json,
@@ -12646,13 +12846,31 @@ mod tests {
     #[test]
     fn token_scope_reads_kind_then_shape_then_unknown() {
         // The written kind wins over a contradicting scope shape.
-        assert_eq!(token_scope_json(r#"{"kind":"fleet","device_id":"d1"}"#), "fleet");
-        assert_eq!(token_scope_json(r#"{"kind":"device","device_id":""}"#), "device");
+        assert_eq!(
+            token_scope_json(r#"{"kind":"fleet","device_id":"d1"}"#),
+            "fleet"
+        );
+        assert_eq!(
+            token_scope_json(r#"{"kind":"device","device_id":""}"#),
+            "device"
+        );
         // Otherwise the shape: recorded ids are the fleet scope, a device_id the single machine.
-        assert_eq!(token_scope_json(r#"{"device_id":"","device_ids":["d1"]}"#), "fleet");
-        assert_eq!(token_scope_json(r#"{"device_id":"d1","device_ids":[]}"#), "device");
-        assert_eq!(token_scope_json(r#"{"device_ids":["d1"],"device_id":"d1"}"#), "fleet");
-        assert_eq!(token_scope_json(r#"{"kind":"other","device_id":"d1"}"#), "device");
+        assert_eq!(
+            token_scope_json(r#"{"device_id":"","device_ids":["d1"]}"#),
+            "fleet"
+        );
+        assert_eq!(
+            token_scope_json(r#"{"device_id":"d1","device_ids":[]}"#),
+            "device"
+        );
+        assert_eq!(
+            token_scope_json(r#"{"device_ids":["d1"],"device_id":"d1"}"#),
+            "fleet"
+        );
+        assert_eq!(
+            token_scope_json(r#"{"kind":"other","device_id":"d1"}"#),
+            "device"
+        );
         // Neither fact proven is unknown, never a guessed door.
         assert_eq!(token_scope_json(r#"{"device_id":""}"#), "unknown");
         assert_eq!(token_scope_json(r#"{}"#), "unknown");
@@ -12699,9 +12917,17 @@ mod tests {
             fleet["title"],
             json!("This token is accepted at /mcp/all. Covers 5 machines: workshop, attic, d3, d4, d5. It reaches only the machines recorded on it; a machine enrolled after it was minted is not covered.")
         );
-        let one = token_words(r#"{"device_id":"","device_ids":["d1"]}"#, machines, None, shorts);
+        let one = token_words(
+            r#"{"device_id":"","device_ids":["d1"]}"#,
+            machines,
+            None,
+            shorts,
+        );
         assert_eq!(one["label"], json!("workshop"));
-        assert!(one["title"].as_str().unwrap().contains("Covers 1 machine: workshop."));
+        assert!(one["title"]
+            .as_str()
+            .unwrap()
+            .contains("Covers 1 machine: workshop."));
         // No recorded machines is said plainly, and the title still carries the rule.
         let none = token_words(r#"{"kind":"fleet","device_id":""}"#, machines, None, shorts);
         assert_eq!(none["label"], json!("no machines recorded"));
@@ -12713,7 +12939,12 @@ mod tests {
         let unknown = token_words(r#"{"device_id":""}"#, machines, None, shorts);
         assert_eq!(unknown["door"], json!("unknown · endpoint not recorded"));
         assert_eq!(unknown["label"], json!("scope not recorded"));
-        let nameless = token_words(r#"{"kind":"device","device_id":""}"#, machines, None, shorts);
+        let nameless = token_words(
+            r#"{"kind":"device","device_id":""}"#,
+            machines,
+            None,
+            shorts,
+        );
         assert_eq!(nameless["door"], json!("device · endpoint not recorded"));
         assert_eq!(nameless["label"], json!("machine not recorded"));
     }
@@ -12852,13 +13083,19 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             ))
             .unwrap()
         };
-        assert_eq!(preset("hour"), json!({"from": -3_590_000.0, "to": 10_000.0}));
+        assert_eq!(
+            preset("hour"),
+            json!({"from": -3_590_000.0, "to": 10_000.0})
+        );
         assert_eq!(preset("today"), json!({"from": 4_000.0, "to": 10_000.0}));
         assert_eq!(
             preset("yesterday"),
             json!({"from": -82_400_000.0, "to": 4_000.0})
         );
-        assert_eq!(preset("week"), json!({"from": -604_790_000.0, "to": 10_000.0}));
+        assert_eq!(
+            preset("week"),
+            json!({"from": -604_790_000.0, "to": 10_000.0})
+        );
         assert_eq!(preset("bogus"), Value::Null);
     }
 
@@ -12875,7 +13112,9 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         // A line with no finite moment — text, null, absent, or non-finite in JSON's spelling
         // of it — is not evidence for either end.
         assert_eq!(
-            audit_span(r#"[{"ts_ms":30},{"ts_ms":null},{"ts_ms":"10"},{"other":1},{"ts_ms":10.5}]"#),
+            audit_span(
+                r#"[{"ts_ms":30},{"ts_ms":null},{"ts_ms":"10"},{"other":1},{"ts_ms":10.5}]"#
+            ),
             Some(json!({ "oldest_ts_ms": 10.5, "newest_ts_ms": 30.0 }))
         );
         assert_eq!(audit_span("[]"), None);
@@ -12910,18 +13149,29 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             sentence(source, r#"{"oldest_ts_ms":10,"newest_ts_ms":10}"#, moments).as_deref(),
             Some("Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once, older lines start 2026-11-02 03:10. This window: 2026-11-05 16:30.")
         );
-        let tight_moments = r#"{"window_oldest":[2026,10,5,16,30,5],"window_newest":[2026,10,5,16,30,7]}"#;
+        let tight_moments =
+            r#"{"window_oldest":[2026,10,5,16,30,5],"window_newest":[2026,10,5,16,30,7]}"#;
         assert_eq!(
             sentence(r#"{"file":"audit.jsonl","bytes":0}"#, r#"{"oldest_ts_ms":10,"newest_ts_ms":11}"#, tight_moments).as_deref(),
             Some("Reading audit.jsonl — 0 B. This window: 2026-11-05 16:30:05 → 2026-11-05 16:30:07.")
         );
         // No predecessor, or one whose first line could not be read, says no more than it can.
         assert_eq!(
-            sentence(r#"{"file":"audit.jsonl","bytes":8808038,"oldest_ts_ms":1}"#, "null", moments).as_deref(),
+            sentence(
+                r#"{"file":"audit.jsonl","bytes":8808038,"oldest_ts_ms":1}"#,
+                "null",
+                moments
+            )
+            .as_deref(),
             Some("Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12.")
         );
         assert_eq!(
-            sentence(r#"{"file":"audit.jsonl","bytes":8808038,"oldest_ts_ms":1,"rotated":{}}"#, "null", moments).as_deref(),
+            sentence(
+                r#"{"file":"audit.jsonl","bytes":8808038,"oldest_ts_ms":1,"rotated":{}}"#,
+                "null",
+                moments
+            )
+            .as_deref(),
             Some("Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once.")
         );
         // A reversed or unproven window states the file alone.
@@ -12966,9 +13216,18 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
     fn session_list_args_names_only_a_safe_revision() {
         assert_eq!(session_args("null"), json!({}));
         assert_eq!(session_args(r#"{"items":[]}"#), json!({}));
-        assert_eq!(session_args(r#"{"rev":42,"items":[]}"#), json!({ "sinceRev": 42 }));
-        assert_eq!(session_args(r#"{"rev":0,"items":[]}"#), json!({ "sinceRev": 0 }));
-        assert_eq!(session_args(r#"{"rev":-7,"items":[]}"#), json!({ "sinceRev": -7 }));
+        assert_eq!(
+            session_args(r#"{"rev":42,"items":[]}"#),
+            json!({ "sinceRev": 42 })
+        );
+        assert_eq!(
+            session_args(r#"{"rev":0,"items":[]}"#),
+            json!({ "sinceRev": 0 })
+        );
+        assert_eq!(
+            session_args(r#"{"rev":-7,"items":[]}"#),
+            json!({ "sinceRev": -7 })
+        );
         assert_eq!(
             session_args(r#"{"rev":9007199254740991,"items":[]}"#),
             json!({ "sinceRev": 9007199254740991_u64 })
@@ -12991,11 +13250,14 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         let delta = r#"{"rev":11,"items":[{"id":"b","started_at_ms":900},{"id":"d","started_at_ms":400}],"removed":["a"]}"#;
         let merged = session_merged(base, delta).unwrap();
         assert_eq!(merged["rev"], json!(11));
-        assert_eq!(merged["items"], json!([
-            {"id":"c","started_at_ms":300},
-            {"id":"b","started_at_ms":900},
-            {"id":"d","started_at_ms":400}
-        ]));
+        assert_eq!(
+            merged["items"],
+            json!([
+                {"id":"c","started_at_ms":300},
+                {"id":"b","started_at_ms":900},
+                {"id":"d","started_at_ms":400}
+            ])
+        );
         // An empty delta keeps the cached rows and takes the new revision.
         let kept = session_merged(base, r#"{"rev":12,"items":[],"removed":[]}"#).unwrap();
         assert_eq!(kept["rev"], json!(12));
@@ -13028,11 +13290,14 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             r#"{"rev":2,"items":[{"id":"n","v":1},{"id":"n","v":2}],"removed":[]}"#,
         )
         .unwrap();
-        assert_eq!(both_new["items"], json!([
-            {"id":"a","v":1},
-            {"id":"n","v":1},
-            {"id":"n","v":2}
-        ]));
+        assert_eq!(
+            both_new["items"],
+            json!([
+                {"id":"a","v":1},
+                {"id":"n","v":1},
+                {"id":"n","v":2}
+            ])
+        );
         // A cached id listed twice is walked twice, the update consumed by the first walk.
         let base_dup = r#"{"rev":1,"items":[{"id":"a","v":1},{"id":"a","v":9}]}"#;
         let walked = session_merged(base_dup, delta).unwrap();
@@ -13044,15 +13309,25 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         let base = r#"{"rev":10,"items":[]}"#;
         for (base_json, delta_json) in [
             (r#"{"items":[]}"#, r#"{"rev":11,"items":[],"removed":[]}"#),
-            (r#"{"rev":1.5,"items":[]}"#, r#"{"rev":11,"items":[],"removed":[]}"#),
-            (r#"{"rev":"10","items":[]}"#, r#"{"rev":11,"items":[],"removed":[]}"#),
+            (
+                r#"{"rev":1.5,"items":[]}"#,
+                r#"{"rev":11,"items":[],"removed":[]}"#,
+            ),
+            (
+                r#"{"rev":"10","items":[]}"#,
+                r#"{"rev":11,"items":[],"removed":[]}"#,
+            ),
             (base, r#"{"rev":9007199254740992,"items":[],"removed":[]}"#),
             (base, r#"{"rev":11,"items":{},"removed":[]}"#),
             (base, r#"{"rev":11,"items":[],"removed":"a"}"#),
             (base, r#"{"rev":11,"items":[]}"#),
             ("null", r#"{"rev":11,"items":[],"removed":[]}"#),
         ] {
-            assert_eq!(session_merged(base_json, delta_json), None, "{base_json} {delta_json}");
+            assert_eq!(
+                session_merged(base_json, delta_json),
+                None,
+                "{base_json} {delta_json}"
+            );
         }
     }
 
@@ -13060,14 +13335,21 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
     fn session_list_interpret_reads_full_delta_and_miss_answers() {
         let cache = r#"{"rev":10,"items":[{"id":"a"}]}"#;
         // A stale answer is a miss against the cache as it stood, rows or not.
-        for answer in [r#"{"stale":true,"rev":"10"}"#, r#"{"stale":true,"items":[{"id":"z"}]}"#] {
+        for answer in [
+            r#"{"stale":true,"rev":"10"}"#,
+            r#"{"stale":true,"items":[{"id":"z"}]}"#,
+        ] {
             let read = session_interpret(cache, answer);
             assert_eq!(read["refetch"], json!(true), "{answer}");
             assert_eq!(read["cache"], serde_json::from_str::<Value>(cache).unwrap());
         }
         // No rows of any shape is a miss; with no cache the miss cache is the empty list.
         for answer in ["42", r#""text""#, "null", r#"{"rev":11}"#] {
-            assert_eq!(session_interpret(cache, answer)["refetch"], json!(true), "{answer}");
+            assert_eq!(
+                session_interpret(cache, answer)["refetch"],
+                json!(true),
+                "{answer}"
+            );
             assert_eq!(
                 session_interpret("null", answer)["cache"],
                 json!({ "items": [] }),
@@ -13096,14 +13378,20 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(nocache["refetch"], json!(true));
         assert_eq!(nocache["cache"], json!({ "items": [] }));
         // A fractional-rev delta is still delta-shaped, so it misses rather than replacing.
-        let fractional_delta = session_interpret(cache, r#"{"rev":1.5,"items":[{"id":"b"}],"removed":[]}"#);
+        let fractional_delta =
+            session_interpret(cache, r#"{"rev":1.5,"items":[{"id":"b"}],"removed":[]}"#);
         assert_eq!(fractional_delta["refetch"], json!(true));
     }
 
     #[test]
     fn audit_csv_quotes_every_cell_and_keeps_the_columns() {
         let lines = r#"[{"ts_ms":1,"kind":"mcp","device_id":"device-1","token_id":"token-1","tool":"runs.exec","status":200,"detail":"run \"a,b\" exited 0"}]"#;
-        let csv = audit_csv_json(lines, r#"["2026-11-02T11:30:00.000Z"]"#, r#"["workshop"]"#, r#"["operator"]"#);
+        let csv = audit_csv_json(
+            lines,
+            r#"["2026-11-02T11:30:00.000Z"]"#,
+            r#"["workshop"]"#,
+            r#"["operator"]"#,
+        );
         assert_eq!(
             csv,
             "\"timestamp\",\"kind\",\"device\",\"device_id\",\"token\",\"token_id\",\"tool\",\"status\",\"detail\"\r\n\"2026-11-02T11:30:00.000Z\",\"mcp\",\"workshop\",\"device-1\",\"operator\",\"token-1\",\"runs.exec\",\"200\",\"run \"\"a,b\"\" exited 0\"\r\n"
@@ -13117,7 +13405,9 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         );
         assert_eq!(
             sparse.lines().nth(1),
-            Some("\"2026-11-02T11:30:00.000Z\",\"mcp\",\"\",\"\",\"\",\"\",\"\",\"undefined\",\"\"")
+            Some(
+                "\"2026-11-02T11:30:00.000Z\",\"mcp\",\"\",\"\",\"\",\"\",\"\",\"undefined\",\"\""
+            )
         );
         // A newline inside a field stays inside its quoted cell.
         let multiline = audit_csv_json(
@@ -13126,7 +13416,10 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             r#"[""]"#,
             r#"[""]"#,
         );
-        assert!(multiline.contains("\"one\ntwo,\"\"x\"\"\""), "{multiline:?}");
+        assert!(
+            multiline.contains("\"one\ntwo,\"\"x\"\"\""),
+            "{multiline:?}"
+        );
         // No lines is the header alone, still CRLF-terminated.
         assert_eq!(
             audit_csv_json("[]", "[]", "[]", "[]"),
@@ -13172,7 +13465,10 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(audit_jsonl_json(lines, texts), "one-a\none-b\ntwo\nthree\n");
         assert_eq!(audit_jsonl_json("[]", "[]"), "");
         // A missing text spells an empty line, as join spelled undefined.
-        assert_eq!(audit_jsonl_json(r#"[{"ts_ms":1},{"ts_ms":2}]"#, r#"["only"]"#), "only\n\n");
+        assert_eq!(
+            audit_jsonl_json(r#"[{"ts_ms":1},{"ts_ms":2}]"#, r#"["only"]"#),
+            "only\n\n"
+        );
     }
 
     fn fleet_facts(devices_json: &str, problems_json: &str) -> Value {
@@ -13264,11 +13560,19 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             "#device/machine"
         );
         assert_eq!(
-            hash(r#"{"page":"device","tab":"tools","tool":"files.read"}"#, Some("files.read"), None),
+            hash(
+                r#"{"page":"device","tab":"tools","tool":"files.read"}"#,
+                Some("files.read"),
+                None
+            ),
             "#device/tools/files.read"
         );
         assert_eq!(
-            hash(r#"{"page":"device","tab":"screen","view":"browser"}"#, None, None),
+            hash(
+                r#"{"page":"device","tab":"screen","view":"browser"}"#,
+                None,
+                None
+            ),
             "#device/screen/browser"
         );
         // A one-shot request is not an address: the writer spells the destination only.
@@ -13298,8 +13602,14 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             ("#access", json!({ "page": "access" })),
             ("#activity", json!({ "page": "activity" })),
             ("#device", json!({ "page": "device" })),
-            ("#device/overview", json!({ "page": "device", "tab": "overview" })),
-            ("#device/memory", json!({ "page": "device", "tab": "memory" })),
+            (
+                "#device/overview",
+                json!({ "page": "device", "tab": "overview" }),
+            ),
+            (
+                "#device/memory",
+                json!({ "page": "device", "tab": "memory" }),
+            ),
             ("#devices", json!({ "page": "home" })),
             ("#terminal", json!({ "page": "device", "tab": "terminal" })),
             ("#screen", json!({ "page": "device", "tab": "screen" })),
@@ -13352,8 +13662,14 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             surface_parse("#capabilities/%E0%A4%A", false),
             Some(json!({ "page": "home" }))
         );
-        assert_eq!(surface_parse("#plugins", true), Some(json!({ "page": "device", "tab": "tools" })));
-        assert_eq!(surface_parse("#plugins", false), Some(json!({ "page": "home" })));
+        assert_eq!(
+            surface_parse("#plugins", true),
+            Some(json!({ "page": "device", "tab": "tools" }))
+        );
+        assert_eq!(
+            surface_parse("#plugins", false),
+            Some(json!({ "page": "home" }))
+        );
         for hash in [
             "#device/tools/%E0%A4%A",
             "#device/tools/%ZZ",
@@ -13371,22 +13687,29 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         for kind in ["local", "ssh", "serial"] {
             assert_eq!(
                 surface_parse(&format!("#device/terminal/new={kind}"), false),
-                Some(json!({ "page": "device", "tab": "terminal", "newSession": { "kind": kind } }))
+                Some(
+                    json!({ "page": "device", "tab": "terminal", "newSession": { "kind": kind } })
+                )
             );
         }
         assert_eq!(
-            surface_parse("#device/browser/open=https%3A%2F%2Fexample.test%2Fa%3Fb%3D1%26c%3D2", false),
+            surface_parse(
+                "#device/browser/open=https%3A%2F%2Fexample.test%2Fa%3Fb%3D1%26c%3D2",
+                false
+            ),
             Some(json!({
                 "page": "device", "tab": "screen", "view": "browser",
                 "openBrowser": { "url": "https://example.test/a?b=1&c=2" }
             }))
         );
         assert_eq!(
-            surface_parse("#device/browser/open=about%3Ablank", false).map(|s| s["openBrowser"]["url"].clone()),
+            surface_parse("#device/browser/open=about%3Ablank", false)
+                .map(|s| s["openBrowser"]["url"].clone()),
             Some(json!("about:blank"))
         );
         assert_eq!(
-            surface_parse("#device/browser/open=HTTPS%3A%2F%2FEXAMPLE.TEST", false).map(|s| s["openBrowser"]["url"].clone()),
+            surface_parse("#device/browser/open=HTTPS%3A%2F%2FEXAMPLE.TEST", false)
+                .map(|s| s["openBrowser"]["url"].clone()),
             Some(json!("HTTPS://EXAMPLE.TEST"))
         );
         for hash in [
@@ -13404,7 +13727,10 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(surface_decode_uri_component("%"), None);
         assert_eq!(surface_decode_uri_component("%2"), None);
         assert_eq!(surface_decode_uri_component("%u0041"), None);
-        assert_eq!(surface_decode_uri_component("plain"), Some("plain".to_string()));
+        assert_eq!(
+            surface_decode_uri_component("plain"),
+            Some("plain".to_string())
+        );
     }
 
     fn ops_merged(events_json: &str) -> Value {
@@ -13424,14 +13750,16 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
     fn ops_merge_dedups_by_id_with_the_late_half_winning() {
         // A late end replaces its earlier half, in either arrival order.
         let begin = r#"{"id":"e1","seq":1,"lifecycle":"recorded","at_ms":10,"status":"running"}"#;
-        let end = r#"{"id":"e1","seq":2,"end_seq":2,"lifecycle":"recorded","at_ms":10,"status":"ok"}"#;
+        let end =
+            r#"{"id":"e1","seq":2,"end_seq":2,"lifecycle":"recorded","at_ms":10,"status":"ok"}"#;
         for events in [format!("[{end},{begin}]"), format!("[{begin},{end}]")] {
             let merged = ops_merged(&events);
             assert_eq!(merged.as_array().unwrap().len(), 1, "{events}");
             assert_eq!(merged[0]["status"], json!("ok"), "{events}");
         }
         // A half whose end-or-seq key falls short of the cached copy's does not replace it.
-        let stale_end = r#"{"id":"e1","seq":9,"end_seq":0,"lifecycle":"recorded","at_ms":10,"status":"stale"}"#;
+        let stale_end =
+            r#"{"id":"e1","seq":9,"end_seq":0,"lifecycle":"recorded","at_ms":10,"status":"stale"}"#;
         let merged = ops_merged(&format!("[{begin},{stale_end}]"));
         assert_eq!(merged[0]["status"], json!("running"));
         // Equal keys replace — the later arrival is the later half.
@@ -13486,7 +13814,10 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             .collect();
         assert_eq!(
             kinds,
-            ["session", "txn", "call", "step", "call", "step", "txn", "call", "step", "session", "txn", "call", "step"]
+            [
+                "session", "txn", "call", "step", "call", "step", "txn", "call", "step", "session",
+                "txn", "call", "step"
+            ]
         );
         assert_eq!(rows[0]["label"], json!("Session s1"));
         assert_eq!(rows[0]["detail"], json!("s1"));
@@ -13529,31 +13860,45 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         let base = r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#;
         assert_eq!(key(base), None);
         assert_eq!(
-            key(r#"{"readable":false,"sessions":0,"calls":0,"reportedOnly":true,"capReached":true,"filterActive":true,"managedChrome":false}"#),
+            key(
+                r#"{"readable":false,"sessions":0,"calls":0,"reportedOnly":true,"capReached":true,"filterActive":true,"managedChrome":false}"#
+            ),
             Some("E3".to_string())
         );
         assert_eq!(
-            key(r#"{"readable":true,"sessions":0,"calls":1,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#),
+            key(
+                r#"{"readable":true,"sessions":0,"calls":1,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#
+            ),
             Some("E7".to_string())
         );
         assert_eq!(
-            key(r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":false,"capReached":false,"filterActive":true,"managedChrome":true}"#),
+            key(
+                r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":false,"capReached":false,"filterActive":true,"managedChrome":true}"#
+            ),
             Some("E5".to_string())
         );
         assert_eq!(
-            key(r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":true,"capReached":false,"filterActive":false,"managedChrome":true}"#),
+            key(
+                r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":true,"capReached":false,"filterActive":false,"managedChrome":true}"#
+            ),
             Some("E2".to_string())
         );
         assert_eq!(
-            key(r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#),
+            key(
+                r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#
+            ),
             Some("E1".to_string())
         );
         assert_eq!(
-            key(r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":true,"filterActive":false,"managedChrome":false}"#),
+            key(
+                r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":true,"filterActive":false,"managedChrome":false}"#
+            ),
             Some("E6".to_string())
         );
         assert_eq!(
-            key(r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":true,"filterActive":false,"managedChrome":true}"#),
+            key(
+                r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":true,"filterActive":false,"managedChrome":true}"#
+            ),
             Some("E4".to_string())
         );
     }
@@ -13566,8 +13911,17 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(ops_row_height_json(r#"{"kind":"txn","level":1}"#), 24.0);
     }
 
-    fn ops_window(rows_json: &str, scroll_top: f64, viewport: f64, row_height: f64, overscan: f64) -> Value {
-        serde_json::from_str(&ops_virtual_window_json(rows_json, scroll_top, viewport, row_height, overscan)).unwrap()
+    fn ops_window(
+        rows_json: &str,
+        scroll_top: f64,
+        viewport: f64,
+        row_height: f64,
+        overscan: f64,
+    ) -> Value {
+        serde_json::from_str(&ops_virtual_window_json(
+            rows_json, scroll_top, viewport, row_height, overscan,
+        ))
+        .unwrap()
     }
 
     fn ops_window_len(window: &Value) -> usize {
@@ -13582,7 +13936,9 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
 
     #[test]
     fn ops_virtual_window_mounts_only_the_visible_rows_plus_overscan() {
-        let rows: Vec<String> = (0..100).map(|i| format!(r#"{{"key":"r{i}","level":2,"kind":"call"}}"#)).collect();
+        let rows: Vec<String> = (0..100)
+            .map(|i| format!(r#"{{"key":"r{i}","level":2,"kind":"call"}}"#))
+            .collect();
         let rows_json = format!("[{}]", rows.join(","));
         let window = ops_window(&rows_json, 280.0, 112.0, 28.0, 2.0);
         assert_eq!(window["start"], json!(8.0));
@@ -13620,21 +13976,33 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         let rows_json = format!("[{}]", rows.join(","));
         let flat = format!(
             "{{{}}}",
-            (0..8).map(|i| format!(r#""r{i}":28"#)).collect::<Vec<_>>().join(",")
+            (0..8)
+                .map(|i| format!(r#""r{i}":28"#))
+                .collect::<Vec<_>>()
+                .join(",")
         );
         let expanded = flat.replace("\"r0\":28", "\"r0\":220");
-        let uniform: Value = serde_json::from_str(&ops_virtual_window_heights_json(&rows_json, 200.0, 80.0, &flat, 40.0)).unwrap();
-        let measured: Value = serde_json::from_str(&ops_virtual_window_heights_json(&rows_json, 200.0, 80.0, &expanded, 40.0)).unwrap();
+        let uniform: Value = serde_json::from_str(&ops_virtual_window_heights_json(
+            &rows_json, 200.0, 80.0, &flat, 40.0,
+        ))
+        .unwrap();
+        let measured: Value = serde_json::from_str(&ops_virtual_window_heights_json(
+            &rows_json, 200.0, 80.0, &expanded, 40.0,
+        ))
+        .unwrap();
         assert_eq!(uniform["topPx"], json!(140.0));
         assert_eq!(measured["topPx"], json!(0.0));
         assert_eq!(measured["start"], json!(0));
         assert!(measured["end"].as_f64().unwrap() > 0.0);
         // Spacer conservation: top + window + bottom is the fleet's total height.
-        let window_height: f64 = (measured["start"].as_u64().unwrap()..measured["end"].as_u64().unwrap())
+        let window_height: f64 = (measured["start"].as_u64().unwrap()
+            ..measured["end"].as_u64().unwrap())
             .map(|index| if index == 0 { 220.0 } else { 28.0 })
             .sum();
         assert_eq!(
-            measured["topPx"].as_f64().unwrap() + window_height + measured["bottomPx"].as_f64().unwrap(),
+            measured["topPx"].as_f64().unwrap()
+                + window_height
+                + measured["bottomPx"].as_f64().unwrap(),
             220.0 + 7.0 * 28.0
         );
         // A row with no measurement, a zero, a negative or NaN takes its estimate (24 here).
@@ -13649,162 +14017,22 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         assert_eq!(estimated["bottomPx"], json!(0.0));
         assert_eq!(estimated["end"], json!(3));
         // Past the end: every row above the window, no spacer below it.
-        let past: Value = serde_json::from_str(&ops_virtual_window_heights_json(&rows_json, 100_000.0, 80.0, &flat, 40.0)).unwrap();
+        let past: Value = serde_json::from_str(&ops_virtual_window_heights_json(
+            &rows_json, 100_000.0, 80.0, &flat, 40.0,
+        ))
+        .unwrap();
         assert_eq!(past["start"], json!(8));
         assert_eq!(past["end"], json!(8));
         assert_eq!(past["topPx"], json!(224.0));
         assert_eq!(past["bottomPx"], json!(0.0));
         // Empty fleet: total height zero, spacers zero, nothing mounted.
-        let empty: Value = serde_json::from_str(&ops_virtual_window_heights_json("[]", 100.0, 100.0, "{}", 240.0)).unwrap();
+        let empty: Value = serde_json::from_str(&ops_virtual_window_heights_json(
+            "[]", 100.0, 100.0, "{}", 240.0,
+        ))
+        .unwrap();
         assert_eq!(empty["topPx"], json!(0.0));
         assert_eq!(empty["bottomPx"], json!(0.0));
         assert_eq!(empty["start"], json!(0));
-    }
-
-    fn run_parse(hash: &str) -> Option<Value> {
-        run_parse_link_json(hash).map(|text| serde_json::from_str(&text).unwrap())
-    }
-
-    #[test]
-    fn run_link_writes_and_reads_one_device_and_one_run() {
-        assert_eq!(
-            run_link_hash_json("dev/ice", "run 1", Some("dev%2Fice".to_string()), Some("run%201".to_string())),
-            "#run/dev%2Fice/run%201"
-        );
-        // Fallbacks spell the raw ids when the seam supplied no encoding.
-        assert_eq!(run_link_hash_json("d1", "r1", None, None), "#run/d1/r1");
-        assert_eq!(
-            run_parse("#run/dev%2Fice/run%201"),
-            Some(json!({ "deviceId": "dev/ice", "runId": "run 1" }))
-        );
-        assert_eq!(
-            run_parse("#run/%E2%9C%93/%E2%9C%93"),
-            Some(json!({ "deviceId": "✓", "runId": "✓" }))
-        );
-        for hash in [
-            "",
-            "#run",
-            "#run/",
-            "#run/d1",
-            "#run/d1/",
-            "#run//r1",
-            "#run/d1/r1/extra",
-            "#run/%E0%A4%A/r1",
-            "#run/d1/%ZZ",
-            "#run/d1/%C0%80",
-            "#other/d1/r1",
-        ] {
-            assert_eq!(run_parse(hash), None, "{hash}");
-        }
-    }
-
-    #[test]
-    fn tools_read_state_never_draws_a_zero_from_an_unanswered_read() {
-        // A list in hand is ready even while a refresh is in flight.
-        assert_eq!(tools_read_state_json(2, true, true), "ready");
-        assert_eq!(tools_read_state_json(2, false, false), "ready");
-        // Empty and still loading: reading. Empty with an error: failed.
-        assert_eq!(tools_read_state_json(0, true, true), "reading");
-        assert_eq!(tools_read_state_json(0, false, false), "failed");
-        // Empty and answered with no tools: ready — that zero is the catalogue's own truth.
-        assert_eq!(tools_read_state_json(0, false, true), "ready");
-    }
-
-    #[test]
-    fn token_label_and_fact_name_the_token_or_its_audience() {
-        let names = r#"{"tok-1":"operator laptop","tok-empty":"","tok-null":null}"#;
-        // A known non-empty name wins; empty, null and absent fall back to the short form.
-        assert_eq!(token_label_json("tok-1", names, "tok-1short"), "operator laptop");
-        assert_eq!(token_label_json("tok-empty", names, "tok-emptyshort"), "tok-emptyshort");
-        assert_eq!(token_label_json("tok-null", names, "tok-nullshort"), "tok-nullshort");
-        assert_eq!(token_label_json("revoked", names, "revokedshort"), "revokedshort");
-        assert_eq!(token_label_json("tok-1", "null", "tok-1short"), "tok-1short");
-        // A token-bearing line names its token either way.
-        assert_eq!(
-            token_fact_json(r#"{"token_id":"tok-1","caller":"client"}"#, names, "tok-1short"),
-            "operator laptop"
-        );
-        assert_eq!(
-            token_fact_json(r#"{"token_id":"revoked","caller":"console"}"#, names, "revokedshort"),
-            "revokedshort"
-        );
-        // No token: the audience the caller field keeps apart, or a dash rather than a guess.
-        assert_eq!(
-            token_fact_json(r#"{"token_id":null,"caller":"console"}"#, names, ""),
-            "operator session"
-        );
-        assert_eq!(
-            token_fact_json(r#"{"token_id":"","caller":"client"}"#, names, ""),
-            "signed grant"
-        );
-        assert_eq!(token_fact_json(r#"{"caller":"operator"}"#, names, ""), "—");
-        assert_eq!(token_fact_json(r#"{}"#, names, ""), "—");
-        assert_eq!(token_fact_json("null", names, ""), "—");
-    }
-
-    #[test]
-    fn terminal_tab_label_prefers_the_name_then_kind_and_age() {
-        // The operator's name wins exactly, empty string included.
-        assert_eq!(
-            terminal_tab_label_json(r#"{"title":"prod db","kind":"pty"}"#, Some("1d".to_string())),
-            "prod db"
-        );
-        assert_eq!(
-            terminal_tab_label_json(r#"{"title":"","kind":"pty"}"#, Some("1d".to_string())),
-            ""
-        );
-        // No name: kind and the seam-spelled age; no start spelled: kind only.
-        assert_eq!(
-            terminal_tab_label_json(r#"{"title":null,"kind":"pty"}"#, Some("12m".to_string())),
-            "pty · 12m"
-        );
-        assert_eq!(
-            terminal_tab_label_json(r#"{"title":null,"kind":"pty"}"#, None),
-            "pty"
-        );
-    }
-
-    #[test]
-    fn terminal_title_from_input_trims_collapses_and_caps() {
-        assert_eq!(
-            terminal_title_from_input_json("  prod   db  "),
-            Some("prod db".to_string())
-        );
-        assert_eq!(terminal_title_from_input_json("   "), None);
-        assert_eq!(terminal_title_from_input_json(""), None);
-        // Tabs, newlines and Unicode spaces collapse; U+FEFF is JS whitespace too.
-        assert_eq!(
-            terminal_title_from_input_json("\t a\u{00a0}\u{3000}b\nc\u{feff}d "),
-            Some("a b c d".to_string())
-        );
-        // U+0085 is not JS whitespace and survives inside a word.
-        assert_eq!(
-            terminal_title_from_input_json("a\u{0085}b"),
-            Some("a\u{0085}b".to_string())
-        );
-        // The cap counts code points, never cutting an emoji in half.
-        assert_eq!(
-            terminal_title_from_input_json(&"x".repeat(70)),
-            Some("x".repeat(60))
-        );
-        assert_eq!(
-            terminal_title_from_input_json(&"😀".repeat(70)),
-            Some("😀".repeat(60))
-        );
-        assert_eq!(
-            terminal_title_from_input_json(&format!("{} tail", "y".repeat(59))),
-            Some(format!("{} ", "y".repeat(59)))
-        );
-    }
-
-    #[test]
-    fn terminal_rename_decision_flags_only_the_named_tabs() {
-        let tabs = r#"[{"key":"a"},{"key":"b"},{"key":"a"}]"#;
-        assert_eq!(terminal_rename_decision_json(tabs, "a"), "[true,false,true]");
-        assert_eq!(terminal_rename_decision_json(tabs, "b"), "[false,true,false]");
-        assert_eq!(terminal_rename_decision_json(tabs, "missing"), "[false,false,false]");
-        assert_eq!(terminal_rename_decision_json("[]", "a"), "[]");
-        assert_eq!(terminal_rename_decision_json("null", "a"), "[]");
     }
 
     fn typed(input: &str) -> Option<String> {
@@ -13823,7 +14051,18 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         // Only escape sequences are removed: a trailing Enter stays in the text.
         assert_eq!(typed("echo audit37\r"), Some("echo audit37\r".to_string()));
         // No keystroke: empty, bare controls, a lone escape, a C1 introducer.
-        for input in ["", "\r", "\n", "\t", "\u{7f}", "\u{7}", esc, "\u{9b}", "\u{85}", "\r\t\u{7f}\u{7}"] {
+        for input in [
+            "",
+            "\r",
+            "\n",
+            "\t",
+            "\u{7f}",
+            "\u{7}",
+            esc,
+            "\u{9b}",
+            "\u{85}",
+            "\r\t\u{7f}\u{7}",
+        ] {
             assert_eq!(typed(input), None, "{input:?}");
         }
         // Whole sequences go, final printable byte and all.
@@ -13842,7 +14081,10 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         ] {
             assert_eq!(typed(input), None, "{input:?}");
         }
-        assert_eq!(typed(&format!("ab{esc}[Icd{esc}[O")), Some("abcd".to_string()));
+        assert_eq!(
+            typed(&format!("ab{esc}[Icd{esc}[O")),
+            Some("abcd".to_string())
+        );
         assert_eq!(
             typed(&format!("{esc}[200~hello world{esc}[201~")),
             Some("hello world".to_string())
@@ -13897,7 +14139,9 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         );
         assert_eq!(
             run_limit_detail_json("no_such_run"),
-            format!("{RUN_LIMIT_FINAL_RECORD} {RUN_LIMIT_DEDUPE} {RUN_LIMIT_EXIT} {RUN_LIMIT_WORKER}")
+            format!(
+                "{RUN_LIMIT_FINAL_RECORD} {RUN_LIMIT_DEDUPE} {RUN_LIMIT_EXIT} {RUN_LIMIT_WORKER}"
+            )
         );
         // Every other state gets the three variant sentences and no state sentence.
         let variants_only = format!("{RUN_LIMIT_DEDUPE} {RUN_LIMIT_EXIT} {RUN_LIMIT_WORKER}");
@@ -13905,43 +14149,135 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             assert_eq!(run_limit_detail_json(state), variants_only, "{state}");
         }
         // The unknown detail forbids a blind retry exactly once, and no sentence claims exit 0.
-        assert_eq!(run_limit_detail_json("unknown").matches("run it again").count(), 1);
+        assert_eq!(
+            run_limit_detail_json("unknown")
+                .matches("run it again")
+                .count(),
+            1
+        );
         assert!(!run_limit_detail_json("unknown").contains("exit 0"));
     }
 
     #[test]
-    fn ops_zone_names_utc_only_at_a_zero_offset() {
-        assert_eq!(ops_zone_json(0.0), "UTC");
-        assert_eq!(ops_zone_json(-0.0), "UTC");
-        assert_eq!(ops_zone_json(60.0), "local");
-        assert_eq!(ops_zone_json(-345.0), "local");
-        assert_eq!(ops_zone_json(f64::NAN), "local");
+    fn terminal_batcher_kick_never_starts_two_writes_at_once() {
+        // The first chunk goes out at once; a second kick while it is on the wire only
+        // notes that one more is owed, buffered or not.
+        assert_eq!(terminal_batcher_kick_json(true, false), "start");
+        assert_eq!(terminal_batcher_kick_json(true, true), "pending");
+        assert_eq!(terminal_batcher_kick_json(false, true), "pending");
+        // Nothing buffered and nothing in flight: nothing to do.
+        assert_eq!(terminal_batcher_kick_json(false, false), "idle");
     }
 
     #[test]
-    fn ops_clock_pads_components_and_always_names_the_zone() {
-        assert_eq!(ops_clock_json(0.0, 59.0, 19.0, 0.0), "00:59:19 UTC");
-        assert_eq!(ops_clock_json(5.0, 4.0, 9.0, -60.0), "05:04:09 local");
-        assert_eq!(ops_clock_json(23.0, 59.0, 59.0, 330.0), "23:59:59 local");
-        // An invalid Date hands NaN components and a NaN offset, spelled as JS spelled them.
+    fn terminal_batcher_after_drain_kicks_only_when_more_is_owed() {
+        assert_eq!(terminal_batcher_after_drain_json(true, false), true);
+        assert_eq!(terminal_batcher_after_drain_json(false, true), true);
+        assert_eq!(terminal_batcher_after_drain_json(true, true), true);
+        assert_eq!(terminal_batcher_after_drain_json(false, false), false);
+    }
+
+    #[test]
+    fn terminal_stream_path_encodes_segments_and_clamps_the_offset() {
         assert_eq!(
-            ops_clock_json(f64::NAN, f64::NAN, f64::NAN, f64::NAN),
-            "NaN:NaN:NaN local"
+            terminal_stream_path_json(
+                "dev/ice",
+                "ses/sion",
+                Some("dev%2Fice".to_string()),
+                Some("ses%2Fsion".to_string()),
+                4096.9
+            ),
+            "/terminal/dev%2Fice/ses%2Fsion/stream?from=4096"
+        );
+        assert_eq!(
+            terminal_stream_path_json("d1", "s1", None, None, -12.5),
+            "/terminal/d1/s1/stream?from=0"
+        );
+        assert_eq!(
+            terminal_stream_path_json("d1", "s1", None, None, 0.0),
+            "/terminal/d1/s1/stream?from=0"
+        );
+        // JS spelled a NaN offset straight into the query; the floor/max chain keeps it NaN.
+        assert_eq!(
+            terminal_stream_path_json("d1", "s1", None, None, f64::NAN),
+            "/terminal/d1/s1/stream?from=NaN"
         );
     }
 
     #[test]
-    fn ops_lease_text_reads_whole_seconds_as_seconds() {
-        assert_eq!(ops_lease_text_json(30_000.0), "30 s");
-        assert_eq!(ops_lease_text_json(1_000.0), "1 s");
-        assert_eq!(ops_lease_text_json(1_000_000.0), "1000 s");
-        // Zero, negatives and non-multiples stay milliseconds, JS-spelled.
-        assert_eq!(ops_lease_text_json(0.0), "0 ms");
-        assert_eq!(ops_lease_text_json(-0.0), "0 ms");
-        assert_eq!(ops_lease_text_json(-5_000.0), "-5000 ms");
-        assert_eq!(ops_lease_text_json(1_500.0), "1500 ms");
-        assert_eq!(ops_lease_text_json(1_500.5), "1500.5 ms");
-        assert_eq!(ops_lease_text_json(f64::NAN), "NaN ms");
-        assert_eq!(ops_lease_text_json(f64::INFINITY), "Infinity ms");
+    fn terminal_split_slices_never_halves_a_surrogate_pair() {
+        let parse = |text: &str, size: f64| -> Vec<String> {
+            serde_json::from_str(&terminal_split_slices_json(text, size)).unwrap()
+        };
+        assert_eq!(parse("", 4.0), Vec::<String>::new());
+        assert_eq!(parse("hello world", 5.0), ["hello", " worl", "d"]);
+        assert_eq!(parse("hello", 0.0), ["hello"]);
+        assert_eq!(parse("hello", -3.0), ["hello"]);
+        // A pair straddling the cut moves the boundary back: "ab😀cd" is 6 UTF-16 units.
+        assert_eq!(parse("ab😀cd", 3.0), ["ab", "😀c", "d"]);
+        assert_eq!(parse("ab😀cd", 4.0), ["ab😀", "cd"]);
+        assert_eq!(parse("😀😀😀", 4.0), ["😀😀", "😀"]);
+        // An exact fit ends cleanly with no trailing empty slice.
+        assert_eq!(parse("abcd", 4.0), ["abcd"]);
+        assert_eq!(parse("abcdefgh", 4.0), ["abcd", "efgh"]);
+    }
+
+    #[test]
+    fn terminal_cursors_read_the_fixed_refusal_sentences() {
+        assert_eq!(
+            terminal_earliest_cursor_json(
+                "terminal.read: the cursor 0 is older than the retained output, which starts at 4096"
+            ),
+            Some(4096.0)
+        );
+        assert_eq!(
+            terminal_earliest_cursor_json(
+                "the cursor 9007199254740991 is older than the retained output, which starts at 0008192"
+            ),
+            Some(8192.0)
+        );
+        for sentence in [
+            "The machine is unreachable: Failed to fetch.",
+            "the cursor is older than the retained output, which starts at 5",
+            "the cursor 7 is older than the retained output, which starts at ",
+            "past the session's end (4096)",
+            "",
+        ] {
+            assert_eq!(terminal_earliest_cursor_json(sentence), None, "{sentence}");
+        }
+        // A failed first wording does not stop the search for a later, whole one.
+        assert_eq!(
+            terminal_earliest_cursor_json(
+                "the cursor x is older than the retained output, which starts at 5; the cursor 1 is older than the retained output, which starts at 77"
+            ),
+            Some(77.0)
+        );
+        assert_eq!(
+            terminal_end_cursor_json(
+                "terminal.read: the cursor 9007199254740991 is past the session's end (4096)"
+            ),
+            Some(4096.0)
+        );
+        for sentence in [
+            "past the session's end (4096",
+            "past the session's end ()",
+            "past the session's end (many)",
+            "the cursor 0 is older than the retained output, which starts at 4096",
+            "",
+        ] {
+            assert_eq!(terminal_end_cursor_json(sentence), None, "{sentence}");
+        }
+    }
+
+    #[test]
+    fn terminal_transcript_file_assembles_the_fixed_header() {
+        assert_eq!(
+            terminal_transcript_file_json("hello\nworld", "s-1", "2026-12-07T00:59:19.000Z", 0.0, 11.0, 0.0, 1.0),
+            "Summrise terminal transcript\nsession: s-1\nexported: 2026-12-07T00:59:19.000Z\nrange: bytes 0..11 of this session's output\nretained: the machine keeps the newest 1 MiB of a session's output\ndropped: none — the whole session is retained\n---\nhello\nworld"
+        );
+        assert_eq!(
+            terminal_transcript_file_json("", "s-2", "2026-12-07T01:00:00.000Z", 4096.0, 8192.0, 4096.0, 1.0),
+            "Summrise terminal transcript\nsession: s-2\nexported: 2026-12-07T01:00:00.000Z\nrange: bytes 4096..8192 of this session's output\nretained: the machine keeps the newest 1 MiB of a session's output\ndropped: 4096 bytes — older output is no longer retained and cannot be recovered\n---\n"
+        );
     }
 }
