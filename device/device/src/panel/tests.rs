@@ -12,6 +12,7 @@ mod layout_phone;
 mod navigation_forms;
 mod primary_action;
 mod recommended_layout;
+mod shared;
 mod terminal;
 mod updates_card;
 mod v2_tokens;
@@ -21,130 +22,5 @@ mod workspace_page;
 
 pub(crate) use activity_helpers::{begin, calls_on_one_day, end, local_noon};
 pub(super) use css_helpers::{rule, visible_page};
+pub(super) use shared::{details_block, facts, opening_tag};
 pub(super) use v2_tokens::contrast_ratio;
-
-pub(super) fn facts() -> PanelFacts {
-    let audit = vec![
-        json!({
-            "id": 1,
-            "ts_ms": 1_761_566_400_000u64,
-            "event": "begin",
-            "tool": "terminal.create",
-            "decision": "allow",
-            "transport": "panel"
-        }),
-        json!({
-            "id": 1,
-            "ts_ms": 1_761_566_401_000u64,
-            "event": "end",
-            "ok": true,
-            "transport": "panel"
-        }),
-        json!({ "ts_ms": 1_761_566_402_000u64, "event": "repair" }),
-        json!({
-            "id": 2,
-            "ts_ms": 1_761_566_402_000u64,
-            "event": "begin",
-            "tool": "runs.exec",
-            "decision": "allow",
-            "transport": "console"
-        }),
-        json!({
-            "id": 2,
-            "ts_ms": 1_761_566_403_000u64,
-            "event": "end",
-            "ok": false,
-            "error_kind": "refused",
-            "transport": "console"
-        }),
-    ];
-    let events = audit.clone();
-    PanelFacts {
-        version: "2.0.3".to_owned(),
-        channel: "canary".to_owned(),
-        sha256: "b1946ac92492d2347c6235b4d2611184".to_owned(),
-        pid: 4242,
-        data_dir: "/var/lib/summrise".to_owned(),
-        mcp_endpoint: "http://127.0.0.1:18080/mcp".to_owned(),
-        token_file: "/var/lib/summrise/token".to_owned(),
-        token_command: "cat \"/var/lib/summrise/token\"".to_owned(),
-        state: Some(json!({
-            "schema": 1,
-            "update": {
-                "phase": "idle",
-                "to": null,
-                "outcome": null,
-                "lastResultAtMs": null
-            },
-            "lastVerdict": {
-                "outcome": "verified",
-                "detail": "the baseline booted",
-                "ts": "2026-10-27T11:00:00Z"
-            }
-        })),
-        events,
-        audit: Some(audit),
-        audit_truncated: false,
-        console_attempt: Some(RetryNote {
-            attempts: 2,
-            reason: "the tunnel was down".to_owned(),
-        }),
-        console_url: Some("https://console.example.test".to_owned()),
-        sessions: vec![SessionFacts {
-            kind: "pty".to_owned(),
-            shell: "bash".to_owned(),
-            id: "session-1".to_owned(),
-            holder: "the panel".to_owned(),
-            goal: None,
-            goal_by: None,
-            open_txn: None,
-            open_purpose: None,
-            last_call: None,
-            last_call_at_ms: None,
-            alive: true,
-        }],
-        txns: Vec::new(),
-        panel_token: "a".repeat(64),
-    }
-}
-
-fn opening_tag<'a>(html: &'a str, id: &str) -> &'a str {
-    let start = html
-        .find('<')
-        .and_then(|_| html.find(&format!("id=\"{id}\"")))
-        .unwrap_or_else(|| panic!("the page has {id}"));
-    let start = html[..start].rfind('<').expect("the element opens");
-    let end = html[start..].find('>').expect("the opening tag closes") + start;
-    &html[start..=end]
-}
-
-fn details_block<'a>(html: &'a str, id: &str) -> &'a str {
-    let start = html
-        .find(&format!("<details id=\"{id}\""))
-        .unwrap_or_else(|| panic!("the page has details {id}"));
-    let mut cursor = start;
-    let mut depth = 0;
-    while cursor < html.len() {
-        let next_open = html[cursor..].find("<details").map(|at| cursor + at);
-        let next_close = html[cursor..].find("</details>").map(|at| cursor + at);
-        match (next_open, next_close) {
-            (Some(open), Some(close)) if open < close => {
-                depth += 1;
-                cursor = open + "<details".len();
-            }
-            (_, Some(close)) => {
-                depth -= 1;
-                cursor = close + "</details>".len();
-                if depth == 0 {
-                    return &html[start..cursor];
-                }
-            }
-            (Some(open), None) => {
-                depth += 1;
-                cursor = open + "<details".len();
-            }
-            (None, None) => break,
-        }
-    }
-    panic!("details {id} closes")
-}
