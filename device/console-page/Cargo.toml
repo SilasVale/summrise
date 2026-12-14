@@ -24,6 +24,9 @@ ed25519-dalek = "3"
 tokio = { version = "1", features = ["sync", "time"] }
 
 [dev-dependencies]
+# The token contract test compares the page's generated sheet byte for byte against
+# `summrise_ui::TOKENS`; test-only, so the page crate itself still names no workspace crate.
+summrise-ui = { path = "../ui" }
 # The tests drive the handlers on a runtime; the library itself starts none.
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # `oneshot` drives the page router without binding a socket, like a real request.
