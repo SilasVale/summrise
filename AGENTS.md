@@ -5,7 +5,7 @@ landing page, gates and tools live beside them (`device/console-page/web`, `land
 `tools/`) — see `device/README.md` for the runtime map.
 
 **THE PRODUCT STATEMENT IS `docs/PRODUCT.md`** — the one sentence, the model (Capability, Device,
-Session, Record, Reachability), the five surfaces and the eleven design rules. A UI change that has
+Session, Record, Reachability), the five surfaces and the fourteen design rules. A UI change that has
 not read it is a guess. The plan of record is `docs/design/capability-hub-2026-11-02.md` (named in
 the `docs/PRODUCT.md` header); the build/run map is `docs/OPERATIONS.md`, not the README (the README
 is the product front page). This file carries only the rules that are not reliably discoverable from

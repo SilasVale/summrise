@@ -120,27 +120,48 @@ is a constraint on a change, not a mood.
 1. **The product is the subject.** A screen shows the machine, the capability or the call before it
    explains anything about itself. Chrome recedes.
 2. **One primary action, one accent.** The accent marks the action you want taken. If two things are
-   orange, one of them is wrong. Destructive actions are never the accent fill.
+   carry the accent, one of them is wrong. Destructive actions are never the accent fill.
 3. **One type scale, one spacing rhythm.** Seven sizes, 13px body; space comes from a named scale, so
    two screens built at different times still line up.
 4. **Progressive disclosure.** Fleet → hub → capability → tool → call. A first visit shows the
    machines; the catalogue appears once a machine is chosen; a tool's form appears when asked for.
+   Disclosure starts from an answer, not a menu: at 1280×800 the first screen already holds the
+   current state and the one next action, in at most four blocks, without scrolling.
 5. **States are visible without hovering.** Focus, hover, current, disabled, empty, loading, waiting,
-   offline, failed. Every state has words and a next action.
+   offline, failed. Every state has words and a next action; an empty state teaches the first step.
 6. **Motion explains change, and nothing else.** 120–180 ms; with `prefers-reduced-motion`, the
    product is still complete.
 7. **Copy is the interface.** Verb-first buttons, sentence case, no jargon before it is defined, no
-   policy language. An error names the next action; an empty state teaches the first step.
+   policy language. An error names the next action.
 8. **The keyboard is a first-class surface.** Every action reachable by Tab, a visible focus ring,
    Escape closes a sheet, the first Tab stop is Skip to content.
 9. **Trust is stated, not implied.** "Installing a plugin runs its code with this machine's
    privileges" appears where the install happens.
 10. **Deletion is part of the design.** Every addition names what it replaces. The default answer to
     "and also" is no.
-11. **Measured, not argued.** Contrast and type are a Rust test; the panel and landing are
-    `scripts/layout-gate.mjs`, and the console page is compared at 360/390/800/1280 in its one
-    light palette by `device/console-page/web/scripts/screenshot.mjs`. A change that moves a page
-    nobody meant to touch is a finding.
+11. **Measured, not argued.** Contrast and type are a Rust test; landing is
+    `scripts/layout-gate.mjs`; the console page is compared at 360/390/800/1280 in its one light
+    palette by `device/console-page/web/scripts/screenshot.mjs`; the common tasks are counted by
+    `flow-gate.mjs`; and the destinations are pinned by `layoutContract.test.ts`. A change that
+    moves a page nobody meant to touch is a finding.
+12. **One destination, one question.** A destination answers exactly one question its operator
+    arrived with, and its name is that question: Overview asks what the hub is doing, Machines
+    which machine this is, Activity what happened, Access who may connect, Device what to do on
+    the selected machine. A destination that needs two sentences is two destinations, the count
+    does not grow without a deletion (rule 10), and the Device workspace holds at most six tabs
+    including its landing tab. The list, the questions and the tab count are pinned in
+    `docs/superpowers/specs/layout-contract.json` and checked by `layoutContract.test.ts`.
+13. **A common task is three steps.** From the destination where a common task starts to the
+    result the operator wanted, the count is at most three actions: one to open, one to choose,
+    one to confirm. Typing is not a step but submitting is, a sheet is the step that opened it,
+    and a jump to another destination is a step. `flow-gate.mjs` walks the tasks marked common in
+    the layout contract in the built page and fails a task over its budget.
+14. **One intention, one path.** A task has exactly one way in, and the path is one of three
+    shapes: finish in place, expand in place (sheet, drawer, inline), or jump to a destination
+    that offers a one-click return. A second path to the same task is deleted, not documented; a
+    legacy address may resolve to the canonical one, but it is never a second control on screen.
+    `flow-gate.mjs` fails when two entries reach one task, and `surfaceLinkWasm.test.ts` holds the
+    canonical address round-trip.
 
 ## How we know it works
 
