@@ -777,6 +777,13 @@ describe("Activity -- one status, one primary per state, one current per landmar
     expect(screen.queryByText("Listed the plugins")).toBeNull();
   });
 
+  it("a failed read makes Retry the one primary when no empty record offers its own", async () => {
+    await openDestination("activity", { audit: "error" });
+    const anatomy = measure("activity");
+    expect(anatomy.primaries).toEqual(["Retry"]);
+    expect(anatomy.slots).toContain("error");
+  });
+
   it("a filtered-empty record keeps a way back: Clear search restores the rows", async () => {
     await openDestination("activity", { audit: "rows" });
     fireEvent.change(screen.getByRole("searchbox", { name: "Search activity" }), {
