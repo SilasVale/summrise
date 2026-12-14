@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { api, HttpError, NoAnswer, type Device, type WorkspaceView } from "./api";
 import { shortId } from "./format";
 import { useRequestGate } from "./requests";
+import { Notice } from "./ui/Notice";
 
 /**
  * The workspace's trust profile, and the two admin acts that change it.
@@ -169,15 +170,10 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
           Reading the workspace policy…
         </p>
       ) : readFailure ? (
-        <div className="notice" role="status">
-          <span>
-            The workspace could not be read: <code>{readFailure.code}</code>
-            {readFailure.sentence !== readFailure.code ? ` — ${readFailure.sentence}` : "."}
-          </span>
-          <button type="button" disabled={loading} onClick={() => void read()}>
-            Retry
-          </button>
-        </div>
+        <Notice action={<button type="button" disabled={loading} onClick={() => void read()}>Retry</button>}>
+          The workspace could not be read: <code>{readFailure.code}</code>
+          {readFailure.sentence !== readFailure.code ? ` — ${readFailure.sentence}` : "."}
+        </Notice>
       ) : view && words ? (
         <>
           <dl className="workspace-facts">

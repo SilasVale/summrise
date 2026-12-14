@@ -3,6 +3,7 @@ import { filterTools, groupByCapability } from "./capabilities";
 import { ToolSheet } from "./ToolSheet";
 import { toolsReadState } from "./toolsRead";
 import { EmptyState } from "./ui/EmptyState";
+import { Notice } from "./ui/Notice";
 import type { LiveToolsState } from "./useLiveTools";
 
 /**
@@ -122,12 +123,9 @@ export function ToolCatalogue({
             </div>
           )}
           {missingTool && (
-            <div className="notice" role="status">
-              <span>That tool is not on this machine.</span>
-              <button type="button" onClick={() => onTool(null)}>
-                Dismiss
-              </button>
-            </div>
+            <Notice action={<button type="button" onClick={() => onTool(null)}>Dismiss</button>}>
+              That tool is not on this machine.
+            </Notice>
           )}
           {groups.length === 0 ? (
             <section className="empty-state">

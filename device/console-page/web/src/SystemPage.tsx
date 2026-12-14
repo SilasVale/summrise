@@ -31,6 +31,7 @@ import {
 } from "./deviceLocal";
 import { updateRows } from "./updateCard";
 import { useInstaller } from "./useInstaller";
+import { Notice } from "./ui/Notice";
 import { fleetNewestVersion, releaseTarget, versionBelow } from "./versions";
 import type { VitalsSample } from "./vitals";
 
@@ -1257,12 +1258,9 @@ export function SystemPage({
           <p className="hint">{missingFactsSentence(device, consoleStartedAt)}</p>
         )}
         {factsError !== null && (
-          <div className="notice" role="status">
-            <span>{factsError}</span>
-            <button type="button" disabled={readingFacts || offline} onClick={() => void readFactsNow()}>
-              {readingFacts ? "Retrying…" : "Retry"}
-            </button>
-          </div>
+          <Notice action={<button type="button" disabled={readingFacts || offline} onClick={() => void readFactsNow()}>
+            {readingFacts ? "Retrying…" : "Retry"}
+          </button>}>{factsError}</Notice>
         )}
         <div className="system-toolbar">
           <button

@@ -14,6 +14,7 @@ import { useRequestGate } from "./requests";
 import type { Grant } from "./terminal";
 import { EmptyState } from "./ui/EmptyState";
 import { ErrorLine } from "./ui/ErrorLine";
+import { Notice } from "./ui/Notice";
 
 /**
  * The machine's forward rules: what is listening, what it carries, and the two acts that change it.
@@ -191,12 +192,9 @@ export function ForwardRules({
           The machine is offline; the rules it carries are read when it answers.
         </p>
       ) : readError !== null ? (
-        <div className="notice" role="status">
-          <span>{readError}</span>
-          <button type="button" disabled={reading} onClick={() => void read()}>
-            {reading ? "Reading…" : "Retry"}
-          </button>
-        </div>
+        <Notice action={<button type="button" disabled={reading} onClick={() => void read()}>
+          {reading ? "Reading…" : "Retry"}
+        </button>}>{readError}</Notice>
       ) : rows === null ? (
         <div className="skeleton-list" aria-label="Reading the forward rules" role="status">
           {[0, 1].map((row) => (
