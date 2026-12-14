@@ -22,12 +22,9 @@ mod store;
 
 pub use store::*;
 
-/// The command class the host decided from the actual argv, not the plugin's claim.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SshCommandClass {
-    ReadOnly,
-    Destructive,
-}
+mod error;
+
+pub use error::*;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,26 +32,6 @@ struct SshProfileDocument {
     version: u32,
     profiles: Vec<SshProfile>,
 }
-
-/// A safe profile/contract error. It names a field, never its value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SshProfileError {
-    pub field: &'static str,
-}
-
-impl SshProfileError {
-    fn invalid(field: &'static str) -> Self {
-        Self { field }
-    }
-}
-
-impl fmt::Display for SshProfileError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "the SSH profile {} is invalid", self.field)
-    }
-}
-
-impl std::error::Error for SshProfileError {}
 
 #[cfg(test)]
 mod tests {
