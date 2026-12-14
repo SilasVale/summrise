@@ -45,6 +45,15 @@ export type Device = {
   host?: HostFacts | null;
   /** The device's own update story, absent when it never sent one. */
   update?: DeviceUpdate | null;
+  /**
+   * The workspace epoch `/fleet` reports for this machine, and whether its delivery is still
+   * owed. The row does not draw them (they are the Machine tab's workspace-control card), but
+   * the page passes the fleet's row unchanged, so they stay on the type like `today` and
+   * `last_attempt` above.
+   */
+  epoch?: number;
+  epoch_confirmed_at_ms?: number;
+  control_pending?: boolean;
 };
 
 type Props = {
@@ -59,7 +68,7 @@ type Props = {
    * its AI learned, and neither was reachable from the fleet table — the page a person uses to pick a machine. The menu is where a
    * row's management already lives, so the doors go there rather than into a new column.
    */
-  onOpenTab?: (tab: "machine" | "memory") => void;
+  onOpenTab?: (tab: "machine" | "tools") => void;
   /**
    * **WHICH MACHINE IS THE SICK ONE (the two-hundred-and-first list).** The fleet row said online/offline, version and start; the day's
    * failures — the one number that turns a fleet into a queue of work — were only on Home's aggregate line, so finding WHICH machine
@@ -172,7 +181,7 @@ export function DeviceCard({
               <button type="button" onClick={() => onOpenTab("machine")}>
                 Watch a service
               </button>
-              <button type="button" onClick={() => onOpenTab("memory")}>
+              <button type="button" onClick={() => onOpenTab("tools")}>
                 Read its memory
               </button>
             </>

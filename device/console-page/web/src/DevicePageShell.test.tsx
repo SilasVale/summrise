@@ -5,7 +5,7 @@ import type { Device } from "./api";
 import { DevicePageShell, deviceJournal } from "./DevicePageShell";
 import { clockTime } from "./format";
 import type { LiveLine } from "./liveActivity";
-import type { DeviceTab } from "./Rail";
+import { DEVICE_TABS, DEVICE_TAB_LABELS, type DeviceTab } from "./Rail";
 
 const BOOT_AT = Date.now() - 25 * 3_600_000;
 
@@ -86,7 +86,7 @@ describe("DevicePageShell's Events strip", () => {
       { device_id: "d2" }
     );
 
-    renderShell("overview", MACHINE, () => undefined, [
+    renderShell("terminal", MACHINE, () => undefined, [
       earlier,
       newest,
       middle,
@@ -114,7 +114,7 @@ describe("DevicePageShell's Events strip", () => {
   });
 
   it("says the journal is empty before the machine has opened a session or run a plugin", () => {
-    renderShell("overview");
+    renderShell("terminal");
 
     expect(screen.getByText("No sessions or plugin events yet on this machine.")).toBeInTheDocument();
     expect(screen.queryByRole("list")).toBeNull();
@@ -149,7 +149,7 @@ describe("DevicePageShell's Events strip", () => {
       }
     ];
 
-    renderShell("overview", MACHINE, () => undefined, calls);
+    renderShell("terminal", MACHINE, () => undefined, calls);
 
     expect(screen.getByText("No sessions or plugin events yet on this machine.")).toBeInTheDocument();
     expect(screen.queryByText("files.read ran on workshop")).toBeNull();
@@ -279,7 +279,6 @@ describe("DevicePageShell offline notice", () => {
       }
     };
     for (const tab of [
-      "overview",
       "machine",
       "terminal",
       "screen",
@@ -352,11 +351,11 @@ describe("DevicePageShell without a machine", () => {
 });
 
 describe("DevicePageShell's one Connect door", () => {
-  it("draws the same named door on every Machine tab, Overview included", () => {
-    // **ONE LABEL, ONE HOME.** The six tabs used to say `Connect` in the shell header while
+  it("draws the same named door on every Machine tab", () => {
+    // **ONE LABEL, ONE HOME.** The tabs used to say `Connect` in the shell header while
     // Overview said `Connect a client` in its content; the shell's head is the one place on every
     // tab now, and its visible label is the sheet's own name.
-    for (const tab of ["overview", "machine", "terminal", "screen", "files", "runs", "tools"] as const) {
+    for (const tab of ["machine", "terminal", "screen", "files", "runs", "tools"] as const) {
       const { unmount } = renderShell(tab, MACHINE);
       const door = screen.getByRole("button", { name: "Connect a client" });
       expect(door).toHaveTextContent("Connect a client");
@@ -364,153 +363,17 @@ describe("DevicePageShell's one Connect door", () => {
     }
   });
 
-  it("keeps the Overview offline notice on the page, whose Retry is the live read's", () => {
-    renderShell("overview", MACHINE);
-
-    // The page inside owns the machine's name and status, and its offline notice: the notice's
-    // Retry is the live read's, not the shell's tab notice.
-    expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
-    expect(within(screen.getByRole("navigation", { name: "Machine sections" })).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
-    expect(screen.queryByRole("status")).toBeNull();
-  });
 });
 
-/**
- * jsdom has no layout, so the strip's and the tab's boxes are supplied: the 390 measurements from
- * audit-41 F2 (a 358 px strip at 16..374, and `Machine` at 389..461 while the strip is unscrolled).
- * The tab's box follows `scrollLeft`, as it would in a browser, so a second resize can prove the
- * strip does not scroll a tab that is already in the band.
- */
-function tabGeometry() {
-  let bandRight = 1000;
-  const rect = (left: number, width: number): DOMRect => ({
-    x: left,
-    y: 0,
-    top: 0,
-    bottom: 40,
-    left,
-    right: left + width,
-    width,
-    height: 40,
-    toJSON: () => ({})
-  });
-  const original = HTMLElement.prototype.getBoundingClientRect;
-  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
-    if (this.classList.contains("device-tabs")) return rect(16, bandRight - 16);
-    if (this.getAttribute("aria-current") === "page") {
-      return rect(389 - (this.parentElement?.scrollLeft ?? 0), 72);
-    }
-    return rect(0, 0);
-  };
-  return {
-    phone: () => {
-      bandRight = 374;
-    },
-    restore: () => {
-      HTMLElement.prototype.getBoundingClientRect = original;
-    }
-  };
-}
-
-describe("DevicePageShell's tab strip at 390", () => {
-  it("brings a mid-strip route's tab into the strip", () => {
-    const geometry = tabGeometry();
-    geometry.phone();
-    try {
-      renderShell("machine");
-      const strip = screen.getByRole("navigation", { name: "Machine sections" });
-      expect(screen.getByRole("button", { name: "Machine" })).toHaveAttribute(
-        "aria-current",
-        "page"
-      );
-      // 389..461 against the strip's 16..374: 87 px of the tab starts past the edge, so the strip
-      // travels exactly that far and the tab's right edge meets the strip's.
-      expect(strip.scrollLeft).toBe(87);
-    } finally {
-      geometry.restore();
-    }
-  });
-
-  it("brings it back when a wide window becomes the phone's, and not again once it is in band", () => {
-    const geometry = tabGeometry();
-    try {
-      renderShell("machine");
-      const strip = screen.getByRole("navigation", { name: "Machine sections" });
-      // The 1000 px band holds every tab, so the route's selection does not move the strip.
-      expect(strip.scrollLeft).toBe(0);
-      geometry.phone();
-      fireEvent(window, new Event("resize"));
-      expect(strip.scrollLeft).toBe(87);
-      // The tab's box follows the scroll: it is inside the band now, so a second resize is a no-op.
-      fireEvent(window, new Event("resize"));
-      expect(strip.scrollLeft).toBe(87);
-    } finally {
-      geometry.restore();
-    }
-  });
-});
-
-/**
- * jsdom reports 0 for the strip's `clientWidth` and `scrollWidth`; the browser's 390 measurements
- * (audit-44 F2) are supplied on the element. The strip is 358 px inside a 447 px row of tabs, so
- * 89 px are reachable by scrolling.
- */
-function stripOverflow(strip: HTMLElement, clientWidth: number, scrollWidth: number) {
-  Object.defineProperty(strip, "clientWidth", { configurable: true, value: clientWidth });
-  Object.defineProperty(strip, "scrollWidth", { configurable: true, value: scrollWidth });
-  fireEvent.scroll(strip);
-}
-
-describe("DevicePageShell's tab strip affordance at 390", () => {
-  it("shows a way back to the tabs off the left edge, and it returns them", () => {
-    const geometry = tabGeometry();
-    geometry.phone();
-    try {
-      renderShell("machine");
-      const strip = screen.getByRole("navigation", { name: "Machine sections" });
-      // The route brought `Machine` into the band (87 px in), so `Overview` and `Screen` sit left
-      // of it; the measured 390 strip has 89 px of travel and the leftover 2 px is not a hidden tab.
-      expect(strip.scrollLeft).toBe(87);
-      stripOverflow(strip, 358, 447);
-
-      const earlier = screen.getByRole("button", { name: "Show earlier machine views" });
-      expect(screen.queryByRole("button", { name: "Show later machine views" })).toBeNull();
-
-      fireEvent.click(earlier);
-
-      // One page of tabs back: the strip starts at `Overview`, which is now the first visible tab.
-      expect(strip.scrollLeft).toBe(0);
-      expect(screen.queryByRole("button", { name: "Show earlier machine views" })).toBeNull();
-      expect(
-        screen.getByRole("button", { name: "Show later machine views" })
-      ).toBeInTheDocument();
-    } finally {
-      geometry.restore();
-    }
-  });
-
-  it("shows the later-tabs affordance only while tabs are off the right edge", () => {
-    const geometry = tabGeometry();
-    try {
-      renderShell("machine");
-      const strip = screen.getByRole("navigation", { name: "Machine sections" });
-      // The wide window wraps every tab, so there is nothing off either edge.
-      stripOverflow(strip, 1000, 447);
-      expect(screen.queryByRole("button", { name: /Show (earlier|later) device views/ })).toBeNull();
-
-      // The phone's strip: at scrollLeft 0 the last tabs are the hidden ones.
-      stripOverflow(strip, 358, 447);
-      const later = screen.getByRole("button", { name: "Show later machine views" });
-      expect(screen.queryByRole("button", { name: "Show earlier machine views" })).toBeNull();
-
-      fireEvent.click(later);
-      // The whole remaining travel: 447 px of tabs in a 358 px band.
-      expect(strip.scrollLeft).toBe(89);
-      expect(
-        screen.getByRole("button", { name: "Show earlier machine views" })
-      ).toBeInTheDocument();
-    } finally {
-      geometry.restore();
-    }
+describe("DevicePageShell's tab strip", () => {
+  it("draws every Device destination, with no hidden-tab affordance", () => {
+    renderShell("machine");
+    const strip = screen.getByRole("navigation", { name: "Machine sections" });
+    expect(within(strip).getAllByRole("button").map((button) => button.textContent)).toEqual(
+      DEVICE_TABS.map((tab) => DEVICE_TAB_LABELS[tab])
+    );
+    // The strip wraps across the phone band (app.css), so every tab is on screen: there is no
+    // chevron to discover a hidden one, and no scroll position to bring into view.
+    expect(screen.queryByRole("button", { name: /Show (earlier|later) machine views/ })).toBeNull();
   });
 });

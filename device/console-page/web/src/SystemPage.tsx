@@ -1,4 +1,4 @@
-import type { HostFacts } from "./api";
+import type { ConsoleHealth, HostFacts } from "./api";
 import "./styles/tools-machine.css";
 import {
   useCallback,
@@ -8,7 +8,6 @@ import {
   type FormEvent,
   type RefObject
 } from "react";
-import type { Device } from "./DeviceCard";
 import { spanText } from "./age";
 import { clockTime, grouped, isoDate, lastHeardMs, message, seenAgo } from "./format";
 import { ForwardRules } from "./ForwardRules";
@@ -24,6 +23,9 @@ import { callTool, ToolError, type Grant } from "./terminal";
 import { RecoveryLine } from "./RecoveryLine";
 import { RowMenu } from "./RowMenu";
 import { StartedLine } from "./StartedLine";
+import type { Device } from "./DeviceCard";
+import { EpochControl } from "./EpochControl";
+import { LocalOps } from "./LocalOps";
 import {
   deviceLocalPanelToken,
   fetchBootstrapPanelToken,
@@ -540,6 +542,7 @@ export function SystemPage({
   device,
   deviceOnline,
   consoleStartedAt,
+  consoleHealth,
   fleet = [],
   vitals = [],
   revealAnchor,
@@ -557,6 +560,12 @@ export function SystemPage({
    * Absent when `/health` could not state it; the sentence then names the boundary without a time.
    */
   consoleStartedAt?: number | null;
+  /**
+   * The console's own `/health` answer, for the workspace-control card that used to live on
+   * Overview: the presence window, the epoch credential's life and the aggregate control
+   * delivery counts. Absent until the first read lands; an older answer draws nothing.
+   */
+  consoleHealth?: ConsoleHealth | null;
   /**
    * The build Home's alert measures machines against — the fleet's newest, or the staged installer
    * when it is newer. **ONE MACHINE HAS ONE CURRENCY (the thirty-fourth list):** the card used to
@@ -935,6 +944,9 @@ export function SystemPage({
         {device && <StartedLine device={device} updateShown />}
         <RecoveryLine device={device} consoleStartedAt={consoleStartedAt} />
         <UpdateCard device={device} fleet={fleet} sectionRef={updatesSection} />
+        {/* Overview's workspace-control card, moved to the page that owns the runtime it
+            describes: the epoch and its delivery are the app's, not a separate tab's. */}
+        {device && <EpochControl device={device} health={consoleHealth} now={Date.now()} />}
         {device && (
           <>
             <ConsoleLinkLine device={device} />
@@ -973,6 +985,9 @@ export function SystemPage({
         )}
       </section>
 
+      {/* The device-local operations projection: Overview's fourth card, on the page that
+          already owns the machine's runtime facts. It renders nothing remotely. */}
+      <LocalOps />
       <LocalMcpFacts />
       <DeviceEnrollForm />
 

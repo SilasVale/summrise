@@ -21,8 +21,7 @@
  * App.test.tsx uses), so the measured DOM is the page the operator gets, not one component.
  *
  * Current anatomy (baseline 2.0.50, 718fe1a2, 2026-12-14; measured through this file's harness,
- * Device on `#device/overview` with a machine selected, the one Device tab this harness renders
- * for real):
+ * Device on `#device/terminal` with a machine selected, the landing tab the harness renders):
  *
  * | destination | h1       | purpose sentence  | .primary | interactives | blocks | A1 | A2 | A3 | A4 | A5 | A6 | A7 |
  * | home        | Overview | yes               | 3        | 9            | 10     | ok | ok | gap| gap| ok | ok | gap|
@@ -331,7 +330,7 @@ const HASH: Record<Dest, string> = {
   machines: "#machines",
   activity: "#activity",
   access: "#access",
-  device: "#device/overview"
+  device: "#device/terminal"
 };
 
 /** The destination's own name (Rail's PAGE_LABELS), which S1 says the h1 must carry. */
@@ -349,7 +348,7 @@ const SURFACE: Record<Dest, string> = {
   machines: "machines",
   activity: "activity",
   access: "access",
-  device: "overview"
+  device: "terminal"
 };
 
 type Fixture = {
@@ -669,7 +668,7 @@ describe("A7 -- first-screen budget: ≤ 12 interactives, ≤ 4 major blocks", (
     // The first screen is geometry and jsdom has none. What is measured is the whole page, an
     // upper bound: passing proves the first screen fits, failing only proves it is not provable
     // from the DOM. The browser gate owns the real 1280x800 measurement.
-    anatomyTest(dest === "machines" || dest === "activity" || dest === "access" ? "pass" : "gap", `${dest}: the page fits the budget`, async () => {
+    anatomyTest(dest === "machines" || dest === "activity" || dest === "access" || dest === "device" ? "pass" : "gap", `${dest}: the page fits the budget`, async () => {
       await openDestination(dest);
       const anatomy = measure(dest);
       expect(anatomy.interactives).toBeLessThanOrEqual(12);

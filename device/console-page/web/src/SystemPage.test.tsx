@@ -1216,7 +1216,18 @@ describe("SystemPage", () => {
                 token_command: "cat /tmp/summrise-test/panel-token"
               })
             } as Response)
-          : ({ ok: false, status: 400 }) as Response
+          : input.startsWith("/api/panel/ops")
+            ? ({
+                ok: true,
+                json: async () => ({
+                  session: null,
+                  machine_work: false,
+                  missing_session: false,
+                  truncated: false,
+                  operations: []
+                })
+              } as Response)
+            : ({ ok: false, status: 400 }) as Response
       )
     );
     render(<SystemPage grant={GRANT} device={localDevice} />);

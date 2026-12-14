@@ -44,6 +44,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     why: "R48 C4-6 console web: the machine's page draws the workspace epoch, control delivery and the bounded windows from /health and /fleet - bfd745eb",
   },
   {
+    sha: "dfb9c5fb0c10c8bedcc11096f47ee52a97bb11cd6b20aad87a0b0fde64c11d85",
+    why: "Device 8->6: Overview and Memory are no longer tabs (Overview's facts moved to Machine/Home, Memory into Tools) and the tab strip no longer draws hidden-edge chevrons - fix/device-shell",
+  },
+  {
     sha: "87b472dcce268c653a9b4fb1e452637bd5d11abf909993bdd8ac0a9cee278016",
     why: "R48 a11y (b8200966) merged over R48 C4-6 console web (bfd745eb): the activity tab panel is not a tab stop of its own, and the machine page draws the epoch",
   },
@@ -58,6 +62,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
   {
     sha: "e69f2873201f00e54939ff6d78d44b017289eff6f2c5af6c744476be010167eb",
     why: "Home's Connect a client opens the Clients and tokens half (fix/access-revoke)",
+  },
+  {
+    sha: "bba667522410d2c8fdf603788fafaa2a067d3e1de3d9c8bf36ed3b37a9bacc24",
+    why: "Device 8->6 (fix/device-shell a56e2a00) merged over the Stage 1 integration (flow-gate's Home Connect hunk): Overview and Memory are no longer tabs, Memory is a Tools section, and the tab strip draws no hidden-edge chevrons - integration/stage1",
   },
 ];
 

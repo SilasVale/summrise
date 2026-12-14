@@ -52,8 +52,8 @@
     "phonePrimary": ["home", "machines", "activity", "access", "device"],
     "deviceTabs": {
       "max": 6,
-      "grandfathered": ["overview", "memory"],
-      "$comment": "The ratchet: max + grandfathered.length is the current Device tab count (8). The list may only shrink, and each tab deleted from DEVICE_TABS must leave it. Empty when the two deletions land."
+      "grandfathered": [],
+      "$comment": "The ratchet: max + grandfathered.length is the current Device tab count. The list may only shrink, and each tab deleted from DEVICE_TABS must leave it. Empty since fix/device-shell merged Overview into Machine and Memory into Tools."
     },
     "destinations": [
       { "id": "home", "label": "Overview", "kind": "page", "parent": null,
@@ -86,12 +86,6 @@
         "heading": { "h1": "machine", "h2": null },
         "nav": { "rail": true, "phone": true, "deviceTab": false },
         "primaryAction": "Connect a client" },
-      { "id": "device/overview", "label": "Overview", "kind": "tab", "parent": "device",
-        "route": "#device/overview", "surface": "overview",
-        "question": "What is this machine doing?",
-        "heading": { "h1": "parent", "h2": "At a glance" },
-        "nav": { "rail": false, "phone": false, "deviceTab": true },
-        "primaryAction": null },
       { "id": "device/terminal", "label": "Terminal", "kind": "tab", "parent": "device",
         "route": "#device/terminal", "surface": "terminal",
         "question": "What is running on this machine?",
@@ -120,12 +114,6 @@
         "route": "#device/tools", "surface": "tools",
         "question": "What can this machine do?",
         "heading": { "h1": "parent", "h2": "Tools" },
-        "nav": { "rail": false, "phone": false, "deviceTab": true },
-        "primaryAction": null },
-      { "id": "device/memory", "label": "Memory", "kind": "tab", "parent": "device",
-        "route": "#device/memory", "surface": "memory",
-        "question": "What does this machine remember?",
-        "heading": { "h1": "parent", "h2": "Memory" },
         "nav": { "rail": false, "phone": false, "deviceTab": true },
         "primaryAction": null },
       { "id": "device/machine", "label": "Machine", "kind": "tab", "parent": "device",

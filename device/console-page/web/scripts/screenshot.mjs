@@ -28,7 +28,7 @@
 // run. An https origin with a routed request is a secure context, so the page's WebCrypto works
 // exactly as it does on the loopback address it used to be served from.
 //
-// Pages that need a device grant (Files, Terminal, Browser, Screen, Memory, Monitors, Runs, System,
+// Pages that need a device grant (Files, Terminal, Browser, Screen, Monitors, Runs, System,
 // Events) are captured in their device-picker state. The script does not mint a grant and does not
 // fake a terminal or an MCP answer; `main` is left to say what it could and could not show.
 //
@@ -1147,26 +1147,12 @@ const PAGES = [
     state: 'the fleet as a table: find a machine and open its workspace, or manage its enrollment'
   },
   {
-    id: 'overview',
-    label: 'Machine',
-    tab: 'Overview',
-    heading: 'Overview',
-    state: 'the machine at a glance: its status, the Now band, its counts and today'
-  },
-  {
     id: 'tools',
     label: 'Machine',
     tab: 'Tools',
     heading: 'Tools',
     state:
       'the machine\'s one answer: the exec form first, then the live tool catalogue and the plugin list'
-  },
-  {
-    id: 'memory',
-    label: 'Machine',
-    tab: 'Memory',
-    heading: 'Memory',
-    state: 'the device workspace: what the machine has remembered, searched and read only'
   },
   {
     id: 'activity',

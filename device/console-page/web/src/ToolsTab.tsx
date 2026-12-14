@@ -5,6 +5,7 @@ import { PageHeading } from "./PageHeading";
 import { RunForm } from "./RunForm";
 import { ToolCatalogue } from "./ToolCatalogue";
 import { useLiveTools } from "./useLiveTools";
+import { MemoryPanel } from "./MemoryPanel";
 import type { Grant } from "./terminal";
 
 /** The command action plane, capability catalogue and plugin management share one machine context.
@@ -54,6 +55,11 @@ export function ToolsTab({
             <p className="hint">Select a tool to inspect its inputs, source and effects.</p>
           </header>
           <ToolCatalogue live={live} offline={offline} tool={tool} onTool={onTool} onMachine={onMachine} onBrowser={onBrowser} />
+        </section>
+        {/* The memory capability's own browser. It was a Device tab; it is a section of the
+            capability plane now, titled h3 so the page keeps its single h2. */}
+        <section id="tools-memory" className="tools-section tools-memory" aria-label="Memory">
+          <MemoryPanel grant={grant} deviceOnline={deviceOnline} />
         </section>
         <section className="tools-section tools-plugins" aria-labelledby="tools-plugins">
           <header className="tools-section-header section-heading">

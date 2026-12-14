@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryPage } from "./MemoryPage";
+import { MemoryPanel } from "./MemoryPanel";
 import { callTool, type Grant } from "./terminal";
 
 vi.mock("./terminal", async (importOriginal) => {
@@ -31,9 +31,9 @@ beforeEach(() => {
   mocked.mockReset();
 });
 
-describe("MemoryPage — the machine's memory, read", () => {
+describe("MemoryPanel — the machine's memory, read", () => {
   it("does not read an offline machine, including search submitted with Enter", async () => {
-    render(<MemoryPage grant={GRANT} deviceOnline={false} />);
+    render(<MemoryPanel grant={GRANT} deviceOnline={false} />);
     fireEvent.change(screen.getByLabelText("Search the machine's memory"), { target: { value: "tokens" } });
     fireEvent.submit(screen.getByRole("search"));
     expect(mocked).not.toHaveBeenCalled();
@@ -47,11 +47,11 @@ describe("MemoryPage — the machine's memory, read", () => {
     let rejectRead!: (reason: Error) => void;
     const pending = new Promise<string>((resolve, reject) => { resolveRead = resolve; rejectRead = reject; });
     mocked.mockResolvedValueOnce(answer([RECORD])).mockReturnValueOnce(pending);
-    const view = render(<MemoryPage grant={GRANT} />);
+    const view = render(<MemoryPanel grant={GRANT} />);
     await screen.findByText(RECORD.title);
     fireEvent.change(screen.getByLabelText("Search the machine's memory"), { target: { value: "late" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    view.rerender(<MemoryPage grant={GRANT} deviceOnline={false} />);
+    view.rerender(<MemoryPanel grant={GRANT} deviceOnline={false} />);
     await act(async () => {
       if (outcome === "success") resolveRead(answer([{ ...RECORD, id: "late", title: "Late result" }]));
       else rejectRead(new Error("connection closed"));
@@ -71,11 +71,11 @@ describe("MemoryPage — the machine's memory, read", () => {
     const oldRead = new Promise<string>((resolve) => { resolveOld = resolve; });
     const nextRead = new Promise<string>((resolve) => { resolveNext = resolve; });
     mocked.mockResolvedValueOnce(answer([RECORD])).mockReturnValueOnce(oldRead).mockReturnValueOnce(nextRead);
-    const view = render(<MemoryPage grant={GRANT} />);
+    const view = render(<MemoryPanel grant={GRANT} />);
     await screen.findByText(RECORD.title);
     fireEvent.change(screen.getByLabelText("Search the machine's memory"), { target: { value: "old query" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    view.rerender(<MemoryPage grant={nextGrant} />);
+    view.rerender(<MemoryPanel grant={nextGrant} />);
     expect(screen.queryByText(RECORD.title)).not.toBeInTheDocument();
     expect(screen.getByLabelText("Search the machine's memory")).toHaveValue("");
     expect(mocked).toHaveBeenLastCalledWith(nextGrant, "memory.list", { limit: 50 });
@@ -87,7 +87,7 @@ describe("MemoryPage — the machine's memory, read", () => {
 
   it("lists what the device answers, newest first, with the record's provenance", async () => {
     mocked.mockResolvedValue(answer([RECORD]));
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     await waitFor(() => expect(screen.getByText(RECORD.title)).toBeInTheDocument());
     expect(mocked).toHaveBeenCalledWith(GRANT, "memory.list", { limit: 50 });
     expect(screen.getByText(/shared · unknown ·/)).toBeInTheDocument();
@@ -98,7 +98,7 @@ describe("MemoryPage — the machine's memory, read", () => {
 
   it("asks the SEARCH tool when the box has a question, and says which question it answered", async () => {
     mocked.mockResolvedValueOnce(answer([RECORD]));
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     await waitFor(() => expect(screen.getByText(RECORD.title)).toBeInTheDocument());
     mocked.mockResolvedValueOnce(answer([]));
     fireEvent.change(screen.getByLabelText(/Search the machine's memory/), {
@@ -119,7 +119,7 @@ describe("MemoryPage — the machine's memory, read", () => {
         { id: "ed4873", tags: ["agent", "port"], text: "summrise-agent canonical port is 7737 since 2026-11-04." }
       ])
     );
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     await waitFor(() =>
       expect(screen.getByText("summrise-agent canonical port is 7737 since 2026-11-04.")).toBeInTheDocument()
     );
@@ -130,7 +130,7 @@ describe("MemoryPage — the machine's memory, read", () => {
 
   it("draws an empty store as a SENTENCE, not as a blank panel", async () => {
     mocked.mockResolvedValue(answer([]));
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     await waitFor(() =>
       expect(screen.getByText("This machine's memory is empty.")).toBeInTheDocument()
     );
@@ -138,7 +138,7 @@ describe("MemoryPage — the machine's memory, read", () => {
 
   it("says a refused read in the device's own words, and offers the retry", async () => {
     mocked.mockResolvedValueOnce(JSON.stringify({ ok: false, error: "the memory store is unusable" }));
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     await waitFor(() => expect(screen.getByText("the memory store is unusable")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
@@ -147,7 +147,7 @@ describe("MemoryPage — the machine's memory, read", () => {
     mocked.mockResolvedValue(
       answer([RECORD, { id: "", title: "no id" }, { id: "m-2", title: "" }])
     );
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     await waitFor(() => expect(screen.getByText(RECORD.title)).toBeInTheDocument());
     expect(screen.getByText("1 entry · newest first")).toBeInTheDocument();
   });
@@ -157,7 +157,7 @@ describe("MemoryPage — the machine's memory, read", () => {
       RECORD,
       { ...RECORD, id: "m-2", title: "Connection notes", content: "Use the configured endpoint for this machine.", tags: ["connection"] }
     ]));
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     const opener = await screen.findByRole("button", { name: RECORD.title });
     expect(screen.queryByText(RECORD.content)).not.toBeInTheDocument();
     expect(screen.queryByText("Use the configured endpoint for this machine.")).not.toBeInTheDocument();
@@ -179,7 +179,7 @@ describe("MemoryPage — the machine's memory, read", () => {
       RECORD,
       { ...RECORD, id: "m-2", title: "Connection notes", content: "Second entry body.", tags: [] }
     ]));
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     const first = await screen.findByRole("button", { name: RECORD.title });
     const second = screen.getByRole("button", { name: "Connection notes" });
     first.focus();
@@ -200,7 +200,7 @@ describe("MemoryPage — the machine's memory, read", () => {
 
   it("returns to the existing inspector when its selected result is chosen again", async () => {
     mocked.mockResolvedValue(answer([RECORD]));
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     const opener = await screen.findByRole("button", { name: RECORD.title });
     fireEvent.click(opener);
     const detail = screen.getByRole("region", { name: "Memory entry" });
@@ -215,7 +215,7 @@ describe("MemoryPage — the machine's memory, read", () => {
     mocked.mockResolvedValueOnce(answer([RECORD])).mockResolvedValueOnce(answer([
       { ...RECORD, id: "m-2", title: "Connection notes", content: "Second entry body.", tags: [] }
     ]));
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     fireEvent.click(await screen.findByRole("button", { name: RECORD.title }));
     expect(within(screen.getByRole("region", { name: "Memory entry" })).getByText(RECORD.content)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Search the machine's memory"), { target: { value: "connection" } });
@@ -228,7 +228,7 @@ describe("MemoryPage — the machine's memory, read", () => {
 
   it("marks a record the device reports as deleted", async () => {
     mocked.mockResolvedValue(answer([{ ...RECORD, deleted: true }]));
-    render(<MemoryPage grant={GRANT} />);
+    render(<MemoryPanel grant={GRANT} />);
     await waitFor(() => expect(screen.getByText(/· deleted/)).toBeInTheDocument());
   });
 });

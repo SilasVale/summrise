@@ -152,8 +152,11 @@ const hashes: string[] = [
   "#access",
   "#activity",
   "#device",
-  "#device/overview",
-  "#device/memory",
+  // `#device/overview` is a retired address now: the grammar receives `DEVICE_TABS` plus the
+  // retired names from the seam, so it is no longer an oracle input. surface-link.test.ts
+  // covers the alias itself.
+  // `#device/memory` is retired too: Memory is a section of Tools, and the seam maps the old
+  // name to it. surface-link.test.ts covers the alias.
   "#device/camera",
   "#device/",
   "#device123",
