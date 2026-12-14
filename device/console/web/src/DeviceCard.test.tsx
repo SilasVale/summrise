@@ -430,18 +430,26 @@ describe("DeviceCard — one row on the fleet", () => {
   it("keeps the machine's name in its own cell, beside the status cell", () => {
     // The name is the row's link and the status is its own column; the old structural rule (a
     // name that could not swallow the counters at 390) now says the dot and word have their home.
-    const { container } = draw();
-    const name = container.querySelector(".fleet-name");
-    const status = container.querySelector(".fleet-status");
+    // Pinning the clock: the shared fixture's frame is stamped at module load, while the row
+    // reads `Date.now()` when it renders, so under full-suite load the gap rounds past 15 s
+    // (17 s observed) between import and this test. Freezing `Date` and stamping the frame
+    // from the same pinned instant makes the 15 s age exact at any load.
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    try {
+      const { container } = draw({ last_frame_ms: now - 15_000 });
+      const name = container.querySelector(".fleet-name");
+      const status = container.querySelector(".fleet-status");
 
-    expect(name).toHaveTextContent(/^workshop$/);
-    expect(name?.closest("td")?.className).toBe("fleet-machine");
-    expect(name?.closest(".fleet-status")).toBeNull();
-    expect(status?.closest("td")?.className).toBe("fleet-status");
-    // The fixture is 15 s old, but a loaded full suite can spend the half-second that rounds it to
-    // 16 s between building the fixture and rendering it. Both are the same fact; the exact second
-    // is not this test's subject.
-    expect(status).toHaveTextContent(/online · seen 1[56]s ago/);
+      expect(name).toHaveTextContent(/^workshop$/);
+      expect(name?.closest("td")?.className).toBe("fleet-machine");
+      expect(name?.closest(".fleet-status")).toBeNull();
+      expect(status?.closest("td")?.className).toBe("fleet-status");
+      expect(status).toHaveTextContent(/online · seen 15s ago/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("draws no channel line when the journal names none and the launcher does", () => {
