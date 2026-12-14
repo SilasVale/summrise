@@ -4,6 +4,7 @@
 //! `gap` frames the staged WSS will stream, using `?since=` and `Last-Event-ID` as the cursor doors.
 //! The M3 WebSocket handler replaces the transport, not the frame vocabulary or this logic.
 
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Extension, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -123,10 +124,14 @@ pub(crate) fn answer(
 
 pub(crate) async fn handle(
     State(app): State<AppState>,
-    Query(params): Query<EventParams>,
+    params: Result<Query<EventParams>, QueryRejection>,
     headers: HeaderMap,
     Extension(viewer): Extension<Viewer>,
 ) -> Response {
+    let Query(params) = match params {
+        Ok(params) => params,
+        Err(_) => return super::invalid_query(),
+    };
     let last_event_id = headers
         .get("last-event-id")
         .and_then(|value| value.to_str().ok());

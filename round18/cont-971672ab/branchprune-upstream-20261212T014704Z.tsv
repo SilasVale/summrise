@@ -1,0 +1,25 @@
+refs/heads/feat/c4-1-presence-authority-r2		
+refs/heads/feat/c4-3-credential-max-age	origin	refs/heads/feat/c4-3-credential-max-age
+refs/heads/feat/panel-overview-cleanup		
+refs/heads/feat/r26-s5-root	origin	refs/heads/feat/r26-s5-root
+refs/heads/feat/r35-workspace-policy	origin	refs/heads/feat/r35-workspace-policy
+refs/heads/feat/r48-p6-d1-cutover	origin	refs/heads/feat/r48-p6-d1-cutover
+refs/heads/fix/r22-b2-panel	origin	refs/heads/fix/r22-b2-panel
+refs/heads/fix/r22-noun-review	origin	refs/heads/fix/r22-noun-review
+refs/heads/fix/r25-ui-static-rows		
+refs/heads/fix/r41-review-minors	origin	refs/heads/fix/r41-review-minors
+refs/heads/fix/r48-flake-f07-f08	origin	refs/heads/fix/r48-flake-f07-f08
+refs/heads/fix/r48-member-page-door	origin	refs/heads/fix/r48-member-page-door
+refs/heads/fix/r48-panel-a11y-s2		
+refs/heads/integrate/m1-round2		
+refs/heads/r26-flake-hunt		
+refs/heads/r48-browser-gate-fix		
+refs/heads/r48-node-device-view	origin	refs/heads/r48-node-device-view
+refs/heads/r48-node-identity-check	origin	refs/heads/r48-node-identity-check
+refs/heads/r48-route-doc-sync		
+refs/heads/r48-s5-token-literal-fix	origin	refs/heads/r48-s5-token-literal-fix
+refs/heads/r48-s5-visual-baseline		
+refs/heads/r48-unsafe-safety-docs-2		
+refs/heads/r48/branch-land-4		
+refs/heads/r48/panel-s3-a11y		
+refs/heads/tmp/r48-rmcp-b0-head		

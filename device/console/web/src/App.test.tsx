@@ -1870,6 +1870,51 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "Activity", level: 1 })).toBeInTheDocument();
   });
 
+  it("brings the #updates deep link into view once and never again after a manual tab switch", async () => {
+    // The shell tray's "View updates" link names `#updates`: Device → Machine, then the update
+    // card in view. The card is drawn from the fleet read, so the scroll has to wait for it; and
+    // the request is one-shot, so leaving the tab by hand and coming back must not pull the view
+    // again (the operator's own navigation wins over the link they followed earlier).
+    mocks.devices.mockResolvedValue([
+      { ...workshop, update: { current: workshop.version } },
+      attic
+    ]);
+    const scrollIntoView = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      await bootAndSignIn();
+      selectDevice("workshop");
+
+      window.history.replaceState(null, "", "#updates");
+      window.dispatchEvent(new Event("hashchange"));
+      expect(
+        await screen.findByRole("heading", { name: "Machine operations", level: 2 })
+      ).toBeInTheDocument();
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+      expect(scrollIntoView.mock.contexts[0]).toHaveAttribute("id", "updates");
+      // The anchor is a request, not an address: the bar keeps the destination.
+      await waitFor(() => expect(window.location.hash).toBe("#device/machine"));
+
+      // Leave the tab by hand, then come back: the deep link was spent, so nothing scrolls again.
+      const section = (name: string) =>
+        within(screen.getByRole("navigation", { name: "Machine sections" })).getByRole(
+          "button",
+          { name }
+        );
+      fireEvent.click(section("Files"));
+      expect(await screen.findByRole("heading", { name: "Files", level: 2 })).toBeInTheDocument();
+      fireEvent.click(section("Machine"));
+      expect(
+        await screen.findByRole("heading", { name: "Machine operations", level: 2 })
+      ).toBeInTheDocument();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  });
+
   it("names the current destination in the tab title", async () => {
     await bootAndSignIn();
     // **ONE PAGE, ONE NAME.** The rail said Home while the h1 and the tab title said Machines: three

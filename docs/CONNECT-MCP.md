@@ -239,7 +239,8 @@ A `device` argument may also be a service URI, `mcp://<service>`, when `/health`
 `features.service_uri: 1`: the console asks its service directory which machines in the token's
 list offer that name. `panel://` is the device panel's address and is refused at this MCP door.
 
-`SUMMRISE_P4_ROUTER=1` routes that argument through the P4 resolver; the console then also
+By default, that argument routes through the P4 resolver (only an explicit
+`SUMMRISE_P4_ROUTER=0` turns the router off); the console then also
 advertises `features.resolve: 1` on `/health`. The resolver keeps the same rules the rest of this
 door keeps: the lookup is scoped to the caller's verified workspace, the token's device list
 narrows the candidates, and the workspace profile decides the one device left. A name held by no
@@ -248,8 +249,8 @@ workspace all answer the same `unknown device` 404 - the console does not tell a
 them happened. Several in-scope holders are refused as ambiguous with at most ten candidates
 named, and a device the workspace profile refuses is a `workspace_policy_denied` 403.
 
-The flag is off by default and a bare device id or name is unaffected either way: with the flag
-off, a service URI takes the pre-router path, whose answers are unchanged.
+The router is on by default and a bare device id or name is unaffected either way: only with
+`SUMMRISE_P4_ROUTER=0` does a service URI take the pre-router path, whose answers are unchanged.
 
 ### Omitting the device argument
 

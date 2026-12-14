@@ -1,0 +1,75 @@
+//! The record side of `txn.commit` and `txn.abort`: read the open record, check it is this
+//! caller's to close, and end it with a receipt.
+
+use summrise_core::txn::{Txn, TxnId, TxnState};
+use summrise_core::Holder;
+
+use crate::capabilities::terminal::PtyRegistry;
+use crate::mcp::ToolError;
+use crate::txns::TxnRegistry;
+
+use super::{declined, goal_now, txn_error, AbortArgs, CommitArgs};
+
+pub(super) fn end(
+    terminal: &PtyRegistry,
+    txns: &TxnRegistry,
+    by: &Holder,
+    tool: &str,
+    arguments: CommitArgs,
+    state: TxnState,
+) -> Result<String, ToolError> {
+    let id = TxnId::new(&arguments.txn);
+    let txn = working(txns, tool, &id)?;
+    let receipt = txns
+        .end(
+            &id,
+            by,
+            state,
+            None,
+            goal_now(terminal, &txn),
+            crate::http::now_ms(),
+        )
+        .map_err(|error| txn_error(tool, error))?;
+    Ok(receipt.to_json().to_string())
+}
+
+pub(super) fn abort(
+    terminal: &PtyRegistry,
+    txns: &TxnRegistry,
+    by: &Holder,
+    arguments: AbortArgs,
+) -> Result<String, ToolError> {
+    let tool = "txn.abort";
+    let id = TxnId::new(&arguments.txn);
+    let txn = working(txns, tool, &id)?;
+    let receipt = txns
+        .end(
+            &id,
+            by,
+            TxnState::Aborted,
+            arguments.reason.as_deref(),
+            goal_now(terminal, &txn),
+            crate::http::now_ms(),
+        )
+        .map_err(|error| txn_error(tool, error))?;
+    Ok(receipt.to_json().to_string())
+}
+
+/// The record `txn.commit`/`txn.abort` names, or the typed refusal that says why there is none.
+fn working(txns: &TxnRegistry, tool: &str, id: &TxnId) -> Result<Txn, ToolError> {
+    let Some(txn) = txns.get(id) else {
+        return Err(declined(
+            tool,
+            "txn_unknown",
+            "no transaction with that id is open on this device",
+        ));
+    };
+    if txn.state().is_ended() {
+        return Err(declined(
+            tool,
+            "txn_ended",
+            "that transaction has ended; begin a new one",
+        ));
+    }
+    Ok(txn)
+}

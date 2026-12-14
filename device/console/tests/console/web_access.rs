@@ -441,13 +441,29 @@ async fn health_advertises_the_service_uri_capability() {
     // The P4 router flag adds an optional member to this same answer; hold the process-wide
     // lock so this test pins the flag-off shape whatever else runs in parallel.
     let _env = router_env();
+    // The C1 mint flag is process-wide too: a parallel suite may hold it on (adding the
+    // `assertion` member), so this test pins it off under its own lock rather than
+    // asserting the whole features object.
+    let _c1 = c1_assertions(false);
     let fixture = Fixture::new("health-features");
     let (status, body) = send(fixture.app(), get("/health", None)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["features"],
-        json!({ "service_uri": 1, "cutover": 0, "data_plane": 0, "presence_view": 1, "control_ack": 1 }),
-        "the page compares the versioned number: {body}"
+    for (field, want) in [
+        ("service_uri", 1),
+        ("cutover", 0),
+        ("data_plane", 0),
+        ("presence_view", 1),
+        ("control_ack", 1),
+    ] {
+        assert_eq!(
+            body["features"][field],
+            json!(want),
+            "the page compares the versioned number for {field}: {body}"
+        );
+    }
+    assert!(
+        body["features"].get("resolve").is_none(),
+        "the router member stays absent while its flag is explicitly off: {body}"
     );
     // Adding a member is the compatible direction: every field an older client reads is still
     // there, under the same name.
@@ -471,7 +487,7 @@ async fn health_advertises_the_service_uri_capability() {
 /// `1` only while `SUMMRISE_P4_ROUTER` is exactly `1`, absent otherwise. A page that does not see
 /// it keeps today's behavior, and `service_uri` is unaffected either way.
 #[tokio::test]
-async fn the_health_capability_is_absent_when_the_flag_is_off() {
+async fn the_health_capability_is_absent_only_when_the_flag_is_explicitly_zero() {
     let env = router_env();
     let fixture = Fixture::new("health-resolve-feature");
     let features = || async {
@@ -484,7 +500,7 @@ async fn the_health_capability_is_absent_when_the_flag_is_off() {
     let off = features().await;
     assert!(
         off.get("resolve").is_none(),
-        "the flag off advertises no router capability: {off}"
+        "an explicit `0` advertises no router capability: {off}"
     );
     assert_eq!(off["service_uri"], json!(1));
 
@@ -493,12 +509,15 @@ async fn the_health_capability_is_absent_when_the_flag_is_off() {
     assert_eq!(on["resolve"], json!(1), "the flag on advertises it: {on}");
     assert_eq!(on["service_uri"], json!(1));
 
-    // Exactly `1`, like the door's own parse: a truthy spelling is not the flag.
+    // The door's own parse: anything but exactly `0` is on, unset included.
     std::env::set_var("SUMMRISE_P4_ROUTER", "true");
     let truthy = features().await;
+    assert_eq!(truthy["resolve"], json!(1), "\"true\" is not `0`: {truthy}");
+    std::env::remove_var("SUMMRISE_P4_ROUTER");
+    let unset = features().await;
     assert!(
-        truthy.get("resolve").is_none(),
-        "\"true\" does not enable the router: {truthy}"
+        unset.get("resolve") == Some(&json!(1)),
+        "unset is the default-on state: {unset}"
     );
 }
 

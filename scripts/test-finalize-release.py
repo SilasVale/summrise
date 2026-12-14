@@ -597,7 +597,7 @@ class ProvenRevisionTests(unittest.TestCase):
 
     def test_frozen_adapter_hashes_then_moves_without_delete(self):
         adapter = finalizer.E / 'native-artifact-static-delivery' / 'mirror_adapter.py'
-        self.assertEqual(finalizer.sha(adapter.read_bytes()), finalizer.FROZEN_ADAPTER_SHA)
+        self.assertEqual(finalizer.sha(adapter.read_bytes()), finalizer.ADAPTER_MODULE_SHA)
         source = adapter.read_text()
         self.assertIn('RENAME_NOREPLACE', source)
         self.assertLess(source.index('require(not target.exists()'),

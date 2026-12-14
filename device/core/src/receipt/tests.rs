@@ -1,0 +1,547 @@
+//! The receipt's tests: the canonical message, the field validation, the envelope round trip
+//! and the signature refusals.
+//!
+//! Split from `receipt.rs` (fourth cut, the last). It is the same module, `receipt::tests`,
+//! moved to a file; its explicit `use super::{...}` still reaches the parent.
+
+use super::{
+    canonical_message, sign, verify, OutputIntegrity, OutputScope, ReceiptEnvelope, ReceiptError,
+    ReceiptFacts, ReceiptState,
+};
+use ed25519_dalek::SigningKey;
+
+const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn key() -> SigningKey {
+    SigningKey::from_bytes(&[0x5a; 32])
+}
+
+fn signed(facts: &ReceiptFacts) -> ReceiptEnvelope {
+    sign(facts, &key())
+}
+
+fn facts() -> ReceiptFacts {
+    ReceiptFacts {
+        device_id: "aabbccdd".to_owned(),
+        run_id: "run-7".to_owned(),
+        command: "echo one\necho two".to_owned(),
+        args: vec!["--flag".to_owned(), "value".to_owned()],
+        exit_code: Some(0),
+        timed_out: false,
+        duration_ms: 12,
+        started_at_ms: 1_700_000_000_123,
+        stdout_bytes: 9,
+        stderr_bytes: 0,
+        output_sha256: Some(DIGEST.to_owned()),
+        output_scope: OutputScope::ScrubbedPreviewV1,
+        truncated: true,
+        requested_by: "-".to_owned(),
+        issued_at_ms: 1_700_000_000_456,
+    }
+}
+
+fn facts_json_with_scope(scope: &str) -> String {
+    let mut value = serde_json::to_value(facts()).expect("facts serialize");
+    value["output_scope"] = serde_json::Value::String(scope.to_owned());
+    value.to_string()
+}
+
+#[test]
+fn a_multiline_command_has_one_canonical_byte_sequence() {
+    let mut facts = facts();
+    facts.command = "echo one\necho two".to_owned();
+    let bytes = canonical_message(&facts).expect("valid facts");
+    assert!(bytes.starts_with("summrise-receipt-v1\n"));
+    assert_eq!(bytes.matches("command=").count(), 1);
+    assert_eq!(
+        canonical_message(&facts).unwrap(),
+        bytes,
+        "no map-order drift"
+    );
+}
+
+#[test]
+fn a_canonical_message_is_domain_separated_from_a_grant() {
+    assert!(!canonical_message(&facts()).unwrap().contains("grant\n"));
+}
+
+#[test]
+fn an_unknown_output_scope_is_refused() {
+    assert!(serde_json::from_str::<ReceiptFacts>(&facts_json_with_scope("full")).is_err());
+}
+
+#[test]
+fn a_control_character_in_an_id_is_refused() {
+    let mut f = facts();
+    f.run_id = "run\nid".to_owned();
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+}
+
+#[test]
+fn a_fact_over_the_length_cap_is_refused() {
+    let mut f = facts();
+    f.command = "x".repeat(8193);
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+}
+
+#[test]
+fn the_canonical_message_pins_every_record_in_order() {
+    let expected = concat!(
+        "summrise-receipt-v1\n",
+        "device=8:aabbccdd\n",
+        "run=5:run-7\n",
+        "command=17:echo one\necho two\n",
+        "args=1:2\n",
+        "6:--flag\n",
+        "5:value\n",
+        "exit=1:0\n",
+        "timed_out=5:false\n",
+        "duration_ms=2:12\n",
+        "started_at_ms=13:1700000000123\n",
+        "stdout_bytes=1:9\n",
+        "stderr_bytes=1:0\n",
+        "output_sha256=64:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
+        "output_scope=19:scrubbed-preview-v1\n",
+        "truncated=4:true\n",
+        "requested_by=1:-\n",
+        "issued_at_ms=13:1700000000456\n",
+    );
+    assert_eq!(canonical_message(&facts()).unwrap(), expected);
+}
+
+#[test]
+fn a_multibyte_value_is_length_prefixed_in_bytes_not_characters() {
+    let mut f = facts();
+    // 6 characters, 9 UTF-8 bytes: c(1) a(1) f(1) é(2) space(1) ☕(3).
+    f.command = "café ☕".to_owned();
+    let msg = canonical_message(&f).unwrap();
+    assert!(msg.contains("command=9:café ☕\n"));
+}
+
+#[test]
+fn zero_arguments_emit_a_zero_count_and_no_argument_records() {
+    let mut f = facts();
+    f.args.clear();
+    let msg = canonical_message(&f).unwrap();
+    let after_command = msg
+        .split("command=17:echo one\necho two\n")
+        .nth(1)
+        .expect("command record present");
+    assert!(after_command.starts_with("args=1:0\nexit=1:0\n"));
+}
+
+#[test]
+fn the_32nd_argument_is_allowed_and_the_33rd_is_refused() {
+    let mut f = facts();
+    f.args = (0..32).map(|i| format!("a{i}")).collect();
+    assert!(canonical_message(&f).is_ok());
+    f.args.push("a32".to_owned());
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+}
+
+#[test]
+fn a_4096_byte_argument_is_allowed_and_4097_is_refused() {
+    let mut f = facts();
+    f.args = vec!["x".repeat(4096)];
+    assert!(canonical_message(&f).is_ok());
+    f.args = vec!["x".repeat(4097)];
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+}
+
+#[test]
+fn an_empty_argument_is_refused() {
+    let mut f = facts();
+    f.args = vec![String::new()];
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+}
+
+#[test]
+fn id_bounds_are_1_to_128_visible_ascii() {
+    let mut f = facts();
+    f.device_id.clear();
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+    f.device_id = "a".repeat(128);
+    assert!(canonical_message(&f).is_ok());
+    f.device_id = "a".repeat(129);
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+    f.device_id = "café".to_owned();
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+
+    // requested_by is an identity too, not a free-text field.
+    let mut g = facts();
+    g.requested_by.clear();
+    assert!(matches!(
+        canonical_message(&g),
+        Err(ReceiptError::BadValue(_))
+    ));
+}
+
+#[test]
+fn command_bounds_are_1_to_8192_bytes() {
+    let mut f = facts();
+    f.command.clear();
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+    f.command = "x".repeat(8192);
+    assert!(canonical_message(&f).is_ok());
+    f.command = "x".repeat(8193);
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+}
+
+#[test]
+fn a_none_scope_requires_no_digest() {
+    let mut f = facts();
+    f.output_scope = OutputScope::None;
+    assert!(matches!(
+        canonical_message(&f),
+        Err(ReceiptError::BadValue(_))
+    ));
+    f.output_sha256 = None;
+    let msg = canonical_message(&f).unwrap();
+    assert!(msg.contains("output_sha256=4:none\n"));
+    assert!(msg.contains("output_scope=4:none\n"));
+}
+
+#[test]
+fn a_scrubbed_scope_without_a_digest_is_not_rejected_by_this_rule() {
+    // The plan requires only `scope == None => digest == None`, not the converse.
+    let mut f = facts();
+    f.output_sha256 = None;
+    assert!(canonical_message(&f).is_ok());
+}
+
+#[test]
+fn a_digest_must_be_64_lowercase_hex_characters() {
+    let mut f = facts();
+    for bad in [
+        "A".repeat(64),
+        "g".repeat(64),
+        "0".repeat(63),
+        "0".repeat(65),
+    ] {
+        f.output_sha256 = Some(bad);
+        assert!(matches!(
+            canonical_message(&f),
+            Err(ReceiptError::BadValue(_))
+        ));
+    }
+    f.output_sha256 = Some("0".repeat(64));
+    assert!(canonical_message(&f).is_ok());
+}
+
+#[test]
+fn an_unknown_exit_is_none_and_a_negative_exit_is_canonical_decimal() {
+    let mut f = facts();
+    f.exit_code = None;
+    f.timed_out = true;
+    let msg = canonical_message(&f).unwrap();
+    assert!(msg.contains("exit=4:none\n"));
+    assert!(msg.contains("timed_out=4:true\n"));
+
+    f.exit_code = Some(-9);
+    f.timed_out = false;
+    let msg = canonical_message(&f).unwrap();
+    assert!(msg.contains("exit=2:-9\n"));
+    assert!(!msg.contains("exit=+"));
+    assert!(!msg.contains("exit=2:-09"));
+}
+
+#[test]
+fn unknown_fields_are_refused_by_serde() {
+    let mut json = serde_json::to_value(facts()).expect("facts serialize");
+    json["unexpected"] = serde_json::Value::Bool(true);
+    assert!(serde_json::from_value::<ReceiptFacts>(json).is_err());
+}
+
+#[test]
+fn non_canonical_numbers_are_refused_by_serde() {
+    let base = facts_json_with_scope("scrubbed-preview-v1");
+    let mut v: serde_json::Value = serde_json::from_str(&base).unwrap();
+    v["exit_code"] = serde_json::Value::from(i64::from(i32::MAX) + 1);
+    assert!(serde_json::from_value::<ReceiptFacts>(v).is_err());
+
+    for bad in ["+12", "012", " 12"] {
+        let mut v: serde_json::Value = serde_json::from_str(&base).unwrap();
+        v["duration_ms"] = serde_json::Value::String(bad.to_owned());
+        assert!(serde_json::from_value::<ReceiptFacts>(v).is_err());
+    }
+}
+
+#[test]
+fn a_bad_value_error_never_echoes_the_offending_value() {
+    let mut f = facts();
+    // A path-shaped value that is also over the cap, so it really is refused.
+    f.device_id = format!("/home/zss/secret-token/{}", "x".repeat(200));
+    let err = canonical_message(&f).expect_err("id refused").to_string();
+    assert!(!err.contains("secret-token"));
+    assert!(!err.contains("/home"));
+}
+
+// ---- Task 2: signing, verification and honest verdict wording ----
+
+#[test]
+fn a_tampered_command_fails_verification() {
+    let mut envelope = signed(&facts());
+    envelope.facts.command.push('!');
+    assert_eq!(
+        verify(&envelope, &key().verifying_key()).unwrap_err(),
+        ReceiptError::BadSignature
+    );
+}
+
+#[test]
+fn a_tampered_exit_code_fails_verification() {
+    let mut envelope = signed(&facts());
+    envelope.facts.exit_code = Some(1);
+    assert_eq!(
+        verify(&envelope, &key().verifying_key()).unwrap_err(),
+        ReceiptError::BadSignature
+    );
+}
+
+#[test]
+fn a_signature_from_another_key_fails() {
+    let envelope = signed(&facts());
+    let other = SigningKey::from_bytes(&[0x11; 32]);
+    assert_eq!(
+        verify(&envelope, &other.verifying_key()).unwrap_err(),
+        ReceiptError::BadSignature
+    );
+}
+
+#[test]
+fn a_valid_unknown_receipt_never_renders_success() {
+    let mut f = facts();
+    f.exit_code = None;
+    f.timed_out = false;
+    let verdict = verify(&signed(&f), &key().verifying_key()).unwrap();
+    assert_eq!(verdict.state, ReceiptState::Unknown);
+    assert!(verdict.signature_valid);
+    let sentence = verdict.sentence();
+    assert!(!sentence.to_lowercase().contains("succeeded"), "{sentence}");
+    assert!(sentence.contains("not confirmed"), "{sentence}");
+}
+
+#[test]
+fn a_full_output_digest_claim_is_refused() {
+    // A digest is present while the scope says nothing was captured: an attempt to claim full
+    // output integrity. The envelope is built by hand because `sign` refuses invalid facts.
+    let mut f = facts();
+    f.output_scope = OutputScope::None;
+    let envelope = ReceiptEnvelope {
+        v: 1,
+        facts: f,
+        signature: "0".repeat(128),
+    };
+    assert_eq!(
+        verify(&envelope, &key().verifying_key()).unwrap_err(),
+        ReceiptError::UnknownOutputScope
+    );
+}
+
+#[test]
+fn an_envelope_with_an_extra_field_is_refused() {
+    let mut json = serde_json::to_value(signed(&facts())).expect("envelope serializes");
+    json["unexpected"] = serde_json::Value::Bool(true);
+    assert!(serde_json::from_value::<ReceiptEnvelope>(json).is_err());
+}
+
+#[test]
+fn an_unsupported_envelope_version_is_refused() {
+    let mut envelope = signed(&facts());
+    envelope.v = 2;
+    assert_eq!(
+        verify(&envelope, &key().verifying_key()).unwrap_err(),
+        ReceiptError::UnsupportedVersion
+    );
+}
+
+#[test]
+fn an_unsigned_envelope_is_refused() {
+    let mut envelope = signed(&facts());
+    envelope.signature.clear();
+    assert_eq!(
+        verify(&envelope, &key().verifying_key()).unwrap_err(),
+        ReceiptError::BadSignature
+    );
+}
+
+#[test]
+fn a_non_hex_or_short_signature_is_refused() {
+    let mut envelope = signed(&facts());
+    envelope.signature = "z".repeat(128);
+    assert_eq!(
+        verify(&envelope, &key().verifying_key()).unwrap_err(),
+        ReceiptError::BadSignature
+    );
+    envelope.signature = "ab".repeat(63);
+    assert_eq!(
+        verify(&envelope, &key().verifying_key()).unwrap_err(),
+        ReceiptError::BadSignature
+    );
+}
+
+#[test]
+fn a_timed_out_receipt_never_renders_success() {
+    let mut f = facts();
+    f.exit_code = None;
+    f.timed_out = true;
+    let verdict = verify(&signed(&f), &key().verifying_key()).unwrap();
+    assert_eq!(verdict.state, ReceiptState::TimedOut);
+    assert!(!verdict.sentence().to_lowercase().contains("succeeded"));
+    assert!(verdict.sentence().to_lowercase().contains("timed out"));
+}
+
+#[test]
+fn a_nonzero_exit_receipt_renders_failed() {
+    let mut f = facts();
+    f.exit_code = Some(7);
+    let verdict = verify(&signed(&f), &key().verifying_key()).unwrap();
+    assert_eq!(verdict.state, ReceiptState::Failed);
+}
+
+#[test]
+fn a_succeeded_receipt_says_so_because_the_signature_and_exit_are_valid() {
+    let verdict = verify(&signed(&facts()), &key().verifying_key()).unwrap();
+    assert_eq!(verdict.state, ReceiptState::Succeeded);
+    let sentence = verdict.sentence();
+    assert!(sentence.to_lowercase().contains("succeeded"), "{sentence}");
+    assert!(sentence.to_lowercase().contains("signature"), "{sentence}");
+}
+
+#[test]
+fn a_scrubbed_preview_receipt_claims_only_a_bounded_preview() {
+    let verdict = verify(&signed(&facts()), &key().verifying_key()).unwrap();
+    assert_eq!(verdict.output_integrity, OutputIntegrity::PreviewOnly);
+    let sentence = verdict.sentence();
+    assert!(sentence.contains("preview"), "{sentence}");
+    assert!(sentence.contains("was digested"), "{sentence}");
+    assert!(sentence.contains("not claimed"), "{sentence}");
+}
+
+#[test]
+fn a_scrubbed_preview_without_a_digest_claims_no_output_integrity() {
+    // T1 enforces only `scope == none => digest == none`; a preview scope with no digest is a
+    // valid, signable fact set. With no digest nothing was digested, so the honest verdict is
+    // `None` and the sentence must not claim a bounded preview was digested.
+    let mut f = facts();
+    f.output_sha256 = None;
+    let verdict = verify(&signed(&f), &key().verifying_key()).expect("signed envelope verifies");
+    assert_eq!(verdict.output_integrity, OutputIntegrity::None);
+    let sentence = verdict.sentence();
+    assert!(!sentence.contains("was digested"), "{sentence}");
+    assert!(
+        sentence.contains("No output digest was recorded"),
+        "{sentence}"
+    );
+}
+
+#[test]
+fn a_no_output_receipt_claims_no_output_integrity() {
+    let mut f = facts();
+    f.output_scope = OutputScope::None;
+    f.output_sha256 = None;
+    let verdict = verify(&signed(&f), &key().verifying_key()).unwrap();
+    assert_eq!(verdict.output_integrity, OutputIntegrity::None);
+    assert!(
+        verdict.sentence().contains("no output"),
+        "{}",
+        verdict.sentence()
+    );
+}
+
+#[test]
+fn a_timed_out_zero_exit_is_never_reported_as_success() {
+    // Fail closed: a contradictory "exit 0 but timed out" is Some(n), so it is Failed, not
+    // Succeeded (the pure rule requires Some(0) AND !timed_out for success).
+    let mut f = facts();
+    f.exit_code = Some(0);
+    f.timed_out = true;
+    let verdict = verify(&signed(&f), &key().verifying_key()).unwrap();
+    assert_eq!(verdict.state, ReceiptState::Failed);
+    assert!(!verdict.sentence().to_lowercase().contains("succeeded"));
+}
+
+#[test]
+fn a_verdict_sentence_never_echoes_the_command_or_a_path() {
+    let mut f = facts();
+    f.command = "cat /home/zss/secret-token Bearer abc".to_owned();
+    let sentence = verify(&signed(&f), &key().verifying_key())
+        .unwrap()
+        .sentence();
+    assert!(!sentence.contains("secret-token"), "{sentence}");
+    assert!(!sentence.contains("/home"), "{sentence}");
+    assert!(!sentence.contains("Bearer"), "{sentence}");
+}
+
+#[test]
+fn verification_is_deterministic() {
+    let envelope = signed(&facts());
+    let a = verify(&envelope, &key().verifying_key()).unwrap();
+    let b = verify(&envelope, &key().verifying_key()).unwrap();
+    assert_eq!(a.state, b.state);
+    assert_eq!(a.output_integrity, b.output_integrity);
+    assert_eq!(a.sentence(), b.sentence());
+}
+
+#[test]
+fn a_signed_envelope_uses_version_one_and_lowercase_hex() {
+    let envelope = signed(&facts());
+    assert_eq!(envelope.v, 1);
+    assert_eq!(envelope.signature.len(), 128);
+    assert!(envelope
+        .signature
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+}
+
+#[test]
+fn an_uppercase_signature_hex_is_accepted_on_input() {
+    let mut envelope = signed(&facts());
+    envelope.signature.make_ascii_uppercase();
+    assert_eq!(
+        verify(&envelope, &key().verifying_key()).unwrap().state,
+        ReceiptState::Succeeded
+    );
+}
+
+#[test]
+fn a_signed_envelope_round_trips_through_json() {
+    let envelope = signed(&facts());
+    let json = serde_json::to_string(&envelope).expect("envelope serializes");
+    let back: ReceiptEnvelope = serde_json::from_str(&json).expect("envelope parses");
+    assert_eq!(back, envelope);
+    assert_eq!(
+        verify(&back, &key().verifying_key()).unwrap().state,
+        ReceiptState::Succeeded
+    );
+}

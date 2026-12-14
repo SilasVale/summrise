@@ -922,4 +922,23 @@ describe("ActivityRail ledger groups", () => {
       `captured output: #${ink} on #${bg} measures ${contrast(ink, bg).toFixed(2)}:1 (AA needs 4.5)`
     ).toBeGreaterThanOrEqual(4.5);
   });
+
+  it("offers the abort only to device-local context, and only on a working transaction (G3)", () => {
+    const lines = [
+      scoped({
+        ts_ms: 3_000,
+        tool: "txn.begin",
+        txn: "txn-working",
+        purpose: "verify the suite",
+        caller: "client",
+        sentence: "Began a transaction"
+      })
+    ];
+    const remote = renderRail({ lines, deviceLocal: false });
+    expect(screen.queryByRole("button", { name: "Abort transaction" })).toBeNull();
+    remote.unmount();
+
+    renderRail({ lines, deviceLocal: true });
+    expect(screen.getByRole("button", { name: "Abort transaction" })).toBeInTheDocument();
+  });
 });

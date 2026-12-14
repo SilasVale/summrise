@@ -1,8 +1,8 @@
 //! the documented-routes matrix against docs/CONSOLE-ROUTES.md.
 
 use crate::common::{
-    c1_assertions, http_status, matrix_request, probe, registration_body, shell_flag,
-    shell_login_request, signing_key, BodyRead, Fixture, TestServer,
+    c1_assertions, http_status, matrix_request, probe, registration_body, signing_key, BodyRead,
+    Fixture, TestServer,
 };
 use axum::http::header;
 use axum::http::StatusCode;
@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 73 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 72 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -147,15 +147,12 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
     std::env::set_var("SUMMRISE_P3_PRINCIPALS", "1");
     // The C1 mint is flag-gated too; the flag-off half is the test right below.
     let _c1 = c1_assertions(true);
-    // The Rust shell mounts only under its flag; the flag-off half is
-    // `rust_shell_is_absent_when_its_flag_is_off` below.
-    let _shell = shell_flag(true);
     let fixture = Fixture::new("route-auth-matrix");
     let session = fixture.authenticate().await;
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 73, "the doc names 73 method+path pairs");
+    assert_eq!(rows.len(), 72, "the doc names 72 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -285,7 +282,7 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
                 row.label()
             );
         }
-        "/favicon.ico" | "/assets/icon.png" => {
+        "/favicon.ico" | "/assets/icon.png" | "/assets/icon-16.png" | "/assets/icon-32.png" => {
             assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
             assert_eq!(
                 reply
@@ -301,7 +298,7 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
                 "{} is a PNG",
                 row.label()
             );
-            if row.path == "/assets/icon.png" {
+            if row.path.starts_with("/assets/icon") {
                 // The icon handler sets a day-long public cache, but the console-wide `no_store`
                 // layer is the last word (the doc said `public, max-age=86400`; behavior wins).
                 assert_eq!(
@@ -349,36 +346,6 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
             assert!(
                 reply.json().is_object(),
                 "{} is a JSON diagnostic",
-                row.label()
-            );
-        }
-        "/shell" => {
-            // The signed-out shell: the token form, and nothing a session would know — no
-            // csrf field exists before a session does (the signed-in half is the shell tests).
-            assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
-            assert!(
-                reply
-                    .headers
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| value.contains("text/html")),
-                "{} is HTML",
-                row.label()
-            );
-            let page = String::from_utf8(reply.body).expect("the shell is UTF-8");
-            assert!(
-                page.contains("<title>Summrise console</title>"),
-                "{} is the shell document",
-                row.label()
-            );
-            assert!(
-                page.contains("name=\"token\""),
-                "{} carries the sign-in form",
-                row.label()
-            );
-            assert!(
-                !page.contains("name=\"csrf\""),
-                "{} names no csrf field while signed out",
                 row.label()
             );
         }
@@ -513,39 +480,6 @@ async fn verify_credential_in_body(fixture: &Fixture, row: &DocRow) -> Option<&'
             .await;
             assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", row.label());
             assert_eq!(unknown.json()["error"], json!("join_code_denied"));
-        }
-        "/shell/auth" => {
-            // The shell form's credential, in the form's own encoding: an empty or wrong token
-            // is refused as a credential, never accepted, and mints no cookie. The origin half
-            // of the predicate is `shell_login_origin_gate_refuses_cross_origin_and_named_fetch_sites`.
-            for (label, form) in [
-                ("an empty form", "".to_owned()),
-                ("a wrong token", format!("token={}", "00".repeat(32))),
-            ] {
-                let reply = probe(
-                    fixture.app(),
-                    shell_login_request(&form, None, None),
-                    BodyRead::Read,
-                )
-                .await;
-                assert_eq!(
-                    reply.status,
-                    StatusCode::UNAUTHORIZED,
-                    "{} refuses {label}",
-                    row.label()
-                );
-                assert_eq!(
-                    reply.json()["error"],
-                    json!("unauthorized"),
-                    "{} refuses {label} as a credential, not as an origin",
-                    row.label()
-                );
-                assert!(
-                    reply.headers.get(header::SET_COOKIE).is_none(),
-                    "{} sets no cookie for {label}",
-                    row.label()
-                );
-            }
         }
         other => panic!("a credential-in-body row with no probe: {other}"),
     }
@@ -835,11 +769,10 @@ async fn verify_c1_mint(
 
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 73 pairs as a set, not just a count.
+/// is registered) this pins the 72 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     let _c1 = c1_assertions(true);
-    let _shell = shell_flag(true);
     let fixture = Fixture::new("route-method-matrix");
     let session = fixture.authenticate().await;
     let rows = documented_route_rows();
@@ -905,64 +838,18 @@ async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     );
 }
 
-/// The router is the list: every path the two routers register is in the doc. The runtime probes
-/// above prove the other direction, so together the doc and the routers name the same pairs.
+/// The router is the list: every path the assembled router registers is in the doc. The runtime
+/// probes above prove the other direction, so together the doc and the routers name the same
+/// pairs. The registered list comes from `Console::registered_route_paths`, which reads the
+/// same tables the routers are built from — no source text is scanned, so splitting a router
+/// across files cannot silently change what this contract sees.
 #[test]
 fn every_registered_route_path_is_documented() {
-    /// The value of the private `assertion::MINT_PATH`, read from its own source: the mint is
-    /// mounted through that constant behind a flag, so a literal scan cannot see it otherwise.
-    fn c1_mint_path() -> &'static str {
-        const SOURCE: &str = include_str!("../../src/assertion.rs");
-        const MARKER: &str = "const MINT_PATH: &str = \"";
-        let start = SOURCE.find(MARKER).expect("assertion.rs defines MINT_PATH") + MARKER.len();
-        let end = start + SOURCE[start..].find('"').expect("a closed literal");
-        &SOURCE[start..end]
-    }
-
-    /// One of the shell module's three path constants, read from `http/shell.rs` the same way:
-    /// the shell routes are mounted through those constants behind their flag, in this file's
-    /// sibling module, so a literal scan of `http.rs` alone cannot see them either.
-    fn shell_path(name: &str) -> String {
-        const SOURCE: &str = include_str!("../../src/http/shell.rs");
-        let marker = format!("const {name}: &str = \"");
-        let start = SOURCE
-            .find(&marker)
-            .unwrap_or_else(|| panic!("shell.rs defines {name}"))
-            + marker.len();
-        let end = start + SOURCE[start..].find('"').expect("a closed literal");
-        SOURCE[start..end].to_owned()
-    }
-
-    fn registered_paths(source: &str) -> std::collections::BTreeSet<String> {
-        let mut paths = std::collections::BTreeSet::new();
-        let mut rest = source;
-        while let Some(index) = rest.find(".route(") {
-            rest = rest[index + ".route(".len()..].trim_start();
-            if rest.starts_with("assertion::MINT_PATH") {
-                // Flag-gated: mounted only when `SUMMRISE_C1_ASSERTIONS=1`. The runtime halves are
-                // `every_documented_route_enforces_its_documented_auth_class` (on) and
-                // `the_c1_mint_row_is_absent_when_its_flag_is_off` (off).
-                paths.insert(c1_mint_path().to_owned());
-            } else if let Some(shell_rest) = rest.strip_prefix("shell::") {
-                // Flag-gated: mounted only when `SUMMRISE_CONSOLE_RUST_PAGE=1`. The runtime
-                // halves are `every_documented_route_enforces_its_documented_auth_class` (on)
-                // and `rust_shell_is_absent_when_its_flag_is_off` (off).
-                for name in ["SHELL_PATH", "SHELL_LOGIN_PATH", "SHELL_LOGOUT_PATH"] {
-                    if shell_rest.starts_with(name) {
-                        paths.insert(shell_path(name));
-                    }
-                }
-            } else if let Some(literal) = rest.strip_prefix('"') {
-                let end = literal.find('"').expect("a closed path literal");
-                paths.insert(literal[..end].to_owned());
-            }
-        }
-        paths
-    }
-
-    let control = registered_paths(include_str!("../../src/http.rs"));
-    let page = registered_paths(include_str!("../../../console-page/src/lib.rs"));
-    let registered: std::collections::BTreeSet<String> = control.union(&page).cloned().collect();
+    let registered: std::collections::BTreeSet<String> =
+        summrise_console::Console::registered_route_paths()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
     let documented: std::collections::BTreeSet<String> = documented_route_rows()
         .into_iter()
         .map(|row| row.path)
@@ -971,5 +858,5 @@ fn every_registered_route_path_is_documented() {
         registered, documented,
         "the routers and docs/CONSOLE-ROUTES.md name the same paths"
     );
-    assert_eq!(registered.len(), 69, "73 method+path pairs over 69 paths");
+    assert_eq!(registered.len(), 68, "72 method+path pairs over 68 paths");
 }

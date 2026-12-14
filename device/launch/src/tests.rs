@@ -1,0 +1,1223 @@
+#[test]
+fn a_port_held_by_a_listener_is_not_bindable_until_it_is_released() {
+    let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a listener");
+    let port = held.local_addr().expect("address").port();
+    assert!(
+        wait_for_bindable_port(port, Duration::from_millis(300)).is_err(),
+        "a held port must not read as bindable"
+    );
+    drop(held);
+    assert!(
+        wait_for_bindable_port(port, Duration::from_secs(5)).is_ok(),
+        "a released port must read as bindable"
+    );
+}
+
+use super::*;
+
+#[test]
+fn a_give_up_looks_like_a_failure_to_the_scm() {
+    assert_eq!(
+        failure_code(None),
+        1,
+        "a signal has no code: report a failure"
+    );
+    assert_eq!(
+        failure_code(Some(0)),
+        1,
+        "zero on give-up is not a clean stop"
+    );
+    assert_eq!(failure_code(Some(7)), 7, "a real exit code is kept");
+    assert_eq!(
+        failure_code(Some(-1073741819)),
+        1,
+        "0xC0000005 as a signed int must not become 0"
+    );
+}
+
+#[test]
+fn the_child_job_kills_the_app_but_not_the_processes_it_started() {
+    // The two Win32 bits are named in CHILD_JOB_LIMITS' doc; assert the exact pair, because
+    // dropping either one changes the lifecycle in opposite directions: without the first a
+    // dead supervisor orphans the app, without the second stopping the service kills the
+    // installer that is replacing it.
+    assert_eq!(
+        CHILD_JOB_LIMITS & 0x2000,
+        0x2000,
+        "KILL_ON_JOB_CLOSE keeps a dead supervisor's app from surviving"
+    );
+    assert_eq!(
+        CHILD_JOB_LIMITS & 0x1000,
+        0x1000,
+        "SILENT_BREAKAWAY_OK keeps the app's children (the installer) out of the job"
+    );
+    assert_eq!(
+        CHILD_JOB_LIMITS & !0x3000,
+        0,
+        "the supervisor's job asks for no other limit"
+    );
+}
+
+#[test]
+fn the_image_check_is_a_path_not_a_name() {
+    let install = Path::new(r"C:\Summrise\summrise-device.exe");
+    assert!(same_image(install, install), "the same path matches");
+    assert!(same_image(
+        install,
+        Path::new(r"c:\summrise\SUMMRISE-DEVICE.EXE")
+    ));
+    assert!(same_image(
+        Path::new(r"\\?\C:\Summrise\summrise-device.exe"),
+        install
+    ));
+    assert!(
+        !same_image(Path::new(r"D:\Summrise\summrise-device.exe"), install),
+        "a second install with the same name is not ours"
+    );
+}
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::json;
+use std::cell::RefCell;
+use std::fs;
+use std::net::TcpListener;
+
+#[test]
+fn a_transient_replace_error_is_retried_until_the_teardown_passes() {
+    let mut calls = 0u32;
+    let value = retry_transient(
+        || {
+            calls += 1;
+            if calls < 3 {
+                Err(io::Error::from_raw_os_error(32))
+            } else {
+                Ok(calls)
+            }
+        },
+        |_| true,
+        5,
+    )
+    .expect("the third attempt succeeds");
+    assert_eq!(value, 3, "the operation runs until it succeeds");
+    assert_eq!(calls, 3);
+}
+
+#[test]
+fn a_permanent_error_is_not_retried() {
+    let mut calls = 0u32;
+    let error = retry_transient(
+        || -> io::Result<()> {
+            calls += 1;
+            Err(io::Error::from_raw_os_error(32))
+        },
+        |_| false,
+        5,
+    )
+    .expect_err("a non-transient error is returned");
+    assert_eq!(calls, 1, "one attempt, not five");
+    assert_eq!(error.raw_os_error(), Some(32));
+}
+
+#[test]
+fn the_retry_budget_is_finite() {
+    let mut calls = 0u32;
+    let _ = retry_transient(
+        || -> io::Result<()> {
+            calls += 1;
+            Err(io::Error::from_raw_os_error(5))
+        },
+        |_| true,
+        3,
+    )
+    .expect_err("the budget runs out");
+    assert_eq!(calls, 4, "the first attempt plus three retries");
+}
+use std::sync::atomic::{AtomicU32, Ordering};
+
+// A fixed seed stands in for the release signing key. The production constant is still the
+// phase-1 placeholder (see LAUNCHER_PUBKEY_HEX); these tests prove the verifier itself.
+const TEST_SEED: [u8; 32] = [7u8; 32];
+const OTHER_SEED: [u8; 32] = [9u8; 32];
+
+fn signing_key() -> SigningKey {
+    SigningKey::from_bytes(&TEST_SEED)
+}
+
+fn sidecar_for(version: &str, bytes: &[u8], key: &SigningKey) -> Sidecar {
+    let sha256 = sha256_bytes(bytes);
+    let channel = "stable";
+    let message = format!("{version}\n{channel}\n{sha256}");
+    let signature = key.sign(message.as_bytes());
+    Sidecar {
+        version: version.to_string(),
+        channel: channel.to_string(),
+        sha256,
+        signature: hex_encode(&signature.to_bytes()),
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> TempDir {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "summrise-launch-{}-{}-{tag}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        TempDir(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn install_dir(tmp: &TempDir, name: &str) -> PathBuf {
+    let install = tmp.path().join(name);
+    fs::create_dir_all(&install).expect("create install dir");
+    install
+}
+
+/// Writes a consistent generation: the binary's bytes and the signed sidecar that describes them.
+fn write_generation(
+    install: &Path,
+    generation: Generation,
+    version: &str,
+    bytes: &[u8],
+) -> Baseline {
+    let dir = generation_dir(install, generation.dir_name());
+    fs::create_dir_all(&dir).expect("create generation dir");
+    fs::write(generation_exe(install, generation.dir_name()), bytes).expect("write generation exe");
+    let sidecar = sidecar_for(version, bytes, &signing_key());
+    save_sidecar(
+        &generation_sidecar(install, generation.dir_name()),
+        &sidecar,
+    )
+    .expect("write generation sidecar");
+    Baseline {
+        generation,
+        exe: generation_exe(install, generation.dir_name()),
+        sidecar_path: generation_sidecar(install, generation.dir_name()),
+        sidecar,
+    }
+}
+
+fn assert_needs_human(choice: BaselineChoice, needle: &str) {
+    match choice {
+        BaselineChoice::NeedsHuman(reason) => assert!(
+            reason.contains(needle),
+            "the reason should contain {needle:?}: {reason}"
+        ),
+        other => panic!("expected NeedsHuman({needle:?}), got {other:?}"),
+    }
+}
+
+#[test]
+fn sha256_bytes_matches_the_known_vector() {
+    assert_eq!(
+        sha256_bytes(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+mod generation_resolution;
+
+fn test_pubkey_hex() -> String {
+    hex_encode(signing_key().verifying_key().as_bytes())
+}
+
+mod installer_baseline;
+
+mod self_repair;
+
+mod restart_budget;
+
+mod request_parser;
+
+fn health_response(version: &str, pid: u32) -> String {
+    let body = format!(r#"{{"status":"ok","version":"{version}","pid":{pid}}}"#);
+    format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+}
+
+mod health;
+
+mod keys_and_sidecars;
+
+mod flags_config;
+
+mod argv_rewrite;
+
+mod remote_facts;
+
+mod console_link;
+
+mod installer_generation;
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// Versioned directories and the current pointer (2026-11-05 design)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/// A version directory as `--install-version` leaves it: the app binary beside its sidecar.
+fn write_version(install: &Path, name: &str, bytes: &[u8]) -> Version {
+    let dir = version_dir(install, name);
+    fs::create_dir_all(&dir).expect("create version dir");
+    fs::write(version_exe(install, name), bytes).expect("write version exe");
+    let sidecar = sidecar_for(name, bytes, &signing_key());
+    save_sidecar(&version_sidecar(install, name), &sidecar).expect("write version sidecar");
+    Version {
+        name: name.to_string(),
+        dir,
+        exe: version_exe(install, name),
+        sidecar_path: version_sidecar(install, name),
+        sidecar,
+    }
+}
+
+/// A candidate pair outside the install, as the stager leaves it for `--apply`.
+fn stage_candidate(tmp: &TempDir, name: &str, bytes: &[u8]) -> (PathBuf, PathBuf, StagedPair) {
+    let dir = tmp.path().join("staged").join(name);
+    fs::create_dir_all(&dir).expect("create staged dir");
+    let exe = dir.join(APP_EXE);
+    fs::write(&exe, bytes).expect("write staged exe");
+    let sidecar = sidecar_for(name, bytes, &signing_key());
+    let sidecar_path = dir.join(VERSION_SIDECAR);
+    save_sidecar(&sidecar_path, &sidecar).expect("write staged sidecar");
+    let pair = validate_staged_pair(&exe, &sidecar_path, &test_pubkey_hex())
+        .expect("the test candidate verifies");
+    (exe, sidecar_path, pair)
+}
+
+struct Probe(Result<(), String>);
+
+impl VersionProbe for Probe {
+    fn probe(&self, _config: &Config, _version: &Version) -> Result<(), String> {
+        match &self.0 {
+            Ok(()) => Ok(()),
+            Err(reason) => Err(reason.clone()),
+        }
+    }
+}
+
+fn config_for(install: &Path) -> Config {
+    Config {
+        install: install.to_path_buf(),
+        data: install.join("data"),
+        port: 7_737,
+    }
+}
+
+mod versioned_pointer;
+
+mod version_preflight;
+
+mod version_preflight_repair;
+
+#[test]
+fn a_failed_new_version_copy_leaves_no_published_directory() {
+    struct NoProbe;
+    impl VersionProbe for NoProbe {
+        fn probe(&self, _: &Config, _: &Version) -> Result<(), String> {
+            panic!("a failed copy must not reach the health probe");
+        }
+    }
+
+    let tmp = TempDir::new("prepare-version-missing-source");
+    let install = install_dir(&tmp, "install");
+    let old = write_version(&install, "0.3.271", b"the running build");
+    let config = config_for(&install);
+    fs::create_dir_all(&config.data).unwrap();
+    fs::write(current_pointer(&install), b"versions/0.3.271\r\n").unwrap();
+    fs::write(previous_pointer(&install), b"0.3.270\n").unwrap();
+    let data = config.data.join("live.bin");
+    fs::write(&data, b"live data\0sentinel").unwrap();
+    let (exe, sidecar_path, pair) = stage_candidate(&tmp, "0.3.274", b"candidate bytes");
+    let sentinels = [
+        old.exe.clone(),
+        old.sidecar_path.clone(),
+        current_pointer(&install),
+        previous_pointer(&install),
+        data,
+        sidecar_path,
+    ]
+    .map(|path| {
+        let bytes = fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    fs::remove_file(&exe).unwrap();
+
+    let error = prepare_version(&config, "0.3.274", &pair, &NoProbe)
+        .expect_err("the validated source disappeared before copying");
+    assert!(error.contains("copy"), "{error}");
+    assert!(
+        !version_dir(&install, "0.3.274").exists(),
+        "a failed copy must not publish the final version directory"
+    );
+    let names: Vec<_> = fs::read_dir(versions_dir(&install))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, [std::ffi::OsString::from("0.3.271")]);
+    for (path, bytes) in &sentinels {
+        assert_eq!(fs::read(path).unwrap(), *bytes, "{}", path.display());
+    }
+
+    fs::write(&exe, b"candidate bytes").unwrap();
+    let version = prepare_version(&config, "0.3.274", &pair, &Probe(Ok(())))
+        .expect("restoring the source permits preparation of the same release");
+    assert_eq!(version.name, "0.3.274");
+    assert_eq!(fs::read(&version.exe).unwrap(), b"candidate bytes");
+    for (path, bytes) in &sentinels {
+        assert_eq!(fs::read(path).unwrap(), *bytes, "{}", path.display());
+    }
+}
+
+#[test]
+fn a_changed_source_does_not_publish_a_new_version() {
+    struct NoProbe;
+    impl VersionProbe for NoProbe {
+        fn probe(&self, _: &Config, _: &Version) -> Result<(), String> {
+            panic!("changed candidate bytes must not reach the health probe");
+        }
+    }
+
+    let tmp = TempDir::new("prepare-version-changed-source");
+    let install = install_dir(&tmp, "install");
+    let old = write_version(&install, "0.3.271", b"the running build");
+    let config = config_for(&install);
+    fs::create_dir_all(&config.data).unwrap();
+    fs::write(current_pointer(&install), b"versions/0.3.271\r\n").unwrap();
+    fs::write(previous_pointer(&install), b"0.3.270\n").unwrap();
+    let data = config.data.join("live.bin");
+    fs::write(&data, b"live data\0sentinel").unwrap();
+    let (exe, sidecar_path, pair) = stage_candidate(&tmp, "0.3.274", b"candidate bytes");
+    let sentinels = [
+        old.exe.clone(),
+        old.sidecar_path.clone(),
+        current_pointer(&install),
+        previous_pointer(&install),
+        data,
+        sidecar_path,
+    ]
+    .map(|path| {
+        let bytes = fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    fs::write(&exe, b"changed after validation").unwrap();
+
+    let error = prepare_version(&config, "0.3.274", &pair, &NoProbe)
+        .expect_err("the copied candidate must still match its validated digest");
+    assert!(error.contains("copied version binary hashes"), "{error}");
+    assert!(!version_dir(&install, "0.3.274").exists());
+    let names: Vec<_> = fs::read_dir(versions_dir(&install))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, [std::ffi::OsString::from("0.3.271")]);
+    for (path, bytes) in &sentinels {
+        assert_eq!(fs::read(path).unwrap(), *bytes, "{}", path.display());
+    }
+
+    fs::write(&exe, b"candidate bytes").unwrap();
+    let version = prepare_version(&config, "0.3.274", &pair, &Probe(Ok(())))
+        .expect("restoring the validated bytes permits preparation");
+    assert_eq!(version.name, "0.3.274");
+    assert_eq!(fs::read(&version.exe).unwrap(), b"candidate bytes");
+    for (path, bytes) in &sentinels {
+        assert_eq!(fs::read(path).unwrap(), *bytes, "{}", path.display());
+    }
+}
+
+#[test]
+fn a_candidate_that_fails_its_health_check_leaves_the_pointer_alone() {
+    let tmp = TempDir::new("install-version-probe-fails");
+    let install = install_dir(&tmp, "install");
+    write_version(&install, "0.3.271", b"the running build");
+    write_current_pointer(&install, "0.3.271").expect("write the pointer");
+    let (_exe, _sidecar, pair) = stage_candidate(&tmp, "0.3.274", b"the unproven build");
+
+    let error = install_version(
+        &config_for(&install),
+        "0.3.274",
+        &pair,
+        &Probe(Err("it never answered".to_string())),
+    )
+    .expect_err("a candidate that cannot serve is not installed");
+    assert!(error.contains("health"), "{error}");
+    assert_eq!(
+        read_current_pointer(&install),
+        Pointer::Version("0.3.271".to_string()),
+        "the pointer is untouched on a failed probe"
+    );
+}
+
+#[test]
+fn a_healthy_candidate_becomes_current_and_the_old_version_is_kept() {
+    let tmp = TempDir::new("install-version-ok");
+    let install = install_dir(&tmp, "install");
+    write_version(&install, "0.3.271", b"the running build");
+    write_current_pointer(&install, "0.3.271").expect("write the pointer");
+    let (_exe, _sidecar, pair) = stage_candidate(&tmp, "0.3.274", b"the proven build");
+
+    let installed = install_version(&config_for(&install), "0.3.274", &pair, &Probe(Ok(())))
+        .expect("a healthy candidate is installed");
+    assert_eq!(installed.version.name, "0.3.274");
+    assert_eq!(installed.previous.as_deref(), Some("0.3.271"));
+    assert_eq!(
+        read_current_pointer(&install),
+        Pointer::Version("0.3.274".to_string())
+    );
+    assert_eq!(
+        read_previous_pointer(&install),
+        Pointer::Version("0.3.271".to_string()),
+        "the pointer to the version that was current before the update"
+    );
+    assert_eq!(
+        fs::read(version_exe(&install, "0.3.274")).expect("the installed exe"),
+        b"the proven build"
+    );
+    assert!(
+        version_exe(&install, "0.3.271").exists(),
+        "the previous version stays on disk for the rollback"
+    );
+}
+
+#[test]
+fn installing_the_same_name_never_overwrites_a_version_directory() {
+    let tmp = TempDir::new("install-version-collision");
+    let install = install_dir(&tmp, "install");
+    write_version(&install, "0.3.274", b"the running build");
+    write_current_pointer(&install, "0.3.274").expect("write the pointer");
+    let (_exe, _sidecar, pair) = stage_candidate(&tmp, "0.3.274", b"different bytes");
+
+    let error = install_version(&config_for(&install), "0.3.274", &pair, &Probe(Ok(())))
+        .expect_err("an existing version directory is immutable");
+    assert!(error.contains("already"), "{error}");
+    assert_eq!(
+        fs::read(version_exe(&install, "0.3.274")).expect("the running exe"),
+        b"the running build"
+    );
+}
+
+/// The OS effects of "install, then hand the process over": counts the restart, records what
+/// `current.txt` named when the restart was requested, and returns the health verdict the
+/// restarted process gave.
+struct RestartingOwner {
+    install: PathBuf,
+    health: Result<(), String>,
+    restarts: std::cell::Cell<u32>,
+    health_checks: std::cell::Cell<u32>,
+    pointer_at_restart: RefCell<Option<(Pointer, Pointer)>>,
+}
+
+impl RestartingOwner {
+    fn new(install: &Path, health: Result<(), String>) -> RestartingOwner {
+        RestartingOwner {
+            install: install.to_path_buf(),
+            health,
+            restarts: std::cell::Cell::new(0),
+            health_checks: std::cell::Cell::new(0),
+            pointer_at_restart: RefCell::new(None),
+        }
+    }
+}
+
+impl MigrationHost for RestartingOwner {
+    fn restart(&self, _config: &Config) -> Result<u32, String> {
+        self.restarts.set(self.restarts.get() + 1);
+        *self.pointer_at_restart.borrow_mut() = Some((
+            read_current_pointer(&self.install),
+            read_previous_pointer(&self.install),
+        ));
+        Ok(4_242)
+    }
+
+    fn require_healthy(&self, _config: &Config, version: &str, pid: u32) -> Result<(), String> {
+        self.health_checks.set(self.health_checks.get() + 1);
+        assert_eq!(
+            pid, 4_242,
+            "health is asked about the process the restart started"
+        );
+        assert_eq!(
+            version, "0.3.274",
+            "health is asked about the version installed"
+        );
+        self.health.clone()
+    }
+}
+
+#[test]
+fn the_restart_after_an_install_boots_the_version_the_pointer_names() {
+    let tmp = TempDir::new("install-version-restart");
+    let install = install_dir(&tmp, "install");
+    write_version(&install, "0.3.271", b"the running build");
+    write_current_pointer(&install, "0.3.271").expect("write the pointer");
+    let (_exe, _sidecar, pair) = stage_candidate(&tmp, "0.3.274", b"the proven build");
+    let owner = RestartingOwner::new(&install, Ok(()));
+
+    let installed = install_version_and_restart(
+        &config_for(&install),
+        "0.3.274",
+        &pair,
+        &Probe(Ok(())),
+        &owner,
+    )
+    .expect("a proven candidate the restarted process reports is installed");
+
+    assert_eq!(installed.previous.as_deref(), Some("0.3.271"));
+    assert_eq!(
+        owner.restarts.get(),
+        1,
+        "the owner is restarted exactly once"
+    );
+    assert_eq!(
+        owner.health_checks.get(),
+        1,
+        "the restarted process is required to answer"
+    );
+    let (current, previous) = owner
+        .pointer_at_restart
+        .borrow()
+        .clone()
+        .expect("the restart happened");
+    assert_eq!(
+        current,
+        Pointer::Version("0.3.274".to_string()),
+        "the pointer moves before the restart, so the restart boots the new version"
+    );
+    assert_eq!(previous, Pointer::Version("0.3.271".to_string()));
+}
+
+#[test]
+fn a_restart_that_reports_the_old_version_is_a_failure_and_the_commit_is_left_for_rollback() {
+    let tmp = TempDir::new("install-version-restart-old");
+    let install = install_dir(&tmp, "install");
+    write_version(&install, "0.3.271", b"the running build");
+    write_current_pointer(&install, "0.3.271").expect("write the pointer");
+    let (_exe, _sidecar, pair) = stage_candidate(&tmp, "0.3.274", b"the proven build");
+    let owner = RestartingOwner::new(
+        &install,
+        Err("the restarted app reports 0.3.271, not 0.3.274".to_string()),
+    );
+
+    let error = install_version_and_restart(
+        &config_for(&install),
+        "0.3.274",
+        &pair,
+        &Probe(Ok(())),
+        &owner,
+    )
+    .expect_err("a service that still reports the old version is not a successful install");
+
+    assert!(error.contains("0.3.271"), "{error}");
+    assert_eq!(
+        read_current_pointer(&install),
+        Pointer::Version("0.3.274".to_string()),
+        "the commit is left where it was: the operator's rollback is one pointer write"
+    );
+    assert_eq!(
+        read_previous_pointer(&install),
+        Pointer::Version("0.3.271".to_string()),
+        "previous.txt still names the version that was running"
+    );
+    assert!(
+        version_exe(&install, "0.3.271").is_file(),
+        "the old version stays on disk for that rollback"
+    );
+    assert_eq!(
+        owner.restarts.get(),
+        1,
+        "the failed restart is not repeated behind the operator's back"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// The candidate probe and the files the running app owns (2026-11-05)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+fn entry_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("the directory is readable")
+        .map(|entry| {
+            entry
+                .expect("a directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// A candidate host that behaves like the real app for the one thing the probe needs: it writes
+/// its own lock/pid/port into the probe directory and answers `/api/health` twice.
+struct RecordingCandidate {
+    pid: u32,
+    seen_at_start: RefCell<Option<Vec<String>>>,
+    seen_at_stop: RefCell<Option<Vec<String>>>,
+    server: RefCell<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl RecordingCandidate {
+    fn new(pid: u32) -> RecordingCandidate {
+        RecordingCandidate {
+            pid,
+            seen_at_start: RefCell::new(None),
+            seen_at_stop: RefCell::new(None),
+            server: RefCell::new(None),
+        }
+    }
+}
+
+impl CandidateHost for RecordingCandidate {
+    fn start(&self, config: &Config, version: &Version) -> Result<u32, String> {
+        *self.seen_at_start.borrow_mut() = Some(entry_names(&config.data));
+        // The real candidate creates these itself; the probe directory must be empty of the
+        // live app's copies so there is nothing stale to inherit.
+        fs::write(config.data.join("device.lock"), "the candidate's own lock")
+            .map_err(|error| format!("the fake candidate cannot take its lock: {error}"))?;
+        fs::write(config.data.join("device.pid"), self.pid.to_string())
+            .map_err(|error| format!("the fake candidate cannot record its pid: {error}"))?;
+        fs::write(config.data.join("device.port"), config.port.to_string())
+            .map_err(|error| format!("the fake candidate cannot record its port: {error}"))?;
+        let listener = TcpListener::bind(("127.0.0.1", config.port))
+            .map_err(|error| format!("the fake candidate cannot bind: {error}"))?;
+        let version = version.sidecar.version.clone();
+        let pid = self.pid;
+        *self.server.borrow_mut() = Some(std::thread::spawn(move || {
+            for _ in 0..HEALTH_CONSECUTIVE_PROBES {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(health_response(&version, pid).as_bytes());
+            }
+        }));
+        Ok(pid)
+    }
+
+    fn stop(&self, config: &Config, _pid: u32) {
+        *self.seen_at_stop.borrow_mut() = Some(entry_names(&config.data));
+        if let Some(server) = self.server.borrow_mut().take() {
+            let _ = server.join();
+        }
+    }
+}
+
+#[test]
+fn the_probe_copy_skips_exactly_the_running_apps_files() {
+    let tmp = TempDir::new("probe-copy");
+    let live = tmp.path().join("data");
+    fs::create_dir_all(live.join("workspace")).expect("the live data directory");
+    for owned in RUNNING_APP_FILES {
+        fs::write(live.join(owned), owned).expect("the running app's file");
+    }
+    fs::write(live.join("state.json"), b"{}").expect("the state document");
+    fs::write(live.join("token"), b"the install token").expect("the token");
+    fs::write(
+        live.join("workspace").join("device.lock"),
+        b"a plugin's file",
+    )
+    .expect("a nested file with an owned name");
+
+    let probe = tmp.path().join("probe");
+    copy_probe_data(&live, &probe).expect("a live data directory copies");
+
+    assert_eq!(
+        entry_names(&probe),
+        vec![
+            "state.json".to_string(),
+            "token".to_string(),
+            "workspace".to_string()
+        ],
+        "only the app-owned entries are left behind"
+    );
+    for owned in RUNNING_APP_FILES {
+        assert!(
+            !probe.join(owned).exists(),
+            "{owned} was copied out of the live data directory"
+        );
+    }
+    assert!(
+        probe.join("workspace").join("device.lock").is_file(),
+        "an owned name deeper in the tree belongs to a workspace, not to the app"
+    );
+    // The list is the one source of truth; these are the four names it must carry, read from
+    // device/device/src/lock.rs, main.rs and restarts.rs.
+    assert_eq!(
+        RUNNING_APP_FILES,
+        ["device.lock", "device.pid", "device.port", "restarts.jsonl"],
+        "the excluded set is exactly the files the running app owns"
+    );
+}
+
+#[test]
+fn a_probe_succeeds_while_the_live_data_directory_is_locked() {
+    let tmp = TempDir::new("probe-locked");
+    let live = tmp.path().join("data");
+    fs::create_dir_all(&live).expect("the live data directory");
+    fs::write(live.join("state.json"), b"{}").expect("the state document");
+    fs::write(live.join("token"), b"the install token").expect("the token");
+    fs::write(live.join("restarts.jsonl"), b"{\"pid\":1}\n").expect("the boot journal");
+    fs::write(live.join("device.pid"), "1\n").expect("the live pid");
+    fs::write(live.join("device.port"), "7737\n").expect("the live port");
+    let live_lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(live.join("device.lock"))
+        .expect("the live lock file");
+    live_lock.lock().expect("the live app holds its lock");
+
+    let install = install_dir(&tmp, "install");
+    let bytes = b"the candidate build";
+    let version = Version {
+        name: "0.3.276".to_string(),
+        dir: version_dir(&install, "0.3.276"),
+        exe: version_exe(&install, "0.3.276"),
+        sidecar_path: version_sidecar(&install, "0.3.276"),
+        sidecar: sidecar_for("0.3.276", bytes, &signing_key()),
+    };
+    let config = Config {
+        install: install.clone(),
+        data: live.clone(),
+        port: 7_737,
+    };
+    let host = RecordingCandidate::new(4_321);
+
+    probe_candidate(&config, &version, &host)
+        .expect("a locked live device.lock must not stop the candidate probe");
+
+    let seen = host
+        .seen_at_start
+        .borrow()
+        .clone()
+        .expect("the candidate was started");
+    for owned in RUNNING_APP_FILES {
+        assert!(
+            !seen.iter().any(|name| name == owned),
+            "the candidate inherited the live {owned}: {seen:?}"
+        );
+    }
+    assert!(
+        seen.iter().any(|name| name == "state.json"),
+        "the candidate still gets the data it needs to serve: {seen:?}"
+    );
+    let stopped = host
+        .seen_at_stop
+        .borrow()
+        .clone()
+        .expect("the candidate was stopped");
+    for own in ["device.lock", "device.pid", "device.port"] {
+        assert!(
+            stopped.iter().any(|name| name == own),
+            "the candidate created its own {own}: {stopped:?}"
+        );
+    }
+    assert!(
+        !stopped.iter().any(|name| name == "restarts.jsonl"),
+        "the candidate did not inherit the live boot journal: {stopped:?}"
+    );
+    let second = fs::File::open(live.join("device.lock")).expect("the live lock file opens");
+    assert!(
+        second.try_lock().is_err(),
+        "the live lock is still held exclusively while the probe runs"
+    );
+}
+
+#[test]
+fn the_upgrade_mode_accepts_the_installers_launcher_signed_pair() {
+    let tmp = TempDir::new("installer-signed-version");
+    let staged = tmp.path().join("versions").join("0.3.276");
+    fs::create_dir_all(&staged).expect("the staged version directory");
+    let bytes = b"the installer's app";
+    let exe = staged.join(APP_EXE);
+    fs::write(&exe, bytes).expect("the staged app");
+    let sidecar_path = staged.join(VERSION_SIDECAR);
+    save_sidecar(
+        &sidecar_path,
+        &sidecar_for("0.3.276", bytes, &signing_key()),
+    )
+    .expect("the installer's sidecar");
+    let pubkey = test_pubkey_hex();
+
+    let pair = validate_install_version_with(&exe, &sidecar_path, &[&pubkey])
+        .expect("the launcher key that signs the installer's pair is accepted");
+    assert_eq!(pair.sidecar.version, "0.3.276");
+
+    // A pair signed by a key this build does not carry is still refused by name.
+    let other = SigningKey::from_bytes(&[9u8; 32]);
+    save_sidecar(&sidecar_path, &sidecar_for("0.3.276", bytes, &other)).expect("a foreign sidecar");
+    let error = validate_install_version_with(&exe, &sidecar_path, &[&pubkey])
+        .expect_err("a foreign signature is refused");
+    assert!(error.contains("signature"), "{error}");
+}
+
+#[test]
+fn a_pointer_write_is_a_temp_file_then_a_rename() {
+    let tmp = TempDir::new("pointer-atomic");
+    let install = install_dir(&tmp, "install");
+    write_current_pointer(&install, "0.3.271").expect("write the old pointer");
+
+    let staged = stage_current_pointer(&install, "0.3.274").expect("stage the new pointer");
+    assert_eq!(
+        read_current_pointer(&install),
+        Pointer::Version("0.3.271".to_string()),
+        "the staged write is not visible before its rename"
+    );
+    drop(staged); // the crash between the temp write and the rename
+
+    assert_eq!(
+        read_current_pointer(&install),
+        Pointer::Version("0.3.271".to_string()),
+        "a crash before the rename leaves the old pointer readable"
+    );
+    assert!(
+        !fs::read_dir(&install).expect("the install").any(|entry| {
+            entry
+                .expect("a directory entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".current.txt.")
+        }),
+        "the dropped stage removes its temporary file"
+    );
+
+    let staged = stage_current_pointer(&install, "0.3.274").expect("stage again");
+    staged.commit().expect("commit the rename");
+    assert_eq!(
+        read_current_pointer(&install),
+        Pointer::Version("0.3.274".to_string())
+    );
+}
+
+#[test]
+fn two_failed_starts_of_the_current_version_roll_the_pointer_back() {
+    let tmp = TempDir::new("pointer-rollback");
+    let install = install_dir(&tmp, "install");
+    write_version(&install, "0.3.271", b"the known-good build");
+    write_version(&install, "0.3.274", b"the build that will not start");
+    write_current_pointer(&install, "0.3.274").expect("write the pointer");
+    write_previous_pointer(&install, "0.3.271").expect("write the previous pointer");
+
+    let mut watch = StartWatch::new();
+    assert!(watch
+        .on_failed_start(&install)
+        .expect("the first failure is not rollback-worthy")
+        .is_none());
+    assert_eq!(watch.failed_starts(), 1);
+    assert_eq!(
+        read_current_pointer(&install),
+        Pointer::Version("0.3.274".to_string()),
+        "one failed start is not a pattern"
+    );
+
+    let rolled = watch
+        .on_failed_start(&install)
+        .expect("the second failure rolls back")
+        .expect("a previous version was recorded");
+    assert_eq!(rolled.from.as_deref(), Some("0.3.274"));
+    assert_eq!(rolled.to, "0.3.271");
+    assert_eq!(watch.failed_starts(), 0, "the rollback resets the count");
+    assert_eq!(
+        read_current_pointer(&install),
+        Pointer::Version("0.3.271".to_string())
+    );
+    assert_eq!(
+        read_previous_pointer(&install),
+        Pointer::Missing,
+        "the previous pointer is consumed, so a second rollback cannot bounce back"
+    );
+}
+
+#[test]
+fn a_stable_start_forgets_the_failures_before_it() {
+    let tmp = TempDir::new("pointer-stable");
+    let install = install_dir(&tmp, "install");
+    write_version(&install, "0.3.271", b"the known-good build");
+    write_version(&install, "0.3.274", b"the current build");
+    write_current_pointer(&install, "0.3.274").expect("write the pointer");
+    write_previous_pointer(&install, "0.3.271").expect("write the previous pointer");
+
+    let mut watch = StartWatch::new();
+    watch.on_failed_start(&install).expect("recorded");
+    watch.on_stable();
+    assert_eq!(watch.failed_starts(), 0);
+    assert!(
+        watch.on_failed_start(&install).expect("recorded").is_none(),
+        "a failure after a stable run is the first of a new run"
+    );
+    assert_eq!(
+        read_current_pointer(&install),
+        Pointer::Version("0.3.274".to_string())
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// The one-time migration from a flat install (2026-11-05 design)
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/// A pre-versioned install: the flat app the supervisor runs, beside the baseline generation
+/// the launcher repairs it from. This is exactly the tree the installer leaves before the
+/// migration step.
+fn flat_install(tmp: &TempDir, version: &str, bytes: &[u8]) -> PathBuf {
+    let install = install_dir(tmp, "install");
+    fs::write(app_exe(&install), bytes).expect("write the flat app");
+    write_generation(&install, Generation::Current, version, bytes);
+    install
+}
+
+/// The OS effects of a migration, without an SCM: one restart counter and a health verdict.
+struct MigrationProbe {
+    healthy: bool,
+    restarts: std::cell::Cell<u32>,
+    health_checks: std::cell::Cell<u32>,
+}
+
+impl MigrationProbe {
+    fn new(healthy: bool) -> MigrationProbe {
+        MigrationProbe {
+            healthy,
+            restarts: std::cell::Cell::new(0),
+            health_checks: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl MigrationHost for MigrationProbe {
+    fn restart(&self, _config: &Config) -> Result<u32, String> {
+        self.restarts.set(self.restarts.get() + 1);
+        Ok(4_242)
+    }
+
+    fn require_healthy(&self, _config: &Config, _version: &str, pid: u32) -> Result<(), String> {
+        self.health_checks.set(self.health_checks.get() + 1);
+        assert_eq!(
+            pid, 4_242,
+            "health is asked about the process restart started"
+        );
+        if self.healthy {
+            Ok(())
+        } else {
+            Err("the app did not answer /api/health twice".to_string())
+        }
+    }
+}
+
+#[test]
+fn a_flat_install_migrates_into_a_version_directory_and_keeps_the_flat_fallback() {
+    let tmp = TempDir::new("migrate-flat");
+    let install = flat_install(&tmp, "0.3.274", b"the flat build");
+    let host = MigrationProbe::new(true);
+
+    let outcome = migrate_layout(
+        &config_for(&install),
+        None,
+        &[test_pubkey_hex().as_str()],
+        &host,
+    )
+    .expect("a flat install with a trusted baseline migrates");
+
+    let version = match outcome {
+        Migration::Migrated { version } => version,
+        other => panic!("expected Migrated, got {other:?}"),
+    };
+    assert_eq!(version.name, "0.3.274");
+    assert_eq!(
+        fs::read(version_exe(&install, "0.3.274")).expect("the version exe"),
+        b"the flat build"
+    );
+    assert_eq!(
+        load_sidecar(&version_sidecar(&install, "0.3.274"))
+            .expect("the version sidecar")
+            .version,
+        "0.3.274"
+    );
+    assert_eq!(
+        fs::read_to_string(current_pointer(&install)).expect("the pointer"),
+        "0.3.274\n",
+        "the pointer names the directory, one line"
+    );
+    assert!(
+        app_exe(&install).is_file(),
+        "the flat exe stays as the one-release fallback"
+    );
+    assert!(
+        generation_exe(&install, CURRENT_DIR).is_file(),
+        "the baseline stays as the fallback the flat app boots from"
+    );
+    assert!(
+        !previous_pointer(&install).exists(),
+        "the first migration has no previous version to record"
+    );
+    let leftovers: Vec<String> = fs::read_dir(versions_dir(&install))
+        .expect("the versions directory")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "the staging directory is renamed into place, not left behind: {leftovers:?}"
+    );
+    assert_eq!(host.restarts.get(), 1, "the owner restarted once");
+    assert_eq!(host.health_checks.get(), 1, "health was required once");
+}
+
+#[test]
+fn a_second_migration_is_a_no_op_and_leaves_the_pointer_alone() {
+    let tmp = TempDir::new("migrate-twice");
+    let install = flat_install(&tmp, "0.3.274", b"the flat build");
+    let host = MigrationProbe::new(true);
+    let config = config_for(&install);
+    migrate_layout(&config, None, &[test_pubkey_hex().as_str()], &host)
+        .expect("the first migration");
+    let pointer_before = fs::read(current_pointer(&install)).expect("the pointer");
+    let restarts_before = host.restarts.get();
+
+    let second = migrate_layout(&config, None, &[test_pubkey_hex().as_str()], &host)
+        .expect("a migrated install is not an error");
+
+    assert!(
+        matches!(second, Migration::AlreadyMigrated { .. }),
+        "the second run must report that it did nothing: {second:?}"
+    );
+    assert_eq!(
+        fs::read(current_pointer(&install)).expect("the pointer"),
+        pointer_before,
+        "an idempotent run does not rewrite or move the pointer"
+    );
+    assert_eq!(
+        host.restarts.get(),
+        restarts_before,
+        "an idempotent run does not restart the service"
+    );
+}
+
+#[test]
+fn a_failed_health_check_removes_the_pointer_and_returns_to_the_flat_layout() {
+    let tmp = TempDir::new("migrate-unhealthy");
+    let install = flat_install(&tmp, "0.3.274", b"the flat build");
+    let host = MigrationProbe::new(false);
+
+    let error = migrate_layout(
+        &config_for(&install),
+        None,
+        &[test_pubkey_hex().as_str()],
+        &host,
+    )
+    .expect_err("a version that cannot serve must not stay current");
+
+    assert!(error.contains("health"), "{error}");
+    assert!(
+        !current_pointer(&install).exists(),
+        "the pointer is removed so the flat layout is in charge again"
+    );
+    assert_eq!(
+        host.restarts.get(),
+        2,
+        "one restart into the version, one back into the flat layout"
+    );
+    assert!(
+        app_exe(&install).is_file(),
+        "the flat exe was never removed"
+    );
+    match locate_app(&install).expect("the flat install still resolves") {
+        AppLocation::Legacy { exe, .. } => assert_eq!(exe, app_exe(&install)),
+        other => panic!("expected the flat layout after the failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_existing_version_directory_with_different_bytes_is_never_overwritten() {
+    let tmp = TempDir::new("migrate-conflict");
+    let install = flat_install(&tmp, "0.3.274", b"the flat build");
+    let existing = write_version(&install, "0.3.274", b"a different build already installed");
+    let sidecar_before = fs::read(&existing.sidecar_path).expect("the existing sidecar");
+    let host = MigrationProbe::new(true);
+
+    let error = migrate_layout(
+        &config_for(&install),
+        None,
+        &[test_pubkey_hex().as_str()],
+        &host,
+    )
+    .expect_err("a conflicting version directory is a refusal");
+
+    assert!(
+        error.contains("already") || error.contains("different"),
+        "the reason names the conflict: {error}"
+    );
+    assert!(
+        !current_pointer(&install).exists(),
+        "a conflict must not write a pointer"
+    );
+    assert_eq!(
+        fs::read(&existing.exe).expect("the existing version"),
+        b"a different build already installed",
+        "the existing version directory is untouched"
+    );
+    assert_eq!(
+        fs::read(&existing.sidecar_path).expect("the existing sidecar"),
+        sidecar_before,
+        "the existing sidecar is untouched"
+    );
+    assert_eq!(host.restarts.get(), 0, "nothing was restarted");
+}
+
+#[test]
+fn the_installers_sidecar_is_preferred_over_the_baseline_one() {
+    let tmp = TempDir::new("migrate-sidecar");
+    let install = flat_install(&tmp, "0.3.271", b"the flat build");
+    let installer_sidecar = tmp.path().join("summrise-device.sidecar.json");
+    save_sidecar(
+        &installer_sidecar,
+        &sidecar_for("0.3.274", b"the flat build", &signing_key()),
+    )
+    .expect("the installer's sidecar");
+    let host = MigrationProbe::new(true);
+
+    let outcome = migrate_layout(
+        &config_for(&install),
+        Some(&installer_sidecar),
+        &[test_pubkey_hex().as_str()],
+        &host,
+    )
+    .expect("the installer's sidecar names the version directory");
+
+    let version = match outcome {
+        Migration::Migrated { version } => version,
+        other => panic!("expected Migrated, got {other:?}"),
+    };
+    assert_eq!(
+        version.name, "0.3.274",
+        "the installer's sidecar wins over baseline/current"
+    );
+    assert!(
+        !version_dir(&install, "0.3.271").exists(),
+        "the baseline's version is not the one that becomes current"
+    );
+    assert_eq!(
+        fs::read_to_string(current_pointer(&install)).expect("the pointer"),
+        "0.3.274\n"
+    );
+}

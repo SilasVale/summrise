@@ -1,7 +1,7 @@
 import type { DeviceUpdate, HostFacts } from "./api";
 import { clockTimeSeconds, exactMoment, isoDate } from "./format";
-import { processStartMs, startedLine, updateChannel } from "./updateStory";
-import { versionEqual, versionRelation, type Release } from "./versions";
+import { updateCardRows } from "./logic";
+import type { Release } from "./versions";
 
 /** The target a version row measures against: the number and where it came from. */
 type ReleaseTarget = Pick<Release, "version" | "from">;
@@ -75,180 +75,24 @@ export function updateRows(
   nowMs = Date.now(),
   release: ReleaseTarget | null | undefined = undefined
 ): UpdateRow[] {
-  const update = device.update ?? null;
-  const last = update?.last_update ?? null;
-  const verdict = update?.verdict ?? null;
-  const detail = verdict?.detail?.trim() ?? "";
-  const running = trimmed(update?.current);
-  const target = trimmed(last?.to);
-  // An applied answer names the version that took over. Only `applied` claims a release landed; a
-  // refusal or a rollback names what was attempted and what the device returned to.
-  const applied = last?.outcome === "applied" ? target : null;
-  const startedAtMs = processStartMs(device);
-  const rolledBack = last?.outcome === "rolled_back" ? trimmed(update?.rolled_back_to) : null;
-  const beforeStart =
-    startedAtMs !== null &&
-    last !== null &&
-    Number.isFinite(last.at_ms) &&
-    last.at_ms < startedAtMs;
-  const rows: UpdateRow[] = [];
-
-  if (last) {
-    const appliedRow =
-      applied !== null && running !== null && versionEqual(applied, running);
-    if (appliedRow) {
-      // THE APPLIED VERSION IS THE ONE RUNNING: the answer leads, and it is the only row that states
-      // this version. `Running` and `Last target` would each repeat it. The row spells the running
-      // version, because that is the field the header's chip shows and the two must not look like
-      // different releases (`0.3.290` and `0.3.290.0` are not).
-      rows.push({ key: "applied", label: "Applied", text: versionText(running, release) });
-    } else {
-      if (running !== null && !(rolledBack !== null && versionEqual(running, rolledBack))) {
-        rows.push({ key: "running", label: "Running", text: versionText(running, release) });
-      }
-      if (target !== null) rows.push({ key: "target", label: "Last target", text: target });
+  const rows = updateCardRows(device, nowMs, release, release !== undefined);
+  // The decisions are Rust's; the local calendar conversion a wasm module cannot do is here.
+  return rows.map((row): UpdateRow => {
+    if (row.atMs === undefined) {
+      return {
+        key: row.key,
+        label: row.label,
+        text: row.text ?? "",
+        ...(row.exact !== undefined ? { exact: row.exact } : {}),
+        ...(row.absent !== undefined ? { absent: row.absent } : {})
+      };
     }
-    // **AN APPLIED ROW THAT LEADS ALREADY SAYS THE OUTCOME.** `Last outcome applied` directly under
-    // `Applied 0.3.291` repeated the same word for the same swap; the row is kept only when it
-    // carries something the leading row does not — another outcome, or this answer's place before
-    // the running start.
-    if (!(appliedRow && last.outcome === "applied" && !beforeStart)) {
-      rows.push({
-        key: "outcome",
-        label: "Last outcome",
-        text: outcomeWord(last.outcome) + (beforeStart ? " · before this start" : "")
-      });
-    }
-    if (rolledBack !== null) {
-      // When the rollback returned to the running version there is no `Running` row above (it would
-      // repeat this one), so the verdict rides here: the card must still answer "is it current?".
-      const rollbackIsRunning = running !== null && versionEqual(running, rolledBack);
-      rows.push({
-        key: "rolled_back_to",
-        label: "Rolled back to",
-        text: rollbackIsRunning ? versionText(rolledBack, release) : rolledBack
-      });
-    }
-    rows.push(momentRow("result", "Last result", last.at_ms));
-  } else if (verdict !== null && detail !== "") {
-    // **THE VERDICT IS THE RESULT WHEN NO SWAP ANSWER WAS FOLDED IN.** A device whose only update
-    // result is its last start's sentence (the measured 84T's `started 0.3.280`) must not read as a
-    // device with no record: the verdict is drawn as the device wrote it, aged only when the journal
-    // proves when the start was.
-    if (running !== null) {
-      rows.push({ key: "running", label: "Running", text: versionText(running, release) });
-    }
-    rows.push({
-      key: "verdict",
-      label: "Result",
-      text:
-        `${verdict.outcome} · ` +
-        (startedLine(update, { startedAtMs, shownVersion: device.version, nowMs }) ?? detail)
-    });
-  } else {
-    // A story with no record: the panel's rows still say what is absent, so the operator learns the
-    // device has no answer rather than meeting an empty card.
-    if (running !== null) {
-      rows.push({ key: "running", label: "Running", text: versionText(running, release) });
-    }
-    rows.push({ key: "target", label: "Last target", text: "not recorded", absent: true });
-    rows.push({ key: "outcome", label: "Last outcome", text: "not recorded", absent: true });
-    rows.push({ key: "result", label: "Last result", text: "not recorded", absent: true });
-  }
-
-  rows.push(checkRow(update?.last_check?.at_ms, last?.at_ms));
-  const channel = updateChannel(device);
-  rows.push({
-    key: "channel",
-    label: "Channel",
-    text: channel ?? "not reported",
-    absent: channel === null
+    const at = row.atMs;
+    return {
+      key: row.key,
+      label: row.label,
+      text: `${isoDate(at)} ${clockTimeSeconds(at)}`,
+      exact: exactMoment(at)
+    };
   });
-  return rows;
-}
-
-/**
- * The running version plus the card's one comparison with **the fleet's newest build**.
- *
- * **ONE MACHINE HAS ONE CURRENCY (the thirty-fourth list).** This row used to compare against the
- * staged installer while Home's alert compared against the fleet's newest build, so on the measured
- * page one machine read `behind 0.3.292` in Needs attention and `current (the release)` on its own
- * Machine tab — in the same visit. Neither sentence was wrong about its own comparison, which is
- * exactly why both cannot be shown: a reader who follows the alert to its machine is told the alert
- * was unnecessary. The comparison the alert makes is the one this row repeats.
- *
- * `release` keeps its own meaning — the staged installer's version — but it is now stated on the
- * installer's row rather than folded into the machine's standing: the file being older than the
- * fleet is a property of the download, not of the machine.
- *
- * An unread fleet adds nothing (`undefined`); a fleet whose machines report no version says
- * `release unknown`; a known target is compared once. The `current` clause does not repeat the
- * number — the running version at the start of the row is the whole fact — while "behind"/"ahead"
- * must name the target, because that is the number the running one is being placed against.
- */
-function versionText(
-  running: string,
-  target: ReleaseTarget | null | undefined
-): string {
-  if (target === undefined) return running;
-  if (target === null) return `${running} · release unknown`;
-  const relation = versionRelation(running, target.version);
-  // **THE SENTENCE NAMES ITS OWN SUBJECT (the thirty-third and thirty-fourth lists).** The target is
-  // whichever of the two numbers is newer, so a row that said `behind the fleet's 0.3.280` about the
-  // INSTALLER's version would point at the wrong file — and one that said `behind the release` about
-  // the fleet's newest would point at the wrong fleet.
-  const whose = target.from === "installer" ? "the release" : "the fleet's";
-  const current =
-    target.from === "installer" ? "current (the release)" : "current (the newest build in the fleet)";
-  if (relation === "current") return `${running} · ${current}`;
-  if (relation === "behind") return `${running} · behind ${whose} ${target.version}`;
-  if (relation === "ahead") return `${running} · ahead of ${whose} ${target.version}`;
-  // A value that is not a dotted version cannot be compared; name it rather than claim a side.
-  return `${running} · release ${target.version}`;
-}
-
-/** A row for a moment in the console's clock, with the exact instant for its title. */
-function momentRow(key: string, label: string, atMs: number | null | undefined): UpdateRow {
-  if (typeof atMs === "number" && Number.isFinite(atMs) && atMs > 0) {
-    return {
-      key,
-      label,
-      text: `${isoDate(atMs)} ${clockTimeSeconds(atMs)}`,
-      exact: exactMoment(atMs)
-    };
-  }
-  return { key, label, text: "not recorded", absent: true };
-}
-
-/**
- * The check row, with the one qualification a missing record needs.
- *
- * **A CHECK THE DEVICE DID NOT RECORD IS NOT A MACHINE THAT NEVER CHECKED.** The measured 84T had
- * an applied 0.3.291 and `lastCheck: null`: the installer/launcher path that put the release on
- * the machine wrote no check. Beside that apply, a bare `not recorded` read as "never looked", so
- * the row names the order the device does prove — the record is absent before this update. With no
- * result to bound it, the row keeps the page's plain absent words.
- */
-function checkRow(checkAtMs: number | null | undefined, resultAtMs: number | null | undefined): UpdateRow {
-  const row = momentRow("check", "Last check", checkAtMs);
-  if (!row.absent) return row;
-  if (typeof resultAtMs === "number" && Number.isFinite(resultAtMs) && resultAtMs > 0) {
-    return {
-      key: "check",
-      label: "Last check",
-      text: "not recorded before this update",
-      absent: true
-    };
-  }
-  return row;
-}
-
-/** The device's outcome word, with `rolled_back` spelled the way the page reads it. */
-function outcomeWord(outcome: string): string {
-  return outcome === "rolled_back" ? "rolled back" : outcome;
-}
-
-/** A non-blank string, trimmed, or null. A field the device wrote empty is a field it did not send. */
-function trimmed(value: string | null | undefined): string | null {
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useLayoutEffect } from "react";
 import { SystemPage } from "./SystemPage";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { fetchBootstrapPanelToken, resetDeviceLocalBootstrapForTest } from "./deviceLocal";
 import { clockTimeSeconds, exactMoment, isoDate } from "./format";
 
 // The update card compares the running build with the staged release, so `/installer` is part of the
@@ -102,6 +103,10 @@ describe("SystemPage", () => {
     mocked.mockReset();
     installerApi.installer.mockReset();
     installerApi.installer.mockResolvedValue({ available: false });
+    // The device-local token is module state, and a test that seeded it must not decide the next
+    // test's context: with the S3.5 signal (token presence, not path) a cached token would make
+    // the remote-context test render the local sections.
+    resetDeviceLocalBootstrapForTest();
   });
 
   it.each([false, true])("retires a pending process list before an offline reset (new grant: %s)", async (differentGrant) => {
@@ -984,6 +989,115 @@ describe("SystemPage", () => {
     expect(rows.some((row) => row.value.includes("before this start"))).toBe(false);
   });
 
+  it("brings a #updates deep link into view once, and spends the request", async () => {
+    device(machineRead);
+    const scrollIntoView = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    const revealed = vi.fn();
+    const withUpdate = (lastFrameMs: number) => ({
+      id: "device-1",
+      name: "workshop",
+      online: true,
+      version: "0.3.286",
+      last_frame_ms: lastFrameMs,
+      update: { current: "0.3.286" }
+    });
+    try {
+      const view = render(
+        <SystemPage
+          grant={GRANT}
+          device={withUpdate(1)}
+          revealAnchor={{ anchor: "updates", nonce: 1 }}
+          onAnchorRevealed={revealed}
+        />
+      );
+
+      // The card is the scroll's own target, and the deep link is one smooth start-of-block jump.
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+      const card = view.container.querySelector("#updates");
+      expect(card).not.toBeNull();
+      expect(scrollIntoView.mock.contexts[0]).toBe(card);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+      expect(revealed).toHaveBeenCalledTimes(1);
+
+      // A later fleet read re-renders the page with the same request still in hand: a spent request
+      // is never replayed, so the view is not pulled again.
+      view.rerender(
+        <SystemPage
+          grant={GRANT}
+          device={withUpdate(2)}
+          revealAnchor={{ anchor: "updates", nonce: 1 }}
+          onAnchorRevealed={revealed}
+        />
+      );
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // A new request (the tray clicked again, after the address was canonicalised) is a new jump.
+      view.rerender(
+        <SystemPage
+          grant={GRANT}
+          device={withUpdate(2)}
+          revealAnchor={{ anchor: "updates", nonce: 2 }}
+          onAnchorRevealed={revealed}
+        />
+      );
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
+      expect(revealed).toHaveBeenCalledTimes(2);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("waits for the update card and treats a #updates link without an anchor as nothing to do", async () => {
+    device(machineRead);
+    const scrollIntoView = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    const revealed = vi.fn();
+    try {
+      const view = render(
+        <SystemPage
+          grant={GRANT}
+          device={null}
+          revealAnchor={{ anchor: "updates", nonce: 1 }}
+          onAnchorRevealed={revealed}
+        />
+      );
+
+      // The hint branch: this machine has not reported its update status, so there is no anchor
+      // element. Nothing scrolls, nothing throws, and the request stays pending for a later read.
+      expect(
+        await screen.findByText(/has not reported its update status/)
+      ).toBeInTheDocument();
+      expect(view.container.querySelector("#updates")).toBeNull();
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(revealed).not.toHaveBeenCalled();
+
+      // The fleet read lands with the machine's update status: the card appears and the pending
+      // request is spent on it.
+      view.rerender(
+        <SystemPage
+          grant={GRANT}
+          device={{
+            id: "device-1",
+            name: "workshop",
+            online: true,
+            version: "0.3.286",
+            last_frame_ms: 1,
+            update: { current: "0.3.286" }
+          }}
+          revealAnchor={{ anchor: "updates", nonce: 1 }}
+          onAnchorRevealed={revealed}
+        />
+      );
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+      expect(revealed).toHaveBeenCalledTimes(1);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+  });
+
   it("says which update facts the device did not report instead of guessing them", async () => {
     // THE NO-RECORD SHAPE: the device sent its running version and nothing else about updates. The
     // card states that absence in the panel's rows; the console-link line and the check line keep
@@ -1022,6 +1136,183 @@ describe("SystemPage", () => {
     expect(container.querySelector(".system-check")).toHaveTextContent(
       'a check runs on the machine\'s own panel ("Check for updates now")'
     );
+  });
+
+  // G2 (panel retirement): in device-local context the page itself carries the update check,
+  // posting the bootstrapped panel token to the device's existing panel update door.
+  async function seedLocalPanelToken(): Promise<void> {
+    const answer = (ok: boolean, body: unknown) =>
+      Promise.resolve({ ok, json: async () => body } as Response);
+    const fetchFn = vi.fn(async (input: string) =>
+      input === "/api/panel/bootstrap"
+        ? answer(true, { ticket: "t-1", expires_at_ms: 1, local: true })
+        : answer(true, { panel_token: "panel-secret", local: true })
+    );
+    await fetchBootstrapPanelToken("/console-app", fetchFn);
+  }
+
+  function leaveDeviceLocal(): void {
+    resetDeviceLocalBootstrapForTest();
+    vi.unstubAllGlobals();
+    window.history.pushState({}, "", "/");
+  }
+
+  const localDevice = {
+    id: "device-1",
+    name: "workshop",
+    online: true,
+    version: "0.3.284",
+    last_frame_ms: 1,
+    update: { current: "0.3.284" }
+  };
+
+  it("offers Check for updates now only in device-local context and posts the panel token", async () => {
+    device(() => JSON.stringify([]));
+    window.history.pushState({}, "", "/console-app/");
+    await seedLocalPanelToken();
+    // LocalMcpFacts (G7) reads /api/panel on mount in this context; answer it so the
+    // update door stays the only POST this test counts.
+    const panelFacts = {
+      ok: true,
+      json: async () => ({
+        mcp_endpoint: "http://127.0.0.1:18080/mcp",
+        token_file: "/tmp/summrise-test/panel-token",
+        token_command: "cat /tmp/summrise-test/panel-token"
+      })
+    } as Response;
+    const updateFetch = vi.fn(async (input: string) =>
+      input === "/api/panel" ? panelFacts : ({ ok: true, status: 200 }) as Response
+    );
+    vi.stubGlobal("fetch", updateFetch);
+    render(<SystemPage grant={GRANT} device={localDevice} />);
+    const button = await screen.findByRole("button", { name: "Check for updates now" });
+    expect(screen.queryByText(/console has no update-check tool/)).toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText(/Update check requested/)).toBeTruthy();
+    const updateCalls = updateFetch.mock.calls.filter(
+      ([input]) => input === "/api/panel/update"
+    );
+    expect(updateCalls).toHaveLength(1);
+    const [url, init] = updateCalls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/panel/update");
+    expect(init.method).toBe("POST");
+    expect((init.body as URLSearchParams).get("panel_token")).toBe("panel-secret");
+    leaveDeviceLocal();
+  });
+
+  it("states the refusal when the device refuses the update check", async () => {
+    device(() => JSON.stringify([]));
+    window.history.pushState({}, "", "/console-app/");
+    await seedLocalPanelToken();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) =>
+        input === "/api/panel"
+          ? ({
+              ok: true,
+              json: async () => ({
+                mcp_endpoint: "http://127.0.0.1:18080/mcp",
+                token_file: "/tmp/summrise-test/panel-token",
+                token_command: "cat /tmp/summrise-test/panel-token"
+              })
+            } as Response)
+          : ({ ok: false, status: 400 }) as Response
+      )
+    );
+    render(<SystemPage grant={GRANT} device={localDevice} />);
+    const button = await screen.findByRole("button", { name: "Check for updates now" });
+    fireEvent.click(button);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The update check did not start (HTTP 400).");
+    expect(button).not.toBeDisabled();
+    leaveDeviceLocal();
+  });
+
+  // G7 (panel retirement): the device-local Machine section presents this machine's MCP
+  // connect facts from the retained snapshot — endpoint, token file path, read command,
+  // copyable config — and never the token itself.
+  it("shows local connect facts in device-local context without any token bytes", async () => {
+    device(() => JSON.stringify([]));
+    window.history.pushState({}, "", "/console-app/");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        // UpdateCheckLine (G2) bootstraps the panel token on mount in this context;
+        // answer its two calls so only the snapshot read is under test here.
+        if (input === "/api/panel/bootstrap") {
+          return { ok: true, json: async () => ({ ticket: "t-1", expires_at_ms: 1, local: true }) } as Response;
+        }
+        if (input === "/api/panel/bootstrap/redeem") {
+          return { ok: true, json: async () => ({ panel_token: "panel-secret", local: true }) } as Response;
+        }
+        if (input !== "/api/panel") throw new Error(`unexpected fetch ${input}`);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            mcp_endpoint: "http://127.0.0.1:18082/mcp",
+            token_file: "/data/token",
+            token_command: 'cat "/data/token"',
+            // Decoys: a snapshot that (wrongly) carried a token must not reach the DOM.
+            token: "SUPERSECRET-TOKEN",
+            install_token: "SUPERSECRET-INSTALL"
+          })
+        } as Response;
+      })
+    );
+    const copied: string[] = [];
+    Object.assign(navigator, {
+      clipboard: {
+        writeText: async (text: string) => {
+          copied.push(text);
+        }
+      }
+    });
+    render(
+      <SystemPage
+        grant={GRANT}
+        device={{
+          id: "device-1",
+          name: "workshop",
+          online: true,
+          version: "0.3.284",
+          last_frame_ms: 1,
+          update: { current: "0.3.284" }
+        }}
+      />
+    );
+    expect(await screen.findByText("http://127.0.0.1:18082/mcp")).toBeInTheDocument();
+    expect(screen.getByText("/data/token")).toBeInTheDocument();
+    expect(screen.getByText('cat "/data/token"')).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("SUPERSECRET-TOKEN");
+    expect(document.body.textContent).not.toContain("SUPERSECRET-INSTALL");
+    fireEvent.click(screen.getByText("Client configuration"));
+    fireEvent.click(screen.getByRole("button", { name: "Copy local MCP config" }));
+    expect(await screen.findByText(/Config copied/)).toBeInTheDocument();
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain("Bearer <contents of /data/token>");
+    expect(copied[0]).not.toContain("SUPERSECRET");
+    window.history.pushState({}, "", "/");
+    vi.unstubAllGlobals();
+  });
+
+  it("shows no local connect section in console (remote) context", async () => {
+    device(() => JSON.stringify([]));
+    render(
+      <SystemPage
+        grant={GRANT}
+        device={{
+          id: "device-1",
+          name: "workshop",
+          online: true,
+          version: "0.3.284",
+          last_frame_ms: 1,
+          update: { current: "0.3.284" }
+        }}
+      />
+    );
+    await screen.findByText("online");
+    expect(screen.queryByText("Connect a client on this machine")).toBeNull();
   });
 
   it("names the restart's channel, the machine's verdict and its console retries", async () => {

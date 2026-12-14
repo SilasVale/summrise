@@ -1,5 +1,10 @@
 import type { DeviceUpdate, HostFacts } from "./api";
-import { exactMoment, seenAgo } from "./format";
+import { exactMoment } from "./format";
+import {
+  processStartDecision,
+  startedStoryDecision,
+  updateChannelDecision
+} from "./logic";
 
 /**
  * THE DEVICE'S OWN ACCOUNT OF ITS LAST START, AND THE ONE UPDATE FACT THAT IS NEW.
@@ -76,60 +81,15 @@ export function startedStory(
   update: DeviceUpdate | null | undefined,
   context: StartStoryContext = {}
 ): StartStory | null {
-  const detail = update?.verdict?.detail?.trim();
-  if (!detail) return null;
-  const last = update?.last_update ?? null;
-
-  // The device's own current sentence. The running app writes one when it folds the updater's
-  // answer in without restarting; the console shows it as written. The one exception is an applied
-  // sentence that names the version the surface already shows: its new fact is when, so it is aged
-  // instead of repeated.
-  if (!detail.startsWith("started ")) {
-    const updatedTo = /^updated to\s+(\S+)/.exec(detail)?.[1] ?? null;
-    if (updatedTo !== null && updatedTo === context.shownVersion) {
-      // The card states this answer in its own row when the page draws one; the line has nothing
-      // to add, so it adds nothing rather than repeating the age beside the card's result.
-      if (context.updateShown) return null;
-      return last && insideStart(last.at_ms, context)
-        ? { text: `updated ${seenAgo(last.at_ms, context.nowMs)}`, title: null }
-        : null;
-    }
-    return { text: detail, title: null };
-  }
-
-  // A start sentence is drawn even when its version is the one the chip shows: the chip states what
-  // runs, never when it started. The journal's moment is the fact that dates it, and the title
-  // carries the exact instant behind the age.
-  const startVersion = detail.slice("started ".length).trim();
-  const startedAt = startMoment(context.startedAtMs);
-  const clause = context.updateShown
-    ? null
-    : updateClause(last, update?.rolled_back_to, context);
-  // The version the surface's own column or badge already states; a start with no version at all
-  // is the same "nothing to add here" for a surface that has its own copy.
-  const repeatsSurface =
-    startVersion === "" || startVersion === (context.shownVersion ?? null);
-  let base: string | null;
-  if (startedAt !== null) {
-    const age = seenAgo(startedAt, context.nowMs);
-    // **ONE VERSION PER ROW, AND ONE PER SCREEN.** A surface whose own column or chip states the
-    // build drops the repeated version from the start sentence: Home's row keeps only the age
-    // (`2h ago`), and the Device shell keeps `started 2h ago` because its sentence needs a subject.
-    // A start naming a different version is still the sentence the operator has to read.
-    base = repeatsSurface
-      ? context.versionElsewhere === true
-        ? age
-        : `started ${age}`
-      : `started ${startVersion} · ${age}`;
-  } else {
-    // No journal: never borrow another moment for this start. A differing version is still the
-    // device's sentence; a repeat of the chip has nothing new to say.
-    base =
-      startVersion !== "" && startVersion !== (context.shownVersion ?? null) ? detail : null;
-  }
-  const text = base ? (clause ? `${base} (${clause})` : base) : clause;
-  if (!text) return null;
-  return { text, title: startedAt !== null ? exactMoment(startedAt) : null };
+  const decision = startedStoryDecision(update, {
+    ...context,
+    nowMs: context.nowMs ?? Date.now()
+  });
+  if (decision === null) return null;
+  return {
+    text: decision.text,
+    title: decision.title_ms === null ? null : exactMoment(decision.title_ms)
+  };
 }
 
 /**
@@ -159,14 +119,7 @@ export function startedLine(
 export function updateChannel(device: {
   host?: Pick<HostFacts, "restarts" | "update"> | null;
 }): string | null {
-  return (
-    namedChannel(device.host?.restarts?.[0]?.channel) ??
-    namedChannel(device.host?.update?.current?.channel)
-  );
-}
-
-function namedChannel(value: unknown): string | null {
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+  return updateChannelDecision(device);
 }
 
 /**
@@ -179,53 +132,5 @@ function namedChannel(value: unknown): string | null {
 export function processStartMs(device: {
   host?: { restarts?: { at_ms?: number }[] | null } | null;
 }): number | null {
-  return startMoment(device.host?.restarts?.[0]?.at_ms);
-}
-
-function startMoment(at: number | null | undefined): number | null {
-  return typeof at === "number" && Number.isFinite(at) && at > 0 ? at : null;
-}
-
-function insideStart(atMs: number, context: StartStoryContext): boolean {
-  const startedAt = startMoment(context.startedAtMs);
-  // Both moments must exist. A missing start is not "probably after": rule (c) forbids borrowing
-  // one start's moment for another start's answer.
-  return startedAt !== null && atMs >= startedAt;
-}
-
-/**
- * The updater's last answer as the line's own sentence, or null when it belongs to another start.
- *
- * `refused` and `rolled_back` are the device's own words and are used unchanged; `applied` is the
- * one the page reads as "updated" because that is what the operator calls a release that took over,
- * and it is aged rather than dated absolutely: the question is "did the 0.3.277 update take", and
- * "12m ago" answers when. An outcome this console does not know returns null, so a newer device's
- * word draws no guessed sentence.
- */
-function updateClause(
-  last: NonNullable<DeviceUpdate["last_update"]> | null,
-  rolledBackTo: string | undefined,
-  context: StartStoryContext
-): string | null {
-  if (!last || !insideStart(last.at_ms, context)) return null;
-  switch (last.outcome) {
-    case "refused":
-      return last.to ? `update to ${last.to} refused` : "update refused";
-    case "applied":
-      // **AN APPLY THAT IS THE START IS SAID ONCE.** The measured 9VH and 84T both carry
-      // `last_update.at_ms == restarts[0].at_ms`: the process began when the release took over.
-      // `(updated 2h ago)` beside `started 2h ago` is one moment written twice, so the start alone
-      // is the fact. An answer that arrived inside a longer-lived process is still its own age.
-      if (last.at_ms === startMoment(context.startedAtMs)) return null;
-      return `updated ${seenAgo(last.at_ms, context.nowMs)}`;
-    case "rolled_back":
-      if (last.to) {
-        return rolledBackTo
-          ? `update to ${last.to} rolled back to ${rolledBackTo}`
-          : `update to ${last.to} rolled back`;
-      }
-      return rolledBackTo ? `rolled back to ${rolledBackTo}` : "rolled back";
-    default:
-      return null;
-  }
+  return processStartDecision(device);
 }

@@ -1,10 +1,10 @@
 # THE FACTS A TREE CANNOT SHOW (moved here when AGENTS.md was deleted, 2026-11-12):
-#   · PASS LINES DIFFER PER SUITE. cargo: `test result: ok. N passed`; gateway `npm test`: `ℹ pass N`;
-#     panel-react `npx vitest run`: `Tests N passed`. Grep the wrong line and a silent suite looks green.
+#   · PASS LINES DIFFER PER SUITE. cargo: `test result: ok. N passed`; console-web `npm test` (vitest):
+#     `Tests N passed`; landing: `landing: ok`. Grep the wrong line and a silent suite looks green.
 #   · WINDOWS IS THE TARGET. The lifecycle suite runs on `windows-latest` only; on Linux
 #     `cargo xwin check --workspace --target x86_64-pc-windows-msvc` is a compile check, not execution proof.
 #   · THE PAGE'S LOOK IS CHECKED BY EYE AS WELL AS BY GATE: `node device/console/web/scripts/screenshot.mjs <tag>`
-#     writes light/dark/390 renders to /tmp/console-react-shot/<tag>/ — look at them.
+#     writes light and dark renders at 360/390/800/1280 to /tmp/console-react-shot/<tag>/ — look at them.
 #   · THE DISK IS THE CONSTRAINT (one HDD). `device/target` grows after a full run; clean it.
 #   · THE PAGE'S PURE DECISIONS ARE RUST-RUN. `cargo test --manifest-path device/console-logic/Cargo.toml` and
 #     `cargo run --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic` (device job) — the wasm artifact is committed and the check fails when it is stale.
@@ -80,7 +80,12 @@ jobs:
       # this job from drifting apart. `working-directory: device` would make the command correct only
       # in this file, and the same command pasted into a terminal would fail.
       - name: the device workspace (unit tests)
-        run: cargo test --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask
+        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
+      # THE MONOLITH RATCHET (task-32). Production lines per .rs file may only shrink: the files
+      # over the 1500 line-scale carry caps in monolith-ratchet.txt, and any unlisted production
+      # file over 1500 fails by name. A split that shrinks a file lowers its cap in the same change.
+      - name: monolith ratchet (production lines only shrink)
+        run: python3 scripts/check-monolith-ratchet.py
       - name: the complete signed release bundle regressions
         env:
           SUMMRISE_RELEASE_TEST_SIGNER: ${{ github.workspace }}/device/target/debug/summrise-release
@@ -99,6 +104,80 @@ jobs:
       # wiring that the in-process tests cannot, and it is the same script a developer runs locally.
       - name: the product loop, the real binaries
         run: ./scripts/smoke-local.sh
+      # **THE SAME LOOP THROUGH THE ENTRY DOOR, NO CONSOLE BINARY.** One device process serves the
+      # panel/MCP/audit legs on loopback and the React page, signed identity and host gate on its
+      # TLS entry listener — so removing the console legs loses no product-loop proof.
+      - name: the product loop through the entry door
+        run: ./scripts/smoke-entry-door.sh
+      # **THE MIRROR PROOF, THROUGH TWO ENTRY DOORS.** One binary serves as live and staged
+      # mirror on separate entry ports with the committed fixture leaf; the proof compares the
+      # page bytes, /health (entry:true) and the unauthenticated MCP door answer of both, and
+      # fails closed on any unhealthy instance or a non-OK proof. --insecure is explicit because
+      # the fixture leaf has no verifiable chain; it authenticates nothing else.
+      - name: mirror proof through the entry door
+        run: |
+          set -euo pipefail
+          cargo build -p summrise-device --manifest-path device/Cargo.toml
+          if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+            case "$CARGO_TARGET_DIR" in
+              /*) TARGET_DIR="$CARGO_TARGET_DIR" ;;
+              *) TARGET_DIR="$PWD/$CARGO_TARGET_DIR" ;;
+            esac
+          else
+            TARGET_DIR="$PWD/device/target"
+          fi
+          BIN="$TARGET_DIR/debug/summrise-device"
+          FIX="$PWD/device/device/tests/fixtures/entry-tls"
+          [ -x "$BIN" ] || { echo "::error::mirror proof: no summrise-device binary at $BIN" >&2; exit 1; }
+          [ -f "$FIX/leaf.pem" ] || { echo "::error::mirror proof: missing fixture $FIX/leaf.pem" >&2; exit 1; }
+          [ -f "$FIX/leaf-key.pem" ] || { echo "::error::mirror proof: missing fixture $FIX/leaf-key.pem" >&2; exit 1; }
+          WORK="$(mktemp -d)"
+          PIDS=()
+          cleanup() {
+            for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
+            for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null || true; done
+            rm -rf "$WORK"
+          }
+          trap cleanup EXIT
+          free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
+          start_entry() {
+            local name=$1 dir="$WORK/$1" token
+            mkdir -p "$dir/data" "$dir/install"
+            token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+            printf '%s\n' "$token" >"$dir/data/token"; chmod 600 "$dir/data/token"
+            cp "$FIX/leaf.pem" "$dir/leaf.pem"; cp "$FIX/leaf-key.pem" "$dir/leaf-key.pem"; chmod 600 "$dir/leaf-key.pem"
+            LOOP_PORT="$(free_port)"; ENTRY_PORT="$(free_port)"
+            "$BIN" --install "$dir/install" --data "$dir/data" --port "$LOOP_PORT" \
+              --entry-bind "127.0.0.1:$ENTRY_PORT" \
+              --entry-cert "$dir/leaf.pem" --entry-key "$dir/leaf-key.pem" \
+              --entry-host localhost >"$dir/device.log" 2>&1 &
+            PIDS+=($!)
+            for _ in $(seq 1 100); do
+              if curl -k -fsS -m 2 "https://localhost:$ENTRY_PORT/health" -o "$dir/health.json" 2>/dev/null \
+                && grep -Eq '"entry"[[:space:]]*:[[:space:]]*true' "$dir/health.json"; then
+                return 0
+              fi
+              kill -0 "${PIDS[-1]}" 2>/dev/null || { echo "::error::mirror proof: device $name died; log:" >&2; cat "$dir/device.log" >&2; return 1; }
+              sleep 0.3
+            done
+            echo "::error::mirror proof: entry $name never answered /health with entry:true; log:" >&2; cat "$dir/device.log" >&2; return 1
+          }
+          start_entry live; LIVE_PORT=$ENTRY_PORT
+          echo "live entry https://localhost:$LIVE_PORT"; cat "$WORK/live/health.json"; echo
+          start_entry mirror; MIRROR_PORT=$ENTRY_PORT
+          echo "mirror entry https://localhost:$MIRROR_PORT"; cat "$WORK/mirror/health.json"; echo
+          OUT="$WORK/mirror-proof-entry.jsonl"; PROOF_LOG="$WORK/mirror-proof-entry.log"
+          if ! ./scripts/mirror-proof-entry.sh --insecure \
+            --live-origin "https://localhost:$LIVE_PORT" \
+            --mirror-origin "https://localhost:$MIRROR_PORT" \
+            --out "$OUT" 2>&1 | tee "$PROOF_LOG"; then
+            echo "::error::mirror proof: scripts/mirror-proof-entry.sh failed" >&2
+            cat "$OUT" >&2 2>/dev/null || true
+            exit 1
+          fi
+          grep -q '^MIRROR_PROOF_OK$' "$PROOF_LOG" || { echo "::error::mirror proof: proof did not print MIRROR_PROOF_OK" >&2; cat "$OUT" >&2 2>/dev/null || true; exit 1; }
+          [ -s "$OUT" ] || { echo "::error::mirror proof: no proof record written to $OUT" >&2; exit 1; }
+          cat "$OUT"
       # **THE OPERATOR'S LOOP, WHICH NO UNIT TEST OWNS.** This enrolls a real device into a real
       # console through the one-time code, mints a token, calls host.facts through the console's
       # /mcp/<device>, and reads the call out of both audits — the journey §11 describes, executed.
@@ -145,15 +224,17 @@ jobs:
         run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- run-limits
       - name: the device workspace formats
         run: cargo fmt --manifest-path device/Cargo.toml --all -- --check
+      - name: the console-logic crate formats
+        run: cargo fmt --manifest-path device/console-logic/Cargo.toml -- --check
       - name: the device workspace is clippy-clean
-        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask --all-targets -- -D warnings
+        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy --all-targets -- -D warnings
 
       # **A FORWARD IS A RULE, AND THE ONLY HONEST PROOF OF A FORWARDED CHANNEL IS A REAL sshd.**
       # `capabilities::forward`'s unit tests drive an IN-PROCESS SSH server, and that fixture cannot
       # be the authority for a forwarded channel's byte order (measured: with the fixture dialling
       # nothing and replying nothing, a client still read its own bytes back, which a real sshd does
       # not do). This step starts the runner's own sshd on a throwaway port with its own host key and
-      # its own authorized_keys, and drives `device/tests/forward_wire.rs` against it — the rule
+      # its own authorized_keys, and drives `device/device/tests/forward_wire.rs` against it — the rule
       # binds, `forward.list` reports it listening, an HTTP answer crosses the SSH connection byte for
       # byte, and `forward.remove` closes the listener.
       #
@@ -285,7 +366,7 @@ jobs:
       - name: the page typechecks
         working-directory: device/console/web
         run: npm run typecheck
-      # **THE JSDOM SUITE IS A REQUIRED GATE.** Its tests assert the markup, labels and component
+      # **THE JSDOM SUITE IS A BLOCKING GATE.** Its tests assert the markup, labels and component
       # decisions that typecheck cannot see (an empty state's sentence, a rename that must not
       # freeze a generated label). Run it before the build check so a red suite fails on its own
       # name, not as a stale page.

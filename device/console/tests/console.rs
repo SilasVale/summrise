@@ -42,8 +42,6 @@ mod router_resolve;
 mod routes_doc;
 #[path = "console/run_audit.rs"]
 mod run_audit;
-#[path = "console/rust_shell.rs"]
-mod rust_shell;
 #[path = "console/services.rs"]
 mod services;
 #[path = "console/standard_mcp.rs"]

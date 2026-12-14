@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const sourceUrl = new URL('../device/device/src/activity.rs', import.meta.url);
+const sourceUrl = new URL('../device/device/src/activity/render/script.rs', import.meta.url);
 const rust = readFileSync(sourceUrl, 'utf8');
 const script = rust.match(/pub\(crate\) const VIEW_SCRIPT: &str = r##"([\s\S]*?)"##;/)?.[1];
 assert.ok(script, 'the current Rust page must supply its production VIEW_SCRIPT');
@@ -11,7 +11,12 @@ assert.ok(script, 'the current Rust page must supply its production VIEW_SCRIPT'
 // M0-T6: the same gate also pins the device panel's Ops-workspace parity. These are source-level
 // contract checks (the renderer and its closed vocabularies), complementary to the painted gates.
 const panelSource = readFileSync(new URL('../device/device/src/panel.rs', import.meta.url), 'utf8');
+const panelViewSource = readFileSync(new URL('../device/device/src/panel/view.rs', import.meta.url), 'utf8');
 const workspaceSource = readFileSync(new URL('../device/device/src/panel_workspace.rs', import.meta.url), 'utf8');
+const workspaceTimelineSource = readFileSync(new URL('../device/device/src/panel_workspace/timeline.rs', import.meta.url), 'utf8');
+const workspaceLiveSource = readFileSync(new URL('../device/device/src/panel_workspace/live.rs', import.meta.url), 'utf8');
+const workspaceActivitySource = readFileSync(new URL('../device/device/src/panel_workspace/activity.rs', import.meta.url), 'utf8');
+const workspaceEmptySource = readFileSync(new URL('../device/device/src/panel_workspace/empty.rs', import.meta.url), 'utf8');
 
 // Drain only finite promise continuations. Timers and HTTP remain manually driven;
 // these tests never use a real clock, browser, service or network.
@@ -295,7 +300,8 @@ const EMPTY_COPY = {
 };
 
 test('device panel owns the closed E1-E7 empty set with exact §6 copy and no eighth key', () => {
-  const renderer = workspaceSource.split('#[cfg(test)]')[0];
+  // The empty-state vocabulary now lives in its own module: read it directly.
+  const renderer = workspaceEmptySource;
   assert.match(renderer, /EMPTY_STATE_KEYS: \[&str; 7\] = \["E1", "E2", "E3", "E4", "E5", "E6", "E7"\]/);
   for (const [key, copy] of Object.entries(EMPTY_COPY)) {
     assert.ok(renderer.includes(`"${key}" => "${copy}"`), `${key} copy must be exact`);
@@ -308,21 +314,25 @@ test('device panel owns the closed E1-E7 empty set with exact §6 copy and no ei
 test('device panel typed cards switch on the closed ten-value ui_card set only', () => {
   for (const kind of ['agent_step', 'browser', 'screenshot', 'terminal', 'file_diff',
     'screen_op', 'file_op', 'release_ci', 'approval', 'decision']) {
-    assert.ok(workspaceSource.includes(`"${kind}"`), `ui_card ${kind} is in the switch`);
+    assert.ok(workspaceEmptySource.includes(`"${kind}"`), `ui_card ${kind} is in the switch`);
   }
-  assert.match(workspaceSource, /data-ui-card=\(ui_card\(&event\.tool\)\)/,
+  // The activity pane now lives in its own module: read it alongside the parent.
+  assert.match([workspaceSource, workspaceActivitySource].join('\n'), /data-ui-card=\(ui_card\(&event\.tool\)\)/,
     'the rendered row must carry the server-derived card kind');
-  assert.match(workspaceSource, /class="workspace-event ops-card"/,
+  assert.match([workspaceSource, workspaceActivitySource].join('\n'), /class="workspace-event ops-card"/,
     'one renderer produces the collapsed typed-card row');
-  assert.match(workspaceSource, /pub\(crate\) fn artifacts\(/, 'the artifacts pane is a first-class surface');
+  // The workspace split moved the artifacts pane into its own module: read both, like panel.rs + view.rs.
+  assert.match([workspaceSource, workspaceTimelineSource].join('\n'), /pub\(crate\) fn artifacts\(/, 'the artifacts pane is a first-class surface');
 });
 
 test('device panel has one four-destination nav, one version tile and the Activity preset', () => {
-  const renderer = panelSource.split('#[cfg(test)]')[0];
+  // The panel split moved the nav and the Activity preset into view.rs: the renderer is both
+  // modules, each cut at its test gate.
+  const renderer = [panelSource, panelViewSource].map((source) => source.split('#[cfg(test)]')[0]).join('\n');
   // One nav surface, mirrored in the desktop rail and the phone disclosure. The runtime JS keeps
   // exactly one `page` marker per document (the rendered nav); the phone tab bar uses data-active-view.
   const currentExpr = /aria-current=\[\(\*name == current\)\.then_some\("page"\)\]/g;
-  assert.equal((panelSource.match(currentExpr) || []).length, 2,
+  assert.equal((panelViewSource.match(currentExpr) || []).length, 2,
     'the rail and the phone disclosure each own exactly one current-route token');
   assert.equal(renderer.includes('aria-current=[(*name == view).then_some("page")]'), false,
     'view selection is not a second page token');
@@ -332,7 +342,8 @@ test('device panel has one four-destination nav, one version tile and the Activi
     'the machine identity card with its duplicate Running status is gone');
   assert.equal(renderer.includes('class="statusbar"'), false,
     'the duplicate footer status line is gone');
-  assert.equal(workspaceSource.includes('aria-current="location"'), true,
+  // The workspace split moved the live pane into its own module: read both, like panel.rs + view.rs.
+  assert.equal([workspaceSource, workspaceLiveSource].join('\n').includes('aria-current="location"'), true,
     'breadcrumbs name a location, never a page');
   assert.equal((panelSource.match(/span class="card-version"/g) || []).length, 0,
     'version is not repeated in a sidebar or mobile summary chip');

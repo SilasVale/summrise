@@ -11,8 +11,8 @@
 //
 //   <page>.png          1280x900, light
 //   <page>-dark.png     1280x900, dark
-//   <page>-390.png      390x844, light (only devices and terminal)
-//   index.html          a gallery
+//   <page>-<width>[-dark].png   every destination at 800x900, 390x844 and 360x844
+//   index.html          a gallery of all of them
 //
 // Pages that need a device grant (Files, Terminal, Browser, Screen, Memory, Monitors, Runs, System,
 // Events) are captured in their device-picker state. The script does not mint a grant and does not

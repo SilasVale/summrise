@@ -1,5 +1,11 @@
-import { spanText } from "./age";
-import { seenAgo } from "./format";
+import {
+  epochAggregateControl,
+  epochConfirmedText,
+  epochControlPending,
+  epochDurationText,
+  epochLine as epochLineWasm,
+  epochNumber as epochNumberWasm
+} from "./logic";
 
 /**
  * The epoch facts `/fleet` and `/health` serve, as the page draws them.
@@ -27,7 +33,7 @@ export type ControlCounts = { control_pending?: number; control_stuck?: number }
  * drawing it (or rounding it) would name an epoch that never existed.
  */
 export function epochNumber(epoch: number | null | undefined): number | null {
-  return typeof epoch === "number" && Number.isInteger(epoch) && epoch >= 0 ? epoch : null;
+  return epochNumberWasm(epoch);
 }
 
 /**
@@ -37,13 +43,7 @@ export function epochNumber(epoch: number | null | undefined): number | null {
  * leave the line absent rather than read as "0s".
  */
 export function durationText(ms: number | null | undefined): string | null {
-  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return null;
-  return spanText(ms);
-}
-
-/** A bound that can be compared against, or null: only a positive finite number is one. */
-function usableBound(ms: number | null | undefined): number | null {
-  return typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : null;
+  return epochDurationText(ms);
 }
 
 /**
@@ -59,11 +59,7 @@ export function confirmedText(
   nowMs: number,
   boundMs?: number | null
 ): string | null {
-  if (typeof atMs !== "number" || !Number.isFinite(atMs)) return null;
-  const ageMs = Math.max(0, nowMs - atMs);
-  const bound = usableBound(boundMs);
-  if (bound !== null && ageMs > bound) return `more than ${spanText(bound)} ago`;
-  return seenAgo(atMs, nowMs);
+  return epochConfirmedText(atMs, nowMs, boundMs);
 }
 
 /**
@@ -75,20 +71,12 @@ export function epochLine(
   nowMs: number,
   boundMs?: number | null
 ): string | null {
-  const epoch = epochNumber(view.epoch);
-  if (epoch === null) return null;
-  const confirmed = confirmedText(view.epoch_confirmed_at_ms, nowMs, boundMs);
-  return `#${epoch}` + (confirmed === null ? "" : ` · confirmed ${confirmed}`);
+  return epochLineWasm(view, nowMs, boundMs);
 }
 
 /** Whether the console still owes this machine an epoch fact. Only `true` is owed. */
 export function controlPending(view: EpochView): boolean {
-  return view.control_pending === true;
-}
-
-/** A count worth stating, or null: zero is "nothing owed", and an absent field is not a zero. */
-function positiveCount(value: number | undefined): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
+  return epochControlPending(view);
 }
 
 /**
@@ -98,14 +86,5 @@ function positiveCount(value: number | undefined): number | null {
  * console's gate: saying both would count the same facts twice.
  */
 export function aggregateControl(counts: ControlCounts | null | undefined): string[] {
-  if (counts === null || counts === undefined) return [];
-  const stuck = positiveCount(counts.control_stuck);
-  if (stuck !== null) {
-    return [`${stuck} epoch ${stuck === 1 ? "fact" : "facts"} stuck past the delivery gate`];
-  }
-  const pending = positiveCount(counts.control_pending);
-  if (pending !== null) {
-    return [`${pending} epoch ${pending === 1 ? "fact" : "facts"} still being delivered`];
-  }
-  return [];
+  return epochAggregateControl(counts);
 }

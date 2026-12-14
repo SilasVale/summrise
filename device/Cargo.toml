@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "protocol", "record", "bus", "launch", "plugin-host", "plugin-sdk", "kiln", "device", "mesh", "release", "console", "console-page", "winsec", "winsys", "shell", "ui", "xtask"]
+members = ["core", "protocol", "record", "bus", "launch", "plugin-host", "plugin-sdk", "kiln", "device", "mesh", "release", "console", "console-page", "winsec", "winsys", "shell", "ui", "xtask", "summrise-shell-policy", "summrise-url-policy"]
 
 [workspace.package]
 edition = "2021"

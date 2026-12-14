@@ -122,6 +122,7 @@ impl Fixture {
         let config = Config {
             operator_token_file: token_file,
             grant_key_file,
+            subkey: None,
             data,
             bind: std::net::Ipv4Addr::LOCALHOST.into(),
             port: 0,
@@ -1430,36 +1431,6 @@ pub(crate) fn c1_assertions(on: bool) -> C1Env {
     C1Env { _lock: lock }
 }
 
-// ---- the Rust shell's flag --------------------------------------------------------------------
-//
-// `SUMMRISE_CONSOLE_RUST_PAGE` is process-wide and read once at console load, exactly like the
-// mint flag above, so shell tests hold this lock for their whole fixture lifetime.
-
-pub(crate) static SHELL_ENV_LOCK: Mutex<()> = Mutex::new(());
-
-pub(crate) struct ShellEnv {
-    pub(crate) _lock: std::sync::MutexGuard<'static, ()>,
-}
-
-impl Drop for ShellEnv {
-    fn drop(&mut self) {
-        std::env::remove_var("SUMMRISE_CONSOLE_RUST_PAGE");
-    }
-}
-
-/// Set (or clear) the shell flag before a fixture loads; the guard restores it on drop.
-pub(crate) fn shell_flag(on: bool) -> ShellEnv {
-    let lock = SHELL_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if on {
-        std::env::set_var("SUMMRISE_CONSOLE_RUST_PAGE", "1");
-    } else {
-        std::env::remove_var("SUMMRISE_CONSOLE_RUST_PAGE");
-    }
-    ShellEnv { _lock: lock }
-}
-
 // --------------------------------------------------------------------------------------------
 // P4-3: the aggregate door consumes the router behind SUMMRISE_P4_ROUTER.
 // --------------------------------------------------------------------------------------------
@@ -1480,7 +1451,7 @@ impl RouterEnv {
         if on {
             std::env::set_var("SUMMRISE_P4_ROUTER", "1");
         } else {
-            std::env::remove_var("SUMMRISE_P4_ROUTER");
+            std::env::set_var("SUMMRISE_P4_ROUTER", "0");
         }
     }
 }
@@ -1495,35 +1466,6 @@ pub(crate) fn router_env() -> RouterEnv {
     let lock = ROUTER_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    std::env::remove_var("SUMMRISE_P4_ROUTER");
+    std::env::set_var("SUMMRISE_P4_ROUTER", "0");
     RouterEnv { _lock: lock }
-}
-
-// ---- the Rust shell (S1) ----------------------------------------------------------------------
-//
-// The shell is flag-gated at load like the C1 mint, so every test below holds `shell_flag` for
-// its fixture's lifetime. The form posts mirror what a browser sends: a urlencoded body, a Host
-// the derived expected origin is built from, and a matching Origin on the cookie-ambient posts
-// (the origin gate answers those cross-origin before the handler's own token check can).
-
-/// A `POST /shell/auth` in the form's own encoding, with the headers the origin predicate reads.
-pub(crate) fn shell_login_request(
-    form_body: &str,
-    origin: Option<&str>,
-    sec_fetch_site: Option<&str>,
-) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri("/shell/auth")
-        .header(header::HOST, "console.test")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
-    if let Some(origin) = origin {
-        builder = builder.header(header::ORIGIN, origin);
-    }
-    if let Some(site) = sec_fetch_site {
-        builder = builder.header("sec-fetch-site", site);
-    }
-    builder
-        .body(Body::from(form_body.to_owned()))
-        .expect("the request builds")
 }
