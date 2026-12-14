@@ -87,13 +87,15 @@ workspace) are separate.
 (`docs/PRODUCT.md`, "The five surfaces"; labels in `device/console-page/web/src/Rail.tsx`). There is no
 status strip on the hub shell and no sixth destination without a deletion in the same change. The
 rail is a labelled sidebar at wide widths, an icon rail in the mid band, and a bottom tab bar below
-640 px carrying the four global pages (Device stays reachable through the sidebar/drawer on a phone);
-the exact widths and breakpoints live in `device/console-page/web/src/app.css` (see also the layout notes
-in `Rail.tsx`) — do not restate the numbers here. Device holds Terminal, Screen, Files,
-Runs, Tools and Machine as one tab bar (with its Overview landing tab; `Rail.tsx` also carries a
-Memory tab). The selected machine is its own rail group beside the workspace destinations, so a
-destination click never loses the machine, and exactly one destination/tab carries `aria-current` at a
-time — there is no second navigation rail inside the page. Connect is a sheet, not a destination
-(`docs/PRODUCT.md`). The gated Ops workspace (`opsStreamEnabled` in
+640 px carrying all five destinations (Home · Machines · Activity · Access · Device), so Device is one
+step away on a phone; the drawer is the machine picker only. The exact widths and breakpoints live in
+`device/console-page/web/src/app.css` (see also the layout notes in `Rail.tsx`) — do not restate the
+numbers here. Device holds six tabs as one tab bar: Terminal, Screen, Files, Runs, Tools and Machine;
+the rail door lands on Terminal and a fleet row opens the Machine tab. The selected machine is its
+own rail group beside the workspace destinations, so a destination click never loses the machine,
+and exactly one destination/tab carries `aria-current` at a time — there is no second navigation
+rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail still
+labels the fifth destination **Machine**; the product statement calls it **Device**, and the label
+should read Device (code change pending). The gated Ops workspace (`opsStreamEnabled` in
 `device/console-page/web/src/App.tsx`) is an alternate tree with its own status bar; do not generalise it
 into the hub shell.

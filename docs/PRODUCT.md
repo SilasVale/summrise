@@ -83,14 +83,16 @@ The console is one hub per machine, not a control panel of features:
   evidence behind the row.
 - **Access** is **Endpoint**, **Clients** and **Tokens**: how a client connects and what its
   credentials may do.
-- **Device** is the operator's hands, and the machine's own answer: Terminal · Screen · Files · Runs ·
-  **Tools** · Machine. **Tools** is every tool the device advertises — built-in and plugin, grouped by
-  capability — with the plugin list as a section of the same answer.
+- **Device** is the operator's hands, and the machine's own answer: six tabs, **Terminal · Screen ·
+  Files · Runs · Tools · Machine**, landing on Terminal. **Tools** is every tool the device
+  advertises — built-in and plugin, grouped by capability — with the plugin list as a section of the
+  same answer.
 
 **Connect is a sheet, not a surface**: a verb with a focused job (endpoint, client config, tokens).
-The fleet is Home's zero state; Settings and About live in the account menu. A capability the AI
-reaches through MCP does not earn a permanent rail seat, and a sixth destination needs a deletion in
-the same change.
+The fifth destination is **Device**, and the **Machine** tab inside it is the selected machine's own
+page, not a second destination. The fleet is Home's zero state; Settings and About live in the
+account menu. A capability the AI reaches through MCP does not earn a permanent rail seat, and a
+sixth destination needs a deletion in the same change.
 
 ## What the product is not
 
