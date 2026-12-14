@@ -24,7 +24,6 @@
 use std::ffi::c_void;
 use std::io;
 use std::mem::{size_of, zeroed};
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 
@@ -33,14 +32,16 @@ use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    AclSizeInformation, AddAccessAllowedAceEx, CreateWellKnownSid, EqualSid, GetAce,
-    GetAclInformation, GetSecurityDescriptorDacl, InitializeAcl, WinBuiltinAdministratorsSid,
-    WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
-    CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, WELL_KNOWN_SID_TYPE,
+    AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetSecurityDescriptorDacl,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR,
 };
-use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+
+mod acl;
+
+use acl::{build_acl, create_sid, wide};
 
 /// `SECURITY_MAX_SID_SIZE`: the documented upper bound on a SID that fits in a struct.
 const MAX_SID_SIZE: usize = 68;
@@ -270,81 +271,6 @@ fn verify_against(
         LocalFree(descriptor as HLOCAL);
     }
     checked
-}
-
-fn create_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<SidStorage, String> {
-    let mut sid = SidStorage([0; MAX_SID_SIZE]);
-    let mut size = MAX_SID_SIZE as u32;
-    // SAFETY: `sid.0` is a 68-byte (SECURITY_MAX_SID_SIZE), DWORD-aligned buffer and `size` starts
-    // at its length, as the call expects; a NULL domain SID is documented as allowed for a
-    // well-known SID, and `kind` is a valid enum value.
-    if unsafe { CreateWellKnownSid(kind, ptr::null_mut(), sid.0.as_mut_ptr() as PSID, &mut size) }
-        == FALSE
-    {
-        return Err(format!(
-            "CreateWellKnownSid failed: {}",
-            io::Error::last_os_error()
-        ));
-    }
-    Ok(sid)
-}
-
-fn build_acl(
-    system: &SidStorage,
-    administrators: &SidStorage,
-    directory: bool,
-) -> Result<AclStorage, String> {
-    let mut acl = AclStorage([0; ACL_STORAGE_BYTES]);
-    // SAFETY: `acl.0` is 1024 bytes of DWORD-aligned storage (what the ACL functions require) and
-    // the length passed is exactly its size; InitializeAcl only writes within that buffer.
-    if unsafe {
-        InitializeAcl(
-            acl.0.as_mut_ptr() as *mut ACL,
-            ACL_STORAGE_BYTES as u32,
-            ACL_REVISION,
-        )
-    } == FALSE
-    {
-        return Err(format!(
-            "InitializeAcl failed: {}",
-            io::Error::last_os_error()
-        ));
-    }
-
-    // A directory's ACEs must be inheritable; without these flags a file created inside a protected
-    // directory would get no DACL at all, which is the opposite of protection.
-    let flags = if directory {
-        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
-    } else {
-        0
-    };
-    for sid in [system, administrators] {
-        // SAFETY: `acl` was initialized above with room for two ACEs in 1024 bytes; `sid.0` is a
-        // valid SID from `create_sid`, and the call only reads it while copying the ACE into `acl`.
-        if unsafe {
-            AddAccessAllowedAceEx(
-                acl.0.as_mut_ptr() as *mut ACL,
-                ACL_REVISION,
-                flags,
-                FILE_ALL_ACCESS,
-                sid.0.as_ptr() as PSID,
-            )
-        } == FALSE
-        {
-            return Err(format!(
-                "AddAccessAllowedAceEx failed: {}",
-                io::Error::last_os_error()
-            ));
-        }
-    }
-    Ok(acl)
-}
-
-fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
 }
 
 #[cfg(test)]
