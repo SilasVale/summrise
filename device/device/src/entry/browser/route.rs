@@ -9,7 +9,10 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use summrise_protocol::route::RouteGrantEnvelope;
-use summrise_protocol::{PrincipalCredential, ServiceName};
+use summrise_protocol::{PrincipalCredential, ServiceName, SubkeyCertificate};
+
+use crate::entry::directory::DirectoryStore;
+use crate::entry::subkey::SubkeyTrust;
 
 /// What the entry asks the router: the service, the workspace the assertion claims, and the
 /// credential the router verifies for itself before it issues a route.
@@ -53,16 +56,30 @@ impl RouteRefusal {
 #[axum::async_trait]
 pub(crate) trait RouteSource: Send + Sync {
     /// Ask for one route. The credential is the page's, unmodified.
-    async fn route(&self, request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal>;
+    async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal>;
+}
+
+/// One route answer the entry believes: the signed grant and, when the issuer signed with an
+/// epoch subkey, the subkey its certificate chained to the pinned root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BelievedRoute {
+    /// The signed route grant.
+    pub grant: RouteGrantEnvelope,
+    /// The verified epoch subkey; `None` when the grant is root-signed.
+    pub subkey: Option<ed25519_dalek::VerifyingKey>,
 }
 
 /// The router leg this process can run: the console's peer door when the console URL and this
-/// node's token are both configured, else the typed `Unavailable`.
+/// node's token are both configured, else the entry directory.
 ///
 /// The token file is the console channel's own registration response, read by the channel's
 /// loader so there is one parser and one private-file rule. A process without a console link has
-/// nothing to ask, and says so instead of inventing a route.
-pub(crate) fn route_source(config: &crate::config::Config) -> Arc<dyn RouteSource> {
+/// nothing to ask the console and falls back to its own directory's refusal spelling.
+pub(crate) fn route_source(
+    config: &crate::config::Config,
+    directory: Arc<DirectoryStore>,
+    subkey: SubkeyTrust,
+) -> Arc<dyn RouteSource> {
     let endpoint = crate::console::ConsoleEndpoint::from_config(config)
         .ok()
         .flatten();
@@ -74,8 +91,9 @@ pub(crate) fn route_source(config: &crate::config::Config) -> Arc<dyn RouteSourc
             origin,
             token: endpoint.token,
             client: route_client(),
+            subkey,
         }),
-        _ => Arc::new(UnavailableRoute),
+        _ => Arc::new(DirectoryRoute { directory }),
     }
 }
 
@@ -97,11 +115,13 @@ pub(crate) struct ConsoleRoute {
     /// This node's console token, the same credential its channel authenticates with.
     pub(crate) token: String,
     pub(crate) client: reqwest::Client,
+    /// The root pin and epoch floor a subkey certificate in the answer is checked against.
+    pub(crate) subkey: SubkeyTrust,
 }
 
 #[axum::async_trait]
 impl RouteSource for ConsoleRoute {
-    async fn route(&self, request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal> {
+    async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal> {
         // Only what the router needs: the service. The browser's credential and workspace stay at
         // the entry - the console authenticates this node by its own token, and the entry already
         // refused a foreign workspace before asking.
@@ -120,7 +140,8 @@ impl RouteSource for ConsoleRoute {
             .await
             .map_err(|_| RouteRefusal::Unavailable)?;
         let body: Value = serde_json::from_slice(&bytes).map_err(|_| RouteRefusal::Unavailable)?;
-        route_from_answer(status, &body)
+        let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        route_from_answer(status, &body, &self.subkey, now)
     }
 }
 
@@ -129,10 +150,17 @@ impl RouteSource for ConsoleRoute {
 /// A signed v1 envelope is consumed; a policy refusal is the bare `unknown` the door already
 /// answered; anything else - the flag off, no broker view, an unreadable or absent route - is the
 /// typed `unavailable`. No variant names a device or a workspace.
+///
+/// A certificate beside the route is verified before the route is believed: the root pin, the
+/// epoch floor and the grant's own epoch decide, and a chain that does not verify is the same
+/// typed `unavailable` - a subkey is never believed on its own say-so. An answer with no
+/// certificate is the root-signed path, unchanged.
 pub(crate) fn route_from_answer(
     status: u16,
     body: &Value,
-) -> Result<RouteGrantEnvelope, RouteRefusal> {
+    subkey: &SubkeyTrust,
+    now_ms: u64,
+) -> Result<BelievedRoute, RouteRefusal> {
     if status == 403 {
         return Err(RouteRefusal::Unknown);
     }
@@ -140,7 +168,20 @@ pub(crate) fn route_from_answer(
         return Err(RouteRefusal::Unavailable);
     }
     let route = body.get("route").ok_or(RouteRefusal::Unavailable)?;
-    RouteGrantEnvelope::from_value(route).map_err(|_| RouteRefusal::Unavailable)
+    let grant = RouteGrantEnvelope::from_value(route).map_err(|_| RouteRefusal::Unavailable)?;
+    let subkey = match body.get("subkey") {
+        None => None,
+        Some(value) => {
+            let certificate =
+                SubkeyCertificate::from_value(value).map_err(|_| RouteRefusal::Unavailable)?;
+            Some(
+                subkey
+                    .verify(&certificate, grant.route_grant.grant_epoch, now_ms)
+                    .map_err(|_| RouteRefusal::Unavailable)?,
+            )
+        }
+    };
+    Ok(BelievedRoute { grant, subkey })
 }
 
 /// The console's HTTP origin from the channel URL: `ws` is `http`, `wss` is `https`, no trailing
@@ -159,15 +200,31 @@ pub(crate) fn http_origin(console_url: &str) -> Option<String> {
     Some(format!("{scheme}://{rest}"))
 }
 
-/// The router leg when this process cannot ask one.
+/// The router leg when this process cannot ask the console.
 ///
-/// A typed `Unavailable` is the only honest answer: the entry cannot mint a route (the signing
-/// key is the console's and never travels), and a plaintext broker lookup is not a routing fact.
-struct UnavailableRoute;
+/// The entry directory decides only the refusal spelling: no known offerer in this
+/// workspace is the closed `Unknown` (the same answer the console router gives an
+/// unresolved name), and a known offerer is `Unavailable` - the entry cannot mint a
+/// signed route (the signing key never travels to it), so a directory fact alone
+/// never dials. A plaintext broker lookup is not a routing fact either.
+pub(crate) struct DirectoryRoute {
+    pub(crate) directory: Arc<DirectoryStore>,
+}
 
 #[axum::async_trait]
-impl RouteSource for UnavailableRoute {
-    async fn route(&self, _request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal> {
-        Err(RouteRefusal::Unavailable)
+impl RouteSource for DirectoryRoute {
+    async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal> {
+        // The epoch floor is 1: staleness against the caller's pin is enforced where
+        // the pin lives (the signed grant's epoch floor and the assertion verify),
+        // not by a router leg that holds no pin fact. The directory's own resolve
+        // still drops every foreign-workspace entry before this spelling is chosen.
+        let answer = self
+            .directory
+            .query(request.workspace, request.service.clone(), 1);
+        if answer.candidates.is_empty() {
+            Err(RouteRefusal::Unknown)
+        } else {
+            Err(RouteRefusal::Unavailable)
+        }
     }
 }

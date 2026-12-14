@@ -10,14 +10,16 @@ use std::sync::Arc;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::post;
 use axum::Router;
-use ed25519_dalek::VerifyingKey;
 
 use super::call;
 use super::dial::{CallForwarder, MeshCall};
 use super::route::{route_source, RouteSource};
+use crate::entry::directory::DirectoryStore;
+use crate::entry::subkey::SubkeyTrust;
 
-/// The documented flag. `1` mounts the browser call door; anything else leaves the public entry
-/// exactly as it was (the page and the identity document only).
+/// The documented flag. The browser call door is mounted by default when its facts exist
+/// (pinned root key and mesh link, see [`from_config`]); only an explicit `=0` disables it,
+/// the deployment rollback lever. There is no per-boot opt-in to remember.
 pub(crate) const BROWSER_ENTRY_FLAG: &str = "SUMMRISE_P5_ENTRY";
 
 /// The largest call body the door reads: the mesh's own frame ceiling, so a body the target could
@@ -26,7 +28,7 @@ const MAX_CALL_BYTES: usize = 1024 * 1024;
 
 /// The flag's value as one pure decision, so a test never mutates the process environment.
 pub(crate) fn p5_entry_from(value: Option<&str>) -> bool {
-    value == Some("1")
+    value != Some("0")
 }
 
 /// Whether the browser entry is on in this process.
@@ -36,8 +38,9 @@ pub(crate) fn enabled() -> bool {
 
 /// Everything one browser call reads. Built by `serve_entry` from the process facts, or by a test.
 pub(crate) struct BrowserEntry {
-    /// The key every assertion and route is verified against (the console grant key).
-    pub root_key: VerifyingKey,
+    /// The key every assertion is verified against and the root an epoch subkey must chain to
+    /// (the console grant key), with the subkey revocation floor.
+    pub subkey: SubkeyTrust,
     /// The pin this call checks against, or `None` to read the boot's pin at request time.
     ///
     /// Production passes `None`: the entry door starts before the console channel seeds the pin,
@@ -54,6 +57,9 @@ pub(crate) struct BrowserEntry {
     pub data: PathBuf,
     /// One-shot holder proofs, so a replayed assertion is refused here too.
     pub replay: crate::principal::ReplayLog,
+    /// The entry directory: offers learned from verified route grants, answered
+    /// through the protocol directory wire (see `super::directory`).
+    pub directory: Arc<DirectoryStore>,
 }
 
 /// The browser call door: one bounded POST, and nothing else.
@@ -92,11 +98,13 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
         }
     };
     let peer_id = link.peer_id();
+    let directory = Arc::new(DirectoryStore::new());
+    let subkey = SubkeyTrust::from_process(root_key);
     Some(Arc::new(BrowserEntry {
-        root_key,
+        subkey,
         pin: None,
         peer_id,
-        routes: route_source(config),
+        routes: route_source(config, directory.clone(), subkey),
         calls: Arc::new(MeshCall {
             dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(
                 link,
@@ -106,5 +114,6 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
         }),
         data: config.data.clone(),
         replay: crate::principal::ReplayLog::new(),
+        directory,
     }))
 }

@@ -7,11 +7,13 @@
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::Signature;
 use serde_json::{json, Value};
 
-use summrise_protocol::route::RouteGrantEnvelope;
-use summrise_protocol::{PrincipalCredential, ServiceName};
+use summrise_protocol::{PrincipalCredential, ServiceName, SubkeyCertificate};
+
+use super::route::BelievedRoute;
+use crate::entry::subkey::SubkeyTrust;
 
 use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
 
@@ -27,7 +29,7 @@ pub(crate) fn refuse(status: StatusCode, code: &'static str) -> Response {
 /// as presenting nothing.
 pub(crate) fn principal(
     headers: &HeaderMap,
-) -> Result<PrincipalCredential, (&'static str, StatusCode)> {
+) -> Result<(PrincipalCredential, Option<SubkeyCertificate>), (&'static str, StatusCode)> {
     let mut values = headers.get_all(PRINCIPAL_CREDENTIAL_HEADER).iter();
     let Some(value) = values.next() else {
         return Err(("unauthorized", StatusCode::UNAUTHORIZED));
@@ -43,7 +45,19 @@ pub(crate) fn principal(
     }
     let body: Value =
         serde_json::from_str(text).map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?;
-    PrincipalCredential::from_value(&body).map_err(|_| ("malformed", StatusCode::BAD_REQUEST))
+    // The epoch subkey certificate rides as an optional sibling member of the credential
+    // document: `PrincipalCredential::from_value` reads only its own members and ignores it, so
+    // the credential wire is unchanged and an old client simply sends none (the root path).
+    let certificate = match body.get("subkey") {
+        None => None,
+        Some(value) => Some(
+            SubkeyCertificate::from_value(value)
+                .map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?,
+        ),
+    };
+    let credential = PrincipalCredential::from_value(&body)
+        .map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?;
+    Ok((credential, certificate))
 }
 
 /// The call id shared by the entry's ingress row and the target's answer: the JSON-RPC id.
@@ -74,20 +88,31 @@ pub(crate) fn requested_service(mcp: &Value) -> Option<ServiceName> {
 /// signed value the dialer will read again. These are two readings of one fact, never two
 /// decisions: no authorization is made here, and the target still runs the one pass.
 pub(crate) fn check_route(
-    route: &RouteGrantEnvelope,
-    root_key: &VerifyingKey,
+    route: &BelievedRoute,
+    subkey: &SubkeyTrust,
     own_peer: &str,
     now_ms: u64,
 ) -> Result<(), &'static str> {
-    if !route.understood() {
+    let grant = &route.grant;
+    if !grant.understood() {
         return Err("bad_route");
     }
-    let signature = hex_decode(&route.signature).ok_or("bad_route")?;
+    let signature = hex_decode(&grant.signature).ok_or("bad_route")?;
     let signature = Signature::from_slice(&signature).map_err(|_| "bad_route")?;
-    root_key
-        .verify_strict(route.canonical_message().as_bytes(), &signature)
-        .map_err(|_| "bad_route")?;
-    let body = &route.route_grant;
+    let message = grant.canonical_message();
+    // The root's signature is the ordinary path; an epoch subkey is believed only when the
+    // answer's certificate already chained it to that same root (checked by the route source).
+    if subkey
+        .root_key
+        .verify_strict(message.as_bytes(), &signature)
+        .is_err()
+    {
+        match route.subkey {
+            Some(key) if key.verify_strict(message.as_bytes(), &signature).is_ok() => {}
+            _ => return Err("bad_route"),
+        }
+    }
+    let body = &grant.route_grant;
     if body.caller != own_peer || body.target == own_peer {
         return Err("bad_route");
     }

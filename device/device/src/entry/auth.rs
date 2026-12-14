@@ -283,6 +283,9 @@ pub struct EntryAuth {
     pub(crate) holder: SigningKey,
     /// The workspace root key the assertion verifies against (the compile-time pin in production).
     pub(crate) root_key: Option<VerifyingKey>,
+    /// The epoch subkey pinned in the data directory, if any: an assertion the root did not
+    /// sign may be verified under it. `None` is the root path, unchanged.
+    pub(crate) subkey: Option<VerifyingKey>,
     /// `(workspace hex, epoch floor)`, or `None` on a device that has not enrolled.
     pub(crate) workspace_pin: Option<(String, u64)>,
     /// The page door's proof target: `page:<32 hex>`.
@@ -301,6 +304,7 @@ impl EntryAuth {
         sessions: EntrySessions,
         control: Arc<dyn ControlPlane>,
         root_key: Option<VerifyingKey>,
+        subkey: Option<VerifyingKey>,
         workspace_pin: Option<(String, u64)>,
         target: String,
         allowed_hosts: Arc<Vec<String>>,
@@ -313,6 +317,7 @@ impl EntryAuth {
             control,
             holder: SigningKey::from_bytes(&seed),
             root_key,
+            subkey,
             workspace_pin,
             target,
             allowed_hosts,
@@ -397,13 +402,27 @@ impl EntryAuth {
             enforce_confirm: false,
             pin_confirmed: false,
         };
-        let admitted = crate::principal::verify_with_key_for_request(
+        let admitted = match crate::principal::verify_with_key_for_request(
             &credential,
             context,
             binding,
             &self.replay,
             self.root_key.as_ref(),
-        )
+        ) {
+            // The root did not sign it: a pinned epoch subkey may have. Only the signature
+            // step failed, and nothing before the replay log has a side effect, so the retry
+            // is still one decision - at most one pass can reach the replay insert.
+            Err(crate::principal::PrincipalRefusal::BadSignature) if self.subkey.is_some() => {
+                crate::principal::verify_with_key_for_request(
+                    &credential,
+                    context,
+                    binding,
+                    &self.replay,
+                    self.subkey.as_ref(),
+                )
+            }
+            other => other,
+        }
         .map_err(|refusal| AuthError::Refused(refusal.code()))?;
         Ok(Verified {
             principal_id: admitted.principal,

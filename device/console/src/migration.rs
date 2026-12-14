@@ -861,6 +861,7 @@ mod tests {
         let config = Config {
             operator_token_file: operator,
             grant_key_file: grant_key,
+            subkey: None,
             data: data.clone(),
             bind: Ipv4Addr::LOCALHOST.into(),
             port: 0,
@@ -1121,6 +1122,7 @@ mod tests {
         let config = Config {
             operator_token_file: operator,
             grant_key_file: grant_key,
+            subkey: None,
             data: data.clone(),
             bind: Ipv4Addr::LOCALHOST.into(),
             port: 0,

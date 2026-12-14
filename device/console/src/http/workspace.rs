@@ -1261,6 +1261,92 @@ mod tests {
         );
     }
 
+    /// The mint's certificate delivery: no subkey means no header (the old response exactly); a
+    /// subkey means the header carries the root-signed certificate and nothing private.
+    #[tokio::test]
+    async fn the_mint_reports_the_subkey_certificate_in_a_header_only_when_one_signed() {
+        let _env = c1_assertions(true);
+        let holder = public_hex(&holder_key());
+
+        // The root path: no header, and the body is the envelope the route always returned.
+        let fixture = Fixture::new("c1-mint-no-subkey");
+        let session = fixture.authenticate().await;
+        let (status, headers, body) = send_with_headers(
+            fixture.app(),
+            post_json_bearer(
+                "/principal/assertion",
+                &session,
+                mint_request(&holder, "workspace", None),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            headers.get("x-summrise-subkey").is_none(),
+            "no subkey, no header"
+        );
+        verified_assertion(&body);
+
+        // The subkey path: the same body shape, plus the certificate.
+        let mut fixture = Fixture::new("c1-mint-subkey");
+        fixture.with_subkey();
+        let session = fixture.authenticate().await;
+        let (status, headers, body) = send_with_headers(
+            fixture.app(),
+            post_json_bearer(
+                "/principal/assertion",
+                &session,
+                mint_request(&holder, "workspace", None),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let envelope = summrise_protocol::AssertionEnvelope::from_value(&body)
+            .expect("a v1 assertion envelope");
+        let raw = headers
+            .get("x-summrise-subkey")
+            .expect("the certificate header")
+            .to_str()
+            .expect("the certificate JSON is ASCII");
+        let certificate = summrise_protocol::SubkeyCertificate::from_value(
+            &serde_json::from_str(raw).expect("the header is the certificate JSON"),
+        )
+        .expect("a certificate");
+        let subkey = certificate
+            .verify_chain(
+                &SigningKey::from_bytes(&GRANT_SEED).verifying_key(),
+                0,
+                envelope.assertion.grant_epoch,
+                START_MS,
+            )
+            .expect("the chain verifies against the pinned root");
+        assert_eq!(subkey, SigningKey::from_bytes(&SUBKEY_SEED).verifying_key());
+        // The assertion is signed by the chained subkey, not by the root.
+        let signature = ed25519_dalek::Signature::from_slice(&unhex(&envelope.signature))
+            .expect("a 64-byte signature");
+        subkey
+            .verify_strict(
+                envelope.assertion.canonical_message().as_bytes(),
+                &signature,
+            )
+            .expect("the subkey signed");
+        assert!(
+            SigningKey::from_bytes(&GRANT_SEED)
+                .verifying_key()
+                .verify_strict(
+                    envelope.assertion.canonical_message().as_bytes(),
+                    &signature
+                )
+                .is_err(),
+            "the root did not sign this one"
+        );
+        // No private fact rides the header: the subkey's seed never appears.
+        assert!(
+            !raw.contains(&hex(&SUBKEY_SEED)),
+            "the seed never leaves its file"
+        );
+    }
+
     #[tokio::test]
     async fn a_holder_key_is_required_and_a_malformed_one_is_refused() {
         let _env = c1_assertions(true);

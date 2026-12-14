@@ -48,6 +48,7 @@ fn real_console_with_frames(upstream: Option<&str>) -> Console {
     let config = Config {
         operator_token_file: token,
         grant_key_file: key,
+        subkey: None,
         data: dir.clone(),
         bind: "127.0.0.1".parse().unwrap(),
         port: 0,
