@@ -177,6 +177,41 @@ impl Subkey {
     }
 }
 
+/// The key one mint signs with, and the certificate to carry beside the document: the
+/// configured subkey's when there is one, else the root's.
+///
+/// The one mint-side chain check every duty reuses: a subkey is believed only when its
+/// certificate chains to this workspace's root public half at the document's own
+/// `signed_epoch` and not below the configured floor, and only when the configured key is
+/// the one the certificate names. Any failure is [`MintRefusal::SubkeyInvalid`] - a broken
+/// subkey never silently falls back to the root. No subkey configured is the exact root
+/// path, byte-for-byte, and carries no certificate.
+pub(crate) fn subkey_signing_key<'a>(
+    grant_key: &'a SigningKey,
+    subkey: Option<SubkeyMint<'a>>,
+    signed_epoch: u64,
+    now_ms: u64,
+) -> Result<(&'a SigningKey, Option<SubkeyCertificate>), MintRefusal> {
+    match subkey {
+        None => Ok((grant_key, None)),
+        Some(subkey) => {
+            let chained = subkey
+                .certificate
+                .verify_chain(
+                    &grant_key.verifying_key(),
+                    subkey.min_epoch,
+                    signed_epoch,
+                    now_ms,
+                )
+                .map_err(|_| MintRefusal::SubkeyInvalid)?;
+            if chained != subkey.key.verifying_key() {
+                return Err(MintRefusal::SubkeyInvalid);
+            }
+            Ok((subkey.key, Some(subkey.certificate.clone())))
+        }
+    }
+}
+
 /// Build, validate and sign one assertion from verified state.
 ///
 /// Order: the client-chosen facts (holder, audience, lifetime) are validated first, then the
@@ -276,24 +311,8 @@ pub(crate) fn mint_with(
         .map_err(|_| MintRefusal::ClaimsInvalid)?;
     // The root path is byte-for-byte what it always was; a subkey changes only which key
     // signs, after the chain that names it verified.
-    let (signing, certificate) = match subkey {
-        None => (grant_key, None),
-        Some(subkey) => {
-            let chained = subkey
-                .certificate
-                .verify_chain(
-                    &grant_key.verifying_key(),
-                    subkey.min_epoch,
-                    assertion.grant_epoch,
-                    now_ms,
-                )
-                .map_err(|_| MintRefusal::SubkeyInvalid)?;
-            if chained != subkey.key.verifying_key() {
-                return Err(MintRefusal::SubkeyInvalid);
-            }
-            (subkey.key, Some(subkey.certificate.clone()))
-        }
-    };
+    let (signing, certificate) =
+        subkey_signing_key(grant_key, subkey, assertion.grant_epoch, now_ms)?;
     let signature = signing.sign(assertion.canonical_message().as_bytes());
 
     Ok(Minted {
