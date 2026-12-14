@@ -1611,8 +1611,8 @@ describe("TerminalWorkspace search", () => {
     // Without decorations the addon selects a match but draws nothing, and clearing draws nothing too.
     const next = addon.findNext.mock.calls[0][1];
     expect(next?.decorations).toMatchObject({
-      matchBackground: "rgba(180,69,31,.18)",
-      activeMatchBackground: "#f6e5d8"
+      matchBackground: "rgba(11,98,196,.14)",
+      activeMatchBackground: "#f2f2f5"
     });
     expect(next?.caseSensitive).toBeUndefined();
 
