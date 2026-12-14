@@ -16,6 +16,7 @@ import {
 import { Sheet } from "./Sheet";
 import { toolsReadState } from "./toolsRead";
 import { EmptyState } from "./ui/EmptyState";
+import { Notice } from "./ui/Notice";
 import type { LiveToolsState } from "./useLiveTools";
 
 const LOG_LINES = 200;
@@ -313,20 +314,14 @@ export function PluginList({
       )}
 
       {actionError && (
-        <div className="notice" role="status">
-          <span>{actionError}</span>
-          <button type="button" onClick={() => setActionError(null)}>
-            Dismiss
-          </button>
-        </div>
+        <Notice action={<button type="button" onClick={() => setActionError(null)}>Dismiss</button>}>
+          {actionError}
+        </Notice>
       )}
       {added && (
-        <div className="notice" role="status">
-          <span>{added}</span>
-          <button type="button" onClick={() => setAdded(null)}>
-            Dismiss
-          </button>
-        </div>
+        <Notice action={<button type="button" onClick={() => setAdded(null)}>Dismiss</button>}>
+          {added}
+        </Notice>
       )}
 
       {adding && (

@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { deviceLocalPanelToken } from "./deviceLocal";
+import { ErrorLine } from "./ui/ErrorLine";
 
 /**
  * G3 (panel-retirement design §2): the Owner recovery abort for one working transaction, as the
@@ -117,9 +118,9 @@ export function TxnAbort({ txnId, enabled, fetchFn = fetch, getToken = deviceLoc
         </button>
       )}
       {error !== null && (
-        <p className="error" role="alert">
+        <ErrorLine>
           {error}
-        </p>
+        </ErrorLine>
       )}
     </div>
   );

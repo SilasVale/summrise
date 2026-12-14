@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { deviceLocalPanelToken, fetchBootstrapPanelToken, isDeviceLocalPath } from "./deviceLocal";
+import { ErrorLine } from "./ui/ErrorLine";
 
 /**
  * G6 (panel-retirement design §2): the Operations surface on the device-local page only.
@@ -140,9 +141,9 @@ export function LocalOps({ enabled, fetchFn = fetch, getToken = deviceLocalPanel
         </button>
       </form>
       {error !== null && (
-        <p className="error" role="alert">
+        <ErrorLine>
           {error}
-        </p>
+        </ErrorLine>
       )}
       {view?.missing_session ? (
         <p className="hint">No such Session on this machine.</p>
