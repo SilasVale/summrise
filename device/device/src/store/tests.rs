@@ -1,0 +1,87 @@
+use super::*;
+use crate::test_support::TempDir;
+
+use std::path::PathBuf;
+
+use summrise_core::{
+    Baseline, Install, LastVerdict, Service, ServiceState, SessionKind, SessionRow, SessionState,
+    State, Update, UpdatePhase, VerdictOutcome,
+};
+
+use crate::config::Release;
+
+/// A complete document, so a round trip compares real fields rather than defaults.
+pub(super) fn sample_state(store: &Store) -> State {
+    let mut state = store.initial();
+    state.install = Install {
+        dir: store.install.display().to_string(),
+        version: "2.0.3".to_owned(),
+        channel: "canary".to_owned(),
+    };
+    state.baseline = Baseline {
+        version: "2.0.3".to_owned(),
+        sha256: "b1946ac92492d2347c6235b4d2611184".to_owned(),
+        exe: "baseline/summrise-device.exe".to_owned(),
+    };
+    state.service = Service {
+        state: ServiceState::Running,
+        pid: 1234,
+        started_at: "2026-10-20T12:00:00Z".to_owned(),
+    };
+    state.last_verdict = LastVerdict {
+        ts: "2026-10-20T12:00:00Z".to_owned(),
+        outcome: VerdictOutcome::Repaired,
+        detail: "restored the app from the baseline".to_owned(),
+    };
+    state.sessions = vec![SessionRow {
+        id: "session-1".to_owned(),
+        kind: SessionKind::Pty,
+        state: SessionState::Attached,
+    }];
+    state.update = Update {
+        phase: UpdatePhase::Staged,
+        to: Some("2.0.4".to_owned()),
+        outcome: None,
+        last_result_at_ms: None,
+        last_check: None,
+    };
+    state
+}
+
+pub(super) fn store_in(dir: &TempDir) -> (Store, PathBuf) {
+    let data = dir.join("data");
+    (
+        Store::new(dir.join("install"), &data, Release::standalone()),
+        data,
+    )
+}
+
+pub(super) fn saved(store: &Store) -> State {
+    let mut state = store.initial();
+    store.save(&state).expect("the fixture document saves");
+    state.sessions.clear();
+    state
+}
+
+pub(super) fn write_result_with_sha(
+    store: &Store,
+    outcome: &str,
+    version: Option<&str>,
+    sha256: Option<&str>,
+    at_ms: u64,
+) {
+    let mut document = serde_json::json!({ "outcome": outcome, "at_ms": at_ms });
+    if let Some(version) = version {
+        document["version"] = serde_json::json!(version);
+    }
+    if let Some(sha256) = sha256 {
+        document["sha256"] = serde_json::json!(sha256);
+    }
+    if outcome != "applied" {
+        document["reason"] = serde_json::json!("the candidate did not serve health");
+    }
+    let path = store.swap_result_path();
+    std::fs::create_dir_all(path.parent().expect("the result has a parent"))
+        .expect("the install directory is creatable");
+    std::fs::write(path, document.to_string()).expect("the supervisor's result is written");
+}
