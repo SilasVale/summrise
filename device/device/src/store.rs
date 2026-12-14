@@ -24,24 +24,9 @@ pub use model::{
     Store, StoreError, BASELINE_EXE, CURRENT_POINTER, PREVIOUS_POINTER, REPAIR_LOG_FILE,
     STATE_FILE, SWAP_REQUEST_FILE, SWAP_RESULT_FILE, VERSIONS_DIR, VERSION_SIDECAR,
 };
+pub use tail::{EVENT_TAIL, MAX_TAIL_EVENTS};
 pub(crate) use time::format_utc;
 use time::{now_ms, now_rfc3339};
-
-/// How many trailing `events.jsonl` lines the local panel and `state.get` both show.
-///
-/// One number for both surfaces: the console's events page and the device's own `/api/panel` must
-/// show the same tail, and a divergence here would be invisible from either side alone.
-pub const EVENT_TAIL: usize = 10;
-
-/// The hard ceiling on rows any bounded `events.jsonl` tail reader returns (L3039).
-///
-/// `EVENT_TAIL` is what the panel and `state.get` ask for; this ceiling is what a caller gets
-/// when it asks for more — including `usize::MAX`, which previously materialised the whole log
-/// before trimming. A reader that genuinely needs every row must say so through the explicit
-/// `tail_events_all` / `tail_events_with_prefix_all` opt-ins instead of smuggling an unbounded
-/// read through a limit. 1,000 rows is far above every current surface (10) and small enough
-/// that the retained tail stays a bounded, panel-sized answer no matter how large the log grows.
-pub const MAX_TAIL_EVENTS: usize = 1_000;
 
 /// How often the running app folds a swap request and a swap result into the state document.
 ///

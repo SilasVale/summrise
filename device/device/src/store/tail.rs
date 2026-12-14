@@ -6,7 +6,23 @@ use std::collections::VecDeque;
 use std::io::BufRead;
 use std::io::BufReader;
 
-use super::{Store, StoreError, MAX_TAIL_EVENTS};
+use super::{Store, StoreError};
+
+/// How many trailing `events.jsonl` lines the local panel and `state.get` both show.
+///
+/// One number for both surfaces: the console's events page and the device's own `/api/panel` must
+/// show the same tail, and a divergence here would be invisible from either side alone.
+pub const EVENT_TAIL: usize = 10;
+
+/// The hard ceiling on rows any bounded `events.jsonl` tail reader returns (L3039).
+///
+/// `EVENT_TAIL` is what the panel and `state.get` ask for; this ceiling is what a caller gets
+/// when it asks for more — including `usize::MAX`, which previously materialised the whole log
+/// before trimming. A reader that genuinely needs every row must say so through the explicit
+/// `tail_events_all` / `tail_events_with_prefix_all` opt-ins instead of smuggling an unbounded
+/// read through a limit. 1,000 rows is far above every current surface (10) and small enough
+/// that the retained tail stays a bounded, panel-sized answer no matter how large the log grows.
+pub const MAX_TAIL_EVENTS: usize = 1_000;
 
 impl Store {
     /// The last `limit` lines of `events.jsonl`, oldest first, each as JSON when it parses as JSON.
