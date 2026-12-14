@@ -16,7 +16,8 @@ use crate::http::AppState;
 use super::super::capability::authorize_action;
 use super::super::{Actor, OpsMode, Viewer};
 use super::denial::{refusal, Denial};
-use super::{parse_body, TakeoverParams, MAX_LEASE_MS, MAX_TARGET_LEN};
+use super::params::{MAX_LEASE_MS, MAX_TARGET_LEN};
+use super::{parse_body, TakeoverParams};
 
 /// Pure apart from the audit file: everything the receipt says is either a validated parameter or
 /// a line that was actually read back from `audit.jsonl`.

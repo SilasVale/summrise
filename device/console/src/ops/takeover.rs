@@ -3,8 +3,6 @@
 //! The receipt is read back from the audit file after the line is written. No request field is
 //! echoed as "applied": a device ownership switch is a fact only the device can report.
 
-use serde::Deserialize;
-
 #[cfg(test)]
 use super::{OpsMode, Viewer};
 #[cfg(test)]
@@ -12,26 +10,10 @@ use axum::response::Response;
 
 mod denial;
 mod endpoint;
+mod params;
 
 pub(crate) use endpoint::{answer, handle};
-
-/// A bounded device id, a bounded lease and an **explicit** confirmation. Nothing defaults to
-/// "confirmed": a client cannot take ownership by omitting the field.
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct TakeoverParams {
-    pub(crate) target: Option<String>,
-    pub(crate) lease_ms: Option<u64>,
-    pub(crate) confirm: Option<bool>,
-}
-
-/// Only a JSON object of these fields is a takeover request. Reuse the same shape in the handler
-/// and in tests so a malformed body can never be mistaken for a confirmation.
-pub(crate) fn parse_body(bytes: &[u8]) -> Option<TakeoverParams> {
-    serde_json::from_slice::<TakeoverParams>(bytes).ok()
-}
-
-const MAX_TARGET_LEN: usize = 128;
-const MAX_LEASE_MS: u64 = 600_000;
+pub(crate) use params::{parse_body, TakeoverParams};
 
 #[cfg(test)]
 mod tests {
