@@ -55,6 +55,10 @@ mod challenge;
 
 pub use challenge::*;
 
+mod resolver;
+
+pub use resolver::*;
+
 /// A peer's Ed25519 public key, in the 32-byte form the pin uses.
 pub type PublicKey = [u8; PUBLIC_KEY_BYTES];
 
@@ -76,20 +80,6 @@ pub const BINDING_LABEL: &[u8] = b"summrise mesh hello";
 /// The context is part of the derivation, so a hello from one wire version cannot be replayed onto
 /// another even by a peer that can compute the exporter of its own connection.
 pub const BINDING_CONTEXT: &[u8] = b"summrise/mesh/3";
-
-/// Resolve a peer id to the pin the server knows for it.
-///
-/// Returning `None` is a refusal. There is deliberately no default pin.
-pub trait PinResolver: Send + Sync {
-    /// The pinned key for `peer_id`, if this server knows the peer.
-    fn resolve(&self, peer_id: &str) -> Option<PublicKey>;
-}
-
-impl PinResolver for HashMap<String, PublicKey> {
-    fn resolve(&self, peer_id: &str) -> Option<PublicKey> {
-        self.get(peer_id).copied()
-    }
-}
 
 #[cfg(test)]
 mod tests {
