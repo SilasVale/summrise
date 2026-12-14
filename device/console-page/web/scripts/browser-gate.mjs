@@ -515,6 +515,8 @@ const state = {
   created: 0,
   /** How many `terminal.write` calls the page made; the session card joins their evidence. */
   writeCalls: 0,
+  /** How many `terminal.screen` calls the page made; the session card's snapshot is on demand. */
+  screenReads: 0,
   /** What the stream has already echoed, so a reconnecting client is not told twice. */
   streamEchoed: false,
   /** How many times the retained-start stream refused a cursor as older than its ring. */
@@ -954,6 +956,7 @@ function apiReply(request, url) {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify(sessions) }] } });
     }
     if (name === 'terminal.screen') {
+      state.screenReads += 1;
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ lines: [args.id === 'gate-pty-3' ? 'Fixture terminal / 终端夹具' : args.id === RETAINED_SESSION ? RETAINED_TEXT.trim() : MARKER] }) }] } });
     }
     // **THE MACHINE TAB'S PROCESS TABLE NEEDS A LIST TO DRAW.** The fixture answered nothing for
@@ -2087,8 +2090,13 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     if (['overview', 'terminal', 'screen', 'files', 'runs', 'tools', 'memory', 'machine'].includes(surface)) {
       // ux-audit-console.md:24 (P1): the machine page's section h2 is "At a glance", not a third
       // "Overview"; typography (18/26/600) and the single-h2 requirement stay unchanged.
-      const names = { overview: 'At a glance', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
-      if (facts.toolHeadings.length !== 1 || facts.toolHeadings[0].text !== names[surface] || facts.toolHeadings[0].size !== '18px' || facts.toolHeadings[0].line !== '26px' || facts.toolHeadings[0].weight !== '600') throw new Error(`${label}: wrong active tool h2 ${JSON.stringify(facts.toolHeadings)}`);
+      const names = { overview: 'At a glance', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
+      if (surface === 'terminal') {
+        // **THE TAB IS THE TITLE.** The Device tab strip already says Terminal; the page used to
+        // say it again as an h2 with a kicker and a description, which is the same words one line
+        // lower. The terminal page therefore carries no tool h2 of its own.
+        if (facts.toolHeadings.length !== 0) throw new Error(`${label}: the terminal page repeated a tool h2 ${JSON.stringify(facts.toolHeadings)}`);
+      } else if (facts.toolHeadings.length !== 1 || facts.toolHeadings[0].text !== names[surface] || facts.toolHeadings[0].size !== '18px' || facts.toolHeadings[0].line !== '26px' || facts.toolHeadings[0].weight !== '600') throw new Error(`${label}: wrong active tool h2 ${JSON.stringify(facts.toolHeadings)}`);
     }
     if (JSON.stringify(facts.navigation) !== JSON.stringify(['Overview', 'Machines', 'Activity', 'Access', 'Machine'])) throw new Error(`${label}: A3 global/context navigation differs ${JSON.stringify(facts.navigation)}`);
     if (cssZoom === 1) {
@@ -4063,7 +4071,7 @@ try {
   );
 
   await page.getByRole('button', { name: 'Terminal', exact: true }).click();
-  await page.getByRole('heading', { name: 'Terminal', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.locator('.terminal-page:not([hidden]) .terminal-workspace').waitFor({ state: 'visible', timeout: 10_000 });
   step('opened Device → Terminal with a session-scoped grant');
 
   await page.getByRole('button', { name: 'New session' }).click();
@@ -4134,6 +4142,89 @@ try {
     throw new Error(`the activity rail measured ${JSON.stringify(railAt1280)} at 1280`);
   }
   step(`the activity rail sits beside the xterm for the active session (You + ${MARKER})`);
+
+  // **THE FIRST SCREEN IS BUDGETED (C3/C4/C5).** With one session attached at 1280×800 the
+  // terminal page must answer "where am I, what is running, what can I do" inside four visual
+  // blocks, twelve visible interactions and one accent. The blocks are this page's own regions,
+  // not the Device shell's header/tab strip (that chrome belongs to every tab equally), and the
+  // interactions are the ones a finger could reach without scrolling.
+  const terminalFirstScreen = async () => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(300);
+    const measured = await page.evaluate(() => {
+      const root = document.querySelector('.terminal-workspace');
+      if (!root) return null;
+      const view = { top: 0, left: 0, bottom: innerHeight, right: innerWidth };
+      const visible = (element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' &&
+          style.display !== 'none' && element.checkVisibility({ checkVisibilityCSS: true }) &&
+          rect.bottom > view.top && rect.top < view.bottom &&
+          rect.right > view.left && rect.left < view.right;
+      };
+      const blocks = [
+        ':scope > .page-head',
+        ':scope > .terminal-layout > .terminal-session-nav',
+        ':scope > .terminal-layout > .terminal-main-pane > .terminal-bar',
+        ':scope > .terminal-layout > .terminal-main-pane > .terminal-stage > .terminal-screens',
+        ':scope > .terminal-layout > .terminal-main-pane > .terminal-stage > .terminal-context > .activity-rail',
+        ':scope > .terminal-layout > .terminal-main-pane > .find-bar',
+        ':scope > .terminal-layout > .terminal-main-pane > .terminal-fault'
+      ].flatMap((selector) => [...root.querySelectorAll(selector)])
+        .filter(visible)
+        .map((element) => (element.className || element.tagName).toString().split(' ')[0]);
+      const interactions = [...root.querySelectorAll('button, a[href], input, select, textarea, summary, [role="tab"]')]
+        .filter(visible)
+        .filter((element) => (element.getAttribute('aria-hidden') ?? 'false') !== 'true')
+        .map((element) => (element.getAttribute('aria-label') || element.textContent || element.tagName)
+          .trim().replace(/\s+/g, ' ').slice(0, 28));
+      const primary = [...root.querySelectorAll('.primary')]
+        .filter(visible)
+        .map((element) => (element.textContent || '').trim().slice(0, 28));
+      const duplicateTitle = [...root.querySelectorAll('h1, h2, h3')]
+        .filter(visible)
+        .map((element) => (element.textContent || '').trim())
+        .filter((text) => text === 'Terminal');
+      return { blocks, interactions, primary, duplicateTitle };
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.waitForTimeout(200);
+    return measured;
+  };
+  const firstScreen = await terminalFirstScreen();
+  if (!firstScreen) throw new Error('the terminal first screen did not render');
+  step(
+    `the terminal first screen at 1280×800 is ${firstScreen.blocks.length} block(s) ` +
+      `[${firstScreen.blocks.join(', ')}], ${firstScreen.interactions.length} interaction(s) ` +
+      `[${firstScreen.interactions.join(' | ')}], ${firstScreen.primary.length} accent(s) ` +
+      `[${firstScreen.primary.join(', ')}]; ${state.screenReads} terminal.screen read(s)`
+  );
+  if (firstScreen.blocks.length > 4) {
+    throw new Error(`the terminal first screen drew ${firstScreen.blocks.length} blocks: ${firstScreen.blocks.join(', ')}`);
+  }
+  if (firstScreen.interactions.length > 12) {
+    throw new Error(`the terminal first screen offered ${firstScreen.interactions.length} interactions: ${firstScreen.interactions.join(' | ')}`);
+  }
+  if (firstScreen.primary.length !== 1) {
+    throw new Error(`the terminal first screen has ${firstScreen.primary.length} accents: ${firstScreen.primary.join(', ')}`);
+  }
+  if (firstScreen.blocks.includes('page-head') || firstScreen.duplicateTitle.length) {
+    throw new Error(`the terminal page repeats the Device tab's title: ${JSON.stringify({ blocks: firstScreen.blocks, duplicateTitle: firstScreen.duplicateTitle })}`);
+  }
+
+  // **THE SNAPSHOT IS ONE DISCLOSURE AWAY.** A closed card reads nothing; opening it is the device
+  // call, exactly once, and the panel it draws is the session's own screen.
+  const screenDisclosure = page.locator('.session-card-screen > summary');
+  if ((await screenDisclosure.count()) !== 1) throw new Error('the session card has no single screen disclosure');
+  const readsBefore = state.screenReads;
+  await screenDisclosure.click();
+  await page.locator('.session-card-screen .session-screen').waitFor({ state: 'visible', timeout: 10_000 });
+  if (state.screenReads !== readsBefore + 1) {
+    throw new Error(`opening the screen disclosure made ${state.screenReads - readsBefore} terminal.screen read(s), not 1`);
+  }
+  await screenDisclosure.click();
+  step('the session screen is read once when its disclosure opens, never while it stays closed');
 
   pushEvent('activity', {
     ts_ms: Date.now(),
