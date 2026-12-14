@@ -779,10 +779,6 @@ tr:last-child td { border-bottom: 0; }
 .sheet-body .field-label { color: var(--ink-muted); font-size: var(--fs-base); }
 .sheet-body label { color: var(--ink-muted); font-size: var(--fs-base); }
 .sheet-body .field { display: grid; gap: var(--sp-1); }
-.fleet-list {
-  display: grid; min-width: 0; gap: 0; background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--radius); overflow: hidden;
-}
 .fleet-row {
   position: relative; display: flex; align-items: stretch; min-width: 0; border: 0;
   border-bottom: 1px solid var(--line); border-radius: 0; background: transparent;
@@ -801,7 +797,6 @@ tr:last-child td { border-bottom: 0; }
   font-size: var(--fs-md); font-weight: var(--fw-semi); letter-spacing: var(--tracking-tight);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.fleet-now { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
 .fleet-state { white-space: nowrap; color: var(--ink-muted); font-size: var(--fs-base); }
 .fleet-work { color: var(--ink-muted); font-size: var(--fs-sm); white-space: nowrap; }
 .fleet-build {
@@ -809,7 +804,6 @@ tr:last-child td { border-bottom: 0; }
   border-radius: var(--radius-pill); background: var(--panel-3); color: var(--ink);
   font-family: var(--font-mono); font-size: var(--fs-sm); letter-spacing: 0;
 }
-.fleet-behind { color: var(--ink-muted); font-weight: var(--fw-medium); }
 .fleet-chevron { color: var(--ink-faint); font-size: var(--fs-md); line-height: var(--lh-mark); }
 .fleet-verdict {
   grid-column: 2 / -1; min-width: 0; display: block; color: var(--ink-muted); font-size: var(--fs-sm);
@@ -1720,7 +1714,6 @@ button.files-name:hover { background: transparent; color: var(--accent); text-de
   margin: var(--sp-1) 0 0; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 3;
   -webkit-box-orient: vertical; overflow: hidden; font-size: var(--fs-md); line-height: var(--lh-body);
 }
-.devices-page { display: grid; gap: var(--sp-4); min-width: 0; }
 .row-menu { position: relative; display: flex; align-items: center; padding-right: var(--sp-2); }
 .row-menu > summary {
   /* ux-interaction-a11y.md F2: the row overflow control measured 32x40 at 390, below the 40px floor. */
@@ -1806,8 +1799,6 @@ button.monitor-chip:hover, button.monitor-chip-notify:hover { border-color: tran
 .picker-empty-title { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semi); color: var(--ink); }
 .picker-state { color: var(--ink-muted); white-space: nowrap; font-size: var(--fs-base); }
 .picker-state.ok { color: var(--ink); }
-.monitors-page { display: grid; gap: var(--sp-2); }
-.monitors-add { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-2); }
 .monitors-field { display: grid; gap: var(--sp-1); flex: 0 1 7.5rem; min-width: 0; }
 .monitors-field.host { flex: 1 1 13rem; }
 .monitors-field.path { flex: 1 1 9rem; }
@@ -1820,11 +1811,6 @@ button.monitor-chip:hover, button.monitor-chip-notify:hover { border-color: tran
 .monitors-field select {
   width: 100%; min-width: 0; padding: var(--sp-1-5) var(--sp-2); border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm2); background: var(--surface); color: var(--ink); font: inherit;
-}
-.monitors-add > button { flex: none; }
-.monitor-kind {
-  margin-left: auto; font-size: var(--fs-sm); font-weight: var(--fw-semi); text-transform: uppercase;
-  letter-spacing: var(--tracking-label); color: var(--ink-muted);
 }
 span.files-name { color: var(--ink-muted); }
 .system-page { display: grid; gap: var(--sp-4); }
@@ -2191,10 +2177,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   }
   .fleet-table tbody tr { position: relative; }
   .fleet-actions { position: relative; z-index: 1; }
-  .fleet-version-cell { position: relative; z-index: 1; }
-  .fleet-status-cell { position: relative; z-index: 1; }
   .fleet-name { flex: 1; }
-  .fleet-now { order: 3; flex-basis: 100%; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); }
   .fleet-work { flex-basis: 100%; }
   .fleet-build { order: 4; }
   .fleet-chevron { display: none; }
