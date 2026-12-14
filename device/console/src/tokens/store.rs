@@ -808,7 +808,6 @@ mod tests {
 
     /// A record whose hash is not one the console could have written makes the whole file
     /// untrustworthy: a credential file with a broken hash is not partly served.
-
     /// A record with a tool name the wire could never carry is dropped alone, not every token:
     /// fixed configurations for other tools keep working. A name outside this build's registry is
     /// NOT such a record: it may be a plugin tool, and the device, not this file, decides it.
@@ -837,7 +836,6 @@ mod tests {
 
     /// The cap is a property of the file too: a hand-edited list larger than the console can mint
     /// is quarantined, not served.
-
     /// Removing a device removes its tokens, not another device's.
     #[test]
     fn revoking_for_a_device_removes_only_that_devices_tokens() {
@@ -871,7 +869,6 @@ mod tests {
     }
 
     /// A leftover temporary file is not the store; the complete file is what loads.
-
     /// A token that has never authenticated a call says so by saying nothing.
     #[test]
     fn a_new_token_has_no_last_use() {
