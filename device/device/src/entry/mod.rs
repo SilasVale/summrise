@@ -1,5 +1,6 @@
 //! The public entry door: a TLS listener that serves the secret-free operator page and the
-//! device's signed identity document, plus the opt-in browser call door (`SUMMRISE_P5_ENTRY=1`).
+//! device's signed identity document, plus the browser call door (on by default;
+//! `SUMMRISE_P5_ENTRY=0` disables it).
 //!
 //! The loopback API in [`crate::http`] is unchanged by this module: the door owns its own
 //! listener, its own router and its own address. `entry.json` (or the `--entry-*` flags) turns it
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 pub(crate) mod audit;
 pub(crate) mod auth;
 pub(crate) mod browser;
+pub(crate) mod directory;
 pub(crate) mod door;
 pub(crate) mod events;
 pub(crate) mod frames;
@@ -21,6 +23,7 @@ pub(crate) mod proxy;
 pub(crate) mod routes;
 pub(crate) mod sessions;
 pub(crate) mod stream;
+pub(crate) mod subkey;
 pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -241,6 +244,7 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
                 .map_err(|error| EntryError::Auth(error.to_string()))?;
             let pin = crate::node::current_pin()
                 .map(|pin| (pin.workspace().to_owned(), pin.grant_epoch()));
+            let root_key = crate::console::pinned_console_key().ok();
             let page_id: String = identity.public_hex().chars().take(32).collect();
             let now = || {
                 std::time::SystemTime::now()
@@ -248,10 +252,25 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
                     .map(|elapsed| elapsed.as_millis() as u64)
                     .unwrap_or(0)
             };
+            // The cookie path's epoch subkey is pinned in the data directory and verified once,
+            // here: a certificate that does not chain refuses startup (the B5 rule - a configured
+            // artifact that fails verification is an error, never a silent fallback to the root).
+            let subkey = subkey::load_pinned(
+                &config.data,
+                root_key,
+                subkey::min_epoch_from(
+                    std::env::var(subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
+                        .ok()
+                        .as_deref(),
+                ),
+                now(),
+            )
+            .map_err(EntryError::Auth)?;
             Some(std::sync::Arc::new(auth::EntryAuth::new(
                 sessions,
                 std::sync::Arc::new(crate::console_entry::LinkedControlPlane),
-                crate::console::pinned_console_key().ok(),
+                root_key,
+                subkey,
                 pin,
                 format!("page:{page_id}"),
                 std::sync::Arc::new(config.entry.allowed_hosts.clone()),

@@ -6,6 +6,12 @@ use std::net::{IpAddr, Ipv4Addr};
 pub const OPERATOR_TOKEN_FLAG: &str = "--operator-token-file";
 /// The flag holding the grant key's 32-byte Ed25519 seed.
 pub const GRANT_KEY_FLAG: &str = "--grant-key-file";
+/// The flag holding the epoch subkey's 32-byte Ed25519 seed.
+pub const SUBKEY_KEY_FLAG: &str = "--subkey-key-file";
+/// The flag holding the root-signed epoch subkey certificate (JSON).
+pub const SUBKEY_CERTIFICATE_FLAG: &str = "--subkey-certificate-file";
+/// The flag naming the lowest epoch subkey this console still mints from (revocation floor).
+pub const SUBKEY_MIN_EPOCH_FLAG: &str = "--subkey-min-epoch";
 /// The flag naming the directory whose `devices.json` is the registry.
 pub const DATA_FLAG: &str = "--data";
 /// The flag naming the address to listen on.

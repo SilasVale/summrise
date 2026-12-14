@@ -217,11 +217,11 @@ html[lang="zh-CN"] h2, html[lang="zh-CN"] h3 { letter-spacing: 0; }
 }
 /* Mid widths: the four nowrap links cannot share a row with brand, language
    control and CTA without their text spilling into the neighbour. Wrap the links
-   onto their own scrollable row before that happens; no destination is hidden. */
+   onto their own row before that happens; on a phone that row wraps again rather
+   than scrolling sideways, so no destination is hidden or pushed off-screen. */
 @media (max-width: 900px) {
   .site-nav { flex-wrap: wrap; gap: 6px 12px; min-height: 0; padding-block: 6px 4px; }
-  .nav-links { order: 3; flex-basis: 100%; gap: 18px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
-  .nav-links::-webkit-scrollbar { display: none; }
+  .nav-links { order: 3; flex-basis: 100%; flex-wrap: wrap; gap: 6px 18px; }
 }
 @media (max-width: 860px) {
   .hero-inner { grid-template-columns: minmax(0, 1fr); gap: 34px; padding-block: 52px 60px; }
@@ -234,6 +234,9 @@ html[lang="zh-CN"] h2, html[lang="zh-CN"] h3 { letter-spacing: 0; }
 }
 @media (max-width: 640px) {
   .nav-install { display: none; }
+  /* Tighten the phone nav gap so the four links keep one row at 390px; the wrap
+     above is the fallback if a font renders them wider. */
+  .nav-links { gap: 6px 8px; }
   .hero h1 { font-size: 40px; }
   .hero-actions { flex-direction: column; align-items: stretch; gap: 12px; }
   .hero-actions .btn { width: 100%; }

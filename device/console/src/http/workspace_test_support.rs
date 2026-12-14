@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, HeaderMap, Request, StatusCode};
 use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -29,6 +29,8 @@ use super::*;
 
 pub(crate) const OPERATOR_TOKEN: [u8; 32] = [0x31; 32];
 pub(crate) const GRANT_SEED: [u8; 32] = [0x32; 32];
+/// The epoch subkey the subkey fixture mints with.
+pub(crate) const SUBKEY_SEED: [u8; 32] = [0x33; 32];
 pub(crate) const START_MS: u64 = 1_000_000;
 pub(crate) const DEVICE_A_KEY: u8 = 0xa1;
 pub(crate) const DEVICE_B_KEY: u8 = 0xb2;
@@ -91,6 +93,7 @@ impl Fixture {
         let config = Config {
             operator_token_file: token_file,
             grant_key_file,
+            subkey: None,
             data,
             bind: Ipv4Addr::LOCALHOST.into(),
             port: 0,
@@ -123,6 +126,37 @@ impl Fixture {
 
     pub(crate) fn reload(&mut self) {
         self.console = Self::load(&self.config, &self.clock);
+    }
+
+    /// Give this console an epoch subkey: the root signs the certificate for the workspace
+    /// epoch in force and stores it beside the subkey's private seed.
+    pub(crate) fn with_subkey(&mut self) {
+        let stored: Value = serde_json::from_str(
+            &fs::read_to_string(self._dir.join("data").join("workspace.json"))
+                .expect("the workspace is persisted"),
+        )
+        .expect("valid workspace JSON");
+        let epoch = stored["grant_epoch"].as_u64().expect("an epoch");
+        let certificate = summrise_protocol::sign_subkey(
+            &SigningKey::from_bytes(&GRANT_SEED),
+            epoch,
+            &SigningKey::from_bytes(&SUBKEY_SEED).verifying_key(),
+            START_MS,
+        );
+        let key_file = self._dir.join("subkey.key");
+        write_private(&key_file, hex(&SUBKEY_SEED));
+        let certificate_file = self._dir.join("subkey.json");
+        fs::write(
+            &certificate_file,
+            serde_json::to_vec(&certificate).expect("a certificate"),
+        )
+        .expect("the certificate is written");
+        self.config.subkey = Some(crate::SubkeyConfig {
+            key_file,
+            certificate_file,
+            min_epoch: 0,
+        });
+        self.reload();
     }
 
     /// The hex of this console's persisted workspace id — the only identity the test needs, and
@@ -404,6 +438,21 @@ pub(crate) async fn send(app: axum::Router, request: Request<Body>) -> (StatusCo
         .expect("a bounded body");
     let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, value)
+}
+
+/// [`send`] with the response headers, for the mint's certificate delivery.
+pub(crate) async fn send_with_headers(
+    app: axum::Router,
+    request: Request<Body>,
+) -> (StatusCode, HeaderMap, Value) {
+    let response = app.oneshot(request).await.expect("the router answers");
+    let status = response.status();
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+        .await
+        .expect("a bounded body");
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, parts.headers, value)
 }
 
 /// A real loopback listener: axum's WebSocket upgrade hands the socket to a spawned task, which a

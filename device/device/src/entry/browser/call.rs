@@ -29,8 +29,8 @@ pub(crate) async fn call(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let credential = match principal(&headers) {
-        Ok(credential) => credential,
+    let (credential, certificate) = match principal(&headers) {
+        Ok(parsed) => parsed,
         Err((code, status)) => return refuse(status, code),
     };
     let Some(pin) = entry.pin.clone().or_else(crate::node::current_pin) else {
@@ -73,12 +73,35 @@ pub(crate) async fn call(
         }
     };
     let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
-    if let Err(code) = check_route(&route, &entry.root_key, &entry.peer_id, now) {
+    if let Err(code) = check_route(&route, &entry.subkey, &entry.peer_id, now) {
         return refuse(StatusCode::BAD_GATEWAY, code);
     }
-    let target = route.route_grant.target.clone();
+    // The verified route is this entry's directory fact: who offers this service in
+    // this workspace, at this epoch. Recorded before the credential is verified —
+    // the signature is already believed, whatever the holder proof then decides.
+    let grant = &route.grant.route_grant;
+    if let Ok(registration) = summrise_protocol::directory::DirectoryRegistration::new(
+        &grant.workspace,
+        &grant.target,
+        grant.service.name.clone(),
+        &grant.target,
+        grant.grant_epoch,
+    ) {
+        entry.directory.insert(registration);
+    }
+    let target = grant.target.clone();
     let door = format!("mcp:{target}");
     let request = crate::principal::RequestBinding::Mcp(&mcp);
+    // The assertion's signature is checked with the root, or with the epoch subkey the
+    // credential's certificate chains to it. A chain that does not verify is the same bare
+    // `unauthorized` a bad signature is: which check failed names nothing to the caller.
+    let verify_key = match entry
+        .subkey
+        .assertion_key(certificate.as_ref(), claims.grant_epoch, now)
+    {
+        Ok(key) => key,
+        Err(_) => return refuse(StatusCode::FORBIDDEN, "unauthorized"),
+    };
     let verified = crate::principal::verify_with_key_for_request(
         &credential,
         crate::principal::AssertionContext {
@@ -91,7 +114,7 @@ pub(crate) async fn call(
         },
         &request,
         &entry.replay,
-        Some(&entry.root_key),
+        Some(&verify_key),
     );
     if verified.is_err() {
         // The closed code only: a refusal sentence could name an audience or a workspace.
@@ -104,7 +127,11 @@ pub(crate) async fn call(
     let audit = crate::mcp::Audit::new(&entry.data);
     crate::ops_console::ingress_row(&audit, &target, &call).await;
 
-    match entry.calls.forward(&route, credential, mcp, &call).await {
+    match entry
+        .calls
+        .forward(&route.grant, credential, mcp, &call)
+        .await
+    {
         Ok(answer) => Json(answer).into_response(),
         Err(refusal) => refuse(StatusCode::BAD_GATEWAY, refusal.code()),
     }

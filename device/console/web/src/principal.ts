@@ -63,6 +63,16 @@ export type AssertionClaims = {
 /// An assertion and the workspace root's signature over its canonical message.
 export type AssertionEnvelope = { assertion: AssertionClaims; signature: string };
 
+/// The epoch subkey certificate a mint response may report: the root-signed statement that
+/// one epoch's subkey may sign. Public material only - epoch, subkey public key, issue time
+/// and the root's signature; the subkey's private half never leaves the control role.
+export type SubkeyCertificate = {
+  epoch: number;
+  public_key: string;
+  issued_at_ms: number;
+  signature: string;
+};
+
 /// The holder's proof that it holds the key the assertion names, bound to one request.
 export type HolderProof = {
   v: number;
@@ -77,7 +87,13 @@ export type HolderProof = {
 export type ProofEnvelope = { proof: HolderProof; signature: string };
 
 /// Both halves a caller presents: the assertion it was given and the proof it made.
-export type PrincipalCredential = { assertion: AssertionEnvelope; proof: ProofEnvelope };
+export type PrincipalCredential = {
+  assertion: AssertionEnvelope;
+  proof: ProofEnvelope;
+  /// The certificate that chains the assertion's signature to the root, when the mint
+  /// reported one. Absent is the root-signed path, exactly the old credential.
+  subkey?: SubkeyCertificate;
+};
 
 /// Why the page has no usable holder, or no usable assertion. Closed and fieldless:
 /// the page shows one code and one sentence, never key material.
@@ -107,6 +123,8 @@ export type HolderKeyState = { kind: "absent" } | HolderKey | HolderRefusal;
 export type PrincipalState = {
   holder: HolderKeyState;
   assertion: { present: boolean; expiresAtMs: number | null };
+  /// The epoch subkey certificate the held assertion was minted with, or null.
+  subkey: SubkeyCertificate | null;
 };
 
 /// The outcome of asking for a credential for one request.
@@ -123,6 +141,8 @@ export type CredentialOutcome =
 let holder: HolderKeyState = { kind: "absent" };
 let assertion: AssertionEnvelope | null = null;
 let assertionHash: string | null = null;
+/// The certificate the mint reported beside the held assertion, if any. Never persisted.
+let subkey: SubkeyCertificate | null = null;
 /// The page door's id: 16 random bytes, made once per page load and never stored.
 let pageId: string | null = null;
 /// The generation counter: a key generation that finishes after `forget` is discarded.
@@ -173,7 +193,8 @@ export function principalState(): PrincipalState {
     assertion: {
       present: assertion !== null,
       expiresAtMs: assertion?.assertion.expires_at_ms ?? null
-    }
+    },
+    subkey
   };
 }
 
@@ -193,6 +214,7 @@ export function forgetPrincipal(): void {
   holder = { kind: "absent" };
   assertion = null;
   assertionHash = null;
+  subkey = null;
   pageId = null;
   pendingHolder = null;
 }
@@ -305,7 +327,10 @@ function pageTarget(): string {
 ///
 /// The console signs the holder key the mint request named; if that is not this
 /// page's key the assertion can never be proven, so it is refused instead of kept.
-export async function acceptAssertion(envelope: AssertionEnvelope): Promise<HolderRefusal | null> {
+export async function acceptAssertion(
+  envelope: AssertionEnvelope,
+  certificate: SubkeyCertificate | null = null
+): Promise<HolderRefusal | null> {
   // The chain (ready holder, named holder, unexpired window) is the wasm's decision.
   const decision = principalAcceptAssertion(
     holder.kind === "ready",
@@ -320,6 +345,7 @@ export async function acceptAssertion(envelope: AssertionEnvelope): Promise<Hold
   }
   assertion = envelope;
   assertionHash = await assertionHashHex(envelope);
+  subkey = certificate;
   return null;
 }
 
@@ -377,7 +403,11 @@ export async function credentialFor(request: {
     );
     return {
       kind: "credential",
-      credential: { assertion, proof: { proof, signature: hex(new Uint8Array(signature)) } }
+      credential: {
+        assertion,
+        proof: { proof, signature: hex(new Uint8Array(signature)) },
+        ...(subkey === null ? {} : { subkey })
+      }
     };
   } catch {
     return refuse("ed25519_unavailable", "the holder key could not sign the proof");
