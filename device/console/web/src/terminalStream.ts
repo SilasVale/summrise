@@ -13,6 +13,8 @@
  * built with, which would ask from a stale cursor and duplicate every byte since.
  */
 
+import { apiEncodeComponent, terminalStreamPathDecision } from "./logic";
+
 export type StreamEnd = {
   exit_code?: number | null;
   signal?: string | null;
@@ -43,11 +45,21 @@ export type EventSourceLike = {
 
 export type EventSourceFactory = (url: string) => EventSourceLike;
 
-/** The route the console serves, with the session encoded into its two path segments. */
+/**
+ * The route the console serves, with the session encoded into its two path segments.
+ *
+ * The assembly and the offset clamp are Rust's (`terminal_stream_path_json` in
+ * device/console-logic, via `./logic`); the two `encodeURIComponent` spellings are
+ * precomputed here through the seam's existing wasm encoder, as with the surface links.
+ */
 export function terminalStreamPath(deviceId: string, sessionId: string, from: number): string {
-  const device = encodeURIComponent(deviceId);
-  const session = encodeURIComponent(sessionId);
-  return `/terminal/${device}/${session}/stream?from=${Math.max(0, Math.floor(from))}`;
+  return terminalStreamPathDecision(
+    deviceId,
+    sessionId,
+    from,
+    apiEncodeComponent(deviceId),
+    apiEncodeComponent(sessionId)
+  );
 }
 
 /** `EventSource` where the page has one; jsdom has none, which is why the caller can fall back. */

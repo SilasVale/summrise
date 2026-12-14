@@ -29,6 +29,10 @@ use serde_json::{json, Value};
 
 mod compression;
 
+/// The signed page-directory manifest chain (C2/B5): root → epoch subkey →
+/// manifest → per-file SHA-256, verified before a directory page is served.
+pub mod manifest;
+
 /// What the page role may read.
 ///
 /// The handler needs exactly these reads and nothing else: the live index, the newest lines, the
@@ -266,6 +270,13 @@ pub struct StaticPage {
     /// An operator-supplied directory to read the page from at request time. `None` serves the
     /// embedded build above, so a bare binary behaves exactly as before.
     page_dir: Option<PathBuf>,
+    /// The manifest trust for `page_dir` (C2/B5). When set, the directory is
+    /// served only after [`manifest::verify_page_dir`] passes — a failed
+    /// verification is an error, never the embedded page. `None` is the
+    /// pre-C2 directory behaviour and exists only for the console binary's
+    /// own page-host path, which retires with that binary (design C5); the
+    /// device entry always configures trust when it configures a directory.
+    page_trust: Option<manifest::PageTrust>,
     /// The page's compressed variants, one cached content per coding.
     variants: compression::Variants,
 }
@@ -282,6 +293,7 @@ impl StaticPage {
             page: stamped_page(),
             icon: assets::ICON,
             page_dir: None,
+            page_trust: None,
             variants: compression::Variants::default(),
         }
     }
@@ -295,23 +307,62 @@ impl StaticPage {
         self
     }
 
+    /// Pin the manifest trust for the directory above (C2/B5): root public
+    /// key plus revocation epoch floor. With trust set the directory is
+    /// served only after [`manifest::verify_page_dir`] passes for this
+    /// request; without it the pre-C2 unverified directory path remains
+    /// (the console binary's page-host path, retired at design C5).
+    pub fn with_page_trust(mut self, trust: Option<manifest::PageTrust>) -> StaticPage {
+        self.page_trust = trust;
+        self
+    }
+
+    /// Verify the configured directory against the configured trust, if both
+    /// are set. `Ok(None)` is the no-directory / no-trust legacy path.
+    fn verified_dir(&self) -> std::io::Result<Option<manifest::VerifiedPage>> {
+        let (Some(dir), Some(trust)) = (&self.page_dir, &self.page_trust) else {
+            return Ok(None);
+        };
+        manifest::verify_page_dir(dir, trust)
+            .map(Some)
+            .map_err(Into::into)
+    }
+
     /// The page bytes for this request: the embedded build, or the directory's `index.html`
     /// stamped with the same version and ops mode the embedded page carries.
+    /// With trust configured the directory bytes are served only from the
+    /// verified file set; a verification failure is an error at request time.
     pub fn page_html(&self) -> std::io::Result<String> {
         let Some(dir) = &self.page_dir else {
             return Ok(self.page.to_owned());
         };
-        let raw = std::fs::read_to_string(dir.join("index.html"))?;
+        let index_path = match self.verified_dir()? {
+            Some(verified) => verified
+                .listed_path(manifest::INDEX_FILE)
+                .expect("verified: index is listed")
+                .to_path_buf(),
+            None => dir.join(manifest::INDEX_FILE),
+        };
+        let raw = std::fs::read_to_string(index_path)?;
         let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
         let ops_mode = PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
         Ok(stamp_page(&raw, version, ops_mode))
     }
 
     /// The brand mark for this request: the embedded PNG, or `icon.png` from the directory.
+    /// Under trust, the directory icon is served only when the verified
+    /// manifest lists it; a directory verified without an icon keeps the
+    /// embedded mark, exactly as a directory predating the icon did.
     pub fn icon(&self) -> std::io::Result<Vec<u8>> {
         let Some(dir) = &self.page_dir else {
             return Ok(self.icon.to_vec());
         };
+        if let Some(verified) = self.verified_dir()? {
+            return match verified.listed_path("icon.png") {
+                Some(path) => std::fs::read(path),
+                None => Ok(self.icon.to_vec()),
+            };
+        }
         std::fs::read(dir.join("icon.png"))
     }
 
@@ -332,6 +383,14 @@ impl StaticPage {
         let Some(dir) = &self.page_dir else {
             return Ok(embedded.to_vec());
         };
+        // Under trust a sized face is served only from the verified set;
+        // an unlisted face keeps the embedded one (never an unverified read).
+        if let Some(verified) = self.verified_dir()? {
+            return match verified.listed_path(&format!("icon-{size}.png")) {
+                Some(path) => std::fs::read(path),
+                None => Ok(embedded.to_vec()),
+            };
+        }
         match std::fs::read(dir.join(format!("icon-{size}.png"))) {
             Ok(bytes) => Ok(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(embedded.to_vec()),
@@ -346,6 +405,17 @@ impl StaticPage {
             page: self.page,
             icon: self.icon,
             page_dir: dir,
+            page_trust: self.page_trust.clone(),
+            variants: compression::Variants::default(),
+        }
+    }
+
+    fn rebuilt_with_page_trust(&self, trust: Option<manifest::PageTrust>) -> StaticPage {
+        StaticPage {
+            page: self.page,
+            icon: self.icon,
+            page_dir: self.page_dir.clone(),
+            page_trust: trust,
             variants: compression::Variants::default(),
         }
     }
@@ -374,6 +444,12 @@ impl Page {
     /// Serve the page from `dir` instead of the embedded copy (see [`StaticPage::with_page_dir`]).
     pub fn with_page_dir(mut self, dir: Option<PathBuf>) -> Page {
         self.static_page = Arc::new(self.static_page.rebuilt_with_page_dir(dir));
+        self
+    }
+
+    /// Pin the manifest trust for the directory (see [`StaticPage::with_page_trust`]).
+    pub fn with_page_trust(mut self, trust: Option<manifest::PageTrust>) -> Page {
+        self.static_page = Arc::new(self.static_page.rebuilt_with_page_trust(trust));
         self
     }
 
@@ -412,27 +488,54 @@ impl Page {
 /// This is the router a device-hosted door mounts. It carries no `/events`: the live stream needs
 /// a [`PageSource`], which is the console's state, not the page's.
 pub fn static_router(page: Arc<StaticPage>) -> Router {
-    Router::new()
-        .route("/", get(root))
+    let mut router = Router::new();
+    for (path, route) in static_route_table() {
+        router = router.route(path, route);
+    }
+    router.with_state(page)
+}
+
+/// The static page's route table, in registration order: the one place the paths and their
+/// handlers are named together, so the router built from it and [`route_paths`] cannot drift
+/// apart.
+fn static_route_table() -> Vec<(&'static str, axum::routing::MethodRouter<Arc<StaticPage>>)> {
+    vec![
+        ("/", get(root)),
         // The conventional favicon path: a browser asks for it on every page, and a 404 there is a
         // console error in every page that does not declare an icon. It is the same PNG.
-        .route("/favicon.ico", get(favicon))
-        .route("/assets/icon.png", get(icon))
+        ("/favicon.ico", get(favicon)),
+        ("/assets/icon.png", get(icon)),
         // The tab-sized faces the page declares beside the 128 px one.
-        .route("/assets/icon-16.png", get(icon_16))
-        .route("/assets/icon-32.png", get(icon_32))
-        .route("/app", get(react_page))
-        .with_state(page)
+        ("/assets/icon-16.png", get(icon_16)),
+        ("/assets/icon-32.png", get(icon_32)),
+        ("/app", get(react_page)),
+    ]
+}
+
+/// The live stream's route table, in the same one-place form as [`static_route_table`].
+fn events_route_table() -> Vec<(&'static str, axum::routing::MethodRouter<Arc<Page>>)> {
+    vec![("/events", get(event_stream))]
+}
+
+/// Every path this crate's routers register, read from the same tables [`static_router`] and
+/// [`router`] are built from. The console's routes-document contract compares this list against
+/// `docs/CONSOLE-ROUTES.md`; a path added here is registered by construction, never by a copy.
+pub fn route_paths() -> Vec<&'static str> {
+    static_route_table()
+        .into_iter()
+        .map(|(path, _route)| path)
+        .chain(events_route_table().into_iter().map(|(path, _route)| path))
+        .collect()
 }
 
 /// The page role's routes, as the console mounts them (see [`Page::router`]).
 pub fn router(page: Arc<Page>) -> Router {
     let static_page = page.static_page();
-    static_router(static_page).merge(
-        Router::new()
-            .route("/events", get(event_stream))
-            .with_state(page),
-    )
+    let mut events = Router::new();
+    for (path, route) in events_route_table() {
+        events = events.route(path, route);
+    }
+    static_router(static_page).merge(events.with_state(page))
 }
 
 /// `GET /`: the React workspace. A `code` query still goes to `/next`, because `--login-link`

@@ -1,3 +1,5 @@
+import { terminalTypedTextDecision } from "./logic";
+
 /**
  * What a person typed in one `terminal.write`, moved out of the terminal component so the session's
  * activity reads the same evidence the same way.
@@ -8,19 +10,11 @@
  * activity rail may present one as input. A space is a keystroke (the space bar) and survives; a
  * write whose remainder is only control characters (Enter, Tab, Backspace, a stray BEL) has nothing
  * to show.
- */
-
-/**
- * One ANSI escape sequence, as much of the grammar a terminal sends as input: CSI
- * (`ESC [ parameters final`, where the focus reports `ESC[I`/`ESC[O` live), SS3 (`ESC O final`),
- * OSC and the other string controls (closed by BEL or ST), and any other escape.
  *
- * Matched whole on purpose: a sequence's final byte is printable (`I`, `O`, `A` …), so a test for
- * "does this write contain a printable character" must remove the sequence first or the sequence's
- * own letter reads as a typed key.
+ * The grammar is Rust's (`terminal_typed_text_json` in device/console-logic, via `./logic`): each
+ * ANSI sequence — CSI, SS3, OSC and the other string controls, any other escape — is removed
+ * whole, because a sequence's final byte is printable and must never read as a typed key.
  */
-const ANSI_ESCAPE =
-  /\x1b\[[0-?]*[ -/]*[@-~]|\x1bO[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[PX^_][^\x1b]*(?:\x1b\\)?|\x1b[ -/]*[@-~]?/g;
 
 /**
  * What a person typed in one `terminal.write`, or null when the write carried no keystroke.
@@ -29,8 +23,7 @@ const ANSI_ESCAPE =
  * session's activity must agree on what counts as typing, and two copies would drift.
  */
 export function typedText(input: string): string | null {
-  const text = input.replace(ANSI_ESCAPE, "");
-  return /[^\x00-\x1f\x7f-\x9f]/.test(text) ? text : null;
+  return terminalTypedTextDecision(input);
 }
 
 /**
