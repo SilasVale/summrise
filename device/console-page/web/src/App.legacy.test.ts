@@ -7,7 +7,6 @@
 // each changed the legacy page on purpose, and one constant turned both PRs red and made them
 // fight over one line. Adding an entry is the deliberate act a rebaseline requires; prune an
 // entry once its tail is no longer reachable from main.
-// The flag gate's own behaviour is covered by opsFlag/OpsWorkspace live tests.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
