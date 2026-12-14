@@ -3100,6 +3100,26 @@ describe("App", () => {
     );
   });
 
+  it("opens Home's Connect a client on the Clients and tokens half", async () => {
+    mocks.tokens.mockResolvedValue([laptop]);
+    await bootAndSignIn();
+    selectDevice("workshop");
+    const summary = screen.getByRole("region", { name: "Selected machine" });
+    fireEvent.click(within(summary).getByRole("button", { name: "Connect a client" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
+    // The door is about a client and its credential: the token half is already open, so the
+    // operator does not spend a click re-choosing the tab Home meant.
+    expect(within(dialog).getByRole("tab", { name: "Clients and tokens" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(within(dialog).getByRole("tab", { name: "Endpoint" })).toHaveAttribute(
+      "aria-selected",
+      "false"
+    );
+  });
+
   it("keeps the selected machine visible on every Device tab", async () => {
     await bootAndSignIn();
     selectDevice("workshop");

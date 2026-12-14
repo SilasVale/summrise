@@ -1910,7 +1910,10 @@ export function App() {
             onTokens={() => setConnect({ section: "tokens", device: chosen })}
             onDismissCode={() => setCode(null)}
             onNotice={setNotice}
-            onConnect={() => setConnect({ section: "endpoint", device: chosen })}
+            // Home's door is about a client and its credential: it opens the Clients and tokens
+            // half, so revoking or minting a token is one click away instead of two. The endpoint
+            // half is the sheet's first tab whenever the operator asks for it from there.
+            onConnect={() => setConnect({ section: "clients", device: chosen })}
             onDevice={() => {
               setPage("device");
               setTab("overview");

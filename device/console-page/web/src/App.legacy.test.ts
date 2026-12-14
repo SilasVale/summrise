@@ -56,6 +56,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
     why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
   },
+  {
+    sha: "e69f2873201f00e54939ff6d78d44b017289eff6f2c5af6c744476be010167eb",
+    why: "Home's Connect a client opens the Clients and tokens half (fix/access-revoke)",
+  },
 ];
 
 describe("flag-off legacy page", () => {
