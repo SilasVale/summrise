@@ -360,6 +360,13 @@ jobs:
           $installedHelperHash = (Get-FileHash -LiteralPath $installedHelper -Algorithm SHA256).Hash
           if ($builtHelperHash -ne $installedHelperHash -or (Get-Item $builtHelper).Length -ne (Get-Item $installedHelper).Length) { throw 'installed helper bytes differ from build' }
           Write-Host "helper SHA256: $installedHelperHash size: $((Get-Item $installedHelper).Length)"
+          # THE HELPER'S PRODUCTION CONTEXT DISCOVERS A RUNNING SHELL. The install registers the
+          # shell to start at logon and the setup may already have started it, in which case a bare
+          # helper attaches instead of refusing (exit 0). The probe measures the no-shell answer, so
+          # stop any running shell first. (Electron used to be the started surface, which is why this
+          # went unnoticed until the shell became the only one.)
+          Get-Process -Name 'summrise-shell' -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Milliseconds 500
           # Refusals precede token access; this never starts a fixture runtime or writes credentials.
           foreach ($probe in @(@{ Args = '--unknown'; Exit = 64 }, @{ Args = ''; Exit = 77 })) {
             $start = @{ FilePath = $installedHelper; PassThru = $true }
