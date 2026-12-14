@@ -1,0 +1,282 @@
+//! The bounded, private, file-backed log: its constants, its handle and its file helpers.
+//!
+//! The handle keeps the newest rows in memory and reaches the two ledger files through the
+//! `<data>` path it was loaded from; the helpers below it own the reading, counting, rotation
+//! and torn-tail repair those files need.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+
+use super::{decode_line, encode_row, key_digest, DedupeRow};
+
+/// The append-only ledger in `<data>`. One JSON row per accepted key, oldest first.
+pub(crate) const DEDUPE_FILE: &str = "runs-dedupe.jsonl";
+
+/// `<data>/runs-dedupe.1.jsonl`: the full current file moved aside when it reaches the row cap.
+pub(crate) const DEDUPE_ROTATED_FILE: &str = "runs-dedupe.1.jsonl";
+
+/// Rows retained in memory and across both files. The oldest row is evicted at this bound.
+pub(crate) const DEDUPE_MAX_ROWS: usize = 512;
+
+/// Per-file read cap on load. Both files are bounded by [`DEDUPE_MAX_ROWS`], so 8 MiB is ample.
+pub(crate) const DEDUPE_READ_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The bounded, private, file-backed view of the dedupe rows.
+///
+/// `rows` is newest-first, mirroring the device's durable history reader. `data` is retained so
+/// `push` and `forget` can reach the files without taking a path argument. Only the five fields of
+/// [`DedupeRow`] ever reach disk: no raw key, command, argument, environment value or output byte.
+pub(crate) struct DedupeLog {
+    data: PathBuf,
+    rows: VecDeque<DedupeRow>,
+}
+
+/// Read the tail of `path`, at most `cap` bytes, dropping the partial first line. An absent file is
+/// `None` rather than an error so a fresh install starts with an empty ledger.
+///
+/// This mirrors the device's history reader: the files are append-only and newest-last, so the tail
+/// holds the rows a replay lookup needs. Dropping the first fragment before decoding means a cut
+/// inside a UTF-8 character cannot fail the whole read.
+fn read_capped_bytes(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let len = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    if len <= cap {
+        file.read_to_end(&mut bytes)?;
+        return Ok(Some(bytes));
+    }
+    file.seek(io::SeekFrom::Start(len - cap))?;
+    file.read_to_end(&mut bytes)?;
+    if let Some(at) = bytes.iter().position(|byte| *byte == b'\n') {
+        bytes.drain(..=at);
+    } else {
+        bytes.clear();
+    }
+    Ok(Some(bytes))
+}
+
+/// Count rows in an append-only file by scanning newlines. A final line with no newline still
+/// counts as a row — it is what a process stopped mid-append leaves behind.
+fn count_lines(path: &Path) -> io::Result<usize> {
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let mut buffer = [0u8; 64 * 1024];
+    let mut lines = 0;
+    let mut last_byte = b'\n';
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        for byte in &buffer[..read] {
+            if *byte == b'\n' {
+                lines += 1;
+            }
+            last_byte = *byte;
+        }
+    }
+    if last_byte != b'\n' {
+        lines += 1;
+    }
+    Ok(lines)
+}
+
+/// Whether an append must write a separator first because an existing file's last byte is not a
+/// newline. An absent or empty file needs none; a line torn mid-append does. Without this check a
+/// new row would concatenate onto the fragment, making both unreadable and silently losing an
+/// accept that `push` already reported as successful.
+fn needs_newline_before_append(path: &Path) -> io::Result<bool> {
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(false);
+    }
+    file.seek(io::SeekFrom::Start(len - 1))?;
+    let mut byte = [0u8; 1];
+    file.read_exact(&mut byte)?;
+    Ok(byte[0] != b'\n')
+}
+
+/// Move a full current file aside, replacing the previous rotated file. Mirrors the history
+/// writer's rotation: the older copy has no value once the newer full file exists.
+fn rotate(current: &Path, rotated: &Path) -> io::Result<()> {
+    if !current.exists() {
+        return Ok(());
+    }
+    match fs::remove_file(rotated) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::rename(current, rotated)
+}
+
+impl DedupeLog {
+    /// Load `<data>`'s ledger, current file first then rotated, newest row first, keeping at most
+    /// [`DEDUPE_MAX_ROWS`]. Empty, malformed, oversized, unknown-version and torn-tail lines are
+    /// skipped exactly as the durable history reader skips them; none is fatal. Only I/O failures
+    /// are returned as errors, so a device that cannot read `<data>` fails closed instead of
+    /// silently treating the ledger as empty.
+    pub(crate) fn load(data: &Path) -> io::Result<Self> {
+        let mut rows: VecDeque<DedupeRow> = VecDeque::new();
+        for name in [DEDUPE_FILE, DEDUPE_ROTATED_FILE] {
+            let path = data.join(name);
+            let bytes = match read_capped_bytes(&path, DEDUPE_READ_MAX_BYTES)? {
+                Some(bytes) => bytes,
+                None => continue,
+            };
+            // Append-only, newest-last: reverse the parsed lines into newest-first order. Invalid
+            // UTF-8 is handled per line, so one damaged line cannot fail the whole load.
+            let mut file_rows: Vec<DedupeRow> = bytes
+                .split(|byte| *byte == b'\n')
+                .filter_map(|chunk| {
+                    let chunk = chunk.strip_suffix(b"\r").unwrap_or(chunk);
+                    let line = std::str::from_utf8(chunk).ok()?;
+                    if line.trim().is_empty() {
+                        return None;
+                    }
+                    decode_line(line).ok()
+                })
+                .collect();
+            file_rows.reverse();
+            for row in file_rows {
+                if rows.len() == DEDUPE_MAX_ROWS {
+                    break;
+                }
+                rows.push_back(row);
+            }
+        }
+        Ok(Self {
+            data: data.to_path_buf(),
+            rows,
+        })
+    }
+
+    /// The newest row for a key, or `None`. The caller supplies the raw key; only its digest is
+    /// ever compared, so no raw key is held or written here.
+    pub(crate) fn find(&self, key: &str) -> Option<&DedupeRow> {
+        let digest = key_digest(key);
+        self.rows.iter().find(|row| row.key_sha256 == digest)
+    }
+
+    /// Append one validated row, flushing before returning. A current file already at the row cap
+    /// is rotated aside first, so the newest [`DEDUPE_MAX_ROWS`] rows survive a reload. If the file
+    /// ends in a torn line, a newline is written first so the new row is its own decodable line;
+    /// the fragment stays malformed and is skipped on load. The file is created owner-only on Unix
+    /// (`0600`) and stays bounded to one JSON line per accept.
+    pub(crate) fn push(&mut self, row: &DedupeRow) -> io::Result<()> {
+        let current = self.data.join(DEDUPE_FILE);
+        let rotated = self.data.join(DEDUPE_ROTATED_FILE);
+        if count_lines(&current)? >= DEDUPE_MAX_ROWS {
+            rotate(&current, &rotated)?;
+        }
+        // Check after rotation: a torn tail that was rotated away needs no repair.
+        let needs_separator = needs_newline_before_append(&current)?;
+
+        let mut options = fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&current)?;
+        if needs_separator {
+            file.write_all(b"\n")?;
+        }
+        writeln!(file, "{}", encode_row(row))?;
+        file.flush()?;
+
+        self.rows.push_front(row.clone());
+        while self.rows.len() > DEDUPE_MAX_ROWS {
+            self.rows.pop_back();
+        }
+        Ok(())
+    }
+
+    /// Rewrite the current file with every surviving row, atomically, through a private temp
+    /// sibling; the rotated copy is then removed so no old row can revive on the next load.
+    fn rewrite_current(&self) -> io::Result<()> {
+        let current = self.data.join(DEDUPE_FILE);
+        let rotated = self.data.join(DEDUPE_ROTATED_FILE);
+        let (temporary, mut file) = crate::fsutil::create_new_sibling_private(&current)?;
+        let written = (|| -> io::Result<()> {
+            // In memory is newest-first; the file must be oldest-first.
+            for row in self.rows.iter().rev() {
+                writeln!(file, "{}", encode_row(row))?;
+            }
+            file.flush()
+        })();
+        drop(file);
+        if let Err(error) = written {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        if let Err(error) = fs::rename(&temporary, &current) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        match fs::remove_file(&rotated) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    /// Release a key from both memory and disk. Returns `false` without touching either when the
+    /// key is absent. If the temp write or rename fails, the removed rows are put back and the
+    /// caller sees `false` rather than a false release. If the later rotated-file removal fails,
+    /// the current file is already rewritten while the old rotated copy remains: a narrow residual
+    /// documented in the report, not a claim that both files were atomically replaced.
+    pub(crate) fn forget(&mut self, key: &str) -> bool {
+        let digest = key_digest(key);
+        let mut removed: Vec<(usize, DedupeRow)> = Vec::new();
+        let mut index = 0;
+        self.rows.retain(|row| {
+            let keep = row.key_sha256 != digest;
+            if !keep {
+                removed.push((index, row.clone()));
+            }
+            index += 1;
+            keep
+        });
+        if removed.is_empty() {
+            return false;
+        }
+        if self.rewrite_current().is_err() {
+            for (at, row) in removed {
+                self.rows.insert(at.min(self.rows.len()), row);
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Number of retained rows, newest-first.
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether no rows are retained. Pairs with [`Self::len`] for callers and for clippy.
+    #[allow(dead_code)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests;

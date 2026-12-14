@@ -1456,7 +1456,7 @@ pub fn next_action(attempts: u8, child_exited: bool) -> Action {
 mod port_text_tests {
     #[test]
     fn the_usage_text_names_the_port_the_binary_uses() {
-        let usage = include_str!("win.rs");
+        let usage = include_str!("win/cli.rs");
         let Some(first) = usage.find("The port defaults to SUMMRISE_PORT, then") else {
             panic!("the usage text states the port's default");
         };

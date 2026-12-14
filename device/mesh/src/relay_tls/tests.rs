@@ -8,19 +8,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, timeout};
 
-use super::bridge::relay_duplex;
-use super::session::AsyncStream;
 use super::*;
-use crate::endpoint;
 use crate::frame::{self, Frame, Kind};
-use crate::hello::{
-    Challenge, Hello, HelloError, PublicKey, BINDING_BYTES, BINDING_CONTEXT, BINDING_LABEL,
-};
 use crate::keys::hex_encode;
-use crate::keys::Identity;
 use crate::relay::{RelayClient, RelayServer};
-use rustls::pki_types::ServerName;
-use tokio_rustls::TlsConnector;
 
 const PATIENCE: Duration = Duration::from_secs(5);
 

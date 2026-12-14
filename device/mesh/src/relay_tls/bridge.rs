@@ -1,15 +1,12 @@
-//! The splice bridge: length-prefixed relay bodies as a raw byte stream.
+//! The relay body bridge: length-prefixed relay bodies to a byte stream.
 //!
-//! The relay speaks length-prefixed bodies; rustls speaks bytes. One task
-//! bridges the two directions: it reassembles each body for the TLS reader
-//! and writes each TLS chunk as one body, over a bounded duplex so a slow
-//! reader applies backpressure. The relay therefore still forwards an opaque
-//! body and never has to know that TLS is inside it.
+//! A pure move from `relay_tls.rs`: [`relay_duplex`] turns a paired relay
+//! splice into a bounded byte stream for rustls, and [`read_body`] /
+//! [`write_body`] move one length-prefixed body each way. The relay keeps
+//! forwarding opaque bodies; TLS lives inside them.
 //!
-//! Visibility note (a pure move from `relay_tls.rs`): `relay_duplex` is
-//! `pub(super)` here so `session` and the parent module's tests can reach
-//! the stream, as they did when it lived in `relay_tls.rs`. `read_body` and
-//! `write_body` stay private to this module.
+//! Visibility note: [`relay_duplex`] is `pub(super)` so the parent module and
+//! its tests keep their path.
 
 use std::io;
 

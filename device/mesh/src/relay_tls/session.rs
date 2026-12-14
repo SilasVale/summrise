@@ -1,15 +1,14 @@
-//! The TLS session inside the relay splice.
+//! The relayed TLS session: deterministic roles, the pinned handshake, frame I/O.
 //!
-//! [`RelayTlsSession`] is the session both peers derive from a paired relay
-//! splice: the lower public key is the TLS server, the higher pins it. After
-//! the handshake the server issues a fresh challenge and the client answers
-//! with a signed hello bound to this connection's TLS exporter; only then
-//! does the session carry application frames.
+//! A pure move from `relay_tls.rs`: [`RelayTlsSession::for_peer`] picks the TLS
+//! role from the two public keys (the lower key serves, the higher pins),
+//! authenticates the client with a signed hello bound to the connection, and
+//! then moves frames over the TLS stream. The relay-body bridge stays in the
+//! parent module.
 //!
-//! Visibility note (a pure move from `relay_tls.rs`): `client`, `server` and
-//! the `AsyncStream` trait are `pub(super)` here so the tests in the parent
-//! module can exercise one side directly, as they did when these lived in
-//! `relay_tls.rs`. Everything else keeps its original visibility.
+//! Visibility note: [`AsyncStream`], [`RelayTlsSession::client`] and
+//! [`RelayTlsSession::server`] are `pub(super)` here so the parent module's
+//! tests (the private-constructor hatch) keep working.
 
 use std::sync::Arc;
 
@@ -26,7 +25,7 @@ use crate::hello::{
 };
 use crate::keys::Identity;
 
-use super::{bridge::relay_duplex, RelayTlsError};
+use super::{relay_duplex, RelayTlsError};
 
 /// The parts of a TLS stream this module uses, as one type.
 ///
