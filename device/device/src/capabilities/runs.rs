@@ -215,6 +215,15 @@ fn validate(request: &ExecRequest, limits: &Limits) -> Result<(), RunsError> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests;
+
+mod tools;
+
+#[cfg(test)]
+pub use tools::names;
+pub use tools::{call, owns};
+
 #[cfg(all(test, unix))]
 pub(crate) mod open_pipe_fixture {
     use std::process::{Child, Command};
@@ -479,12 +488,3 @@ exit "$PIPE_EXIT"
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
-
-mod tools;
-
-#[cfg(test)]
-pub use tools::names;
-pub use tools::{call, owns};
