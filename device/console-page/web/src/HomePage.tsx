@@ -12,6 +12,7 @@ import { PageHeading } from "./PageHeading";
 import { useInstaller } from "./useInstaller";
 import { releaseTarget, versionBelow, type Release } from "./versions";
 import { EmptyState } from "./ui/EmptyState";
+import { Skeleton } from "./ui/Skeleton";
 import "./styles/fleet-overview.css";
 
 /** A one-time enrollment code and the command that redeems it. */
@@ -631,9 +632,9 @@ function FleetHome(props: HomePageProps) {
                   slot's reserved height keeps its box stable when the cards arrive. */}
               <div className="machine-work-slot">
                 {fleet.state === "reading" && props.devices.length === 0 && (
-                  <div className="skeleton-list machine-work-skeleton" aria-label="Reading the machine list" role="status">
-                    {[0, 1, 2].map((row) => <div className="skeleton-row" key={row}><span className="skeleton skeleton-name" /><span className="skeleton skeleton-line" /></div>)}
-                  </div>
+                  <Skeleton label="Reading the machine list" className="machine-work-skeleton">
+                    {[0, 1, 2].map((row) => <Skeleton.Row key={row} />)}
+                  </Skeleton>
                 )}
                 {props.devices.length > 0 && (
                   <div className="machine-work-grid" role="group" aria-label="Machine workspaces">

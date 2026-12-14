@@ -3,6 +3,7 @@ import type { Device } from "./api";
 import { lastHeardMs, seenAgo, shortId } from "./format";
 import type { FleetRead } from "./HomePage";
 import { Notice } from "./ui/Notice";
+import { Skeleton } from "./ui/Skeleton";
 import "./styles/fleet-overview.css";
 
 /** How many of a machine's service names a row shows before the `+N` door. */
@@ -96,14 +97,11 @@ export function DevicePicker({
       // reserves THEIR shape — a name and one line of facts, at the card's 8 px rhythm — and the page does not
       // jump from a one-line box to a four-row list when the read answers.
       return (
-        <div className="skeleton-list picker-skeleton" aria-label="Reading the machine list" role="status">
+        <Skeleton label="Reading the machine list" className="picker-skeleton">
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       );
     }
     if (fleet.state === "failed") {

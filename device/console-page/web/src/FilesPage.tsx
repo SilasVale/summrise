@@ -15,6 +15,7 @@ import { downloadFile } from "./download";
 import { FileDiffPane } from "./FileDiffPane";
 import { callTool, type Grant } from "./terminal";
 import { ErrorLine } from "./ui/ErrorLine";
+import { Skeleton } from "./ui/Skeleton";
 import "./styles/records.css";
 
 /** What a listed entry is: the three values `files.list`'s `kind` can take. */
@@ -572,7 +573,15 @@ export function FilesPage({
           </div>
 
           <div className="files-summary">
-            <p className="hint">{note}</p>
+            {loadingDir && entries.length === 0 ? (
+              <Skeleton label="Reading the machine's files root">
+                {[0, 1, 2].map((row) => (
+                  <Skeleton.Row key={row} />
+                ))}
+              </Skeleton>
+            ) : (
+              <p className="hint">{note}</p>
+            )}
             {offline && listed.current && (
               <p className="hint" role="status">Showing the last readable folder while offline. Your draft is kept.</p>
             )}
@@ -700,7 +709,12 @@ export function FilesPage({
           </div>
         </section>
         <section className="files-editor-area" aria-label="File workspace">
-          {opening !== null && <p className="hint" role="status">Reading {displayFile(opening)}…</p>}
+          {opening !== null && (
+            <Skeleton label={`Reading ${displayFile(opening)}…`} className="files-reading">
+              <Skeleton.Block height={96} />
+              <Skeleton.Text lines={4} />
+            </Skeleton>
+          )}
           {fileError && <ErrorLine title={fileError.detail}>{fileError.text}</ErrorLine>}
 
           {open && (

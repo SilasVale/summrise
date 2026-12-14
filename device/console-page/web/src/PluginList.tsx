@@ -19,6 +19,7 @@ import { EmptyState } from "./ui/EmptyState";
 import { ErrorLine } from "./ui/ErrorLine";
 import { Notice } from "./ui/Notice";
 import type { LiveToolsState } from "./useLiveTools";
+import { Skeleton } from "./ui/Skeleton";
 
 const LOG_LINES = 200;
 const GUIDE_URL = "https://github.com/SilasVale/summrise/blob/main/docs/PLUGINS.md";
@@ -211,14 +212,11 @@ export function PluginList({
 
       {read === "reading" ||
         (live.loading && live.error === null && !offline && remote.error === null && remote.plugins.length === 0) ? (
-        <div className="skeleton-list" aria-label="Reading the plugin list" role="status">
+        <Skeleton label="Reading the plugin list">
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       ) : offline && remote.plugins.length === 0 ? (
         <p className="hint">The console has no plugin list from this machine yet.</p>
       ) : live.error !== null && remote.plugins.length === 0 ? (
@@ -230,14 +228,11 @@ export function PluginList({
         <EmptyState title="Older build" sentence="This machine needs a newer Summrise to host plugins."
           action={<button type="button" onClick={onMachine}>Open Machine</button>} />
       ) : remote.loading && remote.plugins.length === 0 ? (
-        <div className="skeleton-list" aria-label="Reading the plugin list" role="status">
+        <Skeleton label="Reading the plugin list">
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       ) : remote.error ? (
         <Notice title={remote.error} action={<button type="button" onClick={() => void remote.reload()}>Retry</button>}>
           The plugin list could not be read. Retry, or check that the machine is online.
