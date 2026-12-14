@@ -168,6 +168,7 @@ mod tests {
                 "no-rule:summrise-bogus",
                 "stale-rule:summrise-ui",
                 "stale-permission:summrise-console->summrise-ui",
+                "stale-permission:summrise-console-page->summrise-ui",
                 "stale-permission:summrise-device->summrise-ui",
                 "kind:summrise-release->summrise-launch",
                 "edge:summrise-core->summrise-bus",
