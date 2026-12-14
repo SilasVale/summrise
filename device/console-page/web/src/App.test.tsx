@@ -2,7 +2,7 @@
 // Copy expectation updated per ux-copy-audit.md #3, #9, #18; ux-audit-console.md P2.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, FLEET_FALLBACK_MS } from "./App";
 import { HttpError } from "./api";
 import { auditFailed } from "./auditFilter";
 import { rangeText } from "./auditTime";
@@ -1363,7 +1363,7 @@ describe("App", () => {
       expect(await screen.findByText("Same-session frozen row")).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Pause" }));
       const source = TestEventSource.instances[TestEventSource.instances.length - 1];
-      const poll = intervals.mock.calls.find(([, delay]) => delay === 5000)?.[0];
+      const poll = intervals.mock.calls.find(([, delay]) => delay === FLEET_FALLBACK_MS)?.[0];
       expect(typeof poll).toBe("function");
       await act(async () => (poll as () => void)());
       expect(screen.getByRole("button", { name: /^Resume/ })).toBeInTheDocument();
@@ -3352,7 +3352,7 @@ describe("App", () => {
 
     // Testing Library's `waitFor` polls on a short interval too; only the page's own fallback
     // sampler is the timer this test is about.
-    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
+    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeGreaterThanOrEqual(0);
     const timer = startPoll.mock.results[poll].value;
 
@@ -3518,9 +3518,14 @@ describe("App", () => {
     expect(stored[1].ts_ms).toBeGreaterThan(prior[0].ts_ms);
     expect(localStorage.getItem(VITALS_KEY_PREFIX + attic.id)).toBeNull();
 
-    // A second poll inside the 30 s window moves the fleet, not the history: the stored timestamp
-    // is the only cadence. The five-second poll is the page's only read now (C10) — Activity has
-    // no manual control that repeats it — so this waits for the page's own clock.
+    // A second fleet read inside the 30 s window moves the fleet, not the history: the stored
+    // timestamp is the only cadence. The stream's channel boundary asks for the read now (the
+    // fallback sampler is a minute away), so it arrives without waiting on a clock.
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: Date.now(), caller: "console", tool: "device.left",
+      sentence: "A machine left its channel"
+    }));
     await waitFor(() => expect(mocks.devices).toHaveBeenCalledTimes(2), { timeout: 6_000 });
     expect(JSON.parse(localStorage.getItem(VITALS_KEY_PREFIX + workshop.id) ?? "[]")).toHaveLength(2);
   }, 10_000);
@@ -4120,7 +4125,7 @@ describe("App", () => {
     ).toBeInTheDocument();
 
     // A failed poll repeats the read's failure. The page keeps one statement, not a second copy.
-    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
+    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeGreaterThanOrEqual(0);
     window.clearInterval(startPoll.mock.results[poll].value as number);
     await act(async () => {
@@ -4197,7 +4202,7 @@ describe("App", () => {
     ).toBeInTheDocument();
 
     // Two more failed polls of the same read: a repeat is the same failure, not a second statement.
-    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
+    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeGreaterThanOrEqual(0);
     window.clearInterval(startPoll.mock.results[poll].value as number);
     await act(async () => {

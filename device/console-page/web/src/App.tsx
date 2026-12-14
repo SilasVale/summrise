@@ -82,6 +82,14 @@ const SELECTED_KEY = "summrise.selected.device";
 /// leaves this address behind, audit-39 F6).
 const SIGN_IN_HASH = "#signin";
 
+/**
+ * How often the fleet list and the token names are read when nothing else asks for them.
+ *
+ * Exported so the page's tests can drive the fallback instead of guessing its interval. It is a
+ * fallback, not the freshness story: see the effect that owns it for what does ask sooner.
+ */
+export const FLEET_FALLBACK_MS = 60_000;
+
 function readSelectedDevice(): string | null {
   try {
     return localStorage.getItem(SELECTED_KEY);
@@ -1209,17 +1217,51 @@ export function App() {
   }, [probe, reportProbeFailure]);
 
   // A signed-in session samples the fleet and the token names; a signed-out one does not. The audit
-  // window is not sampled: the stream owns it, with one catch-up read per reconnect (above). The
-  // fleet list and the token names have no stream event yet, which is why this timer still exists.
+  // window is not sampled: the stream owns it, with one catch-up read per reconnect (above).
+  //
+  // **THE FLEET AND THE TOKEN NAMES HAVE NO STREAM EVENT YET.** `/events` carries activity lines,
+  // running calls, device-journal events and resets; nothing says "the machine list changed" or
+  // "a token was minted". So this is the one fallback left, and it is deliberately slow: a minute
+  // is twelve times rarer than the poll it replaces, and the two effects around it cover the
+  // moments a person is actually looking (a channel boundary, the tab coming back). The plan is
+  // the audit's `fleet`/`tokens` invalidation events on `/events` - `{"changed":true}` published
+  // where `device.joined`/`device.left` are written and after the fleet/token writes - after
+  // which this timer is deleted rather than shortened.
   useEffect(() => {
     if (!session?.authenticated) return;
     const timer = window.setInterval(() => {
       refreshFleetAndTokens().catch(() => {
         /* a poll that fails is retried by the next one; the sign-in state decides the rest */
       });
-    }, 5000);
+    }, FLEET_FALLBACK_MS);
     return () => window.clearInterval(timer);
   }, [session?.authenticated, refreshFleetAndTokens]);
+  // The tab coming back is the operator's own signal that the slow fallback is overdue: one read
+  // on focus, and one when it becomes visible again (a hidden tab's timer may have been throttled).
+  useEffect(() => {
+    if (!session?.authenticated) return;
+    const readNow = () => {
+      if (document.visibilityState === "hidden") return;
+      refreshFleetAndTokens().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", readNow);
+    window.addEventListener("focus", readNow);
+    return () => {
+      document.removeEventListener("visibilitychange", readNow);
+      window.removeEventListener("focus", readNow);
+    };
+  }, [session?.authenticated, refreshFleetAndTokens]);
+  // **THE ONE FLEET SIGNAL THE STREAM ALREADY CARRIES.** A machine joining or leaving its channel
+  // writes `device.joined`/`device.left`, and those lines reach this page as activity. The newest
+  // line is checked rather than every line: one boundary is enough to owe a reread, and a burst
+  // that buries one under another line is covered by the fallback above. Until the console
+  // publishes a `fleet` event, this is the difference between "online" being a minute old and
+  // being wrong.
+  const newestLiveTool = live.lines[0]?.tool;
+  useEffect(() => {
+    if (newestLiveTool !== "device.joined" && newestLiveTool !== "device.left") return;
+    readFleet().catch(() => {});
+  }, [newestLiveTool, readFleet]);
 
   const signOut = () => {
     // Best effort, and deliberately not awaited: the request goes out with the token still in hand,
@@ -1995,6 +2037,7 @@ export function App() {
               presentation="page"
               device={chosen}
               devices={devices}
+              onTokensChanged={() => void readTokens()}
               onClose={() => go("home")}
             />
           </div>
@@ -2421,6 +2464,7 @@ export function App() {
           devices={devices}
           initialSection={connect.section}
           focusTokenId={connect.tokenId ?? null}
+          onTokensChanged={() => void readTokens()}
           onClose={() => setConnect(null)}
         />
       )}

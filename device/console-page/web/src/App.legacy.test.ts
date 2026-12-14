@@ -57,8 +57,8 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
   },
   {
-    sha: "e69643a9e0936c338b54c4fc82b73ebdb68598cf1f6905e830724b0cce453ce2",
-    why: "the realtime push lane, first commit (refactor/realtime-push): the audit window is owned by /events and the duplicate Overview read is gone; the fleet sampler is unchanged",
+    sha: "3f221f53c2cac32ce408cd375b7adf4c49d7c7a23b51643d3b8922af4238894d",
+    why: "the realtime push lane (refactor/realtime-push): the audit window is owned by /events, the fleet and token reads follow events with one documented fallback, and the token sheet tells the page its copy changed",
   },
 ];
 
