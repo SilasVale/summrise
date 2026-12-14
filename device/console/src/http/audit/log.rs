@@ -59,9 +59,11 @@ pub(crate) struct DaySummary {
 /// `GET /audit/day?device=`: the local calendar day, counted from the file rather than from the
 /// newest window.
 ///
-/// A line at local midnight or later is today; the scan stops at the first older line. A file that
-/// starts after midnight (one rotation keeps the older generation) is partial, and the answer says
-/// `since_ms` instead of presenting it as the whole day. A scan that hits its line bound says so.
+/// The day is the half-open `[local midnight, now)`: a line at midnight belongs to it, a line at
+/// the read's own moment (or after it) does not - the same interval the page's `[from, to)`
+/// range draws. The scan stops at the first older line. A file that starts after midnight (one
+/// rotation keeps the older generation) is partial, and the answer says `since_ms` instead of
+/// presenting it as the whole day. A scan that hits its line bound says so.
 pub(crate) async fn audit_day(
     State(app): State<AppState>,
     _: OperatorSession,
