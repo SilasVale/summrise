@@ -140,6 +140,20 @@ vi.mock("./pluginApi", async (importOriginal) => {
   return { ...actual, listPlugins: pluginMocks.list };
 });
 
+// The wasm merge is counted, not replaced: one test needs to know how often a root render crosses
+// the boundary, and every other test keeps the real merge and its real answer.
+const mergeMocks = vi.hoisted(() => ({ calls: 0 }));
+vi.mock("./activityMerge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./activityMerge")>();
+  return {
+    ...actual,
+    mergeActivityWindow: (...args: Parameters<typeof actual.mergeActivityWindow>) => {
+      mergeMocks.calls += 1;
+      return actual.mergeActivityWindow(...args);
+    }
+  };
+});
+
 let signedIn = false;
 
 const workshop = {
@@ -4441,6 +4455,56 @@ describe("App", () => {
     // The machine answered that it still holds the call: agreement draws no mark.
     expect(document.body.textContent).not.toContain("only here");
   });
+
+  it("an unchanged poll does not cross the wasm merge again, and a changed one does", async () => {
+    // Only the poll's interval is faked: Testing Library's waitFor keeps its real timeout.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const window = Array.from({ length: 30 }, (_, index) => ({
+      ...tokenCall,
+      ts_ms: Date.now() - index * 1_000,
+      tool: `poll.${index}`,
+      sentence: `Polled call ${index}`
+    }));
+    // A real HTTP answer is a fresh array with the same content; that is the case the memo must
+    // hit. The third answer changes one tool, so the same driving proves the memo is keyed on
+    // content rather than frozen.
+    let answer = 0;
+    mocks.audit.mockImplementation(async () => {
+      answer += 1;
+      return window.map((line, index) =>
+        answer >= 3 && index === 0 ? { ...line, tool: "poll.changed", sentence: "Changed call" } : { ...line }
+      );
+    });
+    await bootAndSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    await screen.findByRole("heading", { name: "Activity", level: 1 });
+    await waitFor(() => expect(document.querySelectorAll(".timeline-row")).toHaveLength(30));
+    await waitFor(() => expect(mocks.audit).toHaveBeenCalled());
+    expect(mergeMocks.calls).toBeGreaterThan(0);
+
+    // One poll, unchanged content: the interval fires, the audit answers with equal JSON, and the
+    // merge must not run again.
+    const beforeUnchanged = mergeMocks.calls;
+    const readsBefore = mocks.audit.mock.calls.length;
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await waitFor(() => expect(mocks.audit.mock.calls.length).toBeGreaterThan(readsBefore));
+    expect(mergeMocks.calls).toBe(beforeUnchanged);
+
+    // One more poll, changed content: the merge runs again, so the assertion above is not merely
+    // observing a page that stopped polling.
+    const beforeChanged = mergeMocks.calls;
+    const readsBeforeChanged = mocks.audit.mock.calls.length;
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await waitFor(() => expect(mocks.audit.mock.calls.length).toBeGreaterThan(readsBeforeChanged));
+    await waitFor(() => expect(screen.getByText("Changed call")).toBeInTheDocument());
+    expect(mergeMocks.calls).toBeGreaterThan(beforeChanged);
+  }, 30_000);
 
 });
 
