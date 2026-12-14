@@ -14,7 +14,11 @@
 #![forbid(unsafe_code)]
 
 mod compression;
+
 mod events;
+/// The signed page-directory manifest chain (C2/B5): root → epoch subkey →
+/// manifest → per-file SHA-256, verified before a directory page is served.
+pub mod manifest;
 mod stamp;
 mod static_page;
 

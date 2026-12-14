@@ -41,6 +41,12 @@ impl Page {
         self
     }
 
+    /// Pin the manifest trust for the directory (see [`StaticPage::with_page_trust`]).
+    pub fn with_page_trust(mut self, trust: Option<crate::manifest::PageTrust>) -> Page {
+        self.static_page = Arc::new(self.static_page.rebuilt_with_page_trust(trust));
+        self
+    }
+
     /// The static half, for a door that serves the page without the console's state.
     pub fn static_page(&self) -> Arc<StaticPage> {
         Arc::clone(&self.static_page)

@@ -10,6 +10,7 @@ use axum::routing::get;
 use axum::Router;
 
 use crate::compression;
+use crate::manifest;
 use crate::stamp;
 /// The static assets behind the page's own paths.
 mod assets {
@@ -35,6 +36,13 @@ pub struct StaticPage {
     /// An operator-supplied directory to read the page from at request time. `None` serves the
     /// embedded build above, so a bare binary behaves exactly as before.
     page_dir: Option<PathBuf>,
+    /// The manifest trust for `page_dir` (C2/B5). When set, the directory is
+    /// served only after [`manifest::verify_page_dir`] passes — a failed
+    /// verification is an error, never the embedded page. `None` is the
+    /// pre-C2 directory behaviour and exists only for the console binary's
+    /// own page-host path, which retires with that binary (design C5); the
+    /// device entry always configures trust when it configures a directory.
+    page_trust: Option<manifest::PageTrust>,
     /// The page's compressed variants, one cached content per coding.
     variants: compression::Variants,
 }
@@ -50,6 +58,7 @@ impl StaticPage {
             page: stamp::stamped_page(),
             icon: assets::ICON,
             page_dir: None,
+            page_trust: None,
             variants: compression::Variants::default(),
         }
     }
@@ -63,23 +72,62 @@ impl StaticPage {
         self
     }
 
+    /// Pin the manifest trust for the directory above (C2/B5): root public
+    /// key plus revocation epoch floor. With trust set the directory is
+    /// served only after [`manifest::verify_page_dir`] passes for this
+    /// request; without it the pre-C2 unverified directory path remains
+    /// (the console binary's page-host path, retired at design C5).
+    pub fn with_page_trust(mut self, trust: Option<manifest::PageTrust>) -> StaticPage {
+        self.page_trust = trust;
+        self
+    }
+
+    /// Verify the configured directory against the configured trust, if both
+    /// are set. `Ok(None)` is the no-directory / no-trust legacy path.
+    fn verified_dir(&self) -> std::io::Result<Option<manifest::VerifiedPage>> {
+        let (Some(dir), Some(trust)) = (&self.page_dir, &self.page_trust) else {
+            return Ok(None);
+        };
+        manifest::verify_page_dir(dir, trust)
+            .map(Some)
+            .map_err(Into::into)
+    }
+
     /// The page bytes for this request: the embedded build, or the directory's `index.html`
     /// stamped with the same version and ops mode the embedded page carries.
+    /// With trust configured the directory bytes are served only from the
+    /// verified file set; a verification failure is an error at request time.
     pub fn page_html(&self) -> std::io::Result<String> {
         let Some(dir) = &self.page_dir else {
             return Ok(self.page.to_owned());
         };
-        let raw = std::fs::read_to_string(dir.join("index.html"))?;
+        let index_path = match self.verified_dir()? {
+            Some(verified) => verified
+                .listed_path(manifest::INDEX_FILE)
+                .expect("verified: index is listed")
+                .to_path_buf(),
+            None => dir.join(manifest::INDEX_FILE),
+        };
+        let raw = std::fs::read_to_string(index_path)?;
         let version = stamp::PAGE_VERSION.get().map(String::as_str).unwrap_or("");
         let ops_mode = stamp::PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
         Ok(stamp::stamp_page(&raw, version, ops_mode))
     }
 
     /// The brand mark for this request: the embedded PNG, or `icon.png` from the directory.
+    /// Under trust, the directory icon is served only when the verified
+    /// manifest lists it; a directory verified without an icon keeps the
+    /// embedded mark, exactly as a directory predating the icon did.
     pub fn icon(&self) -> std::io::Result<Vec<u8>> {
         let Some(dir) = &self.page_dir else {
             return Ok(self.icon.to_vec());
         };
+        if let Some(verified) = self.verified_dir()? {
+            return match verified.listed_path("icon.png") {
+                Some(path) => std::fs::read(path),
+                None => Ok(self.icon.to_vec()),
+            };
+        }
         std::fs::read(dir.join("icon.png"))
     }
 
@@ -100,6 +148,14 @@ impl StaticPage {
         let Some(dir) = &self.page_dir else {
             return Ok(embedded.to_vec());
         };
+        // Under trust a sized face is served only from the verified set;
+        // an unlisted face keeps the embedded one (never an unverified read).
+        if let Some(verified) = self.verified_dir()? {
+            return match verified.listed_path(&format!("icon-{size}.png")) {
+                Some(path) => std::fs::read(path),
+                None => Ok(embedded.to_vec()),
+            };
+        }
         match std::fs::read(dir.join(format!("icon-{size}.png"))) {
             Ok(bytes) => Ok(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(embedded.to_vec()),
@@ -114,6 +170,17 @@ impl StaticPage {
             page: self.page,
             icon: self.icon,
             page_dir: dir,
+            page_trust: self.page_trust.clone(),
+            variants: compression::Variants::default(),
+        }
+    }
+
+    pub(super) fn rebuilt_with_page_trust(&self, trust: Option<manifest::PageTrust>) -> StaticPage {
+        StaticPage {
+            page: self.page,
+            icon: self.icon,
+            page_dir: self.page_dir.clone(),
+            page_trust: trust,
             variants: compression::Variants::default(),
         }
     }

@@ -1,0 +1,1531 @@
+//! The panel workspace's tests: the projection and adapter wire, the selection rules, the
+//! rendered notes and evidence hooks, the bounded event lists and the controls.
+//!
+//! Split from `panel_workspace.rs`. It is the same module, `panel_workspace::tests`, moved to a
+//! file; `use super::*;` still reaches the parent.
+
+use super::*;
+use crate::panel::{PanelFacts, SessionFacts, TxnFact};
+use serde_json::json;
+
+const AT: u64 = 1_761_566_400_000;
+const TEST_BOOT: &str = "test-boot";
+
+fn session(id: &str, alive: bool, last_call_at_ms: Option<u64>) -> SessionFacts {
+    SessionFacts {
+        kind: "pty".to_owned(),
+        shell: "bash".to_owned(),
+        id: id.to_owned(),
+        holder: "the operator".to_owned(),
+        goal: None,
+        goal_by: None,
+        open_txn: None,
+        open_purpose: None,
+        last_call: last_call_at_ms.map(|_| "terminal.write".to_owned()),
+        last_call_at_ms,
+        alive,
+    }
+}
+
+fn txn(id: &str, session_id: &str, state: &str, started_at_ms: u64) -> TxnFact {
+    TxnFact {
+        id: id.to_owned(),
+        session: Some(session_id.to_owned()),
+        state: state.to_owned(),
+        started_at_ms,
+        retained: true,
+        ..TxnFact::default()
+    }
+}
+
+fn facts() -> PanelFacts {
+    PanelFacts {
+        version: "test".to_owned(),
+        channel: "test".to_owned(),
+        sha256: "test".to_owned(),
+        pid: 1,
+        data_dir: "/tmp/summrise-test".to_owned(),
+        mcp_endpoint: "http://127.0.0.1:18080/mcp".to_owned(),
+        token_file: "/tmp/summrise-test/panel-token".to_owned(),
+        token_command: "cat /tmp/summrise-test/panel-token".to_owned(),
+        state: None,
+        events: Vec::new(),
+        audit: Some(Vec::new()),
+        audit_truncated: false,
+        console_attempt: None,
+        console_url: None,
+        sessions: Vec::new(),
+        txns: Vec::new(),
+        panel_token: "test-panel-token".to_owned(),
+    }
+}
+
+#[test]
+fn workspace_adapter_copies_only_contract_fields() {
+    let mut facts = facts();
+    facts.console_url = Some("https://console.test".to_owned());
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.txns = vec![txn("txn-a", "session-a", "working", AT)];
+    facts.audit = Some(vec![begin(
+        1,
+        AT,
+        "terminal.write",
+        Some("txn-a"),
+        Some("session=session-a command=echo fixture"),
+    )]);
+
+    let wire = serde_json::to_value(workspace_facts(&facts, TEST_BOOT, AT)).unwrap();
+    let fields: std::collections::BTreeSet<_> = wire
+        .as_object()
+        .expect("workspace facts object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        std::collections::BTreeSet::from([
+            "source_boot",
+            "now_ms",
+            "sessions",
+            "txns",
+            "audit",
+            "audit_truncated",
+        ])
+    );
+    assert_eq!(wire["source_boot"], TEST_BOOT);
+    assert_eq!(wire["now_ms"], AT);
+    assert!(!wire.to_string().contains("test-panel-token"));
+    assert!(!wire.to_string().contains("https://console.test"));
+    assert!(!wire.to_string().contains("/tmp/summrise-test"));
+    for forbidden in [
+        "panel_token",
+        "data_dir",
+        "token_file",
+        "token_command",
+        "mcp_endpoint",
+        "console_url",
+        "console_attempt",
+        "version",
+        "channel",
+        "sha256",
+        "pid",
+        "state",
+        "events",
+    ] {
+        assert!(wire.get(forbidden).is_none(), "{forbidden} leaked");
+    }
+}
+
+fn work_txn(id: &str, work: &str, state: &str) -> TxnFact {
+    TxnFact {
+        id: id.to_owned(),
+        purpose: "browser-only work".to_owned(),
+        author: "the panel".to_owned(),
+        work_session: Some(work.to_owned()),
+        state: state.to_owned(),
+        started_at_ms: AT,
+        retained: true,
+        ..TxnFact::default()
+    }
+}
+
+#[test]
+fn terminal_session_never_attaches_a_work_id() {
+    let mut facts = facts();
+    let work = "work-bee001-1";
+    facts.txns = vec![work_txn("txn-w", work, "working")];
+    let view = project(&facts, Some(work), WORKSPACE_EVENTS, TEST_BOOT);
+    assert_eq!(view.selected_session.as_deref(), Some(work));
+    assert_eq!(terminal_session(&view, Some(work)), None);
+    assert_eq!(terminal_session(&view, None), None);
+    assert_eq!(
+        terminal_session(&view, Some("session-7")),
+        Some("session-7".to_owned())
+    );
+}
+
+#[test]
+fn selector_marks_work_sessions_with_kind_and_label() {
+    let mut facts = facts();
+    let work = "work-bee001-1";
+    facts.txns = vec![work_txn("txn-w", work, "working")];
+    let html = panel::page(&facts, Some(work), TEST_BOOT).into_string();
+    assert!(
+        html.contains("data-kind=\"work\""),
+        "the selector marks work sessions: {html}"
+    );
+    assert!(
+        html.contains(&format!("Work session {work}")),
+        "the selector labels the work session: {html}"
+    );
+}
+
+#[test]
+fn workspace_projection_exposes_only_minimal_v1_wire_fields() {
+    let mut facts = facts();
+    facts.audit = Some(vec![begin(
+        1,
+        AT,
+        "files.write",
+        None,
+        Some("path=/tmp/notes.txt"),
+    )]);
+
+    let wire = serde_json::to_value(project(
+        &facts,
+        Some("machine"),
+        WORKSPACE_EVENTS,
+        TEST_BOOT,
+    ))
+    .unwrap();
+    let fields: std::collections::BTreeSet<_> = wire
+        .as_object()
+        .expect("workspace object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        std::collections::BTreeSet::from([
+            "schema_version",
+            "selected_session",
+            "machine_work",
+            "missing_session",
+            "audit_unreadable",
+            "sessions",
+            "events",
+            "counts",
+            "truncated",
+        ])
+    );
+    assert_eq!(wire["schema_version"], 1);
+
+    let event = &wire["events"][0];
+    let event_fields: std::collections::BTreeSet<_> = event
+        .as_object()
+        .expect("workspace event object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        event_fields,
+        std::collections::BTreeSet::from([
+            "id",
+            "at_ms",
+            "time",
+            "tool",
+            "group",
+            "summary",
+            "status",
+            "session",
+            "txn",
+            "args",
+            "outcome",
+            "source_boot",
+            "key",
+        ])
+    );
+    assert_eq!(event["source_boot"], TEST_BOOT);
+    assert_eq!(event["key"], "test-boot:1");
+    assert!(!wire.to_string().contains("test-panel-token"));
+    assert!(wire.get("panel_token").is_none());
+    assert!(wire.get("data_dir").is_none());
+    assert!(wire.get("token_file").is_none());
+    assert!(wire.get("mcp_endpoint").is_none());
+    assert!(wire.get("console_url").is_none());
+}
+
+#[test]
+fn workspace_render_draws_natural_activity_and_honest_counts() {
+    let mut facts = facts();
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.audit = Some(vec![
+        begin(1, AT, "terminal.create", None, Some("session=session-a")),
+        end(1, AT + 1_000, true, "opened"),
+    ]);
+
+    let html = panel::page(&facts, None, TEST_BOOT).into_string();
+    let start = html
+        .find("id=\"workspace-events\"")
+        .expect("the activity landmark is rendered");
+    let activity = &html[start..];
+    assert!(activity.contains("Opened a terminal"), "{activity}");
+    assert!(activity.contains("data-event-id=\"1\""), "{activity}");
+    assert!(
+        activity.contains("data-event-key=\"test-boot:1\""),
+        "{activity}"
+    );
+    assert!(activity.contains("data-status=\"ok\""), "{activity}");
+    assert!(activity.contains("1 call"), "{activity}");
+    assert!(activity.contains("0 failures"), "{activity}");
+    assert!(activity.contains("0 refused"), "{activity}");
+    assert!(!activity.contains("<li class=\"timeline-row"));
+}
+
+#[test]
+fn workspace_ssr_first_paint_follows_the_latest_browser_or_terminal_event() {
+    let mut facts = facts();
+    facts.audit = Some(vec![
+        begin(2, AT + 1_000, "browser.open", Some("txn-b"), None),
+        end(2, AT + 1_001, true, "opened"),
+        begin(1, AT, "terminal.write", None, Some("session=session-a")),
+        end(1, AT + 1, true, "typed"),
+    ]);
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.txns = vec![txn("txn-b", "session-a", "working", AT)];
+    let html = panel::page(&facts, Some("session-a"), TEST_BOOT).into_string();
+    let browser_tab = html
+        .split("id=\"browser-tab\"")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    let terminal_pane = html
+        .split("id=\"terminal-pane\"")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    assert!(
+        browser_tab.contains("aria-selected=\"true\""),
+        "{browser_tab}"
+    );
+    assert!(terminal_pane.contains("hidden"), "{terminal_pane}");
+
+    facts.audit = Some(vec![
+        begin(
+            3,
+            AT + 2_000,
+            "terminal.write",
+            None,
+            Some("session=session-a"),
+        ),
+        end(3, AT + 2_001, true, "typed"),
+        begin(2, AT + 1_000, "browser.open", Some("txn-b"), None),
+        end(2, AT + 1_001, true, "opened"),
+    ]);
+    let html = panel::page(&facts, Some("session-a"), TEST_BOOT).into_string();
+    let terminal_tab = html
+        .split("id=\"terminal-tab\"")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    let browser_pane = html
+        .split("id=\"browser-pane\"")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    assert!(
+        terminal_tab.contains("aria-selected=\"true\""),
+        "{terminal_tab}"
+    );
+    assert!(browser_pane.contains("hidden"), "{browser_pane}");
+}
+
+#[test]
+fn workspace_end_session_control_is_enabled_only_for_a_working_selected_session() {
+    let mut facts = facts();
+    facts.sessions = vec![session("session-a", true, None)];
+    let html = panel::page(&facts, Some("session-a"), TEST_BOOT).into_string();
+    let button = html
+        .split("id=\"session-end\"")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    assert!(button.contains("data-session=\"session-a\""));
+    assert!(button.contains("disabled"));
+
+    facts.sessions[0].open_txn = Some("txn-a".to_owned());
+    let html = panel::page(&facts, Some("session-a"), TEST_BOOT).into_string();
+    let button = html
+        .split("id=\"session-end\"")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    assert!(!button.contains("disabled"));
+
+    for requested in [Some("machine"), Some("session-missing")] {
+        let html = panel::page(&facts, requested, TEST_BOOT).into_string();
+        let button = html
+            .split("id=\"session-end\"")
+            .nth(1)
+            .unwrap()
+            .split('>')
+            .next()
+            .unwrap();
+        assert!(button.contains("disabled"), "{requested:?}: {button}");
+    }
+}
+
+#[test]
+fn workspace_render_evidence_cells_have_stable_live_update_hooks() {
+    let mut facts = facts();
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.audit = Some(vec![
+        begin(1, AT, "terminal.create", None, Some("session=session-a")),
+        end(1, AT + 1_000, true, "opened"),
+    ]);
+
+    let html = panel::page(&facts, None, TEST_BOOT).into_string();
+    let activity = html
+        .split("id=\"workspace-events\"")
+        .nth(1)
+        .expect("the activity landmark is rendered");
+    for hook in ["tool", "arguments", "outcome", "transaction"] {
+        assert!(
+            activity.contains(&format!("data-evidence=\"{hook}\"")),
+            "missing {hook} evidence hook: {activity}"
+        );
+    }
+    assert_eq!(
+        activity
+            .matches("class=\"workspace-event-evidence\"")
+            .count(),
+        1,
+        "one event must start with exactly one Evidence disclosure: {activity}"
+    );
+    assert!(
+        activity.contains("<dt hidden>Transaction</dt>")
+            && activity.contains("data-evidence=\"transaction\" hidden"),
+        "the Transaction cell must exist but stay hidden without a transaction: {activity}"
+    );
+}
+
+#[test]
+fn workspace_empty_note_names_only_what_the_view_is_missing() {
+    // A named Session with no rows is a filter result (E5), not a claim about the device.
+    let mut session_view = facts();
+    session_view.sessions = vec![session("session-a", false, None)];
+    let html = panel::page(&session_view, Some("session-a"), TEST_BOOT).into_string();
+    assert!(html.contains("No steps match these filters."), "{html}");
+    assert!(html.contains("data-empty-key=\"E5\""), "{html}");
+    assert!(!html.contains("data-empty-key=\"E1\""), "{html}");
+
+    // Machine work (and a device with nothing attributed yet) is the E1 no-call state.
+    assert!(panel::page(&facts(), None, TEST_BOOT)
+        .into_string()
+        .contains("data-empty-key=\"E1\""));
+
+    // A named-but-absent Session says nothing about either scope.
+    let missing = panel::page(&session_view, Some("session-missing"), TEST_BOOT).into_string();
+    assert!(!missing.contains("id=\"workspace-empty\""), "{missing}");
+    assert!(!missing.contains("data-empty-key="), "{missing}");
+}
+
+#[test]
+fn workspace_render_distinguishes_unreadable_audit_and_machine_work() {
+    let mut unreadable = facts();
+    unreadable.audit = None;
+    let html = panel::page(&unreadable, None, TEST_BOOT).into_string();
+    assert!(html.contains("id=\"workspace-unreadable\""));
+    assert!(html.contains("data-empty-key=\"E3\""));
+    assert!(html.contains(
+        "The activity record could not be read. Nothing is shown until it is available."
+    ));
+    assert!(!html.contains("data-empty-key=\"E1\""));
+
+    let empty = panel::page(&facts(), None, TEST_BOOT).into_string();
+    assert!(empty.contains("id=\"workspace-empty\""));
+    assert!(empty.contains("data-empty-key=\"E1\""));
+    assert!(empty.contains("No call has been recorded on this machine yet."));
+    assert!(!empty.contains("The activity record could not be read."));
+
+    let mut missing = facts();
+    missing.sessions = vec![session("session-a", true, Some(AT))];
+    let html = panel::page(&missing, Some("session-missing"), TEST_BOOT).into_string();
+    assert!(html.contains("role=\"alert\""));
+    assert!(html.contains("Session session-missing is not in this workspace window."));
+    // The requested Session is absent, so neither the device-wide nor the Session-wide emptiness
+    // claim is knowable. The alert carries the state; the list area stays silent.
+    assert!(!html.contains("id=\"workspace-empty\""));
+    assert!(!html.contains("data-empty-key="));
+    assert!(!html.contains("id=\"workspace-unreadable\""));
+
+    let mut machine = facts();
+    machine.audit = Some(vec![
+        begin(2, AT, "runs.exec", None, Some("command=cargo test")),
+        end(2, AT + 1_000, true, "exit status 0"),
+    ]);
+    let html = panel::page(&machine, None, TEST_BOOT).into_string();
+    let start = html
+        .find("id=\"workspace-events\"")
+        .expect("the activity landmark is rendered");
+    let activity = &html[start..];
+    assert!(activity.contains("Unattributed work"), "{activity}");
+    assert!(activity.contains("Ran a command"), "{activity}");
+}
+
+/// The first screen of the card must lead with the operations, not with a heading and a disabled
+/// button above a clipped window. The user-reported 2.0.33 screenshot showed the selector, the
+/// Machine work explanation, the End button and the counts with no visible rows: reordering puts
+/// the same SSR rows (ids/classes/ARIA unchanged) ahead of both trailing controls.
+#[test]
+fn workspace_render_puts_operations_before_the_state_explanation_and_end_button() {
+    let mut machine = facts();
+    machine.audit = Some(vec![
+        begin(2, AT, "runs.exec", None, Some("command=cargo test")),
+        end(2, AT + 1_000, true, "exit status 0"),
+    ]);
+    let html = panel::page(&machine, None, TEST_BOOT).into_string();
+    let list = html
+        .find(r#"<ol class="workspace-event-list""#)
+        .expect("the event list renders on the first screen");
+    let explanation = html
+        .find("Operations with no Session attribution stay here")
+        .expect("the Machine work explanation still renders");
+    let end = html
+        .find(r#"id="session-end""#)
+        .expect("the End work session control still renders");
+    let counts = html
+        .find(r#"class="workspace-counts""#)
+        .expect("the counts row renders");
+    assert!(
+        counts < list,
+        "counts must sit above the operations: {html}"
+    );
+    assert!(
+        list < explanation,
+        "the operations must precede the Machine work explanation: {html}"
+    );
+    assert!(
+        list < end,
+        "the operations must precede the End work session button: {html}"
+    );
+    assert!(
+        html.contains("<h3>Showing: unattributed work</h3>"),
+        "{html}"
+    );
+}
+
+/// Counts are over the whole filtered window; the list paints at most fifty rows. The bounded
+/// note has to state both numbers so a clipped window cannot read like an empty card.
+#[test]
+fn workspace_bounded_note_states_the_window_count_and_the_rendered_page() {
+    let mut many = facts();
+    let mut audit = Vec::new();
+    for id in 1..=55u64 {
+        audit.push(begin(id, AT + id * 1_000, "files.write", None, None));
+    }
+    many.audit = Some(audit);
+    many.audit_truncated = true;
+    let html = panel::page(&many, None, TEST_BOOT).into_string();
+    assert!(
+        html.contains("Newest 50 of 55 calls in this window."),
+        "the bounded note must state both the rendered page and the window count: {html}"
+    );
+    assert!(
+        html.contains(r#"title="The newest 200 lines; older lines are not shown.""#),
+        "the audit-tail cut stays explained in the note's tooltip: {html}"
+    );
+
+    let mut few = facts();
+    few.audit = Some(vec![
+        begin(1, AT, "files.write", None, None),
+        begin(2, AT + 1_000, "files.write", None, None),
+        begin(3, AT + 2_000, "files.write", None, None),
+    ]);
+    few.audit_truncated = true;
+    let html = panel::page(&few, None, TEST_BOOT).into_string();
+    assert!(
+        html.contains("3 calls in this window."),
+        "a bounded window with no hidden page states its count: {html}"
+    );
+}
+
+/// Defensive truthfulness guard for a mixed snapshot: an empty note is only honest when the
+/// window itself recorded no calls. Otherwise the (possibly empty) list and bounded note render.
+#[test]
+fn workspace_empty_note_is_suppressed_when_counts_disagree_with_zero_rows() {
+    let facts = facts();
+    let mut view = project(&facts, None, 50, TEST_BOOT);
+    assert!(view.events.is_empty());
+    assert_eq!(view.counts.calls, 0);
+    view.truncated = true;
+
+    let empty = activity(&facts, &view, None).into_string();
+    assert!(empty.contains(r#"id="workspace-empty""#), "{empty}");
+
+    view.counts.calls = 7;
+    let inconsistent = activity(&facts, &view, None).into_string();
+    assert!(
+        !inconsistent.contains(r#"id="workspace-empty""#),
+        "a positive count must not be described as an empty device: {inconsistent}"
+    );
+    assert!(
+        inconsistent.contains(r#"<ol class="workspace-event-list""#),
+        "the list still renders with zero rows: {inconsistent}"
+    );
+    assert!(
+        inconsistent.contains("Newest 0 of 7 calls in this window."),
+        "the bounded note explains the disagreement: {inconsistent}"
+    );
+    assert!(
+        !inconsistent.contains("No call has been recorded on this machine."),
+        "{inconsistent}"
+    );
+}
+
+#[test]
+fn workspace_selection_explicit_known_session_wins() {
+    let sessions = vec![session("session-a", true, Some(AT))];
+    let txns = vec![txn("txn-b", "session-b", "committed", AT + 1_000)];
+
+    assert_eq!(
+        crate::activity::select_session(&sessions, &txns, Some("session-a")),
+        Some("session-a".to_owned())
+    );
+}
+
+#[test]
+fn workspace_selection_unknown_session_selects_nothing() {
+    let sessions = vec![session("session-a", true, Some(AT))];
+    let txns = Vec::new();
+
+    assert_eq!(
+        crate::activity::select_session(&sessions, &txns, Some("session-missing")),
+        None
+    );
+}
+
+#[test]
+fn workspace_selection_working_live_session_beats_newer_idle_session() {
+    let mut working = session("session-working", true, Some(AT));
+    working.open_txn = Some("txn-working".to_owned());
+    let sessions = vec![working, session("session-idle", true, Some(AT + 60_000))];
+    let txns = vec![txn("txn-working", "session-working", "working", AT)];
+
+    assert_eq!(
+        crate::activity::select_session(&sessions, &txns, None),
+        Some("session-working".to_owned())
+    );
+}
+
+#[test]
+fn workspace_selection_newest_live_session_wins_without_working_session() {
+    let sessions = vec![
+        session("session-older", true, Some(AT)),
+        session("session-newer", true, Some(AT + 1_000)),
+    ];
+
+    assert_eq!(
+        crate::activity::select_session(&sessions, &[], None),
+        Some("session-newer".to_owned())
+    );
+}
+
+#[test]
+fn workspace_selection_newest_transaction_only_session_wins_without_live_session() {
+    let txns = vec![
+        txn("txn-older", "session-older", "committed", AT),
+        txn("txn-newer", "session-newer", "committed", AT + 1_000),
+    ];
+
+    assert_eq!(
+        crate::activity::select_session(&[], &txns, None),
+        Some("session-newer".to_owned())
+    );
+}
+
+#[test]
+fn workspace_selection_machine_is_not_a_session() {
+    let view = project(&facts(), Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+
+    assert!(view.machine_work);
+    assert_eq!(view.selected_session, None);
+    assert!(!view.missing_session);
+}
+
+fn begin(id: u64, at: u64, tool: &str, txn: Option<&str>, args: Option<&str>) -> serde_json::Value {
+    json!({
+        "id": id,
+        "ts_ms": at,
+        "event": "begin",
+        "tool": tool,
+        "decision": "allow",
+        "transport": "panel",
+        "txn": txn,
+        "args": args,
+    })
+}
+
+fn end(id: u64, at: u64, ok: bool, outcome: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "ts_ms": at,
+        "event": "end",
+        "ok": ok,
+        "outcome": outcome,
+        "error_kind": if ok { None } else { Some("tool_failed") },
+    })
+}
+
+#[test]
+fn workspace_projection_browser_call_uses_its_transaction_session() {
+    let mut facts = facts();
+    facts.txns = vec![txn("txn-b", "session-b", "committed", AT)];
+    facts.audit = Some(vec![begin(
+        1,
+        AT + 1_000,
+        "browser.open",
+        Some("txn-b"),
+        Some("url=https://example.test"),
+    )]);
+
+    let view = project(&facts, Some("session-b"), WORKSPACE_EVENTS, TEST_BOOT);
+
+    assert_eq!(view.events.len(), 1);
+    assert_eq!(view.events[0].session.as_deref(), Some("session-b"));
+    assert_eq!(view.events[0].txn.as_deref(), Some("txn-b"));
+}
+
+#[test]
+fn workspace_projection_terminal_call_uses_its_session_argument() {
+    let mut facts = facts();
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.audit = Some(vec![begin(
+        1,
+        AT + 1_000,
+        "terminal.write",
+        None,
+        Some("session=session-a command=echo-ready"),
+    )]);
+
+    let view = project(&facts, Some("session-a"), WORKSPACE_EVENTS, TEST_BOOT);
+
+    assert_eq!(view.events.len(), 1);
+    assert_eq!(view.events[0].session.as_deref(), Some("session-a"));
+}
+
+#[test]
+fn workspace_projection_unscoped_file_call_appears_only_in_machine_work() {
+    let mut facts = facts();
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.audit = Some(vec![begin(
+        1,
+        AT + 1_000,
+        "files.write",
+        None,
+        Some("path=/tmp/notes.txt"),
+    )]);
+
+    let session_view = project(&facts, Some("session-a"), WORKSPACE_EVENTS, TEST_BOOT);
+    let machine_view = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+
+    assert!(session_view.events.is_empty());
+    assert_eq!(machine_view.events.len(), 1);
+    assert_eq!(machine_view.events[0].session, None);
+}
+
+#[test]
+fn workspace_projection_working_transaction_survives_missing_declaration_row() {
+    let mut working = session("session-a", true, None);
+    working.open_txn = Some("txn-working".to_owned());
+    let mut facts = facts();
+    facts.sessions = vec![working];
+    facts.txns = vec![txn("txn-working", "session-a", "working", AT)];
+    facts.audit = Some(vec![begin(
+        1,
+        AT + 1_000,
+        "browser.open",
+        Some("txn-working"),
+        Some("url=https://example.test"),
+    )]);
+
+    let view = project(&facts, None, WORKSPACE_EVENTS, TEST_BOOT);
+
+    assert_eq!(view.selected_session.as_deref(), Some("session-a"));
+    assert_eq!(view.events.len(), 1);
+    assert_eq!(view.events[0].session.as_deref(), Some("session-a"));
+}
+
+#[test]
+fn workspace_transaction_only_session_uses_the_newest_working_record() {
+    let mut older = txn("txn-older", "session-recorded", "working", AT);
+    older.purpose = "older purpose".to_owned();
+    let mut newer = txn("txn-newer", "session-recorded", "working", AT + 1_000);
+    newer.purpose = "newest purpose".to_owned();
+    let mut facts = facts();
+    facts.txns = vec![older, newer];
+
+    let view = project(
+        &facts,
+        Some("session-recorded"),
+        WORKSPACE_EVENTS,
+        TEST_BOOT,
+    );
+    let session = view
+        .sessions
+        .iter()
+        .find(|session| session.id == "session-recorded")
+        .expect("recorded Session");
+    assert_eq!(session.state, "working");
+    assert_eq!(session.open_txn.as_deref(), Some("txn-newer"));
+    assert_eq!(session.open_purpose.as_deref(), Some("newest purpose"));
+    let html = panel::page(&facts, Some("session-recorded"), TEST_BOOT).into_string();
+    assert!(html.contains("working ·"));
+    assert!(html.contains("txn-newer") && html.contains("newest purpose"));
+}
+
+#[test]
+fn workspace_created_session_with_zero_start_time_says_just_now_not_1970() {
+    let mut facts = facts();
+    facts.sessions = vec![session("session-created", true, None)];
+    let html = panel::page(&facts, Some("session-created"), TEST_BOOT).into_string();
+    assert!(html.contains("started just now"), "{html}");
+    assert!(!html.contains("1970"), "{html}");
+}
+
+#[test]
+fn workspace_projection_session_states_are_derived_from_live_and_recorded_facts() {
+    let mut working = session("session-working", true, None);
+    working.open_txn = Some("txn-working".to_owned());
+    let mut facts = facts();
+    facts.sessions = vec![
+        session("session-created", true, None),
+        working,
+        session("session-idle", true, Some(AT)),
+    ];
+    facts.txns = vec![
+        txn("txn-working", "session-working", "working", AT),
+        txn("txn-closed", "session-closed", "committed", AT + 1_000),
+    ];
+
+    let view = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+    let state = |id: &str| {
+        view.sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| session.state.as_str())
+    };
+
+    assert_eq!(state("session-working"), Some("working"));
+    assert_eq!(state("session-created"), Some("created"));
+    assert_eq!(state("session-idle"), Some("idle"));
+    assert_eq!(state("session-closed"), Some("closed"));
+}
+
+#[test]
+fn workspace_projection_excludes_polling_reads_but_keeps_visible_actions() {
+    let visible = [
+        "terminal.create",
+        "terminal.write",
+        "terminal.close",
+        "browser.open",
+        "browser.navigate",
+        "browser.close",
+        "browser.shutdown",
+    ];
+    let polling = [
+        "terminal.read",
+        "terminal.resize",
+        "browser.cast",
+        "browser.screenshot",
+    ];
+    let mut facts = facts();
+    let mut audit = Vec::new();
+    for (index, tool) in visible.iter().chain(polling.iter()).enumerate() {
+        audit.push(begin(
+            index as u64 + 1,
+            AT + index as u64 * 1_000,
+            tool,
+            None,
+            None,
+        ));
+    }
+    facts.audit = Some(audit);
+
+    let view = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+    let mut tools: Vec<&str> = view
+        .events
+        .iter()
+        .map(|event| event.tool.as_str())
+        .collect();
+    let mut expected = visible;
+    tools.sort_unstable();
+    expected.sort_unstable();
+
+    assert_eq!(tools, expected);
+}
+
+#[test]
+fn workspace_projection_orders_caps_and_counts_the_whole_filtered_window() {
+    let mut facts = facts();
+    let mut audit = Vec::new();
+    for id in 1..=55u64 {
+        let mut row = begin(id, AT + id * 1_000, "files.write", None, None);
+        let denied = id % 7 == 0;
+        if denied {
+            row["decision"] = json!("deny");
+        }
+        audit.push(row);
+        if !denied {
+            let ok = id % 10 != 0;
+            audit.push(end(id, AT + id * 1_000 + 1, ok, "done"));
+        }
+    }
+    facts.audit = Some(audit);
+
+    let view = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+    let page = project(&facts, Some("machine"), 2, TEST_BOOT);
+
+    assert_eq!(view.events.len(), 50);
+    assert_eq!(view.events.first().map(|event| event.id), Some(55));
+    assert_eq!(view.events.last().map(|event| event.id), Some(6));
+    assert_eq!(view.counts.calls, 55);
+    assert_eq!(view.counts.failures, 5);
+    assert_eq!(view.counts.refusals, 7);
+    assert!(view.truncated);
+    assert_eq!(page.events.len(), 2);
+    assert_eq!(page.counts, view.counts);
+    assert!(page.truncated);
+}
+
+#[test]
+fn workspace_projection_running_call_updates_to_failed_without_changing_id() {
+    let mut facts = facts();
+    facts.audit = Some(vec![begin(
+        1,
+        AT + 1_000,
+        "files.write",
+        None,
+        Some("path=/tmp/notes.txt"),
+    )]);
+
+    let running = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+    assert_eq!(running.events.len(), 1);
+    assert_eq!(running.events[0].status, "running");
+    let running_wire = serde_json::to_value(&running).unwrap();
+    assert_eq!(running_wire["schema_version"], 1);
+    assert_eq!(running_wire["events"][0]["source_boot"], TEST_BOOT);
+    assert_eq!(running_wire["events"][0]["key"], "test-boot:1");
+
+    facts
+        .audit
+        .as_mut()
+        .unwrap()
+        .push(end(1, AT + 2_000, false, "exit status 1"));
+    let failed = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+    assert_eq!(failed.events.len(), 1);
+    assert_eq!(failed.events[0].id, running.events[0].id);
+    assert_eq!(failed.events[0].status, "failed");
+    assert_eq!(failed.events[0].outcome, "exit status 1");
+    let failed_wire = serde_json::to_value(&failed).unwrap();
+    assert_eq!(failed_wire["events"][0]["source_boot"], TEST_BOOT);
+    assert_eq!(
+        failed_wire["events"][0]["key"],
+        running_wire["events"][0]["key"]
+    );
+
+    let mut denied = begin(2, AT + 3_000, "files.write", None, None);
+    denied["decision"] = json!("deny");
+    facts.audit.as_mut().unwrap().push(denied);
+    let refused = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+    let event = refused
+        .events
+        .iter()
+        .find(|event| event.id == 2)
+        .expect("the denied call remains visible");
+    assert_eq!(event.status, "refused");
+    assert_eq!(refused.counts.refusals, 1);
+}
+
+#[test]
+fn workspace_projection_uses_natural_summaries_without_inventing_unknown_actions() {
+    let mut facts = facts();
+    facts.audit = Some(vec![
+        begin(
+            1,
+            AT + 1_000,
+            "browser.open",
+            None,
+            Some("url=https://example.test/docs"),
+        ),
+        begin(2, AT + 2_000, "browser.eval", None, None),
+        begin(3, AT + 3_000, "terminal.write", None, None),
+        begin(4, AT + 4_000, "mystery.tool", None, None),
+    ]);
+
+    let view = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+    let summary = |tool: &str| {
+        view.events
+            .iter()
+            .find(|event| event.tool == tool)
+            .map(|event| event.summary.as_str())
+    };
+
+    assert_eq!(
+        summary("browser.open"),
+        Some("Opened https://example.test/docs")
+    );
+    assert_eq!(summary("browser.eval"), Some("Operated a browser page"));
+    assert_eq!(summary("terminal.write"), Some("Typed into a terminal"));
+    assert_eq!(summary("mystery.tool"), Some("mystery.tool"));
+}
+
+#[test]
+fn workspace_projection_session_for_row_never_guesses_from_nonterminal_args() {
+    let txns = vec![txn("txn-b", "session-b", "committed", AT)];
+    let browser = begin(
+        1,
+        AT,
+        "browser.open",
+        Some("txn-b"),
+        Some("url=https://example.test"),
+    );
+    let terminal = begin(
+        2,
+        AT,
+        "terminal.write",
+        None,
+        Some("session=session-a command=echo-ready"),
+    );
+    let file = begin(
+        3,
+        AT,
+        "files.write",
+        None,
+        Some("session=session-a path=/tmp/notes.txt"),
+    );
+    let declaration = begin(4, AT, "txn.begin", Some("txn-b"), None);
+
+    assert_eq!(
+        session_for_row(&browser, &txns).as_deref(),
+        Some("session-b")
+    );
+    assert_eq!(
+        session_for_row(&terminal, &txns).as_deref(),
+        Some("session-a")
+    );
+    assert_eq!(session_for_row(&file, &txns), None);
+    assert_eq!(session_for_row(&declaration, &txns), None);
+
+    assert_eq!(
+        activity_contract::session_for_row(&browser, &txns).as_deref(),
+        Some("session-b")
+    );
+}
+
+#[test]
+fn workspace_projection_browser_open_consumes_real_audit_url_summary() {
+    let args = json!({
+        "url": "https://user:password@example.test/docs?token=secret#fragment"
+    });
+    let audit_summary =
+        crate::mcp::summarize_args("browser.open", args.as_object().expect("object"))
+            .expect("the real audit producer summarizes a Browser URL");
+    assert_eq!(audit_summary, "url=https://example.test/docs");
+
+    let mut facts = facts();
+    facts.audit = Some(vec![begin(
+        1,
+        AT + 1_000,
+        "browser.open",
+        None,
+        Some(&audit_summary),
+    )]);
+    let view = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+
+    assert_eq!(view.events.len(), 1);
+    assert_eq!(view.events[0].summary, "Opened https://example.test/docs");
+    assert_eq!(view.events[0].args, "url=https://example.test/docs");
+}
+
+#[test]
+fn workspace_projection_unreadable_audit_is_not_an_empty_audit() {
+    let mut facts = facts();
+    facts.audit = None;
+    let unreadable = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+    assert!(unreadable.audit_unreadable);
+    assert!(unreadable.events.is_empty());
+
+    facts.audit = Some(Vec::new());
+    let empty = project(&facts, Some("machine"), WORKSPACE_EVENTS, TEST_BOOT);
+    assert!(!empty.audit_unreadable);
+    assert!(empty.events.is_empty());
+}
+
+#[test]
+fn workspace_projection_unknown_session_is_explicitly_missing() {
+    let mut facts = facts();
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.audit = Some(vec![begin(1, AT, "files.write", None, None)]);
+
+    let view = project(&facts, Some("session-missing"), WORKSPACE_EVENTS, TEST_BOOT);
+
+    assert!(view.missing_session);
+    assert!(!view.machine_work);
+    assert_eq!(view.selected_session, None);
+    assert!(view.events.is_empty());
+    assert_eq!(view.counts, WorkspaceCounts::default());
+    assert_eq!(serde_json::to_value(&view).unwrap()["schema_version"], 1);
+}
+
+/// **THE BOUNDED EVENT LIST SAYS IT CONTINUES.** `max-height:36rem; overflow:auto` really did
+/// scroll, but Chrome's overlay scrollbars draw nothing at rest, so the screenshot showed a row
+/// cut in half at the card edge with no cue that earlier activity existed. The list keeps the
+/// bounded scroll region, and a wrapper paints a measured bottom fade while more activity exists
+/// plus a thin painted scrollbar for pointer users: the cut is visibly "more below", not "broken".
+/// The fade must be a wrapper overlay, never a background on the list (a text ancestor): the
+/// contrast audit fails closed on unsupported paint, so an overlaid gradient would make every
+/// event row unmeasurable.
+#[test]
+fn the_bounded_event_list_shows_that_more_activity_continues() {
+    let list = rule(".workspace-event-list");
+    assert!(
+        list.contains("max-height:36rem") && list.contains("overflow:auto"),
+        "the bounded region stays bounded and scrollable: {list}"
+    );
+    assert!(
+        !list.contains("background"),
+        "no background paint lands on a text ancestor: {list}"
+    );
+    assert!(
+        list.contains("scrollbar-width:thin")
+            && list.contains("scrollbar-color:var(--line-strong) transparent"),
+        "pointers get a visible thin scrollbar: {list}"
+    );
+    let thumb = rule(".workspace-event-list::-webkit-scrollbar-thumb");
+    assert!(
+        thumb.contains("background: var(--line-strong)"),
+        "the WebKit scrollbar is painted, not left to the overlay default: {thumb}"
+    );
+    let scroll = rule(".workspace-event-scroll");
+    assert!(
+        scroll.contains("position:relative"),
+        "the wrapper positions the fade: {scroll}"
+    );
+    let fade = rule(".workspace-event-scroll::after");
+    assert!(
+        fade.contains("pointer-events:none") && fade.contains("opacity:0"),
+        "the fade is an inert overlay that starts hidden: {fade}"
+    );
+    assert!(
+        WORKSPACE_COMPONENTS
+            .contains(".workspace-event-scroll[data-scrollable=\"true\"]::after { opacity:1; }"),
+        "the live layer switches the fade on only when more activity exists"
+    );
+
+    let mut facts = facts();
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.audit = Some(vec![
+        begin(1, AT, "terminal.create", None, Some("session=session-a")),
+        end(1, AT + 1_000, true, "opened"),
+    ]);
+    let html = panel::page(&facts, None, TEST_BOOT).into_string();
+    assert!(
+        html.contains(r#"<div class="workspace-event-scroll"><ol class="workspace-event-list""#),
+        "the server-rendered list is already inside its scroll wrapper"
+    );
+}
+
+/// **THE CLIPPED EVENT LIST IS A NAMED KEYBOARD REGION AND THE BOUNDS NOTE EXPLAINS IT.**
+/// Above 900px the list scrolls inside 36rem. Every row's native `<summary>Evidence</summary>` is
+/// focusable, so Tab already reached clipped rows one toggle at a time and the focused row
+/// scrolled into view; what the region lacked was a direct stop of its own — no
+/// PageDown/Home/End scrolling of the list as a whole, no name and no description, so a keyboard
+/// user had to walk every row's toggle and an assistive-technology user was not told what the
+/// region is or that its window is audit-bounded (clipped rows were always in the accessibility
+/// tree, so nothing was hidden — only unnamed). The server names the list ("AI
+/// activity events") at every width and, while the audit window is bounded, points it at the
+/// bounds note that says what is missing, so tabbing to the region announces what it is and why
+/// it is clipped.
+///
+/// The server never renders `tabindex`: at 900px and below the stylesheet drops the max-height,
+/// so a server-rendered Tab stop would be a dead stop in the narrow layout. The live layer
+/// measures actual clipping and adds the Tab stop only while it clips (Node test and the
+/// real-Chrome keyboard interaction cover that measurement); the region still inherits the
+/// panel's universal `:focus-visible` outline, which this sheet must not suppress.
+#[test]
+fn the_clipped_event_list_is_a_named_keyboard_region_with_its_bounds_note() {
+    let list = rule(".workspace-event-list");
+    assert!(
+        !list.contains("outline"),
+        "the sheet leaves the universal focus ring untouched: {list}"
+    );
+    assert!(
+        WORKSPACE_COMPONENTS.contains(".workspace-event-list { max-height:none; }"),
+        "below 900px the list is unbounded, so measurement can never find a clip there"
+    );
+
+    let mut named_facts = facts();
+    named_facts.audit = Some(vec![begin(1, AT, "files.write", None, None)]);
+    let html = panel::page(&named_facts, None, TEST_BOOT).into_string();
+    assert!(
+        html.contains(
+            r#"<ol class="workspace-event-list" id="workspace-event-list" aria-label="AI activity events">"#
+        ),
+        "the event list is named at every width"
+    );
+    let list_tag = &html[html
+        .find(r#"<ol class="workspace-event-list""#)
+        .expect("the event list renders")..];
+    let list_tag = &list_tag[..list_tag.find('>').expect("the list tag closes")];
+    assert!(
+        !list_tag.contains("tabindex"),
+        "the server cannot know this viewport's clipping, so it never renders a Tab stop: {list_tag}"
+    );
+    assert!(
+        !html.contains(r#"aria-describedby="workspace-bounded""#),
+        "an unbounded window has no bounds note to point at"
+    );
+
+    // A bounded audit window renders the note and describes the region with it. The wording now
+    // states both the rendered page and the window-wide count, which also explains the clip.
+    let mut bounded_facts = facts();
+    let mut audit = Vec::new();
+    for id in 1..=55u64 {
+        audit.push(begin(id, AT + id * 1_000, "files.write", None, None));
+    }
+    bounded_facts.audit = Some(audit);
+    bounded_facts.audit_truncated = true;
+    let html = panel::page(&bounded_facts, None, TEST_BOOT).into_string();
+    assert!(
+        html.contains(
+            r#"<ol class="workspace-event-list" id="workspace-event-list" aria-label="AI activity events" aria-describedby="workspace-bounded">"#
+        ),
+        "a clipped window's region is described by its bounds note"
+    );
+    assert!(
+        html.contains("Newest 50 of 55 calls in this window."),
+        "the described note is the readable explanation of the clip"
+    );
+    assert!(
+        html.contains(r#"title="The newest 200 lines; older lines are not shown.""#),
+        "the audit-tail cut remains available on the described note"
+    );
+}
+
+/// **OPERATIONS IS A REAL FOURTH TAB, AND THE NARROW STRIP IS ONE SCROLLABLE ROW.** The shared
+/// component's old 2×2 fallback is replaced by the panel's V2 rule: all four tabs stay in a
+/// single row that scrolls in place rather than wrapping into a ragged block.
+#[test]
+fn the_operations_tab_stays_in_one_narrow_row() {
+    let html = panel::page(&facts(), None, TEST_BOOT).into_string();
+    for (view, id) in [
+        ("files", "id=\"files-breadcrumbs\""),
+        ("operations", "id=\"ops-list\""),
+    ] {
+        assert!(
+            html.contains(&format!("data-view=\"{view}\"")),
+            "{view} joins the live tab state"
+        );
+        assert!(html.contains(id), "{id} is rendered");
+    }
+    assert!(html.contains("id=\"ops-status\""));
+    assert!(html.contains("id=\"ops-tab\""));
+    assert!(html.contains("id=\"files-status\""));
+    assert!(html.contains("data-state=\"loading\" tabindex=\"-1\""));
+    assert!(html.contains("id=\"files-retry\""));
+    // The bounded preview shell is present but closed until a successful answer; file content
+    // lives in a <pre> so the semantic gate never names it.
+    for id in [
+        "id=\"files-preview-pane\"",
+        "id=\"files-preview-status\"",
+        "id=\"files-preview-text\"",
+        "id=\"files-preview-close\"",
+    ] {
+        assert!(html.contains(id), "{id} is rendered in the Files pane");
+    }
+    assert!(html.contains("Loading workspace preview…"));
+    assert!(html.contains("<pre id=\"files-preview-text\""));
+    assert!(html.contains("aria-label=\"Workspace preview text\""));
+    assert!(WORKSPACE_COMPONENTS
+        .contains(".files-preview-text { box-sizing:border-box; display:block; min-width:0;"));
+    assert!(WORKSPACE_COMPONENTS.contains("white-space:pre-wrap; overflow-wrap:anywhere;"));
+    assert!(WORKSPACE_COMPONENTS.contains(
+        ".files-row { display:grid; grid-template-columns:minmax(0, 1fr) auto auto auto;"
+    ));
+    assert!(!html.contains("available in a later stage"));
+    let strip = rule("#live-tabs");
+    assert!(
+        strip.contains("display:flex"),
+        "the wide strip stays a flex row: {strip}"
+    );
+    // The shared component still carries the pre-V2 two-cell fallback for any other consumer;
+    // the panel's V2 sheet replaces it with one scrollable row, never a 2x2 block.
+    let v2 = crate::panel::MACOS_V2;
+    assert!(
+        v2.contains("#live-tabs { display:flex; flex-wrap:nowrap; overflow-x:auto;"),
+        "the V2 narrow strip is one scrollable row: {v2}"
+    );
+    assert!(
+        !v2.contains("grid-template-columns:repeat(2,minmax(0,1fr))"),
+        "V2 does not reintroduce a two-column tab block: {v2}"
+    );
+    assert!(
+        !WORKSPACE_COMPONENTS.contains("#files-tab { grid-column:1 / -1;"),
+        "no tab spans the narrow strip any more"
+    );
+    assert!(
+        WORKSPACE_COMPONENTS.contains(".ops-row { grid-template-columns:auto minmax(0, 1fr); }"),
+        "operation rows lose the third column below 600px"
+    );
+}
+
+/// **A DIFF CONTROL BELONGS TO A WRITE, NEVER A READ.** The Files pane's diff is offered per
+/// `files.write` row: exactly one bounded button names the write's normalized relative path and
+/// its own session, a `files.read` row gets no diff at all, and one shared pane starts closed with
+/// an empty `<pre>` so no diff content enters the semantic tree before a fetch paints it.
+#[test]
+fn the_diff_control_is_rendered_only_on_write_rows_and_starts_closed() {
+    let mut facts = facts();
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.txns = vec![txn("txn-w", "session-a", "working", AT)];
+    facts.audit = Some(vec![
+        begin(
+            1,
+            AT,
+            "files.write",
+            Some("txn-w"),
+            Some("path=./notes/today.txt"),
+        ),
+        begin(
+            2,
+            AT + 1_000,
+            "files.read",
+            Some("txn-w"),
+            Some("path=./notes/secret.txt"),
+        ),
+    ]);
+    let html = panel::page(&facts, Some("session-a"), TEST_BOOT).into_string();
+
+    // Exactly one diff button, and it names the WRITE row's normalized path and session. The
+    // read row's path must not appear on any diff control.
+    let buttons: Vec<&str> = html
+        .match_indices(r#"class="files-diff-button""#)
+        .map(|(at, _)| {
+            let open = html[..at].rfind('<').expect("the button tag opens");
+            let body_end = html[at..]
+                .find("</button>")
+                .expect("the button body closes")
+                + at
+                + "</button>".len();
+            &html[open..body_end]
+        })
+        .collect();
+    assert_eq!(
+        buttons.len(),
+        2,
+        "the write row and the Files tool each carry a diff control: {html}"
+    );
+    assert!(
+        buttons
+            .iter()
+            .any(|button| button.contains(r#"id="file-diff""#)
+                && button.contains(r#"data-path=""#)
+                || button.contains("data-path=")),
+        "the Files trigger is keyboard reachable with a bounded path: {html}"
+    );
+    let button = buttons[1];
+    assert!(
+        button.contains(r#"id="file-diff""#),
+        "the Files trigger owns the single id: {button}"
+    );
+    assert!(
+        button.contains(r#"data-path="notes/today.txt""#),
+        "the normalized relative write path: {button}"
+    );
+    assert!(
+        button.contains(r#"data-session="session-a""#),
+        "the writing row's own session: {button}"
+    );
+    assert!(
+        button.contains("Show what changed"),
+        "the readable action label: {button}"
+    );
+    assert!(
+        !html.contains(r#"data-path="notes/secret.txt""#),
+        "a read row never names a diff"
+    );
+
+    // One shared pane, closed until a successful fetch paints it; content lives only in a <pre>.
+    for needle in [
+        r#"id="file-diff-pane""#,
+        r#"id="file-diff-status""#,
+        r#"id="file-diff-close""#,
+        r#"id="file-diff-text""#,
+    ] {
+        assert!(
+            html.contains(needle),
+            "{needle} is rendered in the Files pane"
+        );
+    }
+    assert!(
+        html.contains(r#"id="file-diff-pane" class="files-diff" hidden"#),
+        "one shared pane starts closed"
+    );
+    assert!(
+        html.contains(r#"id="file-diff-status" class="files-diff-status" role="status" aria-live="polite" data-state="loading""#),
+        "the status is a polite live region that starts loading"
+    );
+    assert!(
+        html.contains(r#"id="file-diff-close" class="files-diff-close" type="button" hidden"#),
+        "close starts hidden with the pane"
+    );
+    assert!(
+        html.contains(r#"<pre id="file-diff-text" class="files-diff-text" tabindex="0" aria-label="Workspace diff text"></pre>"#),
+        "the shared pre starts empty"
+    );
+
+    // The path is HTML-escaped in the emitted attribute, never raw markup.
+    // `self::` reaches the module helper; the local `facts` binding above shadows the bare name.
+    let mut escaped_facts = self::facts();
+    escaped_facts.txns = vec![txn("txn-e", "s", "working", AT)];
+    escaped_facts.audit = Some(vec![begin(
+        3,
+        AT,
+        "files.write",
+        Some("txn-e"),
+        Some("path=./notes/a&b.txt"),
+    )]);
+    let escaped_html = panel::page(&escaped_facts, Some("s"), TEST_BOOT).into_string();
+    assert!(
+        escaped_html.contains(r#"data-path="notes/a&amp;b.txt""#),
+        "the path is HTML-escaped in data-path: {escaped_html}"
+    );
+    assert!(
+        !escaped_html.contains(r#"data-path="notes/a&b.txt""#),
+        "the raw path never reaches the attribute"
+    );
+
+    // The diff region shares the preview's bounded, wrapping no-overflow rule set, and its text
+    // box uses the same tokens so no diff line can create horizontal overflow at 390/1280/1440.
+    let bounded = rule(".files-preview, .files-diff");
+    assert!(
+        bounded.contains("min-width:0"),
+        "the diff pane joins the preview's no-overflow containment: {bounded}"
+    );
+    let diff_text = rule(".files-diff-text");
+    assert!(
+        diff_text.contains("box-sizing:border-box; display:block; min-width:0;")
+            && diff_text.contains("overflow:auto")
+            && diff_text.contains("white-space:pre-wrap; overflow-wrap:anywhere;"),
+        "diff text wraps and scrolls like preview text: {diff_text}"
+    );
+}
+
+/// **A REAL WRITE SUMMARY RENDERS THE DIFF CONTROL.** The fixtures above hand-write `path=`,
+/// which cannot catch a change in what `summarize_args` actually records. This test starts from
+/// the argument map the MCP call receives and feeds its real audit summary into the panel.
+#[test]
+fn a_real_files_write_summary_renders_the_diff_control() {
+    let args = serde_json::json!({
+        "path": "src/app.rs",
+        "content": "fn main() { println!(\"hello\"); }",
+        "encoding": "utf8",
+    });
+    let summary = crate::mcp::summarize_args("files.write", args.as_object().expect("object"))
+        .expect("a real write records its path");
+    assert_eq!(summary, "path=src/app.rs");
+
+    let mut facts = facts();
+    facts.sessions = vec![session("session-a", true, Some(AT))];
+    facts.txns = vec![txn("txn-w", "session-a", "working", AT)];
+    facts.audit = Some(vec![begin(
+        1,
+        AT,
+        "files.write",
+        Some("txn-w"),
+        Some(&summary),
+    )]);
+    let html = panel::page(&facts, Some("session-a"), TEST_BOOT).into_string();
+    assert!(
+        html.contains(r#"class="files-diff-button""#) && html.contains(r#"data-path="src/app.rs""#),
+        "the summary the audit really stores must render the write's diff button: {html}"
+    );
+}
+
+/// **A MANUAL EDIT THAT STOPS THE ADDRESS TRACKING THE SELECTED TAB IS ANNOUNCED.** The guard
+/// keeps operator input authoritative, but nothing told an assistive-technology user that the
+/// field had stopped following the selection. The hint is an empty ARIA live region described by
+/// the input and filled only while an edit is pending; it is clipped rather than displayed, so an
+/// untouched field has no decoration and no layout moves at any width.
+#[test]
+fn the_browser_address_edit_cue_is_announced_without_layout_noise() {
+    let hint_rule = rule(".browser-address-hint");
+    assert!(
+        hint_rule.contains("position:absolute")
+            && hint_rule.contains("width:1px")
+            && hint_rule.contains("clip-path:inset(50%)"),
+        "the hint takes no layout space and is clipped from sight: {hint_rule}"
+    );
+    // A clipped box is still a live region; `display:none` / `visibility:hidden` would silently
+    // remove it from the accessibility tree, so the style must never use them.
+    assert!(
+        !hint_rule.contains("display:none") && !hint_rule.contains("visibility:hidden"),
+        "the cue must stay in the accessibility tree, not be hidden from assistive technology: {hint_rule}"
+    );
+
+    let html = panel::page(&facts(), None, TEST_BOOT).into_string();
+    assert!(
+        html.contains(r#"aria-describedby="browser-address-hint""#),
+        "the Address input is described by the hint"
+    );
+    // Attributes are asserted as a set, independent of the order the renderer emits them.
+    let id_at = html
+        .find(r#"id="browser-address-hint""#)
+        .expect("the Address cue is rendered as an element with its id");
+    let open = html[..id_at]
+        .rfind('<')
+        .expect("the Address cue id belongs to an opening tag");
+    let close = html[id_at..]
+        .find('>')
+        .expect("the Address cue opening tag closes")
+        + id_at;
+    let tag = &html[open..=close];
+    for attribute in [
+        r#"id="browser-address-hint""#,
+        r#"class="browser-address-hint""#,
+        r#"aria-live="polite""#,
+    ] {
+        assert!(
+            tag.contains(attribute),
+            "the Address cue keeps {attribute} regardless of attribute order: {tag}"
+        );
+    }
+    assert!(
+        !tag.contains("hidden"),
+        "the cue must stay perceivable to assistive technology, not carry hidden: {tag}"
+    );
+    // Clipped, not removed: the opening tag is immediately followed by the closing tag and the
+    // server never renders pending-edit copy without an operator edit.
+    assert!(
+        html[close + 1..].starts_with("</span>"),
+        "the Address cue ships empty, so an untouched field is silent: {tag}"
+    );
+    assert!(
+        !html.contains("Address edited;"),
+        "the server never renders pending-edit copy without an operator edit"
+    );
+}
+
+#[test]
+fn disabled_end_work_session_uses_the_measured_disabled_pair() {
+    let end = rule("#session-end:disabled");
+    assert!(end.contains("color:var(--disabled-fg)"), "{end}");
+    assert!(end.contains("background:var(--disabled-bg)"), "{end}");
+}
+
+/// One rule by its exact opening selector, out of this surface's component sheet.
+fn rule(selector: &str) -> String {
+    let needle = format!("{selector} {{");
+    let at = WORKSPACE_COMPONENTS
+        .find(&needle)
+        .unwrap_or_else(|| panic!("the sheet styles {selector}"));
+    let open = at + needle.len() - 1;
+    let close = WORKSPACE_COMPONENTS[open..]
+        .find('}')
+        .expect("the rule closes")
+        + open;
+    WORKSPACE_COMPONENTS[at..=close].to_owned()
+}
