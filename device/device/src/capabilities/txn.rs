@@ -8,23 +8,30 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use summrise_core::txn::{Txn, TxnError};
+use summrise_core::txn::TxnError;
 #[cfg(test)]
 use summrise_core::txn::{TxnId, TxnState};
-use summrise_core::{Goal, Holder, SessionRef};
+#[cfg(test)]
+use summrise_core::Goal;
+use summrise_core::Holder;
+use summrise_core::SessionRef;
 
-use crate::capabilities::terminal::{PtyError, PtyRegistry, SessionId};
+use crate::capabilities::terminal::PtyError;
+#[cfg(test)]
+use crate::capabilities::terminal::{PtyRegistry, SessionId};
 use crate::mcp::ToolError;
 use crate::txns::TxnRegistry;
 
 mod begin;
 mod records;
+mod session;
 mod tool;
 
 use begin::begin;
 #[cfg(test)]
 use begin::AFTER_BEGIN_CHECK;
 use records::{abort, end};
+use session::{goal_now, live_session};
 
 #[cfg(test)]
 pub use tool::names;
@@ -49,36 +56,6 @@ struct CommitArgs {
 struct AbortArgs {
     txn: String,
     reason: Option<String>,
-}
-
-/// The session's goal now, so the receipt can say whether the umbrella changed under the work.
-///
-/// A session that is **gone** (closed after the transaction began) has no goal to read, and that is
-/// not the same fact as "the goal was cleared while the session lived": reporting `null` there
-/// would make a commit-after-close look like a clear. The snapshot the begin took is the honest
-/// answer — the umbrella under which the work ran — so it is returned unchanged when the session
-/// cannot answer.
-fn goal_now(terminal: &PtyRegistry, txn: &Txn) -> Option<Goal> {
-    crate::txns::goal_now(terminal, txn)
-}
-
-/// The live session a `txn.begin {session}` binds to, or the refusal that says it is not live.
-fn live_session(terminal: &PtyRegistry, session: &SessionRef) -> Result<SessionId, ToolError> {
-    let Some(id) = SessionId::parse(session.as_str()) else {
-        return Err(declined(
-            "txn.begin",
-            "unknown_session",
-            "that session id is not one this device mints",
-        ));
-    };
-    if terminal.holder_of(&id).is_none() {
-        return Err(declined(
-            "txn.begin",
-            "unknown_session",
-            "that session is unknown or has been closed",
-        ));
-    }
-    Ok(id)
 }
 
 /// A refusal with the kind the audit and the client both carry.
