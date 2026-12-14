@@ -33,7 +33,7 @@ describe("M1 mounting behind SUMMRISE_OPS_STREAM", () => {
     const viewport = container.querySelector("[data-viewport-state]") as HTMLElement;
     expect(viewport).not.toBeNull();
     expect(viewport.getAttribute("data-viewport-state")).toBe("not-wired");
-    expect(viewport.textContent).toContain("Frame channel not wired");
+    expect(viewport.textContent).toContain("No live view in this build");
     expect(container.querySelector("[data-frame-status]")).not.toBeNull();
     toggleBrowser(container);
     const takeover = container.querySelector(".ops-takeover-card") as HTMLElement;
@@ -41,7 +41,7 @@ describe("M1 mounting behind SUMMRISE_OPS_STREAM", () => {
     expect(takeover.getAttribute("data-wired")).toBe("false");
     expect((container.querySelector(".ops-takeover-btn") as HTMLButtonElement).disabled).toBe(true);
     expect(container.querySelector(".ops-interactive-receipt")).toBeNull();
-    expect(container.textContent).toContain("not wired");
+    expect(container.textContent).toContain("not available in this build");
   });
 
   it("binds the takeover card only to a real backend receipt and callback", () => {
@@ -67,6 +67,6 @@ describe("M1 mounting behind SUMMRISE_OPS_STREAM", () => {
     fireEvent.click(button);
     expect(onTakeover).toHaveBeenCalledWith({ target: browserEvent.frame_id });
     expect(container.querySelector(".ops-interactive-receipt")).toBeNull();
-    expect(container.textContent).toContain("Receipt pending · not wired");
+    expect(container.textContent).toContain("The decision has not been confirmed yet.");
   });
 });

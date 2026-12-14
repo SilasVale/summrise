@@ -58,7 +58,7 @@ export function TakeoverActions({
       {/* O13: a wire id is not a label, and a lease is a duration. Full values stay in title/data. */}
       <p className="ops-interactive-title" title={request.target}>Browser takeover · {shortId(request.target)}</p>
       <p className="ops-interactive-scope" data-lease-ms={request.lease_ms ?? 30_000}>
-        Lease {leaseText(request.lease_ms ?? 30_000)} · No re-auth · existing operator session
+        You keep control for {leaseText(request.lease_ms ?? 30_000)}; your sign-in is reused.
       </p>
       {receipt ? (
         <>
@@ -82,22 +82,22 @@ export function TakeoverActions({
           )}
           {receipt.value === "allow" && (onRelease
             ? <button type="button" className="ops-takeover-btn m1t2-release" onClick={onRelease}>Release</button>
-            : <span className="ops-takeover-note">Release not wired</span>)}
+            : <span className="ops-takeover-note">Release is not available in this build.</span>)}
         </>
       ) : (
         <>
           {(pending || startedAt !== undefined) && (
             <p className="ops-receipt-pending" data-receipt-pending="true" role="status">
-              Receipt pending · not wired
+              The decision has not been confirmed yet.
             </p>
           )}
           <div className="ops-takeover" role="group" aria-label="Takeover actions">
             <button type="button" className="ops-takeover-btn" disabled={!canTakeover}
-              title={canTakeover ? "Take over the managed browser" : "Takeover seam only · not wired"}
+              title={canTakeover ? "Take over the managed browser" : "Browser takeover is not available in this build."}
               onClick={take}>
               Take over
             </button>
-            {!canTakeover && <span className="ops-takeover-note">Takeover seam only · not wired</span>}
+            {!canTakeover && <span className="ops-takeover-note">Browser takeover is not available in this build.</span>}
           </div>
         </>
       )}

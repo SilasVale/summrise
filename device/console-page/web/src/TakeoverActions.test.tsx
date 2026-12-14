@@ -12,9 +12,9 @@ describe("TakeoverActions — real receipts only, no re-auth", () => {
     const { container } = render(<TakeoverActions request={REQUEST} />);
     const button = screen.getByRole("button", { name: "Take over" }) as HTMLButtonElement;
     expect(button).toBeDisabled();
-    expect(screen.getByText(/Takeover seam only · not wired/)).toBeInTheDocument();
+    expect(screen.getByText(/Browser takeover is not available in this build/)).toBeInTheDocument();
     expect(container.querySelector("input")).toBeNull();
-    expect(screen.getByText(/No re-auth · existing operator session/)).toBeInTheDocument();
+    expect(screen.getByText(/your sign-in is reused/)).toBeInTheDocument();
   });
 
   it("shortens the target id and the lease but keeps the full values addressable", () => {
@@ -25,7 +25,7 @@ describe("TakeoverActions — real receipts only, no re-auth", () => {
     expect(heading).toHaveAttribute("title", target);
     const scope = container.querySelector("[data-lease-ms]") as HTMLElement;
     expect(scope).toHaveAttribute("data-lease-ms", "30000");
-    expect(scope.textContent).toContain("Lease 30 s ·");
+    expect(scope.textContent).toContain("You keep control for 30 s;");
   });
 
   it("calls the seam with target, lease and a start timestamp when wired", () => {
@@ -38,7 +38,7 @@ describe("TakeoverActions — real receipts only, no re-auth", () => {
   it("shows receipt pending after a click instead of claiming control", () => {
     render(<TakeoverActions request={REQUEST} wired onTakeover={vi.fn()} nowMs={() => START} />);
     fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    expect(screen.getByText("Receipt pending · not wired")).toBeInTheDocument();
+    expect(screen.getByText("The decision has not been confirmed yet.")).toBeInTheDocument();
     expect(screen.queryByText("You control the browser")).toBeNull();
   });
 
@@ -80,6 +80,6 @@ describe("TakeoverActions — real receipts only, no re-auth", () => {
     const { container } = render(<TakeoverActions request={REQUEST} wired onTakeover={vi.fn()} pending />);
     expect(container.querySelector(".ops-interactive-receipt")).toBeNull();
     expect(container.textContent).not.toContain("audit #");
-    expect(screen.getByText("Receipt pending · not wired")).toBeInTheDocument();
+    expect(screen.getByText("The decision has not been confirmed yet.")).toBeInTheDocument();
   });
 });

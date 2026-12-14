@@ -205,7 +205,7 @@ export function OpsWorkspace({
   const decide = useCallback((requestId: string, value: OpsDecision) => {
     setSentDecisions((current) => new Set([...current, requestId]));
     setLiveMessage(
-      `${value === "allow" ? "Allowed" : value === "deny" ? "Denied" : "Cancelled"} · receipt pending${wired ? "" : " (not wired)"}`
+      `${value === "allow" ? "Allowed" : value === "deny" ? "Denied" : "Cancelled"} · the decision has not been confirmed yet`
     );
     onDecision?.(requestId, value);
   }, [onDecision, wired]);
@@ -282,7 +282,6 @@ export function OpsWorkspace({
             ) : (
               <div className="ops-unwired" data-ops-unwired="true" role="status">
                 <p>The ops stream is not connected. No event data is shown.</p>
-                <p className="ops-unwired-note">This is not a claim that the machine has no session.</p>
                 {onRetry && <button type="button" className="ops-unwired-retry" onClick={onRetry}>Retry</button>}
               </div>
             )

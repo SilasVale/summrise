@@ -98,7 +98,7 @@ describe("InteractiveCard", () => {
 
   it("draws a pending receipt as pending, never as a decision", () => {
     render(<InteractiveCard request={request} pending />);
-    expect(screen.getByRole("status")).toHaveTextContent("Receipt pending · not wired");
+    expect(screen.getByRole("status")).toHaveTextContent("The decision has not been confirmed yet.");
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 });

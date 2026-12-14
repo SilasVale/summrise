@@ -71,7 +71,7 @@ describe("flag-gated live ops workspace", () => {
     const viewport = container.querySelector("[data-viewport-state]") as HTMLElement;
     expect(viewport.getAttribute("data-viewport-state")).not.toBe("live");
     expect(container.querySelector("img")).toBeNull();
-    expect(viewport.textContent).toContain("not wired");
+    expect(viewport.textContent).toContain("No live view in this build");
   });
 
   it("opens the configured frame target and paints only a real jpeg frame", () => {

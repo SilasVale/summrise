@@ -123,7 +123,7 @@ export function BrowserViewport({
       <style data-m1t2-viewport-style>{VIEWPORT_CSS}</style>
       <h2 className="ops-artifacts-heading">Live browser viewport</h2>
       {state === "not-wired" ? (
-        <p className="m1t2-not-wired">Frame channel not wired · no live frames</p>
+        <p className="m1t2-not-wired">No live view in this build; the view refreshes on a timer.</p>
       ) : state === "no-pack" ? (
         <EmptyStateKit emptyKey="E6"
           onAction={onHowToInstall ? () => onHowToInstall("E6") : undefined} />

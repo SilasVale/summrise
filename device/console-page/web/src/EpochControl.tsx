@@ -35,51 +35,53 @@ export function EpochControl({
       : pending
         ? []
         : aggregate;
-  const hint = [
-    presence === null ? null : `A machine stays online for ${presence} after its last frame.`,
-    credential === null ? null : `An epoch credential is trusted for at most ${credential}.`
-  ]
-    .filter((part): part is string => part !== null)
-    .join(" ");
-
   if (epoch === null && controlLines.length === 0 && presence === null && credential === null) {
     return null;
   }
   return (
-    <section className="card overview-control" aria-label="Workspace control">
+    <section className="card overview-control" aria-label="Connection details">
       <header className="section-heading">
-        <h3>Workspace control</h3>
+        <h3>Connection details</h3>
       </header>
-      <dl className="facts overview-facts">
-        {epoch !== null && (
-          <div>
-            <dt>Workspace epoch</dt>
-            <dd>
-              <span>{epoch}</span>
-              {pending && <span className="chip chip-warn">pending</span>}
-            </dd>
-          </div>
-        )}
-        {controlLines.map((line) => (
-          <div key={line}>
-            <dt>Control delivery</dt>
-            <dd>{line}</dd>
-          </div>
-        ))}
-        {presence !== null && (
-          <div>
-            <dt>Presence window</dt>
-            <dd>{presence}</dd>
-          </div>
-        )}
-        {credential !== null && (
-          <div>
-            <dt>Epoch credential life</dt>
-            <dd>{credential}</dd>
-          </div>
-        )}
-      </dl>
-      {hint !== "" && <p className="hint">{hint}</p>}
+      {(pending || stuck) && (
+        <p className="hint">
+          {stuck
+            ? "The console has not delivered its latest setting to every machine. It keeps trying."
+            : "This machine has not confirmed the workspace's latest setting yet."}
+        </p>
+      )}
+      <details className="overview-control-details">
+        <summary>What the console knows</summary>
+        <dl className="facts overview-facts">
+          {epoch !== null && (
+            <div>
+              <dt>Workspace epoch</dt>
+              <dd>
+                <span>{epoch}</span>
+                {pending && <span className="chip chip-warn">pending</span>}
+              </dd>
+            </div>
+          )}
+          {controlLines.map((line) => (
+            <div key={line}>
+              <dt>Control delivery</dt>
+              <dd>{line}</dd>
+            </div>
+          ))}
+          {presence !== null && (
+            <div>
+              <dt>Presence window</dt>
+              <dd>{presence}</dd>
+            </div>
+          )}
+          {credential !== null && (
+            <div>
+              <dt>Epoch credential life</dt>
+              <dd>{credential}</dd>
+            </div>
+          )}
+        </dl>
+      </details>
     </section>
   );
 }

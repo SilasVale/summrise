@@ -33,8 +33,8 @@ export function StallHint({
       <span className="ops-banner-text">{message}</span>
       <span className="m1t2-polled-label" data-polled="true">polled, not live</span>
       {degradedReason && (
-        <span className="m1t2-degraded-chip" data-degraded-reason={degradedReason}>
-          degraded: {degradedReason}
+        <span className="m1t2-degraded-chip" data-degraded-reason={degradedReason} title={degradedReason}>
+          Live view is degraded. Refresh the view to retry.
         </span>
       )}
       {onAction && (

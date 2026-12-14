@@ -203,11 +203,11 @@ export function TypedCard({
           ) : (
             <div className="ops-takeover" data-takeover-seam="true">
               <button type="button" className="ops-takeover-btn" disabled={!takeoverWired}
-                title={takeoverWired ? "Take over the managed browser" : "Takeover not wired in M0"}
+                title={takeoverWired ? "Take over the managed browser" : "Browser takeover is not available in this build."}
                 onClick={() => onTakeover?.({ target: event.frame_id ?? event.id, lease_ms: 30_000 })}>
                 {event.takeover_state === "you-control" ? "Release" : "Take over"}
               </button>
-              {!takeoverWired && <span className="ops-takeover-note">Takeover seam only · not wired in M0</span>}
+              {!takeoverWired && <span className="ops-takeover-note">Browser takeover is not available in this build.</span>}
             </div>
           ))}
           {event.links && Object.keys(event.links).length > 0 && (

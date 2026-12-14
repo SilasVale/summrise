@@ -34,7 +34,7 @@ describe("StallHint — non-silent stalls and labelled polling fallback", () => 
 
   it("shows the degraded reason instead of a silent quality drop", () => {
     render(<StallHint state="polling" degradedReason="no-hw-encoder" />);
-    expect(screen.getByText(/degraded: no-hw-encoder/)).toBeInTheDocument();
+    expect(screen.getByText(/Live view is degraded/)).toBeInTheDocument();
   });
 
   it("renders nothing while frames are actually live", () => {

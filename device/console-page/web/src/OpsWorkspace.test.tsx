@@ -69,7 +69,7 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(onDecision).toHaveBeenCalledWith("req-1", "deny");
     expect(container.querySelector(".ops-interactive-receipt")).toBeNull();
     expect(container.textContent).not.toContain("#req-1");
-    expect(screen.getByText("Receipt pending · not wired")).toBeInTheDocument();
+    expect(screen.getByText("The decision has not been confirmed yet.")).toBeInTheDocument();
     expect(container.querySelector('[data-receipt-pending="true"]')).not.toBeNull();
   });
 

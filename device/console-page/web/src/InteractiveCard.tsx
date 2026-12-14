@@ -54,7 +54,7 @@ export function InteractiveCard({
         </p>
       ) : pending ? (
         <p className="ops-receipt-pending" data-receipt-pending="true" role="status">
-          Receipt pending · not wired
+          The decision has not been confirmed yet.
         </p>
       ) : (
         <>
