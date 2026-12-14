@@ -112,6 +112,7 @@ pub(crate) mod tests {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -314,6 +315,7 @@ pub(crate) mod tests {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 

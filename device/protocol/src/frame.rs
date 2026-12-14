@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{
     ControlStateV1, EntryCall, EntryStreamFrame, EntryStreamUp, EventsSubscribe, GrantEnvelope,
-    PeerRevocationsV1, PrincipalCredential, Subscribe, TokenScope, Unsubscribe,
+    PeerRevocationsV1, PrincipalCredential, SubkeyCertificate, Subscribe, TokenScope, Unsubscribe,
 };
 
 /// The frame a remote transport carries from a console to a device.
@@ -47,6 +47,13 @@ pub struct Frame {
     /// A signed current-epoch fact. A control-only frame carries no call and writes no answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control: Option<ControlStateV1>,
+    /// The epoch-subkey certificate the frame's signed member chains to, when a subkey signed it.
+    ///
+    /// Additive sibling carriage: absent (the root path) the frame is byte-identical to before,
+    /// and an old peer ignores the member. Present-but-broken is a refusal at the door that
+    /// reads it, never a silent root fallback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subkey: Option<SubkeyCertificate>,
     /// One call the entry door makes to the control plane over this same channel.
     ///
     /// Additive and optional: an old console ignores the member (and an old device never sends
@@ -92,6 +99,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -112,6 +120,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -132,6 +141,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -152,6 +162,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -172,6 +183,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -192,6 +204,7 @@ impl Frame {
             revocations: None,
             entry_stream: Some(frame),
             entry_stream_up: None,
+            subkey: None,
         }
     }
 }
@@ -258,6 +271,7 @@ mod tests {
         assert!(frame.entry.is_none());
         assert!(frame.revocations.is_none());
         assert!(frame.entry_stream_up.is_none());
+        assert!(frame.subkey.is_none());
 
         let text = serde_json::to_value(&frame).expect("the frame serializes");
         assert_eq!(text["entry_stream"]["kind"], "chunk");
