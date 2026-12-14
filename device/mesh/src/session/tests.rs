@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use summrise_core::mesh::PathState;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc;
@@ -20,7 +21,7 @@ use crate::frame::{self, Frame, Kind};
 use crate::hello::{Challenge, Hello};
 use crate::relay::{RelayError, RelayServer};
 use crate::rendezvous::{
-    now_ms, BrokerEndpoint, BrokerTrust, Candidate, CandidateKind, RendezvousError,
+    now_ms, BrokerEndpoint, BrokerTrust, Candidate, CandidateKind, ConnectRequest, RendezvousError,
 };
 
 mod broker_failover;
