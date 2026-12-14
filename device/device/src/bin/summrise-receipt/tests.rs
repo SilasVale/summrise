@@ -253,7 +253,7 @@ fn a_missing_file_is_refused_by_name() {
 
 #[test]
 fn run_row_mirrors_the_durable_record_shape() {
-    // `capabilities::runs::Record` (runs.rs:193-221) is the durable shape. This binary is a
+    // `capabilities::runs::Record` (runs/types.rs:133) is the durable shape. This binary is a
     // separate crate from the device runtime, so the shape is pinned here as a Record-shaped
     // JSON value and cross-checked against the struct declaration below.
     let mut shape = serde_json::json!({
@@ -315,11 +315,13 @@ fn run_row_mirrors_the_durable_record_shape() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    assert_eq!(names, expected, "RunRow must mirror runs.rs::Record");
+    assert_eq!(names, expected, "RunRow must mirror runs/types.rs::Record");
 
     // A rename or an added field in the durable struct cannot drift silently.
     let source =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/capabilities/runs.rs"))
+        fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/capabilities/runs/types.rs"),
+        )
             .expect("the durable record source is readable");
     let start = source
         .find("pub struct Record {")
