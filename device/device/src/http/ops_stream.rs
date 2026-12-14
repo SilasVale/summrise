@@ -58,12 +58,19 @@ pub(super) fn ops_frames_enabled_for(value: Option<&str>) -> bool {
     OpsStreamMode::parse(value).opens_frames()
 }
 
-/// The device-hosted console page on the loopback surface (C1/L3033): `SUMMRISE_DEVICE_CONSOLE_PAGE=1`
-/// mounts the console-page static router under `/console-app`. Literal match, like
-/// [`ops_stream_from`]: unset, empty, `0`, `off` and every other value keep the flag-off route
-/// table, so no off-path byte can change.
+/// The device-hosted console page on the loopback surface (C1/L3033, inverted by the
+/// panel-retirement S1 slice): the console-page static router under `/console-app` is mounted
+/// **by default** — unset, `1`, and every other value serve it. The only kill values are the
+/// exact strings `0` and `off` (case-insensitive, untrimmed), for one release of rollback room;
+/// anything else, including a typo'd kill value, leaves the page served and says so in the
+/// slice report rather than silently keeping the old route table. The loopback semantics do
+/// not move with the flag: the page bytes are public, and every panel API still gates on
+/// loopback peer + panel token per request.
 pub(super) fn device_console_page_enabled_for(value: Option<&str>) -> bool {
-    value == Some("1")
+    !matches!(
+        value.map(str::to_ascii_lowercase).as_deref(),
+        Some("0" | "off")
+    )
 }
 
 pub(super) fn device_console_page_enabled() -> bool {

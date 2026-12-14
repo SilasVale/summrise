@@ -56,6 +56,7 @@ mod ops_stream;
 mod page_api;
 mod panel_audit;
 mod panel_aux;
+mod panel_bootstrap;
 mod panel_browser;
 mod panel_call;
 mod panel_call_error;
@@ -88,6 +89,7 @@ use ops_stream::{
 use page_api::{authorize_page_api, page_api_binding, page_api_binding_body};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
+use panel_bootstrap::{panel_bootstrap_redeem, panel_bootstrap_ticket};
 use panel_call::{panel_call_begin, panel_not_audited, publish_panel_call};
 use panel_call_error::PanelCallError;
 use panel_facts::panel_facts;
@@ -902,6 +904,9 @@ mod tests {
     #[cfg(unix)]
     mod panel_calls {
         use super::*;
+        use crate::http::panel_bootstrap::{
+            panel_bootstrap_redeem, panel_bootstrap_ticket, BootstrapRedeemBody,
+        };
         use summrise_core::{HolderKind, MAX_OPEN_TXNS};
         use tokio::sync::{mpsc, Semaphore};
 
@@ -1007,6 +1012,9 @@ mod tests {
                     files_root: self.fixture.config.files_root.clone(),
                     port: 0,
                     panel_token: self.token.clone(),
+                    bootstrap_tickets: Arc::new(std::sync::Mutex::new(
+                        std::collections::HashMap::new(),
+                    )),
                     boot: 1,
                     audit: Arc::new(crate::mcp::Audit::new(&self.fixture.config.data)),
                     supervised: false,
@@ -1022,6 +1030,137 @@ mod tests {
                     console_auth: crate::ops_console::ConsoleAuth::default(),
                 }
             }
+        }
+
+        /// The bootstrap route is wired on the real router: loopback peer + allowlisted Host
+        /// mints through HTTP, not only through the handler directly.
+        #[tokio::test]
+        async fn bootstrap_route_mints_over_the_router_for_loopback_allowlisted_host() {
+            let fixture = RouteFixture::new("panel-bootstrap-route").await;
+            let request = Request::builder()
+                .method("GET")
+                .uri("/api/panel/bootstrap")
+                .header("host", "127.0.0.1:7737")
+                .body(Body::empty())
+                .unwrap();
+            let (status, value) = send(fixture.app.clone(), peer(request)).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["local"], Value::Bool(true));
+            assert!(value["ticket"].as_str().is_some_and(|t| !t.is_empty()));
+        }
+
+        /// S0/B5 bootstrap rejection matrix: only loopback + allowlisted Host mints, a ticket
+        /// redeems exactly once, and expired/replayed/unknown tickets are indistinguishable.
+        #[tokio::test]
+        async fn bootstrap_ticket_matrix_refuses_remote_wrong_host_missing_host_replay_and_expiry()
+        {
+            let fixture = RouteFixture::new("panel-bootstrap-s0").await;
+            let state = fixture.app_state();
+            let loopback = SocketAddr::from(([127, 0, 0, 1], 23456));
+            let remote = SocketAddr::from(([198, 51, 100, 7], 23456));
+            let host = |value: &str| {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::HOST, value.parse().unwrap());
+                headers
+            };
+            let good_host = host("127.0.0.1:7737");
+
+            // Wrong Host is refused before any ticket exists.
+            let response = panel_bootstrap_ticket(
+                State(state.clone()),
+                ConnectInfo(loopback),
+                host("evil.example:7737"),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            // A non-loopback peer is refused even with an allowlisted Host.
+            let response = panel_bootstrap_ticket(
+                State(state.clone()),
+                ConnectInfo(remote),
+                good_host.clone(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            // A missing Host fails closed.
+            let response = panel_bootstrap_ticket(
+                State(state.clone()),
+                ConnectInfo(loopback),
+                HeaderMap::new(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert!(state.bootstrap_tickets.lock().unwrap().is_empty());
+
+            // Happy path: mint over loopback + allowlisted Host.
+            let response = panel_bootstrap_ticket(
+                State(state.clone()),
+                ConnectInfo(loopback),
+                good_host.clone(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let minted: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(minted["local"], Value::Bool(true));
+            let ticket = minted["ticket"].as_str().unwrap().to_owned();
+
+            // Redeem under a wrong Host is refused and does not consume the ticket.
+            let response = panel_bootstrap_redeem(
+                State(state.clone()),
+                ConnectInfo(loopback),
+                host("evil.example:7737"),
+                Json(BootstrapRedeemBody {
+                    ticket: ticket.clone(),
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+            // Redeem once over loopback: the panel token, and only here.
+            let response = panel_bootstrap_redeem(
+                State(state.clone()),
+                ConnectInfo(loopback),
+                good_host.clone(),
+                Json(BootstrapRedeemBody {
+                    ticket: ticket.clone(),
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let redeemed: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(redeemed["panel_token"].as_str().unwrap(), fixture.token);
+
+            // Replay of the consumed ticket is refused.
+            let response = panel_bootstrap_redeem(
+                State(state.clone()),
+                ConnectInfo(loopback),
+                good_host.clone(),
+                Json(BootstrapRedeemBody { ticket }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+            // An expired ticket (inserted already past its TTL) is refused the same way.
+            state
+                .bootstrap_tickets
+                .lock()
+                .unwrap()
+                .insert("expired-ticket".to_owned(), 1);
+            let response = panel_bootstrap_redeem(
+                State(state.clone()),
+                ConnectInfo(loopback),
+                good_host,
+                Json(BootstrapRedeemBody {
+                    ticket: "expired-ticket".to_owned(),
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
         }
 
         #[tokio::test]
@@ -2469,6 +2608,9 @@ mod tests {
                     files_root: fixture.config.files_root.clone(),
                     port: 0,
                     panel_token: "test-panel-token".to_owned(),
+                    bootstrap_tickets: Arc::new(std::sync::Mutex::new(
+                        std::collections::HashMap::new(),
+                    )),
                     boot: 1,
                     audit: Arc::new(crate::mcp::Audit::new(&fixture.config.data)),
                     supervised: false,
@@ -4238,24 +4380,31 @@ mod tests {
     }
 
     #[test]
-    fn device_console_page_opens_only_on_the_literal_1() {
-        assert!(device_console_page_enabled_for(Some("1")));
+    fn device_console_page_is_on_unless_killed_by_0_or_off() {
+        // Default-on (panel-retirement S1): unset serves the page, as does `1` and every
+        // value that is not an exact kill value.
         for value in [
             None,
             Some(""),
-            Some("0"),
-            Some("off"),
+            Some("1"),
             Some("ON"),
             Some("true"),
-            Some(" 1"),
-            Some("1 "),
-            Some("10"),
+            Some("banana"),
         ] {
             assert!(
-                !device_console_page_enabled_for(value),
-                "{value:?} must keep the flag-off route table"
+                device_console_page_enabled_for(value),
+                "{value:?} must serve the device-local console page by default"
             );
         }
+        // The kill-switch is exactly `0` or `off`, case-insensitive and untrimmed.
+        for value in [Some("0"), Some("off"), Some("OFF"), Some("Off")] {
+            assert!(
+                !device_console_page_enabled_for(value),
+                "{value:?} is the kill-switch and must keep the flag-off route table"
+            );
+        }
+        assert!(device_console_page_enabled_for(Some(" 0")));
+        assert!(device_console_page_enabled_for(Some("off ")));
     }
 
     /// One oneshot GET returning status, headers and the whole body: the embedded page is larger
@@ -4287,12 +4436,12 @@ mod tests {
         Some(rest[..end].to_owned())
     }
 
-    /// **C1: THE LOOPBACK SURFACE SERVES THE CONSOLE PAGE ONLY WHEN THE FLAG IS ON.** With
-    /// `SUMMRISE_DEVICE_CONSOLE_PAGE=1` the router built in this test mounts the console-page
-    /// static router at `/console-app`: the bare prefix and `/app` answer the stamped page, the
-    /// trailing slash redirects to the bare prefix (axum's nest matches the bare prefix for the
-    /// inner `/`), and there is no `/events` (the static router owns no page source). With the
-    /// flag unset the same paths are 404 and no page is constructed.
+    /// **C1, INVERTED BY PANEL-RETIREMENT S1: THE LOOPBACK SURFACE SERVES THE CONSOLE PAGE
+    /// BY DEFAULT.** Unset (and `=1`) mounts the console-page static router at `/console-app`:
+    /// the bare prefix and `/app` answer the stamped page, the trailing slash redirects to the
+    /// bare prefix (axum's nest matches the bare prefix for the inner `/`), and there is no
+    /// `/events` (the static router owns no page source). Only the kill values `0`/`off`
+    /// construct nothing, and the panel page routes keep refusing non-loopback peers either way.
     ///
     /// The stamped value is this fixture's release version, except that the stamp is a
     /// process-wide one-time claim (`summrise-console-page`'s `PAGE_VERSION`): in a full-suite
@@ -4300,7 +4449,7 @@ mod tests {
     /// version, and a later construction is a no-op by that crate's contract. A run filtered to
     /// this test stamps exactly the fixture version asserted below.
     #[tokio::test]
-    async fn the_console_page_mounts_at_console_app_only_when_the_flag_is_on() {
+    async fn the_console_page_mounts_at_console_app_by_default_and_killed_by_0() {
         let _guard = CONSOLE_PAGE_ENV_LOCK.lock().await;
         let _env = ConsolePageEnvGuard;
 
@@ -4323,8 +4472,8 @@ mod tests {
              fixture claimed first in this process: {stamped:?}"
         );
         assert!(
-            !body.contains("summrise-panel"),
-            "the static page carries no panel token"
+            panel_meta(&body).is_none(),
+            "the static page carries no panel token meta tag"
         );
 
         let (status, _, app_body) = get_path(app_on.clone(), "/console-app/app").await;
@@ -4355,12 +4504,95 @@ mod tests {
             "the static router owns no /events stream"
         );
 
+        // S3 root flip: with the page enabled `/` serves the same stamped React page, and
+        // `/panel` still serves the panel document (the alias lives until S4).
+        let (status, _, root_body) = get_path(app_on.clone(), "/").await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "flag on: GET / serves the React page"
+        );
+        assert_eq!(
+            console_version_meta(&root_body).as_deref(),
+            Some(stamped.as_str()),
+            "the root page is the same stamped page as /console-app"
+        );
+        assert!(
+            panel_meta(&root_body).is_none(),
+            "the root React page carries no panel token meta tag"
+        );
+        let mut panel_req = get("/panel", None);
+        panel_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23456))));
+        let (status, panel_body) = send_raw(app_on.clone(), panel_req).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "flag on: GET /panel alias still serves"
+        );
+        assert!(
+            panel_body.contains("summrise-panel"),
+            "the /panel alias is still the panel document with its token meta"
+        );
+
+        // Default-on (S1) and root-flipped (S3): with the variable unset `/` and
+        // `/console-app` both serve the React page.
         std::env::remove_var("SUMMRISE_DEVICE_CONSOLE_PAGE");
+        let app_default = fixture.app();
+        let (status, _, _) = get_path(app_default.clone(), "/console-app").await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "flag unset (default): GET /console-app"
+        );
+        let (status, _, _) = get_path(app_default.clone(), "/").await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "flag unset (default): GET / is the React page"
+        );
+
+        // Non-loopback behaviour is unchanged by the flip: the panel page still refuses a
+        // remote peer even though the console page now mounts by default.
+        let remote = Request::builder()
+            .method("GET")
+            .uri("/panel")
+            .body(Body::empty())
+            .unwrap();
+        let mut remote = remote;
+        remote
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([198, 51, 100, 7], 23456))));
+        let (status, raw) = send_raw(app_default.clone(), remote).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "remote peer still refused by /panel: {raw}"
+        );
+
+        // The kill-switch: exactly `0` (or `off`) constructs nothing, and the root falls
+        // back to the panel document for the one-release rollback room (S3 semantics).
+        std::env::set_var("SUMMRISE_DEVICE_CONSOLE_PAGE", "0");
         let app_off = fixture.app();
         for path in ["/console-app", "/console-app/app"] {
             let (status, _, _) = get_path(app_off.clone(), path).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "flag off: GET {path}");
+            assert_eq!(status, StatusCode::NOT_FOUND, "kill-switch 0: GET {path}");
         }
+        let mut root_req = get("/", None);
+        root_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23456))));
+        let (status, panel_root) = send_raw(app_off.clone(), root_req).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "kill-switch 0: GET / serves the panel"
+        );
+        assert!(
+            panel_root.contains("summrise-panel"),
+            "kill-switch root is the panel document with its token meta"
+        );
     }
 
     fn authorize_body(tool: &str) -> Value {
@@ -5163,7 +5395,8 @@ mod tests {
     }
 
     async fn served_token(client: &reqwest::Client, server: &PanelServer) -> String {
-        let (status, html) = get_text(client, &server.base_url).await;
+        // The panel document is `/panel` since the S3 root flip put the React page at `/`.
+        let (status, html) = get_text(client, &format!("{}/panel", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
 
         panel_meta(&html).expect("the panel carries this boot's token in its meta tag")
@@ -5215,9 +5448,9 @@ mod tests {
         let first = PanelServer::start(fixture.app()).await;
         let second = PanelServer::start(fixture.app()).await;
 
-        let (status, html) = get_text(&client, &first.base_url).await;
+        let (status, html) = get_text(&client, &format!("{}/panel", first.base_url)).await;
         assert_eq!(status, StatusCode::OK);
-        let token = panel_meta(&html).expect("GET / carries the panel token meta tag");
+        let token = panel_meta(&html).expect("GET /panel carries the panel token meta tag");
         assert_eq!(token.len(), 64, "the token is 32 bytes as hex: {token}");
         assert!(
             token
@@ -5275,7 +5508,8 @@ mod tests {
             "the served page carries the token, not the placeholder"
         );
 
-        let (other_status, other_html) = get_text(&client, &second.base_url).await;
+        let (other_status, other_html) =
+            get_text(&client, &format!("{}/panel", second.base_url)).await;
         assert_eq!(other_status, StatusCode::OK);
         let other = panel_meta(&other_html).expect("the second server carries its own token");
         assert_ne!(token, other, "a second boot gets a second token");
@@ -5287,7 +5521,7 @@ mod tests {
         let client = client();
         let server = PanelServer::start(fixture.app()).await;
 
-        let (status, html) = get_text(&client, &server.base_url).await;
+        let (status, html) = get_text(&client, &format!("{}/panel", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
             html.contains("id=\"terminal-sessions\""),
@@ -7493,6 +7727,7 @@ mod tests {
             files_root: fixture.config.files_root.clone(),
             port: 0,
             panel_token: "test-panel-token".to_owned(),
+            bootstrap_tickets: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             boot: 1,
             audit: Arc::new(crate::mcp::Audit::new(&fixture.config.data)),
             supervised: false,
@@ -8248,7 +8483,8 @@ mod tests {
 
         // The token is only reachable on loopback: reading the same router from a remote peer gets
         // no page, because the page carries this boot's credential.
-        let mut local = get("/", None);
+        // The panel document is `/panel` since the S3 root flip put the React page at `/`.
+        let mut local = get("/panel", None);
         local.extensions_mut().insert(ConnectInfo(loopback_addr(0)));
         let response = app
             .clone()
@@ -8262,7 +8498,7 @@ mod tests {
         let html = String::from_utf8_lossy(&bytes).into_owned();
         let token = panel_meta(&html).expect("the loopback read carries the token");
 
-        let mut request = get("/", None);
+        let mut request = get("/panel", None);
         request.extensions_mut().insert(ConnectInfo(remote));
         let response = app
             .clone()
