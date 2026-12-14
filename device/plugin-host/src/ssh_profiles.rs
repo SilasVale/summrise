@@ -14,47 +14,9 @@ mod grant;
 
 pub use grant::*;
 
-fn check_prefix(prefix: &[String], executables: &BTreeSet<&String>) -> Result<(), SshProfileError> {
-    let Some(executable) = prefix.first() else {
-        return Err(SshProfileError::invalid("grants.prefixes"));
-    };
-    if !executables.contains(executable) || prefix.iter().any(|arg| !valid_remote_arg(arg)) {
-        return Err(SshProfileError::invalid("grants.prefixes"));
-    }
-    Ok(())
-}
+mod validate;
 
-fn prefixes_overlap(left: &[String], right: &[String]) -> bool {
-    left.starts_with(right) || right.starts_with(left)
-}
-
-fn valid_id(value: &str) -> bool {
-    (3..=64).contains(&value.len())
-        && value
-            .as_bytes()
-            .first()
-            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
-        })
-}
-
-fn valid_remote_arg(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control)
-}
-
-fn valid_host_key(value: &str) -> bool {
-    let Some(fingerprint) = value.strip_prefix("SHA256:") else {
-        return false;
-    };
-    if fingerprint.len() != 43 || fingerprint.ends_with('=') {
-        return false;
-    }
-    let Ok(decoded) = STANDARD_NO_PAD.decode(fingerprint) else {
-        return false;
-    };
-    decoded.len() == 32 && STANDARD_NO_PAD.encode(decoded) == fingerprint
-}
+pub(crate) use validate::*;
 
 /// The command class the host decided from the actual argv, not the plugin's claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
