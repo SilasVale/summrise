@@ -79,6 +79,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "2aab2051df1b83dff2564af7529e603576e732f20779ee0e6b6d6e20d3730170",
     why: "home first screen: the installer card moves to Access and Home's selected-machine summary is deleted - 25c96f73",
   },
+  {
+    sha: "308a5331fccd6ce182e9f7ef1efc1cf9e061bddd7a149c55e37827f06c3a7c17",
+    why: "home-first-screen on the integration after device-shell and page-slots: the installer card moved to Access, Home's selected-machine summary is deleted, and the summary's Open door is gone - integration/stage1",
+  },
 ];
 
 describe("flag-off legacy page", () => {

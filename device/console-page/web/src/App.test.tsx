@@ -2921,8 +2921,12 @@ describe("App", () => {
     mocks.tokens.mockResolvedValue([laptop]);
     await bootAndSignIn();
     selectDevice("workshop");
-    const summary = screen.getByRole("region", { name: "Selected machine" });
-    fireEvent.click(within(summary).getByRole("button", { name: "Connect a client" }));
+    // The selected-machine summary is gone (home-first-screen); Home's Connect door is the
+    // dashboard's primary action, and it is still the one that opens the credential half.
+    const door = screen.getAllByRole("button", { name: "Connect a client" })
+      .find((button) => button.classList.contains("primary"));
+    if (!door) throw new Error("Home drew no primary Connect a client");
+    fireEvent.click(door);
 
     const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
     // The door is about a client and its credential: the token half is already open, so the

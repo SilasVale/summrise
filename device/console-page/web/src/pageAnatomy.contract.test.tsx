@@ -583,7 +583,7 @@ describe("A3 -- exactly one primary action", () => {
     // TARGET: one `.primary` per state (read: disabled is allowed; empty: its action is the primary).
     // OPEN: Home draws 3 (Add a machine + two Open workspace) and Device 0 on Overview; Activity's
     // empty timeline now offers its one primary.
-    anatomyTest(dest === "machines" || dest === "access" || dest === "activity" ? "pass" : "gap", `${dest}: exactly one .primary`, async () => {
+    anatomyTest(dest === "machines" || dest === "access" || dest === "activity" || dest === "home" ? "pass" : "gap", `${dest}: exactly one .primary`, async () => {
       await openDestination(dest);
       expect(measure(dest).primaries).toHaveLength(1);
     });
