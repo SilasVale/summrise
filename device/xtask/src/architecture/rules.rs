@@ -90,7 +90,7 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
             perm("summrise-winsys"),
         ],
     ),
-    ("summrise-console-page", &[]),
+    ("summrise-console-page", &[perm_kinds("summrise-ui", &["dev"])]),
     // The Electron shell's wasm policies: leaf crates over the browser APIs, and the shell
     // policy deliberately does not link the url policy.
     ("summrise-shell-policy", &[]),
