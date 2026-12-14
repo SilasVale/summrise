@@ -56,6 +56,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
     why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
   },
+  {
+    sha: "bde6afbed0720dc810e46f5228c6acb859dabdadb1eb14a19877bf270b833414",
+    why: "fix/terminal-a11y: the phone bottom bar drops its aria-current while the drawer covers it, so one visible navigation set carries one marker - 56258070",
+  },
 ];
 
 describe("flag-off legacy page", () => {
