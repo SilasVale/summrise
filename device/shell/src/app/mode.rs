@@ -67,7 +67,7 @@ mod tests {
     /// **THERE IS ONE SUPPORTED FALLBACK, AND IT IS A WINDOW.** `--panel` selects the window-only
     /// mode and never the tray: a second tray would be a second automatic surface.
     #[test]
-    fn the_fallback_mode_is_a_window_only_panel() {
+    fn the_fallback_mode_is_a_window_only_local_page() {
         assert_eq!(
             mode_from_args(["x", "--panel"]),
             Mode::Fallback,

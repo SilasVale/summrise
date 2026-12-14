@@ -6,10 +6,10 @@
 use super::*;
 
 /// The console this process is configured to use, in words, without probing. A machine with no
-/// console is a supported deployment (the panel is the whole surface), so it says that rather than
-/// showing an empty field.
+/// console is a supported deployment (the local page is the whole surface), so it says that rather
+/// than showing an empty field.
 pub(super) fn console_label() -> String {
-    console::configured().unwrap_or_else(|| "Not configured; opens the local panel".to_owned())
+    console::configured().unwrap_or_else(|| "Not configured; opens the local page".to_owned())
 }
 
 /// A small, native About box: the product, the build, and the two addresses this shell opens.
@@ -18,9 +18,9 @@ pub(super) fn show_about() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
 
     let text = format!(
-        "Summrise {VERSION}\n\nConsole: {}\nLocal panel on this device: {}\nShell log: %LOCALAPPDATA%\\Summrise\\shell.log\n\nQuitting closes this tray and window. The device service runs separately; this process holds no credential.",
+        "Summrise {VERSION}\n\nConsole: {}\nLocal page on this device: {}\nShell log: %LOCALAPPDATA%\\Summrise\\shell.log\n\nQuitting closes this tray and window. The device service runs separately; this process holds no credential.",
         console_label(),
-        panel()
+        local_react()
     );
     let wide = |value: &str| -> Vec<u16> {
         use std::os::windows::ffi::OsStrExt;

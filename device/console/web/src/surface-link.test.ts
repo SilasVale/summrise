@@ -2,6 +2,22 @@ import { describe, expect, it } from "vitest";
 import { parseSurfaceHash, surfaceHash } from "./surface-link";
 
 describe("surface links", () => {
+  it("lands the shell tray's #updates anchor on the Machine tab", () => {
+    expect(parseSurfaceHash("#updates")).toEqual({
+      page: "device",
+      tab: "machine",
+      anchor: "updates",
+    });
+    expect(parseSurfaceHash("#updates", { machineSelected: true })).toEqual({
+      page: "device",
+      tab: "machine",
+      anchor: "updates",
+    });
+    // **THE ANCHOR IS A REQUEST, NOT AN ADDRESS.** It is consumed into page state and the writer
+    // emits the destination only, so the fragment that asked for the scroll is not left in the bar
+    // (which would make a second tray click a no-op) and a reload cannot replay it forever.
+    expect(surfaceHash(parseSurfaceHash("#updates")!)).toBe("#device/machine");
+  });
   it.each(["machines", "access"] as const)("round-trips the A3 #%s destination without a machine", (page) => {
     expect(parseSurfaceHash("#" + page, { machineSelected: false })).toEqual({ page });
     expect(parseSurfaceHash(surfaceHash({ page }), { machineSelected: true })).toEqual({ page });

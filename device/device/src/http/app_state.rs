@@ -29,6 +29,10 @@ pub(crate) struct AppState {
     /// This boot's panel token: 64 lowercase hex, minted once when the router is built. It is served
     /// only in the panel's HTML (a meta tag) and never in `/api/panel`, an error body, or a log line.
     pub(super) panel_token: String,
+    /// Single-use bootstrap tickets for the device-local React page (panel-retirement S0/B5):
+    /// ticket hex -> expiry epoch ms. Minted only to loopback + allowlisted-Host callers,
+    /// redeemed once for the panel token, never logged and never written to disk.
+    pub(super) bootstrap_tickets: Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
     /// This boot's id, minted with the router. `/activity` cursors carry it, so a page left open
     /// across a device restart cannot mistake the new process's row numbering for the old one's.
     pub(super) boot: u64,

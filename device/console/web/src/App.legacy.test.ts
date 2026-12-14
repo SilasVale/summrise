@@ -52,6 +52,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "d4231aa023d581def211b4078614a479e428fd7aec0b9aa2ae667ea13605d7ad",
     why: "Global MonitorChip mounts in the topbar and browserNotify opt-in alerts (3d2dbbc9)",
   },
+  {
+    sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
+    why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
+  },
 ];
 
 describe("flag-off legacy page", () => {

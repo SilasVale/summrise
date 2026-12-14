@@ -29,9 +29,9 @@ pub(super) fn menu_items() -> (
 ) {
     (
         MenuItem::with_id(OPEN_CONSOLE, "Open Console window", true, None),
-        MenuItem::with_id(OPEN_PANEL, "Open local panel in browser", true, None),
-        MenuItem::with_id(UPDATE_STATUS, "View updates in local panel", true, None),
-        MenuItem::with_id(COPY_PANEL, "Copy local panel address", true, None),
+        MenuItem::with_id(OPEN_PANEL, "Open local page in browser", true, None),
+        MenuItem::with_id(UPDATE_STATUS, "View updates on the local page", true, None),
+        MenuItem::with_id(COPY_PANEL, "Copy local page address", true, None),
         MenuItem::with_id(COPY_DIAGNOSTICS, "Copy shell diagnostics", true, None),
         MenuItem::with_id(ABOUT, format!("About Summrise {VERSION}"), true, None),
         MenuItem::with_id(OPEN_LOGS, "Open shell log folder", true, None),

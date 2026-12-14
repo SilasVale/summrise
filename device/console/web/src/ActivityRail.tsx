@@ -13,6 +13,8 @@ import {
   type SpineRow
 } from "./sessionSpine";
 import { LIVE_LIMIT } from "./useLiveActivity";
+import { isDeviceLocalPath } from "./deviceLocal";
+import { TxnAbort } from "./TxnAbort";
 import "./styles/activity.css";
 
 /** How far the rows may scroll before the reader is treated as reading older activity. */
@@ -73,10 +75,13 @@ function RowCard({
  */
 function GroupBlock({
   group,
-  onJump
+  onJump,
+  local = false
 }: {
   group: SpineGroup;
   onJump?: (text: string) => void;
+  /** Device-local context only: the abort endpoint is loopback + panel-token gated (TxnAbort). */
+  local?: boolean;
 }) {
   const header = groupHeader(group);
   const end = groupEnd(group);
@@ -127,6 +132,9 @@ function GroupBlock({
       ) : (
         <p className={"activity-group-foot" + (end.open ? " is-open" : "")}>{end.sentence}</p>
       )}
+      {local && group.state === "working" && group.txn !== null && (
+        <TxnAbort txnId={group.txn} enabled />
+      )}
       <div className="activity-group-record">
         <p className="evidence-label">Calls in this window</p>
         <ul className="activity-group-calls">
@@ -163,6 +171,11 @@ export type ActivityRailProps = {
   tokenNames: ReadonlyMap<string, string>;
   /** Search the active xterm's scrollback for the text a finished write carried. */
   onJump?: (text: string) => void;
+  /**
+   * Device-local context (the `/console-app` mount). Defaults to the path check; the abort
+   * control renders only here, because its endpoint is loopback + panel-token gated.
+   */
+  deviceLocal?: boolean;
 };
 
 /**
@@ -190,8 +203,12 @@ export function ActivityRail({
   state = "live",
   lagged = 0,
   tokenNames,
-  onJump
+  onJump,
+  deviceLocal
 }: ActivityRailProps) {
+  const local =
+    deviceLocal ??
+    (typeof window !== "undefined" && isDeviceLocalPath(window.location.pathname));
   const { rows, withheld } = sessionActivity(lines, running, deviceId, session, tokenNames);
   const listRef = useRef<HTMLDivElement | null>(null);
   const newestId = rows.length > 0 ? rows[0].id : null;
@@ -315,6 +332,7 @@ export function ActivityRail({
                       key={"txn:" + (entry.group.txn ?? entry.group.startedAtMs)}
                       group={entry.group}
                       onJump={onJump}
+                      local={local}
                     />
                   );
                 }

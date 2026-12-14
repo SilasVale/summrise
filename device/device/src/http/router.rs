@@ -172,6 +172,7 @@ pub(super) fn router_with_browser(
         files_root: config.files_root.clone(),
         port: config.port,
         panel_token: mint_panel_token(),
+        bootstrap_tickets: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         // This process's id, fixed for the life of the router: a transcript cursor names it so a
         // cursor from another boot cannot address rows in this boot's numbering.
         boot,
@@ -207,13 +208,11 @@ pub(super) fn router_with_browser(
         ));
 
     let app = Router::new()
-        // The device's own panel: the surface a person standing at this machine uses, and the only
-        // place this boot's panel token is served. Both the page and its snapshot refuse a
-        // non-loopback peer, so a reverse proxy in front of 127.0.0.1 cannot turn either into a
-        // remote read.
-        .route("/", get(local_panel))
-        // The same panel, rendered in Rust, one path ahead of the switch: `/` still serves
-        // `panel.html` until a later step flips it.
+        // The device's own panel page routes. The root flip (panel-retirement S3) is applied
+        // after `with_state` below: with the console page enabled (the default) `/` serves the
+        // React local page via the merged static router; only the kill-switch values keep
+        // `local_panel` at `/`. `/panel` keeps serving this document until the retirement
+        // slice (S4) removes it.
         .route("/panel", get(panel_page))
         // The operations transcript, the old Electron page moved onto the device: the first paint is
         // server-rendered from the panel's bounded audit tail, and `/api/activity` streams the rows
@@ -238,6 +237,12 @@ pub(super) fn router_with_browser(
         // writes a request file the scheduler consumes; it does not contact the mirror itself.
         .route("/api/panel/update", post(panel_update))
         .route("/api/panel", get(panel_snapshot))
+        // S0/B5 bootstrap for the device-local React page (panel-retirement design §3): a
+        // loopback + allowlisted-Host caller mints a single-use, short-TTL ticket here and
+        // redeems it once for this boot's panel token. The static page bytes carry no secret;
+        // the ticket store lives in AppState and is never logged or persisted.
+        .route("/api/panel/bootstrap", get(panel_bootstrap_ticket))
+        .route("/api/panel/bootstrap/redeem", post(panel_bootstrap_redeem))
         // The AI workspace's bounded JSON projection: loopback plus this boot's panel token.
         .route("/api/panel/workspace", get(panel_workspace_api))
         // The Operations pane's bounded read: the same session-isolated projection, narrowed to the
@@ -369,28 +374,35 @@ pub(super) fn router_with_browser(
         // The per-user helper's registration: a loopback call with the token this boot wrote to
         // `ProgramData`. It is the only route the helper may call, and it only says where to find it.
         .route("/helper", post(register_helper))
-        .merge(mcp)
-        .with_state(state);
-
-    // C1 (L3033): the device-hosted console page, behind `SUMMRISE_DEVICE_CONSOLE_PAGE=1`.
-    // The public entry door already serves this same static page at its root; on the loopback
-    // surface it is an opt-in extra under `/console-app`, stamped with this release's version
-    // exactly as the door stamps its copy. The nest's inner `/` answers the bare prefix, so the
-    // trailing slash is a redirect to it rather than a second page. With the flag off (the
-    // default) nothing here is constructed and the route table above is the whole surface,
-    // byte for byte.
+        .merge(mcp);
+    // The root route is decided here, before `with_state`: kill-switch values keep the panel
+    // document at `/` (registered in this chain's state type); the default merges the React
+    // static router at the root below.
     let app = if device_console_page_enabled() {
-        app.nest(
-            "/console-app",
-            summrise_console_page::static_router(Arc::new(summrise_console_page::StaticPage::new(
-                &config.release().version,
-                "",
-            ))),
-        )
-        .route(
-            "/console-app/",
-            get(|| async { Redirect::permanent("/console-app") }),
-        )
+        app
+    } else {
+        app.route("/", get(local_panel))
+    }
+    .with_state(state);
+
+    // C1 (L3033), inverted by panel-retirement S1 and root-flipped by S3: the device-hosted
+    // console page is on by default; `SUMMRISE_DEVICE_CONSOLE_PAGE=0` (or `off`) is the
+    // one-release kill-switch. On: the static router merges at the root (so `/` serves the
+    // React local page) and also nests at `/console-app` as the transition alias — the nest's
+    // inner `/` answers the bare prefix, so the trailing slash redirects to it. Off: nothing
+    // here is constructed, `/` serves `local_panel` again, and the route table above plus that
+    // one route is the whole surface, byte for byte.
+    let app = if device_console_page_enabled() {
+        let page = Arc::new(summrise_console_page::StaticPage::new(
+            &config.release().version,
+            "",
+        ));
+        app.merge(summrise_console_page::static_router(Arc::clone(&page)))
+            .nest("/console-app", summrise_console_page::static_router(page))
+            .route(
+                "/console-app/",
+                get(|| async { Redirect::permanent("/console-app") }),
+            )
     } else {
         app
     };
