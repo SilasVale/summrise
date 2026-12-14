@@ -149,6 +149,8 @@ const DEVICE = {
   name: 'DESKTOP-9VH92BJ',
   online: true,
   version: '0.3.42',
+  // A machine that offers services, so the picker's service chips are real targets in the gate.
+  services: ['console', 'terminal', 'files', 'web'],
   last_seen_ms: NOW,
   last_frame_ms: NOW - 12_000,
   // The local day this machine's audit fixture holds. It is filled in from `TODAY_CLIENT` below,
@@ -1333,7 +1335,9 @@ console.log(`browser-gate: page at ${base} (echo MCP, not a shell)`);
 // Chrome's shared memory to /tmp on the same IO-starved disk, and the launch then times out before
 // the browser ever answers. /dev/shm is 5.9 GiB here, so keep Chrome's own default and give a loaded
 // machine minutes, not Playwright's 30 s default, to publish its port.
-const context = await chromium.launchPersistentContext(path.join(OUT, 'profile'), { executablePath: EXECUTABLE, headless: true, colorScheme: 'light', forcedColors: 'none', reducedMotion: 'no-preference', viewport: { width: 1280, height: 900 }, ignoreDefaultArgs: ['--disable-dev-shm-usage'], timeout: 600_000 }).catch((error) => { server.close(); throw error; });
+// hasTouch makes the page a touch device: `(pointer: coarse)` is then true, which is the medium
+// the touch-target rules and the census are written for. A desktop narrowed to 390 is not a phone.
+const context = await chromium.launchPersistentContext(path.join(OUT, 'profile'), { executablePath: EXECUTABLE, headless: true, hasTouch: true, colorScheme: 'light', forcedColors: 'none', reducedMotion: 'no-preference', viewport: { width: 1280, height: 900 }, ignoreDefaultArgs: ['--disable-dev-shm-usage'], timeout: 600_000 }).catch((error) => { server.close(); throw error; });
 const page = context.pages()[0];
 // r48 AX pilot: lazy client; no CDP session exists unless CONSOLE_GATE_AX=1 and a leg snapshots.
 const ax = AX_ENABLED ? createAxClient(page, OUT, EXECUTABLE) : null;
@@ -1434,6 +1438,95 @@ async function assertReadableControls(selector, label) {
     return { controls: controls.length, bad, withinViewport: box.left >= -1 && box.right <= innerWidth + 1, width: box.width };
   });
   if (!result.controls || !result.withinViewport || result.bad.length) throw new Error(`${label}: unreachable or undersized controls in the actual A3 work plane ${JSON.stringify(result)}`);
+}
+// Touch-target census (touch-target spec §6.2). It measures the rendered DOM of one surface on
+// both axes with a coarse pointer, and it names what it found: an empty page is never coverage.
+// Floors: 44 for a normal target, 24 for the explicitly dense list (WCAG 2.5.8's minimum, with the
+// 8px neighbour gap checked), and inline prose links are exempt and counted, not silently dropped.
+// A pure-icon control (no text) must clear the floor on BOTH axes; a text control's width follows
+// its text. Named `strict` selectors are regression pins: each must be measured at least once and
+// must clear its floor. Everything else is reported so the remaining offenders stay a list.
+const TOUCH_CANDIDATES = 'button, summary, input:not([type="hidden"]), select, textarea, a[href], [role="tab"], [role="button"], [role="menuitem"], [role="link"]';
+const TOUCH_DENSE = ['.audit-disclosure', '.token-disclosure', '.runs-open', '.memory-open', '.files-name', '.files-crumb', '.timeline-more', '.audit-more', '.card-details > summary'];
+// Named-target failures are collected and thrown once at the end, so one run reports every pin
+// instead of stopping at the first one.
+const touchPinFailures = [];
+async function assertTouchTargets(rootSelector, label, opts = {}) {
+  const settings = { floor: 44, denseFloor: 24, dense: TOUCH_DENSE, strict: [], candidates: TOUCH_CANDIDATES, ...opts };
+  if (!await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches)) {
+    throw new Error(`${label}: the pointer is not coarse, so the touch rules are not in force (the context needs hasTouch)`);
+  }
+  const result = await page.locator(rootSelector).first().evaluate((root, settings) => {
+    const round = (value) => Math.round(value * 10) / 10;
+    const zoom = Number(getComputedStyle(document.documentElement).zoom) || 1;
+    const visible = (node) => node.getClientRects().length > 0
+      && node.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true })
+      && !node.closest('[hidden], [aria-hidden="true"]')
+      && getComputedStyle(node).pointerEvents !== 'none';
+    const describe = (node) => ({
+      tag: node.tagName.toLowerCase(),
+      classes: typeof node.className === 'string' ? node.className.trim().split(/\s+/).slice(0, 3).join('.') : '',
+      name: (node.getAttribute('aria-label') || node.textContent || node.tagName).replace(/\s+/g, ' ').trim().slice(0, 50)
+    });
+    // A checkbox/radio is judged by its label; nested targets are judged once, by the outermost.
+    const effective = [...root.querySelectorAll(settings.candidates)]
+      .filter(visible)
+      .map((node) => node.matches('input[type="checkbox"], input[type="radio"]') ? node.closest('label') ?? node : node);
+    const targets = [...new Set(effective)]
+      .filter((node, _index, all) => !all.some((other) => other !== node && other.contains(node)));
+    const measured = [], exempt = [], bad = [], gaps = [];
+    const seenStrict = new Set();
+    for (const target of targets) {
+      const rect = target.getBoundingClientRect();
+      const width = rect.width / zoom, height = rect.height / zoom;
+      if (width <= 0 || height <= 0) continue;
+      const strict = settings.strict.filter((selector) => target.matches(selector));
+      for (const selector of strict) seenStrict.add(selector);
+      // WCAG 2.5.8's inline exception: a link inside prose is not a target, but it is counted.
+      if (target.matches('a[href]') && !target.matches('.btn, [role="button"]') && target.closest('p, td, dd, li, th')) {
+        exempt.push(describe(target).name);
+        continue;
+      }
+      const dense = settings.dense.some((selector) => target.matches(selector));
+      const floor = dense ? settings.denseFloor : settings.floor;
+      const icon = target.textContent.trim() === '';
+      const entry = { ...describe(target), w: round(width), h: round(height), floor, dense, icon, strict };
+      measured.push(entry);
+      if (height + 0.01 < floor || (icon && width + 0.01 < floor)) bad.push(entry);
+    }
+    // Dense neighbours in one parent keep 8px between their boxes (the 2.5.8 spacing exception).
+    const denseByParent = new Map();
+    for (const target of targets) {
+      if (!settings.dense.some((selector) => target.matches(selector))) continue;
+      const parent = target.parentElement;
+      if (!parent) continue;
+      if (!denseByParent.has(parent)) denseByParent.set(parent, []);
+      denseByParent.get(parent).push(target);
+    }
+    for (const group of denseByParent.values()) {
+      const boxes = group.map((node) => node.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      for (let index = 1; index < boxes.length; index += 1) {
+        const gap = boxes[index].top - boxes[index - 1].bottom;
+        if (gap < 8 - 0.01) gaps.push({ gap: round(gap), top: round(boxes[index].top) });
+      }
+    }
+    return {
+      controls: measured.length,
+      exempt: exempt.length,
+      badCount: bad.length,
+      bad: bad.slice(0, 12),
+      gaps: gaps.slice(0, 8),
+      min: measured.reduce((low, entry) => ({ w: Math.min(low.w, entry.w), h: Math.min(low.h, entry.h) }), { w: Infinity, h: Infinity }),
+      pinned: measured.filter((entry) => entry.strict.length),
+      strictBad: bad.filter((entry) => entry.strict.length),
+      missingStrict: settings.strict.filter((selector) => !seenStrict.has(selector))
+    };
+  }, settings);
+  if (!result.controls) throw new Error(`${label}: the census measured no touch target in ${rootSelector}`);
+  console.log(`browser-gate: touch census ${label}: ${result.controls} controls, min ${result.min.w}x${result.min.h}, ${result.badCount} under floor, ${result.exempt} inline links exempt${result.badCount ? ` ${JSON.stringify(result.bad)}` : ''}${result.gaps.length ? ` dense-gap ${JSON.stringify(result.gaps)}` : ''}${result.pinned.length ? ` pinned ${JSON.stringify(result.pinned.map((entry) => ({ target: entry.strict.join(','), w: entry.w, h: entry.h })))}` : ''}`);
+  if (result.missingStrict.length) touchPinFailures.push(`${label}: named control(s) never measured: ${result.missingStrict.join(', ')}`);
+  if (result.strictBad.length) touchPinFailures.push(`${label}: named touch target under its floor: ${JSON.stringify(result.strictBad)}`);
+  return result;
 }
 async function selectConnectionSection(scope, label) {
   const tab = scope.getByRole('tablist', { name: 'Connect sections', exact: true }).getByRole('tab', { name: label, exact: true });
@@ -2920,7 +3013,7 @@ try {
         button.getBoundingClientRect().width > 0
     ).length,
     rows: document.querySelectorAll('.picker li').length,
-    opens: [...document.querySelectorAll('.picker button')].map((button) => ({
+    opens: [...document.querySelectorAll('.picker li > button')].map((button) => ({
       label: button.getAttribute('aria-label') ?? '',
       text: button.textContent?.trim() ?? ''
     })),
@@ -2929,7 +3022,7 @@ try {
       title: state.getAttribute('title') ?? '',
       visible: state.getClientRects().length > 0
     })),
-    versions: [...document.querySelectorAll('.picker .chip')].map((chip) =>
+    versions: [...document.querySelectorAll('.picker-details .chip')].map((chip) =>
       chip.textContent?.trim() ?? ''
     )
   }));
@@ -2977,6 +3070,14 @@ try {
       `the picker lists ${pickerFacts.rows} machines`
   );
   await page.screenshot({ path: path.join(OUT, '02b-device-picker.png') });
+  // The service chip is a button, not secondary decoration: its hit height is pinned here because
+  // a `min-height: 0` used to suppress the chip floor and leave a ~19px target (under WCAG 2.5.8).
+  // It is measured at 390, where the touch medium is in force, then the desktop view is restored.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await assertTouchTargets('.picker', 'Phone machine picker', { strict: ['.picker-service'] });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForTimeout(300);
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
 
@@ -6161,6 +6262,8 @@ try {
   if (machine390.firstLabel !== 'Running') {
     throw new Error(`the update card's first row at 390 was ${JSON.stringify(machine390.firstLabel)}`);
   }
+  // The Device tab strip is the workspace's main navigation: its tabs are pinned at 44 high.
+  await assertTouchTargets('main', 'Phone Device page', { strict: ['.device-tab'] });
 
   // **AT 390 THE STRIP SHOWS THE TAB THE ROUTE CHOSE, AND THE CONNECT SHEET FITS (audit-41 F2/F3).**
   // The seven labels are 447 px inside a 358 px strip, and `#device/machine` used to draw no
@@ -7779,12 +7882,20 @@ try {
         .slice(0, 4)
     };
   });
+  if (!phoneTouch.coarse) {
+    throw new Error('the phone leg is not a coarse pointer: hasTouch is off, so the touch rules are not in force');
+  }
   if (phoneTouch.under40 !== 0) {
     throw new Error(`the phone's controls are under the A3 40 px phone minimum: ${JSON.stringify(phoneTouch)}`);
   }
   step(
     `the phone's controls measure >= 40 px (${phoneTouch.targets} targets, ${phoneTouch.under40} under, coarse pointer ${phoneTouch.coarse})`
   );
+  // The census is the two-axis, 44px reading of the same surfaces: report the remaining offenders,
+  // pin the named ones. The topbar census is where the ☰ drawer door is measured.
+  await assertTouchTargets('main', 'Phone main');
+  await assertTouchTargets('.topbar', 'Phone topbar', { strict: ['.workspace-nav-toggle'] });
+  await assertTouchTargets('.mobile-tabbar', 'Phone tab bar');
 
   // **THE CARD IS THE DOOR ON THE PHONE (the twenty-ninth list, item 2).** Measured before this:
   // a fleet row was 358 x 103 px and the name link inside it 156 x 26 — 11% of the card — and
@@ -7903,7 +8014,7 @@ try {
     const summary = menu.querySelector('summary');
     const summaryLabel = summary.textContent.replace(/\s+/g, ' ').trim();
     const current = menu.querySelector('summary .machine-menu-label')?.textContent?.trim() ?? null;
-    const rows = [...menu.querySelectorAll('.machine-pop button')].map((b) => ({
+    const rows = [...menu.querySelectorAll('.machine-pop button:not(.picker-service)')].map((b) => ({
       text: b.textContent.replace(/\s+/g, ' ').trim(),
       name: b.querySelector('.machine-pop-name')?.textContent?.trim() ?? null
     }));
@@ -7924,6 +8035,8 @@ try {
     `the machine menu names ${machineMenu.current} once and lists ${machineMenu.rows.length} choices ` +
       `(${machineMenu.rows.map((row) => row.name ?? row.text).join(', ')})`
   );
+  // The topbar's machine menu is a touch surface too; its rows are reported, not pinned.
+  await assertTouchTargets('.machine-pop', 'Phone machine menu');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(200);
 
@@ -7959,6 +8072,9 @@ try {
   // catalogue, not the checklist.
   await offlineTokens.getByRole('button', { name: 'Non-destructive' }).click();
   await offlineFallback.waitFor({ timeout: 10_000 });
+  // The Connect sheet is the dialog surface: inputs, selects, the segmented scope controls and the
+  // close button are measured together; the icon-only close is pinned on both axes.
+  await assertTouchTargets('.sheet[role="dialog"]', 'Phone Connect sheet', { strict: ['.sheet-close', '.seg button'] });
   await page.screenshot({ path: path.join(OUT, '07c-offline-tokens-390.png') });
   step(
     `the offline token form covers "${OFFLINE_DEVICE.name} (${offlineState390.replace(' · ', ', ')})" ` +
@@ -8645,6 +8761,9 @@ try {
         return trigger?.getAttribute('aria-expanded') === 'true' && document.querySelector('.topbar')?.inert === true && nav?.contains(document.activeElement);
       }, null, { timeout: 10_000 });
       await collectRenderedAcceptance(`navigation-${method}-390`, 'home', 'overview', { selector: '.workspace-sidebar:not([hidden])' });
+      // The drawer is a touch surface too: its destinations and the close button are measured
+      // while it is genuinely open, not while it is translated off-screen.
+      if (method === 'Close') await assertTouchTargets('.workspace-sidebar', 'Phone navigation drawer');
       if (method === 'Close') await page.locator('.workspace-nav-close').click();
       else if (method === 'Escape') await page.keyboard.press('Escape');
       else if (method === 'backdrop') await page.locator('.workspace-nav-backdrop').click({ position: { x: 380, y: 300 } });
@@ -9410,6 +9529,9 @@ try {
   if (expectedSurfaces.some((surface) => !coveredSurfaces.has(surface))) throw new Error(`Missing A3 active surfaces: ${expectedSurfaces.filter((surface) => !coveredSurfaces.has(surface)).join(', ')}`);
   const realErrors = errors.filter((line) => !planted.includes(line));
   if (realErrors.length > 0) throw new Error('console errors: ' + realErrors.join(' ;; '));
+  if (touchPinFailures.length) {
+    throw new Error(`${touchPinFailures.length} named touch target failure(s): ${touchPinFailures.join(' || ')}`);
+  }
   console.log(
     `browser-gate: PASS — ${steps.length} steps, ${state.writes.length} bytes written, marker echoed, ` +
       `too-old cursor refused ${state.oldCursorRefusals}x, paged ${state.limitedReads} limited read(s) ` +
