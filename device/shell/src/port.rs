@@ -86,13 +86,6 @@ pub fn local_react_url() -> &'static str {
     URL.get_or_init(|| format!("http://127.0.0.1:{}/", device_port()))
 }
 
-/// `http://127.0.0.1:<port>/activity` — the device's operations transcript, the tray's
-/// "Open transcript" row. Same resolved port as [`local_react_url`].
-pub fn activity_url() -> &'static str {
-    static URL: OnceLock<String> = OnceLock::new();
-    URL.get_or_init(|| format!("http://127.0.0.1:{}/activity", device_port()))
-}
-
 /// `127.0.0.1:<port>` — where the health document and the helper registration go.
 pub fn health_addr() -> &'static str {
     static ADDR: OnceLock<String> = OnceLock::new();
@@ -117,11 +110,6 @@ mod tests {
             local_react_url()
         );
         assert_eq!(health_addr(), format!("127.0.0.1:{port}"));
-        assert!(
-            activity_url().ends_with(&format!(":{port}/activity")),
-            "{}",
-            activity_url()
-        );
     }
 }
 

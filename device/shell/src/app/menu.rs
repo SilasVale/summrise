@@ -101,9 +101,6 @@ pub(super) fn perform(
                 open_fragment(NEW_BROWSER_LINK, target, ui, profile, *zoom);
             }
         },
-        // The transcript is a device page, not a console fragment: it opens on the device's own
-        // origin like the tray's panel row, whatever the console answer was.
-        menu::Action::OpenActivity => open_url(crate::port::activity_url()),
         // The window closes and the tray stays: quitting is its own row, so closing the console
         // never leaves a machine with a running process and no visible way back.
         menu::Action::CloseWindow => close_window(ui),
@@ -216,7 +213,6 @@ mod tests {
                 menu::Action::ZoomOut => "zoom out",
                 menu::Action::ZoomReset => "reset zoom",
                 menu::Action::ToggleDevTools => "toggle devtools",
-                menu::Action::OpenActivity => "open transcript",
             };
             assert!(!label.is_empty(), "every action names a behaviour");
         }
