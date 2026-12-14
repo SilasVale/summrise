@@ -11,20 +11,14 @@
 //! guards are `pub(super)` because token creation, grant signing, the terminal stream and the
 //! MCP door ask them from the parent module.
 //!
-//! Its cuts so far: the peer door (`workspace/peer.rs`), the profile, mesh record and the shared
-//! guards and views (`workspace/core.rs`), and the P3 principals (`workspace/members.rs`). Their
-//! handlers are re-exported here, so the router keeps reading `workspace::<handler>`.
-
-use axum::extract::State;
-use axum::Json;
-use serde::Deserialize;
-
-use crate::workspace::{PolicyError, WS_DEVICE_DENIED};
-
-use super::{audit_device_id, lock, ApiError, AppState, OperatorSession};
+//! Its cuts: the peer door (`workspace/peer.rs`), the profile, mesh record and the shared guards
+//! and views (`workspace/core.rs`), the P3 principals (`workspace/members.rs`), the service ACL
+//! and shares (`workspace/services.rs`), and the device grants (`workspace/grants.rs`). Their
+//! handlers are re-exported here, so the router keeps reading `workspace::<handler>`; what is left
+//! in this file is that facade and its inline tests.
 
 #[cfg(test)]
-use super::{live_token, TokenRefusal};
+use super::{live_token, lock, TokenRefusal};
 #[cfg(test)]
 use crate::hex;
 #[cfg(test)]
@@ -38,10 +32,14 @@ pub(super) use self::core::{
     admin_principal, clear_workspace_mesh, read_workspace, read_workspace_mesh, require_operator,
     set_workspace_mesh, set_workspace_policy,
 };
-use self::core::{workspace_view, WorkspaceView, MAX_WORKSPACE_GRANTS};
 
 /// The workspace profile, mesh record and the shared guards and views: `http/workspace/core.rs`.
 mod core;
+
+pub(super) use self::grants::grant_workspace_device;
+
+/// Device grants and their wire shape: `http/workspace/grants.rs`.
+mod grants;
 
 pub(super) use self::members::{
     issue_member_join_code, join_workspace, list_members, remove_member, set_member_role,
@@ -64,61 +62,6 @@ pub(super) use self::peer::resolve_peer;
 /// The peer door (`/peer/resolve`): the caller extractor, the resolve handler and its route
 /// grant: `http/workspace/peer.rs`.
 mod peer;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct GrantDevice {
-    device_id: String,
-}
-
-/// `POST /workspace/grants`: an admin records an explicit grant for one device of this workspace.
-/// Under `strict` that grant is what admits the device; under `open` it changes nothing yet.
-pub(super) async fn grant_workspace_device(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<GrantDevice>,
-) -> Result<Json<WorkspaceView>, ApiError> {
-    let principal = admin_principal(&app, &session).await?;
-    // Strict: canonical lowercase 32-byte hex is the only form the audit may record.
-    let Some(device_id) = audit_device_id(&request.device_id) else {
-        return Err(app
-            .deny(None, ApiError::bad_request("invalid_device_id"))
-            .await);
-    };
-    // Only a device this workspace owns can be granted: a foreign id is refused with a bare wire
-    // code and no device content.
-    if let Err(error) = app.device_for(&principal, &device_id, WS_DEVICE_DENIED) {
-        return Err(app.deny(Some(&device_id), error).await);
-    }
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    if workspace.granted.len() >= MAX_WORKSPACE_GRANTS && !workspace.has_grant(&device_id) {
-        return Err(app
-            .deny(
-                Some(&device_id),
-                ApiError::bad_request("grant_limit_reached"),
-            )
-            .await);
-    }
-    match workspace
-        .grant_device(&principal, &device_id, &app.data, (app.now)(), &app.audit)
-        .await
-    {
-        Ok(_) => {
-            *lock(&app.workspace) = workspace.clone();
-            Ok(Json(workspace_view(&workspace)))
-        }
-        Err(PolicyError::NotAdmin) => Err(app
-            .deny(None, ApiError::forbidden("workspace_policy_denied"))
-            .await),
-        Err(PolicyError::Persist(source)) => {
-            eprintln!("summrise-console: the workspace grant was not persisted: {source}");
-            Err(app
-                .deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await)
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

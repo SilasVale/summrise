@@ -14,7 +14,8 @@ use summrise_protocol::ServiceName;
 use crate::workspace::{PolicyError, Principal, WorkspaceId, WS_DEVICE_DENIED};
 
 use super::super::{audit_device_id, lock, ApiError, AppState, OperatorSession};
-use super::{admin_principal, workspace_view, WorkspaceView};
+use super::admin_principal;
+use super::core::{workspace_view, WorkspaceView};
 
 /// The most service ACL rows one workspace may record.
 const MAX_WORKSPACE_SERVICE_GRANTS: usize = 64;
