@@ -15,7 +15,7 @@ use summrise_plugin_sdk::PluginSdk;
 
 #[path = "../src/mcp.rs"]
 mod mcp;
-#[path = "../src/plugin.rs"]
+#[path = "../src/plugin/mod.rs"]
 mod plugin;
 
 use mcp::handle_request;
