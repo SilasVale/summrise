@@ -19,7 +19,9 @@ mod route;
 mod tests;
 
 pub(crate) use call::*;
+#[cfg(test)]
 pub(crate) use dial::*;
 pub(crate) use door::*;
 pub(crate) use facts::*;
+#[cfg(test)]
 pub(crate) use route::*;
