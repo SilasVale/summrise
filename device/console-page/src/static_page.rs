@@ -342,12 +342,32 @@ mod tests {
     }
     /// **THE STATIC ROUTER IS THE PUBLIC PAGE AND NOTHING ELSE.** A device door mounts exactly
     /// these six paths; the live stream stays with the console's state and is not one of them.
+    /// Each path is pinned by what it serves as well as by its status, in the same registration
+    /// order `route_paths` publishes, so the serving pin and the registration pin cannot drift.
     #[tokio::test]
     async fn static_router_serves_only_the_public_page_paths() {
         let page = Arc::new(StaticPage::new("", ""));
-        for path in ["/", "/app", "/favicon.ico", "/assets/icon.png"] {
+        let html_body = page.page_html().expect("the embedded page").into_bytes();
+        for (path, content_type, expected_body) in [
+            ("/", "text/html; charset=utf-8", html_body.clone()),
+            ("/favicon.ico", "image/png", assets::ICON.to_vec()),
+            ("/assets/icon.png", "image/png", assets::ICON.to_vec()),
+            ("/assets/icon-16.png", "image/png", assets::ICON_16.to_vec()),
+            ("/assets/icon-32.png", "image/png", assets::ICON_32.to_vec()),
+            ("/app", "text/html; charset=utf-8", html_body),
+        ] {
             let response = static_request(Arc::clone(&page), path).await;
             assert_eq!(response.status(), StatusCode::OK, "{path} is the page's");
+            assert_eq!(
+                response.headers().get(header::CONTENT_TYPE).unwrap(),
+                content_type,
+                "{path} serves its own content type"
+            );
+            assert_eq!(
+                body_bytes(response).await,
+                expected_body,
+                "{path} serves its own bytes"
+            );
         }
         let response = static_request(page, "/events").await;
         assert_eq!(
