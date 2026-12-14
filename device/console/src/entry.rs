@@ -19,6 +19,9 @@
 //! refresh token; the console session token is the refresh token, so revoking it on sign-out is
 //! the same `end_session` a browser logout runs. A refusal is one closed code and nothing else.
 
+#[cfg(test)]
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
@@ -26,27 +29,40 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use summrise_protocol::principal::{AssertionEnvelope, Audience, Policy, ProofEnvelope, Role};
+#[cfg(test)]
+use summrise_protocol::{
+    EntryCall, EntryStreamFrame, EntryStreamUp, ENTRY_OP_EXCHANGE, ENTRY_OP_ROUTE_GRANT,
+};
 use summrise_protocol::{
     EntryReply, ResolveRequest, ResolveRequestV1, ServiceName, ServiceRef, UriScheme,
 };
 use tower::ServiceExt as _;
 
-use crate::assertion::{self, Caller, MintRequest};
 use crate::http::AppState;
 use crate::router::{
     issue_route_for, route, GrantRefusal, ResolveDevice, ResolveScope, RouteDecision, RouteInput,
     TargetGrantInput, PEER_ROUTE_TTL_MS,
 };
-use crate::workspace::{Principal, PrincipalId, Role as ConsoleRole};
+use crate::workspace::{PrincipalId, Role as ConsoleRole};
 use crate::{auth, hex};
 
-mod http_dispatch;
+mod bootstrap;
 
-mod stream;
+use bootstrap::{exchange, refresh};
+
+mod dispatch;
 
 mod frames;
 
-mod dispatch;
+mod http_dispatch;
+
+mod route_grant;
+
+use route_grant::route_grant;
+
+mod stream;
+
+mod verify;
 
 pub(crate) use dispatch::{
     install, EntryHandler, EntryPrincipal, EntryStreamHandler, EntryStreamSink,
@@ -57,7 +73,15 @@ pub(crate) use dispatch::{
 pub(crate) use dispatch::{
     build_handlers, handler, handler_with_route_flag, MAX_ENTRY_STREAM_IN_FLIGHT,
 };
+
 pub(crate) use stream::{stream_cursor, stream_up_receive};
+pub(crate) use verify::{verify_assertion, verify_credential};
+
+#[cfg(test)]
+mod tests_http;
+
+#[cfg(test)]
+mod tests_stream;
 
 /// What one oneshot request answered.
 struct Answer {
@@ -98,575 +122,18 @@ async fn run(
     Answer { status, body }
 }
 
-/// `auth.exchange`: redeem the operator's credential, then sign one assertion for the holder.
-async fn exchange(router: &Router, app: &AppState, body: &Value) -> EntryReply {
-    let Some(holder) = holder(body) else {
-        return EntryReply::refused("malformed");
-    };
-    let Some(credential) = body.get("credential").and_then(Value::as_object) else {
-        return EntryReply::refused("malformed");
-    };
-    if credential.len() != 1 {
-        return EntryReply::refused("malformed");
-    }
-    let request = if let Some(token) = credential.get("token") {
-        json!({ "token": token })
-    } else if let Some(code) = credential.get("code") {
-        json!({ "code": code })
-    } else {
-        return EntryReply::refused("malformed");
-    };
-    let answer = run(router, Method::POST, "/auth", None, None, Some(request)).await;
-    if answer.status != StatusCode::OK {
-        return EntryReply::refused("bad_credential");
-    }
-    let value: Value = serde_json::from_str(&answer.body).unwrap_or(Value::Null);
-    let Some(refresh) = value.get("token").and_then(Value::as_str) else {
-        return EntryReply::refused("bad_credential");
-    };
-    let expires_at_ms = value
-        .get("expires_at_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    // The session `/auth` just created names the identity to mint for; an exchange whose
-    // session cannot be found signs nothing rather than falling back to any other identity.
-    let Some((role, principal)) = identity_for_refresh(app, refresh) else {
-        return EntryReply::refused("bad_credential");
-    };
-    mint(app, &holder, refresh, expires_at_ms, role, principal)
-}
-
-/// `auth.refresh`: rotate the console session and sign a fresh assertion, or revoke it.
-async fn refresh(router: &Router, app: &AppState, body: &Value) -> EntryReply {
-    let Some(holder) = holder(body) else {
-        return EntryReply::refused("malformed");
-    };
-    let Some(presented) = body
-        .get("refresh")
-        .and_then(Value::as_str)
-        .filter(|refresh| is_hex(refresh, 64))
-    else {
-        return EntryReply::refused("malformed");
-    };
-    let revoke = body.get("revoke").and_then(Value::as_bool).unwrap_or(false);
-    let token = hex::decode_32(presented);
-    let token_hash = token.map(|token| crate::http::hash_of(&token));
-    let session = token_hash.and_then(|hash| {
-        let now = (app.now)();
-        app.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .find(|session| {
-                constant_time_eq(&hash, &session.token_hash) && now < session.expires_at_ms
-            })
-            .cloned()
-    });
-    let Some(session) = session else {
-        return EntryReply::refused("bad_refresh");
-    };
-    if revoke {
-        // An assertion, when the entry could still read one, names the operator being signed out:
-        // it is verified here for the record and never trusted for the revocation itself (the
-        // refresh hash is what ends the session).
-        if let Some(text) = body.get("assertion").and_then(Value::as_str) {
-            if let Err(code) = verify_assertion(app, text, (app.now)()) {
-                return EntryReply::refused(code);
-            }
-        }
-        // The console session is the refresh token: ending it here is the whole revocation.
-        return match end_session(app, &session.token_hash) {
-            Ok(()) => EntryReply::ok(json!({ "revoked": true })),
-            Err(_) => EntryReply::refused("revoke_failed"),
-        };
-    }
-    // One-time rotation: the new session replaces the old before the old is answered with.
-    let (next, next_token) = new_session_for(app, &session).await;
-    if let Err(error) = end_session(app, &session.token_hash) {
-        eprintln!("summrise-console: the rotated entry session could not be ended: {error}");
-    }
-    let reply = mint(
-        app,
-        &holder,
-        &hex::encode(&next_token),
-        next.expires_at_ms,
-        session.role,
-        session.principal,
-    );
-    // The router's `/logout` half is unused on a rotation; keep the parameter honest.
-    let _ = router;
-    reply
-}
-
-/// Whether a holder proof is bound to the device resolution settled on: the proof's signed
-/// target must be exactly `mcp:<resolved>`. One function for the named and the null-target
-/// asks alike - the same code, the same refusal, the same zero-issuance path - so the named
-/// form's binding stays directly testable behind [`summrise_protocol::EntryCall::validate`]'s
-/// earlier same-shaped check.
-pub(crate) fn check_proof_binding(proof_target: &str, resolved: &str) -> Result<(), &'static str> {
-    if proof_target == format!("mcp:{resolved}") {
-        Ok(())
-    } else {
-        Err("bad_proof")
-    }
-}
-
-/// `route.grant`: verify the caller's credential, resolve exactly one holder of the asked
-/// service, and sign one route to it through the router's only signer.
-///
-/// The gate order is the security argument and does not move: the assertion is verified
-/// (root signature first, then workspace/window/current-epoch, then the hash-bound holder
-/// proof and its freshness) before any field of it is believed; resolution settles the one
-/// target; only then is the proof bound to that target, the signed audience matched against
-/// it, and the asked service narrowed by the assertion's own service list. `target: null`
-/// means "resolve exactly one for me", never "all of them": the aggregate `POST /mcp/all`
-/// door is the Control plane's own fan-out and never constructs this path, and a route grant
-/// names one target and one service by shape. Every refusal is one closed code, no `route`
-/// key, no second audit row, and no field value echoed back.
-async fn route_grant(app: &AppState, caller: &str, body: &Value) -> EntryReply {
-    let now_ms = (app.now)();
-    let Some(service_text) = body
-        .get("service")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        return EntryReply::refused("malformed");
-    };
-    let Some(svc) = ServiceName::parse(&service_text).ok() else {
-        return EntryReply::refused("malformed");
-    };
-    let named_target = body
-        .get("target")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    // The shapes were closed by `validate`; a parse failure here is the same malformed answer.
-    let Ok(assertion) = body
-        .get("assertion")
-        .ok_or(())
-        .and_then(|value| AssertionEnvelope::from_value(value).map_err(|_| ()))
-    else {
-        return EntryReply::refused("malformed");
-    };
-    let Ok(proof) = body
-        .get("proof")
-        .ok_or(())
-        .and_then(|value| ProofEnvelope::from_value(value).map_err(|_| ()))
-    else {
-        return EntryReply::refused("malformed");
-    };
-
-    // Gate (iii), D1-D4: what the root signed, bound to this holder, still fresh.
-    let verified = match verify_credential(app, &assertion, &proof, now_ms) {
-        Ok(verified) => verified,
-        Err(code) => return EntryReply::refused(code),
-    };
-    let claims = &verified.assertion.assertion;
-
-    let workspace = app
-        .workspace
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let workspace_id = workspace.id;
-
-    // Gate (iv): resolve exactly one. A named target is filtered to itself before the router
-    // sees it (its proof binding is not consulted when it is not even a holder); a null
-    // target resolves over every current holder and only an exactly-one answer signs.
-    let holders = app.channels.route_service(&workspace_id, &svc);
-    let holders4: Vec<String> = match &named_target {
-        Some(target) => {
-            if holders.contains(target) {
-                vec![target.clone()]
-            } else {
-                return EntryReply::refused("not_resolved");
-            }
-        }
-        None => holders,
-    };
-    let devices: Vec<ResolveDevice> = app
-        .devices
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .list_for(&workspace_id)
-        .into_iter()
-        .map(|device| ResolveDevice {
-            id: device.id,
-            name: device.name,
-        })
-        .collect();
-    let allowed: Vec<String> = devices.iter().map(|device| device.id.clone()).collect();
-    let request = ResolveRequest::V1(ResolveRequestV1::new(ServiceRef::new(
-        UriScheme::Mcp,
-        svc.clone(),
-    )));
-    let permits = |id: &str| workspace.permits_device(id);
-    let decision = route(RouteInput {
-        request: &request,
-        scope: &ResolveScope {
-            workspace_epoch: workspace.grant_epoch,
-            // The verified credential's own epoch, never a stand-in: 0 would skip the
-            // router's stale check and the workspace value would mask a D2 miss.
-            credential_epoch: claims.grant_epoch,
-            allowed: &allowed,
-            devices: &devices,
-        },
-        holders: &holders4,
-        permits: &permits,
-        revoked: &|id: &str| app.revocations().is_revoked(id),
-    });
-    let resolved = match decision {
-        RouteDecision::Resolved(reply) => match reply.device {
-            Some(device) => device,
-            None => return EntryReply::refused("not_resolved"),
-        },
-        _ => return EntryReply::refused("not_resolved"),
-    };
-
-    // Gate (ii): both sides are trusted now - the proof verified above, the target resolved.
-    if let Err(code) = check_proof_binding(&verified.proof.proof.target, &resolved) {
-        return EntryReply::refused(code);
-    }
-
-    // Gate (iii), D5: the signed audience must name this resolution. A service audience must
-    // name the asked service exactly (stricter than the device verifier's door-prefix match),
-    // and a strict policy admits only an assertion narrowed to this one device.
-    let audience_ok = if claims.policy == Policy::Strict {
-        matches!(&claims.audience, Audience::Device(id) if id == &resolved)
-    } else {
-        match &claims.audience {
-            Audience::Workspace => true,
-            Audience::Device(id) => id == &resolved,
-            Audience::Service(name) => name == &svc,
-        }
-    };
-    if !audience_ok {
-        return EntryReply::refused("bad_proof");
-    }
-
-    // Gate (i): the asked service must be inside the assertion's narrowing list. An absent
-    // list narrows nothing on the device side, but this issuer fails closed: no list, no
-    // route - the caller asks its console for a credential that names the service.
-    let service_ok = matches!(&claims.services, Some(list) if list.contains(&svc));
-    if !service_ok {
-        return EntryReply::refused("service_denied");
-    }
-
-    // The route names where to dial: the target's own broker registration, read now. No
-    // broker view or an empty/stale answer signs nothing - exactly the peer door's rule,
-    // with this door's one closed refusal in place of its silent fallback.
-    let Some(broker) = app.mesh_broker.clone() else {
-        return EntryReply::refused("not_resolved");
-    };
-    let registered = match summrise_mesh::lookup_candidates(
-        &broker,
-        &resolved,
-        now_ms,
-        std::time::Duration::from_secs(3),
-        &app.mesh_broker_trust,
-    )
-    .await
-    {
-        Ok(registered) => registered,
-        Err(_) => return EntryReply::refused("not_resolved"),
-    };
-    let candidates: Vec<summrise_protocol::route::RouteCandidate> = registered
-        .iter()
-        .take(summrise_protocol::route::MAX_ROUTE_CANDIDATES)
-        .map(|candidate| {
-            let kind = match candidate.kind {
-                summrise_mesh::rendezvous::CandidateKind::Udp => {
-                    summrise_protocol::route::CandidateKind::Udp
-                }
-                summrise_mesh::rendezvous::CandidateKind::Tcp => {
-                    summrise_protocol::route::CandidateKind::Tcp
-                }
-            };
-            summrise_protocol::route::RouteCandidate::new(kind, &candidate.addr)
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap_or_default();
-    if candidates.is_empty() {
-        return EntryReply::refused("not_resolved");
-    }
-
-    // One-shot id from the console's one CSPRNG, exactly as the peer door mints it; never
-    // the proof's nonce, which keys replay on the holder side, not route identity.
-    let id = hex::encode(&auth::random_32()[..8]);
-    let workspace_hex = workspace_id.as_hex();
-    let issued = issue_route_for(
-        TargetGrantInput {
-            target: &resolved,
-            service: ServiceRef::new(UriScheme::Mcp, svc),
-            workspace: &workspace_hex,
-            caller,
-            grant_epoch: workspace.grant_epoch,
-            id: &id,
-            candidates: &candidates,
-            now_ms,
-            // The peer route's lifetime, by the router's one constant: 30s at issue, under
-            // the wire's 60s ceiling. The body carries no ttl and none is taken from it.
-            ttl_ms: PEER_ROUTE_TTL_MS,
-        },
-        &app.grant_key,
-    );
-    match issued {
-        Ok(envelope) => match serde_json::to_value(&envelope) {
-            Ok(route) => EntryReply::ok(json!({ "route": route })),
-            Err(_) => EntryReply::refused("wire"),
-        },
-        Err(refusal) => EntryReply::refused(match refusal {
-            GrantRefusal::NotResolved => "not_resolved",
-            GrantRefusal::WrongDoor => "wrong_door",
-            GrantRefusal::TooManyCandidates => "too_many_candidates",
-            GrantRefusal::BadTtl => "bad_ttl",
-            GrantRefusal::Wire(_) => "wire",
-        }),
-    }
-}
-
-/// The role and principal of the live session a refresh token names, if any.
-fn identity_for_refresh(app: &AppState, refresh: &str) -> Option<(ConsoleRole, PrincipalId)> {
-    let token = hex::decode_32(refresh)?;
-    let hash = crate::http::hash_of(&token);
-    let now = (app.now)();
-    app.sessions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .find(|session| constant_time_eq(&hash, &session.token_hash) && now < session.expires_at_ms)
-        .map(|session| (session.role, session.principal))
-}
-
-/// Mint one assertion for `holder` from the session's facts.
-fn mint(
-    app: &AppState,
-    holder: &str,
-    refresh: &str,
-    credential_expires_at_ms: u64,
-    role: ConsoleRole,
-    principal: PrincipalId,
-) -> EntryReply {
-    let workspace = app
-        .workspace
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let now = (app.now)();
-    let caller = Caller {
-        principal: Principal {
-            workspace: workspace.id,
-            role,
-            principal,
-        },
-        services: None,
-        allow_destructive: false,
-        device_scope: None,
-        credential_expires_at_ms: Some(credential_expires_at_ms),
-    };
-    let request = MintRequest {
-        holder: holder.to_owned(),
-        audience: "workspace".to_owned(),
-        ttl_ms: None,
-    };
-    match assertion::mint(&app.grant_key, &caller, &request, &workspace, now) {
-        Ok(minted) => {
-            let assertion = serde_json::to_string(&minted.envelope.to_value()).unwrap_or_default();
-            EntryReply::ok(json!({
-                "assertion": assertion,
-                "refresh": refresh,
-                "expires_at_ms": minted.envelope.assertion.expires_at_ms,
-                "principal_id": minted.envelope.assertion.principal,
-                "workspace": minted.envelope.assertion.workspace,
-                "role": minted.envelope.assertion.role.as_str(),
-                "epoch": minted.envelope.assertion.grant_epoch,
-            }))
-        }
-        Err(refusal) => EntryReply::refused(refusal.code()),
-    }
-}
-
-/// One new console session with the same facts as `old`.
-async fn new_session_for(app: &AppState, old: &auth::Session) -> (auth::Session, [u8; 32]) {
-    let workspace = app
-        .workspace
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .id;
-    crate::http::new_session(app, "entry", &workspace, old.role, old.principal).await
-}
-
-/// End one console session by token hash, persisting the removal first.
-fn end_session(app: &AppState, token_hash: &[u8; 32]) -> Result<(), String> {
-    crate::http::end_session(app, token_hash)
-}
-
-/// The holder key the assertion is signed for: 64 lowercase hex.
-fn holder(body: &Value) -> Option<String> {
-    body.get("holder")
-        .and_then(Value::as_str)
-        .filter(|holder| is_hex(holder, 64))
-        .map(str::to_owned)
-}
-
-fn is_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-}
-
-fn constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
-    left.iter()
-        .zip(right)
-        .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-        == 0
-}
-
-/// Verify one assertion envelope against this console's own workspace root key.
-///
-/// The holder proof is not checked here: the entry already checked it offline before forwarding,
-/// and this is an identity mapping for the handler that runs next, not an authorization decision.
-/// The root signature, the workspace and the validity window are.
-pub(crate) fn verify_assertion(
-    app: &AppState,
-    text: &str,
-    now_ms: u64,
-) -> Result<EntryPrincipal, &'static str> {
-    if text.len() > 4096 {
-        return Err("malformed");
-    }
-    let value: Value = serde_json::from_str(text).map_err(|_| "malformed")?;
-    let envelope = AssertionEnvelope::from_value(&value).map_err(|_| "malformed")?;
-    check_assertion(app, &envelope, now_ms, false)
-}
-
-/// The one root-signature / workspace / window pass both entry verifiers share.
-///
-/// `require_current_epoch` is the route door's addition: only there is an assertion whose
-/// grant epoch is not the workspace's current epoch refused whole (a lower epoch is stale, a
-/// higher one is a signed fact this console has not adopted - neither mints a route). The
-/// identity-mapping caller keeps its existing byte-for-byte answer without the epoch term.
-fn check_assertion(
-    app: &AppState,
-    envelope: &AssertionEnvelope,
-    now_ms: u64,
-    require_current_epoch: bool,
-) -> Result<EntryPrincipal, &'static str> {
-    let signature = hex::decode_64(&envelope.signature).ok_or("malformed")?;
-    app.grant_key
-        .verifying_key()
-        .verify_strict(
-            envelope.canonical_message().as_bytes(),
-            &Signature::from_bytes(&signature),
-        )
-        .map_err(|_| "bad_assertion")?;
-    let workspace = app
-        .workspace
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    if envelope.assertion.workspace != workspace.id.as_hex() {
-        return Err("workspace_mismatch");
-    }
-    let skew = summrise_core::grant::CLOCK_SKEW_MS as u64;
-    if now_ms.saturating_add(skew) < envelope.assertion.issued_at_ms {
-        return Err("not_yet_valid");
-    }
-    if now_ms.saturating_sub(skew) >= envelope.assertion.expires_at_ms {
-        return Err("expired");
-    }
-    if require_current_epoch && envelope.assertion.grant_epoch != workspace.grant_epoch {
-        return Err("bad_assertion");
-    }
-    let role = match envelope.assertion.role {
-        Role::Member => ConsoleRole::Member,
-        Role::Operator => ConsoleRole::Operator,
-        Role::Admin => ConsoleRole::Admin,
-    };
-    let principal = PrincipalId::from_hex(&envelope.assertion.principal).ok_or("malformed")?;
-    Ok(EntryPrincipal {
-        email: None,
-        role,
-        principal,
-    })
-}
-
-/// One credential the route door verified: both envelopes, kept so the gates below read the
-/// signed facts, never a re-parse.
-pub(crate) struct VerifiedCredential {
-    /// The root-signed assertion envelope (D1/D2 passed).
-    pub(crate) assertion: AssertionEnvelope,
-    /// The holder proof envelope (D3/D4 passed).
-    pub(crate) proof: ProofEnvelope,
-}
-
-/// Verify a presented credential for the route door: the root half through
-/// [`check_assertion`] (with the current-epoch term), then the holder half.
-///
-/// Order inside the holder half matters: the proof's `assertion_hash` is compared to the
-/// hash of this assertion's canonical message and root signature hex first - so a proof made
-/// for another assertion of the same holder dies here - and only then is the holder's
-/// signature over the proof checked against the holder key the assertion names. A proof
-/// older than one clock skew from now is refused with the same code. The proof's nonce is
-/// not stored (no replay ledger on this door yet) and its `request_hash` is not compared:
-/// there is no MCP request at this door to bind it to.
-fn verify_credential(
-    app: &AppState,
-    assertion: &AssertionEnvelope,
-    proof: &ProofEnvelope,
-    now_ms: u64,
-) -> Result<VerifiedCredential, &'static str> {
-    let _principal = check_assertion(app, assertion, now_ms, true)?;
-    let claims = &assertion.assertion;
-    let signed = &proof.proof;
-
-    let mut hasher = Sha256::new();
-    hasher.update(claims.canonical_message().as_bytes());
-    hasher.update(b"\n");
-    hasher.update(assertion.signature.as_bytes());
-    if signed.assertion_hash != hex::encode(&hasher.finalize()) {
-        return Err("bad_proof");
-    }
-    let holder_bytes = hex::decode_32(&claims.holder).ok_or("bad_proof")?;
-    let holder_key = VerifyingKey::from_bytes(&holder_bytes).map_err(|_| "bad_proof")?;
-    let proof_signature = hex::decode_64(&proof.signature).ok_or("bad_proof")?;
-    holder_key
-        .verify_strict(
-            signed.canonical_message().as_bytes(),
-            &Signature::from_bytes(&proof_signature),
-        )
-        .map_err(|_| "bad_proof")?;
-
-    let skew = summrise_core::grant::CLOCK_SKEW_MS as u64;
-    if signed.issued_at_ms.abs_diff(now_ms) > skew {
-        return Err("bad_proof");
-    }
-
-    Ok(VerifiedCredential {
-        assertion: assertion.clone(),
-        proof: proof.clone(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use super::http_dispatch::{entry_reply_body, http_dispatch, reply_headers};
+    use super::frames::frames_stream;
     use super::*;
     use crate::config::{Config, OpsPolicy};
-    use crate::entry::http_dispatch::{base64_encode, http_header_forwarded};
     use crate::http::Console;
-    use axum::http::HeaderMap;
-    use summrise_protocol::{
-        EntryCall, ENTRY_OP_EXCHANGE, ENTRY_OP_HTTP_REQUEST, ENTRY_OP_REFRESH,
-        ENTRY_OP_ROUTE_GRANT, MAX_ENTRY_HTTP_REPLY_BYTES,
-    };
+    use summrise_protocol::StreamKind;
 
-    pub(super) const NOW: u64 = 1_700_000_000_000;
+    pub(crate) const NOW: u64 = 1_700_000_000_000;
 
     /// A unique directory under the system temp directory, removed on drop.
-    pub(super) struct TempDir(std::path::PathBuf);
+    pub(crate) struct TempDir(std::path::PathBuf);
 
     impl TempDir {
         fn new(label: &str) -> Self {
@@ -694,12 +161,12 @@ mod tests {
     }
 
     /// A real console over a fresh data directory, with the entry listener on.
-    pub(super) fn console() -> (Console, TempDir) {
+    pub(crate) fn console() -> (Console, TempDir) {
         console_inner(None)
     }
 
     /// [`console`] with a mesh broker configured, for the route arm's candidate lookup.
-    fn console_with_broker(broker: &str) -> (Console, TempDir) {
+    pub(crate) fn console_with_broker(broker: &str) -> (Console, TempDir) {
         console_inner(Some(broker.to_owned()))
     }
 
@@ -719,6 +186,7 @@ mod tests {
         let config = Config {
             operator_token_file: token,
             grant_key_file: key,
+            subkey: None,
             data: dir.path().to_path_buf(),
             bind: "127.0.0.1".parse().unwrap(),
             port: 0,
@@ -741,7 +209,7 @@ mod tests {
     }
 
     /// A real Ed25519 point: an arbitrary hex string is not one, and the mint says so.
-    pub(super) fn holder() -> String {
+    pub(crate) fn holder() -> String {
         crate::hex::encode(
             ed25519_dalek::SigningKey::from_bytes(&[0x33; 32])
                 .verifying_key()
@@ -751,64 +219,36 @@ mod tests {
 
     /// The channel caller every entry test presents: a fixed 64-hex device id. The exchange
     /// arm never reads it; the route arm signs it as `caller`, byte for byte.
-    pub(super) fn caller_id() -> String {
+    pub(crate) fn caller_id() -> String {
         "55".repeat(32)
     }
 
-    pub(super) fn exchange_body(holder: &str, token: &str) -> Value {
+    pub(crate) fn exchange_body(holder: &str, token: &str) -> Value {
         json!({ "holder": holder, "credential": { "token": token } })
     }
 
     #[tokio::test]
-    async fn an_entry_exchange_signs_one_assertion_for_the_holder() {
+    async fn an_entry_call_is_refused_when_the_listener_is_off() {
         let (console, _dir) = console();
-        let holder = holder();
-        let handler = handler(console.router(), console.app(), true);
+        let handler = handler(console.router(), console.app(), false);
         let reply = handler(
             caller_id(),
-            EntryCall::new(ENTRY_OP_EXCHANGE, exchange_body(&holder, &"11".repeat(32))),
+            EntryCall::new(ENTRY_OP_EXCHANGE, exchange_body(&holder(), "x")),
         )
         .await;
-        assert!(reply.ok, "a valid operator token signs in: {reply:?}");
-        let assertion: Value =
-            serde_json::from_str(reply.body["assertion"].as_str().expect("assertion"))
-                .expect("json");
-        assert_eq!(assertion["assertion"]["holder"], holder);
-        assert_eq!(
-            assertion["assertion"]["workspace"],
-            console.app().workspace_id().as_hex()
-        );
-        assert_eq!(reply.body["refresh"].as_str().map(str::len), Some(64));
-        assert_eq!(
-            reply.body["expires_at_ms"],
-            assertion["assertion"]["expires_at_ms"]
-        );
-        // The assertion really verifies against this console's own root key.
-        let principal = verify_assertion(
-            &console.app(),
-            reply.body["assertion"].as_str().unwrap(),
-            NOW,
-        )
-        .expect("the console verifies what it signed");
-        assert!(matches!(
-            principal.role,
-            ConsoleRole::Admin | ConsoleRole::Operator
-        ));
+        assert_eq!(reply, EntryReply::refused("entry_not_enabled"));
     }
 
     #[tokio::test]
-    async fn a_bad_credential_is_refused_and_signs_nothing() {
+    async fn an_unknown_entry_op_is_refused_before_its_body_is_read() {
         let (console, _dir) = console();
         let handler = handler(console.router(), console.app(), true);
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_EXCHANGE,
-                exchange_body(&holder(), &"33".repeat(32)),
-            ),
-        )
-        .await;
-        assert_eq!(reply, EntryReply::refused("bad_credential"));
+        let mut call = EntryCall::new(ENTRY_OP_EXCHANGE, json!({}));
+        call.op = "auth.logout".to_owned();
+        assert_eq!(
+            handler(caller_id(), call).await,
+            EntryReply::refused("unknown_op")
+        );
     }
 
     #[tokio::test]
@@ -838,120 +278,8 @@ mod tests {
         );
     }
 
-    /// A member's verified session mints a member assertion for that member - never an
-    /// owner's. The role and principal in the assertion come from the session the refresh
-    /// token named, so no session can be widened by passing through the entry.
-    #[tokio::test]
-    async fn a_member_session_mints_a_member_assertion_never_an_owner_one() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let handler = handler(console.router(), Arc::clone(&app), true);
-        let member = PrincipalId::from_hex(&"cd".repeat(16)).expect("a principal id");
-        let (_session, token) = crate::http::new_session(
-            &app,
-            "token",
-            &app.workspace_id(),
-            ConsoleRole::Member,
-            member,
-        )
-        .await;
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_REFRESH,
-                json!({
-                    "holder": holder(),
-                    "refresh": crate::hex::encode(&token),
-                    "revoke": false,
-                }),
-            ),
-        )
-        .await;
-        assert!(reply.ok, "a live member refresh answers: {reply:?}");
-        assert_eq!(reply.body["role"], "member");
-        assert_eq!(reply.body["principal_id"], member.as_hex());
-        assert_ne!(
-            reply.body["principal_id"],
-            PrincipalId::OWNER.as_hex(),
-            "a member session must never mint an owner assertion"
-        );
-        let principal = verify_assertion(
-            &app,
-            reply.body["assertion"].as_str().expect("assertion"),
-            NOW,
-        )
-        .expect("the console verifies what it signed");
-        assert_eq!(principal.role, ConsoleRole::Member);
-        assert_eq!(principal.principal, member);
-    }
-
-    /// The exchange is the only bootstrap: a session it created can be revoked by refresh.
-    #[tokio::test]
-    async fn a_refresh_rotates_the_console_session_and_a_revoke_ends_it() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let router = console.router();
-        let handler = handler(router, Arc::clone(&app), true);
-        let holder = holder();
-        let signed_in = handler(
-            caller_id(),
-            EntryCall::new(ENTRY_OP_EXCHANGE, exchange_body(&holder, &"11".repeat(32))),
-        )
-        .await;
-        assert!(signed_in.ok);
-        let refresh = signed_in.body["refresh"].as_str().unwrap().to_owned();
-        let rotated = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_REFRESH,
-                json!({ "holder": holder, "refresh": refresh, "revoke": false }),
-            ),
-        )
-        .await;
-        assert!(rotated.ok, "a live refresh rotates: {rotated:?}");
-        assert_ne!(rotated.body["refresh"], refresh, "one-time rotation");
-        let revoked = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_REFRESH,
-                json!({ "holder": holder, "refresh": rotated.body["refresh"], "revoke": true }),
-            ),
-        )
-        .await;
-        assert_eq!(revoked, EntryReply::ok(json!({ "revoked": true })));
-        let after = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_REFRESH,
-                json!({ "holder": holder, "refresh": rotated.body["refresh"], "revoke": false }),
-            ),
-        )
-        .await;
-        assert_eq!(after, EntryReply::refused("bad_refresh"));
-    }
-
-    // --- C3-4 S2 RED tests (cont-c34-s2) -------------------------------------
-    // These pin only the contract the merged S1 wire format and the golden
-    // fixture decide: dispatch through the real router under the verified
-    // assertion, the `entry.reply.v1` reply shape, the closed refusal codes
-    // `verify_assertion` already returns, and undecodable `body_b64`.
-    // The remaining rulings (route classification, header allowlists, the single
-    // audit row, truncation) are pinned by the tests further below.
-
-    /// One inner `entry.request.v1` body, field-for-field as S1 validates it.
-    fn http_body(assertion: &str, body_b64: Option<&str>) -> Value {
-        http_call(
-            assertion,
-            "GET",
-            "fleet.list",
-            "/fleet",
-            body_b64,
-            "0123456789abcdef0123456789abcdef",
-        )
-    }
-
     /// One inner `entry.request.v1` body with the request line spelled out.
-    pub(super) fn http_call(
+    pub(crate) fn http_call(
         assertion: &str,
         method: &str,
         route: &str,
@@ -974,7 +302,7 @@ mod tests {
     }
 
     /// A real assertion minted the way the entry mints one: by exchange.
-    pub(super) async fn minted_assertion(handler: &EntryHandler) -> String {
+    pub(crate) async fn minted_assertion(handler: &EntryHandler) -> String {
         let reply = handler(
             caller_id(),
             EntryCall::new(
@@ -990,1253 +318,212 @@ mod tests {
             .to_owned()
     }
 
-    #[tokio::test]
-    async fn an_http_entry_request_is_dispatched_through_the_router_with_the_verified_assertion() {
-        let (console, _dir) = console();
-        let handler = handler(console.router(), console.app(), true);
-        let assertion = minted_assertion(&handler).await;
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(
-                summrise_protocol::ENTRY_OP_HTTP_REQUEST,
-                http_body(&assertion, None),
-            ),
+    pub(crate) fn stream_body(assertion: &str, route: &str, path: &str, request_id: &str) -> Value {
+        http_call(assertion, "GET", route, path, None, request_id)
+    }
+
+    pub(crate) fn collecting_sink() -> (
+        EntryStreamSink,
+        Arc<std::sync::Mutex<Vec<EntryStreamFrame>>>,
+    ) {
+        let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let held = Arc::clone(&frames);
+        (
+            Arc::new(move |frame| {
+                let held = Arc::clone(&held);
+                Box::pin(async move {
+                    held.lock().unwrap().push(frame);
+                    true
+                })
+            }),
+            frames,
         )
-        .await;
-        assert!(
-            reply.ok,
-            "a valid http entry request is answered: {reply:?}"
+    }
+
+    pub(crate) fn stream_handlers(
+        router: Router,
+        app: &AppState,
+    ) -> (EntryStreamHandler, EntryStreamUpHandler) {
+        let built = build_handlers(router, Arc::clone(app), true, false);
+        (built.stream, built.stream_up)
+    }
+
+    /// The frame discipline a stream sink observes, asserted from the frames alone: every sent
+    /// frame is one the protocol's own `validate()` accepts, `seq` is dense from 0, and exactly
+    /// one terminal frame (`end` or `error`) closes the stream as its last frame - an `error`
+    /// terminal is never followed by an `end`.
+    pub(crate) fn assert_stream_frame_discipline(frames: &[EntryStreamFrame]) {
+        assert!(!frames.is_empty(), "a stream sends at least one frame");
+        for (index, frame) in frames.iter().enumerate() {
+            assert!(
+                frame.validate().is_ok(),
+                "frame {index} passes EntryStreamFrame::validate(): {frame:?}"
+            );
+            assert_eq!(
+                frame.seq, index as u64,
+                "seq is dense from 0 (frame {index}): {frames:?}"
+            );
+        }
+        let terminals: Vec<usize> = frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.kind != StreamKind::Chunk)
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(terminals.len(), 1, "exactly one terminal frame: {frames:?}");
+        assert_eq!(
+            terminals[0],
+            frames.len() - 1,
+            "nothing is sent after the terminal: {frames:?}"
         );
-        assert_eq!(reply.body["schema"], "entry.reply.v1");
-        assert_eq!(reply.body["status"], 200);
-        assert_eq!(reply.body["truncated"], false);
-        let content_type = reply.body["headers"]["content-type"]
-            .as_str()
-            .expect("the fixture reply carries content-type");
-        assert!(
-            content_type.contains("application/json"),
-            "fleet.list answers JSON: {content_type}"
-        );
-        // An empty fleet answers `[]`, whose padded base64 is `W10=`.
-        assert_eq!(reply.body["body_b64"], "W10=");
+        if frames[terminals[0]].kind == StreamKind::Error {
+            assert!(
+                !frames.iter().any(|frame| frame.kind == StreamKind::End),
+                "an error terminal is never followed by an end: {frames:?}"
+            );
+        }
+    }
+
+    // --- S2: the `/ops/frames` stream half reads the frame hub ---
+
+    /// One `stream.request` body for the WS-only frames route, with its `?target=` query.
+    fn frames_body(assertion: &str, query: Option<&str>, request_id: &str) -> Value {
+        let mut body = stream_body(assertion, "ops.frames", "/ops/frames", request_id);
+        body["query"] = match query {
+            Some(query) => json!(query),
+            None => Value::Null,
+        };
+        body
+    }
+
+    /// The JSON one stream chunk carried, decoded from its base64 body.
+    fn chunk_json(frame: &EntryStreamFrame) -> Value {
+        let bytes = crate::captures::decode_base64(
+            frame.body_b64.as_deref().expect("a chunk carries a body"),
+        )
+        .expect("the chunk body is base64");
+        serde_json::from_slice(&bytes).expect("the chunk body is JSON")
     }
 
     #[tokio::test]
-    async fn an_http_entry_request_with_a_forged_assertion_is_refused_and_signs_nothing() {
-        let (console, _dir) = console();
-        let handler = handler(console.router(), console.app(), true);
-        let assertion = minted_assertion(&handler).await;
-        let mut forged: Value = serde_json::from_str(&assertion).expect("an envelope");
-        let signature = forged["signature"]
-            .as_str()
-            .expect("a signature")
-            .to_owned();
-        let (first, rest) = signature.split_at(1);
-        let flipped = format!("{}{rest}", if first == "0" { "1" } else { "0" });
-        forged["signature"] = Value::String(flipped);
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(
-                summrise_protocol::ENTRY_OP_HTTP_REQUEST,
-                http_body(&forged.to_string(), None),
-            ),
-        )
-        .await;
-        assert_eq!(reply, EntryReply::refused("bad_assertion"));
-    }
-
-    #[tokio::test]
-    async fn an_http_entry_request_with_undecodable_body_b64_is_malformed() {
-        let (console, _dir) = console();
-        let handler = handler(console.router(), console.app(), true);
-        let assertion = minted_assertion(&handler).await;
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(
-                summrise_protocol::ENTRY_OP_HTTP_REQUEST,
-                http_body(&assertion, Some("!!not-base64!!")),
-            ),
-        )
-        .await;
-        assert_eq!(reply, EntryReply::refused("malformed"));
-    }
-
-    // --- C3-4 S2 refusal-path tests (lead rulings Q1/Q2/Q3/Q4/Q5/Q6) -----------
-
-    /// Q1: the claimed route must be the route this console itself classifies for the
-    /// method+path - a well-formed claim naming a different route is refused, and the
-    /// C3-3 browser-auth flow is not on the http forwardable face at all.
-    #[tokio::test]
-    async fn an_http_request_whose_claimed_route_disagrees_with_the_path_is_refused() {
-        let (console, _dir) = console();
-        let handler = handler(console.router(), console.app(), true);
-        let assertion = minted_assertion(&handler).await;
-        // `/tokens` classifies as tokens.list, whatever the claim says.
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_HTTP_REQUEST,
-                http_call(
-                    &assertion,
-                    "GET",
-                    "fleet.list",
-                    "/tokens",
-                    None,
-                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                ),
-            ),
-        )
-        .await;
-        assert_eq!(reply, EntryReply::refused("route_mismatch"));
-        // `auth.login` is a bootstrap operation, never an http forward.
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_HTTP_REQUEST,
-                http_call(
-                    &assertion,
-                    "POST",
-                    "auth.login",
-                    "/auth",
-                    None,
-                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                ),
-            ),
-        )
-        .await;
-        assert_eq!(reply, EntryReply::refused("route_mismatch"));
-    }
-
-    /// R8 (N9): `activity.shot` is on the forwardable closed set, so its claim reaches the
-    /// router and its PNG comes back whole; the C3_6 streaming rows are not forwardable through
-    /// `http.request`, so impersonating them is still a mismatch.
-    #[tokio::test]
-    async fn an_activity_shot_http_request_is_forwarded_and_streaming_rows_are_not() {
+    async fn frames_stream_relays_hub_messages_and_ends_after_e6() {
         let (console, _dir) = console();
         let app = console.app();
-        let handler = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&handler).await;
-        // A scripted inner router: the real shot handler reads the capture store, so the
-        // dispatch seam is proven with the same path answering a known PNG.
-        let png = b"\x89PNG\r\n\x1a\nscripted-inner";
-        let scripted = Router::new().route(
-            "/activity/shot/:device/:id",
-            axum::routing::get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "image/png")],
-                    axum::body::Bytes::from_static(png),
-                )
+        let minted = handler(console.router(), Arc::clone(&app), true);
+        let assertion = minted_assertion(&minted).await;
+        let registry = app.ops_frames_registry().clone();
+        registry.install_test_feed("t1");
+        let (stream_handler, _up) = stream_handlers(console.router(), &app);
+        let (sink, frames) = collecting_sink();
+        let task = tokio::spawn(stream_handler(
+            caller_id(),
+            EntryCall::new(
+                summrise_protocol::ENTRY_OP_STREAM_REQUEST,
+                frames_body(
+                    &assertion,
+                    Some("target=t1"),
+                    "77777777777777777777777777777777",
+                ),
+            ),
+            sink,
+        ));
+        // The handler takes its subscription asynchronously: a broadcast with no receiver
+        // drops a message, so a publish waits for the viewer count it creates.
+        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
+        while registry.counts().viewers != 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the frame subscription is taken"
+            );
+            tokio::task::yield_now().await;
+        }
+        registry.publish_test("t1", json!({ "frame": { "frame_id": "dev:1:7" } }));
+        registry.publish_test("t1", json!({ "gap": { "reason": "relay_rejected" } }));
+        registry.publish_test(
+            "t1",
+            json!({
+                "empty_state": { "code": "E6-no-managed-chrome", "key": "E6" },
+                "transport": "none",
+                "label": "no managed Chrome pack",
             }),
         );
-        let request_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-        let (reply, actor) = http_dispatch(
-            &scripted,
-            &app,
-            &http_call(
-                &assertion,
-                "GET",
-                "activity.shot",
-                "/activity/shot/dev1/id1",
-                None,
-                request_id,
-            ),
-        )
-        .await;
-        assert!(reply.ok, "the shot row forwards: {reply:?}");
-        assert_eq!(reply.body["schema"], "entry.reply.v1");
-        assert_eq!(reply.body["status"], 200);
-        assert_eq!(reply.body["truncated"], false);
-        assert_eq!(reply.body["headers"]["content-type"], "image/png");
-        assert!(actor.is_some(), "the assertion verified");
-        let delivered =
-            crate::captures::decode_base64(reply.body["body_b64"].as_str().expect("body_b64"))
-                .expect("the scripted PNG decodes");
-        assert_eq!(delivered, png);
-
-        for route in ["terminal.stream", "events.stream", "ops.frames"] {
-            let (reply, _) = http_dispatch(
-                &scripted,
-                &app,
-                &http_call(
-                    &assertion,
-                    "GET",
-                    route,
-                    "/activity/shot/dev1/id1",
-                    None,
-                    request_id,
-                ),
-            )
-            .await;
-            assert_eq!(reply, EntryReply::refused("route_mismatch"), "{route}");
-        }
-    }
-
-    /// Q2: set-cookie (and authorization, and any non-allowlisted header) never crosses
-    /// in a reply; allowlisted headers do. Dropping a header is not a refusal.
-    #[test]
-    fn reply_headers_carry_the_allowlist_and_drop_set_cookie() {
-        let mut headers = HeaderMap::new();
-        headers.insert("content-type", "application/json".parse().unwrap());
-        headers.insert("etag", "\"v1\"".parse().unwrap());
-        headers.insert("location", "/next".parse().unwrap());
-        headers.insert("set-cookie", "session=d0notforward".parse().unwrap());
-        headers.insert("authorization", "Bearer d0notforward".parse().unwrap());
-        headers.insert("x-custom", "d0notforward".parse().unwrap());
-        let filtered = reply_headers(&headers);
-        assert_eq!(filtered["content-type"], "application/json");
-        assert_eq!(filtered["etag"], "\"v1\"");
-        assert_eq!(filtered["location"], "/next");
-        for dropped in ["set-cookie", "authorization", "x-custom"] {
-            assert!(
-                !filtered.contains_key(dropped),
-                "{dropped} must not cross in a reply"
-            );
-        }
-    }
-
-    /// Q4: credential-carrying and proxy-claiming inner headers are stripped before
-    /// forwarding; an ordinary header is not.
-    #[test]
-    fn http_header_forwarding_strips_credential_and_proxy_headers() {
-        for stripped in [
-            "authorization",
-            "cookie",
-            "host",
-            "content-length",
-            "cf-access-jwt-assertion",
-            "x-forwarded-user",
-            "x-forwarded-for",
-        ] {
-            assert!(!http_header_forwarded(stripped), "{stripped} is stripped");
-        }
-        assert!(http_header_forwarded("accept"));
-        assert!(http_header_forwarded("content-type"));
-    }
-
-    /// Q6: an over-cap body is cut until the serialized reply fits the cap, with the
-    /// status and headers kept and `truncated` set.
-    #[test]
-    fn entry_reply_body_truncates_to_the_serialized_cap() {
-        let raw = vec![b'x'; MAX_ENTRY_HTTP_REPLY_BYTES];
-        let body = entry_reply_body(200, serde_json::Map::new(), raw, false);
-        assert_eq!(body["schema"], "entry.reply.v1");
-        assert_eq!(body["status"], 200);
-        assert_eq!(body["truncated"], true);
-        let serialized = serde_json::to_vec(&body).expect("serializes");
-        assert!(
-            serialized.len() <= MAX_ENTRY_HTTP_REPLY_BYTES,
-            "the reply fits the cap: {}",
-            serialized.len()
+        let outcome = tokio::time::timeout(tokio::time::Duration::from_secs(5), task)
+            .await
+            .expect("E6 ends the stream")
+            .expect("the stream task joins");
+        assert_eq!(outcome, None, "an opened stream sends no unary reply");
+        let frames = frames.lock().unwrap();
+        assert_stream_frame_discipline(&frames);
+        assert_eq!(
+            frames.len(),
+            4,
+            "two hub messages, E6 and one end: {frames:?}"
+        );
+        assert_eq!(chunk_json(&frames[0])["frame"]["frame_id"], "dev:1:7");
+        assert_eq!(chunk_json(&frames[1])["gap"]["reason"], "relay_rejected");
+        assert_eq!(
+            chunk_json(&frames[2])["empty_state"]["key"],
+            "E6",
+            "E6 is relayed verbatim"
+        );
+        assert_eq!(frames[3].kind, StreamKind::End);
+        assert_eq!(
+            registry.counts().viewers,
+            0,
+            "the subscription is released with the body"
         );
     }
 
-    /// Q3: each http dispatch - answered or refused at the entry layer - writes exactly
-    /// one `entry_route` audit row, joined by the request id, naming the entry device,
-    /// carrying the verified principal as actor and the router status or refusal code.
     #[tokio::test]
-    async fn http_dispatch_writes_one_entry_route_row_per_call() {
+    async fn frames_stream_refuses_when_the_hub_is_full() {
         let (console, _dir) = console();
         let app = console.app();
-        let handler = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&handler).await;
-        let principal =
-            verify_assertion(&app, &assertion, NOW).expect("the minted assertion verifies");
-        let answered = handler(
+        let minted = handler(console.router(), Arc::clone(&app), true);
+        let assertion = minted_assertion(&minted).await;
+        let registry = app.ops_frames_registry().clone();
+        registry.install_test_feed("t1");
+        let held = registry.fill_test_viewers(&app, "t1");
+        let (stream_handler, _up) = stream_handlers(console.router(), &app);
+        let (sink, frames) = collecting_sink();
+        let refused = stream_handler(
             caller_id(),
             EntryCall::new(
-                ENTRY_OP_HTTP_REQUEST,
-                http_call(
+                summrise_protocol::ENTRY_OP_STREAM_REQUEST,
+                frames_body(
                     &assertion,
-                    "GET",
-                    "fleet.list",
-                    "/fleet",
-                    None,
-                    "cccccccccccccccccccccccccccccccc",
+                    Some("target=t1"),
+                    "88888888888888888888888888888888",
                 ),
             ),
+            sink,
         )
         .await;
-        assert!(answered.ok, "the answered call: {answered:?}");
-        let refused = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_HTTP_REQUEST,
-                http_call(
-                    &assertion,
-                    "GET",
-                    "fleet.list",
-                    "/tokens",
-                    None,
-                    "dddddddddddddddddddddddddddddddd",
-                ),
-            ),
-        )
-        .await;
-        assert_eq!(refused, EntryReply::refused("route_mismatch"));
-        // A body `validate` refuses before the arm runs is a refusal too: one row,
-        // the closed code, and no actor - nothing was verified.
-        let malformed = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_HTTP_REQUEST,
-                http_call(
-                    &assertion,
-                    "GET",
-                    "",
-                    "/fleet",
-                    None,
-                    "ffffffffffffffffffffffffffffffff",
-                ),
-            ),
-        )
-        .await;
-        assert_eq!(malformed, EntryReply::refused("malformed"));
-
-        let rows = app.audit.newest_blocking(100);
-        let entry_rows: Vec<&Value> = rows
-            .iter()
-            .filter(|row| row["kind"] == "entry_route")
-            .collect();
-        assert_eq!(
-            entry_rows.len(),
-            3,
-            "one row per dispatch, refusals included: {entry_rows:?}"
-        );
-        let answered_row = entry_rows
-            .iter()
-            .find(|row| row["trace"] == "cccccccccccccccccccccccccccccccc")
-            .expect("the answered call's row");
-        assert_eq!(answered_row["device_id"], "cd".repeat(32));
-        assert_eq!(answered_row["status"], 200);
-        assert_eq!(answered_row["actor"], principal.principal.as_hex());
-        let refused_row = entry_rows
-            .iter()
-            .find(|row| row["trace"] == "dddddddddddddddddddddddddddddddd")
-            .expect("the refused call's row");
-        assert_eq!(refused_row["detail"], "route_mismatch");
-        assert_eq!(refused_row["actor"], principal.principal.as_hex());
-        let malformed_row = entry_rows
-            .iter()
-            .find(|row| row["trace"] == "ffffffffffffffffffffffffffffffff")
-            .expect("the malformed call's row");
-        assert_eq!(malformed_row["detail"], "malformed");
+        assert_eq!(refused, Some(EntryReply::refused("viewer_limit")));
         assert!(
-            malformed_row
-                .get("actor")
-                .is_none_or(|actor| actor.is_null()),
-            "nothing verified, so no actor: {malformed_row:?}"
+            frames.lock().unwrap().is_empty(),
+            "a refused stream sends no frames"
         );
+        drop(held);
     }
 
-    /// Q5: under the verified assertion a POST dispatches with no session cookie and no
-    /// CSRF token - the entry identity branch is the credential. (The rename names a
-    /// device the fresh console does not hold; the handler's own status is the answer's
-    /// business, the entry layer's is only that it answered at all.)
     #[tokio::test]
-    async fn an_http_post_dispatches_under_the_assertion_without_a_session() {
+    async fn frames_stream_without_a_resolvable_target_keeps_the_route_answer() {
         let (console, _dir) = console();
-        let handler = handler(console.router(), console.app(), true);
-        let assertion = minted_assertion(&handler).await;
-        let device = "ef".repeat(32);
-        let payload = base64_encode(b"{\"name\":\"renamed\"}");
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_HTTP_REQUEST,
-                http_call(
-                    &assertion,
-                    "POST",
-                    "fleet.rename",
-                    &format!("/fleet/{device}/name"),
-                    Some(&payload),
-                    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-                ),
-            ),
-        )
-        .await;
-        assert!(reply.ok, "the entry layer answered: {reply:?}");
-        assert_eq!(reply.body["schema"], "entry.reply.v1");
-        // Reached the handler authenticated, not bounced as anonymous (401) or as a
-        // session POST missing its CSRF token (403): the verified assertion is the
-        // credential on the entry branch.
-        let status = reply.body["status"].as_u64().expect("a router status");
+        let app = console.app();
+        // No target named and no fixed target configured: the WS door would be list-only, and
+        // the stream half has no hub to read, so the caller keeps the route's ordinary answer.
         assert!(
-            status != 401 && status != 403,
-            "the POST ran under the assertion, not refused: {reply:?}"
-        );
-    }
-
-    /// I-2: a forwarded `accept-encoding` must not let the shared router's
-    /// CompressionLayer encode the inner body. The reply's closed header
-    /// allowlist carries no `content-encoding`, so coding bytes would reach
-    /// the entry device (and through it the browser) wearing identity's
-    /// clothes. The strip is the minimal surface: `accept-encoding` alone is
-    /// dropped; an ordinary header still forwards.
-    #[tokio::test]
-    async fn an_http_entry_reply_over_the_compression_floor_stays_identity_without_a_coding_header()
-    {
-        let (console, _dir) = console();
-        let handler = handler(console.router(), console.app(), true);
-        let assertion = minted_assertion(&handler).await;
-        let mut body = http_call(
-            &assertion,
-            "GET",
-            "tools.list",
-            "/tools",
-            None,
-            "abababababababababababababababab",
-        );
-        body["headers"]["accept-encoding"] = json!("gzip");
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(summrise_protocol::ENTRY_OP_HTTP_REQUEST, body),
-        )
-        .await;
-        assert!(reply.ok, "the entry layer answered: {reply:?}");
-        assert_eq!(reply.body["status"], 200, "{reply:?}");
-        assert!(
-            reply.body["headers"].get("content-encoding").is_none(),
-            "an identity body carries no coding header: {:?}",
-            reply.body["headers"]
-        );
-        let encoded = reply.body["body_b64"]
-            .as_str()
-            .expect("the reply carries a body");
-        let decoded =
-            crate::captures::decode_base64(encoded).expect("the reply body is padded base64");
-        assert!(
-            decoded.len() > 256,
-            "the catalogue clears the compression floor: {} bytes",
-            decoded.len()
-        );
-        let value: Value = serde_json::from_slice(&decoded).expect(
-            "the reply body is the plain JSON its headers describe, not unnamed coding bytes",
-        );
-        assert!(
-            value.as_array().is_some_and(|tools| !tools.is_empty()),
-            "the tools catalogue answers as a non-empty array: {value}"
-        );
-        // The mechanism, pinned: the coding offer is the one header stripped
-        // here; an ordinary header still forwards.
-        assert!(
-            !http_header_forwarded("accept-encoding"),
-            "the entry layer must not forward the browser's offered codings"
-        );
-        assert!(
-            http_header_forwarded("accept"),
-            "only the coding offer is stripped, ordinary headers still forward"
-        );
-    }
-
-    // ---- `route.grant` (C3-5 S1b): the four gates -------------------------------------------
-
-    use ed25519_dalek::{Signer as _, SigningKey};
-    use summrise_protocol::principal::{
-        HolderProof, PrincipalAssertion, ASSERTION_VERSION, PROOF_VERSION,
-    };
-    use summrise_protocol::route::RouteGrantEnvelope;
-
-    /// The console root key the test console loaded from its `grant.key` ("22" x 32 hex).
-    fn root_key() -> SigningKey {
-        SigningKey::from_bytes(&[0x22; 32])
-    }
-
-    /// The holder key every route proof here is made with (its public half is `holder()`).
-    fn holder_key() -> SigningKey {
-        SigningKey::from_bytes(&[0x33; 32])
-    }
-
-    /// The mesh peer id a seed names: device ids on this door are raw Ed25519 public keys.
-    fn device_id_of(seed: u8) -> String {
-        crate::hex::encode(
-            SigningKey::from_bytes(&[seed; 32])
-                .verifying_key()
-                .as_bytes(),
-        )
-    }
-
-    fn svc(name: &str) -> ServiceName {
-        ServiceName::parse(name).expect("a service name")
-    }
-
-    /// A claim set the test console's root signs and accepts as-is: current epoch, in-window,
-    /// workspace audience under the open policy, narrowed to the two terminal services.
-    fn base_claims(app: &AppState) -> PrincipalAssertion {
-        PrincipalAssertion {
-            v: ASSERTION_VERSION,
-            workspace: app.workspace_id().as_hex(),
-            principal: PrincipalId::OWNER.as_hex(),
-            role: Role::Operator,
-            services: Some(vec![svc("terminal.read"), svc("terminal.create")]),
-            grant_epoch: 1,
-            issued_at_ms: NOW - 60_000,
-            expires_at_ms: NOW - 60_000 + 3_600_000,
-            audience: Audience::Workspace,
-            policy: Policy::Open,
-            holder: holder(),
-            allow_destructive: false,
-            nonce: "aa".repeat(16),
-        }
-    }
-
-    /// The §3 binding: SHA-256 over the canonical claims, one newline, the root signature hex.
-    fn assertion_hash_of(claims: &PrincipalAssertion, signature: &str) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(claims.canonical_message().as_bytes());
-        hasher.update(b"\n");
-        hasher.update(signature.as_bytes());
-        crate::hex::encode(&hasher.finalize())
-    }
-
-    fn sign_claims(claims: &PrincipalAssertion) -> AssertionEnvelope {
-        let signature = root_key().sign(claims.canonical_message().as_bytes());
-        AssertionEnvelope {
-            assertion: claims.clone(),
-            signature: crate::hex::encode(&signature.to_bytes()),
-        }
-    }
-
-    /// One holder proof over `claims`, correctly bound and signed by `key`.
-    fn proof_for(
-        claims: &PrincipalAssertion,
-        envelope: &AssertionEnvelope,
-        target: &str,
-        issued_at_ms: u64,
-        key: &SigningKey,
-    ) -> ProofEnvelope {
-        let proof = HolderProof {
-            v: PROOF_VERSION,
-            assertion_hash: assertion_hash_of(claims, &envelope.signature),
-            nonce: "bb".repeat(16),
-            issued_at_ms,
-            target: target.to_owned(),
-            request_hash: "cc".repeat(32),
-        };
-        let signature = key.sign(proof.canonical_message().as_bytes());
-        ProofEnvelope {
-            proof,
-            signature: crate::hex::encode(&signature.to_bytes()),
-        }
-    }
-
-    fn route_body(
-        service: &str,
-        named: Option<&str>,
-        envelope: &AssertionEnvelope,
-        proof: &ProofEnvelope,
-    ) -> Value {
-        json!({
-            "schema": "entry.route.v1",
-            "service": service,
-            "target": named,
-            "assertion": envelope.to_value(),
-            "proof": proof.to_value(),
-        })
-    }
-
-    /// The fully valid ask: `terminal.read`, bound to `target`, holder-fresh at `NOW`.
-    fn valid_route_body(app: &AppState, named: Option<&str>, proof_target: &str) -> Value {
-        let claims = base_claims(app);
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(&claims, &envelope, proof_target, NOW, &holder_key());
-        route_body("terminal.read", named, &envelope, &proof)
-    }
-
-    fn flip_first_hex(text: &str) -> String {
-        let mut chars = text.chars();
-        let first = chars.next().expect("non-empty hex");
-        let replacement = if first == 'a' { 'b' } else { 'a' };
-        format!("{replacement}{}", chars.collect::<String>())
-    }
-
-    fn assert_route_refused(reply: &EntryReply, code: &str) {
-        assert!(!reply.ok, "refused: {reply:?}");
-        assert_eq!(reply.body["error"], json!(code), "{reply:?}");
-        assert!(
-            reply.body.get("route").is_none(),
-            "no route on refusal: {reply:?}"
-        );
-    }
-
-    fn assert_route_signed(reply: &EntryReply) -> RouteGrantEnvelope {
-        assert!(reply.ok, "signed: {reply:?}");
-        RouteGrantEnvelope::from_value(&reply.body["route"]).expect("a v1 route envelope")
-    }
-
-    /// The route-flag-on dispatch over `console`, with caller presented per call.
-    fn route_handler(console: &Console, route_on: bool) -> EntryHandler {
-        handler_with_route_flag(console.router(), console.app(), true, route_on)
-    }
-
-    /// Register one device in the workspace registry and bring its channel online serving
-    /// `services`: the two facts resolution reads, through the channels test seam.
-    async fn register_and_online(app: &AppState, seed: u8, services: &[&str]) -> String {
-        let id = device_id_of(seed);
-        app.devices
-            .lock()
-            .unwrap()
-            .register(&id, &id, None, &[seed; 32], NOW)
-            .expect("the device registers");
-        app.channels
-            .test_bring_online(&app.workspace_id(), &id, services)
-            .await;
-        id
-    }
-
-    /// A broker holding one fresh candidate for the 0x44 target, at the test clock.
-    async fn broker_url_with_target_candidate() -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a broker listener");
-        let addr = listener.local_addr().expect("the broker's address");
-        tokio::spawn(async move {
-            axum::serve(listener, summrise_mesh::Broker::new().router())
+            frames_stream(&app, &json!({ "query": null }), caller_id().as_str())
                 .await
-                .expect("the test broker serves");
-        });
-        let url = format!("http://{addr}");
-        let peer = summrise_mesh::Identity::from_private_bytes([0x44; 32]);
-        let candidate = summrise_mesh::rendezvous::Candidate::new(
-            summrise_mesh::rendezvous::CandidateKind::Udp,
-            "127.0.0.1:51820",
-            NOW,
+                .is_none()
         );
-        summrise_mesh::Rendezvous::with_clock(peer, vec![candidate], 30_000, move || NOW)
-            .register(&url)
-            .await
-            .expect("the target registers at the broker");
-        url
-    }
-
-    /// A console whose 0x44 device is registered and online on both terminal services.
-    /// With `with_candidate`, the broker view also names a way to dial it (signable); without,
-    /// every gate before the candidate lookup still runs (refusal tests).
-    async fn route_online(with_candidate: bool) -> (Console, TempDir, String) {
-        let (console, dir) = if with_candidate {
-            let url = broker_url_with_target_candidate().await;
-            console_with_broker(&url)
-        } else {
-            console()
-        };
-        let target =
-            register_and_online(&console.app(), 0x44, &["terminal.read", "terminal.create"]).await;
-        (console, dir, target)
-    }
-
-    #[tokio::test]
-    async fn route_grant_flag_off_refuses_before_any_parsing() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let target = device_id_of(0x44);
-        let body = valid_route_body(&app, Some(&target), &format!("mcp:{target}"));
-        let reply =
-            route_handler(&console, false)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "entry_not_enabled");
-    }
-
-    #[tokio::test]
-    async fn route_grant_named_target_signs_route_for_the_channel_caller() {
-        let (console, _dir, target) = route_online(true).await;
-        let app = console.app();
-        let handler = route_handler(&console, true);
-        let body = valid_route_body(&app, Some(&target), &format!("mcp:{target}"));
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(ENTRY_OP_ROUTE_GRANT, body.clone()),
+        // An invalid target is refused by that same route answer, not turned into a hub read.
+        assert!(frames_stream(
+            &app,
+            &json!({ "query": "target=a/b" }),
+            caller_id().as_str()
         )
-        .await;
-        let route = assert_route_signed(&reply);
-        let grant = &route.route_grant;
-        // The caller is the channel's device id and nothing the body claimed.
-        assert_eq!(grant.caller, caller_id());
-        assert_eq!(grant.target, target);
-        assert_eq!(grant.workspace, app.workspace_id().as_hex());
-        assert_eq!(grant.grant_epoch, 1);
-        assert_eq!(grant.service.name.as_str(), "terminal.read");
-        assert_eq!(grant.candidates.len(), 1, "{route:?}");
-        assert_eq!(grant.candidates[0].addr, "127.0.0.1:51820");
-        // TTL O1: the peer selection value exactly, not merely a range.
-        assert_eq!(grant.expires_at_ms - grant.issued_at_ms, 30_000);
-        // Signed by the console root every device pins.
-        let signature = crate::hex::decode_64(&route.signature).expect("signature hex");
-        root_key()
-            .verifying_key()
-            .verify_strict(
-                route.canonical_message().as_bytes(),
-                &ed25519_dalek::Signature::from_bytes(&signature),
-            )
-            .expect("the console grant key signed the route");
-        // The same body over another channel carries that channel's caller.
-        let other_caller = device_id_of(0x66);
-        let reply = handler(
-            other_caller.clone(),
-            EntryCall::new(ENTRY_OP_ROUTE_GRANT, body),
-        )
-        .await;
-        assert_eq!(assert_route_signed(&reply).route_grant.caller, other_caller);
-    }
-
-    #[tokio::test]
-    async fn route_grant_null_target_resolves_the_one_online_holder() {
-        let (console, _dir, target) = route_online(true).await;
-        let app = console.app();
-        let body = valid_route_body(&app, None, &format!("mcp:{target}"));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_eq!(assert_route_signed(&reply).route_grant.target, target);
-    }
-
-    #[tokio::test]
-    async fn route_grant_signs_service_inside_the_assertion_services() {
-        let (console, _dir, _target) = route_online(true).await;
-        let app = console.app();
-        let target = device_id_of(0x44);
-        let claims = base_claims(&app);
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{target}"),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body("terminal.create", Some(&target), &envelope, &proof);
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        let route = assert_route_signed(&reply);
-        assert_eq!(route.route_grant.service.name.as_str(), "terminal.create");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_service_outside_the_assertion_services() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        let mut claims = base_claims(&app);
-        claims.services = Some(vec![svc("files.read")]);
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{target}"),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body("terminal.create", Some(&target), &envelope, &proof);
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "service_denied");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_when_the_assertion_narrows_to_no_services() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        let mut claims = base_claims(&app);
-        claims.services = None;
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{target}"),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body("terminal.read", Some(&target), &envelope, &proof);
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "service_denied");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_a_flipped_assertion_signature() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let claims = base_claims(&app);
-        let mut envelope = sign_claims(&claims);
-        envelope.signature = flip_first_hex(&envelope.signature);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_assertion");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_synthetic_fixture_signatures() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let claims = base_claims(&app);
-        let mut envelope = sign_claims(&claims);
-        envelope.signature = "ef".repeat(64);
-        let mut proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW,
-            &holder_key(),
-        );
-        proof.signature = "ef".repeat(64);
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_assertion");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_a_flipped_proof_signature() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let claims = base_claims(&app);
-        let envelope = sign_claims(&claims);
-        let mut proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW,
-            &holder_key(),
-        );
-        proof.signature = flip_first_hex(&proof.signature);
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_proof");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_assertion_hash_mismatch_with_valid_holder_signature() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let claims = base_claims(&app);
-        let envelope = sign_claims(&claims);
-        // Holder signs a proof whose hash names a *different* assertion: signature valid,
-        // binding wrong. Only the hash comparison kills it.
-        let mut other = claims.clone();
-        other.nonce = "dd".repeat(16);
-        let other_envelope = sign_claims(&other);
-        let mut proof = proof_for(
-            &other,
-            &other_envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW,
-            &holder_key(),
-        );
-        proof.proof.assertion_hash = assertion_hash_of(&other, &other_envelope.signature);
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_proof");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_same_holder_other_assertion_proof() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let claims = base_claims(&app);
-        let envelope = sign_claims(&claims);
-        // A complete, valid proof for another assertion of the same holder, transplanted.
-        let mut other = claims.clone();
-        other.nonce = "dd".repeat(16);
-        let other_envelope = sign_claims(&other);
-        let proof = proof_for(
-            &other,
-            &other_envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_proof");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_proof_signed_by_another_key() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let claims = base_claims(&app);
-        let envelope = sign_claims(&claims);
-        let wrong_key = SigningKey::from_bytes(&[0x77; 32]);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW,
-            &wrong_key,
-        );
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_proof");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_a_stale_proof() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let claims = base_claims(&app);
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW - 600_000,
-            &holder_key(),
-        );
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_proof");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_workspace_mismatch() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let mut claims = base_claims(&app);
-        claims.workspace = "99".repeat(16);
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "workspace_mismatch");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_an_expired_assertion() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let mut claims = base_claims(&app);
-        claims.issued_at_ms = NOW - 3_600_000;
-        claims.expires_at_ms = NOW - 600_000;
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "expired");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_a_not_yet_valid_assertion() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let mut claims = base_claims(&app);
-        claims.issued_at_ms = NOW + 360_000;
-        claims.expires_at_ms = NOW + 360_000 + 3_600_000;
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{}", device_id_of(0x44)),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body(
-            "terminal.read",
-            Some(&device_id_of(0x44)),
-            &envelope,
-            &proof,
-        );
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "not_yet_valid");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_stale_and_future_grant_epochs() {
-        let (console, _dir) = console();
-        let app = console.app();
-        app.workspace.lock().unwrap().grant_epoch = 2;
-        for epoch in [1u64, 3u64] {
-            let mut claims = base_claims(&app);
-            claims.grant_epoch = epoch;
-            let envelope = sign_claims(&claims);
-            let proof = proof_for(
-                &claims,
-                &envelope,
-                &format!("mcp:{}", device_id_of(0x44)),
-                NOW,
-                &holder_key(),
-            );
-            let body = route_body(
-                "terminal.read",
-                Some(&device_id_of(0x44)),
-                &envelope,
-                &proof,
-            );
-            let reply = route_handler(&console, true)(
-                caller_id(),
-                EntryCall::new(ENTRY_OP_ROUTE_GRANT, body),
-            )
-            .await;
-            assert_route_refused(&reply, "bad_assertion");
-        }
-    }
-
-    #[tokio::test]
-    async fn route_grant_null_target_ambiguous_holders_signs_nothing() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        register_and_online(&app, 0x45, &["terminal.read"]).await;
-        let body = valid_route_body(&app, None, &format!("mcp:{target}"));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "not_resolved");
-    }
-
-    #[tokio::test]
-    async fn route_grant_null_target_policy_denied_signs_nothing() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        app.workspace.lock().unwrap().policy = Some(crate::workspace::WorkspacePolicy::Strict);
-        let body = valid_route_body(&app, None, &format!("mcp:{target}"));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "not_resolved");
-    }
-
-    #[tokio::test]
-    async fn route_grant_named_target_policy_denied_signs_nothing() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        app.workspace.lock().unwrap().policy = Some(crate::workspace::WorkspacePolicy::Strict);
-        let body = valid_route_body(&app, Some(&target), &format!("mcp:{target}"));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "not_resolved");
-    }
-
-    #[tokio::test]
-    async fn route_grant_named_target_not_a_holder_is_not_resolved() {
-        let (console, _dir, _target) = route_online(false).await;
-        let app = console.app();
-        let named = device_id_of(0x46);
-        let body = valid_route_body(&app, Some(&named), &format!("mcp:{named}"));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "not_resolved");
-    }
-
-    #[tokio::test]
-    async fn route_grant_named_target_with_second_holder_signs_the_named_one() {
-        let (console, _dir, target) = route_online(true).await;
-        let app = console.app();
-        register_and_online(&app, 0x45, &["terminal.read"]).await;
-        let body = valid_route_body(&app, Some(&target), &format!("mcp:{target}"));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_eq!(assert_route_signed(&reply).route_grant.target, target);
-    }
-
-    #[tokio::test]
-    async fn route_grant_null_target_rejects_proof_for_another_device() {
-        let (console, _dir, _target) = route_online(false).await;
-        let app = console.app();
-        let other = device_id_of(0x46);
-        let body = valid_route_body(&app, None, &format!("mcp:{other}"));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_proof");
-    }
-
-    #[tokio::test]
-    async fn route_grant_named_proof_mismatch_is_malformed_through_the_handle() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        let other = device_id_of(0x46);
-        let body = valid_route_body(&app, Some(&target), &format!("mcp:{other}"));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "malformed");
-    }
-
-    #[test]
-    fn route_grant_check_proof_binding_rejects_a_mismatched_target_directly() {
-        let target = device_id_of(0x44);
-        assert_eq!(
-            check_proof_binding(&format!("mcp:{}", device_id_of(0x46)), &target),
-            Err("bad_proof")
-        );
-        assert_eq!(
-            check_proof_binding(&format!("mcp:{target}"), &target),
-            Ok(())
-        );
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_an_other_device_audience() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        let mut claims = base_claims(&app);
-        claims.audience = Audience::Device(device_id_of(0x46));
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{target}"),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body("terminal.read", Some(&target), &envelope, &proof);
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_proof");
-    }
-
-    #[tokio::test]
-    async fn route_grant_rejects_an_other_service_audience() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        let mut claims = base_claims(&app);
-        claims.audience = Audience::Service(svc("files.read"));
-        claims.services = Some(vec![svc("files.read"), svc("terminal.read")]);
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{target}"),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body("terminal.read", Some(&target), &envelope, &proof);
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_proof");
-    }
-
-    #[tokio::test]
-    async fn route_grant_workspace_audience_under_strict_policy_is_refused() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        let mut claims = base_claims(&app);
-        claims.policy = Policy::Strict;
-        let envelope = sign_claims(&claims);
-        let proof = proof_for(
-            &claims,
-            &envelope,
-            &format!("mcp:{target}"),
-            NOW,
-            &holder_key(),
-        );
-        let body = route_body("terminal.read", Some(&target), &envelope, &proof);
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "bad_proof");
-    }
-
-    #[tokio::test]
-    async fn route_grant_without_broker_candidates_is_not_resolved() {
-        let (console, _dir, target) = route_online(false).await;
-        let app = console.app();
-        let body = valid_route_body(&app, Some(&target), &format!("mcp:{target}"));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "not_resolved");
-    }
-
-    #[tokio::test]
-    async fn route_grant_closed_body_extra_field_is_malformed() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let target = device_id_of(0x44);
-        let mut body = valid_route_body(&app, Some(&target), &format!("mcp:{target}"));
-        body.as_object_mut()
-            .unwrap()
-            .insert("ttl_ms".into(), json!(60_000));
-        let reply =
-            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
-                .await;
-        assert_route_refused(&reply, "malformed");
+        .await
+        .is_none());
     }
 }

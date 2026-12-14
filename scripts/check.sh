@@ -10,8 +10,9 @@
 # It is the *portable* half. The Windows lifecycle suite only runs on Windows, in CI's
 # `device-windows` job, and `--windows` proves that half compiles rather than that it passes.
 # NOT replayed here, so a green local run is not the whole `device` job: that job's multi-line
-# `run: |` blocks (console-logic fmt+test, the real-sshd forward proof, the panel layout gate)
-# are CI-only; so are the workflow's other jobs (`console-web`, `landing`, the provisional
+# `run: |` blocks (the console-logic tests block, the real-sshd forward proof) are CI-only, and
+# the panel layout block is replayed only as a fixture-producing pre-step below (it is not an
+# enumerated step); so are the workflow's other jobs (`console-web`, `landing`, the provisional
 # `device-macos`, and `device-windows` beyond the `--windows` compile check). The two
 # wasm-freshness gates near the end of this script are the reverse: local-only, and intentionally
 # not CI steps (see below).
@@ -24,9 +25,11 @@
 # is SKIPPED LOUDLY (skip-if-missing, the verify-linux-unit precedent), never run
 # half-configured. The signer choice under `--fast` (where the cargo test step that normally
 # builds it is skipped) is BUILD, not skip: the release-bundle step runs for real. A variable
-# the caller already exported wins over the ci.yml value — that is how a pre-rendered panel
-# directory for the rendered a11y step (whose producing multi-line block is not replayed) is
-# handed in from outside without this script claiming to replay that block.
+# the caller already exported wins over the ci.yml value. A caller-exported
+# SUMMRISE_A11Y_PANEL_DIR is still honoured for the rendered a11y step; when the caller did
+# not export one, this script produces the panel directory itself right before that step
+# (the producing block's render + layout-gate commands, into the replay temp dir the step's
+# own env already names) instead of depending on a hand-pre-rendered directory.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -97,6 +100,7 @@ echo "check: replay temp dir $check_tmp (runner.temp stand-in; env paths under i
 cargo_target_dir=""
 cargo_target_resolved=0
 signer_build_tried=0
+panel_produced=0
 
 # Resolve one env value for local replay. Echoes the resolved value on stdout; returns 1 (and
 # sets `unresolved`) when the value carries an expression this host cannot resolve.
@@ -148,6 +152,32 @@ for step_line in "${step_lines[@]}"; do
         echo "== $command (skip-if-missing under --fast)"
         step_announced=1
         step_env+=(VERIFY_LINUX_UNIT_SKIP_IF_MISSING=1)
+    fi
+
+    # THE RENDERED A11Y FIXTURE, PRODUCED HERE. The rendered step reads the panel pages
+    # render_panel_for_review paints; in ci.yml the multi-line panel block above it produces
+    # them into $RUNNER_TEMP/panel-pages, and this script's env resolution names that same
+    # <runner.temp>/panel-pages for SUMMRISE_A11Y_PANEL_DIR. Replay that block's two commands
+    # as a pre-step (not an enumerated step — the enumeration above is unchanged) unless the
+    # caller already exported the directory. Runs under --fast too: it produces a fixture the
+    # step consumes, it is not the skipped cargo-test enumeration step.
+    if [[ "$command" == *"device-ui-a11y-rendered.test.mjs"* && -z "${SUMMRISE_A11Y_PANEL_DIR:-}" ]] && (( ! panel_produced )); then
+        panel_produced=1
+        panel_dir="$check_tmp/panel-pages"
+        echo "== producing rendered a11y panel pages in $panel_dir (render + layout gate)"
+        rm -rf "$panel_dir"
+        mkdir -p "$panel_dir"
+        SUMMRISE_PANEL_DIR="$panel_dir" cargo test --quiet --manifest-path device/Cargo.toml -p summrise-device --bin summrise-device -- --ignored render_panel_for_review
+        # Both layout-gate and the rendered test resolve Chromium from CHROME env (then PATH
+        # names / nothing); on hosts whose Chrome is the Playwright cache — the unit a11y
+        # step's precedent, ci.yml's chrome-path line — resolve it here and export it, so the
+        # step-env caller-wins rule below keeps the real Chromium for the rendered step
+        # instead of the dropped /usr/bin/google-chrome ci.yml value.
+        if [[ -z "${CHROME:-}" ]]; then
+            CHROME="$(node scripts/chrome-path.mjs 2>/dev/null || true)"
+            [[ -n "$CHROME" ]] && export CHROME
+        fi
+        node scripts/layout-gate.mjs "$panel_dir" 390 1280
     fi
 
     unresolved=""

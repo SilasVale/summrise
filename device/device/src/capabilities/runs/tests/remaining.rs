@@ -1,0 +1,2737 @@
+//! The groups still to be carved out: pipe capture, execution, the live lifecycle, dedupe, the
+//! non-blocking accept, history writes and the status wire.
+
+#[cfg(unix)]
+use super::capture::{CaptureState, Captured};
+#[cfg(unix)]
+use super::tools::RunsStatusArgs;
+#[cfg(unix)]
+use super::*;
+#[cfg(unix)]
+use crate::test_support::wait_until_dead;
+#[cfg(unix)]
+use serde_json::{json, Value};
+
+// A real reader error must retain the prefix but cannot establish clean EOF.
+#[cfg(unix)]
+#[test]
+fn pipe_capture_read_error_preserves_prefix_and_marks_incomplete() {
+    struct FailsAfterPrefix(bool);
+    impl Read for FailsAfterPrefix {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.0 {
+                return Err(io::Error::other("owned read failure"));
+            }
+            self.0 = true;
+            buffer[..6].copy_from_slice(b"prefix");
+            Ok(6)
+        }
+    }
+    let captured = join_capture(Some(spawn_capture(FailsAfterPrefix(false), 128)));
+    assert_eq!(
+        (captured.bytes, captured.total, captured.truncated),
+        (b"prefix".to_vec(), 6, true)
+    );
+}
+
+// Interrupted is retryable; a later read zero makes an uncapped capture complete.
+#[cfg(unix)]
+#[test]
+fn pipe_capture_clean_eof_after_interruption_is_complete() {
+    struct InterruptedThenEof(u8);
+    impl Read for InterruptedThenEof {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0 += 1;
+            match self.0 {
+                1 => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                2 => {
+                    buffer[..2].copy_from_slice(b"ok");
+                    Ok(2)
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+    let captured = join_capture(Some(spawn_capture(InterruptedThenEof(0), 128)));
+    assert_eq!(
+        (captured.bytes, captured.total, captured.truncated),
+        (b"ok".to_vec(), 2, false)
+    );
+}
+
+// A panic after a successful read cannot discard that read or claim clean EOF.
+#[cfg(unix)]
+#[test]
+fn pipe_capture_reader_panic_preserves_published_prefix() {
+    struct PanicsAfterPrefix(bool);
+    impl Read for PanicsAfterPrefix {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            assert!(!self.0, "owned reader panic");
+            self.0 = true;
+            buffer[..6].copy_from_slice(b"prefix");
+            Ok(6)
+        }
+    }
+    let captured = join_capture(Some(spawn_capture(PanicsAfterPrefix(false), 128)));
+    assert_eq!(
+        (captured.bytes, captured.total, captured.truncated),
+        (b"prefix".to_vec(), 6, true)
+    );
+}
+
+// Poison after a published clean EOF still means completeness cannot be trusted.
+#[cfg(unix)]
+#[test]
+fn pipe_capture_poisoned_state_keeps_prefix_and_marks_incomplete() {
+    let state = Arc::new(Mutex::new(CaptureState {
+        captured: Captured {
+            bytes: b"prefix".to_vec(),
+            total: 6,
+            truncated: false,
+        },
+        eof: true,
+        sealed: false,
+    }));
+    let reader_state = Arc::clone(&state);
+    let poisoner = thread::spawn(move || {
+        let _guard = reader_state.lock().unwrap();
+        panic!("owned capture state poison");
+    });
+    assert!(poisoner.join().is_err(), "the state is actually poisoned");
+    // A separately successful reader handle isolates poison from reader panic and missing EOF.
+    let handle = thread::spawn(|| {});
+    let captured = join_capture(Some(CaptureTask { handle, state }));
+    assert_eq!(
+        (captured.bytes, captured.total, captured.truncated),
+        (b"prefix".to_vec(), 6, true)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pipe_capture_missing_reader_is_incomplete() {
+    let captured = join_capture(None);
+    assert_eq!(
+        (captured.bytes, captured.total, captured.truncated),
+        (Vec::<u8>::new(), 0, true)
+    );
+}
+
+// A delayed holder must be accounted for before cleanup can close its only release writer.
+#[cfg(target_os = "linux")]
+#[test]
+fn pipe_capture_cleanup_stops_holder_delayed_before_registration() {
+    use crate::test_support::process_is_dead;
+    use nix::sys::signal::{kill, Signal};
+    use nix::unistd::{getpgid, Pid};
+
+    // Independent of OpenPipe's registration: installed first, and rescues the real actor
+    // before any assertion, including on the old helper's false-success RED path.
+    struct Rescue {
+        _dir: TempDir,
+        pid_file: PathBuf,
+    }
+    impl Rescue {
+        fn pids(&self) -> Option<(u32, u32)> {
+            let text = fs::read_to_string(&self.pid_file).ok()?;
+            let mut fields = text.split_whitespace();
+            let group = fields.next()?.parse::<u32>().ok().filter(|pid| *pid > 1)?;
+            let holder = fields.next()?.parse::<u32>().ok().filter(|pid| *pid > 1)?;
+            Some((group, holder))
+        }
+        fn stop(&self) -> Result<(), String> {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some((group, holder)) = self.pids() {
+                    if process_is_dead(holder) {
+                        return Ok(());
+                    }
+                    if getpgid(Some(Pid::from_raw(holder as i32))).ok()
+                        != Some(Pid::from_raw(group as i32))
+                    {
+                        return Err("rescue refused a PID outside its recorded group".to_owned());
+                    }
+                    let _ = kill(Pid::from_raw(holder as i32), Signal::SIGKILL);
+                }
+                if Instant::now() >= deadline {
+                    return Err("independent rescue deadline".to_owned());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    impl Drop for Rescue {
+        fn drop(&mut self) {
+            if let Err(error) = self.stop() {
+                eprintln!("{error}");
+            }
+        }
+    }
+    let rescue_dir = TempDir::new("pipe-registration-rescue");
+    let rescue = Rescue {
+        pid_file: rescue_dir.join("owned.pid"),
+        _dir: rescue_dir,
+    };
+    let rescue_path = rescue.pid_file.to_string_lossy().into_owned();
+    let (_dir, _data, _root, runs) = fixture("pipe-delayed-registration");
+    let mut pipe = super::open_pipe_fixture::OpenPipe::start(
+        "pipe-delayed-control",
+        "",
+        "",
+        0,
+        move |mut request| {
+            request
+                .env
+                .insert("PIPE_PAUSE_REGISTRATION".to_owned(), "1".to_owned());
+            request
+                .env
+                .insert("PIPE_RESCUE_PID".to_owned(), rescue_path);
+            runs.exec(request)
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let paused = loop {
+        if let Some((_, holder)) = rescue.pids() {
+            let stat = fs::read_to_string(format!("/proc/{holder}/stat")).unwrap_or_default();
+            if stat
+                .rsplit_once(')')
+                .is_some_and(|(_, fields)| fields.split_whitespace().next() == Some("T"))
+            {
+                break Ok(holder);
+            }
+        }
+        if Instant::now() >= deadline {
+            break Err("SETUP: holder did not stop before registration");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let received = pipe.receive();
+    let registered = pipe.holder_pid();
+    let cleanup = pipe.cleanup();
+    let live_after_cleanup = rescue
+        .pids()
+        .is_some_and(|(_, holder)| !process_is_dead(holder));
+    let rescued = rescue.stop();
+    // Exercise final Drop while the independent guard still owns its rescue record.
+    drop(pipe);
+    eprintln!("delayed-registration: paused={paused:?} registered={registered:?} cleanup={cleanup:?} holder_live_after_cleanup={live_after_cleanup} independent_rescue={rescued:?}");
+    assert!(rescued.is_ok(), "{rescued:?}");
+    paused.expect("controlled actual holder stop");
+    received
+        .expect("bounded public exec receipt")
+        .expect("sh runs");
+    assert!(cleanup.is_ok() && !live_after_cleanup,
+            "cleanup must stop every spawned holder before success: cleanup={cleanup:?}, holder_live={live_after_cleanup}, registered={registered:?}");
+
+    // A real failed PID-file publication must reap the forked holder and surface setup failure.
+    let rescue_dir = TempDir::new("pipe-registration-failure-rescue");
+    let rescue = Rescue {
+        pid_file: rescue_dir.join("owned.pid"),
+        _dir: rescue_dir,
+    };
+    let rescue_path = rescue.pid_file.to_string_lossy().into_owned();
+    let (_dir, _data, root, runs) = fixture("pipe-registration-failure");
+    let mut pipe = super::open_pipe_fixture::OpenPipe::start(
+        "pipe-registration-failure-control",
+        "",
+        "",
+        0,
+        move |mut request| {
+            request
+                .env
+                .insert("PIPE_RESCUE_PID".to_owned(), rescue_path);
+            // An existing directory deterministically rejects the parent's PID-file write.
+            request.env.insert(
+                "PIPE_HOLDER".to_owned(),
+                root.to_string_lossy().into_owned(),
+            );
+            runs.exec(request)
+        },
+    );
+    let received = pipe.receive();
+    let readiness = pipe.wait_ready();
+    let cleanup = pipe.cleanup();
+    let holder_stopped = rescue.pids().is_some_and(|(_, pid)| process_is_dead(pid));
+    let rescued = rescue.stop();
+    drop(pipe);
+    eprintln!("registration-write-failure: readiness={readiness:?} cleanup={cleanup:?} holder_stopped_before_rescue={holder_stopped} independent_rescue={rescued:?}");
+    assert!(rescued.is_ok(), "{rescued:?}");
+    assert!(readiness.is_err(), "failed publication is a setup failure");
+    assert_eq!(
+        received
+            .expect("bounded failure receipt")
+            .expect("sh runs")
+            .exit_code,
+        Some(125)
+    );
+    assert!(
+        cleanup.is_ok() && holder_stopped,
+        "parent must reap the unregistered holder: {cleanup:?}"
+    );
+}
+
+// This catches loss of a reader's published head/count when inherited pipes outlive the child.
+#[cfg(unix)]
+#[test]
+fn pipe_capture_success_keeps_capped_heads_and_observed_history_without_eof() {
+    let (_dir, data, root, _) = fixture("runs-open-pipe");
+    let runs = Arc::new(Runs::with_limits(
+        &data,
+        &root,
+        Limits {
+            stdout_bytes: 16,
+            stderr_bytes: 128,
+            ..Limits::default()
+        },
+    ));
+    let worker_runs = Arc::clone(&runs);
+    let mut pipe = super::open_pipe_fixture::OpenPipe::start(
+        "runs-pipe-control",
+        "0123456789abcdefMORE",
+        "sk-pipe_secret err-before",
+        0,
+        move |request| worker_runs.exec(request),
+    );
+    let ready = pipe.wait_ready();
+    let received = pipe.receive();
+    let elapsed = pipe.elapsed();
+    let live = pipe
+        .holder_pid()
+        .is_some_and(|pid| !crate::test_support::process_is_dead(pid));
+    let request = pipe.request.clone();
+    let cleanup = pipe.cleanup();
+    eprintln!("external success result: elapsed={elapsed:?} holder_live_before_release={live} cleanup={cleanup:?}");
+    assert!(cleanup.is_ok(), "{cleanup:?}");
+    ready.expect("SETUP: the holder reached its private control read");
+    let result = received
+        .expect("result within the fixture watchdog")
+        .expect("sh runs");
+    assert!(
+        live,
+        "the inherited holder must remain live until result receipt"
+    );
+    assert!(elapsed < Duration::from_secs(15));
+    assert_eq!(
+        (&*result.stdout, &*result.stderr, result.truncated),
+        ("0123456789abcdef", "sk-pipe_secret err-before", true),
+        "public prefix/flag tuple: {result:?}"
+    );
+    assert_eq!(result.exit_code, Some(0));
+    assert!(!result.timed_out);
+    assert!(result.history_recorded);
+    assert!(result.duration_ms < 15_000);
+    let row = runs.get(&result.id).expect("get retains one row");
+    assert_eq!(runs.list(5).unwrap(), vec![row.clone()]);
+    assert_eq!((row.stdout_bytes, row.stderr_bytes), (20, 25));
+    assert_eq!(row.stdout_preview, "0123456789abcdef");
+    assert_eq!(row.stderr_preview, "sk-*** err-before");
+    assert_eq!(row.command, request.command);
+    assert_eq!(row.args, request.args);
+    assert_eq!(row.cwd, fs::canonicalize(root).unwrap().to_string_lossy());
+    assert_eq!(row.duration_ms, result.duration_ms);
+    let saved = serde_json::to_value(row).unwrap();
+    for field in ["env", "stdout", "stderr"] {
+        assert!(saved.get(field).is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn echo_hello_exits_zero_with_its_standard_output() {
+    let (_dir, _data, _root, runs) = fixture("runs-echo");
+
+    let result = runs.exec(argv("echo", &["hello"])).expect("echo runs");
+
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.stdout, "hello\n");
+    assert_eq!(result.stderr, "");
+    assert!(!result.timed_out);
+    assert!(!result.truncated);
+    assert!(
+        result.duration_ms < 30_000,
+        "the duration is measured in milliseconds, not seconds: {}",
+        result.duration_ms
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_default_form_does_not_interpolate_shell_metacharacters() {
+    let (_dir, _data, _root, runs) = fixture("runs-no-shell");
+
+    let result = runs
+        .exec(argv("printf", &["%s", "$HOME `id` *"]))
+        .expect("printf runs");
+
+    assert_eq!(
+        result.stdout, "$HOME `id` *",
+        "without shell: true the argument is passed literally, never expanded"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_nonzero_exit_keeps_its_status_and_standard_error() {
+    let (_dir, _data, _root, runs) = fixture("runs-exit");
+
+    let result = runs
+        .exec(argv("sh", &["-c", "echo err >&2; exit 3"]))
+        .expect("sh runs");
+
+    assert_eq!(result.exit_code, Some(3));
+    assert_eq!(result.stderr, "err\n");
+    assert!(!result.timed_out);
+    assert!(!result.truncated);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_timeout_kills_the_process_group_and_reports_no_exit_code() {
+    let (_dir, _data, root, runs) = fixture("runs-timeout");
+
+    let result = runs
+        .exec(ExecRequest {
+            command: "sh".to_owned(),
+            args: vec![
+                "-c".to_owned(),
+                "echo $$ > child.pid; exec sleep 5".to_owned(),
+            ],
+            // Two seconds, not 200 ms: the assertion needs the shell to have spawned and
+            // written its pid before the deadline. A loaded runner can miss a 200 ms window and
+            // then fail on the missing file rather than on the timeout's behaviour.
+            timeout_ms: Some(2_000),
+            ..ExecRequest::default()
+        })
+        .expect("sh runs");
+
+    assert!(result.timed_out, "the 2 s timeout expired: {result:?}");
+    assert_eq!(result.exit_code, None, "a killed process has no exit code");
+
+    // The pid in the file is the shell's — and after `exec`, the sleep's. It must be gone:
+    // killing only the direct child would leave a process group member behind.
+    let pid: i32 = fs::read_to_string(root.join("child.pid"))
+        .expect("the child wrote its pid")
+        .trim()
+        .parse()
+        .expect("the pid is a number");
+    assert!(
+        wait_until_dead(pid as u32, Duration::from_secs(3)).await,
+        "the process group is still running after a timeout (pid {pid})"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_timeout_reaches_a_background_process_in_the_group_too() {
+    let (_dir, _data, root, runs) = fixture("runs-timeout-group");
+
+    // The background sleep is a different process in the shell's process group. Its output is
+    // redirected so it cannot keep the pipes open: if only the direct child were killed, it
+    // would outlive the call and this test would see it.
+    //
+    // The foreground `exec sleep` (not `wait`) is deliberate: `wait` can return early on a shell
+    // that reports a failed background spawn, and then `timed_out` is false for a reason that is
+    // not the timeout. `exec` leaves one long-lived child in place. Two seconds, not 500 ms,
+    // gives a loaded runner time to spawn the shell and for it to write the two pid files before
+    // the deadline; a 500 ms deadline could otherwise fire before the writes and fail differently.
+    let result = runs
+            .exec(ExecRequest {
+                command: "sh".to_owned(),
+                args: vec![
+                    "-c".to_owned(),
+                    "sleep 5 >/dev/null 2>&1 & echo $! > background.pid; echo $$ > child.pid; exec sleep 5"
+                        .to_owned(),
+                ],
+                timeout_ms: Some(2_000),
+                ..ExecRequest::default()
+            })
+            .expect("sh runs");
+
+    assert!(result.timed_out, "the 2 s timeout expired: {result:?}");
+    let read_pid = |name: &str| -> i32 {
+        fs::read_to_string(root.join(name))
+            .expect("the child wrote its pid")
+            .trim()
+            .parse()
+            .expect("the pid is a number")
+    };
+    let shell = read_pid("child.pid");
+    let background = read_pid("background.pid");
+    assert_ne!(shell, background, "the background job is its own process");
+    for (label, pid) in [("shell", shell), ("background sleep", background)] {
+        assert!(
+            wait_until_dead(pid as u32, Duration::from_secs(3)).await,
+            "the {label} (pid {pid}) must not be running after the timeout"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn output_over_the_cap_keeps_its_head_and_the_child_still_finishes() {
+    let (_dir, _data, _root, runs) = fixture("runs-stdout-cap");
+
+    let result = runs
+        .exec(argv("sh", &["-c", "head -c 2097152 /dev/zero"]))
+        .expect("the writer runs");
+
+    assert_eq!(
+        result.exit_code,
+        Some(0),
+        "the child finished because both pipes stayed drained: {:?}",
+        result.exit_code
+    );
+    assert!(result.truncated, "2 MiB is over the 1 MiB stdout cap");
+    assert_eq!(result.stdout.len(), MAX_STDOUT_BYTES);
+    assert!(
+        result.stdout.bytes().all(|byte| byte == 0),
+        "the retained bytes are the head of what the child wrote"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stderr_is_capped_by_the_same_rule() {
+    let (_dir, _data, _root, runs) = fixture("runs-stderr-cap");
+
+    let result = runs
+        .exec(argv("sh", &["-c", "head -c 2097152 /dev/zero >&2"]))
+        .expect("the writer runs");
+
+    assert_eq!(result.exit_code, Some(0));
+    assert!(result.truncated);
+    assert_eq!(result.stderr.len(), MAX_STDERR_BYTES);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cwd_outside_the_files_root_is_refused_before_the_command_runs() {
+    let (dir, _data, root, runs) = fixture("runs-cwd-outside");
+    let outside = dir.join("outside");
+    fs::create_dir_all(&outside).expect("the directory outside the root");
+
+    for cwd in ["../outside", "nested/../../outside"] {
+        let error = runs
+            .exec(ExecRequest {
+                command: "touch".to_owned(),
+                args: vec!["ran".to_owned()],
+                cwd: Some(cwd.to_owned()),
+                ..ExecRequest::default()
+            })
+            .expect_err("a cwd that leaves the root is refused");
+        assert!(
+            matches!(error, RunsError::Cwd(files::FilesError::Parent)),
+            "{cwd}: {error:?}"
+        );
+    }
+
+    let absolute = outside.to_str().expect("the temp path is UTF-8");
+    let error = runs
+        .exec(ExecRequest {
+            command: "touch".to_owned(),
+            args: vec!["ran".to_owned()],
+            cwd: Some(absolute.to_owned()),
+            ..ExecRequest::default()
+        })
+        .expect_err("an absolute cwd is outside the sandbox by definition");
+    assert!(
+        matches!(error, RunsError::Cwd(files::FilesError::Absolute)),
+        "{error:?}"
+    );
+
+    assert!(!outside.join("ran").exists());
+    assert!(!root.join("ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_history_preview_is_capped_and_never_echoes_a_credential() {
+    let (_dir, _data, _root, runs) = fixture("runs-preview");
+    let long = format!("srm_deadbeef0123456789 {}", "x".repeat(PREVIEW_CHARS * 2));
+
+    let result = runs
+        .exec(argv("printf", &["%s", &long]))
+        .expect("printf runs");
+    assert_eq!(result.stdout, long, "the answer is exact, not the preview");
+
+    let row = runs.get(&result.id).expect("the row reads back");
+    assert!(
+        row.stdout_preview.chars().count() <= PREVIEW_CHARS,
+        "the preview is capped at {PREVIEW_CHARS} characters"
+    );
+    assert!(
+        row.stdout_preview.contains("srm_***"),
+        "the credential shape is replaced: {}",
+        row.stdout_preview
+    );
+    assert!(
+        !row.stdout_preview.contains("srm_deadbeef"),
+        "the token itself is never written to the history"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cwd_inside_the_files_root_is_where_the_command_starts() {
+    let (_dir, _data, root, runs) = fixture("runs-cwd-inside");
+    let inside = root.join("nested");
+    fs::create_dir_all(&inside).expect("the nested directory");
+
+    let result = runs
+        .exec(ExecRequest {
+            command: "pwd".to_owned(),
+            cwd: Some("nested".to_owned()),
+            ..ExecRequest::default()
+        })
+        .expect("pwd runs");
+
+    let expected = fs::canonicalize(&inside).expect("the directory canonicalizes");
+    assert_eq!(
+        result.stdout.trim_end(),
+        expected.to_string_lossy(),
+        "the command starts in the resolved directory"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_is_recorded_with_its_result_and_read_back_by_id() {
+    let (_dir, data, root, runs) = fixture("runs-history");
+
+    let mut env = BTreeMap::new();
+    env.insert("RUN_BODY".to_owned(), "body-not-in-history\n".to_owned());
+    let with_body = runs
+        .exec(ExecRequest {
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), "printf %s \"$RUN_BODY\"".to_owned()],
+            env,
+            ..ExecRequest::default()
+        })
+        .expect("the writer runs");
+    assert_eq!(with_body.stdout, "body-not-in-history\n");
+
+    assert_eq!(
+        runs.get(&with_body.id)
+            .expect("the row reads back")
+            .stdout_preview,
+        "body-not-in-history\n",
+        "a short body is in the history as its preview, and the full answer is on the result"
+    );
+
+    let second = runs.exec(argv("echo", &["two"])).expect("echo runs");
+
+    let rows = runs.list(20).expect("the history lists");
+    assert_eq!(rows.len(), 2, "one call is one row");
+    assert_eq!(rows[0].id, second.id, "list is newest first");
+    assert_eq!(rows[1].id, with_body.id);
+    assert_eq!(rows[0].command, "echo");
+    assert_eq!(rows[0].args, ["two"]);
+    assert_eq!(rows[0].exit_code, Some(0));
+    assert!(!rows[0].timed_out);
+    assert_eq!(rows[0].stdout_bytes, 4, "\"two\\n\" is four bytes");
+    assert_eq!(rows[0].stderr_bytes, 0);
+    assert!(rows[0].started_at_ms > 0);
+    assert_eq!(
+        rows[0].cwd,
+        fs::canonicalize(&root)
+            .expect("the root canonicalizes")
+            .to_string_lossy()
+            .into_owned()
+    );
+
+    assert_eq!(
+        runs.get(&second.id).expect("the row is gettable"),
+        rows[0],
+        "get returns the same history row list returns"
+    );
+    assert!(
+        matches!(runs.get("run-unknown"), Err(RunsError::UnknownRun)),
+        "an id no row carries is an honest refusal"
+    );
+
+    let raw = fs::read_to_string(data.join(HISTORY_FILE)).expect("the history is on disk");
+    assert!(
+        raw.contains("\"stdout_preview\""),
+        "the history carries a capped preview, not a body-only row: {raw}"
+    );
+    assert_eq!(raw.lines().count(), 2);
+}
+
+/// Task 2: `Runs` is the executor, so it is the one that publishes accepted/running/terminal
+/// state and the bounded captured head into the shared boot-scoped store. These tests hold the
+/// `Arc` they hand to `Runs::with_live` as the seam for observing and perturbing that store.
+#[cfg(unix)]
+mod runs_live_lifecycle {
+    use super::*;
+
+    /// A fixture whose shared live store the test keeps a handle to.
+    fn fixture_with_live(
+        label: &str,
+    ) -> (
+        crate::test_support::TempDir,
+        PathBuf,
+        PathBuf,
+        Runs,
+        std::sync::Arc<crate::runs_live::LiveRuns>,
+    ) {
+        let dir = crate::test_support::TempDir::new(label);
+        let data = dir.join("data");
+        let root = dir.join("root");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        fs::create_dir_all(&root).expect("the files root is creatable");
+        let live = std::sync::Arc::new(crate::runs_live::LiveRuns::new());
+        let runs = Runs::with_live(&data, &root, Limits::default(), live.clone());
+        (dir, data, root, runs, live)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_completed_run_reaches_a_terminal_live_state() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-live-completed");
+
+        let ok = runs.exec(argv("echo", &["hello"])).expect("echo runs");
+        assert_eq!(ok.exit_code, Some(0));
+
+        // The accepted id is live and reached an executor-confirmed terminal state.
+        let page = runs.status(&ok.id, 0).expect("the run is live");
+        assert_eq!(page.state, RunState::Succeeded(0));
+        assert_eq!(page.state.as_str(), "succeeded");
+        assert!(!page.pruned, "a fresh cursor is not pruned");
+        assert!(!page.truncated, "a short capture is not truncated");
+        assert_eq!(
+            page.output.as_slice(),
+            b"hello\n",
+            "the bounded captured head is in the live page"
+        );
+
+        // A nonzero exit maps to Failed(code), not Succeeded.
+        let bad = runs
+            .exec(argv("sh", &["-c", "exit 7"]))
+            .expect("the shell runs");
+        assert_eq!(bad.exit_code, Some(7));
+        assert_eq!(
+            runs.status(&bad.id, 0).expect("the run is live").state,
+            RunState::Failed(7)
+        );
+
+        // The test's handle sees exactly what status reports: the shared store is the one
+        // Runs writes to, not a separate copy.
+        assert!(live.page(&ok.id, 0).is_some());
+        assert_eq!(
+            live.page(&bad.id, 0).expect("live").state,
+            RunState::Failed(7)
+        );
+
+        // The durable row is still the honest record and is unchanged by the live bookkeeping.
+        assert_eq!(
+            runs.get(&ok.id).expect("history row").stdout_preview,
+            "hello\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_reaches_timed_out_not_success() {
+        let (_dir, _data, _root, runs, _live) = fixture_with_live("runs-live-timeout");
+
+        let result = runs
+            .exec(ExecRequest {
+                command: "sh".to_owned(),
+                args: vec!["-c".to_owned(), "exec sleep 5".to_owned()],
+                timeout_ms: Some(500),
+                ..ExecRequest::default()
+            })
+            .expect("sh runs");
+        assert!(result.timed_out, "the 500ms timeout expired");
+        assert_eq!(result.exit_code, None, "a killed process has no exit code");
+
+        let page = runs.status(&result.id, 0).expect("the run is live");
+        assert_eq!(page.state, RunState::TimedOut);
+        assert_eq!(page.state.as_str(), "timed_out");
+        assert!(
+            !matches!(page.state, RunState::Succeeded(_) | RunState::Failed(_)),
+            "a timeout is never reported as a normal terminal exit"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pre_spawn_refusal_creates_no_live_run() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-live-refusal");
+
+        // A program that does not exist is refused at the spawn gate. The id for this first
+        // exec would be run-{t}-0 for a t bracketed by the call; none of those ids may be live.
+        let before = now_ms();
+        let refused = runs.exec(argv("summrise-no-such-program-xyz", &[]));
+        assert!(
+            matches!(refused, Err(RunsError::ProgramNotFound)),
+            "unexpected refusal: {refused:?}"
+        );
+        let after = now_ms();
+        for t in before..=after {
+            let would_be = format!("run-{t}-0");
+            assert!(
+                live.page(&would_be, 0).is_none(),
+                "a refused spawn left a live run under {would_be}"
+            );
+            assert!(runs.status(&would_be, 0).is_none());
+        }
+
+        // A validation refusal happens even before an id is generated: nothing is recorded.
+        assert!(matches!(
+            runs.exec(argv("", &[])),
+            Err(RunsError::EmptyCommand)
+        ));
+
+        // A subsequent successful run IS recorded. The refused attempts consumed no live entry,
+        // so the only live run is the accepted one.
+        let ok = runs.exec(argv("true", &[])).expect("true runs");
+        assert!(runs.status(&ok.id, 0).is_some(), "the accepted run is live");
+        assert_eq!(
+            live.page(&ok.id, 0).expect("live").state,
+            RunState::Succeeded(0)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unconfirmed_live_run_is_unknown_not_success() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-live-unknown");
+        let result = runs.exec(argv("true", &[])).expect("true runs");
+
+        // Test seam: the executor loses confirmation of the terminal outcome. Honesty demands
+        // `unknown` — never a fabricated success, failure or exit code.
+        live.set_state(&result.id, RunState::Unknown);
+
+        let page = runs.status(&result.id, 0).expect("the run is still live");
+        assert_eq!(page.state, RunState::Unknown);
+        assert_eq!(page.state.as_str(), "unknown");
+        assert!(
+            !matches!(page.state, RunState::Succeeded(_) | RunState::Failed(_)),
+            "an unconfirmed run must not be reported with a terminal outcome"
+        );
+    }
+}
+
+/// Task 3: the executor, not the client, confirms that a retry refers to the same accepted
+/// request. A replay must not spawn a second process, a changed request under the same key must
+/// be refused before the spawn, and a spawn failure must release its reservation.
+#[cfg(unix)]
+mod executor_idempotency {
+    use super::*;
+    use crate::runs_live::LIVE_MAX_KEY_BYTES;
+    use serde_json::json;
+
+    /// A fixture whose shared live store the test keeps a handle to.
+    fn fixture_with_live(
+        label: &str,
+    ) -> (
+        crate::test_support::TempDir,
+        PathBuf,
+        PathBuf,
+        Runs,
+        std::sync::Arc<crate::runs_live::LiveRuns>,
+    ) {
+        let dir = crate::test_support::TempDir::new(label);
+        let data = dir.join("data");
+        let root = dir.join("root");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        fs::create_dir_all(&root).expect("the files root is creatable");
+        let live = std::sync::Arc::new(crate::runs_live::LiveRuns::new());
+        let runs = Runs::with_live(&data, &root, Limits::default(), live.clone());
+        (dir, data, root, runs, live)
+    }
+
+    /// An argv request carrying an executor-confirmed key.
+    fn keyed(command: &str, args: &[&str], key: &str) -> ExecRequest {
+        ExecRequest {
+            command: command.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            idempotency_key: Some(key.to_owned()),
+            ..ExecRequest::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replay_after_restart_without_a_live_row_is_an_error_not_a_panic() {
+        let dir = crate::test_support::TempDir::new("runs-replay-evicted");
+        let data = dir.join("data");
+        let root = dir.join("root");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        fs::create_dir_all(&root).expect("the files root is creatable");
+        let request = keyed("sh", &["-c", "true"], "restart-key");
+        // The first boot accepts and completes the keyed run, reserving the key durably.
+        Runs::new(&data, &root)
+            .exec_with_key(request.clone())
+            .expect("the first run starts");
+        // A second boot has the durable key but an empty live set: the replay has no page.
+        let replayed = Runs::new(&data, &root).exec(request);
+        assert!(
+            matches!(replayed, Err(RunsError::UnknownRun)),
+            "a replay whose live row is gone must be a typed error, never a panic"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replayed_key_returns_the_same_id_without_a_second_spawn() {
+        let (_dir, _data, root, runs, _live) = fixture_with_live("runs-idempotent-replay");
+        let counter = root.join("counter");
+        // The command's only effect is one appended line, so the file is the spawn proof.
+        let script = "printf 'x\\n' >> counter";
+        let first_request = keyed("sh", &["-c", script], "retry-key");
+        let second_request = first_request.clone();
+
+        let first = runs
+            .exec_with_key(first_request)
+            .expect("the first run starts");
+        let ExecOutcome::Completed(first_result) = first else {
+            panic!("the first call must spawn a run");
+        };
+        let second = runs
+            .exec_with_key(second_request)
+            .expect("the retry replays");
+        let ExecOutcome::Replayed { id, state } = second else {
+            panic!("the retry must replay, never spawn a second process");
+        };
+        assert_eq!(id, first_result.id, "both calls name the one accepted run");
+        assert_eq!(
+            state,
+            RunState::Succeeded(0),
+            "the replay reports the executor's own state"
+        );
+        assert_eq!(
+            fs::read_to_string(&counter)
+                .expect("the counter file")
+                .lines()
+                .count(),
+            1,
+            "exactly one process appended to the counter"
+        );
+        assert_eq!(runs.list(10).expect("history").len(), 1, "one durable row");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_reused_with_a_different_request_is_an_idempotency_conflict() {
+        let (_dir, _data, root, runs, live) = fixture_with_live("runs-idempotent-conflict");
+        let counter = root.join("counter");
+        let original = keyed("sh", &["-c", "printf 'x\\n' >> counter"], "same-key");
+        let first = runs
+            .exec_with_key(original.clone())
+            .expect("the first request is accepted");
+        let ExecOutcome::Completed(first_result) = first else {
+            panic!("the first call must spawn a run");
+        };
+
+        let changed = keyed("sh", &["-c", "printf 'y\\n' >> counter"], "same-key");
+        let refused = runs.exec_with_key(changed);
+        assert!(
+            matches!(refused, Err(RunsError::IdempotencyConflict)),
+            "a reused key with a changed request is refused before spawn"
+        );
+        assert_eq!(
+            fs::read_to_string(&counter)
+                .expect("the counter file")
+                .lines()
+                .count(),
+            1,
+            "the conflicting request never spawned"
+        );
+        assert_eq!(runs.list(10).expect("history").len(), 1);
+        assert_eq!(
+            live.page(&first_result.id, 0).expect("live").state,
+            RunState::Succeeded(0)
+        );
+
+        // The conflict did not poison the original key: an identical retry still replays.
+        let again = runs
+            .exec_with_key(original)
+            .expect("the original request still replays");
+        assert!(matches!(again, ExecOutcome::Replayed { ref id, .. } if id == &first_result.id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_over_the_length_cap_is_refused_before_spawn() {
+        let (_dir, _data, root, runs, live) = fixture_with_live("runs-idempotent-long-key");
+        let long = "k".repeat(LIVE_MAX_KEY_BYTES + 1);
+        let counter = root.join("counter");
+        let before = now_ms();
+        let refused = runs.exec_with_key(keyed("sh", &["-c", "printf 'x\\n' >> counter"], &long));
+        let after = now_ms();
+        assert!(
+            matches!(refused, Err(RunsError::InvalidIdempotencyKey)),
+            "an over-long key is refused whole, not truncated"
+        );
+        assert!(
+            !counter.exists(),
+            "no process was spawned for an invalid key"
+        );
+        for t in before..=after {
+            let would_be = format!("run-{t}-0");
+            assert!(
+                live.page(&would_be, 0).is_none(),
+                "an invalid key left a live run under {would_be}"
+            );
+            assert!(runs.status(&would_be, 0).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_spawn_leaves_no_live_run() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-idempotent-spawn-failure");
+        let before = now_ms();
+        let refused = runs.exec_with_key(keyed("summrise-no-such-program-t3", &[], "spawn-key"));
+        let after = now_ms();
+        assert!(
+            matches!(refused, Err(RunsError::ProgramNotFound)),
+            "the spawn still reports its own refusal"
+        );
+        for t in before..=after {
+            let would_be = format!("run-{t}-0");
+            assert!(
+                live.page(&would_be, 0).is_none(),
+                "a reserved run was not released after the failed spawn: {would_be}"
+            );
+            assert!(runs.status(&would_be, 0).is_none());
+        }
+
+        // The removed reservation must not wedge the key. An identical retry gets a fresh
+        // reservation and a fresh spawn refusal — never a Replay of the phantom run.
+        let identical = runs.exec_with_key(keyed("summrise-no-such-program-t3", &[], "spawn-key"));
+        assert!(
+            matches!(identical, Err(RunsError::ProgramNotFound)),
+            "the same key with the same request was reserved anew, not replayed"
+        );
+
+        // A corrected request with the same key can now spawn and complete.
+        let later = runs
+            .exec_with_key(keyed("true", &[], "spawn-key"))
+            .expect("the removed key can be used again");
+        assert!(matches!(later, ExecOutcome::Completed(ref result) if result.exit_code == Some(0)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_idempotency_conflict_is_a_typed_tool_refusal() {
+        let (_dir, _data, _root, runs, _live) = fixture_with_live("runs-idempotent-tool-conflict");
+        let runs = std::sync::Arc::new(runs);
+        let first = json!({ "command": "true", "idempotency_key": "tool-key" });
+        match super::call(&runs, "runs.exec", first.as_object().unwrap().clone()).await {
+            Ok(_) => {}
+            Err(_) => panic!("the first call starts a run"),
+        }
+        let changed = json!({ "command": "false", "idempotency_key": "tool-key" });
+        match super::call(&runs, "runs.exec", changed.as_object().unwrap().clone()).await {
+            Err(crate::mcp::ToolError::Declined { kind, .. }) => {
+                assert_eq!(kind, "idempotency_conflict");
+            }
+            Err(_) => panic!("a conflict must be the typed idempotency_conflict refusal"),
+            Ok(_) => panic!("a changed request under a live key must not run"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_overlong_idempotency_key_is_a_typed_tool_refusal() {
+        let (_dir, _data, root, runs, _live) = fixture_with_live("runs-idempotent-tool-key");
+        let runs = std::sync::Arc::new(runs);
+        let counter = root.join("counter");
+        let args = json!({
+            "command": "sh",
+            "args": ["-c", "printf 'x\\n' >> counter"],
+            "idempotency_key": "k".repeat(LIVE_MAX_KEY_BYTES + 1),
+        });
+        match super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await {
+            Err(crate::mcp::ToolError::Declined { kind, .. }) => {
+                assert_eq!(kind, "invalid_idempotency_key");
+            }
+            Err(_) => {
+                panic!("an over-long key must be the typed invalid_idempotency_key refusal")
+            }
+            Ok(_) => panic!("an over-long key must be refused before spawn"),
+        }
+        assert!(!counter.exists(), "the refused call spawned no process");
+    }
+}
+
+/// Task 4: `wait: false` splits accept from reap. The executor hands back a run id without
+/// waiting on the child, while one blocking worker keeps ownership of the child, drains both
+/// pipes under the existing caps, reaps on timeout and writes the same durable row. A spawn
+/// refusal is still surfaced on this call, never hidden behind an accepted answer.
+#[cfg(unix)]
+mod non_blocking_accept {
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// A fixture whose shared live store the test keeps a handle to.
+    fn fixture_with_live(
+        label: &str,
+    ) -> (
+        crate::test_support::TempDir,
+        PathBuf,
+        PathBuf,
+        Runs,
+        std::sync::Arc<crate::runs_live::LiveRuns>,
+    ) {
+        let dir = crate::test_support::TempDir::new(label);
+        let data = dir.join("data");
+        let root = dir.join("root");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        fs::create_dir_all(&root).expect("the files root is creatable");
+        let live = std::sync::Arc::new(crate::runs_live::LiveRuns::new());
+        let runs = Runs::with_live(&data, &root, Limits::default(), live.clone());
+        (dir, data, root, runs, live)
+    }
+
+    /// `ToolError` deliberately has no `Debug`, so unwrap by matching, never by `.expect()`.
+    fn accepted(result: Result<String, crate::mcp::ToolError>, why: &str) -> String {
+        match result {
+            Ok(answer) => answer,
+            Err(_) => panic!("{why}"),
+        }
+    }
+
+    /// Find a child by its unique argv marker. The refusal deliberately carries no pid, so a
+    /// test cannot ask for one; scanning `/proc` is the honest way to prove nothing survived.
+    #[cfg(unix)]
+    fn a_process_carrying(marker: &str) -> bool {
+        let entries = match fs::read_dir("/proc") {
+            Ok(entries) => entries,
+            Err(_) => return false,
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !name
+                .to_string_lossy()
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+            {
+                continue;
+            }
+            if let Ok(cmdline) = fs::read(entry.path().join("cmdline")) {
+                if String::from_utf8_lossy(&cmdline).contains(marker) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_accepted_run_is_durable_before_the_answer() {
+        let (_dir, data, _root, runs, live) = fixture_with_live("runs-durable-accept");
+        let marker = "SUMMRISE_DURABLE_ACCEPT_9F3A";
+        let args = json!({
+            "command": "sh",
+            "args": ["-c", format!("echo {marker}; sleep 5")],
+            "wait": false,
+            "timeout_ms": 10_000,
+        });
+        let runs = std::sync::Arc::new(runs);
+        let answer = accepted(
+            super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await,
+            "the accepted call returns immediately",
+        );
+        let answer: Value = serde_json::from_str(&answer).expect("a JSON answer");
+        assert_eq!(answer["state"], "accepted");
+        assert_eq!(answer["accepted"], true);
+        let id = answer["id"].as_str().expect("an id").to_owned();
+
+        // The acceptance row is already on disk when the answer is read: no wait for a worker.
+        let text = fs::read_to_string(data.join(crate::runs_pending::PENDING_FILE))
+            .expect("accept wrote the pending journal before answering");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        assert_eq!(lines.len(), 1, "exactly one acceptance line, got {lines:?}");
+        let row: Value = serde_json::from_str(lines[0]).expect("a JSON pending line");
+        assert_eq!(row["k"], "open");
+        assert_eq!(row["id"], id);
+        assert!(row["at"].as_u64().is_some_and(|at| at > 0));
+        let digest = row["digest"].as_str().expect("a bounded digest");
+        assert!(!digest.is_empty(), "the digest is not empty");
+        assert!(digest.len() <= crate::runs_pending::PENDING_DIGEST_MAX_BYTES);
+        assert!(
+            digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "a canonical-request digest is lowercase hex: {digest}"
+        );
+        assert!(
+            !text.contains(marker) && !text.contains("sleep"),
+            "a pending line never carries a command body: {text}"
+        );
+        assert_eq!(live.page(&id, 0).expect("live").state, RunState::Running);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_pending_write_starts_no_surviving_child() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, data, _root, runs, live) = fixture_with_live("runs-pending-refusal");
+        // Inject the failed write through the data dir: the child spawns, then `open` cannot
+        // create the journal file and the whole accept must be refused.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o500))
+            .expect("the data directory becomes read-only");
+        let marker = "SUMMRISE_PENDING_REFUSAL_7C2B";
+        let args = json!({
+            "command": "sh",
+            "args": ["-c", format!("echo {marker}; sleep 5")],
+            "wait": false,
+        });
+        let runs = std::sync::Arc::new(runs);
+        match super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await {
+            Err(crate::mcp::ToolError::Declined { kind, message, .. }) => {
+                assert_eq!(kind, "run_not_started");
+                assert!(
+                    message.contains("pending"),
+                    "a typed pending refusal: {message}"
+                );
+                assert!(
+                    !message.contains(&data.display().to_string()),
+                    "the refusal carries no path: {message}"
+                );
+            }
+            Err(_) => panic!("a pending failure must stay a typed refusal"),
+            Ok(_) => panic!("a failed pending write was hidden behind an accepted answer"),
+        }
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700))
+            .expect("restore the fixture for cleanup");
+
+        // No acceptance row exists: an accepted answer could never have been without one.
+        assert!(
+            !data.join(crate::runs_pending::PENDING_FILE).exists(),
+            "no pending row was written"
+        );
+        // No live reservation and no durable history row survived the refusal.
+        let before = now_ms();
+        let after = now_ms();
+        for t in before..=after {
+            let would_be = format!("run-{t}-0");
+            assert!(live.page(&would_be, 0).is_none());
+            assert!(runs.status(&would_be, 0).is_none());
+        }
+        assert!(runs.list(100).expect("the history is readable").is_empty());
+        // The spawned child was killed and reaped, not detached into the process table.
+        assert!(
+            !a_process_carrying(marker),
+            "a child of the refused accept is still running"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_accepted_run_returns_before_the_command_finishes() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-accepted-early");
+        // Built through the typed request so a missing `wait` field is a compile error, then
+        // rendered as the wire arguments the MCP boundary actually parses.
+        let request = ExecRequest {
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), "sleep 3".to_owned()],
+            wait: Some(false),
+            timeout_ms: Some(10_000),
+            ..ExecRequest::default()
+        };
+        let args = json!({
+            "command": request.command,
+            "args": request.args,
+            "wait": request.wait,
+            "timeout_ms": request.timeout_ms,
+        });
+        let runs = std::sync::Arc::new(runs);
+        let started = Instant::now();
+        let answer = accepted(
+            super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await,
+            "the accepted call returns immediately",
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "accept waited {elapsed:?} on a 3 s command"
+        );
+        let answer: Value = serde_json::from_str(&answer).expect("a JSON answer");
+        assert_eq!(
+            answer["state"], "accepted",
+            "the wire answer is the accept answer"
+        );
+        assert_eq!(answer["accepted"], true);
+        let id = answer["id"].as_str().expect("an id").to_owned();
+        assert!(runs.status(&id, 0).is_some(), "the run is live on return");
+        assert!(live.page(&id, 0).is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_accepted_run_still_reaches_a_terminal_live_state_and_history_row() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-accepted-terminal");
+        let runs = std::sync::Arc::new(runs);
+        let args = json!({
+            "command": "sh",
+            "args": ["-c", "printf done; exit 0"],
+            "wait": false,
+        });
+        let answer = accepted(
+            super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await,
+            "the accepted call returns",
+        );
+        let answer: Value = serde_json::from_str(&answer).expect("a JSON answer");
+        assert_eq!(answer["state"], "accepted");
+        let id = answer["id"].as_str().expect("an id").to_owned();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let terminal = loop {
+            let page = runs.status(&id, 0).expect("the accepted run stays live");
+            if !matches!(page.state, RunState::Accepted | RunState::Running) {
+                break page.state;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the run never reached a terminal state"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(terminal, RunState::Succeeded(0));
+
+        // The same worker that published the terminal state wrote the durable row.
+        let row = loop {
+            match runs.get(&id) {
+                Ok(row) => break row,
+                Err(_) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the durable row was never written"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        assert_eq!(row.id, id);
+        assert_eq!(row.exit_code, Some(0));
+        assert_eq!(row.stdout_preview, "done");
+        assert_eq!(
+            live.page(&id, 0).expect("live").state,
+            RunState::Succeeded(0)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_worker_closes_its_pending_row_once() {
+        let (_dir, data, _root, runs, live) = fixture_with_live("runs-worker-close-once");
+        let runs = std::sync::Arc::new(runs);
+        let marker = "SUMMRISE_WORKER_CLOSE_ONCE_6B21";
+        let args = json!({
+            "command": "sh",
+            "args": ["-c", format!("printf {marker}; exit 0")],
+            "wait": false,
+        });
+        let answer = accepted(
+            super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await,
+            "the accepted call returns immediately",
+        );
+        let answer: Value = serde_json::from_str(&answer).expect("a JSON answer");
+        assert_eq!(answer["state"], "accepted");
+        let id = answer["id"].as_str().expect("an id").to_owned();
+
+        // The worker owns `finish`; wait for its terminal transition and its close line.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let page = live.page(&id, 0).expect("the accepted run stays live");
+            if !matches!(page.state, RunState::Accepted | RunState::Running)
+                && runs.pending.disposition_of(&id)
+                    == Some(crate::runs_exit::ExitDisposition::Finished)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the worker never closed the row");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Read the journal directly: the close is the last word and carries no exit code.
+        let text = fs::read_to_string(data.join(crate::runs_pending::PENDING_FILE))
+            .expect("the pending journal exists");
+        let closes: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("\"k\":\"close\""))
+            .collect();
+        assert_eq!(closes.len(), 1, "exactly one close line, got {closes:?}");
+        let close: Value = serde_json::from_str(closes[0]).expect("a JSON close line");
+        assert_eq!(close["id"], id);
+        assert_eq!(close["d"], "finished");
+        assert!(
+            close.get("exit_code").is_none(),
+            "a close line never carries an exit code"
+        );
+        assert!(
+            close.get("stdout").is_none(),
+            "a close line carries no output"
+        );
+        assert!(
+            !text.contains(marker),
+            "the pending journal never carries a command body"
+        );
+
+        // The ended worker unregisters itself, so the registry holds no ended run by the time
+        // the drain runs. Wait for that seam rather than racing the worker's last statement.
+        let registry_deadline = Instant::now() + Duration::from_secs(5);
+        while !runs
+            .workers
+            .slots
+            .lock()
+            .expect("registry lock")
+            .handles
+            .is_empty()
+        {
+            assert!(
+                Instant::now() < registry_deadline,
+                "the ended worker stayed registered"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let summary = runs.drain_workers(200);
+        assert_eq!(
+            (summary.joined, summary.interrupted),
+            (0, 0),
+            "an ended worker is already gone"
+        );
+
+        // A second close cannot overwrite the last word.
+        assert!(matches!(
+            runs.pending
+                .close(&id, crate::runs_exit::ExitDisposition::Finished),
+            Err(crate::runs_pending::PendingError::UnknownRun)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_still_live_worker_is_interrupted_by_the_drain() {
+        let (_dir, data, _root, runs, live) = fixture_with_live("runs-worker-drain-interrupt");
+        let runs = std::sync::Arc::new(runs);
+        let marker = "SUMMRISE_WORKER_DRAIN_4C77";
+        let args = json!({
+            "command": "sh",
+            "args": ["-c", format!("echo {marker}; sleep 30")],
+            "wait": false,
+            "timeout_ms": 60_000,
+        });
+        let answer = accepted(
+            super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await,
+            "the accepted call returns immediately",
+        );
+        let answer: Value = serde_json::from_str(&answer).expect("a JSON answer");
+        let id = answer["id"].as_str().expect("an id").to_owned();
+
+        // The child is reachable through the stored (pid, child) seam while its worker runs.
+        let pid = {
+            let children = runs.children.lock().expect("children lock");
+            let slot = children.get(&id).expect("the child was registered").clone();
+            let guard = slot.lock().expect("child slot lock");
+            guard
+                .as_ref()
+                .map(|(pid, _)| *pid)
+                .expect("a live child is stored")
+        };
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        assert!(proc.exists(), "the child is live before the drain");
+        assert!(matches!(
+            live.page(&id, 0).expect("live").state,
+            RunState::Accepted | RunState::Running
+        ));
+
+        let summary = runs.drain_workers(200);
+        assert_eq!(summary.joined, 0, "the worker was still live");
+        assert_eq!(summary.interrupted, 1, "the live run was interrupted");
+        assert_eq!(
+            runs.pending.disposition_of(&id),
+            Some(crate::runs_exit::ExitDisposition::Interrupted)
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while proc.exists() {
+            assert!(Instant::now() < deadline, "the child survived the drain");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let text = fs::read_to_string(data.join(crate::runs_pending::PENDING_FILE))
+            .expect("the pending journal exists");
+        let close_line = text
+            .lines()
+            .rfind(|line| line.contains("\"k\":\"close\""))
+            .expect("a close line");
+        let close: Value = serde_json::from_str(close_line).expect("a JSON close line");
+        assert_eq!(close["id"], id);
+        assert_eq!(close["d"], "interrupted");
+        assert!(
+            close.get("exit_code").is_none(),
+            "an interrupted close never carries an exit code"
+        );
+    }
+
+    #[test]
+    fn the_worker_registry_never_holds_an_ended_run() {
+        let registry = WorkerRegistry::new(1);
+        let (release, idle) = std::sync::mpsc::channel::<()>();
+        let ended = thread::spawn(|| {});
+        let end_deadline = Instant::now() + Duration::from_secs(5);
+        while !ended.is_finished() {
+            assert!(Instant::now() < end_deadline, "the first worker ended");
+            thread::sleep(Duration::from_millis(5));
+        }
+        registry
+            .try_reserve()
+            .expect("an ended handle can be registered")
+            .commit("run-1-1".to_string(), ended);
+
+        // The single slot must be free despite the stale handle: an ended run is reaped.
+        let live = thread::spawn(move || {
+            let _ = idle.recv();
+        });
+        registry
+            .try_reserve()
+            .expect("the ended handle did not hold the only slot")
+            .commit("run-1-2".to_string(), live);
+        assert_eq!(
+            registry
+                .slots
+                .lock()
+                .expect("the registry lock")
+                .handles
+                .len(),
+            1,
+            "only the live worker is held"
+        );
+        let _ = release.send(());
+    }
+
+    #[test]
+    fn worker_registry_refuses_more_than_two_live_runs() {
+        let registry = WorkerRegistry::new(2);
+        let (release, idle) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let idle = Arc::new(Mutex::new(idle));
+        let mut accepted = 0;
+        let mut refused = 0;
+        for i in 0..5 {
+            let idle = Arc::clone(&idle);
+            let done_tx = done_tx.clone();
+            let handle = thread::spawn(move || {
+                let _ = idle.lock().expect("the idle lock").recv();
+                let _ = done_tx.send(());
+            });
+            match registry.try_reserve() {
+                Ok(reservation) => {
+                    reservation.commit(format!("run-1-{i}"), handle);
+                    accepted += 1;
+                }
+                Err(RegisterError::Full) => refused += 1,
+            }
+        }
+        assert_eq!(
+            (accepted, refused),
+            (2, 3),
+            "two live slots, three refusals"
+        );
+        for _ in 0..5 {
+            let _ = release.send(());
+        }
+        for _ in 0..5 {
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("every worker ended");
+        }
+        // Ended runs no longer hold slots, so a fresh worker registers.
+        let replacement = thread::spawn(|| {});
+        registry
+            .try_reserve()
+            .expect("ended workers released their slots")
+            .commit("run-1-9".to_string(), replacement);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_false_does_not_mask_a_spawn_refusal() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-accepted-refusal");
+        let runs = std::sync::Arc::new(runs);
+        let args = json!({
+            "command": "summrise-no-such-program-t4",
+            "wait": false,
+        });
+        let before = now_ms();
+        let started = Instant::now();
+        match super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await {
+            Err(crate::mcp::ToolError::Declined { kind, message, .. }) => {
+                assert_eq!(kind, "run_not_started");
+                assert!(message.contains("program not found"), "{message}");
+            }
+            Err(_) => panic!("a spawn refusal must stay a typed refusal"),
+            Ok(_) => panic!("wait:false masked the spawn refusal"),
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the refusal was not immediate: {elapsed:?}"
+        );
+        let after = now_ms();
+        for t in before..=after {
+            let would_be = format!("run-{t}-0");
+            assert!(
+                live.page(&would_be, 0).is_none(),
+                "a refused spawn left a live run under {would_be}"
+            );
+            assert!(runs.status(&would_be, 0).is_none());
+        }
+        assert!(runs.list(100).expect("the history is readable").is_empty());
+    }
+
+    /// T4-F1 (L1817): a full registry must refuse BEFORE a worker thread exists. The old order
+    /// spawned the worker and then registered it, so the worker could win the shared slot and
+    /// run the command while the caller answered `worker_unavailable` ("no run was started").
+    /// A cap of zero plus a counting spawn seam proves the thread is never created, and the
+    /// marker command proves no child survived the refusal.
+    #[cfg(unix)]
+    #[test]
+    fn a_registry_full_refusal_never_creates_a_worker() {
+        let (_dir, _data, _root, mut runs, live) = fixture_with_live("runs-registry-full-reserve");
+        // A cap of zero makes every reservation fail, so every `wait: false` call takes the
+        // registry-full refusal path.
+        runs.workers = Arc::new(WorkerRegistry::new(0));
+        let marker = "SUMMRISE_WORKER_RESERVE_T4F1";
+        let request = ExecRequest {
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), format!("echo {marker}; sleep 5")],
+            wait: Some(false),
+            timeout_ms: Some(10_000),
+            ..ExecRequest::default()
+        };
+        let started = match runs.accept(request).expect("accept spawns the child") {
+            AcceptDecision::Started(started) => started,
+            AcceptDecision::Replayed { .. } => panic!("a fresh request was replayed"),
+        };
+        let id = started.id.clone();
+        let pid = started.pid;
+        let before = now_ms();
+        let spawns = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = runs.spawn_worker_with(started, |builder, body| {
+            spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            builder.spawn(body)
+        });
+        let after = now_ms();
+
+        assert_eq!(
+            spawns.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a full registry created a worker thread before refusing"
+        );
+        match outcome {
+            Err(RunsError::WorkerUnavailable) => {}
+            Err(other) => panic!("a full registry needs the typed refusal: {other}"),
+            Ok(_) => panic!("a full registry accepted a run without a worker"),
+        }
+
+        // No process, no reservation and no live/status entry — for the id accept published
+        // and for every fabricated id in the call's timestamp window.
+        assert!(!a_process_carrying(marker), "no child survived the refusal");
+        let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&cmdline).contains(marker),
+            "the refused child pid {pid} is still present"
+        );
+        assert!(live.page(&id, 0).is_none(), "the refused run is not live");
+        assert!(
+            runs.status(&id, 0).is_none(),
+            "the refused run has no status"
+        );
+        assert!(
+            lock(&runs.children).is_empty(),
+            "no child stayed registered"
+        );
+        assert_eq!(
+            runs.pending.disposition_of(&id),
+            Some(ExitDisposition::WorkerUnavailable),
+            "the opened row closes worker_unavailable"
+        );
+        assert!(
+            runs.pending.open_ids().is_empty(),
+            "the pending row is closed"
+        );
+        assert!(
+            runs.list(100).expect("the history is readable").is_empty(),
+            "a refused run wrote no history row"
+        );
+        assert_eq!(
+            lock(&runs.workers.slots).reserved,
+            0,
+            "a refused run released its reservation"
+        );
+        for t in before..=after {
+            let fabricated = format!("run-{t}-0");
+            assert!(
+                live.page(&fabricated, 0).is_none(),
+                "a refused run left a live entry under {fabricated}"
+            );
+            assert!(runs.status(&fabricated, 0).is_none());
+        }
+    }
+
+    /// T4-F1 (L1817): under concurrent accepts the registry never hands out more workers than
+    /// its cap. The accepted commands park on a gate file, so their slots stay held while the
+    /// rest are refused; only accepted runs may append their marker.
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_accepts_never_exceed_the_worker_cap() {
+        let (dir, _data, _root, mut runs, _live) = fixture_with_live("runs-worker-cap-race");
+        runs.workers = Arc::new(WorkerRegistry::new(2));
+        let gate = dir.join("gate");
+        let markers = dir.join("markers");
+        let callers: Vec<_> = (0..6)
+            .map(|index| {
+                let runs = runs.clone();
+                let request = ExecRequest {
+                    command: "sh".to_owned(),
+                    args: vec![
+                        "-c".to_owned(),
+                        format!(
+                            "while [ ! -e {} ]; do sleep 0.02; done; echo M{index} >> {}",
+                            gate.display(),
+                            markers.display()
+                        ),
+                    ],
+                    wait: Some(false),
+                    timeout_ms: Some(20_000),
+                    ..ExecRequest::default()
+                };
+                thread::spawn(move || runs.exec_with_key(request))
+            })
+            .collect();
+        let outcomes: Vec<_> = callers
+            .into_iter()
+            .map(|caller| caller.join().expect("the caller thread did not unwind"))
+            .collect();
+        let accepted = outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, Ok(ExecOutcome::Accepted { .. })))
+            .count();
+        assert_eq!(accepted, 2, "the cap admits exactly two workers");
+        assert!(
+            !markers.exists(),
+            "a parked worker cannot have run the command yet"
+        );
+
+        fs::write(&gate, b"go").expect("the gate is writable");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while runs.list(10).expect("the history is readable").len() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the accepted workers never finished"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let text = fs::read_to_string(&markers).expect("the accepted runs appended markers");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "only accepted runs executed the command: {lines:?}"
+        );
+        assert_eq!(
+            lock(&runs.workers.slots).reserved,
+            0,
+            "every reservation was either committed or released"
+        );
+    }
+
+    /// T6: when no worker can own a `wait: false` child, the wire refusal is typed
+    /// `worker_unavailable` and carries the next-action sentence — never an accepted answer.
+    /// A zero-cap registry forces the refusal through production code, with no test-only hook.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_unavailable_refusal_is_typed_on_the_wire() {
+        let (_dir, _data, _root, mut runs, _live) =
+            fixture_with_live("runs-worker-unavailable-wire");
+        runs.workers = std::sync::Arc::new(WorkerRegistry::new(0));
+        let runs = std::sync::Arc::new(runs);
+        let args = json!({
+            "command": "sh",
+            "args": ["-c", "true"],
+            "wait": false,
+        });
+        match super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await {
+            Err(crate::mcp::ToolError::Declined { kind, message, .. }) => {
+                assert_eq!(
+                    kind, "worker_unavailable",
+                    "a refused worker is a typed refusal: {message}"
+                );
+                assert!(
+                        message.contains("the run was not started: no worker is available; retry the call — no run was started"),
+                        "the refusal names the next action: {message}"
+                    );
+                assert!(
+                    !message.contains("\"state\":\"accepted\""),
+                    "the refusal is not an accepted answer: {message}"
+                );
+            }
+            Err(_) => panic!("a worker refusal must stay a typed Declined refusal"),
+            Ok(_) => panic!("no worker was available, but the call was accepted"),
+        }
+        assert_eq!(
+            lock(&runs.workers.slots).reserved,
+            0,
+            "the refused call released its reservation"
+        );
+    }
+
+    /// T6: force thread creation to fail at the exact production seam. The injected closure
+    /// never runs the worker body, so the child is still ours to kill and reap: the refusal
+    /// leaves no process, no live/status entry, no fabricated id and no stray pending row.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_worker_spawn_is_a_typed_refusal_with_no_side_effects() {
+        let (_dir, data, _root, runs, live) = fixture_with_live("runs-worker-spawn-refusal");
+        let marker = "SUMMRISE_WORKER_SPAWN_REFUSAL_5D1E";
+        let request = ExecRequest {
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), format!("echo {marker}; sleep 5")],
+            wait: Some(false),
+            timeout_ms: Some(10_000),
+            ..ExecRequest::default()
+        };
+        let started = match runs.accept(request).expect("accept spawns the child") {
+            AcceptDecision::Started(started) => started,
+            AcceptDecision::Replayed { .. } => panic!("a fresh request was replayed"),
+        };
+        let id = started.id.clone();
+        let pid = started.pid;
+        let before = now_ms();
+        let outcome = runs.spawn_worker_with(started, |_builder, _body| {
+            Err(io::Error::other("forced worker-spawn failure"))
+        });
+        let after = now_ms();
+
+        match outcome {
+            Err(RunsError::WorkerUnavailable) => {}
+            Err(other) => panic!("a failed worker spawn needs the typed refusal: {other}"),
+            Ok(ExecOutcome::Completed(_)) => {
+                panic!("a failed worker spawn became a fabricated synchronous result")
+            }
+            Ok(ExecOutcome::Accepted { .. }) => {
+                panic!("a failed worker spawn was accepted without a worker")
+            }
+            Ok(ExecOutcome::Replayed { .. }) => {
+                panic!("a failed worker spawn was replayed")
+            }
+        }
+        assert_eq!(
+            lock(&runs.workers.slots).reserved,
+            0,
+            "a failed spawn released its reservation"
+        );
+        assert_eq!(
+            RunsError::WorkerUnavailable.to_string(),
+            "the run was not started: no worker is available; retry the call — no run was started",
+            "the refusal names the next action"
+        );
+        assert!(!a_process_carrying(marker), "no child survived the refusal");
+        let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&cmdline).contains(marker),
+            "the refused child pid {pid} is still present"
+        );
+        assert!(live.page(&id, 0).is_none(), "no live entry survived");
+        assert!(runs.status(&id, 0).is_none(), "no status entry survived");
+        assert!(
+            lock(&runs.children).is_empty(),
+            "no child reservation survived"
+        );
+        assert!(
+            runs.pending.open_ids().is_empty(),
+            "the opened row was closed by the refusal"
+        );
+        assert_eq!(
+            runs.pending.disposition_of(&id),
+            Some(ExitDisposition::WorkerUnavailable),
+            "the opened row closes worker_unavailable"
+        );
+        assert!(
+            runs.list(100).expect("the history is readable").is_empty(),
+            "a refused run wrote no history row"
+        );
+        assert!(
+            matches!(runs.get(&id), Err(RunsError::UnknownRun)),
+            "a refused run has no row that could read back as success"
+        );
+        assert_ne!(
+            runs.pending.disposition_of(&id),
+            Some(ExitDisposition::Finished),
+            "a refusal never closes finished"
+        );
+        // The closed disposition table is unchanged: finished is a recorded terminal, and
+        // an unconfirmed ending is interrupted. WorkerUnavailable is a third, separate value.
+        assert_eq!(
+            disposition_of(RunState::Succeeded(0)),
+            ExitDisposition::Finished
+        );
+        assert_eq!(
+            disposition_of(RunState::Unknown),
+            ExitDisposition::Interrupted
+        );
+
+        // One open and exactly one close: no second close, no close for a row that was never
+        // opened, no command body, no exit code and no fabricated id in the journal.
+        let text = fs::read_to_string(data.join(crate::runs_pending::PENDING_FILE))
+            .expect("the refusal closes the row it opened");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        assert_eq!(lines.len(), 2, "one open and one close, got {lines:?}");
+        let close: Value = serde_json::from_str(lines[1]).expect("a JSON close line");
+        assert_eq!(close["k"], "close");
+        assert_eq!(close["d"], "worker_unavailable");
+        assert_eq!(
+            close.as_object().expect("an object").len(),
+            3,
+            "the close carries no exit code, output or request fact: {close}"
+        );
+        assert!(
+            !text.contains(marker),
+            "the pending journal never carries a command body"
+        );
+        for t in before..=after {
+            let fabricated = format!("run-{t}-0");
+            // The real id shares the accept timestamp; only the other ids in the window
+            // must have no close, no live entry and no status.
+            if fabricated == id {
+                continue;
+            }
+            assert!(
+                runs.pending.disposition_of(&fabricated).is_none(),
+                "a fabricated id was closed: {fabricated}"
+            );
+            assert!(live.page(&fabricated, 0).is_none(), "{fabricated} is live");
+            assert!(runs.status(&fabricated, 0).is_none());
+        }
+    }
+
+    /// T6 (plan witness): the child the worker never owned is stopped and reaped, the pending
+    /// row closes `worker_unavailable`, and no `Completed` answer or exit code is invented.
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_creation_failure_stops_the_child_and_refuses() {
+        let (_dir, data, _root, runs, _live) = fixture_with_live("runs-worker-creation-failure");
+        let marker = "SUMMRISE_WORKER_CREATION_FAILURE_8B4C";
+        let request = ExecRequest {
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), format!("echo {marker}; sleep 5")],
+            wait: Some(false),
+            timeout_ms: Some(10_000),
+            ..ExecRequest::default()
+        };
+        let started = match runs.accept(request).expect("accept spawns the child") {
+            AcceptDecision::Started(started) => started,
+            AcceptDecision::Replayed { .. } => panic!("a fresh request was replayed"),
+        };
+        let id = started.id.clone();
+        let pid = started.pid;
+        let outcome = runs.spawn_worker_with(started, |_builder, _body| {
+            Err(io::Error::other("forced thread-creation failure"))
+        });
+        match outcome {
+            Err(RunsError::WorkerUnavailable) => {}
+            Err(other) => panic!("thread-creation failure must be a typed refusal: {other}"),
+            Ok(ExecOutcome::Completed(result)) => panic!(
+                "a failed worker must not answer Completed with exit code {:?}",
+                result.exit_code
+            ),
+            Ok(_) => panic!("a failed worker must never answer Accepted or Replayed"),
+        }
+        assert!(!a_process_carrying(marker), "the child was not stopped");
+        assert!(
+            fs::read(format!("/proc/{pid}/cmdline"))
+                .map(|cmd| !String::from_utf8_lossy(&cmd).contains(marker))
+                .unwrap_or(true),
+            "the child pid {pid} was not reaped"
+        );
+        assert_eq!(
+            runs.pending.disposition_of(&id),
+            Some(ExitDisposition::WorkerUnavailable),
+            "the close disposition is worker_unavailable"
+        );
+        let text = fs::read_to_string(data.join(crate::runs_pending::PENDING_FILE))
+            .expect("the row was opened and closed");
+        assert!(
+            text.contains("worker_unavailable"),
+            "the refusal is durable: {text}"
+        );
+        assert!(
+            !text.contains("exit_code") && !text.contains("\"code\""),
+            "a refusal never carries an exit code: {text}"
+        );
+        assert!(
+            RunsError::WorkerUnavailable
+                .to_string()
+                .contains("retry the call"),
+            "the refusal names a next action"
+        );
+    }
+
+    /// T5: a worker that ends inside the bounded window is joined, not interrupted. The drain
+    /// must not kill a run that was about to finish on its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_prompt_worker_finishes_within_the_drain_deadline() {
+        let (_dir, data, _root, runs, _live) = fixture_with_live("runs-shutdown-drain-prompt");
+        let runs = std::sync::Arc::new(runs);
+        let args = json!({
+            "command": "sh",
+            "args": ["-c", "sleep 0.05"],
+            "wait": false,
+            "timeout_ms": 60_000,
+        });
+        let answer = accepted(
+            super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await,
+            "the accepted call returns immediately",
+        );
+        let answer: Value = serde_json::from_str(&answer).expect("a JSON answer");
+        assert_eq!(answer["state"], "accepted");
+        let id = answer["id"].as_str().expect("an id").to_owned();
+        let pid = {
+            let children = runs.children.lock().expect("children lock");
+            let slot = children.get(&id).expect("the child was registered").clone();
+            let guard = slot.lock().expect("child slot lock");
+            guard
+                .as_ref()
+                .map(|(pid, _)| *pid)
+                .expect("a live child is stored")
+        };
+
+        let started = Instant::now();
+        let summary = runs.drain_workers(200);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the bounded drain hung: {elapsed:?}"
+        );
+        assert_eq!(summary.interrupted, 0, "a prompt worker was interrupted");
+        assert_eq!(
+            summary.joined, 1,
+            "a prompt worker was joined within the deadline"
+        );
+        assert!(
+            wait_until_dead(pid, Duration::from_secs(3)).await,
+            "the prompt child did not end"
+        );
+        assert_eq!(
+            runs.pending.disposition_of(&id),
+            Some(crate::runs_exit::ExitDisposition::Finished)
+        );
+
+        let text = fs::read_to_string(data.join(crate::runs_pending::PENDING_FILE))
+            .expect("the pending journal exists");
+        let closes: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("\"k\":\"close\""))
+            .collect();
+        assert_eq!(closes.len(), 1, "exactly one close line, got {closes:?}");
+        let close: Value = serde_json::from_str(closes[0]).expect("a JSON close line");
+        assert_eq!(close["id"], id);
+        assert_eq!(close["d"], "finished");
+        assert!(
+            close.get("exit_code").is_none(),
+            "a close line never carries an exit code"
+        );
+    }
+
+    /// T5: an accepted worker still live at the deadline loses its group and gets an
+    /// `interrupted` close with no exit code. Proofs read the journal directly because the
+    /// ledger's own readers deliberately swallow errors.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_shutdown_deadline_kills_the_child_and_closes_the_pending_row() {
+        let (_dir, data, _root, runs, _live) = fixture_with_live("runs-shutdown-drain-deadline");
+        let runs = std::sync::Arc::new(runs);
+        let args = json!({
+            "command": "sh",
+            "args": ["-c", "sleep 30"],
+            "wait": false,
+            "timeout_ms": 60_000,
+        });
+        let answer = accepted(
+            super::call(&runs, "runs.exec", args.as_object().unwrap().clone()).await,
+            "the accepted call returns immediately",
+        );
+        let answer: Value = serde_json::from_str(&answer).expect("a JSON answer");
+        assert_eq!(answer["state"], "accepted");
+        let id = answer["id"].as_str().expect("an id").to_owned();
+        let pid = {
+            let children = runs.children.lock().expect("children lock");
+            let slot = children.get(&id).expect("the child was registered").clone();
+            let guard = slot.lock().expect("child slot lock");
+            guard
+                .as_ref()
+                .map(|(pid, _)| *pid)
+                .expect("a live child is stored")
+        };
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        assert!(proc.exists(), "the child is live before the shutdown drain");
+
+        let summary = runs.drain_workers(200);
+        assert_eq!(summary.joined, 0, "the worker was still live");
+        assert_eq!(summary.interrupted, 1, "the live run was interrupted");
+        assert!(
+            wait_until_dead(pid, Duration::from_secs(5)).await,
+            "the child survived the shutdown deadline"
+        );
+        assert_eq!(
+            runs.pending.disposition_of(&id),
+            Some(crate::runs_exit::ExitDisposition::Interrupted)
+        );
+
+        let text = fs::read_to_string(data.join(crate::runs_pending::PENDING_FILE))
+            .expect("the pending journal exists");
+        let close_line = text
+            .lines()
+            .rfind(|line| line.contains("\"k\":\"close\""))
+            .expect("a close line");
+        let close: Value = serde_json::from_str(close_line).expect("a JSON close line");
+        assert_eq!(close["id"], id);
+        assert_eq!(close["d"], "interrupted");
+        assert!(
+            close.get("exit_code").is_none(),
+            "an interrupted close never carries an exit code"
+        );
+        assert!(
+            close.get("stdout").is_none(),
+            "a close line carries no output"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_history_write_failure_keeps_the_result_and_records_an_event() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, data, _root, runs) = fixture("runs-history-failure");
+    let history = data.join(HISTORY_FILE);
+    fs::write(&history, "").expect("the history fixture is writable");
+    fs::set_permissions(&history, fs::Permissions::from_mode(0o500))
+        .expect("the history fixture becomes read-only");
+
+    let result = runs
+        .exec(argv("echo", &["still-reported"]))
+        .expect("a completed run is not failed by its history");
+
+    assert_eq!(
+        result.exit_code,
+        Some(0),
+        "the command still reports its status"
+    );
+    assert_eq!(
+        result.stdout, "still-reported\n",
+        "the output is still returned"
+    );
+    assert!(!result.history_recorded, "the history write failed");
+    assert_eq!(
+        fs::read_to_string(&history).expect("the read-only file is readable"),
+        "",
+        "a refused append leaves no torn row"
+    );
+
+    let events = fs::read_to_string(data.join("events.jsonl"))
+        .expect("the history failure is recorded in the event log");
+    let event: serde_json::Value =
+        serde_json::from_str(events.lines().next().expect("one event line"))
+            .expect("the event is JSON");
+    assert_eq!(event["event"], "runs_history_failed");
+    assert_eq!(event["id"], result.id);
+    assert!(
+        event["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "the event carries the io error: {event}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn history_rotates_at_the_cap_and_keeps_the_older_rows_readable() {
+    let dir = TempDir::new("runs-rotation");
+    let data = dir.join("data");
+    let root = dir.join("root");
+    fs::create_dir_all(&data).expect("the data directory");
+    fs::create_dir_all(&root).expect("the files root");
+    let limits = Limits {
+        history_lines: 3,
+        ..Limits::default()
+    };
+    let runs = Runs::with_limits(&data, &root, limits);
+
+    let mut ids = Vec::new();
+    for index in 0..4 {
+        let result = runs
+            .exec(argv("echo", &[&index.to_string()]))
+            .expect("echo runs");
+        ids.push(result.id);
+    }
+
+    assert_eq!(
+        fs::read_to_string(data.join(HISTORY_FILE))
+            .expect("the current file exists")
+            .lines()
+            .count(),
+        1,
+        "the fourth row rotated the first three"
+    );
+    assert_eq!(
+        fs::read_to_string(data.join(ROTATED_HISTORY_FILE))
+            .expect("the rotated file exists")
+            .lines()
+            .count(),
+        3
+    );
+
+    let rows = runs.list(10).expect("the history lists");
+    assert_eq!(
+        rows.len(),
+        4,
+        "list reads the current file and then the rotated one"
+    );
+    assert_eq!(rows[0].id, ids[3]);
+    assert_eq!(rows[3].id, ids[0]);
+    assert_eq!(
+        runs.get(&ids[0])
+            .expect("an old row is still gettable")
+            .args,
+        ["0"],
+        "get searches the rotated file too"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn list_honours_its_limit_and_refuses_more_than_one_hundred() {
+    let (_dir, _data, _root, runs) = fixture("runs-list-limit");
+    for index in 0..3 {
+        runs.exec(argv("echo", &[&index.to_string()]))
+            .expect("echo runs");
+    }
+
+    assert_eq!(runs.list(2).expect("two rows").len(), 2);
+    assert!(runs.list(0).expect("zero is legal").is_empty());
+    assert!(
+        matches!(
+            runs.list(MAX_LIST_LIMIT + 1),
+            Err(RunsError::LimitTooLarge {
+                limit: 101,
+                max: 100
+            })
+        ),
+        "a limit over the cap is refused, not silently clamped"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn env_is_passed_to_the_child_and_capped() {
+    let (_dir, _data, _root, runs) = fixture("runs-env");
+
+    let mut env = BTreeMap::new();
+    env.insert("RUN_MARK".to_owned(), "present".to_owned());
+    let result = runs
+        .exec(ExecRequest {
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), "printf %s \"$RUN_MARK\"".to_owned()],
+            env,
+            ..ExecRequest::default()
+        })
+        .expect("the child sees its environment");
+    assert_eq!(result.stdout, "present");
+
+    let mut too_many = BTreeMap::new();
+    for index in 0..=MAX_ENV_VARS {
+        too_many.insert(format!("K{index}"), "v".to_owned());
+    }
+    let error = runs
+        .exec(ExecRequest {
+            command: "true".to_owned(),
+            env: too_many,
+            ..ExecRequest::default()
+        })
+        .expect_err("a map over the count is refused");
+    assert!(
+        matches!(
+            error,
+            RunsError::TooManyEnv {
+                count: 33,
+                max: MAX_ENV_VARS
+            }
+        ),
+        "{error:?}"
+    );
+
+    let mut too_large = BTreeMap::new();
+    too_large.insert("BIG".to_owned(), "x".repeat(MAX_ENV_VALUE_BYTES + 1));
+    let error = runs
+        .exec(ExecRequest {
+            command: "true".to_owned(),
+            env: too_large,
+            ..ExecRequest::default()
+        })
+        .expect_err("a value over the cap is refused");
+    assert!(
+        matches!(
+            error,
+            RunsError::EnvValueTooLarge {
+                len: 4097,
+                max: 4096
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_invalid_timeout_or_an_empty_command_is_refused_before_spawning() {
+    let (_dir, _data, _root, runs) = fixture("runs-validation");
+
+    for timeout_ms in [0, MAX_TIMEOUT_MS + 1] {
+        let error = runs
+            .exec(ExecRequest {
+                command: "echo".to_owned(),
+                timeout_ms: Some(timeout_ms),
+                ..ExecRequest::default()
+            })
+            .expect_err("the timeout is outside the accepted range");
+        assert!(
+            matches!(
+                error,
+                RunsError::InvalidTimeout {
+                    timeout_ms: given,
+                    max: MAX_TIMEOUT_MS
+                } if given == timeout_ms
+            ),
+            "{error:?}"
+        );
+    }
+
+    assert!(matches!(
+        runs.exec(ExecRequest::default()),
+        Err(RunsError::EmptyCommand)
+    ));
+
+    let error = runs
+        .exec(ExecRequest {
+            command: "echo hi".to_owned(),
+            args: vec!["unexpected".to_owned()],
+            shell: true,
+            ..ExecRequest::default()
+        })
+        .expect_err("the shell form and the argv form are not mixed");
+    assert!(matches!(error, RunsError::ShellTakesNoArgs), "{error:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_true_runs_the_command_through_the_platform_shell() {
+    let (_dir, _data, _root, runs) = fixture("runs-shell");
+
+    let result = runs
+        .exec(ExecRequest {
+            command: "printf shell-through-%s \"$0\"; true".to_owned(),
+            shell: true,
+            ..ExecRequest::default()
+        })
+        .expect("the shell runs the line");
+
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(
+        result.stdout, "shell-through-sh",
+        "the platform shell parsed the line, so $0 expanded"
+    );
+}
+
+/// Task 5: `runs.status` is the query half of the M2 guarantee. These tests pin the wire shape
+/// and, above all, that the tool is read-only: no spawn, no history row, no second root.
+#[cfg(unix)]
+mod runs_status {
+    use super::*;
+    use crate::mcp::ToolError;
+    use crate::runs_live::{LIVE_MAX_OUTPUT_BYTES, LIVE_MAX_STATUS_PAGE};
+    use serde_json::Map;
+
+    /// A fixture whose shared live store the test can perturb through the executor's seam.
+    fn fixture_with_live(
+        label: &str,
+    ) -> (
+        crate::test_support::TempDir,
+        PathBuf,
+        PathBuf,
+        Runs,
+        std::sync::Arc<crate::runs_live::LiveRuns>,
+    ) {
+        let dir = crate::test_support::TempDir::new(label);
+        let data = dir.join("data");
+        let root = dir.join("root");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        fs::create_dir_all(&root).expect("the files root is creatable");
+        let live = std::sync::Arc::new(crate::runs_live::LiveRuns::new());
+        let runs = Runs::with_live(&data, &root, Limits::default(), live.clone());
+        (dir, data, root, runs, live)
+    }
+
+    fn args(id: &str, cursor: Option<u64>) -> Map<String, Value> {
+        // The tool parses exactly this type; naming it here makes its absence a RED error.
+        let _: Option<super::RunsStatusArgs> = None;
+        let mut map = Map::new();
+        map.insert("id".to_owned(), json!(id));
+        if let Some(cursor) = cursor {
+            map.insert("cursor".to_owned(), json!(cursor));
+        }
+        map
+    }
+
+    async fn ask(
+        runs: &std::sync::Arc<Runs>,
+        id: &str,
+        cursor: Option<u64>,
+    ) -> Result<Value, ToolError> {
+        let answer = super::call(runs, "runs.status", args(id, cursor)).await?;
+        serde_json::from_str(&answer).map_err(|error| ToolError::Internal(error.to_string()))
+    }
+
+    #[tokio::test]
+    async fn a_status_page_is_bounded_and_says_when_it_cut() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-status-bounded");
+        let ok = runs.exec(argv("true", &[])).expect("true runs");
+        let runs = std::sync::Arc::new(runs);
+
+        // Push the retained window past its cap: the first 100 a's are evicted when 64 KiB of
+        // b's arrive, so output[0] begins at absolute byte 100.
+        live.append_output(&ok.id, &[b'a'; 100]);
+        live.append_output(&ok.id, &vec![b'b'; LIVE_MAX_OUTPUT_BYTES]);
+
+        let asked = ask(&runs, &ok.id, Some(0))
+            .await
+            .unwrap_or_else(|_| panic!("status succeeds"));
+        assert_eq!(
+            asked["state"], "succeeded",
+            "the executor's state is reported"
+        );
+        assert_eq!(asked["exit_code"], 0);
+        assert_eq!(
+            asked["pruned"], true,
+            "a cursor behind the window is pruned"
+        );
+        assert_eq!(asked["truncated"], true, "the capture was cut");
+        assert_eq!(
+            asked["cursor"], 0,
+            "cursor echoes the REQUESTED value, never output[0]'s absolute offset"
+        );
+        assert_eq!(asked["output"], "b".repeat(LIVE_MAX_STATUS_PAGE));
+        assert_eq!(
+            asked["output"].as_str().expect("text").len(),
+            LIVE_MAX_STATUS_PAGE,
+            "one page is bounded by LIVE_MAX_STATUS_PAGE"
+        );
+        assert!(
+            asked["next_cursor"].is_null(),
+            "one page covers the whole retained window"
+        );
+        assert_eq!(asked["history_recorded"], true);
+
+        // Resuming at the retained-window base is not pruned and still echoes the request.
+        let at_base = ask(&runs, &ok.id, Some(100))
+            .await
+            .unwrap_or_else(|_| panic!("status succeeds"));
+        assert_eq!(at_base["cursor"], 100);
+        assert_eq!(at_base["pruned"], false);
+        assert_eq!(at_base["output"], asked["output"]);
+        assert_ne!(
+            asked["cursor"].as_u64().unwrap() + asked["output"].as_str().unwrap().len() as u64,
+            at_base["cursor"].as_u64().unwrap(),
+            "clients resume via pruned/next_cursor, never cursor + output.len()"
+        );
+
+        // A capture that ends mid-codepoint is replaced AT the byte boundary, never claimed as
+        // clean text; a whole codepoint stays whole.
+        let cut = runs.exec(argv("true", &[])).expect("the second run starts");
+        live.append_output(&cut.id, b"x\xf0\x9f"); // incomplete four-byte UTF-8 sequence
+        let cut_page = ask(&runs, &cut.id, None)
+            .await
+            .unwrap_or_else(|_| panic!("status succeeds"));
+        assert_eq!(cut_page["output"], "x\u{fffd}");
+        assert_eq!(cut_page["cursor"], 0, "an absent cursor defaults to zero");
+
+        let whole = runs.exec(argv("true", &[])).expect("the third run starts");
+        live.append_output(&whole.id, "\u{1f600}".as_bytes());
+        let whole_page = ask(&runs, &whole.id, None)
+            .await
+            .unwrap_or_else(|_| panic!("status succeeds"));
+        assert_eq!(whole_page["output"], "\u{1f600}");
+    }
+
+    #[tokio::test]
+    async fn a_status_for_an_unknown_run_is_an_error_with_no_fabricated_exit_code() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-status-unknown");
+        let result = runs.exec(argv("true", &[])).expect("true runs");
+        live.set_state(&result.id, RunState::Unknown);
+        let runs = std::sync::Arc::new(runs);
+
+        match super::call(&runs, "runs.status", args(&result.id, None)).await {
+            Err(ToolError::Declined {
+                kind,
+                message,
+                data,
+            }) => {
+                assert_eq!(kind, "unknown_result");
+                assert!(message.contains("unknown"), "{message}");
+                assert!(
+                    !message.chars().any(|c| c.is_ascii_digit()),
+                    "no fabricated exit code may appear in the refusal: {message}"
+                );
+                assert!(data.is_none(), "an error carries no output bytes");
+            }
+            _ => panic!("an unconfirmed run must be a typed unknown_result refusal"),
+        }
+        // The refusal did not repair or mutate the live record: it is still honestly unknown.
+        let page = runs.status(&result.id, 0).expect("the run stays live");
+        assert_eq!(page.state, RunState::Unknown);
+    }
+
+    #[tokio::test]
+    async fn a_status_for_a_failed_run_is_an_error_with_no_output_bytes() {
+        let (_dir, _data, _root, runs, live) = fixture_with_live("runs-status-failed");
+        let result = runs
+            .exec(argv("sh", &["-c", "printf secret-output; exit 7"]))
+            .expect("the shell runs");
+        // Captured bytes exist on the live page; the refusal must not carry any of them.
+        assert!(live.page(&result.id, 0).expect("live").state == RunState::Failed(7));
+        let runs = std::sync::Arc::new(runs);
+
+        match super::call(&runs, "runs.status", args(&result.id, None)).await {
+            Err(ToolError::Declined {
+                kind,
+                message,
+                data,
+            }) => {
+                assert_eq!(kind, "run_failed");
+                assert!(
+                    !message.contains("secret-output"),
+                    "the error carries no captured bytes: {message}"
+                );
+                assert!(data.is_none(), "the error carries no output bytes");
+            }
+            _ => panic!("a failed run must be a typed run_failed refusal"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_store_has_no_live_run() {
+        let (_dir, data, root, runs, live) = fixture_with_live("runs-status-fresh");
+        let runs = std::sync::Arc::new(runs);
+
+        match super::call(&runs, "runs.status", args("run-fresh", None)).await {
+            Err(ToolError::Declined {
+                kind,
+                data: payload,
+                ..
+            }) => {
+                assert_eq!(kind, "no_such_run");
+                assert!(
+                    payload.is_none(),
+                    "no output bytes for a run that never existed"
+                );
+            }
+            _ => panic!("a fresh store must answer no_such_run, not invent a state"),
+        }
+        assert!(live.page("run-fresh", 0).is_none());
+        assert!(
+            !data.join(HISTORY_FILE).exists(),
+            "no history row was created"
+        );
+        assert_eq!(root.read_dir().expect("the files root").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_status_for_another_device_is_not_inferred() {
+        let (_dir_a, _data_a, _root_a, runs_a, live_a) = fixture_with_live("runs-status-device-a");
+        let (_dir_b, data_b, _root_b, runs_b, live_b) = fixture_with_live("runs-status-device-b");
+        let done = runs_a.exec(argv("true", &[])).expect("device A runs");
+        assert!(live_a.page(&done.id, 0).is_some(), "A owns the live run");
+        let a = std::sync::Arc::new(runs_a);
+        let b = std::sync::Arc::new(runs_b);
+
+        match super::call(&b, "runs.status", args(&done.id, None)).await {
+            Err(ToolError::Declined { kind, .. }) => assert_eq!(kind, "no_such_run"),
+            _ => panic!("a run accepted on another device is never inferred"),
+        }
+        assert!(live_b.page(&done.id, 0).is_none());
+        assert!(
+            !data_b.join(HISTORY_FILE).exists(),
+            "no history row was copied"
+        );
+        let own = ask(&a, &done.id, None)
+            .await
+            .unwrap_or_else(|_| panic!("A sees its own run"));
+        assert_eq!(own["state"], "succeeded");
+    }
+
+    #[tokio::test]
+    async fn a_status_never_starts_a_run() {
+        let (_dir, data, root, runs, live) = fixture_with_live("runs-status-readonly");
+        let counter = root.join("counter");
+        let done = runs
+            .exec(argv("sh", &["-c", "printf 'x\\n' >> counter"]))
+            .expect("the run starts");
+        assert_eq!(
+            fs::read_to_string(&counter)
+                .expect("the counter")
+                .lines()
+                .count(),
+            1,
+            "exactly one process ran"
+        );
+        let history_lines = || {
+            fs::read_to_string(data.join(HISTORY_FILE))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let before = history_lines();
+        assert_eq!(before, 1, "the completed run wrote one durable row");
+        let runs = std::sync::Arc::new(runs);
+
+        for cursor in [None, Some(0), Some(9_999)] {
+            let answer = ask(&runs, &done.id, cursor)
+                .await
+                .unwrap_or_else(|_| panic!("status succeeds"));
+            assert_eq!(answer["state"], "succeeded");
+        }
+        for _ in 0..3 {
+            assert!(
+                super::call(&runs, "runs.status", args("run-never-started", None))
+                    .await
+                    .is_err(),
+                "an absent id stays an error on every ask"
+            );
+        }
+        assert_eq!(
+            history_lines(),
+            before,
+            "a status call added no history row"
+        );
+        assert_eq!(
+            fs::read_to_string(&counter)
+                .expect("the counter")
+                .lines()
+                .count(),
+            1,
+            "a status call spawned no process"
+        );
+        assert!(
+            live.page("run-never-started", 0).is_none(),
+            "a status call created no live run"
+        );
+    }
+
+    /// The MCP call boundary is `call` itself (the router dispatches to it). This pins the
+    /// whole answer shape after a real wire-driven `runs.exec`, including the cursor echo.
+    #[tokio::test]
+    async fn a_status_wire_answer_reports_the_executors_state_and_no_extra_row() {
+        let (_dir, data, _root, runs) = fixture("runs-status-wire");
+        let runs = std::sync::Arc::new(runs);
+        let executed = super::call(
+            &runs,
+            "runs.exec",
+            json!({ "command": "echo", "args": ["hello"] })
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("the run starts"));
+        let executed: Value = serde_json::from_str(&executed).expect("exec is JSON");
+        let id = executed["id"]
+            .as_str()
+            .expect("the run has an id")
+            .to_owned();
+        let history_lines = || {
+            fs::read_to_string(data.join(HISTORY_FILE))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let before = history_lines();
+
+        let answer = ask(&runs, &id, Some(2))
+            .await
+            .unwrap_or_else(|_| panic!("status succeeds"));
+        assert_eq!(answer["id"], id);
+        assert_eq!(answer["state"], "succeeded");
+        assert_eq!(answer["exit_code"], 0);
+        assert_eq!(
+            answer["output"], "llo\n",
+            "the page begins at the requested byte offset"
+        );
+        assert_eq!(
+            answer["cursor"], 2,
+            "the requested cursor is echoed, even at a nonzero value"
+        );
+        assert!(answer["next_cursor"].is_null());
+        assert_eq!(answer["pruned"], false);
+        assert_eq!(answer["truncated"], false);
+        assert_eq!(answer["history_recorded"], true);
+        assert_eq!(
+            history_lines(),
+            before,
+            "a status call wrote no history row"
+        );
+    }
+
+    /// The supervised restart's pre-exit seam: an accepted `wait: false` run is closed honestly
+    /// and never acquires a fabricated history row, exit code or success verdict.
+    #[test]
+    fn restart_disposition_close_seam_interrupts_open_runs_without_a_history_row() {
+        let dir = TempDir::new("restart-close-seam");
+        let data = dir.join("data");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        let runs = Runs::with_limits(&data, dir.as_ref(), Limits::default());
+        let id = "run-7-7";
+        runs.pending
+            .open(&PendingFact {
+                id: id.to_owned(),
+                started_at_ms: 1_000,
+                request_digest: "ab".repeat(32),
+            })
+            .expect("the accepted run opens a pending row");
+        assert_eq!(runs.pending.open_ids(), vec![id.to_owned()]);
+
+        assert_eq!(runs.close_open_pending(), 1, "one open row is closed");
+        assert!(runs.pending.open_ids().is_empty(), "no run is left open");
+
+        let pending = fs::read_to_string(data.join(crate::runs_pending::PENDING_FILE))
+            .expect("the pending journal is written");
+        let close: serde_json::Value =
+            serde_json::from_str(pending.lines().last().expect("a close line"))
+                .expect("the close is JSON");
+        assert_eq!(close["k"], "close");
+        assert_eq!(close["d"], "interrupted");
+        assert!(close.get("exit_code").is_none(), "no exit code is invented");
+        assert!(
+            !data.join(HISTORY_FILE).exists(),
+            "no runs.jsonl row is fabricated"
+        );
+        assert!(
+            matches!(runs.get(id), Err(RunsError::UnknownRun)),
+            "readback stays unknown, never success"
+        );
+    }
+}
