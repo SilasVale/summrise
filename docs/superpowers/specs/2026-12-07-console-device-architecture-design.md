@@ -1,5 +1,14 @@
 # Console/device roles - design (2026-12-07)
 
+> **Status banner (added 2026-12-13, body below unedited):** the §3/§7 rulings
+> on approach sequencing — §3's non-goal "Removing the console binary in this
+> phase" and §7's "B is the target … C stays the long-term vision" — are
+> superseded by the operator instruction of 2026-12-13 and by
+> `docs/superpowers/specs/2026-12-13-console-role-c-design.md`, under which
+> **C (console as a role, not a process) is the target of this phase**. All
+> other rulings in this document (§2 goals, §4 anti-goals, §5 constraints, §9
+> workspace model) stand. The banner is the only change made to this file.
+
 Status: DRAFT for Lead/operator approval. Supersedes no earlier record; relates to
 `docs/design/design-ia-alignment.md` (UI IA) and `docs/ARCHITECTURE.md` (the hub).
 

@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -271,7 +272,9 @@ class BuilderConfigTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 0)
         for flag in ('--version', '--channel', '--source-sha', '--assets', '--inventory',
                      '--release-source-root', '--release-cli', '--helper', '--signer',
-                     '--launcher-public-key', '--config'):
+                     '--launcher-public-key', '--config', '--pointer-path',
+                     '--publication-lock', '--pointer-previous', '--receipt',
+                     '--check-mapping', '--authority-from-source-sha'):
             self.assertIn(flag, stdout.getvalue())
 
     def test_documented_s2_argv_runs_verbatim(self):
@@ -292,9 +295,30 @@ class BuilderConfigTests(unittest.TestCase):
         self.assertEqual(config['authority'],
                          {'main_sha': SOURCE_SHA, 'tag_sha': SOURCE_SHA,
                           'draft_target_commitish': SOURCE_SHA})
+        self.assertEqual(config['pointer_previous'], pin(f.pointer_path))
+        self.assertEqual(config['publication_lock'],
+                         str(f.root / 'finalize-publish.lock'))
+        self.assertEqual(config['mapping']['pointer_path'], str(f.pointer_path))
+        self.assertEqual(config['mapping']['artifact_root'], str(f.artifact_root))
         # The documented inputs alone produce a config the real finalizer accepts.
         finalizer.validate_config(config)
         finalizer.validate_mapping(config)
+
+    def test_documented_s2_argv_matches_the_doc_text(self):
+        # The verbatim test above runs a hand-copied argv; this pins that copy
+        # to the S2 invocation actually printed in RELEASE-FINALIZE.md, and
+        # pins the checked-in-builder sentence (not "$E/... (in $E, ...)").
+        doc = (Path(__file__).resolve().parent.parent
+               / 'docs' / 'RELEASE-FINALIZE.md').read_text()
+        self.assertNotIn('$E/build-finalize-config.py', doc)
+        s2 = doc.split('## S2', 1)[1].split('## S3', 1)[0]
+        self.assertIn('$WT/scripts/build-finalize-config.py', s2)
+        self.assertNotIn('(in `$E`', s2)
+        invocation = s2.split('python3 -B "$WT/scripts/build-finalize-config.py"', 1)[1]
+        invocation = invocation.split('```', 1)[0]
+        doc_flags = re.findall(r'--[a-z][a-z0-9-]*', invocation)
+        fixture_flags = [a for a in self.fixture.doc_argv() if a.startswith('--')]
+        self.assertEqual(doc_flags, fixture_flags)
 
     def test_trusted_pin_mismatch_is_refused(self):
         f = self.fixture
@@ -347,6 +371,54 @@ class BuilderConfigTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('publication lock must be outside the public artifact root', stderr)
         self.assertFalse(f.config_out.exists())
+
+    def test_pointer_path_and_publication_lock_rejections(self):
+        f = self.fixture
+
+        def expect_refusal(argv, needle):
+            code, stdout, stderr = f.run(argv)
+            self.assertEqual(code, 1, stderr)
+            self.assertIn(needle, stderr)
+            self.assertNotIn('Traceback', stderr)
+            self.assertFalse(f.config_out.exists())
+
+        # --pointer-path: relative, missing parent, inside the artifact root,
+        # and omitted while --check-mapping requires a mapping block.
+        expect_refusal(
+            f.drop(f.argv(), '--pointer-path')
+            + ['--pointer-path', 'relative/pointer.json'],
+            'pointer path must be absolute')
+        expect_refusal(
+            f.drop(f.argv(), '--pointer-path')
+            + ['--pointer-path', str(f.root / 'no-such-dir' / 'pointer.json')],
+            'pointer parent directory is missing')
+        expect_refusal(
+            f.drop(f.argv(), '--pointer-path')
+            + ['--pointer-path', str(f.artifact_root / 'pointer.json')],
+            'pointer path missing or inside the public root')
+        expect_refusal(
+            f.drop(f.argv(), '--pointer-path'),
+            'mapping block is incomplete; missing --pointer-path')
+        # --publication-lock: relative and missing parent (inside-the-root is
+        # covered by test_pointer_previous_and_lock_paths_are_refused).
+        expect_refusal(
+            f.drop(f.argv(), '--publication-lock')
+            + ['--publication-lock', 'relative.lock'],
+            'publication lock must be absolute')
+        expect_refusal(
+            f.drop(f.argv(), '--publication-lock')
+            + ['--publication-lock', str(f.root / 'no-such-dir' / 'publish.lock')],
+            'publication lock parent directory is missing')
+        # --pointer-previous as a bare sha whose size cannot be derived, and
+        # --pointer-previous-bytes without --pointer-previous.
+        expect_refusal(
+            f.drop(f.argv(), '--pointer-previous-file')
+            + ['--pointer-previous', 'e' * 64],
+            'incomplete --pointer-previous pin')
+        expect_refusal(
+            f.drop(f.argv(), '--pointer-previous-file')
+            + ['--pointer-previous-bytes', '123'],
+            '--pointer-previous-bytes without --pointer-previous')
 
     def test_non_string_inventory_min_version_is_a_clean_refusal(self):
         f = self.fixture
