@@ -87,6 +87,10 @@ pub(crate) fn holder_label(holder: &summrise_core::Holder) -> String {
 
 /// Everything the panel shows, read from the same sources `/api/panel` reads.
 #[derive(Debug)]
+// The page renderer that read `version`, `channel` and `console_url` retired with panel-retirement
+// S4; the surviving reads project the audit, sessions and transactions, and the tests still read
+// the whole vocabulary.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct PanelFacts {
     pub(crate) version: String,
     pub(crate) channel: String,

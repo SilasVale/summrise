@@ -13,7 +13,9 @@ use crate::panel;
 mod projection;
 pub(crate) use projection::*;
 
+#[cfg(test)]
 mod empty;
+#[cfg(test)]
 pub(crate) use empty::*;
 
 mod rows;
@@ -22,13 +24,19 @@ pub(crate) use rows::*;
 mod style;
 pub(crate) use style::*;
 
+#[cfg(test)]
 mod hero;
+#[cfg(test)]
 pub(crate) use hero::*;
 
+#[cfg(test)]
 mod activity;
+#[cfg(test)]
 pub(crate) use activity::*;
 
+#[cfg(test)]
 mod live;
+#[cfg(test)]
 pub(crate) use live::*;
 
 #[cfg(test)]
