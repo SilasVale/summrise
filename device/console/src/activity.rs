@@ -10,22 +10,24 @@
 //! when a tool has no template yet it says `Used \`tool.name\`` instead of pretending to know what
 //! the tool did.
 //!
-//! The Ops merge substrate (master §4.3) lives in [`merge`] and is re-exported here, so every
-//! `crate::activity::…` path over it still resolves.
+//! It also hosts the Ops merge substrate (master §4.3): device record/journal rows and console
+//! activity rows are joined on `trace.call` **per call** (or on `boot.seq`, heartbeat step, frame
+//! id where there is no call), deduplicated at ingestion, and ordered by `(source_rank, seq)` with
+//! `at_ms` only as a tie inside one source. Every returned row is a real input row; a begin/end
+//! pair collapses into one row and an end with no begin is not turned into an outcome row.
 
-mod merge;
+mod describe;
 
-// The merge substrate's paths stay `crate::activity::…`: the re-export is the public surface even
-// while a name has no caller outside its own module yet.
-#[allow(unused_imports)]
-pub(crate) use merge::{
-    merge_rows, order_key, sort_merged, DedupKey, MergeOutcome, MergeRow, Provenance, RowSource,
-};
-
-mod sentence;
-
-pub(crate) use sentence::{describe, line_sentence};
+pub(crate) use describe::{describe, line_sentence};
 
 mod detail;
 
 pub(crate) use detail::detail;
+
+mod merge;
+
+// M0-T4 wires this Ops substrate door; a router-free lib build sees the re-exports unused.
+#[allow(unused_imports)]
+pub(crate) use merge::{
+    merge_rows, order_key, sort_merged, DedupKey, MergeOutcome, MergeRow, Provenance, RowSource,
+};

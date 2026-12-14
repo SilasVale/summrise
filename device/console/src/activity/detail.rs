@@ -1,44 +1,11 @@
-//! The evidence detail for one call: the typed fields a row can carry, and the terminal-write
-//! helpers that decide whether a write is text a person typed.
+//! The evidence for one proxied call: the structured detail behind its sentence.
 //!
-//! Moved verbatim out of `activity.rs`; `detail` is re-exported from the parent so
-//! `crate::activity::detail` keeps its path.
+//! Only what the caller themselves sent, bounded and flattened through the
+//! describe family's `excerpt` — never the device's whole answer.
 
 use serde_json::{json, Value};
 
-/// The longest piece of caller data quoted into a sentence.
-const EXCERPT: usize = 64;
-
-/// A short, single-line excerpt of caller data: no newlines, no control characters, bounded.
-pub(super) fn excerpt(text: &str) -> String {
-    let flat: String = text
-        .chars()
-        .map(|character| {
-            if character.is_control() || character == '\n' || character == '\r' {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect();
-    let trimmed = flat.trim();
-    if trimmed.chars().count() <= EXCERPT {
-        return trimmed.to_owned();
-    }
-    let cut: String = trimmed.chars().take(EXCERPT - 1).collect();
-    format!("{cut}…")
-}
-
-/// Human bytes: `12 B`, `1.2 kB`, `3.4 MB`.
-pub(super) fn bytes(count: u64) -> String {
-    if count < 1_000 {
-        format!("{count} B")
-    } else if count < 1_000_000 {
-        format!("{:.1} kB", count as f64 / 1_000.0)
-    } else {
-        format!("{:.1} MB", count as f64 / 1_000_000.0)
-    }
-}
+use super::describe::excerpt;
 
 /// Whether a raw write carries text a person typed, judged before [`excerpt`] flattens it.
 ///
@@ -256,7 +223,7 @@ pub(crate) fn detail(tool: &str, arguments: &Value) -> Option<Value> {
 }
 
 #[cfg(test)]
-mod detail_tests {
+mod tests {
     use super::*;
     use serde_json::json;
 

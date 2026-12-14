@@ -1,11 +1,32 @@
-//! The sentence for one live call: a tool name plus its arguments, in the console's own words.
+//! A human sentence for one live call, and for one stored audit line.
 //!
-//! Moved verbatim out of `activity.rs`; `describe` is re-exported from the parent so
-//! `crate::activity::describe` keeps its path.
+//! The template table in `describe` is the console's wording for a tool call; the
+//! registry walk in its tests proves every declared tool has a sentence here.
 
 use serde_json::Value;
 
-use super::detail::{bytes, excerpt};
+/// The longest piece of caller data quoted into a sentence.
+const EXCERPT: usize = 64;
+
+/// A short, single-line excerpt of caller data: no newlines, no control characters, bounded.
+pub(super) fn excerpt(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|character| {
+            if character.is_control() || character == '\n' || character == '\r' {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let trimmed = flat.trim();
+    if trimmed.chars().count() <= EXCERPT {
+        return trimmed.to_owned();
+    }
+    let cut: String = trimmed.chars().take(EXCERPT - 1).collect();
+    format!("{cut}…")
+}
 
 fn quoted(key: &str, arguments: &Value) -> Option<String> {
     arguments
@@ -17,6 +38,17 @@ fn quoted(key: &str, arguments: &Value) -> Option<String> {
 
 fn number(key: &str, arguments: &Value) -> Option<u64> {
     arguments.get(key).and_then(Value::as_u64)
+}
+
+/// Human bytes: `12 B`, `1.2 kB`, `3.4 MB`.
+fn bytes(count: u64) -> String {
+    if count < 1_000 {
+        format!("{count} B")
+    } else if count < 1_000_000 {
+        format!("{:.1} kB", count as f64 / 1_000.0)
+    } else {
+        format!("{:.1} MB", count as f64 / 1_000_000.0)
+    }
 }
 
 /// Tool names the registry no longer declares but a device on an older release can still report.
@@ -399,17 +431,17 @@ mod tests {
     ///
     /// The registry walk proves every declared tool gets a sentence (the fallback would show). This
     /// helper tests the other direction, which a `match` cannot enumerate at run time: the block
-    /// between `describe` and `detail` holds only the template table, so a lowercase literal with a
-    /// dot or a slash there is a tool name.
+    /// between `describe` and `line_sentence` holds only the template table, so a lowercase literal
+    /// with a dot or a slash there is a tool name.
     fn sentence_names() -> Vec<&'static str> {
-        const SOURCE: &str = include_str!("sentence.rs");
+        const SOURCE: &str = include_str!("describe.rs");
         let start = SOURCE
             .find("pub(crate) fn describe")
             .expect("describe is in this file");
         let rest = &SOURCE[start..];
         let end = rest
-            .find("#[cfg(test)]")
-            .expect("the tests follow describe");
+            .find("pub(crate) fn line_sentence")
+            .expect("line_sentence follows describe");
         let table = &rest[..end];
 
         let mut names = Vec::new();
