@@ -239,6 +239,14 @@ pub(super) async fn not_found(uri: axum::http::Uri) -> Response {
         "/session",
         "/logout",
         "/enroll",
+        // **THE ENTRY DOOR'S NAMESPACE IS NOT A PAGE** (2.0.50). The device serves `/entry/identity`
+        // and the rest of `/entry/*`; the console serves none of it. Without this row the page
+        // fallback answered `GET /entry/identity?nonce=…` with a 303 to `/#entry/identity`; the
+        // page's boot read followed it to the HTML page, read a 200 document as
+        // `entry_identity_invalid`, and replaced the whole `<App/>` — sign-in form included — with
+        // the identity warning. A 404 is the page's `not-entry-origin` answer, and it is the only
+        // answer that leaves the app mounted.
+        "/entry",
         "/activity/shot",
         "/favicon",
     ];

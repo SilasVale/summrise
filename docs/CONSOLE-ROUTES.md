@@ -51,6 +51,16 @@ authenticated principal and the server's ops policy, checked against the route
 | GET | `/assets/icon-16.png` | public | The same icon at tab size. | PNG (`no-store`, like every answer) |
 | GET | `/assets/icon-32.png` | public | The same icon at tab size. | PNG (`no-store`, like every answer) |
 
+**`/entry/*` is the device entry door's namespace, never a console page.** The device serves
+`/entry/identity` and `/entry/mcp` (`device/device/src/entry/`); the console registers none of the
+prefix and the React page has no destination there. The page-shaped fallback therefore never
+claims it: the whole prefix answers a plain 404 (`NOT_A_PAGE` in
+`device/console/src/http/middleware.rs`). That 404 is a boot contract, not a nicety — the page reads
+`GET /entry/identity?nonce=…` as `not-entry-origin` on exactly 404, while a page answer (the
+fallback's 303, then 200 HTML) is read as `entry_identity_invalid` and replaces the whole app,
+sign-in included, with the identity warning (2.0.50 regression; guarded by
+`routes_doc::the_entry_namespace_is_never_a_page_destination`).
+
 ### Authentication and session (4)
 
 | Method | Path | Auth | Purpose | Response |

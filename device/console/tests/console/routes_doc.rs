@@ -218,6 +218,52 @@ async fn the_c1_mint_row_is_absent_when_its_flag_is_off() {
     }
 }
 
+/// The entry door's namespace is not a page destination (2.0.50).
+///
+/// The device's entry door owns `/entry/*`; the console owns none of it, and the page has no
+/// destination there. A path that merely *looks* like one must still be a plain 404: the page
+/// fetches `/entry/identity?nonce=<32 hex>` during boot and treats exactly 404 as
+/// `not-entry-origin`. Answered by the page-shaped fallback instead (303 → `/#entry/identity`),
+/// the browser follows the redirect to the HTML page, the page reads a 200 document as
+/// `entry_identity_invalid` and `main.tsx` replaces the whole `<App/>` — sign-in form included —
+/// with the identity warning. The deployed console answered that URL with a 303 before this
+/// fix, and the 2.0.50 page ships the boot read.
+#[tokio::test]
+async fn the_entry_namespace_is_never_a_page_destination() {
+    let fixture = Fixture::new("entry-namespace-not-a-page");
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let identity_read = format!("/entry/identity?nonce={nonce}");
+    for path in [
+        "/entry",
+        "/entry/identity",
+        identity_read.as_str(),
+        "/entry/mcp",
+        "/entry/call",
+        "/entry/anything/nested",
+    ] {
+        let reply = probe(
+            fixture.app(),
+            matrix_request("GET", path, None, None),
+            BodyRead::Read,
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "{path}: the entry namespace is not a console page, so it must not be redirected"
+        );
+        assert!(
+            reply.headers.get(header::LOCATION).is_none(),
+            "{path}: a page fallback answer redirects the boot read into the page"
+        );
+        assert!(
+            reply.body.is_empty(),
+            "{path}: the honest answer has no body, got {:?}",
+            String::from_utf8_lossy(&reply.body)
+        );
+    }
+}
+
 /// Drive one documented row. Every branch asserts the class the doc names; a row that cannot be
 /// exercised in-process returns the reason instead of passing silently.
 async fn exercise_documented_row(
