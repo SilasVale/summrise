@@ -23,6 +23,7 @@ use lock::{
     create_private_file, prepare_directory, read_lock_again, read_lock_file, sync_directory,
     write_atomically, LockFile, LockHolder,
 };
+#[cfg(unix)]
 use process::process_start_ticks;
 pub use record::{JobError, JobRecord, JobState};
 pub use store::JobStore;

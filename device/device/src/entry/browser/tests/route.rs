@@ -76,7 +76,7 @@ fn the_console_origin_is_the_channel_origin_with_an_http_scheme() {
 fn a_console_answer_without_a_route_is_unavailable() {
     let answer = json!({ "resolution": "resolved", "device": target_peer() });
     assert_eq!(
-        route_from_answer(200, &answer),
+        route_from_answer(200, &answer, &trust(), now()),
         Err(RouteRefusal::Unavailable)
     );
 }
@@ -86,9 +86,12 @@ fn a_console_answer_without_a_route_is_unavailable() {
 #[test]
 fn a_console_refusal_keeps_the_bare_code() {
     let refused = json!({ "error": "workspace_policy_denied" });
-    assert_eq!(route_from_answer(403, &refused), Err(RouteRefusal::Unknown));
     assert_eq!(
-        route_from_answer(503, &json!({ "error": "unavailable" })),
+        route_from_answer(403, &refused, &trust(), now()),
+        Err(RouteRefusal::Unknown)
+    );
+    assert_eq!(
+        route_from_answer(503, &json!({ "error": "unavailable" }), &trust(), now()),
         Err(RouteRefusal::Unavailable)
     );
 }
@@ -98,8 +101,80 @@ fn a_console_refusal_keeps_the_bare_code() {
 fn a_malformed_route_is_unavailable() {
     let answer = json!({ "route": { "route_grant": { "v": 2 }, "signature": "00" } });
     assert_eq!(
-        route_from_answer(200, &answer),
+        route_from_answer(200, &answer, &trust(), now()),
         Err(RouteRefusal::Unavailable)
+    );
+}
+
+// -------------------------------------------------------------------------------------------
+// The epoch subkey: a route signed by the control role's revocable subkey, believed only
+// when its certificate chains to the root the entry already pins.
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn a_subkey_signed_route_is_believed_after_its_chain_verifies() {
+    let (grant, certificate) = subkey_route_to(&target_peer(), 2);
+    let believed = route_from_answer(200, &subkey_answer(&grant, &certificate), &trust(), now())
+        .expect("the chain verifies");
+    assert_eq!(believed.grant, grant);
+    assert_eq!(believed.subkey, Some(subkey_signing().verifying_key()));
+    assert_eq!(
+        check_route(&believed, &trust(), &entry_peer(), now()),
+        Ok(()),
+        "the subkey's signature is the route's"
+    );
+}
+
+#[test]
+fn a_broken_subkey_chain_is_the_existing_unavailable() {
+    let subkey = subkey_signing().verifying_key();
+    let (grant, _) = subkey_route_to(&target_peer(), 2);
+    let other_root = SigningKey::from_bytes(&[0x99; 32]);
+    let cases = [
+        (
+            "bad root signature",
+            summrise_protocol::sign_subkey(&other_root, 2, &subkey, now()),
+            trust(),
+        ),
+        (
+            "revoked epoch",
+            summrise_protocol::sign_subkey(&root(), 2, &subkey, now()),
+            SubkeyTrust {
+                root_key: root().verifying_key(),
+                min_epoch: 3,
+            },
+        ),
+        (
+            "epoch mismatch",
+            summrise_protocol::sign_subkey(&root(), 3, &subkey, now()),
+            trust(),
+        ),
+        (
+            "expired",
+            summrise_protocol::sign_subkey(&root(), 2, &subkey, 0),
+            trust(),
+        ),
+    ];
+    for (label, certificate, trust) in cases {
+        assert_eq!(
+            route_from_answer(200, &subkey_answer(&grant, &certificate), &trust, now()),
+            Err(RouteRefusal::Unavailable),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_subkey_signed_grant_without_its_certificate_is_not_believed() {
+    let (grant, _) = subkey_route_to(&target_peer(), 2);
+    let route = BelievedRoute {
+        grant,
+        subkey: None,
+    };
+    assert_eq!(
+        check_route(&route, &trust(), &entry_peer(), now()),
+        Err("bad_route"),
+        "a subkey is never believed without the chain that names it"
     );
 }
 
@@ -121,6 +196,7 @@ async fn a_console_answer_with_a_signed_grant_is_consumed_as_a_route() {
         origin,
         token: "srm_test".to_owned(),
         client: reqwest::Client::new(),
+        subkey: trust(),
     };
     let service = ServiceName::parse("state.get").expect("a service name");
     let credential = credential_for(&target_peer(), &call_request(1));
@@ -133,8 +209,8 @@ async fn a_console_answer_with_a_signed_grant_is_consumed_as_a_route() {
         })
         .await
         .expect("a signed route");
-    assert_eq!(route.route_grant.target, target_peer());
-    assert_eq!(route.signature, grant.signature);
+    assert_eq!(route.grant.route_grant.target, target_peer());
+    assert_eq!(route.grant.signature, grant.signature);
 
     let seen = seen.lock().expect("the request record");
     assert_eq!(seen.len(), 1);

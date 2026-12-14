@@ -5,7 +5,8 @@ use super::{
     ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG,
     MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, OPS_DEVICE_TOKEN_FLAG,
     OPS_FRAME_DEVICE_FLAG, OPS_FRAME_UPSTREAM_FLAG, OPS_TAKEOVER_FLAG, OPS_VIEW_FLAG, PORT_FLAG,
-    TRUSTED_PROXY_FLAG, VERSION_FLAG,
+    SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG, TRUSTED_PROXY_FLAG,
+    VERSION_FLAG,
 };
 
 pub(super) enum Flag {
@@ -15,6 +16,9 @@ pub(super) enum Flag {
     Version,
     OperatorToken,
     GrantKey,
+    SubkeyKey,
+    SubkeyCertificate,
+    SubkeyMinEpoch,
     Data,
     Bind,
     Port,
@@ -40,6 +44,9 @@ impl Flag {
             VERSION_FLAG => Some(Flag::Version),
             OPERATOR_TOKEN_FLAG => Some(Flag::OperatorToken),
             GRANT_KEY_FLAG => Some(Flag::GrantKey),
+            SUBKEY_KEY_FLAG => Some(Flag::SubkeyKey),
+            SUBKEY_CERTIFICATE_FLAG => Some(Flag::SubkeyCertificate),
+            SUBKEY_MIN_EPOCH_FLAG => Some(Flag::SubkeyMinEpoch),
             DATA_FLAG => Some(Flag::Data),
             BIND_FLAG => Some(Flag::Bind),
             PORT_FLAG => Some(Flag::Port),
@@ -62,6 +69,9 @@ impl Flag {
         match self {
             Flag::OperatorToken => OPERATOR_TOKEN_FLAG,
             Flag::GrantKey => GRANT_KEY_FLAG,
+            Flag::SubkeyKey => SUBKEY_KEY_FLAG,
+            Flag::SubkeyCertificate => SUBKEY_CERTIFICATE_FLAG,
+            Flag::SubkeyMinEpoch => SUBKEY_MIN_EPOCH_FLAG,
             Flag::Data => DATA_FLAG,
             Flag::Bind => BIND_FLAG,
             Flag::Port => PORT_FLAG,
