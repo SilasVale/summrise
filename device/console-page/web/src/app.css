@@ -2400,7 +2400,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .metric-card { padding: var(--sp-4); }
   .machine-work-slot { min-height: 332px; }
   .device-layout { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
-  .device-nav { position: relative; flex-direction: row; overflow-x: auto; padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
+  .device-nav { position: relative; flex-direction: row; flex-wrap: wrap; overflow-x: visible; padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
   .device-nav button { white-space: nowrap; flex: 0 0 auto; min-height: 40px; }
   .device-nav a { white-space: nowrap; flex: 0 0 auto; min-height: 40px; }
   button { min-height: 40px; }
@@ -2412,12 +2412,16 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .check { min-height: 40px; }
 }
 /* ux-audit-console.md P0/P1 and ux-responsive-matrix.md: the Device tab strip hid its last
-   destinations behind a hidden scrollbar across the whole phone band (the strip is a single
-   scrolling row up to 639 px), content sat under the fixed bottom rail, and "exit 0" / "42 ms" /
-   "pty" broke one character per line. The strip wraps for the whole band, so no tab is ever
+   destinations behind a hidden scrollbar across the whole phone band, content sat under the
+   fixed bottom rail, and "exit 0" / "42 ms" / "pty" broke one character per line. The strip
+   wraps for the whole 481–767 band too (stage1 wrapped only up to 639), so no tab is ever
    behind a scroll: the chevron mechanism that announced the hidden edges is gone with it. */
-@media (max-width: 639px) {
+@media (max-width: 767px) {
   .device-tabs { flex-wrap: wrap; overflow-x: visible; overflow-y: visible; }
+}
+/* The tab's 50% sizing keeps stage1's ≤639 band: widening the wrap does not resize tabs,
+   and the fix's .device-tabs-nudge rule is not taken (that element no longer exists). */
+@media (max-width: 639px) {
   .device-tab { flex: 1 1 calc(50% - var(--sp-1)); min-width: 0; text-align: center; }
 }
 @media (max-width: 480px) {
