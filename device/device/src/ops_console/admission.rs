@@ -7,7 +7,7 @@ use axum::http::HeaderMap;
 use ed25519_dalek::VerifyingKey;
 use serde_json::Value;
 use summrise_core::grant::{self, GrantEnvelope, CLOCK_SKEW_MS};
-use summrise_protocol::PrincipalCredential;
+use summrise_protocol::{PrincipalCredential, SubkeyCertificate};
 
 use super::{
     CONSOLE_GRANT_HEADER, MAX_CREDENTIAL_HEADER_BYTES, MAX_GRANT_HEADER_BYTES, OPS_FRAMES_TOOL,
@@ -159,6 +159,33 @@ fn error_code(error: summrise_protocol::PrincipalWireError) -> &'static str {
     }
 }
 
+/// The key one legacy grant's signature is checked with.
+///
+/// No sibling certificate is today's path: the pinned root itself, exactly as before. A
+/// sibling is believed only after its chain verifies against that pin for the grant's own
+/// epoch (root signature, deployment floor, epoch equality, expiry - the protocol's order,
+/// supplied the entry trust's floor), and then it is its subkey - never both. A sibling that
+/// is present but malformed or unchained is a bad signature, never a silent root fallback:
+/// the console chose subkey minting for this grant, so the root signature alone proves
+/// nothing about it.
+fn document_key(
+    root: &VerifyingKey,
+    sibling: Option<&Value>,
+    signed_epoch: u64,
+    now_ms: u64,
+) -> Result<VerifyingKey, Refusal> {
+    let trust = crate::entry::subkey::SubkeyTrust::from_process(*root);
+    let certificate = match sibling {
+        None => None,
+        Some(value) => {
+            Some(SubkeyCertificate::from_value(value).map_err(|_| Refusal::BadSignature)?)
+        }
+    };
+    trust
+        .assertion_key(certificate.as_ref(), signed_epoch, now_ms)
+        .map_err(|_| Refusal::BadSignature)
+}
+
 fn authorize_legacy(
     headers: &HeaderMap,
     auth: &ConsoleAuth,
@@ -180,7 +207,13 @@ fn authorize_legacy(
     if text.len() > MAX_GRANT_HEADER_BYTES {
         return Err(Refusal::Malformed);
     }
-    let envelope: GrantEnvelope = serde_json::from_str(text).map_err(|_| Refusal::Malformed)?;
+    // The header value is read as a document first: the envelope fields the signature covers,
+    // plus, when the console mints with an epoch subkey, its root-signed certificate as a
+    // sibling member beside them. The envelope parse ignores the sibling; the sibling is
+    // judged below, after the fail-closed key check.
+    let value: Value = serde_json::from_str(text).map_err(|_| Refusal::Malformed)?;
+    let envelope: GrantEnvelope =
+        serde_json::from_value(value.clone()).map_err(|_| Refusal::Malformed)?;
 
     // Fail closed: unlike the MCP channel, this route has an alternative credential (the panel
     // token), so an unpinned build must not fall back to trusting the transport.
@@ -191,7 +224,9 @@ fn authorize_legacy(
         return Err(Refusal::DeviceMismatch);
     };
 
-    grant::verify(&envelope.grant, &envelope.signature, key).map_err(|_| Refusal::BadSignature)?;
+    let signing_key = document_key(key, value.get("subkey"), envelope.grant.grant_epoch, now_ms)?;
+    grant::verify(&envelope.grant, &envelope.signature, &signing_key)
+        .map_err(|_| Refusal::BadSignature)?;
     crate::node::admit_credential_epoch(envelope.grant.grant_epoch, enforce_confirm, now_ms)
         .map_err(|refusal| match refusal {
             crate::node::EpochRefusal::Stale => Refusal::StaleEpoch,
@@ -277,6 +312,34 @@ mod tests {
         .expect("a grant envelope")
     }
 
+    const SUBKEY_SEED: [u8; 32] = [0x52; 32];
+
+    fn subkey_key() -> SigningKey {
+        SigningKey::from_bytes(&SUBKEY_SEED)
+    }
+
+    fn certificate(epoch: u64, issued_at_ms: u64) -> SubkeyCertificate {
+        summrise_protocol::sign_subkey(&key(), epoch, &subkey_key().verifying_key(), issued_at_ms)
+    }
+
+    /// The header value as the console builds it: the envelope fields plus, when `sibling`
+    /// is given, the certificate beside them in the one value.
+    fn envelope_with_sibling(grant: &Grant, signer: &SigningKey, sibling: Option<Value>) -> String {
+        let signature = signer.sign(canonical_message(grant).as_bytes());
+        let mut value = serde_json::to_value(&GrantEnvelope {
+            grant: grant.clone(),
+            signature: hex(&signature.to_bytes()),
+        })
+        .expect("an envelope value");
+        if let Some(sibling) = sibling {
+            value
+                .as_object_mut()
+                .expect("an envelope object")
+                .insert("subkey".to_owned(), sibling);
+        }
+        serde_json::to_string(&value).expect("a header value")
+    }
+
     fn headers(value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -356,6 +419,118 @@ mod tests {
         assert_eq!(
             authorize(&headers(&text), &auth(), NOW),
             Err(Refusal::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_subkey_signed_grant_is_admitted_when_its_certificate_chains_to_the_pin() {
+        // The test grants name epoch 0, so the certificate's epoch is 0 too: `admit_epoch`
+        // passes epoch 0 without consulting the process-wide pin these tests must not move.
+        // The chain equality exercised is the same at any epoch; the console-side test that
+        // mints this header signs at epoch 1.
+        let cert = certificate(0, NOW);
+        let text = envelope_with_sibling(
+            &grant(NOW + 60_000, &["browser.cast"], &"33".repeat(16)),
+            &subkey_key(),
+            Some(cert.to_value()),
+        );
+        // The carriage round-trips: the sibling in the one header value is the certificate.
+        let value: Value = serde_json::from_str(&text).expect("the header value is JSON");
+        assert_eq!(
+            SubkeyCertificate::from_value(value.get("subkey").expect("the sibling")),
+            Ok(cert)
+        );
+        assert_eq!(authorize(&headers(&text), &auth(), NOW), Ok(()));
+    }
+
+    #[test]
+    fn a_present_but_broken_certificate_is_a_bad_signature_never_a_root_fallback() {
+        let other_root = SigningKey::from_bytes(&[0x53; 32]);
+        let foreign =
+            summrise_protocol::sign_subkey(&other_root, 0, &subkey_key().verifying_key(), NOW);
+        let expired = certificate(0, NOW - summrise_protocol::MAX_SUBKEY_CERT_AGE_MS - 1);
+        let cases: Vec<(&str, String)> = vec![
+            (
+                "another root signed the certificate, grant signed by the subkey",
+                envelope_with_sibling(
+                    &grant(NOW + 60_000, &["browser.cast"], ""),
+                    &subkey_key(),
+                    Some(foreign.to_value()),
+                ),
+            ),
+            (
+                "another root signed the certificate, grant signed by the root: no fallback",
+                envelope_with_sibling(
+                    &grant(NOW + 60_000, &["browser.cast"], ""),
+                    &key(),
+                    Some(foreign.to_value()),
+                ),
+            ),
+            (
+                "the certificate names another epoch than the grant",
+                envelope_with_sibling(
+                    &grant(NOW + 60_000, &["browser.cast"], ""),
+                    &subkey_key(),
+                    Some(certificate(3, NOW).to_value()),
+                ),
+            ),
+            (
+                "the certificate is expired",
+                envelope_with_sibling(
+                    &grant(NOW + 60_000, &["browser.cast"], ""),
+                    &subkey_key(),
+                    Some(expired.to_value()),
+                ),
+            ),
+            (
+                "the sibling is not a certificate at all",
+                envelope_with_sibling(
+                    &grant(NOW + 60_000, &["browser.cast"], ""),
+                    &subkey_key(),
+                    Some(serde_json::json!("subkey")),
+                ),
+            ),
+            (
+                "the sibling is a certificate with missing members",
+                envelope_with_sibling(
+                    &grant(NOW + 60_000, &["browser.cast"], ""),
+                    &subkey_key(),
+                    Some(serde_json::json!({ "epoch": 0 })),
+                ),
+            ),
+            (
+                "a good certificate rides a grant the root signed: checked under the subkey",
+                envelope_with_sibling(
+                    &grant(NOW + 60_000, &["browser.cast"], ""),
+                    &key(),
+                    Some(certificate(0, NOW).to_value()),
+                ),
+            ),
+        ];
+        for (label, text) in cases {
+            assert_eq!(
+                authorize(&headers(&text), &auth(), NOW),
+                Err(Refusal::BadSignature),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unpinned_key_refuses_before_any_certificate_is_judged() {
+        let auth = ConsoleAuth {
+            key: None,
+            ..auth()
+        };
+        let chained = envelope_with_sibling(
+            &grant(NOW + 60_000, &["browser.cast"], ""),
+            &subkey_key(),
+            Some(certificate(0, NOW).to_value()),
+        );
+        assert_eq!(
+            authorize(&headers(&chained), &auth, NOW),
+            Err(Refusal::NoKey),
+            "NoKey precedes certificate handling, good chain or broken"
         );
     }
 
