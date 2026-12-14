@@ -2386,6 +2386,9 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .mobile-tabbar .mobile-tab[aria-current="page"] {
     border-color: var(--ink); color: var(--ink); font-weight: var(--fw-semi);
   }
+  /* The tab bar is one shell row: 4px pad + 48px tab + 8px pad + 1px border = 61px. A toast
+     pinned at 2.6rem covered its lower edge; keep it clear of the bar and the safe area. */
+  .toast { bottom: calc(61px + env(safe-area-inset-bottom, 0px) + var(--sp-2)); }
   .workspace-content { padding-bottom: 0; }
   /* The in-flow tab bar needs no scroll clearance; the native snap margin is enough. */
   .fleet-table tbody tr { scroll-margin-bottom: var(--sp-4); }
