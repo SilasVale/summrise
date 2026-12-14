@@ -51,8 +51,8 @@ pub(crate) mod workspace;
 
 pub use access::{Access, AccessError, ACCESS_HEADER};
 pub use config::{
-    AccessConfig, Config, ConfigError, OpsPolicy, StartupError, BIND_FLAG, DEFAULT_BIND,
-    DEFAULT_PORT,
+    AccessConfig, Config, ConfigError, OpsPolicy, StartupError, SubkeyConfig, BIND_FLAG,
+    DEFAULT_BIND, DEFAULT_PORT,
 };
 pub use control_plane::verify as verify_enrollment;
 pub use devices::Device;

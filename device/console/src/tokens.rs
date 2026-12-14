@@ -126,10 +126,8 @@ mod tests {
     /// A plugin tool is a per-device fact the caller has already read from `tools/list`; the store
     /// accepts it only when that read put it in the draft. The record's stored shape is unchanged:
     /// the tools remain the same list of names, and a reload keeps them.
-
     /// The window is inclusive at both ends, one second outside is a typed refusal, and the
     /// computed time saturates instead of wrapping.
-
     pub(crate) fn aggregate(ids: &[&str]) -> Draft {
         Draft {
             name: "all".into(),

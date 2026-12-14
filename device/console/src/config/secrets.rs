@@ -11,6 +11,7 @@ use crate::hex;
 
 use super::{
     ACCESS_JWKS_FLAG, DATA_FLAG, GRANT_KEY_FLAG, OPERATOR_TOKEN_FLAG, OPS_DEVICE_TOKEN_FLAG,
+    SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG,
 };
 
 /// Why the service could not start.
@@ -83,6 +84,15 @@ pub enum StartupError {
         /// The value as given.
         value: String,
     },
+    /// A page directory is configured but the manifest trust cannot be pinned, so serving it
+    /// would mean serving unverified bytes. Startup fails closed: no pin, no directory page
+    /// (same caliber as the device entry door).
+    PageManifest {
+        /// The configured page directory.
+        path: PathBuf,
+        /// What is wrong with the trust, in one sentence.
+        reason: String,
+    },
 }
 
 impl fmt::Display for StartupError {
@@ -112,6 +122,9 @@ impl fmt::Display for StartupError {
                 write!(f, "enrollment codes {}: {reason}", path.display())
             }
             StartupError::EnvValue { name, value } => write!(f, "{name}: {value}"),
+            StartupError::PageManifest { path, reason } => {
+                write!(f, "page directory {}: {reason}", path.display())
+            }
         }
     }
 }
@@ -139,6 +152,65 @@ pub(crate) fn load_grant_key(path: &Path) -> Result<SigningKey, StartupError> {
     check_private_file(GRANT_KEY_FLAG, path)?;
     let seed = parse_secret(GRANT_KEY_FLAG, path)?;
     Ok(SigningKey::from_bytes(&seed))
+}
+
+/// Read and verify the configured epoch subkey; `None` stays the root path, unchanged.
+///
+/// The chain is checked once here, against the same root the requests verify against and the
+/// workspace epoch the mint will name: a subkey that cannot sign this workspace's assertions
+/// refuses startup instead of failing every request later. Every refusal is a named error and
+/// never a fallback to the root.
+pub(crate) fn load_subkey(
+    subkey: Option<&super::SubkeyConfig>,
+    root: &ed25519_dalek::VerifyingKey,
+    signed_epoch: u64,
+    now_ms: u64,
+) -> Result<Option<crate::assertion::Subkey>, StartupError> {
+    let Some(subkey) = subkey else {
+        return Ok(None);
+    };
+    check_private_file(SUBKEY_KEY_FLAG, &subkey.key_file)?;
+    let seed = parse_secret(SUBKEY_KEY_FLAG, &subkey.key_file)?;
+    let key = SigningKey::from_bytes(&seed);
+    let bytes = fs::read(&subkey.certificate_file).map_err(|source| StartupError::Unreadable {
+        flag: SUBKEY_CERTIFICATE_FLAG,
+        path: subkey.certificate_file.clone(),
+        source,
+    })?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| StartupError::BadSecret {
+            flag: SUBKEY_CERTIFICATE_FLAG,
+            path: subkey.certificate_file.clone(),
+            expected: "the root-signed subkey certificate as JSON",
+        })?;
+    let certificate = summrise_protocol::SubkeyCertificate::from_value(&value).map_err(|_| {
+        StartupError::BadSecret {
+            flag: SUBKEY_CERTIFICATE_FLAG,
+            path: subkey.certificate_file.clone(),
+            expected: "a certificate with an epoch, a 64-hex public key, issued_at_ms and a \
+                       128-hex root signature",
+        }
+    })?;
+    let chained = certificate
+        .verify_chain(root, subkey.min_epoch, signed_epoch, now_ms)
+        .map_err(|_| StartupError::BadSecret {
+            flag: SUBKEY_CERTIFICATE_FLAG,
+            path: subkey.certificate_file.clone(),
+            expected: "a certificate that chains to this workspace root, is at or above the \
+                       epoch floor, names the workspace epoch and is not expired",
+        })?;
+    if chained != key.verifying_key() {
+        return Err(StartupError::BadSecret {
+            flag: SUBKEY_KEY_FLAG,
+            path: subkey.key_file.clone(),
+            expected: "the key the certificate names",
+        });
+    }
+    Ok(Some(crate::assertion::Subkey {
+        key,
+        certificate,
+        min_epoch: subkey.min_epoch,
+    }))
 }
 
 /// Read the device capability token sent on the frame upstream's handshake.

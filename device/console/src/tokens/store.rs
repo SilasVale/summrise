@@ -805,13 +805,11 @@ mod tests {
     }
 
     /// A damaged file denies API clients but does not take the console down; the bytes are kept.
-
     /// A record whose hash is not one the console could have written makes the whole file
     /// untrustworthy: a credential file with a broken hash is not partly served.
     /// A record with a tool name the wire could never carry is dropped alone, not every token:
     /// fixed configurations for other tools keep working. A name outside this build's registry is
     /// NOT such a record: it may be a plugin tool, and the device, not this file, decides it.
-
     /// A revocation is durable: the store keeps no backup of the pre-revocation list, so losing
     /// `tokens.json` cannot resurrect a withdrawn token.
     #[test]

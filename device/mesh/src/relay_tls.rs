@@ -43,14 +43,20 @@
 //! and writes: each TLS record becomes one body, and the relay sees only the
 //! four-byte length and the ciphertext.
 
+#[cfg(test)]
 use rustls::pki_types::ServerName;
+#[cfg(test)]
 use tokio_rustls::TlsConnector;
 
+#[cfg(test)]
 use crate::endpoint;
+#[cfg(test)]
 use crate::frame::FrameError;
+#[cfg(test)]
 use crate::hello::{
     Challenge, Hello, HelloError, PublicKey, BINDING_BYTES, BINDING_CONTEXT, BINDING_LABEL,
 };
+#[cfg(test)]
 use crate::keys::Identity;
 
 mod bridge;

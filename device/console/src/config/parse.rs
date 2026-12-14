@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 use super::{
     default_version, panel_device, parse_switch, validate_frame_upstream, AccessConfig, Config,
-    ConfigError, Flag, OpsPolicy, ACCESS_JWKS_FLAG, BIND_FLAG, DATA_FLAG, DEFAULT_BIND,
-    DEFAULT_PORT, ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_FLAG, MESH_BROKER_PIN_FLAG,
-    MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, OPS_FRAME_DEVICE_FLAG, OPS_FRAME_UPSTREAM_FLAG,
-    OPS_TAKEOVER_FLAG, OPS_VIEW_FLAG, PORT_FLAG, TRUSTED_PROXY_FLAG,
+    ConfigError, Flag, OpsPolicy, SubkeyConfig, ACCESS_JWKS_FLAG, BIND_FLAG, DATA_FLAG,
+    DEFAULT_BIND, DEFAULT_PORT, ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_FLAG,
+    MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, OPS_FRAME_DEVICE_FLAG,
+    OPS_FRAME_UPSTREAM_FLAG, OPS_TAKEOVER_FLAG, OPS_VIEW_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG,
+    SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG, TRUSTED_PROXY_FLAG,
 };
 
 impl Config {
@@ -24,6 +25,9 @@ impl Config {
     {
         let mut operator_token_file = None;
         let mut grant_key_file = None;
+        let mut subkey_key_file = None;
+        let mut subkey_certificate_file = None;
+        let mut subkey_min_epoch = None;
         let mut data = None;
         let mut bind = None;
         let mut port = None;
@@ -61,6 +65,17 @@ impl Config {
             match flag {
                 Flag::OperatorToken => operator_token_file = Some(PathBuf::from(value)),
                 Flag::GrantKey => grant_key_file = Some(PathBuf::from(value)),
+                Flag::SubkeyKey => subkey_key_file = Some(PathBuf::from(value)),
+                Flag::SubkeyCertificate => subkey_certificate_file = Some(PathBuf::from(value)),
+                Flag::SubkeyMinEpoch => {
+                    let text = value.to_string_lossy();
+                    subkey_min_epoch =
+                        Some(text.parse::<u64>().map_err(|_| ConfigError::Invalid {
+                            option: SUBKEY_MIN_EPOCH_FLAG,
+                            value: text.into_owned(),
+                            expected: "a non-negative integer epoch",
+                        })?);
+                }
                 Flag::Data => data = Some(PathBuf::from(value)),
                 Flag::Bind => {
                     let text = value.to_string_lossy();
@@ -175,10 +190,33 @@ impl Config {
             expected: "64 hex characters naming an Ed25519 public key; at most two distinct pins; a next pin needs a primary",
         })?;
 
+        // The subkey files are one deployment fact: both or neither, and the floor only with
+        // them. A half pair is a named error, never a silently ignored flag.
+        let subkey = match (subkey_key_file, subkey_certificate_file) {
+            (None, None) => {
+                if let Some(epoch) = subkey_min_epoch {
+                    return Err(ConfigError::Invalid {
+                        option: SUBKEY_MIN_EPOCH_FLAG,
+                        value: epoch.to_string(),
+                        expected:
+                            "a floor only with --subkey-key-file and --subkey-certificate-file",
+                    });
+                }
+                None
+            }
+            (Some(key_file), Some(certificate_file)) => Some(SubkeyConfig {
+                key_file,
+                certificate_file,
+                min_epoch: subkey_min_epoch.unwrap_or(0),
+            }),
+            (Some(_), None) => return Err(ConfigError::Missing(SUBKEY_CERTIFICATE_FLAG)),
+            (None, Some(_)) => return Err(ConfigError::Missing(SUBKEY_KEY_FLAG)),
+        };
         Ok(Config {
             operator_token_file: operator_token_file
                 .ok_or(ConfigError::Missing(OPERATOR_TOKEN_FLAG))?,
             grant_key_file: grant_key_file.ok_or(ConfigError::Missing(GRANT_KEY_FLAG))?,
+            subkey,
             data: data.ok_or(ConfigError::Missing(DATA_FLAG))?,
             bind: bind.unwrap_or(DEFAULT_BIND),
             port: port.unwrap_or(DEFAULT_PORT),

@@ -17,11 +17,69 @@
 # on the merged tree; cap 8690 (ceil10), per the task-128 merge ruling. This is
 # the single raise for that chain: afterwards the cap only moves down as the
 # lib.rs family split chain (task-142 onward) shrinks the file.
+# Cap history:
+# - host.rs 2580 -> 1787 on 2026-12-13: the plugin-host split moved the
+#   state/view types (host/types.rs) and the registry helpers
+#   (host/registry.rs) out of it; 1787 is the measured production count at
+#   the split's tip (scripts/check-monolith-ratchet.py), not a rounded number.
+# - host.rs 1787 -> 1195 on 2026-12-13: the public host API (PluginHost's
+#   methods and Drop) moved to host/api.rs; 1195 is the measured production
+#   count at the split's tip (scripts/check-monolith-ratchet.py).
+# - host.rs 1195 -> 56 on 2026-12-13: the Inner cluster (supervisor state
+#   machine, entries, broker runtime and helpers) moved to host/inner.rs;
+#   56 is the measured production count at the split's tip
+#   (scripts/check-monolith-ratchet.py).
 # Down move (2026-12-13, the api chain merge, task-128): the api chain's family
 # splits landed on top of the fmt chain and measured 8621 production lines in
 # console-logic/src/lib.rs after the conflict was resolved to the api side and
 # the crate reformatted; the cap moved 8690 -> 8630 (ceil10) in that merge, as
 # the "only down, in the change that shrinks the file" rule requires.
+# Down move (2026-12-13, the launch win split): device/launch/src/win.rs was
+# split into win/cli.rs (the command line), win/service.rs (the service
+# lifecycle), win/repair.rs (the repair task) and win/child_job.rs (the
+# kill-on-close job), win/control.rs (service control) and win/data.rs (the
+# data directory and token) and win/install.rs (install/uninstall), measuring
+# 840, 592, 554, 476, 403, 296 and then 134 production lines; cap moved
+# 1370 -> 840 -> 600 -> 560 -> 480 -> 410 -> 300 -> 140.
+# Cap history:
+# - runs.rs 1870 -> 1720 on 2026-12-13: the request/result shapes moved to
+#   capabilities/runs/types.rs; 1720 is the measured production count at the
+#   split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 1720 -> 1684 on 2026-12-13: the preview scrubbers moved to
+#   capabilities/runs/preview.rs; 1684 is the measured production count at the
+#   split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 1684 -> 1550 on 2026-12-13: the RunsError cluster moved to
+#   capabilities/runs/error.rs; 1550 is the measured production count at the
+#   split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 1550 -> 1444 on 2026-12-13: the worker registry moved to
+#   capabilities/runs/worker.rs; 1444 is the measured production count at the
+#   split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 1444 -> 1390 on 2026-12-13: the Runs handle and its accept-half
+#   shapes moved to capabilities/runs/executor.rs; 1390 is the measured
+#   production count at the split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 1390 -> 1330 on 2026-12-13: the history read/write face (list,
+#   get, status, append) moved to capabilities/runs/history.rs; 1330 is the
+#   measured production count at the split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 1330 -> 1053 on 2026-12-13: the two halves of one run (accept,
+#   finish) moved to capabilities/runs/lifecycle.rs; 1053 is the measured
+#   production count at the split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 1053 -> 913 on 2026-12-13: the worker face (spawn_worker_with,
+#   release_unstarted, drain_workers, close_open_pending) moved to
+#   capabilities/runs/workers.rs; 913 is the measured production count at the
+#   split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 913 -> 791 on 2026-12-13: the executor constructors and entry
+#   points moved to capabilities/runs/exec.rs; 791 is the measured production
+#   count at the split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 791 -> 708 on 2026-12-13: the child-process helpers (platform
+#   shell, process group, kill/reap) moved to capabilities/runs/process.rs;
+#   708 is the measured production count at the split's tip
+#   (scripts/check-monolith-ratchet.py).
+# - runs.rs 708 -> 610 on 2026-12-13: the capture helpers moved to
+#   capabilities/runs/capture.rs; 610 is the measured production count at the
+#   split's tip (scripts/check-monolith-ratchet.py).
+# - runs.rs 610 -> 471 on 2026-12-13: the history file helpers moved to
+#   capabilities/runs/history.rs; 471 is the measured production count at the
+#   split's tip (scripts/check-monolith-ratchet.py).
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. The test modules are now declared into their
 #   own files (tests.rs is unix-only, windows_tests/serial_refusals are platform
@@ -39,16 +97,16 @@
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8630
-device/device/src/http.rs 4860
+device/device/src/http.rs 1150
 device/device/src/capabilities/terminal.rs 200 minus-test-mods
-device/plugin-host/src/host.rs 2580
+device/plugin-host/src/host.rs 56
 device/console/src/ops/frames.rs 1930
-device/device/src/capabilities/runs.rs 1870
+device/device/src/capabilities/runs.rs 471
 device/device/src/main.rs 1600
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 90
-device/device/src/update.rs 1510
+device/device/src/update.rs 60
 # Grandfathered existing file over the limit, missed by the plan's candidate
 # scan (its total is under the scan's 2000-line cutoff); same ratchet rule:
 # the cap only moves down, and the new-file limit does not apply to it.
-device/launch/src/win.rs 1370
+device/launch/src/win.rs 140

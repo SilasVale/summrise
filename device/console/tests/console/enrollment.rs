@@ -25,6 +25,7 @@ fn fixture_config(dir: &TempDir, token: Option<&Path>, grant_key: Option<&Path>)
         grant_key_file: grant_key
             .map(Path::to_path_buf)
             .unwrap_or_else(|| dir.join("grant.key")),
+        subkey: None,
         data: dir.join("data"),
         bind: std::net::Ipv4Addr::LOCALHOST.into(),
         port: 0,

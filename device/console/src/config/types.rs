@@ -11,6 +11,10 @@ pub struct Config {
     pub operator_token_file: PathBuf,
     /// The file holding the grant key's 32-byte Ed25519 seed, mode 0600.
     pub grant_key_file: PathBuf,
+    /// The deployment's epoch subkey, when the console mints with one instead of the root.
+    ///
+    /// `None` is the root path, unchanged: no certificate is carried and the grant key signs.
+    pub subkey: Option<SubkeyConfig>,
     /// The data directory; `<data>/devices.json` is the device registry.
     pub data: PathBuf,
     /// The address to listen on. Loopback unless the operator names another with `--bind`.
@@ -56,6 +60,21 @@ pub struct Config {
     pub version: String,
     /// Whether the entry-door dispatch is served on device channels. Off by default.
     pub entry_listener: bool,
+}
+
+/// The epoch subkey a console mints with: where its seed and certificate live, and the
+/// revocation floor the certificate is checked against.
+///
+/// All three are one deployment fact. The pair of files is required together (a half pair
+/// refuses startup), and the floor applies only when they are set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubkeyConfig {
+    /// The file holding the subkey's 32-byte Ed25519 seed, mode 0600.
+    pub key_file: PathBuf,
+    /// The file holding the root-signed [`summrise_protocol::SubkeyCertificate`] JSON.
+    pub certificate_file: PathBuf,
+    /// The lowest epoch this deployment still accepts (revocation floor).
+    pub min_epoch: u64,
 }
 
 /// The three facts that make an Access JWT trustworthy.
