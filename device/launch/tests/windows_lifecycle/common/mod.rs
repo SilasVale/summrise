@@ -1,6 +1,33 @@
 //! The shared foundation of the windows_lifecycle tests: constants, fixtures and helpers.
+//!
+//! The import preamble the whole suite reads through `super::*` lives here, so the crate root
+//! keeps only its docs, the Windows gate and the module wiring.
 
-use super::*;
+pub(crate) use std::ffi::OsString;
+pub(crate) use std::fs::{self, File};
+pub(crate) use std::io::{self, Read, Write};
+pub(crate) use std::net::{SocketAddr, TcpListener, TcpStream};
+pub(crate) use std::path::{Path, PathBuf};
+pub(crate) use std::process::{Child, Command, ExitStatus, Output, Stdio};
+pub(crate) use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+pub(crate) use std::sync::Arc;
+pub(crate) use std::time::{Duration, Instant};
+
+pub(crate) use ed25519_dalek::{Signer, SigningKey};
+pub(crate) use rmcp::model::{CallToolRequestParams, CallToolResult};
+pub(crate) use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+pub(crate) use rmcp::transport::StreamableHttpClientTransport;
+pub(crate) use rmcp::ServiceExt;
+pub(crate) use serde_json::{json, Value};
+
+pub(crate) use summrise_core::manifest::Manifest;
+pub(crate) use summrise_core::{SessionKind, State, VerdictOutcome, SCHEMA_VERSION};
+pub(crate) use summrise_launch::{
+    app_exe, app_pid_file, baseline_dir, baseline_exe, baseline_sidecar, ensure_baseline, flat_exe,
+    flat_sidecar, generation_exe, generation_sidecar, hex_encode, install_token, load_sidecar,
+    save_sidecar, sha256_bytes, sha256_file, staged_exe, staged_sidecar, swap_request, swap_result,
+    BaselineInstall, Sidecar, SigError, SwapOutcome, SwapResult, LAUNCHER_PUBKEY_HEX, PREVIOUS_DIR,
+};
 
 mod fixture;
 mod fixture_key;

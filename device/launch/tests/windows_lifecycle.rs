@@ -55,32 +55,6 @@
 
 #![cfg(windows)]
 
-use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-use ed25519_dalek::{Signer, SigningKey};
-use rmcp::model::{CallToolRequestParams, CallToolResult};
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::ServiceExt;
-use serde_json::{json, Value};
-
-use summrise_core::manifest::Manifest;
-use summrise_core::{SessionKind, State, VerdictOutcome, SCHEMA_VERSION};
-use summrise_launch::{
-    app_exe, app_pid_file, baseline_dir, baseline_exe, baseline_sidecar, ensure_baseline, flat_exe,
-    flat_sidecar, generation_exe, generation_sidecar, hex_encode, install_token, load_sidecar,
-    save_sidecar, sha256_bytes, sha256_file, staged_exe, staged_sidecar, swap_request, swap_result,
-    BaselineInstall, Sidecar, SigError, SwapOutcome, SwapResult, LAUNCHER_PUBKEY_HEX, PREVIOUS_DIR,
-};
-
 #[path = "windows_lifecycle/apply_override.rs"]
 mod apply_override;
 #[path = "windows_lifecycle/browser.rs"]
