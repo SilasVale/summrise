@@ -341,7 +341,7 @@ mod tests {
             .expect("the static router answers")
     }
     /// **THE STATIC ROUTER IS THE PUBLIC PAGE AND NOTHING ELSE.** A device door mounts exactly
-    /// these four paths; the live stream stays with the console's state and is not one of them.
+    /// these six paths; the live stream stays with the console's state and is not one of them.
     #[tokio::test]
     async fn static_router_serves_only_the_public_page_paths() {
         let page = Arc::new(StaticPage::new("", ""));
