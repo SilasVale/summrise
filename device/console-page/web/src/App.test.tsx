@@ -963,6 +963,81 @@ describe("App", () => {
     await waitFor(() => expect(window.location.hash).toBe("#device/files?machine=dev-attic-0002"));
   });
 
+  // The four address tests below drive a full boot and several applies; on a slow disk the default
+  // 5 s test budget is the host's latency, not the page's work, so they name their own.
+  it("carries the selected machine on Activity, and leaves the fleet pages machine-free", async () => {
+    await bootAndSignIn();
+    await waitFor(() => expect(window.location.hash).toBe("#home"));
+    const rail = screen.getByRole("navigation", { name: "Destinations" });
+
+    // Home is the fleet's dashboard: selecting a machine highlights a row and fills its card,
+    // but the destination is still the fleet, so its address does not pin one machine.
+    selectDevice("workshop");
+    await waitFor(() => expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument());
+    expect(window.location.hash).toBe("#home");
+
+    // Activity's window IS the machine (its scope defaults to the selection): the address names it.
+    fireEvent.click(within(rail).getByRole("button", { name: "Activity" }));
+    await screen.findByRole("heading", { name: "Activity", level: 1 });
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#activity?machine=dev-workshop-0001")
+    );
+
+    // A machine switch is a scope change, not a new position: the same entry names the new one.
+    selectDevice("attic");
+    await waitFor(() => expect(window.location.hash).toBe("#activity?machine=dev-attic-0002"));
+
+    // Machines is the inventory and Access is the workspace's policy: neither is one machine's,
+    // so a selected machine must not be pinned into their addresses.
+    fireEvent.click(within(rail).getByRole("button", { name: "Machines" }));
+    await waitFor(() => expect(window.location.hash).toBe("#machines"));
+    fireEvent.click(within(rail).getByRole("button", { name: "Access" }));
+    await waitFor(() => expect(window.location.hash).toBe("#access"));
+  }, 20_000);
+
+  it("restores Activity's machine from the address on a refresh, ahead of the remembered one", async () => {
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    signedIn = true;
+    window.history.replaceState(null, "", "#activity?machine=dev-attic-0002");
+    const view = render(<App />);
+    expect(await screen.findByLabelText("Machine: attic")).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#activity?machine=dev-attic-0002"));
+
+    // A refresh is the same address applied again: even with another machine remembered, the
+    // address's machine is the one restored.
+    view.unmount();
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    render(<App />);
+    expect(await screen.findByLabelText("Machine: attic")).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#activity?machine=dev-attic-0002"));
+  }, 20_000);
+
+  it("a legacy Activity address with no machine keeps the remembered one", async () => {
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    signedIn = true;
+    window.history.replaceState(null, "", "#activity");
+    render(<App />);
+    expect(await screen.findByLabelText("Machine: workshop")).toBeInTheDocument();
+    // The writer canonicalises the legacy entry to name the machine it restored.
+    await waitFor(() => expect(window.location.hash).toBe("#activity?machine=dev-workshop-0001"));
+  }, 20_000);
+
+  it("keeps Activity's range and machine together in one address", async () => {
+    const to = Date.now();
+    const from = to - 3_600_000;
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    signedIn = true;
+    window.history.replaceState(null, "", `#activity?from=${from}&to=${to}&machine=dev-attic-0002`);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Activity", level: 1 });
+    await waitFor(() => expect(screen.getByLabelText("Machine: attic")).toBeInTheDocument());
+    // The range is read for the machine the address names, and both stay in the fragment.
+    await waitFor(() =>
+      expect(mocks.auditRange).toHaveBeenCalledWith({ from, to }, attic.id, 1000)
+    );
+    expect(window.location.hash).toBe(`#activity?from=${from}&to=${to}&machine=dev-attic-0002`);
+  }, 20_000);
+
   it("shows the console's own 401 sentence in the sign-in panel", async () => {
     // The Rust `/auth` refusal names the actionable thing — the 64 hex characters and the flag
     // whose file holds them — and the panel must draw that sentence, not a generic apology. The

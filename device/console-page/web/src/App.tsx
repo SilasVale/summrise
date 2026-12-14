@@ -75,8 +75,9 @@ import { OpsWorkspaceLive } from "./OpsWorkspaceLive";
 import { useTopDialog } from "./dialogStack";
 
 /// The selected machine survives a reload. It also rides the address (`?machine=`) when the
-/// address names the Device workspace, so a shared link reproduces the same machine; this key is
-/// the fallback for a link that does not carry one, and the memory of the machine menu.
+/// destination is scoped to one machine (the Device workspace, Activity's window), so a shared
+/// link reproduces the same machine; this key is the fallback for a link that does not carry
+/// one, and the memory of the machine menu.
 const SELECTED_KEY = "summrise.selected.device";
 
 /// The sign-in panel's address. The panel used to be reachable only through Account → Sign out, so a
@@ -1218,6 +1219,32 @@ export function App() {
     return next;
   };
 
+  /**
+   * Whether a destination's address carries the selected machine (`?machine=`).
+   *
+   * **THE CRITERION: THE MACHINE IS PART OF THE POSITION.** It is written when the destination
+   * is scoped to one machine - the workspace it draws or the window it reads is that machine's -
+   * so a reload or a shared link without it would show a different page, not the same page about
+   * a different machine. It is not written when the destination is the fleet's or the
+   * workspace's: there the selection only marks a row, fills the picker, or is one card or sheet
+   * inside a page that is the same page whichever machine is selected.
+   *
+   * - Activity: YES. Its window is `auditScopeDevice` (the selected machine by default), and the
+   *   day header, the rows and a range read are that machine's.
+   * - Device: YES, every tab in `DEVICE_TABS` (overview, terminal, screen, files, runs, tools,
+   *   memory, machine). The workspace IS the machine: each tab reads or drives it.
+   * - Home: NO. It is the fleet's dashboard; the "Selected machine" card follows the selection
+   *   the same way the topbar picker does, while the fleet, the attention rows and the day are
+   *   the fleet's. Pinning one machine would make a fleet link open as one machine's page.
+   * - Machines: NO. The inventory is every machine; the selection is a row highlight.
+   * - Access: NO. It is the workspace's credential policy (and the Connect sheet, whose machine
+   *   is the current selection, not the page's subject); `#access` without a selection is the
+   *   fleet endpoint, which is what the destination is.
+   */
+  function machineInAddress(page: Page): boolean {
+    return page === "activity" || page === "device";
+  }
+
   const go = (next: Page) => {
     navigationReturnFocus.current = next === page ? navigationTrigger.current : null;
     setNavigationOpen(false);
@@ -1240,9 +1267,14 @@ export function App() {
     setTab(nextTab);
   };
 
-  /** A door into Activity; the caller sets the filter that gives the slice its context. */
+  /**
+   * A door into Activity; the caller sets the filter that gives the slice its context.
+   *
+   * The address is written whole, with the machine its window will show, so the pushed entry is
+   * the position from the start; the writer below only canonicalises it afterwards.
+   */
   const enterActivity = () => {
-    navigate("enter", "#activity");
+    navigate("enter", surfaceHash({ page: "activity", machine: selected ?? undefined }));
     setPage("activity");
   };
 
@@ -1266,6 +1298,10 @@ export function App() {
   // (`#device/terminal` → `#device/terminal/new=ssh`) changes no destination, and without the two
   // request states here the bar would keep the one-shot and a repeated click would set the hash it
   // already has. The writer runs on every request, so the address is canonical before the next click.
+  //
+  // **WHICH DESTINATIONS CARRY THE MACHINE.** `machineInAddress` above is the decision and its
+  // reasons; the writer only applies it. A machine change on a fleet or workspace page is a scope
+  // change with no address to record: `#machines` stays `#machines` when a row is highlighted.
   useEffect(() => {
     if (!session?.authenticated) return;
     // `#signin` is a view the address asks for, not a surface this effect may overwrite with #home.
@@ -1287,9 +1323,10 @@ export function App() {
       // The Table's range is the page's address while it is chosen, so the same link reopens the
       // same request. Clearing it puts `#activity` back.
       range: page === "activity" ? activityRange ?? undefined : undefined,
-      // The machine rides the Device workspace's address, so a reload or a shared link
-      // reproduces the same machine instead of the reader's last selection.
-      machine: page === "device" ? selected ?? undefined : undefined
+      // The machine rides every destination scoped to it (the Device workspace and Activity),
+      // so a reload or a shared link reproduces the same machine instead of the reader's last
+      // selection. Fleet and workspace pages stay machine-free: their content is the fleet's.
+      machine: machineInAddress(page) ? selected ?? undefined : undefined
     });
     if (window.location.hash !== wanted) navigate("form", wanted);
   }, [

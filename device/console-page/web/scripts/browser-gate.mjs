@@ -3409,6 +3409,43 @@ try {
   }
   step('a machine door pushed one entry, a tab replaced it, and Back returned to Home');
 
+  // **THE MACHINE RIDES ONLY THE DESTINATIONS SCOPED TO IT.** Activity's window is the selected
+  // machine's, so its address names the machine; Home is the fleet's dashboard, so the same
+  // selection is not pinned into `#home`. Reloading Activity's address is the same position:
+  // with the remembered machine dropped, only the URL can put it back.
+  const scopedMachine = await page.evaluate(() => localStorage.getItem('summrise.selected.device'));
+  if (!scopedMachine) throw new Error('the Home leg left no selected machine to scope Activity');
+  await clickWorkspace('Activity');
+  await page.waitForFunction(() => location.hash.startsWith('#activity'), null, { timeout: 10_000 });
+  const activityAddress = await page.evaluate(() => location.hash);
+  const activityMachine = new URLSearchParams(activityAddress.split('?')[1] ?? '').get('machine');
+  if (activityMachine !== scopedMachine) {
+    throw new Error(
+      `Activity's address ${JSON.stringify(activityAddress)} does not name ${scopedMachine}`
+    );
+  }
+  const scopedLabel = (await page.locator('.machine-menu-label').textContent())?.trim();
+  if (!scopedLabel) throw new Error('Activity drew no machine label');
+  step(`Activity names the selected machine in its address (${activityAddress})`);
+
+  await page.evaluate(() => localStorage.removeItem('summrise.selected.device'));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(
+    (label) => document.querySelector('.machine-menu-label')?.textContent?.trim() === label,
+    scopedLabel,
+    { timeout: 10_000 }
+  );
+  const reloadedAddress = await page.evaluate(() => location.hash);
+  if (reloadedAddress !== activityAddress) {
+    throw new Error(`reloading Activity moved its address: ${reloadedAddress}`);
+  }
+  await page.evaluate((id) => localStorage.setItem('summrise.selected.device', id), scopedMachine);
+  step(`reloading ${activityAddress} restored ${scopedLabel} from the address alone`);
+
+  await clickWorkspace('Overview');
+  await page.waitForFunction(() => location.hash === '#home', null, { timeout: 10_000 });
+  step("Home stays #home with a machine selected: the fleet page is not one machine's");
+
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
   // **THE SELECTED MACHINE IS HIGHLIGHTED, AND THE CARD NAMES IT (audit-45 F1).** audit-43 F2 kept
