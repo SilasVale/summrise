@@ -265,7 +265,7 @@ pub(crate) enum Credential {
     /// This boot's panel token, from the operator's private file (break-glass).
     PanelToken(String),
     /// A per-attempt, frames-only console grant.
-    ConsoleGrant(GrantSigner),
+    ConsoleGrant(Box<GrantSigner>),
 }
 
 /// One resolved feed: where to dial and what to present.
@@ -364,7 +364,10 @@ impl FrameFeedSettings {
         let credential = match (token, device) {
             (Some(token), None) => Credential::PanelToken(token.to_owned()),
             (None, Some(device)) => {
-                Credential::ConsoleGrant(GrantSigner::new(device.to_owned(), signing.clone()))
+                Credential::ConsoleGrant(Box::new(GrantSigner::new(
+                    device.to_owned(),
+                    signing.clone(),
+                )))
             }
             (None, None) => return Err(FeedError::TokenRequired),
             // Startup refuses both credentials; resolve stays total rather than silently choosing.
