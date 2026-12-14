@@ -36,7 +36,7 @@ pub fn may_end(txn: &Txn, by: &Holder) -> bool {
 /// contract's), so an empty or multi-line purpose or reason is refused with it too: a purpose that
 /// is not one line is not a smaller purpose, it is not a purpose. `txn.begin`'s declaration refuses
 /// the same shapes as `arguments` before this runs; this is what the value itself guarantees.
-fn bounded_text(text: &str, cap: usize) -> Result<&str, TxnError> {
+pub(super) fn bounded_text(text: &str, cap: usize) -> Result<&str, TxnError> {
     let text = text.trim();
     if text.is_empty() || text.chars().count() > cap || text.chars().any(char::is_control) {
         return Err(TxnError::TooManyText);
@@ -45,7 +45,7 @@ fn bounded_text(text: &str, cap: usize) -> Result<&str, TxnError> {
 }
 
 /// A work session id must actually name work: an empty value is not a hidden `None`.
-fn bounded_work_session(id: &WorkSessionId) -> Result<(), TxnError> {
+pub(super) fn bounded_work_session(id: &WorkSessionId) -> Result<(), TxnError> {
     if id.as_str().is_empty() {
         return Err(TxnError::TooManyText);
     }

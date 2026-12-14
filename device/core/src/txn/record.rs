@@ -2,11 +2,11 @@
 //!
 //! Split from `txn.rs` by cluster.
 
-use crate::session::{Goal, Holder, HolderKind};
+use crate::session::{Goal, Holder};
 
 use super::{
-    bounded_text, bounded_work_session, SessionRef, TxnError, TxnId, TxnState, WorkSessionId,
-    TXN_PURPOSE_MAX_CHARS, TXN_REASON_MAX_CHARS,
+    bounded_text, bounded_work_session, may_end, SessionRef, TxnError, TxnId, TxnState,
+    WorkSessionId, TXN_PURPOSE_MAX_CHARS, TXN_REASON_MAX_CHARS,
 };
 
 /// One transaction: what the caller declared, and what the device observed under it.
@@ -20,7 +20,7 @@ use super::{
 pub struct Txn {
     id: TxnId,
     purpose: String,
-    by: Holder,
+    pub(super) by: Holder,
     session: Option<SessionRef>,
     work_session: Option<WorkSessionId>,
     state: TxnState,

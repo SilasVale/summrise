@@ -18,10 +18,6 @@
 //! of the ended ones. The collections that count to those caps live with the registry that holds
 //! the transactions; this module owns the values and the rules that answer them.
 
-use std::fmt;
-
-use crate::session::{Goal, Holder, HolderKind};
-
 mod bounds;
 #[allow(unused_imports)] // record.rs names the text helpers through the parent
 use self::bounds::{bounded_text, bounded_work_session};
