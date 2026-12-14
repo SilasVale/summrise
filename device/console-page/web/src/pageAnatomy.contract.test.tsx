@@ -29,7 +29,7 @@
  * | machines    | Machines | yes               | 1        | 12           | 3      | ok | ok | ok | ok | ok | ok | ok |
  * | activity    | Activity | yes               | 1        | 11           | 4      | ok | ok | ok | ok | ok | ok | ok |
  * | access      | Access   | yes               | 1        | 8            | 3      | ok | ok | ok | ok | ok | ok | ok |
- * | device      | Machine  | yes               | 1        | 15           | 5      | ok | ok | ok | ok | ok | ok | ok |
+ * | device      | Machine  | yes               | 0        | 7            | 2      | ok | ok | gap| ok | ok | ok | ok |
  *
  * "gap" rows are the `it.fails` tests below; A6 is measured with each destination's error fixture,
  * A5 with its empty fixture (Access: the granted-devices region; Device: no machine, empty fleet).
@@ -618,7 +618,8 @@ describe("A2 -- a purpose sentence follows the h1", () => {
 describe("A3 -- exactly one primary action", () => {
   for (const dest of DESTINATIONS) {
     // TARGET: one `.primary` per state (read: disabled is allowed; empty: its action is the primary).
-    // OPEN: Home draws 3 (Add a machine + two Open workspace) and Device 0 on Overview; Activity's
+    // OPEN: Home draws 3 (Add a machine + two Open workspace) and Device 0 on its landing tab,
+    // Terminal (the empty-picker state does carry one: the picker's Add a machine); Activity's
     // empty timeline now offers its one primary.
     anatomyTest(dest === "machines" || dest === "access" || dest === "activity" || dest === "home" ? "pass" : "gap", `${dest}: exactly one .primary`, async () => {
       await openDestination(dest);
@@ -678,7 +679,8 @@ describe("A5 -- an empty state offers an executable action", () => {
   });
 
   // TARGET: the picker's empty state offers Add a machine / Refresh.
-  // CLOSED: the picker's empty state offers Add a machine (fix/copy-clarity passed it through).
+  // CLOSED: the confirmed-empty branch draws Add a machine (Home's enrollment verb) and, when the
+  // page offers it, Refresh the list. Both are real callbacks, not labels.
   anatomyTest("pass", "device: the empty picker offers an action", async () => {
     await openDestination("device", { selectMachine: false, devices: "empty" });
     const anatomy = measure("device");
@@ -711,6 +713,8 @@ describe("A7 -- first-screen budget: ≤ 12 interactives, ≤ 4 major blocks", (
     // The first screen is geometry and jsdom has none. What is measured is the whole page, an
     // upper bound: passing proves the first screen fits, failing only proves it is not provable
     // from the DOM. The browser gate owns the real 1280x800 measurement.
+    // CLOSED for Device: an empty Events strip draws its sentence without a summary, so Device
+    // measures 7 interactives / 2 blocks on Terminal.
     anatomyTest(dest === "machines" || dest === "activity" || dest === "access" || dest === "device" ? "pass" : "gap", `${dest}: the page fits the budget`, async () => {
       await openDestination(dest);
       const anatomy = measure(dest);
