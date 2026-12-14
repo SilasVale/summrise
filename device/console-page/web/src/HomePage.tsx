@@ -122,7 +122,7 @@ function InstallerBlock(props: {
     // the order. This is the same THREE-STATE body the strip draws everywhere else.
     return (
       <div className="first-run-door">
-        <a className="btn primary" href="/installer/download" download>
+        <a className="btn" href="/installer/download" download>
           Download Windows installer
         </a>
         <p className="hint">
@@ -152,7 +152,7 @@ function InstallerBlock(props: {
     >
       <h2>{stale ? "Installer for a new or returning machine" : "Install the device runtime"}</h2>
       <a
-        className={stale ? "btn installer-spare" : "btn primary"}
+        className={stale ? "btn installer-spare" : "btn"}
         href="/installer/download"
         download
       >
@@ -482,7 +482,7 @@ function SelectedMachine(props: {
       <div className="machine-summary-actions">
         <button
           type="button"
-          className="primary"
+          className="btn"
           aria-label={`Open ${label}`}
           onClick={props.onOpenDevice}
         >
@@ -527,7 +527,7 @@ function MachineWorkCard({ device, selected, onOpen, onFacts }: {
         <div><dt>Workspace</dt><dd>{selected ? "Selected machine" : "Ready to open"}</dd></div>
       </dl>
       <footer>
-        <button type="button" className="primary" aria-label={`Open ${label}`} aria-pressed={selected} onClick={onOpen}>
+        <button type="button" aria-label={`Open ${label}`} aria-pressed={selected} onClick={onOpen}>
           Open workspace <span aria-hidden="true">→</span>
         </button>
         <button type="button" className="link" onClick={onFacts}>Machine details</button>
@@ -778,7 +778,8 @@ function FleetHome(props: HomePageProps) {
         description={machinesView ? "Find a machine and open its workspace, or manage its enrollment." : "Your machines, current work and the next thing to do."}
         actions={<>
           <button type="button" onClick={props.onTokens}>Tokens</button>
-          <button type="button" className="primary" disabled={props.busy} onClick={props.onAddMachine}>Add a machine</button>
+          <button type="button" className={machinesView ? "primary" : undefined} disabled={props.busy} onClick={props.onAddMachine}>Add a machine</button>
+          {!machinesView && <button type="button" className="primary" onClick={props.onConnect}>Connect a client</button>}
         </>} />
 
       {!machinesView && (
