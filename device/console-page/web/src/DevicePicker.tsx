@@ -1,30 +1,13 @@
 import { useState } from "react";
 import type { Device } from "./api";
-import { lastHeardMs, seenAgo, shortId } from "./format";
+import { lastHeardMs, seenAgo } from "./format";
+import { pickerBoundedMachines as boundedMachines, pickerMachineLabel as machineLabel } from "./logic";
 import type { FleetRead } from "./HomePage";
 import { Notice } from "./ui/Notice";
 import "./styles/fleet-overview.css";
 
 /** How many of a machine's service names a row shows before the `+N` door. */
 const SERVICES_SHOWN = 3;
-
-/** The console's own bound on a refusal list: name at most this many machines, then count. */
-const REFUSAL_DEVICES = 10;
-
-function machineLabel(device: Device): string {
-  return device.name ?? shortId(device.id);
-}
-
-/**
- * A refusal list bounded the way the console bounds its own (`mcp::device_list_bounded`): the
- * first few machines by name, then how many were left out, so a long fleet cannot become a wall.
- */
-function boundedMachines(devices: Device[]): string {
-  const list = devices.slice(0, REFUSAL_DEVICES).map(machineLabel).join(", ");
-  return devices.length > REFUSAL_DEVICES
-    ? `${list}, and ${devices.length - REFUSAL_DEVICES} more`
-    : list;
-}
 
 /**
  * A device list for a page that needs one: the rail can be the first thing an operator clicks, and
