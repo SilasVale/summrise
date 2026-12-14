@@ -269,7 +269,6 @@ async fn read_until_after_drop(registry: &PtyRegistry, id: &SessionId, marker: &
 /// The markers are the shell's OUTPUT, not the text that was typed: `echo SUMMRISE$((6*7))`
 /// prints `SUMMRISE42` and never prints the text it was given, so the marker proves the shell
 /// ran the line rather than the pty echoing it.
-
 /// Read until `marker` is followed by ASCII digits anywhere in the output.
 ///
 /// The echoed command contains the marker too (with `$$`/`$!` after it), and an interactive
