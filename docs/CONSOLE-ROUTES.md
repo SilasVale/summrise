@@ -10,9 +10,9 @@ This file is the map; the source is the contract. When a route is added, removed
 change the router and this table together. [ARCHITECTURE.md](ARCHITECTURE.md) keeps the short
 version and points here.
 
-Scope: the **console** HTTP surface only. The device's own local MCP/panel server, the enrollment
-and browse brokers and the mesh broker build their own axum routers and are covered elsewhere
-([mcp-endpoint.md](mcp-endpoint.md), [CONNECT-MCP.md](CONNECT-MCP.md)).
+Scope: the **console** HTTP surface only. The device's own local server (MCP and the local page),
+the enrollment and browse brokers and the mesh broker build their own axum routers and are covered
+elsewhere ([mcp-endpoint.md](mcp-endpoint.md), [CONNECT-MCP.md](CONNECT-MCP.md)).
 
 ## Auth classes
 
