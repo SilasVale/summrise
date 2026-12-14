@@ -5,6 +5,8 @@
 
 use super::*;
 
+const MAX_JOBS: u32 = 256;
+
 /// Validates inputs and runs preflight, then durably starts a detached build.
 ///
 /// A failing preflight creates no job. Once a record exists, every later

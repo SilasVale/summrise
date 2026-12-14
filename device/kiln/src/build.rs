@@ -36,10 +36,3 @@ use supervisor::start_supervisor;
 pub use supervisor::{start_supervisor_with, supervise, supervisor_may_execute};
 pub use types::JobStatus;
 use types::{error, job_directory, RequestDescriptor};
-
-// Must match the store's MAX_SUMMARY_BYTES (jobs.rs): a longer summary would
-// make finish() reject a genuinely successful build and reconcile it Unknown.
-const MAX_SUMMARY_BYTES: usize = 1024;
-const MAX_JOBS: u32 = 256;
-#[cfg(unix)]
-const CANCEL_GRACE: Duration = Duration::from_secs(5);

@@ -6,6 +6,10 @@
 
 use super::*;
 
+// Must match the store's MAX_SUMMARY_BYTES (jobs.rs): a longer summary would
+// make finish() reject a genuinely successful build and reconcile it Unknown.
+const MAX_SUMMARY_BYTES: usize = 1024;
+
 pub(super) fn start_supervisor(
     store: &JobStore,
     config: &WorkConfig,

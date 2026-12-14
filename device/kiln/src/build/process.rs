@@ -6,6 +6,9 @@
 
 use super::*;
 
+#[cfg(unix)]
+const CANCEL_GRACE: Duration = Duration::from_secs(5);
+
 /// Cancels a job, finishing it only after its process group is gone.
 pub fn cancel_job(store: &JobStore, job_id: &str) -> CliResult<JobRecord> {
     let record = store
