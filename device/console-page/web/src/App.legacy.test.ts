@@ -67,6 +67,14 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "bba667522410d2c8fdf603788fafaa2a067d3e1de3d9c8bf36ed3b37a9bacc24",
     why: "Device 8->6 (fix/device-shell a56e2a00) merged over the Stage 1 integration (flow-gate's Home Connect hunk): Overview and Memory are no longer tabs, Memory is a Tools section, and the tab strip draws no hidden-edge chevrons - integration/stage1",
   },
+  {
+    sha: "d71416deea10b8f26ff99ed2e5c0725dcdc97e462dd903c4a8386e08dc8a6bf1",
+    why: "page-slots: Activity marks its header, status, error and content slots and adds the destination's purpose sentence (refactor/page-slots)",
+  },
+  {
+    sha: "f6ebe348935c6015612038bd357e8c06bb4b4ad8e92749eda16068b92f207130",
+    why: "page-slots on the integration after device-shell: the Device h1 names the destination and the machine is the status line, plus the slot markers - integration/stage1",
+  },
 ];
 
 describe("flag-off legacy page", () => {

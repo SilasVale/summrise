@@ -1923,10 +1923,13 @@ export function App() {
 
         {page === "activity" && (
           <div className="page activity-page">
-            <header className="page-head">
+            <header className="page-head" data-slot="header">
               <div>
                 <p className="page-kicker">Workspace</p>
                 <h1 className="page-title">Activity</h1>
+                <p className="page-description">
+                  Every call this workspace made, in the order it happened, with its outcome.
+                </p>
                 {/* The day at a glance, from the same rows the timeline draws. It is not a live
                     region: it moves with the whole window, and re-announcing every line would make
                     the stream a conversation. */}
@@ -1956,6 +1959,7 @@ export function App() {
                        A count is a fact of the same kind the verdict sentence is on Home; the subtitle is
                        the page's context. The two are different elements now. */
                     className="activity-today"
+                    data-slot="status"
                     data-interval-kind="day"
                     data-interval-from={shownDayStartMs ?? undefined}
                     data-interval-to={activityPaused && pausedAt !== null ? pausedAt : undefined}
@@ -1989,7 +1993,7 @@ export function App() {
                   </p>
                 )}
                 {activityStatus !== null && (
-                  <p className="page-sub activity-status">{activityStatus}</p>
+                  <p className="page-sub activity-status" data-slot="status">{activityStatus}</p>
                 )}
               </div>
               <div className="page-actions">
@@ -2035,7 +2039,7 @@ export function App() {
               // THE PAGE'S ONE STATEMENT AND ONE RETRY. The failure is named here, in the console's
               // words with the technical cause in the title; the shell banner used to say it again
               // over the topbar (audit-44 F3).
-              <div className="notice" role="status">
+              <div className="notice" role="status" data-slot="error">
                 <span title={auditRead.state === "failed" ? auditRead.reason : undefined}>
                   {auditFailedNotice}
                 </span>
@@ -2054,7 +2058,7 @@ export function App() {
               // HOME AND DEVICE FALL BACK; ACTIVITY MUST NOT KEEP FILTERING. The id is not a
               // machine (a stale bookmark, or one the fleet row's Remove ended), so the page draws
               // every machine and says the selection is gone instead of naming it in hex.
-              <div className="notice" role="status">
+              <div className="notice" role="status" data-slot="error">
                 <span>
                   {shortId(selected)} is not in this console's fleet. The timeline shows every
                   machine; its past activity is still searchable.
@@ -2066,6 +2070,7 @@ export function App() {
             )}
             <section
               className={activityView === "stream" ? "panel activity-panel is-record" : "panel activity-panel"}
+              data-slot="content"
               role="tabpanel"
               id={`activity-panel-${activityView}`}
               aria-labelledby={`activity-section-${activityView}`}

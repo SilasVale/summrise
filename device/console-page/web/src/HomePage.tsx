@@ -554,7 +554,7 @@ function FleetInventory({ props, problems, ready }: {
       (effectiveStatus === "Offline" && !device.online) || (effectiveStatus === "Needs attention" && attention.has(device.id)));
   });
   return (
-    <section className="card fleet-inventory" aria-label="Machine inventory">
+    <section className="card fleet-inventory" aria-label="Machine inventory" data-slot="content">
       <div className="fleet-toolbar">
         <label className="fleet-search">
           <span className="field-label">Search machines</span>
@@ -747,7 +747,7 @@ function FleetHome(props: HomePageProps) {
     { label: "Machines", value: facts.total, note: "Enrolled in this workspace" }
   ];
   const setup = (
-    <section className="card home-setup" aria-label="Access">
+    <section className="card home-setup" aria-label="Access" data-slot="secondary">
       <div className="section-heading"><h2>Access</h2></div>
       <p className="hint">Connect an AI client or bring another machine into the workspace.</p>
       <a className="btn" href="#access">Open access settings <span aria-hidden="true">→</span></a>
@@ -795,7 +795,7 @@ function FleetHome(props: HomePageProps) {
         </section>
       )}
       {fleet.state === "failed" && (
-        <div className="notice" role="status">
+        <div className="notice" role="status" data-slot="error">
           <span title={fleet.reason}>{props.devices.length > 0
             ? "The console could not read the machine list; the machines below are the last list it read."
             : "The console could not read the machine list."}</span>
@@ -809,6 +809,8 @@ function FleetHome(props: HomePageProps) {
               className="card first-run"
               aria-labelledby="first-run-title"
               data-testid="first-run"
+              data-slot="content"
+              data-state="empty"
             >
               {/* **THE HEADING NAMES THE THING THE READER CAN DO.** `Install the device runtime` is true
                   only when the account HAS a file; when the release carries none, claiming "install"
@@ -842,7 +844,7 @@ function FleetHome(props: HomePageProps) {
           {!empty && setup}
         </>
       ) : (
-        <div className="dashboard-grid">
+        <div className="dashboard-grid" data-slot="content">
           <div className="dashboard-main">
             <section className="home-machines" aria-labelledby="home-machines-heading">
               <div className="section-heading home-section-heading">
@@ -873,6 +875,8 @@ function FleetHome(props: HomePageProps) {
               className="card first-run"
               aria-labelledby="first-run-title"
               data-testid="first-run"
+              data-slot="content"
+              data-state="empty"
             >
               {/* **THE HEADING NAMES THE THING THE READER CAN DO.** `Install the device runtime` is true
                   only when the account HAS a file; when the release carries none, claiming "install"

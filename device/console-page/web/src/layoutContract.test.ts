@@ -583,10 +583,11 @@ describe("S5 light layout contract", () => {
     expect(within(container).getAllByRole("heading", { level: 1 })).toHaveLength(contract.head.maxHeadsPerPage);
   });
 
-  it("keeps the selected machine as h1 and its working tool as h2", () => {
+  it("keeps the destination as h1, the opened machine as status and its working tool as h2", () => {
     const container = deviceDom();
     expect(within(container).getAllByRole("heading", { level: 1 })).toHaveLength(1);
-    expect(within(container).getByRole("heading", { level: 1, name: machine.name! })).toBeTruthy();
+    expect(within(container).getByRole("heading", { level: 1, name: "Machine" })).toBeTruthy();
+    expect(within(container).getByText(machine.name!, { selector: ".device-status-name" })).toBeTruthy();
     expect(within(container).getByRole("heading", { level: 2, name: "Terminal" })).toBeTruthy();
     expect(within(container).getByRole("navigation", { name: "Machine sections" })).toBeTruthy();
     expect(valueFor(css(), ".device-layout", "grid-template-columns")).toBe(`${contract.rail.deviceSections}px minmax(0, 1fr)`);
@@ -844,7 +845,9 @@ describe("destination contract", () => {
       const container = deviceDom(false, tab);
       const h1 = within(container).getAllByRole("heading", { level: 1 });
       expect(h1, tab).toHaveLength(1);
-      expect(h1[0].textContent, tab).toBe(machine.name);
+      // The h1 names the destination; the opened machine is the status line under it (page-slots).
+      expect(h1[0].textContent, tab).toBe(destination("device").label);
+      expect(within(container).getByText(machine.name!, { selector: ".device-status-name" }), tab).toBeTruthy();
       expect(within(container).getAllByRole("heading", { level: 2 }).map((node) => node.textContent), tab)
         .toEqual([destination(`device/${tab}`).heading.h2]);
     }

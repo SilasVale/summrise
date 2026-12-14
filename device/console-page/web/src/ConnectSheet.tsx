@@ -329,7 +329,7 @@ export function ConnectSheet({
       </div>
   );
   return presentation === "page"
-    ? <section className="access-workspace" aria-label="Access">{body}</section>
+    ? <section className="access-workspace" aria-label="Access" data-slot="secondary">{body}</section>
     : <Sheet title={title} onClose={onClose}>{body}</Sheet>;
 }
 

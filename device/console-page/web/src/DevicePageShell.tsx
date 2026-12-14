@@ -43,17 +43,29 @@ export function DevicePageShell({
   const journal = chosen ? deviceJournal(journalLines ?? [], chosen.id) : [];
   return (
     <div className="page device-page" hidden={hidden}>
-      <header className="page-head device-heading" data-heading-level={1}>
+      <header className="page-head device-heading" data-heading-level={1} data-slot="header">
         <div className="page-heading-copy">
           <p className="page-kicker">Machine workspace</p>
-          <h1 className="page-title">{chosen ? chosen.name ?? shortId(chosen.id) : "Choose a machine"}</h1>
-          {chosen && <p className="page-description">
-            <span className={"chip " + (chosen.online ? "chip-ok" : "chip-off")}>
-              {chosen.online ? "Online" : "Offline"}
-            </span>{" "}<span className="mono">{shortId(chosen.id)}</span>
-          </p>}
+          {/* The h1 names the DESTINATION; the machine it opened is the status below it. The
+              picker state keeps its question as the title (audit-40 F7): with no machine there
+              is no destination page to name, only the choice to make. */}
+          <h1 className="page-title">{chosen ? "Machine" : "Choose a machine"}</h1>
+          <p className="page-description">
+            {chosen
+              ? "Run work on this machine and read what it has done."
+              : "Pick the machine this workspace should open."}
+          </p>
+          {chosen && (
+            <p className="page-sub device-status" data-slot="status">
+              <span className={"chip " + (chosen.online ? "chip-ok" : "chip-off")}>
+                {chosen.online ? "Online" : "Offline"}
+              </span>{" "}
+              <strong className="device-status-name">{chosen.name ?? shortId(chosen.id)}</strong>{" "}
+              <span className="mono">{shortId(chosen.id)}</span>
+            </p>
+          )}
         </div>
-        {chosen && <div className="page-actions device-connect">
+        {chosen && <div className="page-actions device-connect" data-slot="primary">
           <button type="button" onClick={onConnect}>Connect a client</button>
         </div>}
       </header>
@@ -85,13 +97,13 @@ export function DevicePageShell({
               </details>
             </section>
           </div>
-          <div className="device-content">
+          <div className="device-content" data-slot="content">
             {!chosen.online && tab !== "terminal" && <OfflineNotice
               lastSeenMs={lastHeardMs(chosen)} detail="Nothing on this page can reach it until it reconnects; the console keeps trying on its own." />}
             {children(grant)}
           </div>
         </div>
-      ) : <section className="card device-picker-card">
+      ) : <section className="card device-picker-card" data-slot="content">
         <DevicePicker devices={devices} onChoose={onChoose} fleetRead={fleetRead} onRetry={onRetryFleet} />
       </section>}
     </div>

@@ -62,7 +62,7 @@ export function EvidenceInspector({
   if (selectedKey === null) {
     if (sheet) return null;
     return (
-      <aside id={id} className="panel activity-inspector is-empty" aria-label="Selected activity evidence">
+      <aside id={id} className="panel activity-inspector is-empty" aria-label="Selected activity evidence" data-slot="secondary">
         <header className="activity-inspector-head">
           <h2>Evidence</h2>
         </header>
@@ -86,6 +86,7 @@ export function EvidenceInspector({
         id={id}
         ref={panel}
         className={"panel activity-inspector" + (sheet ? " is-sheet" : "")}
+        data-slot="secondary"
         role={sheet ? "dialog" : "complementary"}
         aria-label="Selected activity evidence"
         aria-modal={sheet ? true : undefined}

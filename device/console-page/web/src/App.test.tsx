@@ -563,7 +563,7 @@ describe("A3 global navigation", () => {
     fireEvent.click(within(global).getByRole("button", { name: "Machine" }));
     expect(screen.getByTestId("workspace")).toBe(workspace);
     expect(workspace).toHaveAttribute("data-visible", "yes");
-    expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Machine", level: 1 })).toBeInTheDocument();
   });
 
   it("forgets the Access token reveal when global navigation leaves the page", async () => {
@@ -1902,7 +1902,7 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(await screen.findByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Machine", level: 1 })).toBeInTheDocument();
     await waitFor(() => expect(connectKind()).toBe("ssh"));
 
     // **THE REQUEST IS STATE, NOT THE ADDRESS.** The writer canonicalises the one-shot, so the next
@@ -2834,7 +2834,7 @@ describe("App", () => {
     // Choosing a machine opens the tabs on the stored tab (Terminal from the rail's entry).
     fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
     expect(
-      screen.getByRole("heading", { name: "workshop", level: 1 })
+      screen.getByRole("heading", { name: "Machine", level: 1 })
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Screen" }));
     expect(screen.getByRole("heading", { name: "Screen", level: 2 })).toBeInTheDocument();
@@ -2901,7 +2901,7 @@ describe("App", () => {
     fireEvent.click(railMachine());
     const workspace = await screen.findByTestId("workspace");
     expect(workspace).toHaveAttribute("data-visible", "yes");
-    expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Machine", level: 1 })).toBeInTheDocument();
     expect(screen.queryByText(/Grant what the console may do/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Lifetime (seconds)")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute(
@@ -2941,7 +2941,7 @@ describe("App", () => {
       fireEvent.click(section);
       expect(section).toHaveAttribute("aria-current", "page");
       expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
-      expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Machine", level: 1 })).toBeInTheDocument();
     }
   });
 
@@ -2966,7 +2966,7 @@ describe("App", () => {
     await bootAndSignIn();
     selectDevice("workshop");
     fireEvent.click(railMachine());
-    await screen.findByRole("heading", { name: "workshop", level: 1 });
+    await screen.findByRole("heading", { name: "Machine", level: 1 });
 
     // The header is the one copy. The shell and the Machine tab draw no second one.
     const header = screen.getByLabelText("Machine: workshop");
