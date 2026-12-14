@@ -1409,6 +1409,8 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
 }
 .session-card-goal-by { flex: none; color: var(--ink-faint); font-size: var(--fs-sm); }
 .session-card-screen { margin: var(--sp-2) 0 0; }
+.session-card-screen > summary { cursor: pointer; }
+.session-card-screen[open] > summary { margin-bottom: var(--sp-1); }
 .session-card-screen .session-card-label { display: flex; gap: var(--sp-2); align-items: baseline; }
 .session-screen {
   margin: var(--sp-1) 0 0; padding: var(--sp-2); border-radius: var(--radius-sm2);

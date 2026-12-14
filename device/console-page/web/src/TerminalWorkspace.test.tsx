@@ -426,10 +426,13 @@ describe("TerminalWorkspace tab names", () => {
     expect(screen.getByRole("button", { name: "New session" })).toBeEnabled();
   });
 
-  it("names the workspace after the machine, not a remote", () => {
+  it("does not repeat the destination name the Device tab already carries", () => {
     render(<TerminalWorkspace grant={GRANT} />);
-    expect(screen.getByRole("heading", { name: /Terminal/ })).toBeInTheDocument();
-    expect(screen.getByText("Machine workspace")).toBeInTheDocument();
+    // The Device shell's tab strip says Terminal and its header names the machine; a second
+    // title and kicker inside the page were the same words one line lower.
+    expect(document.querySelector(".page-head")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Terminal" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Machine workspace")).not.toBeInTheDocument();
     expect(screen.queryByText("Remote workspace")).not.toBeInTheDocument();
   });
 
@@ -2073,6 +2076,33 @@ function liveLine(overrides: Partial<LiveLine> & { ts_ms: number }): LiveLine {
 }
 
 describe("TerminalWorkspace session card", () => {
+  it("reads the session's screen only when its disclosure asks, not when the card mounts", async () => {
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") {
+        return JSON.stringify([{ id: "session-7", kind: "pty", started_at_ms: Date.now() - 60_000 }]);
+      }
+      if (name === "terminal.read") return JSON.stringify({ data: "", cursor: 0 });
+      if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
+      if (name === "terminal.screen") return JSON.stringify({ lines: ["$ echo hi", "hi"] });
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    await screen.findByRole("tab", { name: /pty · / });
+    const screenReads = () =>
+      callToolMock.mock.calls.filter(([, name]) => name === "terminal.screen").length;
+    // The card is on screen from the start; the snapshot is a device call nobody asked for yet.
+    expect(document.querySelector(".session-card-screen")).not.toBeNull();
+    expect(screenReads()).toBe(0);
+
+    const disclosure = document.querySelector(".session-card-screen") as HTMLDetailsElement;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+
+    expect(await screen.findByText(/\$ echo hi/)).toBeInTheDocument();
+    expect(screenReads()).toBe(1);
+  });
+
   it("shows the attached session's machine, id, kind and age before the terminal", async () => {
     callToolMock.mockImplementation(async (_grant, name) => {
       if (name === "terminal.list") {
