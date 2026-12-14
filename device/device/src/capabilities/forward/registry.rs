@@ -24,6 +24,25 @@ impl ForwardRegistry {
     pub(super) fn update_supervision(&self, name: &str, f: impl FnOnce(&mut SupervisionState)) {
         let mut inner = lock(&self.inner);
         f(inner.supervision.entry(name.to_owned()).or_default());
+        // A test watch is told every observed change, so it awaits an exact row instead of
+        // polling for one. Production has no watcher and pays nothing for this.
+        #[cfg(test)]
+        if let Some(watch) = &inner.supervision_watch {
+            let _ = watch.send(inner.supervision.clone());
+        }
+    }
+
+    /// Test-only: a receiver of every supervision-map change, for a test that awaits an exact
+    /// state rather than polling a window of wall-clock time.
+    #[cfg(test)]
+    pub(super) fn watch_supervision(
+        &self,
+    ) -> tokio::sync::watch::Receiver<HashMap<String, SupervisionState>> {
+        let mut inner = lock(&self.inner);
+        inner
+            .supervision_watch
+            .get_or_insert_with(|| tokio::sync::watch::channel(HashMap::new()).0)
+            .subscribe()
     }
 
     /// Emit at most one eight-key audit row for an observed state change. The gate and the
@@ -173,7 +192,13 @@ impl ForwardRegistry {
                 return;
             }
             // No verdict before the listener is bound: a bind-ladder delay is not a dead tunnel.
-            if !self.is_listening(&rule.name) {
+            // A test that supplies its own verdicts is not about the bind at all, so it skips
+            // this check instead of racing a real socket for it.
+            #[cfg(test)]
+            let injected = super::gate::injected_verdict(&rule.listen);
+            #[cfg(not(test))]
+            let injected = None::<tokio::sync::oneshot::Receiver<ProbeVerdict>>;
+            if injected.is_none() && !self.is_listening(&rule.name) {
                 continue;
             }
             // **DIAL-TIME RECHECK.** The allowlist is read again immediately before each dial, so a
@@ -203,8 +228,21 @@ impl ForwardRegistry {
             // ONE budget, ONE cancellation select for BOTH halves: a dead far host cannot consume
             // two timeouts in sequence. A divergent `health.target` is dialed through its OWN bounded
             // channel; when the endpoints agree the carried probe already proves the same fact.
-            let (carried, target_verdict) =
-                probe_both(&config, &rule, &self.known_hosts, &stop).await;
+            let (carried, target_verdict) = match injected {
+                #[cfg(test)]
+                Some(verdict) => {
+                    // The injected verdict keeps the probe's cancellation contract: a stopped
+                    // supervisor exits instead of waiting for a verdict nobody will send.
+                    let supplied = tokio::select! {
+                        () = stop.cancelled() => return,
+                        verdict = verdict => {
+                            verdict.unwrap_or_else(|_| ProbeVerdict::carried(false, false))
+                        }
+                    };
+                    (supplied, None)
+                }
+                _ => probe_both(&config, &rule, &self.known_hosts, &stop).await,
+            };
             // The reason is an event fact carried by the probe that observed it — never re-derived
             // here from a rule field such as `config.health.kind`.
             let (healthy, reason) = match target_verdict {

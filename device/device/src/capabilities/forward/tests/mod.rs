@@ -339,11 +339,72 @@ async fn a_probe_is_time_bounded_and_cancellation_is_immediate() {
     held.abort();
 }
 
-#[tokio::test]
-async fn half_dead_restart_is_bounded_and_a_legacy_rule_gets_no_supervisor() {
-    use tokio::sync::{mpsc, oneshot};
+/// Answer one injected probe with `ok`, naming which probe it was when the step is missing.
+async fn give(
+    verdicts: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<ProbeVerdict>>,
+    which: &str,
+    ok: bool,
+) {
+    tokio::time::timeout(Duration::from_secs(10), verdicts.recv())
+        .await
+        // The clock is virtual, so this bound is the code's own sleeps, not the machine's: an
+        // event that cannot happen fails at once instead of hanging the suite.
+        .unwrap_or_else(|_| panic!("{which} did not reach the supervisor"))
+        .unwrap_or_else(|| panic!("the verdict source is live"))
+        .send(ProbeVerdict::carried(ok, false))
+        .unwrap_or_else(|_| panic!("{which} was still listening"));
+}
 
+/// Await the supervision row that satisfies `want`, or fail naming the last row seen.
+///
+/// The deadline runs on Tokio's VIRTUAL clock (`start_paused`), so it measures the code's own
+/// sleeps rather than the machine's load: a row that never arrives fails at once and says what
+/// the row said, instead of hanging the suite on a wall-clock wait.
+async fn wait_supervision(
+    watched: &mut tokio::sync::watch::Receiver<HashMap<String, SupervisionState>>,
+    want: impl Fn(&SupervisionState) -> bool,
+) -> SupervisionState {
+    let mut last: Option<SupervisionState> = None;
+    loop {
+        if let Some(view) = watched.borrow_and_update().get("s").cloned() {
+            if want(&view) {
+                return view;
+            }
+            last = Some(view);
+        }
+        tokio::time::timeout(Duration::from_secs(10), watched.changed())
+            .await
+            .unwrap_or_else(|_| {
+                panic!("the supervision row reached the expected state; last seen: {last:?}")
+            })
+            .unwrap_or_else(|_| panic!("the registry is live"));
+    }
+}
+
+/// **THE RESTART LADDER IS BOUNDED, AND A LEGACY RULE IS NEVER SUPERVISED.**
+///
+/// DRIVEN BY EVENTS, NOT BY A CLOCK. The earlier version waited for a probe to reach a test gate
+/// through a REAL bound socket, under a fixed timeout. That wait has no liveness guarantee: the
+/// supervisor probes nothing while its executor is unbound, the startup bind ladder is 21 s
+/// against a 10 s wait, and a restart's ladder is only ~60 ms; the other way to wait forever is a
+/// missed observation window (F14 already raised 2 s to 10 s and the same `Elapsed(())` returned).
+/// Here the supervisor's verdicts are injected and its row changes arrive on a watch, so every
+/// step is an event this test sends or awaits.
+///
+/// WHAT IT PROVES: two consecutive failures mark the row degraded and spend exactly one restart
+/// (the old executor is cancelled, a fresh one installed); two more failures exhaust that budget
+/// into a visible `failed` row and END the loop (no fifth verdict is ever requested); and the
+/// legacy rule is displayed without a supervisor or any supervision row. The real bind/rebind
+/// ladder is `tests/listener.rs`'s subject.
+///
+/// THE ASSERTIONS ARE EXACT STATES, NOT COUNTS: `degraded` with one restart spent, then
+/// `failed`/`exhausted` with the budget not renewed, then no fifth request. A ladder that
+/// restarted again, renewed its budget, or kept probing fails one of them.
+#[tokio::test(start_paused = true)]
+async fn half_dead_restart_is_bounded_and_a_legacy_rule_gets_no_supervisor() {
     let fixture = Fixture::new("supervise-loop");
+    // The verdict source is keyed by the listen STRING, which the injected path never dials: the
+    // executor may or may not win this port and the state machine does not depend on it.
     let listen = format!("127.0.0.1:{}", free_port());
     let legacy_listen = format!("127.0.0.1:{}", free_port());
     let plain = spec("legacy", &legacy_listen, "127.0.0.1:8080", "u@127.0.0.1:1");
@@ -352,11 +413,7 @@ async fn half_dead_restart_is_bounded_and_a_legacy_rule_gets_no_supervisor() {
     rule.listen = listen.clone();
     let mut config = supervise("tcp");
     config.health.interval_ms = Some(30);
-    // The test gate is now INSIDE the one real timeout (as a dial would be); give the harness
-    // room under parallel load instead of relying on the old ungated 250 ms window.
     config.health.timeout_ms = Some(2_000);
-    // Four bind steps so a cancel/rebind overlap after a restart is retried rather than
-    // leaving the new executor unbound (and the next probe permanently skipped).
     config.backoff_ms = vec![0, 20, 20, 20];
     config.max_restarts = 1;
     config.health.target = Some("127.0.0.1:8080".into());
@@ -375,64 +432,79 @@ async fn half_dead_restart_is_bounded_and_a_legacy_rule_gets_no_supervisor() {
         "legacy is displayed but never supervised"
     );
 
-    // Drive the probe verdicts through the test gate INSTEAD of dialing a dead SSH hop. A real
-    // dial is a race between the carrier closing the stream and the probe's read timeout; on a
-    // loaded CI runner the timeout can win and report `healthy`, so the restart ladder was
-    // never exercised. The gate makes every verdict a fact this test supplies.
-    let (gate_tx, mut gate_rx) = mpsc::unbounded_channel::<oneshot::Sender<bool>>();
-    {
-        let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-        let mut slot = slot.lock().unwrap_or_else(|poison| poison.into_inner());
-        assert!(
-            slot.insert(listen.clone(), gate_tx).is_none(),
-            "a fresh listen must not inherit another test's gate"
-        );
-    }
-
-    // A half-dead supervised rule: `reconcile` spawns exactly one executor and one prober.
+    // The verdict source and the row watch are installed BEFORE the prober starts, so no event
+    // can happen before this test is waiting for it. The guard removes the global source on
+    // drop, a panicking test's source included.
+    let (mut verdicts, _source) = install_verdict_source(&listen);
+    let mut watched = fixture.registry.watch_supervision();
     {
         let mut inner = lock(&fixture.registry.inner);
-        inner.rules.push(rule.clone());
+        inner.rules.push(rule);
     }
     fixture.registry.reconcile();
-    let stop = lock(&fixture.registry.inner)
-        .supervisors
+    let first_executor = lock(&fixture.registry.inner)
+        .cancels
         .get("s")
-        .map(|token| token.cancel.clone())
-        .expect("one supervisor for the supervised rule");
+        .cloned()
+        .expect("one executor for the supervised rule");
     assert_eq!(lock(&fixture.registry.inner).supervisors.len(), 1);
 
-    // Two failures spend the one restart; two more exhaust the budget and leave `failed`.
-    let mut observed = false;
-    for _ in 0..8 {
-        let verdict = tokio::time::timeout(GATE_WAIT, gate_rx.recv())
-            .await
-            .expect("a probe reached the gate")
-            .expect("the gate is live");
-        verdict.send(false).expect("deliver a half-dead verdict");
-        for _ in 0..50 {
-            let view = fixture.registry.supervision("s");
-            if view.health == ForwardHealth::Failed && view.restarts == 1 {
-                observed = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        if observed {
-            break;
-        }
-    }
+    // ONE failure changes no row, so the next verdict request is the observable proof that the
+    // loop went on: a request is sent only when the next probe starts.
+    give(&mut verdicts, "the first probe", false).await;
+    give(&mut verdicts, "the second probe", false).await;
+
+    // Two consecutive failures: degraded, then exactly one restart.
+    let restarted = wait_supervision(&mut watched, |view| {
+        view.health == ForwardHealth::Degraded && view.restarts == 1
+    })
+    .await;
     assert!(
-        observed,
-        "half-dead rule must stop at max_restarts with a visible failed row: {:?}",
-        fixture.registry.supervision("s")
+        restarted
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("two consecutive health probes failed"),
+        "the degraded row says why: {restarted:?}"
+    );
+    // The THIRD request is sent only once the restart has finished (the fresh executor is
+    // spawned and the failure counter is reset), so the token bookkeeping is read after the
+    // restart's own statements rather than racing them.
+    give(&mut verdicts, "the third probe", false).await;
+    let second_executor = lock(&fixture.registry.inner)
+        .cancels
+        .get("s")
+        .cloned()
+        .expect("the restart installed a fresh executor");
+    assert!(
+        first_executor.is_cancelled(),
+        "the restart cancelled the old executor"
+    );
+    assert!(
+        !second_executor.is_cancelled(),
+        "the fresh executor is live"
     );
 
-    let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    slot.lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .remove(&listen);
-    stop.cancel();
+    // The fourth failure exhausts the one-restart budget.
+    give(&mut verdicts, "the fourth probe", false).await;
+    let failed = wait_supervision(&mut watched, |view| view.health == ForwardHealth::Failed).await;
+    assert_eq!(
+        failed.restarts, 1,
+        "the spent budget is not renewed by the restart"
+    );
+    assert_eq!(failed.reason, HealthReason::Exhausted);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), verdicts.recv())
+            .await
+            .is_err(),
+        "the bounded loop asks for no fifth verdict"
+    );
+    assert!(
+        !lock(&fixture.registry.inner)
+            .supervision
+            .contains_key("legacy"),
+        "no probe ever ran for the legacy rule"
+    );
 }
 
 /// A gated supervisor parked on its SECOND probe: verdict 1 was false (one failure), verdict 2

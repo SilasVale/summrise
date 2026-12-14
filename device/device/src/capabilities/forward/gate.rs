@@ -35,3 +35,69 @@ pub(super) fn gated_probe(listen: &str) -> Option<tokio::sync::oneshot::Receiver
     sender.send(verdict).ok()?;
     Some(receiver)
 }
+
+/// The injected verdict source's sender: the supervisor asks for a verdict by sending it a
+/// one-shot that it then awaits.
+type VerdictSender = tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<ProbeVerdict>>;
+
+/// Test-only verdict source for the SUPERVISOR LOOP itself: a test hands the loop its probe
+/// verdicts directly. Keyed by the rule's `listen`, like [`PROBE_GATE`], so two tests in one
+/// process cannot steal each other's verdicts.
+///
+/// This exists because a test that waits for a real probe to reach a gate has no liveness
+/// guarantee: the supervisor probes nothing while its executor is unbound, and the bind ladders
+/// (21 s at startup, ~60 ms after a restart) are timing assumptions, not events. Driving the
+/// verdicts makes the failure ladder, the restart budget and the terminal row facts the test
+/// supplies one at a time. The real bind/rebind ladder is `tests/listener.rs`'s subject.
+pub(super) static SUPERVISOR_VERDICTS: std::sync::OnceLock<Mutex<HashMap<String, VerdictSender>>> =
+    std::sync::OnceLock::new();
+
+/// One probe's verdict request from the injected source; `None` when no test installed one for
+/// this `listen`, in which case the supervisor probes for real.
+pub(super) fn injected_verdict(
+    listen: &str,
+) -> Option<tokio::sync::oneshot::Receiver<ProbeVerdict>> {
+    let slot = SUPERVISOR_VERDICTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let sender = slot
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(listen)?
+        .clone();
+    let (verdict, receiver) = tokio::sync::oneshot::channel();
+    sender.send(verdict).ok()?;
+    Some(receiver)
+}
+
+/// Install one test's verdict source for `listen`; the returned guard removes it on drop, so a
+/// panicking test cannot leave a key behind for another test that later uses the address.
+pub(super) fn install_verdict_source(
+    listen: &str,
+) -> (
+    tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<ProbeVerdict>>,
+    VerdictSourceGuard,
+) {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let slot = SUPERVISOR_VERDICTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let replaced = slot
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(listen.to_owned(), sender);
+    assert!(
+        replaced.is_none(),
+        "a fresh listen must not inherit another test's verdict source"
+    );
+    (receiver, VerdictSourceGuard(listen.to_owned()))
+}
+
+/// Removes the verdict source [`install_verdict_source`] installed, on drop.
+pub(super) struct VerdictSourceGuard(String);
+
+impl Drop for VerdictSourceGuard {
+    fn drop(&mut self) {
+        if let Some(slot) = SUPERVISOR_VERDICTS.get() {
+            slot.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&self.0);
+        }
+    }
+}

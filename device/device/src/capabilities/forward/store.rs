@@ -27,6 +27,11 @@ pub(super) struct Inner {
     /// Rows that failed validation on load — a hand-edited `forwards.json` is displayed with its
     /// sentence but is never dialed. Unknown future `supervise` fields stay ignored.
     pub(super) blocked: HashMap<String, String>,
+    /// Test-only change feed of `supervision`, so a test awaits an exact row instead of polling
+    /// for one. Absent in production, where nothing subscribes.
+    #[cfg(test)]
+    pub(super) supervision_watch:
+        Option<tokio::sync::watch::Sender<HashMap<String, SupervisionState>>>,
 }
 
 pub(super) fn state_of(rule: &Rule, state: Option<&ForwardState>) -> ForwardState {

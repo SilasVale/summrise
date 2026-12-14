@@ -56,7 +56,7 @@ use cancel::Cancel;
 pub use error::ForwardError;
 use error::Persisted;
 #[cfg(test)]
-use gate::{gated_probe, GATE_WAIT, PROBE_GATE};
+use gate::{gated_probe, install_verdict_source, GATE_WAIT, PROBE_GATE};
 pub use health::ForwardRegistry;
 pub use health::ForwardState;
 use health::{EndpointRefusal, SupervisionState, SupervisorToken};
