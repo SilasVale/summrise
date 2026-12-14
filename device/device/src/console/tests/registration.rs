@@ -306,5 +306,104 @@ fn a_token_file_without_a_credential_loads_as_legacy() {
     }
 }
 
+// ---- C5b M1 Step 1: the boot re-verify chain-checks the persisted subkey sibling ----
+
+/// Write the token file enrolment wrote: the credential and, when a subkey signed
+/// it, the certificate beside it.
+fn write_subkey_credential_file(
+    dir: &TempDir,
+    channel_id: &str,
+    envelope: EnrollmentEnvelope,
+    subkey: Option<serde_json::Value>,
+) {
+    let token_file = dir.join("console-token.json");
+    let mut document = serde_json::json!({
+        "id": channel_id,
+        "token": token(),
+        "enrollment": envelope,
+    });
+    if let Some(subkey) = subkey {
+        document["subkey"] = subkey;
+    }
+    fs::write(&token_file, document.to_string()).expect("the credential file is written");
+    #[cfg(windows)]
+    summrise_winsec::protect_file(&token_file)
+        .expect("the fixture token file is protected the way enrollment writes it");
+}
+
+#[test]
+fn boot_chain_checks_a_persisted_subkey_credential() {
+    let _env = node_env(Some("1"));
+    let root = SigningKey::from_bytes(&[0x57; 32]);
+    let subkey = SigningKey::from_bytes(&[0x58; 32]);
+    let (dir, config, node_id) = node_link("p3-2-credential-subkey-ok", true);
+    let node_id = node_id.expect("the fixture minted an identity");
+    // `signed_credential` issues at epoch 2: the certificate names the same epoch.
+    let envelope = signed_credential(&subkey, &"ab".repeat(16), &node_id, &node_id);
+    let certificate =
+        summrise_protocol::sign_subkey(&root, 2, &subkey.verifying_key(), 1_700_000_000_000);
+    write_subkey_credential_file(&dir, &node_id, envelope, Some(certificate.to_value()));
+
+    let endpoint = ConsoleEndpoint::from_config_with_key(&config, Some(root.verifying_key()))
+        .expect("a chained persisted credential loads at boot")
+        .expect("the console link is configured");
+    assert_eq!(
+        endpoint.pin(),
+        Some(&WorkspacePin::from_credential(&"ab".repeat(16), 2)),
+        "the boot chain-check seeds the same pin enrolment admitted"
+    );
+}
+
+#[test]
+fn boot_still_loads_a_root_signed_credential_without_a_certificate() {
+    let _env = node_env(Some("1"));
+    let root = SigningKey::from_bytes(&[0x57; 32]);
+    let (dir, config, node_id) = node_link("p3-2-credential-root-ok", true);
+    let node_id = node_id.expect("the fixture minted an identity");
+    let envelope = signed_credential(&root, &"ab".repeat(16), &node_id, &node_id);
+    write_subkey_credential_file(&dir, &node_id, envelope, None);
+
+    let endpoint = ConsoleEndpoint::from_config_with_key(&config, Some(root.verifying_key()))
+        .expect("the root path is unchanged at boot")
+        .expect("the console link is configured");
+    assert_eq!(
+        endpoint.pin(),
+        Some(&WorkspacePin::from_credential(&"ab".repeat(16), 2)),
+        "a root-signed credential pins exactly as before"
+    );
+}
+
+#[test]
+fn boot_refuses_a_broken_or_missing_persisted_subkey_chain() {
+    let _env = node_env(Some("1"));
+    let root = SigningKey::from_bytes(&[0x57; 32]);
+    let subkey = SigningKey::from_bytes(&[0x58; 32]);
+    let mismatch =
+        summrise_protocol::sign_subkey(&root, 3, &subkey.verifying_key(), 1_700_000_000_000)
+            .to_value();
+    // A subkey-signed credential whose persisted chain is broken — or absent, which
+    // would leave only the root to check a subkey signature against — is a typed
+    // refusal at boot, never the root fallback.
+    for (label, persisted) in [("epoch mismatch", Some(mismatch)), ("no certificate", None)] {
+        let (dir, config, node_id) = node_link("p3-2-credential-subkey-broken", true);
+        let node_id = node_id.expect("the fixture minted an identity");
+        let envelope = signed_credential(&subkey, &"ab".repeat(16), &node_id, &node_id);
+        write_subkey_credential_file(&dir, &node_id, envelope, persisted);
+
+        let error = ConsoleEndpoint::from_config_with_key(&config, Some(root.verifying_key()))
+            .expect_err("a broken persisted chain is refused at boot");
+        assert!(
+            matches!(
+                error,
+                ConsoleError::Credential {
+                    reason: summrise_protocol::enrollment::EnrollmentError::BadSignature,
+                    ..
+                }
+            ),
+            "{label}: the refusal is typed: {error}"
+        );
+    }
+}
+
 // The process-wide pin is shared with the assertion tests in `remote`, so both modules take
 // the one lock `node` declares rather than each keeping its own.

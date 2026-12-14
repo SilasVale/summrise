@@ -145,20 +145,22 @@ pub(super) async fn register_device(
     app.record("register", Some(&device.id), StatusCode::OK, None)
         .await;
 
-    let enrollment = if control_plane::claims_enabled() {
+    let (enrollment, subkey) = if control_plane::claims_enabled() {
         let workspace = app.principal().workspace.as_hex();
         let epoch = app.workspace().grant_epoch;
-        match control_plane::mint(
+        match control_plane::mint_configured(
             &app.grant_key,
+            app.subkey.as_ref(),
             &workspace,
             &device.id,
             &device.id,
             epoch,
             now,
         ) {
-            Ok(envelope) => Some(envelope),
+            Ok(minted) => (Some(minted.envelope), minted.subkey),
             // The id was proved to be this key above and the workspace id is internally minted;
-            // a mint failure can only be a local fault, never a caller-facing reason.
+            // a mint failure (including a configured subkey that no longer chains) can only
+            // be a local fault, never a caller-facing reason, and never a root fallback.
             Err(_) => {
                 return Err(app
                     .refuse(presented_id.as_deref(), ApiError::internal())
@@ -166,13 +168,14 @@ pub(super) async fn register_device(
             }
         }
     } else {
-        None
+        (None, None)
     };
 
     Ok(Json(RegisterResponse {
         device,
         token: hex::encode(&token),
         enrollment,
+        subkey,
         mesh: app.workspace().mesh.as_ref().map(MeshTrust::stored),
     }))
 }
