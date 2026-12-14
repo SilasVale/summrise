@@ -96,7 +96,7 @@ use panel_session::{panel_session_known, work_session_id, PANEL_TXN_ABORT_REASON
 pub use serve::serve;
 use status_wire::{
     error_response, sentence_response, unauthorized, AuthorizeRequest, DecisionDto, DegradedHealth,
-    ErrorBody, Health, HelperRegistration, Status,
+    Health, HelperRegistration, Status,
 };
 use token_file::{bearer_token, constant_time_eq, decode_hex_32, load_token, parse_token_file};
 use txn_facts::txn_facts;
