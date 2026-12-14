@@ -1,0 +1,16 @@
+{
+  "$comment": "UI inventory caps for design rule 10 (deletion is part of the design). Values only ever move DOWN: a cap may be lowered after a deletion without ceremony, never raised without an unlocks[] entry whose replaces field names what was deleted or why the addition is not a second thing. Read by designRatchet.test.ts, which measures the live source tree.",
+  "version": 1,
+  "destinations": 5,
+  "deviceTabs": 6,
+  "railGroups": 2,
+  "tsxFiles": 59,
+  "maxTsxLines": 3008,
+  "unlocks": [
+    {
+      "metric": "maxTsxLines",
+      "reason": "Re-pinned to the rebased stage1 base (19e0574a): TerminalWorkspace.tsx is the largest .tsx at 3008 lines after fix/terminal-a11y (192f95cd) added 34 lines for xterm screen-reader output. This branch adds no .tsx file or line.",
+      "replaces": "Nothing added here: the 83-line growth above the old 2925 cap landed on stage1 — 49 lines from the already-merged device-shell/home lanes (present at 5a9ae480) and 34 from fix/terminal-a11y (5a9ae480..19e0574a)."
+    }
+  ]
+}
