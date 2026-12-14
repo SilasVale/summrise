@@ -17,7 +17,55 @@ import init, {
   activity_is_console_read,
   activity_is_poll,
   activity_is_unattributed,
+  capability_filter_tools_json,
+  capability_groups_json,
+  token_merge_rows_json,
+  token_scope_json,
+  token_scope_label_json,
   age as wasmAge,
+  audit_clock_input_json,
+  audit_csv_json,
+  audit_csv_name_json,
+  audit_jsonl_json,
+  audit_jsonl_name_json,
+  fleet_facts_json,
+  surface_hash_json,
+  surface_parse_hash_json,
+  ops_empty_key_json,
+  ops_group_events_json,
+  ops_merge_events_json,
+  ops_row_height_json,
+  ops_short_id_json,
+  ops_clock_json,
+  ops_lease_text_json,
+  ops_zone_json,
+  run_link_hash_json,
+  run_parse_link_json,
+  run_limitation_json,
+  run_limit_detail_json,
+  token_fact_json,
+  token_label_json,
+  tools_read_state_json,
+  terminal_rename_decision_json,
+  terminal_tab_label_json,
+  terminal_title_from_input_json,
+  terminal_typed_text_json,
+  terminal_batcher_after_drain_json,
+  terminal_batcher_kick_json,
+  terminal_earliest_cursor_json,
+  terminal_end_cursor_json,
+  terminal_split_slices_json,
+  terminal_stream_path_json,
+  terminal_transcript_file_json,
+  ops_virtual_window_heights_json,
+  ops_virtual_window_json,
+  audit_parse_range_query_json,
+  audit_preset_range_json,
+  audit_range_query_json,
+  audit_range_sentence_json,
+  audit_range_text_json,
+  audit_source_sentence_json,
+  audit_window_span_json,
   cap_activity_json,
   entry_identity_canonical_message,
   epoch_aggregate_control_json,
@@ -49,6 +97,9 @@ import init, {
   session_activity_session_of_json,
   session_activity_tone_json,
   session_activity_write_actor_key_json,
+  session_list_args_json,
+  session_list_interpret_json,
+  session_merge_delta_json,
   update_card_rows_json,
   versions_below_json,
   versions_equal_json,
@@ -484,6 +535,593 @@ export interface HubWindowCountsData {
 /** The filter's count beside the window's, or `null` when every drawn line matches. */
 export function matchClauseDecision(match: MatchCountsData | null): string | null {
   return json<string | null>(match_clause_json(JSON.stringify(match)));
+}
+
+/**
+ * One moment's local calendar fields.
+ *
+ * The shell reads them with `Date`'s local methods (`getFullYear`, `getMonth`, ...) and the wasm
+ * functions decide every word made from them. `month` is zero-based, as `getMonth()` is.
+ */
+export interface LocalFieldsData {
+  year: number;
+  month: number;
+  day: number;
+  hours: number;
+  minutes: number;
+}
+
+/** What a range's answer proved about its own bounds, as the sentence reads it. */
+export interface RangeFactsData {
+  /** Where coverage starts, as local fields, or null when the server did not say. */
+  since: LocalFieldsData | null;
+  bounded: boolean;
+  scan_limit: number | null;
+  at_limit: boolean;
+}
+
+/** The range in the sentence's words, from the two ends' local fields. */
+export function auditRangeTextDecision(from: LocalFieldsData, to: LocalFieldsData): string {
+  return json<string>(audit_range_text_json(frameJson(from), frameJson(to)));
+}
+
+/** The one sentence a range draws, from its ends, count, facts and the filter's counts. */
+export function auditRangeSentenceDecision(
+  from: LocalFieldsData,
+  to: LocalFieldsData,
+  count: number,
+  facts: RangeFactsData,
+  match: MatchCountsData | null,
+): string {
+  return json<string>(
+    audit_range_sentence_json(
+      frameJson(from),
+      frameJson(to),
+      count,
+      frameJson(facts),
+      frameJson(match),
+    ),
+  );
+}
+
+/** A moment as a `datetime-local` value, from its local fields: local, to the minute. */
+export function auditClockInputDecision(fields: LocalFieldsData): string {
+  return json<string>(audit_clock_input_json(frameJson(fields)));
+}
+
+/** The query part of an Activity range fragment: exact milliseconds. */
+export function auditRangeQueryDecision(from: number, to: number): string {
+  return json<string>(audit_range_query_json(from, to));
+}
+
+/** The range two query params name, or null when they are not one. */
+export function auditParseRangeQueryDecision(
+  from: string | null,
+  to: string | null,
+): { from: number; to: number } | null {
+  return json<{ from: number; to: number } | null>(
+    audit_parse_range_query_json(frameJson(from), frameJson(to)),
+  );
+}
+
+/** The range a preset names at `now`, from the local day starts the shell read with `Date`, or
+ * null for a preset the Time control does not offer. */
+export function auditPresetRangeDecision(
+  preset: string,
+  now: number,
+  todayStart: number,
+  yesterdayStart: number,
+): { from: number; to: number } | null {
+  return json<{ from: number; to: number } | null>(
+    audit_preset_range_json(preset, now, todayStart, yesterdayStart),
+  );
+}
+
+// ── Audit source decisions ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`audit_*_span/sentence` in device/console-logic) decides the drawn window's
+// span and assembles the source sentence, bytes scale included. This seam reads each moment's
+// local `Date` components — the browser timezone calendar is a platform service — and hands
+// them over as `[year, month0, day, hours, minutes, seconds]`, or `null` for a moment with no
+// finite value to spell. The shapes below are structural copies of auditSource.ts's types on
+// purpose: logic.ts must not import from a module that imports it.
+
+/** The drawn window's two ends (structural copy of auditSource.ts's `AuditWindowSpan`). */
+export interface AuditWindowSpanData {
+  oldest_ts_ms: number;
+  newest_ts_ms: number;
+}
+
+/** The `/audit/source` facts the sentence reads (structural copy of api.ts's `AuditSource`). */
+export interface AuditSourceData {
+  file?: string | null;
+  bytes?: number | null;
+  oldest_ts_ms?: number | null;
+  rotated?: { oldest_ts_ms?: number | null } | null;
+}
+
+/** One moment's local components, or `null` when there is no finite moment to spell. */
+function localMomentComponents(
+  ts: number | null | undefined,
+): [number, number, number, number, number, number] | null {
+  if (ts === null || ts === undefined || !Number.isFinite(ts)) return null;
+  const at = new Date(ts);
+  return [
+    at.getFullYear(),
+    at.getMonth(),
+    at.getDate(),
+    at.getHours(),
+    at.getMinutes(),
+    at.getSeconds(),
+  ];
+}
+
+/** The oldest and newest finite line moments, or `null` when no line carries one. */
+export function auditWindowSpanDecision(
+  lines: readonly unknown[],
+): AuditWindowSpanData | null {
+  const text = audit_window_span_json(JSON.stringify(lines));
+  return text === undefined ? null : json<AuditWindowSpanData>(text);
+}
+
+/** Which file the window is read from and which span it covers, or `null` for no file. */
+export function auditSourceSentenceDecision(
+  source: AuditSourceData | null | undefined,
+  window: AuditWindowSpanData | null | undefined,
+): string | null {
+  const moments = {
+    oldest: localMomentComponents(source?.oldest_ts_ms),
+    rotated_oldest: localMomentComponents(source?.rotated?.oldest_ts_ms),
+    window_oldest: localMomentComponents(window?.oldest_ts_ms),
+    window_newest: localMomentComponents(window?.newest_ts_ms),
+  };
+  const text = audit_source_sentence_json(
+    JSON.stringify(source ?? null),
+    JSON.stringify(window ?? null),
+    JSON.stringify(moments),
+  );
+  return text === undefined ? null : text;
+}
+
+// ── Session revision cache decisions ───────────────────────────────────────────────────────
+//
+// The Rust side (`session_*` in device/console-logic) decides the additive `sinceRev` field,
+// the delta merge by session id, and how one list answer reads against a cache (full list,
+// delta, or a miss). `sessionRevCache.ts` keeps the transport: the reads in sequence and the
+// throw when the second answer is still a miss. Rows cross the seam as JSON values, lossless
+// for the JSON-shaped entries the wire carries. The shapes below are structural copies of
+// sessionRevCache.ts's types on purpose: logic.ts must not import from a module that imports it.
+
+/** A cached session list as the decision reads it (structural copy of `SessionListCache`). */
+export interface SessionListCacheData {
+  rev?: number;
+  items: readonly unknown[];
+}
+
+/** One interpreted answer (structural copy of sessionRevCache.ts's internal reading). */
+export interface SessionListInterpretedData {
+  cache: SessionListCacheData;
+  refetch: boolean;
+}
+
+/** The additive request field: `{sinceRev}` once a safe revision is cached, else `{}`. */
+export function sessionListArgsDecision(
+  cache: SessionListCacheData | null,
+): Record<string, unknown> {
+  return json(session_list_args_json(JSON.stringify(cache ?? null)));
+}
+
+/** A delta merged into its base cache, or `null` when it cannot be paired with the base rev. */
+export function sessionMergeDeltaDecision(
+  base: SessionListCacheData,
+  delta: unknown,
+): SessionListCacheData | null {
+  const text = session_merge_delta_json(JSON.stringify(base), JSON.stringify(delta));
+  return text === undefined ? null : json<SessionListCacheData>(text);
+}
+
+/** One list answer read against a cache (or none): the new cache, and whether to refetch. */
+export function sessionListInterpretDecision(
+  cache: SessionListCacheData | null,
+  answer: unknown,
+): SessionListInterpretedData {
+  return json(
+    session_list_interpret_json(frameJson(cache), frameJson(answer)),
+  );
+}
+
+// ── Audit export decisions ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`audit_csv_*` / `audit_jsonl_*` in device/console-logic) decides the CSV's
+// column order, quoting and assembly, the JSONL's stable moment order and join, and both
+// filenames' spellings. This seam keeps the platform work only the shell can do: each line's
+// UTC ISO timestamp (`toISOString`, throwing on an invalid moment exactly where it did), the
+// per-line JSON texts (`JSON.stringify`'s key order and number spelling), the local/UTC
+// `Date` component reads the filenames consume, and — in `audit-export.ts` — the name
+// resolver callbacks, pre-resolved there into per-line arrays for the CSV decision.
+
+/** The audit table as CSV, from the seam's per-line timestamps and pre-resolved names. */
+export function auditCsvDecision(
+  lines: readonly unknown[],
+  deviceNames: readonly (string | null | undefined)[],
+  tokenNames: readonly (string | null | undefined)[],
+): string {
+  const timestamps = lines.map(
+    (line) => new Date((line as { ts_ms?: number }).ts_ms as number).toISOString(),
+  );
+  return audit_csv_json(
+    JSON.stringify(lines),
+    JSON.stringify(timestamps),
+    JSON.stringify(deviceNames),
+    JSON.stringify(tokenNames),
+  );
+}
+
+/** A stable, human-readable CSV filename, from the moment's local components. */
+export function auditCsvNameDecision(at: Date): string {
+  return audit_csv_name_json(
+    JSON.stringify([
+      at.getFullYear(),
+      at.getMonth(),
+      at.getDate(),
+      at.getHours(),
+      at.getMinutes(),
+      at.getSeconds(),
+    ]),
+  );
+}
+
+/** One audit line per line, oldest first, each line's JSON text spelled by the shell. */
+export function auditJsonlDecision(lines: readonly unknown[]): string {
+  return audit_jsonl_json(
+    JSON.stringify(lines),
+    JSON.stringify(lines.map((line) => JSON.stringify(line))),
+  );
+}
+
+/** One moment's UTC components for the compact filename spelling. */
+function utcMomentComponents(ts: number): number[] {
+  const at = new Date(ts);
+  return [
+    at.getUTCFullYear(),
+    at.getUTCMonth(),
+    at.getUTCDate(),
+    at.getUTCHours(),
+    at.getUTCMinutes(),
+    at.getUTCSeconds(),
+    at.getUTCMilliseconds(),
+  ];
+}
+
+/** The window's filename, named by the moments it spans; the Rust side picks the ends. */
+export function auditJsonlNameDecision(lines: readonly { ts_ms?: number }[]): string {
+  return audit_jsonl_name_json(
+    JSON.stringify(lines),
+    JSON.stringify(lines.map((line) => utcMomentComponents(line.ts_ms as number))),
+    JSON.stringify(lines.map((line) => utcMomentComponents((line.ts_ms as number) + 1))),
+  );
+}
+
+// ── Fleet facts decisions ──────────────────────────────────────────────────────────────────
+//
+// The Rust side (`fleet_facts_json` in device/console-logic) computes the fleet's four counts
+// in one place: total machines, online among them (the field's JS truthiness), offline as the
+// remainder, and distinct problem device ids. No platform half crosses this seam; devices and
+// ids travel as their JSON values.
+
+/** The fleet's counts as the wasm reports them (structural copy of fleetFacts.ts's type). */
+export interface FleetFactsData {
+  total: number;
+  online: number;
+  offline: number;
+  needing: number;
+}
+
+/** The fleet's counts, computed once for every surface that reads them. */
+export function fleetFactsDecision(
+  devices: readonly unknown[],
+  problemDeviceIds: readonly unknown[],
+): FleetFactsData {
+  return json(fleet_facts_json(JSON.stringify(devices), JSON.stringify(problemDeviceIds)));
+}
+
+// ── Surface link decisions ─────────────────────────────────────────────────────────────────
+//
+// The Rust side (`surface_*` in device/console-logic) decides the fragment grammar: writing
+// a surface and reading one back, legacy aliases, the retired destinations and the tray's
+// one-shot links included. This seam keeps only what other wasm families already own — the
+// caller pre-spells the tool's `encodeURIComponent` (via `apiEncodeComponent` above) and the
+// Activity range's query text (via auditTime's decision), and dispatches the `#activity?`
+// prefix to the auditTime range parser before the grammar decision runs. The Device tab
+// list is the rail's (`DEVICE_TABS`), handed in so the route table keeps one list.
+
+/** A surface as the grammar decisions read and report it (structural copy of the TS type). */
+export interface SurfaceData {
+  page: string;
+  tab?: string | null;
+  tool?: string | null;
+  view?: string | null;
+  range?: unknown;
+  newSession?: unknown;
+  openBrowser?: unknown;
+}
+
+/** The fragment for a surface, from the seam's pre-spelled tool encoding and range text. */
+export function surfaceHashDecision(
+  surface: SurfaceData,
+  encodedTool: string | null,
+  rangeQueryText: string | null,
+): string {
+  return surface_hash_json(JSON.stringify(surface), encodedTool, rangeQueryText);
+}
+
+/** Read a surface fragment (the `#activity?…` form is the caller's to dispatch first). */
+export function surfaceParseHashDecision(
+  hash: string,
+  machineSelected: boolean,
+  tabs: readonly string[],
+): SurfaceData | null {
+  const text = surface_parse_hash_json(hash, machineSelected, JSON.stringify(tabs));
+  return text === undefined ? null : json<SurfaceData>(text);
+}
+
+// ── Ops merge decisions (first cut) ────────────────────────────────────────────────────────
+//
+// The Rust side (`ops_*` in device/console-logic) dedups events by id (a late half replacing
+// its earlier one in place), orders them by rank, seq and moment, lays merged events out as
+// session → txn → call → step rows, selects the one closed empty-state key, and estimates
+// first-paint row heights. The merge's final `localeCompare` id tie-break stays at the seam:
+// ICU collation is a platform service, so `opsMerge.ts` stable-re-sorts the Rust output with
+// the full old comparator, then groups over that end order. Virtualized windowing is the
+// second cut and stays in `opsMerge.ts` for now. Events cross the seam as JSON values.
+
+/** Events deduped and primary-ordered (rank, seq, moment); the seam applies the id tie-break. */
+export function opsMergeEventsDecision(events: readonly unknown[]): unknown[] {
+  return json(ops_merge_events_json(JSON.stringify(events)));
+}
+
+/** Already-merged events laid out as rows, in the order given. */
+export function opsGroupEventsDecision(mergedEvents: readonly unknown[]): unknown[] {
+  return json(ops_group_events_json(JSON.stringify(mergedEvents)));
+}
+
+/** The one closed empty-state key for an input, or `null` when there is content to show. */
+export function opsEmptyKeyDecision(input: unknown): string | null {
+  return ops_empty_key_json(JSON.stringify(input)) ?? null;
+}
+
+/** A conservative first-paint row height (step cards tall, session headers taller). */
+export function opsRowHeightDecision(row: unknown): number {
+  return ops_row_height_json(JSON.stringify(row));
+}
+
+/** The ops sheet's short-id spelling: eight UTF-16 units, ellipsised past twelve. */
+export function opsShortIdDecision(id: string): string {
+  return ops_short_id_json(id);
+}
+
+/** The fragment Activity writes when it opens a run, from the seam's encoded spellings. */
+export function runLinkHashDecision(
+  deviceId: string,
+  runId: string,
+  encodedDevice: string,
+  encodedRun: string,
+): string {
+  return run_link_hash_json(deviceId, runId, encodedDevice, encodedRun);
+}
+
+/** Read a run link; anything that is not exactly one device and one run is not a link. */
+export function runParseLinkDecision(hash: string): { deviceId: string; runId: string } | null {
+  const text = run_parse_link_json(hash);
+  return text === undefined ? null : json<{ deviceId: string; runId: string }>(text);
+}
+
+// ── Tools read and token fact decisions (micro faces) ──────────────────────────────────────
+//
+// The Rust side (`tools_read_state_json`, `token_*` in device/console-logic) decides the
+// tools read's three states and what to call one token. The seam hands over only facts it
+// already holds: the tool count and read flags, the name table as a record, and the format
+// family's short-id spelling per token id (computed by the caller, as in tokenScopes).
+
+/** The tools read's state from its count and flags: reading, failed, or ready. */
+export function toolsReadStateDecision(toolCount: number, loading: boolean, errorIsNull: boolean): string {
+  return tools_read_state_json(toolCount, loading, errorIsNull);
+}
+
+/** What to call one token: its known name, else the seam's short spelling. */
+export function tokenLabelDecision(
+  id: string,
+  names: Readonly<Record<string, string | null>>,
+  shortId: string,
+): string {
+  return token_label_json(id, JSON.stringify(names), shortId);
+}
+
+/** The record's Token fact: its named token, else its audience, else a dash. */
+export function tokenFactDecision(
+  line: { token_id?: unknown; caller?: unknown },
+  names: Readonly<Record<string, string | null>>,
+  shortId: string,
+): string {
+  return token_fact_json(JSON.stringify(line), JSON.stringify(names), shortId);
+}
+
+// ── Terminal tab decisions (terminalTabs.ts) ───────────────────────────────────────────────
+//
+// Rust decides what a tab says, what the rename field means and which tabs a rename lands
+// on. The seam hands over only live facts: the tab record, the age spelling the format
+// family computed from the page clock (present exactly when the start is a number), the
+// raw field value, and the tab list's keys. Rename returns match flags only, so the shell
+// applies them to its own tab objects and untouched tabs keep their identity.
+
+/** What a tab says: its name, else kind and seam-spelled age, else kind only. */
+export function terminalTabLabelDecision(
+  tab: { title?: unknown; kind?: unknown; startedAtMs?: unknown },
+  ageSpelling: string | null,
+): string {
+  return terminal_tab_label_json(JSON.stringify(tab), ageSpelling);
+}
+
+/** What the rename field means: trimmed, collapsed, capped — or null for no custom title. */
+export function terminalTitleFromInputDecision(value: string): string | null {
+  return terminal_title_from_input_json(value) ?? null;
+}
+
+/** Which tabs a rename lands on, one match flag per tab, in order. */
+export function terminalRenameDecision(tabs: readonly unknown[], key: string): boolean[] {
+  return json<boolean[]>(terminal_rename_decision_json(JSON.stringify(tabs), key));
+}
+
+/** What a person typed in one write: escapes removed whole, or null when nothing was typed. */
+export function terminalTypedTextDecision(input: string): string | null {
+  return terminal_typed_text_json(input) ?? null;
+}
+
+// ── Run honesty decisions (runHonesty.ts) ──────────────────────────────────────────────────
+//
+// Rust holds the fixed caveat sentences from the run-limits contract and decides what a
+// state carries. The seam hands over only the state name (already a runFormat wasm
+// decision); the TS const tables stay as the parity surface the contract gate reads.
+
+/** The limitation a state still carries, or "" once an observed result needs no caveat. */
+export function runLimitationDecision(state: string): string {
+  return run_limitation_json(state);
+}
+
+/** The whole fixed caveat a non-terminal state still carries, in one stable order. */
+export function runLimitDetailDecision(state: string): string {
+  return run_limit_detail_json(state);
+}
+
+// ── Ops clock decisions (opsTime.ts) ─────────────────────────────────────────────────────────
+//
+// Rust decides the zone label, the padded clock spelling and the lease duration words. The
+// seam hands over only the platform facts: the local components and the getTimezoneOffset()
+// reading (DST edges included), which only the page's Date can give.
+
+/** Which zone an offset reading names: UTC only at exactly zero. */
+export function opsZoneDecision(offsetMinutes: number): string {
+  return ops_zone_json(offsetMinutes);
+}
+
+/** The local clock reading with its zone named, from components and offset the seam read. */
+export function opsClockDecision(hours: number, minutes: number, seconds: number, offsetMinutes: number): string {
+  return ops_clock_json(hours, minutes, seconds, offsetMinutes);
+}
+
+/** A lease as a duration: whole seconds read as seconds, everything else as milliseconds. */
+export function opsLeaseTextDecision(ms: number): string {
+  return ops_lease_text_json(ms);
+}
+
+// ── Terminal write batcher rulings (terminalWriteBatcher.ts) ─────────────────────────────────
+//
+// Rust decides the pump's two flag rulings — start the next write or note that one is owed,
+// never two at once, and kick again after a drain when more arrived. The buffer, the
+// in-flight promise and the send itself stay in the shell, which hands over only the flags.
+
+/** Start now, note one owed, or nothing to do — from buffered text and the wire state. */
+export function terminalBatcherKickDecision(hasBuffered: boolean, inFlight: boolean): string {
+  return terminal_batcher_kick_json(hasBuffered, inFlight);
+}
+
+/** After a drain, whether another write is owed: a flush was asked for, or text arrived. */
+export function terminalBatcherAfterDrainDecision(pending: boolean, hasBuffered: boolean): boolean {
+  return terminal_batcher_after_drain_json(pending, hasBuffered);
+}
+
+// ── Terminal pump pure helpers (terminalStream/Output/Transcript) ────────────────────────────
+//
+// Rust decides the stream route with its replay offset, the write slicing that never halves
+// a surrogate pair, the two refusal-sentence readings and the transcript file assembly. The
+// pumps' stateful bodies stay in the shell; the seam hands over only the ids, the text, the
+// sentence, the transcript fields, the already-spelled export timestamp, and the encoded
+// path segments (the seam's encoder, as with the surface and run links).
+
+/** The stream route for one session, replay offset floored and clamped at zero. */
+export function terminalStreamPathDecision(
+  deviceId: string,
+  sessionId: string,
+  from: number,
+  encodedDevice: string,
+  encodedSession: string,
+): string {
+  return terminal_stream_path_json(deviceId, sessionId, encodedDevice, encodedSession, from);
+}
+
+/** Cut text into slices the display pump can hand over one frame at a time. */
+export function terminalSplitSlicesDecision(text: string, size: number): string[] {
+  return json<string[]>(terminal_split_slices_json(text, size));
+}
+
+/** The retained start named by a too-old refusal sentence, or null. */
+export function terminalEarliestCursorDecision(sentence: string): number | null {
+  return terminal_earliest_cursor_json(sentence) ?? null;
+}
+
+/** The session end named by a past-the-end refusal sentence, or null. */
+export function terminalEndCursorDecision(sentence: string): number | null {
+  return terminal_end_cursor_json(sentence) ?? null;
+}
+
+/** The transcript as one file, from its fields and the seam-spelled export time. */
+export function terminalTranscriptFileDecision(
+  text: string,
+  session: string,
+  exportedIso: string,
+  from: number,
+  to: number,
+  dropped: number,
+  retainedMib: number,
+): string {
+  return terminal_transcript_file_json(text, session, exportedIso, from, to, dropped, retainedMib);
+}
+
+/** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
+export interface OpsVirtualWindowData {
+  start: number;
+  end: number;
+  total: number;
+  topPx?: number;
+  bottomPx?: number;
+}
+
+/** The fixed-height window bounds for a scroll position; the shell slices its own rows. */
+export function opsVirtualWindowDecision(
+  rows: readonly unknown[],
+  scrollTop: number,
+  viewportHeight: number,
+  rowHeight: number,
+  overscan: number,
+): OpsVirtualWindowData {
+  return json<OpsVirtualWindowData>(
+    ops_virtual_window_json(
+      JSON.stringify(rows),
+      scrollTop,
+      viewportHeight,
+      rowHeight,
+      overscan,
+    ),
+  );
+}
+
+/** The variable-height window bounds, with spacers above and below the mounted rows. */
+export function opsVirtualWindowHeightsDecision(
+  rows: readonly unknown[],
+  scrollTop: number,
+  viewportHeight: number,
+  heights: Readonly<Record<string, number | undefined>>,
+  overscanPx: number,
+): OpsVirtualWindowData {
+  return json<OpsVirtualWindowData>(
+    ops_virtual_window_heights_json(
+      JSON.stringify(rows),
+      scrollTop,
+      viewportHeight,
+      JSON.stringify(heights),
+      overscanPx,
+    ),
+  );
 }
 
 /** The one sentence a capped or full list shows. */
@@ -1785,4 +2423,90 @@ export function frameParseControl(raw: unknown): FrameTargetControlData | null {
   return wasmJsonOrNull(frame_parse_control_json(JSON.stringify(raw) ?? "null")) as
     | FrameTargetControlData
     | null;
+}
+
+// ── Tool catalogue decisions ────────────────────────────────────────────────────────────────
+//
+// The Rust side (`capability_*` in device/console-logic) groups an already-sorted tool list and
+// decides each group's metadata and destructive count, and filters the list by a query. The
+// ORDER is `localeCompare`'s (ICU collation, a platform service), so sorting stays in the shell.
+// The shapes below are structural copies of capabilities.ts's types on purpose: logic.ts must
+// not import from a module that imports it.
+
+export interface CapabilityGroupData {
+  name: string;
+  source: string;
+  plugin: string | null;
+  description: string;
+  tools: unknown[];
+  destructive: number;
+}
+
+/** The groups of an already-sorted tool list, in first-seen order. */
+export function capabilityGroups(sortedToolsJson: string): CapabilityGroupData[] {
+  return json(capability_groups_json(sortedToolsJson));
+}
+
+/** The tools whose name, description or capability contains the query, case-insensitively. */
+export function capabilityFilterTools(toolsJson: string, query: string): unknown[] {
+  return json(capability_filter_tools_json(toolsJson, query));
+}
+
+// ── Token scope decisions ───────────────────────────────────────────────────────────────────
+//
+// The Rust side (`token_*` in device/console-logic) decides which endpoint a token opens, the
+// Scope cell's words, and the registry merge's dedupe and primary order. Two spellings stay at
+// this seam, by the tool-catalogue precedent: `shortId` (the format family's cut) is spelled by
+// the caller into the per-id map the label decision reads, and the merge's `localeCompare`
+// tie-break is ICU collation — Rust stable-sorts by `created_at_ms` descending and the caller
+// stable-re-sorts with the full old comparator, so the order is the old order. The shapes below
+// are structural copies of tokenScopes.ts's types on purpose: logic.ts must not import from a
+// module that imports it.
+
+/** The scope facts of one token record (structural copy of tokenScopes.ts's entry pick). */
+export interface TokenScopeEntryData {
+  kind?: string | null;
+  device_id?: string | null;
+  device_ids?: readonly string[] | null;
+}
+
+/** One machine as the label decision reads it (structural copy of the `Device` pick). */
+export interface TokenScopeMachineData {
+  id: string;
+  /** Nullable as `Device['name']` is: an absent or empty name falls back to the short id. */
+  name: string | null;
+}
+
+/** The Scope cell's words as the wasm reports them (structural copy of `ScopeWords`). */
+export interface ScopeWordsData {
+  door: string;
+  label: string;
+  title: string;
+}
+
+/** Which endpoint a token belongs to: `device`, `fleet`, or neither fact proven (`unknown`). */
+export function tokenScopeDecision(entry: TokenScopeEntryData): string {
+  return token_scope_json(JSON.stringify(entry));
+}
+
+/** The Scope cell's words for one record, with the caller's `shortId` spellings per device id. */
+export function tokenScopeLabelDecision(
+  entry: TokenScopeEntryData,
+  machines: readonly TokenScopeMachineData[],
+  currentDeviceId: string | null,
+  shortNames: Readonly<Record<string, string>>,
+): ScopeWordsData {
+  return json(
+    token_scope_label_json(
+      JSON.stringify(entry),
+      JSON.stringify(machines),
+      currentDeviceId,
+      JSON.stringify(shortNames),
+    ),
+  );
+}
+
+/** The registry merged and primary-sorted (newest first); the caller applies the tie-break. */
+export function tokenMergeRowsDecision(sources: readonly unknown[]): unknown[] {
+  return json(token_merge_rows_json(JSON.stringify(sources)));
 }
