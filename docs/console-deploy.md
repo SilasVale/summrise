@@ -70,7 +70,9 @@ were there.
 Verified live:
 
 - `/health` names `0.3.271-ux32`, and the served `/` is byte-identical to
-  `device/console/web/dist/index.html` (md5 `1cc4f9f9c41adc314d92416d078be24a`). The swap log's own
+  `device/console/web/dist/index.html` (md5 `1cc4f9f9c41adc314d92416d078be24a`; that tree has since
+  moved to `device/console-page/web/dist`, and the md5 is the 2026-11-04 artifact's, not today's).
+  The swap log's own
   `127.0.0.1:7736/health` line says the same thing.
 - A real browser (Playwright on the Linux box, which is the console's trusted proxy) signed in
   without a token, opened `DESKTOP-9VH92BJ`'s Terminal, opened a pty, typed
@@ -212,7 +214,7 @@ accepts digits and dots only.
 
    curl -sS http://100.74.250.98:19000/ -o /tmp/live.html
    wc -c < /tmp/live.html
-   stat -c %s device/console/web/dist/index.html   # must be the same number
+   stat -c %s device/console-page/web/dist/index.html   # must be the same number
 
    curl -s -D - -o /dev/null 'http://100.74.250.98:19000/?v=<version digits>' | head -1
    # HTTP/1.1 200 OK — only a `code` query goes to /next
@@ -255,7 +257,7 @@ enablement was NO-GO until four guardrails existed. They are implemented by
 
    ```bash
    scripts/stage-console-deploy.bash <version> --mirror-dir /tmp/canary-mirror \
-     --console-origin http://127.0.0.1:7736 --page-dir device/console/web/dist
+     --console-origin http://127.0.0.1:7736 --page-dir device/console-page/web/dist
    ```
 
    Besides the exe and deploy cmd, this publishes `console-page-<version>.zip`,
