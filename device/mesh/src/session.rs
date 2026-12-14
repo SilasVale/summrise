@@ -73,7 +73,7 @@
 //! pair's relay session; a `serve` polls that inbox every
 //! [`REQUEST_POLL_INTERVAL`] and meets each request on the relay under its
 //! `session_id`, authenticating the peer with the same
-//! [`RelayTlsSession::for_peer`] the dialer uses. The request holds three names
+//! [`crate::relay_tls::RelayTlsSession::for_peer`] the dialer uses. The request holds three names
 //! and two stamps and no payload, and the broker hands it out once. A request
 //! that expires before a serving peer collects it is
 //! [`SessionError::RequestExpired`] in the dialer, never a wait on the relay's
@@ -98,7 +98,6 @@
 //! `summrise_core::mesh::tests::a_path_up_for_the_stable_window_starts_the_retries_over`.
 //! A session cannot fake time; it takes every instant from its caller.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -107,14 +106,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use summrise_core::mesh::{Path, PathState};
-use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use crate::endpoint::{EndpointError, MeshEndpoint};
 use crate::hello::PublicKey;
 use crate::keys::Identity;
-use crate::relay::RelayClient;
-use crate::relay_tls::RelayTlsSession;
 use crate::rendezvous::{self, Candidate, CandidateKind, ConnectRequest, Rendezvous};
 
 /// The broker the session registers with.
@@ -158,6 +154,12 @@ pub use channel::{Channel, DialHandle, ServeHalf};
 mod connect;
 mod direct;
 mod relay;
+mod serve;
+
+use serve::{
+    meet_at_relay, refuse_logged, servable_requester, split_relay_session, take_session_slot,
+    target_relay, AbortOnDrop,
+};
 
 /// A joined mesh session.
 ///
@@ -203,30 +205,6 @@ impl fmt::Debug for MeshSession {
 impl Drop for MeshSession {
     fn drop(&mut self) {
         self.refresh.abort();
-    }
-}
-
-/// Take one served-session slot, if any is free.
-///
-/// One rule for both paths: the direct accept loop and the relay poller admit a served session through
-/// here. Without the poller's use, the broker inbox was a way around `max_served`: one handler task per
-/// drained request, unbounded by the cap that the direct path enforces.
-fn take_session_slot(slots: &Arc<Semaphore>) -> Option<tokio::sync::OwnedSemaphorePermit> {
-    slots.clone().try_acquire_owned().ok()
-}
-
-/// Log a refused served session at most O(log n) times.
-///
-/// The accept loop runs at the dialer's rate; one synchronous `eprintln!` per refusal would let a caller
-/// fill stderr (and the journal) without limit while the cap is full.
-fn refuse_logged(cap: usize) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static REFUSED: AtomicU64 = AtomicU64::new(0);
-    let count = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
-    if count == 1 || count.is_power_of_two() {
-        eprintln!(
-            "[summrise-mesh] serve at its {cap}-session cap; refused {count} connection(s) so far"
-        );
     }
 }
 
@@ -507,106 +485,6 @@ impl MeshSession {
         self.serve_half()
             .serve_with_cap_and_filter(handshake_timeout, filter, handler, max_served)
             .await
-    }
-}
-
-/// Aborts a spawned task when dropped.
-///
-/// A `serve` future can be aborted by its caller, and dropping it must stop the
-/// relay poller that it started: the poller holds the handler and would
-/// otherwise keep asking the broker for work for the life of the runtime.
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// The requester key a connect request names, when this session can serve it.
-///
-/// `None` is a refusal: the request names another target, it names this
-/// session's own key, or its signature does not verify. A refused request is
-/// dropped; it never ends the poll or the accept loop.
-fn servable_requester(
-    request: &ConnectRequest,
-    my_id: &str,
-    my_key: &PublicKey,
-) -> Option<PublicKey> {
-    if request.target_id != my_id {
-        return None;
-    }
-    let requester = Identity::public_from_hex(&request.requester_id).ok()?;
-    if requester == *my_key {
-        return None;
-    }
-    request.verify_self().ok()?;
-    Some(requester)
-}
-
-/// Meet one connect request at the relay and authenticate the requester.
-///
-/// The request's `session_id` is the relay's pairing name; the TLS roles and
-/// the pinned key come from [`RelayTlsSession::for_peer`], exactly as on the
-/// dialing side. Every failure — a relay that does not pair in time, a bad
-/// session id, a TLS or hello refusal — is `None`: the request is spent and the
-/// serving loop keeps going.
-async fn meet_at_relay(
-    identity: &Identity,
-    relay: SocketAddr,
-    requester: PublicKey,
-    request: ConnectRequest,
-) -> Option<Channel> {
-    let ConnectRequest {
-        requester_id,
-        session_id,
-        ..
-    } = request;
-    let resolver = HashMap::from([(requester_id.clone(), requester)]);
-    let stream = tokio::time::timeout(RELAY_PATIENCE, RelayClient::connect(relay, &session_id))
-        .await
-        .ok()?
-        .ok()?
-        .into_inner();
-    let session = tokio::time::timeout(
-        RELAY_PATIENCE,
-        RelayTlsSession::for_peer(identity, &requester, stream, &resolver),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    Some(Channel {
-        peer: requester,
-        peer_id: requester_id,
-        transport: Transport::Relayed(session),
-    })
-}
-
-/// Split a relay session id into its base and the relay it names.
-///
-/// A suffix that is not a socket address is treated as no suffix: the legacy id
-/// was hex only, so this can only come from a malformed or foreign writer, and
-/// the primary is then the safe meeting point.
-fn split_relay_session(session_id: &str) -> (&str, Option<SocketAddr>) {
-    match session_id.rsplit_once('@') {
-        Some((base, suffix)) => match suffix.parse() {
-            Ok(relay) => (base, Some(relay)),
-            Err(_) => (session_id, None),
-        },
-        None => (session_id, None),
-    }
-}
-
-/// The relay a target may meet one request on.
-///
-/// `None` is a refusal: the request names a relay this target does not
-/// configure, so dialing it would be a hop outside the operator's set. No
-/// suffix is the primary, the legacy meeting point.
-fn target_relay(relays: &[SocketAddr], session_id: &str) -> Option<SocketAddr> {
-    match split_relay_session(session_id).1 {
-        Some(relay) if relays.contains(&relay) => Some(relay),
-        Some(_) => None,
-        None => relays.first().copied(),
     }
 }
 
