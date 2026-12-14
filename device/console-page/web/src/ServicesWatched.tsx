@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { addWatch, monitorFailure, probeNow, readMonitors, removeWatch, type MonitorTarget } from "./monitorApi";
 import type { Grant } from "./terminal";
+import { Notice } from "./ui/Notice";
 
 /**
  * **THE SERVICES THIS MACHINE WATCHES (the hundred-and-seventy-second list).**
@@ -193,12 +194,9 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
         </p>
       )}
       {failed !== null && (
-        <div className="notice" role="status">
-          <span>{failed}</span>
-          <button type="button" disabled={reading || props.online === false} onClick={() => void read()}>
-            {reading ? "Retrying…" : "Retry"}
-          </button>
-        </div>
+        <Notice action={<button type="button" disabled={reading || props.online === false} onClick={() => void read()}>
+          {reading ? "Retrying…" : "Retry"}
+        </button>}>{failed}</Notice>
       )}
       {reading && targets !== null && props.online !== false && (
         <p className="hint" role="status">Refreshing the watch list. The previous read stays below.</p>

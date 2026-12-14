@@ -3,6 +3,7 @@ import { PageHeading } from "./PageHeading";
 import { memoryFailure, readMemory, type MemoryEntry } from "./memoryApi";
 import { useRequestGate } from "./requests";
 import type { Grant } from "./terminal";
+import { Notice } from "./ui/Notice";
 import "./styles/records.css";
 
 /**
@@ -149,12 +150,9 @@ export function MemoryPage(props: { grant: Grant; deviceOnline?: boolean }) {
       </form>
 
       {failed !== null && (
-        <div className="notice" role="status">
-          <span>{failed}</span>
-          <button type="button" disabled={reading || offline} onClick={() => void read(wanted.current)}>
-            {reading ? "Retrying…" : "Retry"}
-          </button>
-        </div>
+        <Notice action={<button type="button" disabled={reading || offline} onClick={() => void read(wanted.current)}>
+          {reading ? "Retrying…" : "Retry"}
+        </button>}>{failed}</Notice>
       )}
       {entries === null && failed === null && !offline && (
         <p className="hint" role="status">Reading the machine's memory…</p>
