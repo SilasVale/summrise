@@ -1,9 +1,9 @@
-//! The persisted device files: `<data>/console.json` and `<data>/entry.json`.
+//! The persisted console link file: `<data>/console.json`.
 //!
-//! Both are read here, after the command line and environment have spoken, for every fact those
-//! direct instructions did not name. A file that exists must be private to its owner on Unix
-//! (0600); anything looser, half-named or unparseable is a typed refusal rather than a silently
-//! closed remote path.
+//! Read here, after the command line and environment have spoken, for every console or mesh
+//! fact those direct instructions did not name. A file that exists must be private to its owner
+//! on Unix (0600); anything looser, half-named or unparseable is a typed refusal rather than a
+//! silently closed remote path. The entry door's own file is read in the `entry_file` submodule.
 
 use std::fs;
 use std::path::PathBuf;
@@ -282,7 +282,6 @@ struct ConsoleLinkFile {
 #[cfg(test)]
 mod tests {
     use super::super::tests::parse;
-    use super::super::{ENTRY_BIND_FLAG, ENTRY_HOST_FLAG};
     use super::*;
 
     /// The launcher persists `--console-url` / `--console-token-file` as `<data>/console.json`; the

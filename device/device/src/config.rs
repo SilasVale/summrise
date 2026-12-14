@@ -13,11 +13,11 @@
 //! updated to a canary build reports `canary` in its state document and `/api/health` rather than
 //! labelling every build stable.
 
+mod console_file;
 mod consts;
 mod dial;
 mod entry_file;
 mod error;
-mod files;
 mod flags;
 mod mesh_delivery;
 mod parse;

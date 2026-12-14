@@ -2,8 +2,8 @@
 //! behind it.
 //!
 //! Flags win over the environment, one spelling for each fact; the persisted files are the
-//! last source consulted (see the `files` submodule). A missing install or data directory is
-//! a typed error rather than a panic.
+//! last source consulted (see the `console_file` and `entry_file` submodules). A missing
+//! install or data directory is a typed error rather than a panic.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
