@@ -12,6 +12,7 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey};
 use summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS;
+use summrise_protocol::SubkeyCertificate;
 
 // Re-exported so the console's public API and the internal callers both name the one shared type.
 pub use summrise_core::grant::{canonical_message, Grant, GrantEnvelope};
@@ -36,23 +37,90 @@ pub(crate) enum VerifyError {
     StaleEpoch,
 }
 
+/// Which key a presented grant's signature verified under.
+///
+/// The console tells the device which certificate to expect beside the forwarded grant: the root
+/// (no certificate — the default deployment and every legacy grant) or the deployment's configured
+/// epoch subkey. It is a statement about a signature that already verified, never a permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VerifyAuthority {
+    /// The workspace root key: the pin every device already carries.
+    Root,
+    /// The deployment's configured epoch subkey, admitted only through its certificate.
+    Subkey,
+}
+
 /// Verify a presented grant against the console's own public key, this device and the clock.
 ///
 /// The signature is checked first: an expired or misaddressed grant that is not authentic is a
-/// signature failure, and the proxy must not act on any of its fields before that passes.
-pub(crate) fn verify(
+/// signature failure, and the proxy must not act on any of its fields before that passes. The
+/// pinned root signs first — every grant that predates the epoch subkey stays acceptable under
+/// it — and a grant the root did not sign is then allowed only as the configured subkey's,
+/// through the certificate the console holds: chain-checked against the root at the grant's own
+/// epoch (epoch 0 is never subkey-signed) with the configured key named. Any failure is the same
+/// closed signature refusal; "no subkey configured" means the root is the only authority.
+pub(crate) fn verify_configured(
     grant_key: &SigningKey,
+    subkey: Option<&crate::assertion::Subkey>,
     envelope: &GrantEnvelope,
     device_id: &str,
     now_ms: u64,
     current_epoch: u64,
-) -> Result<(), VerifyError> {
-    summrise_core::grant::verify(
+) -> Result<VerifyAuthority, VerifyError> {
+    verify_with(
+        grant_key,
+        subkey,
+        envelope,
+        device_id,
+        now_ms,
+        current_epoch,
+    )
+}
+
+fn verify_with(
+    grant_key: &SigningKey,
+    subkey: Option<&crate::assertion::Subkey>,
+    envelope: &GrantEnvelope,
+    device_id: &str,
+    now_ms: u64,
+    current_epoch: u64,
+) -> Result<VerifyAuthority, VerifyError> {
+    let authority = if summrise_core::grant::verify(
         &envelope.grant,
         &envelope.signature,
         &grant_key.verifying_key(),
     )
-    .map_err(|_| VerifyError::BadSignature)?;
+    .is_ok()
+    {
+        // The pinned root signed it: the path every pre-subkey grant and both defaults take.
+        VerifyAuthority::Root
+    } else {
+        // The root did not sign it. Only the configured subkey may have, and only through its
+        // certificate: the chain is checked against the root this path already pins, bound to
+        // the grant's own epoch, and the key it names must be the configured one. Any failure
+        // is the same closed signature refusal; no field is believed before this passes.
+        let Some(subkey) = subkey else {
+            return Err(VerifyError::BadSignature);
+        };
+        if envelope.grant.grant_epoch == 0 {
+            return Err(VerifyError::BadSignature);
+        }
+        let chained = subkey
+            .certificate
+            .verify_chain(
+                &grant_key.verifying_key(),
+                subkey.min_epoch,
+                envelope.grant.grant_epoch,
+                now_ms,
+            )
+            .map_err(|_| VerifyError::BadSignature)?;
+        if chained != subkey.key.verifying_key() {
+            return Err(VerifyError::BadSignature);
+        }
+        summrise_core::grant::verify(&envelope.grant, &envelope.signature, &chained)
+            .map_err(|_| VerifyError::BadSignature)?;
+        VerifyAuthority::Subkey
+    };
 
     if envelope.grant.device_id != device_id {
         return Err(VerifyError::DeviceMismatch);
@@ -65,7 +133,7 @@ pub(crate) fn verify(
     if envelope.grant.grant_epoch != 0 && envelope.grant.grant_epoch != current_epoch {
         return Err(VerifyError::StaleEpoch);
     }
-    Ok(())
+    Ok(authority)
 }
 
 /// Why a grant was refused.
@@ -81,12 +149,20 @@ pub(crate) enum GrantError {
     ExpiryTooLong,
     /// An epoch-bearing grant was requested for longer than [`MAX_EPOCH_CREDENTIAL_AGE_MS`].
     EpochLifetimeTooLong,
+    /// The configured epoch subkey does not chain to the root at this grant's epoch (bad
+    /// signature, revoked epoch, epoch mismatch or expiry), or the configured key is not the
+    /// certificate's. A deployment fault, never something a request chose; it names no key
+    /// material, and it is never a silent fallback to the root.
+    SubkeyInvalid,
 }
 
 /// A grant and its signature, ready for the wire.
 pub(crate) struct SignedGrant {
     pub(crate) grant: Grant,
     pub(crate) signature: Signature,
+    /// The epoch subkey certificate the signature chains to, when a subkey signed. The caller
+    /// carries it beside the envelope; `None` is the root path and the unchanged wire.
+    pub(crate) subkey: Option<SubkeyCertificate>,
 }
 
 /// Validate the request and sign the canonical message.
@@ -97,6 +173,39 @@ pub(crate) struct SignedGrant {
 /// can only pre-approve a destructive tool when the document says so.
 pub(crate) fn sign(
     grant_key: &SigningKey,
+    device_id: &str,
+    tools: Vec<String>,
+    expires_in_s: u64,
+    allow_destructive: bool,
+    now_ms: u64,
+    grant_epoch: u64,
+) -> Result<SignedGrant, GrantError> {
+    sign_with(
+        grant_key,
+        None,
+        device_id,
+        tools,
+        expires_in_s,
+        allow_destructive,
+        now_ms,
+        grant_epoch,
+    )
+}
+
+/// [`sign`], optionally signing with an epoch subkey instead of the root.
+///
+/// A subkey is believed only when its certificate chains to this workspace's root
+/// (`grant_key`'s public half), is at or above its floor, names this grant's own epoch and is
+/// not expired, and only when the configured key is the one the certificate names. Any failure
+/// is [`GrantError::SubkeyInvalid`]: a broken subkey never silently falls back to the root.
+/// The one exception is a legacy epoch-0 grant, which stays root-signed with no certificate
+/// even when a subkey is configured: epoch equality against a certificate at epoch N is
+/// impossible at 0, and a verifier that predates the epoch pins the root and reads the
+/// five-line message.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sign_with(
+    grant_key: &SigningKey,
+    subkey: Option<crate::assertion::SubkeyMint<'_>>,
     device_id: &str,
     tools: Vec<String>,
     expires_in_s: u64,
@@ -136,9 +245,32 @@ pub(crate) fn sign(
         nonce: crate::hex::encode(&crate::auth::random_32()[..16]),
         grant_epoch,
     };
-    let signature = grant_key.sign(canonical_message(&grant).as_bytes());
+    let (signing, certificate) = match subkey {
+        None => (grant_key, None),
+        Some(_) if grant_epoch == 0 => (grant_key, None),
+        Some(subkey) => {
+            let chained = subkey
+                .certificate
+                .verify_chain(
+                    &grant_key.verifying_key(),
+                    subkey.min_epoch,
+                    grant.grant_epoch,
+                    now_ms,
+                )
+                .map_err(|_| GrantError::SubkeyInvalid)?;
+            if chained != subkey.key.verifying_key() {
+                return Err(GrantError::SubkeyInvalid);
+            }
+            (subkey.key, Some(subkey.certificate.clone()))
+        }
+    };
+    let signature = signing.sign(canonical_message(&grant).as_bytes());
 
-    Ok(SignedGrant { grant, signature })
+    Ok(SignedGrant {
+        grant,
+        signature,
+        subkey: certificate,
+    })
 }
 
 /// Sign for one device in the shape that device can verify.
@@ -169,6 +301,49 @@ pub(crate) fn sign_for_device(
         now_ms,
         grant_epoch,
     )
+}
+
+/// [`sign_for_device`], signing with the deployment's subkey when one is configured.
+///
+/// The `None` arm calls [`sign_for_device`] itself, so "no subkey configured" is the exact old
+/// call. With a subkey configured, an epoch-bearing grant (`Some`) is chain-checked against
+/// the grant's epoch and signed by the subkey; the legacy `None` claim stays root-signed with
+/// no certificate, as [`sign_with`] rules.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sign_for_device_configured(
+    grant_key: &SigningKey,
+    subkey: Option<&crate::assertion::Subkey>,
+    device_id: &str,
+    tools: Vec<String>,
+    expires_in_s: u64,
+    allow_destructive: bool,
+    now_ms: u64,
+    epoch_claim: Option<u64>,
+) -> Result<SignedGrant, GrantError> {
+    // `None` is a device that never advertised the pin: no epoch line, so its 2.0.47 verifier
+    // reads the same bytes. `Some` is the workspace epoch for a device that did advertise it.
+    let grant_epoch = epoch_claim.unwrap_or(0);
+    match subkey {
+        Some(subkey) => sign_with(
+            grant_key,
+            Some(subkey.mint()),
+            device_id,
+            tools,
+            expires_in_s,
+            allow_destructive,
+            now_ms,
+            grant_epoch,
+        ),
+        None => sign_for_device(
+            grant_key,
+            device_id,
+            tools,
+            expires_in_s,
+            allow_destructive,
+            now_ms,
+            epoch_claim,
+        ),
+    }
 }
 
 /// The 2.0.47 verifier's canonical message (tag `197d6de4`, `device/core/src/grant.rs:89-104`):
@@ -443,24 +618,27 @@ mod tests {
 
         let current = envelope(2);
         assert_eq!(
-            verify(&key, &current, "ab12", 2_000, 2),
-            Ok(()),
+            verify_configured(&key, None, &current, "ab12", 2_000, 2),
+            Ok(VerifyAuthority::Root),
             "a grant at the workspace's epoch is live"
         );
         assert_eq!(
-            verify(&key, &current, "ab12", 2_000, 3),
+            verify_configured(&key, None, &current, "ab12", 2_000, 3),
             Err(VerifyError::StaleEpoch),
             "the same grant is stale once the workspace bumps"
         );
         let stale = envelope(1);
         assert_eq!(
-            verify(&key, &stale, "ab12", 2_000, 2),
+            verify_configured(&key, None, &stale, "ab12", 2_000, 2),
             Err(VerifyError::StaleEpoch)
         );
         // A grant from a console that predates the epoch carries none: it is read as legacy, not
         // as stale, so a rolling upgrade does not refuse every old console.
         let legacy = envelope(0);
-        assert_eq!(verify(&key, &legacy, "ab12", 2_000, 2), Ok(()));
+        assert_eq!(
+            verify_configured(&key, None, &legacy, "ab12", 2_000, 2),
+            Ok(VerifyAuthority::Root)
+        );
     }
 
     /// **R48 compat shim.** A device that never advertised the pin gets epoch 0 even when the
@@ -523,5 +701,291 @@ mod tests {
         key.verifying_key()
             .verify_strict(canonical_2047(&signed.grant).as_bytes(), &signed.signature)
             .expect_err("a legacy verifier cannot read an epoch grant");
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The epoch subkey (C5b M1 Step 2): a configured subkey signs epoch-bearing grants after its
+    // certificate chains to the root. No subkey configured, and every legacy epoch-0 grant, stay
+    // on the root path exactly as before; a present-but-broken certificate is refused, never a
+    // silent root fallback.
+    // -------------------------------------------------------------------------------------------
+
+    const SUBKEY_SEED: [u8; 32] = [0x23; 32];
+
+    fn subkey_key() -> SigningKey {
+        SigningKey::from_bytes(&SUBKEY_SEED)
+    }
+
+    fn certificate_for(
+        issuer: &SigningKey,
+        epoch: u64,
+        issued_at_ms: u64,
+    ) -> summrise_protocol::SubkeyCertificate {
+        summrise_protocol::sign_subkey(issuer, epoch, &subkey_key().verifying_key(), issued_at_ms)
+    }
+
+    fn configured_subkey(epoch: u64) -> crate::assertion::Subkey {
+        crate::assertion::Subkey {
+            key: subkey_key(),
+            certificate: certificate_for(&SigningKey::from_bytes(&SEED), epoch, 1_000),
+            min_epoch: 0,
+        }
+    }
+
+    #[test]
+    fn a_configured_subkey_signs_an_epoch_grant_and_carries_its_certificate() {
+        let root = SigningKey::from_bytes(&SEED);
+        let subkey = configured_subkey(2);
+        let signed = sign_for_device_configured(
+            &root,
+            Some(&subkey),
+            "ab12",
+            vec!["files.write".to_owned()],
+            60,
+            true,
+            1_000,
+            Some(2),
+        )
+        .expect("a subkey grant");
+
+        assert_eq!(signed.grant.grant_epoch, 2);
+        assert_eq!(
+            signed.grant.tools,
+            vec!["files.write".to_owned()],
+            "the scope is the request's, unchanged by the signer"
+        );
+        assert!(
+            signed.grant.allow_destructive,
+            "destructive consent is the operator's, unchanged by the signer"
+        );
+        assert_eq!(signed.subkey, Some(subkey.certificate.clone()));
+        let message = canonical_message(&signed.grant);
+        subkey
+            .key
+            .verifying_key()
+            .verify_strict(message.as_bytes(), &signed.signature)
+            .expect("the subkey signed");
+        root.verifying_key()
+            .verify_strict(message.as_bytes(), &signed.signature)
+            .expect_err("the root did not sign this one");
+    }
+
+    #[test]
+    fn without_a_subkey_the_grant_mint_is_the_root_path() {
+        let root = SigningKey::from_bytes(&SEED);
+        let signed = sign_for_device_configured(
+            &root,
+            None,
+            "ab12",
+            vec!["files.read".to_owned()],
+            60,
+            false,
+            1_000,
+            Some(2),
+        )
+        .expect("a root grant");
+
+        assert_eq!(signed.subkey, None, "no certificate on the root path");
+        let expected = root.sign(canonical_message(&signed.grant).as_bytes());
+        assert_eq!(
+            signed.signature.to_bytes(),
+            expected.to_bytes(),
+            "no subkey configured is the exact old root call"
+        );
+    }
+
+    #[test]
+    fn a_legacy_epoch_zero_grant_stays_root_signed_even_with_a_subkey_configured() {
+        let root = SigningKey::from_bytes(&SEED);
+        let subkey = configured_subkey(2);
+        let signed = sign_for_device_configured(
+            &root,
+            Some(&subkey),
+            "ab12",
+            vec!["files.read".to_owned()],
+            60,
+            false,
+            1_000,
+            None,
+        )
+        .expect("a legacy grant");
+
+        assert_eq!(
+            signed.grant.grant_epoch, 0,
+            "no advertised pin, no epoch claim"
+        );
+        assert_eq!(
+            signed.subkey, None,
+            "epoch-0 grants stay root-signed with no certificate"
+        );
+        let mirrored = canonical_2047(&signed.grant);
+        assert_eq!(canonical_message(&signed.grant), mirrored);
+        root.verifying_key()
+            .verify_strict(mirrored.as_bytes(), &signed.signature)
+            .expect("a 2.0.47 device verifies the legacy grant under the root");
+        subkey
+            .key
+            .verifying_key()
+            .verify_strict(mirrored.as_bytes(), &signed.signature)
+            .expect_err("the subkey never signs a legacy grant");
+    }
+
+    #[test]
+    fn a_broken_subkey_is_refused_not_fallen_back_to_the_root() {
+        use summrise_protocol::MAX_SUBKEY_CERT_AGE_MS;
+
+        let root = SigningKey::from_bytes(&SEED);
+        let other_root = SigningKey::from_bytes(&[0x24; 32]);
+        let good = certificate_for(&root, 2, 1_000);
+        let cases = [
+            (
+                "bad root signature",
+                certificate_for(&other_root, 2, 1_000),
+                0,
+                1_000,
+            ),
+            ("revoked epoch", good.clone(), 3, 1_000),
+            ("epoch mismatch", certificate_for(&root, 3, 1_000), 0, 1_000),
+            (
+                "expired",
+                certificate_for(&root, 2, 0),
+                0,
+                MAX_SUBKEY_CERT_AGE_MS + 1,
+            ),
+        ];
+        for (label, certificate, min_epoch, now_ms) in cases {
+            assert_eq!(
+                sign_with(
+                    &root,
+                    Some(crate::assertion::SubkeyMint {
+                        key: &subkey_key(),
+                        certificate: &certificate,
+                        min_epoch,
+                    }),
+                    "ab12",
+                    vec!["files.read".to_owned()],
+                    60,
+                    false,
+                    now_ms,
+                    2,
+                )
+                .err(),
+                Some(GrantError::SubkeyInvalid),
+                "{label}"
+            );
+        }
+        // A certificate for another key than the configured one is refused too.
+        let other_subkey = SigningKey::from_bytes(&[0x25; 32]);
+        let cert = summrise_protocol::sign_subkey(&root, 2, &other_subkey.verifying_key(), 1_000);
+        assert_eq!(
+            sign_with(
+                &root,
+                Some(crate::assertion::SubkeyMint {
+                    key: &subkey_key(),
+                    certificate: &cert,
+                    min_epoch: 0,
+                }),
+                "ab12",
+                vec!["files.read".to_owned()],
+                60,
+                false,
+                1_000,
+                2,
+            )
+            .err(),
+            Some(GrantError::SubkeyInvalid),
+            "the configured key is not the certificate's"
+        );
+    }
+
+    #[test]
+    fn verify_configured_admits_root_and_subkey_grants_and_refuses_the_rest() {
+        let root = SigningKey::from_bytes(&SEED);
+        let subkey = configured_subkey(2);
+        let envelope = |signed: SignedGrant| GrantEnvelope {
+            grant: signed.grant,
+            signature: crate::hex::encode(&signed.signature.to_bytes()),
+        };
+        let root_signed = envelope(
+            sign(
+                &root,
+                "ab12",
+                vec!["files.read".to_owned()],
+                60,
+                false,
+                1_000,
+                2,
+            )
+            .expect("a root grant"),
+        );
+        let subkey_signed = envelope(
+            sign_for_device_configured(
+                &root,
+                Some(&subkey),
+                "ab12",
+                vec!["files.read".to_owned()],
+                60,
+                false,
+                1_000,
+                Some(2),
+            )
+            .expect("a subkey grant"),
+        );
+
+        assert_eq!(
+            verify_configured(&root, Some(&subkey), &root_signed, "ab12", 2_000, 2),
+            Ok(VerifyAuthority::Root),
+            "a root-signed grant still verifies with a subkey configured"
+        );
+        assert_eq!(
+            verify_configured(&root, Some(&subkey), &subkey_signed, "ab12", 2_000, 2),
+            Ok(VerifyAuthority::Subkey),
+            "a subkey-signed grant verifies against the configured subkey"
+        );
+        assert_eq!(
+            verify_configured(&root, None, &subkey_signed, "ab12", 2_000, 2),
+            Err(VerifyError::BadSignature),
+            "with no subkey configured the root alone decides, as today"
+        );
+        // Scope, expiry and epoch semantics are unchanged under the subkey: the signature
+        // passes first, then the same device, expiry and epoch refusals as the root path.
+        assert_eq!(
+            verify_configured(&root, Some(&subkey), &subkey_signed, "cd12", 2_000, 2),
+            Err(VerifyError::DeviceMismatch)
+        );
+        assert_eq!(
+            verify_configured(&root, Some(&subkey), &subkey_signed, "ab12", 61_000, 2),
+            Err(VerifyError::Expired)
+        );
+        assert_eq!(
+            verify_configured(&root, Some(&subkey), &subkey_signed, "ab12", 2_000, 3),
+            Err(VerifyError::StaleEpoch)
+        );
+        let mut tampered = subkey_signed.clone();
+        tampered.grant.allow_destructive = true;
+        assert_eq!(
+            verify_configured(&root, Some(&subkey), &tampered, "ab12", 2_000, 2),
+            Err(VerifyError::BadSignature),
+            "a widened consent is not the signed grant"
+        );
+        // A grant the subkey *key* signed at another epoch is not the certificate's grant:
+        // epoch equality binds the subkey to its own epoch, so the signature is refused
+        // even though the subkey's public key would verify it.
+        let foreign_epoch = envelope(
+            sign(
+                &subkey.key,
+                "ab12",
+                vec!["files.read".to_owned()],
+                60,
+                false,
+                1_000,
+                3,
+            )
+            .expect("signed by the subkey key at another epoch"),
+        );
+        assert_eq!(
+            verify_configured(&root, Some(&subkey), &foreign_epoch, "ab12", 2_000, 3),
+            Err(VerifyError::BadSignature)
+        );
     }
 }

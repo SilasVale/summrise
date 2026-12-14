@@ -131,25 +131,31 @@ pub(crate) async fn proxy_mcp(
     // The operator's session is the credential. A legacy client may still present a grant, verified
     // exactly as before; a client that presents none gets the operator's own authority: every tool on
     // the named device, destructive allowed. "I have a token" means "I may do everything".
-    let legacy = match &body.grant {
+    let legacy_certificate = match &body.grant {
         Some(grant) => {
-            if let Err(error) = verify_presented(&app, &body.device_id, grant) {
-                return app
-                    .deny_from(Some(Caller::Console), audit_id.as_deref(), error)
-                    .await
-                    .into_response();
-            }
-            Some(grant)
+            let authority = match verify_presented(&app, &body.device_id, grant) {
+                Ok(authority) => authority,
+                Err(error) => {
+                    return app
+                        .deny_from(Some(Caller::Console), audit_id.as_deref(), error)
+                        .await
+                        .into_response();
+                }
+            };
+            // The verified grant travels with the certificate of the key that signed it, so the
+            // device chain-checks the same authority this console did; the root path carries none.
+            carried_certificate(&app, authority)
         }
         None => None,
     };
+    let legacy = body.grant.as_ref();
     let operator_scope = operator_scope(&body.device_id);
     // A grant on this route is a client still using the operator transport: it is not the console's
     // own page, so the console opens no transaction for it. The page never presents one.
     let auto_txn = body.grant.is_none();
     let auth = match (&legacy, &principal) {
         (_, Some(credential)) => RequestAuth::Principal(credential),
-        (Some(grant), None) => RequestAuth::Grant(grant),
+        (Some(grant), None) => RequestAuth::Grant(grant, legacy_certificate.as_ref()),
         (None, None) => RequestAuth::Token(&operator_scope),
     };
     forward(

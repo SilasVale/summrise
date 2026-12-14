@@ -4,7 +4,9 @@
 //! Each gate reads one environment variable and hands its value to a pure decision, so a test pins
 //! the decision without mutating the process environment. Off is always today's byte-for-byte path.
 
+use ed25519_dalek::VerifyingKey;
 use summrise_core::grant::{CLOCK_SKEW_MS, MAX_EPOCH_CREDENTIAL_AGE_MS};
+use summrise_protocol::SubkeyCertificate;
 
 use super::GrantRefusal;
 
@@ -90,6 +92,60 @@ fn epoch_confirm_from(value: Option<&str>) -> bool {
     value == Some("1")
 }
 
+/// The key one grant's signature is checked with, given the certificate beside it if any.
+///
+/// No certificate is the ordinary path: the pinned root itself, exactly as before, for an
+/// epoch-bearing grant and a legacy one alike. A certificate is believed only after its chain
+/// verifies against that pin — root signature first, then the floor, then epoch equality with
+/// the grant's own epoch, then expiry — and a legacy epoch-0 grant never carries one (the mint
+/// root-signs those), so a cert-bearing epoch-0 grant is refused rather than checked against
+/// the root the certificate came with. Every chain failure is the one closed
+/// [`GrantRefusal::BadSignature`]: the door learns nothing about epochs or keys from it, and
+/// no signature is checked before the key it is checked with has been earned this way.
+pub(crate) fn grant_verifying_key(
+    root: &VerifyingKey,
+    certificate: Option<&SubkeyCertificate>,
+    grant_epoch: u64,
+    min_epoch: u64,
+    now_ms: u64,
+) -> Result<VerifyingKey, GrantRefusal> {
+    match certificate {
+        None => Ok(*root),
+        Some(certificate) => {
+            if grant_epoch == 0 {
+                return Err(GrantRefusal::BadSignature);
+            }
+            certificate
+                .verify_chain(root, min_epoch, grant_epoch, now_ms)
+                .map_err(|_| GrantRefusal::BadSignature)
+        }
+    }
+}
+
+/// [`grant_verifying_key`] under this process's deployment floor.
+///
+/// The floor is the entry trust's flag ([`crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG`]),
+/// read per admission the same way the control-fact door reads it; a malformed value revokes
+/// nothing and the signed chain still gates every certificate.
+pub(crate) fn grant_key_from_process(
+    root: &VerifyingKey,
+    certificate: Option<&SubkeyCertificate>,
+    grant_epoch: u64,
+    now_ms: u64,
+) -> Result<VerifyingKey, GrantRefusal> {
+    grant_verifying_key(
+        root,
+        certificate,
+        grant_epoch,
+        crate::entry::subkey::min_epoch_from(
+            std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
+                .ok()
+                .as_deref(),
+        ),
+        now_ms,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::device_id;
@@ -151,6 +207,144 @@ mod tests {
         assert!(!p5_mesh_from(Some("0")));
         assert!(!p5_mesh_from(Some("true")));
         assert!(!p5_mesh_from(None));
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The grant door's document key (C5b M1 Step 2): no certificate is the pinned root exactly
+    // as today; a certificate is believed only after its chain verifies against that pin, with
+    // the grant's own epoch bound to the certificate's. A present-but-broken certificate is a
+    // refusal, never a silent root fallback, and a legacy epoch-0 grant is root-only.
+    // -------------------------------------------------------------------------------------------
+
+    const GRANT_ROOT_SEED: [u8; 32] = [0x61; 32];
+    const GRANT_SUBKEY_SEED: [u8; 32] = [0x62; 32];
+
+    fn grant_root() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&GRANT_ROOT_SEED)
+    }
+
+    fn grant_subkey() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&GRANT_SUBKEY_SEED)
+    }
+
+    fn grant_certificate(
+        issuer: &ed25519_dalek::SigningKey,
+        epoch: u64,
+        issued_at_ms: u64,
+    ) -> summrise_protocol::SubkeyCertificate {
+        summrise_protocol::sign_subkey(issuer, epoch, &grant_subkey().verifying_key(), issued_at_ms)
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn no_certificate_returns_the_pinned_root() {
+        assert_eq!(
+            grant_verifying_key(&grant_root().verifying_key(), None, 2, 0, 2_000),
+            Ok(grant_root().verifying_key()),
+            "the absent-certificate path is today's root, byte-for-byte"
+        );
+        assert_eq!(
+            grant_verifying_key(&grant_root().verifying_key(), None, 0, 0, 2_000),
+            Ok(grant_root().verifying_key()),
+            "a legacy epoch-0 grant is checked against the root"
+        );
+    }
+
+    #[test]
+    fn a_chained_certificate_returns_the_subkey_its_signature_verifies_under() {
+        use ed25519_dalek::Signer as _;
+
+        let grant = summrise_core::grant::Grant {
+            device_id: device_id(),
+            tools: vec!["files.write".to_owned()],
+            expires_at_ms: 61_000,
+            allow_destructive: true,
+            nonce: "ab".repeat(16),
+            grant_epoch: 2,
+        };
+        let signature = hex_of(
+            &grant_subkey()
+                .sign(summrise_core::grant::canonical_message(&grant).as_bytes())
+                .to_bytes(),
+        );
+        let certificate = grant_certificate(&grant_root(), 2, 1_000);
+
+        let derived = grant_verifying_key(
+            &grant_root().verifying_key(),
+            Some(&certificate),
+            grant.grant_epoch,
+            0,
+            2_000,
+        )
+        .expect("the chain verifies");
+        assert_eq!(derived, grant_subkey().verifying_key());
+        summrise_core::grant::verify(&grant, &signature, &derived)
+            .expect("the subkey-signed grant verifies under the chained key");
+        assert_eq!(
+            summrise_core::grant::verify(&grant, &signature, &grant_root().verifying_key()),
+            Err(summrise_core::grant::SignatureError::BadSignature),
+            "the root did not sign this grant"
+        );
+        // The signed facts are the mint's, unchanged by the signer: scope and consent ride
+        // in the same canonical message the subkey signed.
+        assert_eq!(grant.tools, vec!["files.write".to_owned()]);
+        assert!(grant.allow_destructive);
+    }
+
+    #[test]
+    fn a_present_but_broken_certificate_is_refused() {
+        use summrise_protocol::MAX_SUBKEY_CERT_AGE_MS;
+
+        let root = grant_root();
+        let other_root = ed25519_dalek::SigningKey::from_bytes(&[0x63; 32]);
+        let good = grant_certificate(&root, 2, 1_000);
+        let cases = [
+            (
+                "bad root signature",
+                grant_certificate(&other_root, 2, 1_000),
+                2,
+                0,
+                2_000,
+            ),
+            ("revoked below the floor", good.clone(), 2, 3, 2_000),
+            (
+                "epoch mismatch",
+                grant_certificate(&root, 3, 1_000),
+                2,
+                0,
+                2_000,
+            ),
+            (
+                "expired",
+                grant_certificate(&root, 2, 0),
+                2,
+                0,
+                MAX_SUBKEY_CERT_AGE_MS + 1,
+            ),
+            (
+                "a certificate on a legacy epoch-0 grant",
+                good.clone(),
+                0,
+                0,
+                2_000,
+            ),
+        ];
+        for (label, certificate, grant_epoch, min_epoch, now_ms) in cases {
+            assert_eq!(
+                grant_verifying_key(
+                    &root.verifying_key(),
+                    Some(&certificate),
+                    grant_epoch,
+                    min_epoch,
+                    now_ms,
+                ),
+                Err(GrantRefusal::BadSignature),
+                "{label}: refused by the closed code, never the root"
+            );
+        }
     }
 
     #[test]

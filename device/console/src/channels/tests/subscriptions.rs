@@ -30,7 +30,7 @@ async fn revoking_an_accepted_request_is_disconnected() {
     let device_id = device_id();
     let mut open = registry.open(&device_id).await;
     let grant = grant();
-    let auth = RequestAuth::Grant(&grant);
+    let auth = RequestAuth::Grant(&grant, None);
     let request = registry.request_acknowledged(
         &device_id,
         json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -51,7 +51,7 @@ async fn revoking_an_accepted_subscription_is_disconnected_and_cleans_its_sink()
     let device_id = device_id();
     let mut open = registry.open(&device_id).await;
     let grant = grant();
-    let auth = RequestAuth::Grant(&grant);
+    let auth = RequestAuth::Grant(&grant, None);
     let subscription = registry.subscribe(
             &device_id,
             "session-revoked",
@@ -111,7 +111,7 @@ async fn a_b_session_cannot_subscribe_to_as_stream_or_read_its_events() {
         Err(AuditDenied::WorkspaceDenied(WS_AUDIT_DENIED))
     );
     let grant = grant();
-    let auth = RequestAuth::Grant(&grant);
+    let auth = RequestAuth::Grant(&grant, None);
     let denied = registry
             .subscribe_for(
                 &device,

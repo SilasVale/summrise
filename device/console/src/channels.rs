@@ -42,7 +42,7 @@ use crate::audit::Audit;
 use crate::directory::ServiceDirectory;
 use crate::grants::GrantEnvelope;
 use crate::workspace::WorkspaceId;
-use summrise_protocol::{EntryStreamUp, PrincipalCredential};
+use summrise_protocol::{EntryStreamUp, PrincipalCredential, SubkeyCertificate};
 
 mod control;
 mod guards;
@@ -75,7 +75,11 @@ pub(crate) use types::{
 // The Token arm lands before the /mcp handlers switch to it (both ship together); until then only
 // the tests construct it.
 pub(crate) enum RequestAuth<'a> {
-    Grant(&'a GrantEnvelope),
+    /// The signed grant, and the certificate of the key that verified it when that key was the
+    /// deployment's epoch subkey (`None` for the root, the default and legacy path). The
+    /// certificate travels beside the grant on the frame so the device chain-checks the same key
+    /// the console believed; it authorizes nothing by itself.
+    Grant(&'a GrantEnvelope, Option<&'a SubkeyCertificate>),
     Token(&'a TokenScope),
     /// The C1 portable principal credential. It is forwarded whole and never verified here: the
     /// console has no workspace pin, so the device's one `authorize` pass is the only decision.
@@ -86,7 +90,7 @@ impl RequestAuth<'_> {
     /// The tool patterns this request authorizes, in the order the credential named them.
     pub(crate) fn tools(&self) -> &[String] {
         match self {
-            RequestAuth::Grant(grant) => &grant.grant.tools,
+            RequestAuth::Grant(grant, _) => &grant.grant.tools,
             RequestAuth::Token(scope) => &scope.scopes,
             RequestAuth::Principal(_) => principal_tools(),
         }
@@ -98,7 +102,14 @@ impl RequestAuth<'_> {
     /// miss the other.
     fn attach(&self, frame: &mut summrise_protocol::Frame) {
         match self {
-            RequestAuth::Grant(grant) => frame.grant = Some((*grant).clone()),
+            RequestAuth::Grant(grant, subkey) => {
+                frame.grant = Some((*grant).clone());
+                // Additive and absent on the root path: an old device ignores the member and
+                // verifies the grant against the root exactly as before.
+                if let Some(certificate) = subkey {
+                    frame.subkey = Some((*certificate).clone());
+                }
+            }
             RequestAuth::Token(scope) => frame.token = Some((*scope).clone()),
             RequestAuth::Principal(credential) => frame.principal = Some((*credential).clone()),
         }

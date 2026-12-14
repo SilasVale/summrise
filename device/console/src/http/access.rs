@@ -26,7 +26,7 @@ pub(super) async fn create_grant(
     State(app): State<AppState>,
     session: OperatorSession,
     Json(request): Json<CreateGrant>,
-) -> Result<Json<GrantEnvelope>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     workspace::require_operator(&app, &session.principal).await?;
     let device_id = audit_device_id(&request.device_id);
     if let Err(error) = app.device_for(&app.principal(), &request.device_id, WS_DEVICE_DENIED) {
@@ -36,8 +36,12 @@ pub(super) async fn create_grant(
     // A device that never advertised the epoch pin in its status frame verifies only the legacy
     // five-line message; the compatibility branch keeps that grant readable. A device that did
     // advertise the pin keeps the workspace epoch. Both paths keep one consent and one audit row.
-    let signed = grants::sign_for_device(
+    // With an epoch subkey configured, an epoch-bearing grant is signed by the subkey (its
+    // certificate rides beside the envelope below); the root remains the chain anchor this
+    // call names, and a legacy epoch-0 grant stays root-signed inside the mint.
+    let signed = grants::sign_for_device_configured(
         &app.grant_key,
+        app.subkey.as_ref(),
         &request.device_id,
         request.tools,
         request.expires_in_s,
@@ -58,6 +62,10 @@ pub(super) async fn create_grant(
                 GrantError::EpochLifetimeTooLong => {
                     ApiError::bad_request("epoch_lifetime_too_long")
                 }
+                // A configured subkey that no longer chains (expired, or the workspace epoch
+                // moved past its certificate) is a deployment fault, not this request's: the
+                // same internal refusal a storage failure answers with, naming no key facts.
+                GrantError::SubkeyInvalid => ApiError::internal(),
             };
             return Err(app.deny(device_id.as_deref(), refusal).await);
         }
@@ -71,10 +79,18 @@ pub(super) async fn create_grant(
     )
     .await;
 
-    Ok(Json(GrantEnvelope {
+    // The envelope, with the subkey certificate as a sibling member when a subkey signed: one
+    // document, understood by old readers (which ignore the extra member) and by the device
+    // door that chain-checks it. No certificate configured is the unchanged envelope alone.
+    let mut body = serde_json::to_value(GrantEnvelope {
         grant: signed.grant,
         signature: hex::encode(&signed.signature.to_bytes()),
-    }))
+    })
+    .expect("a grant envelope is a wire shape");
+    if let Some(certificate) = &signed.subkey {
+        body["subkey"] = certificate.to_value();
+    }
+    Ok(Json(body))
 }
 
 #[derive(Deserialize)]

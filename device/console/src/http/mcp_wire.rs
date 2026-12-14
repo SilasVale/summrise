@@ -56,25 +56,52 @@ pub(super) fn jsonrpc_error(
 /// It records nothing on purpose. The custom route's caller has already proved an operator session,
 /// so its refusals are audited; the standard route has no session, so a refusal before a verified
 /// grant is a denial. Which log a refusal belongs to is the caller's decision, not this function's.
+///
+/// The authority it answers with is which key verified — the root or the configured subkey — so the
+/// forwarding handler can carry that key's certificate beside the grant (see
+/// [`carried_certificate`]).
 pub(super) fn verify_presented(
     app: &AppState,
     device_id: &str,
     grant: &GrantEnvelope,
-) -> Result<(), ApiError> {
-    match grants::verify(
+) -> Result<grants::VerifyAuthority, ApiError> {
+    // The root anchor, plus the deployment's configured subkey when one is: a grant minted
+    // by the subkey verifies here exactly as a root-signed one does, and every refusal after
+    // the signature is the same closed code.
+    match grants::verify_configured(
         &app.grant_key,
+        app.subkey.as_ref(),
         grant,
         device_id,
         (app.now)(),
         app.workspace().grant_epoch,
     ) {
-        Ok(()) => Ok(()),
+        Ok(authority) => Ok(authority),
         Err(VerifyError::BadSignature) => Err(ApiError::forbidden("invalid_grant_signature")),
         Err(VerifyError::DeviceMismatch) => Err(ApiError::forbidden("grant_device_mismatch")),
         Err(VerifyError::Expired) => Err(ApiError::forbidden("grant_expired")),
         // A revocation happened after this grant was signed. The code is the whole answer: it
         // names no workspace, device or epoch.
         Err(VerifyError::StaleEpoch) => Err(ApiError::forbidden("stale_epoch")),
+    }
+}
+
+/// The certificate a forwarded grant must carry for the device to chain-check the key that verified
+/// it: none for the root path, the deployment's own root-signed subkey certificate otherwise.
+///
+/// The certificate is the one this console already holds and verifies — at startup and again in
+/// [`verify_presented`] — never one the presenter chose: a `subkey` member inside the presented
+/// grant bearer is ignored, and a grant the console would not accept never reaches this function.
+pub(super) fn carried_certificate(
+    app: &AppState,
+    authority: grants::VerifyAuthority,
+) -> Option<summrise_protocol::SubkeyCertificate> {
+    match authority {
+        grants::VerifyAuthority::Root => None,
+        // `verify_configured` answers `Subkey` only with `app.subkey` as the authority it used.
+        grants::VerifyAuthority::Subkey => {
+            app.subkey.as_ref().map(|subkey| subkey.certificate.clone())
+        }
     }
 }
 

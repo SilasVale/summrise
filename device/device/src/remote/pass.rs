@@ -9,8 +9,8 @@ use ed25519_dalek::VerifyingKey;
 use summrise_core::grant::{self, CLOCK_SKEW_MS};
 
 use super::{
-    admit_max_age, admit_principal, c4_epoch_confirm_enabled, requested_tool, Admitted,
-    GrantRefusal, NonceLog, PrincipalDoor, RemoteFrame,
+    admit_max_age, admit_principal, c4_epoch_confirm_enabled, grant_key_from_process,
+    requested_tool, Admitted, GrantRefusal, NonceLog, PrincipalDoor, RemoteFrame,
 };
 
 /// Where a frame came from, which decides what may authorize it.
@@ -101,12 +101,21 @@ pub(crate) fn admit_with_principal<'a>(
     // a signature over console frames. A build without a usable key must not lose the channel (that
     // is a permission limit the operator asked not to have), so an unpinned build trusts the
     // transport it already authenticated.
-    if let Some(key) = key {
-        grant::verify(&envelope.grant, &envelope.signature, key)
-    } else {
-        Ok(())
+    if let Some(root) = key {
+        // The key this signature is checked with: the pinned root when no certificate rides beside
+        // the grant, else the epoch subkey the certificate's chain names under the deployment
+        // floor. A broken chain is the one closed signature refusal, never a fallback to the root;
+        // the certificate must name the grant's own epoch, which is why a legacy epoch-0 grant is
+        // root-only (the mint never subkey-signs one).
+        let verifying = grant_key_from_process(
+            root,
+            frame.subkey.as_ref(),
+            envelope.grant.grant_epoch,
+            now_ms.max(0) as u64,
+        )?;
+        grant::verify(&envelope.grant, &envelope.signature, &verifying)
+            .map_err(|_| GrantRefusal::BadSignature)?;
     }
-    .map_err(|_| GrantRefusal::BadSignature)?;
     crate::node::admit_credential_epoch(
         envelope.grant.grant_epoch,
         c4_epoch_confirm_enabled(),
@@ -167,7 +176,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use summrise_core::grant::Grant;
-    use summrise_protocol::{PrincipalCredential, Role, TokenScope};
+    use summrise_protocol::{GrantEnvelope, PrincipalCredential, Role, TokenScope};
 
     #[test]
     fn a_grant_the_pinned_key_signed_for_this_device_admits_its_tool() {
@@ -1003,5 +1012,219 @@ mod tests {
             9,
             "an unsigned token never raises the pin"
         );
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The certificate beside the grant (C5b M1 Step 2, verify side). The certificate rides on the
+    // frame: the door chain-checks it against the same pinned root at the grant's own epoch under
+    // the deployment floor, then checks the grant's signature with the key the chain names. No
+    // certificate is the root path, exactly as before; a present-but-broken certificate is the one
+    // closed signature refusal, never a silent fallback to the root.
+    // -------------------------------------------------------------------------------------------
+
+    const GRANT_SUBKEY_SEED: [u8; 32] = [0x62; 32];
+
+    fn grant_subkey() -> SigningKey {
+        SigningKey::from_bytes(&GRANT_SUBKEY_SEED)
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// A grant of `tools` at `grant_epoch` signed by the subkey, with that subkey's certificate
+    /// issued by `certificate_root` at `issued_at_ms`.
+    fn subkey_signed_grant(
+        certificate_root: &SigningKey,
+        grant_epoch: u64,
+        issued_at_ms: u64,
+        expires_at_ms: u64,
+        mcp_tools: &[&str],
+    ) -> (GrantEnvelope, summrise_protocol::SubkeyCertificate) {
+        use ed25519_dalek::Signer as _;
+
+        let grant = Grant {
+            device_id: device_id(),
+            tools: mcp_tools.iter().map(|tool| (*tool).to_owned()).collect(),
+            expires_at_ms,
+            allow_destructive: false,
+            nonce: String::new(),
+            grant_epoch,
+        };
+        let signature =
+            grant_subkey().sign(summrise_core::grant::canonical_message(&grant).as_bytes());
+        let certificate = summrise_protocol::sign_subkey(
+            certificate_root,
+            grant_epoch,
+            &grant_subkey().verifying_key(),
+            issued_at_ms,
+        );
+        (
+            GrantEnvelope {
+                grant,
+                signature: hex_of(&signature.to_bytes()),
+            },
+            certificate,
+        )
+    }
+
+    fn admit_grant(frame: &RemoteFrame) -> Result<Admitted<'_>, GrantRefusal> {
+        admit(
+            frame,
+            &device_id(),
+            Some(&signing().verifying_key()),
+            now_ms(),
+            Transport::Console,
+            &NonceLog::new(),
+        )
+    }
+
+    #[test]
+    fn a_subkey_signed_grant_with_its_certificate_is_admitted() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 2));
+        let now = now_ms().max(0) as u64;
+        let (envelope, certificate) = subkey_signed_grant(
+            &signing(),
+            2,
+            now.saturating_sub(1_000),
+            now + 60_000,
+            &["state.get"],
+        );
+        let mut frame = remote_frame(call("state.get"), Some(envelope.clone()));
+        frame.subkey = Some(certificate);
+
+        match admit_grant(&frame) {
+            Ok(Admitted::Grant(admitted)) => {
+                assert_eq!(
+                    admitted.grant, envelope.grant,
+                    "the admitted document is the one the subkey signed"
+                );
+            }
+            other => panic!("a chained subkey grant is admitted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_broken_certificate_beside_a_grant_is_the_closed_signature_refusal() {
+        let now = now_ms().max(0) as u64;
+        let other_root = SigningKey::from_bytes(&[0x63; 32]);
+        let issued = now.saturating_sub(1_000);
+        // Each case is a certificate the device may not believe; the signed grant is intact.
+        let cases = [
+            ("signed by another root", {
+                let (envelope, certificate) =
+                    subkey_signed_grant(&other_root, 2, issued, now + 60_000, &["state.get"]);
+                (envelope, certificate)
+            }),
+            ("the certificate names another epoch", {
+                let (envelope, _) =
+                    subkey_signed_grant(&signing(), 2, issued, now + 60_000, &["state.get"]);
+                let certificate = summrise_protocol::sign_subkey(
+                    &signing(),
+                    3,
+                    &grant_subkey().verifying_key(),
+                    issued,
+                );
+                (envelope, certificate)
+            }),
+            ("an expired certificate", {
+                let (envelope, certificate) =
+                    subkey_signed_grant(&signing(), 2, 0, now + 60_000, &["state.get"]);
+                (envelope, certificate)
+            }),
+        ];
+        for (label, (envelope, certificate)) in cases {
+            let mut frame = remote_frame(call("state.get"), Some(envelope));
+            frame.subkey = Some(certificate);
+            assert_eq!(
+                admit_grant(&frame).err(),
+                Some(GrantRefusal::BadSignature),
+                "{label}: refused by the one closed code, never checked against the root"
+            );
+        }
+    }
+
+    #[test]
+    fn a_certificate_beside_a_legacy_grant_is_refused() {
+        let now = now_ms().max(0) as u64;
+        // The mint root-signs legacy epoch-0 grants and never subkey-signs one, so a certificate
+        // next to an epoch-0 grant is not a shape this system produces: refuse it, never fall back.
+        let (mut envelope, certificate) = subkey_signed_grant(
+            &signing(),
+            2,
+            now.saturating_sub(1_000),
+            now + 60_000,
+            &["state.get"],
+        );
+        envelope.grant.grant_epoch = 0;
+        let mut frame = remote_frame(call("state.get"), Some(envelope));
+        frame.subkey = Some(certificate);
+
+        assert_eq!(admit_grant(&frame).err(), Some(GrantRefusal::BadSignature));
+    }
+
+    #[test]
+    fn a_root_signed_grant_with_a_certificate_beside_it_is_refused() {
+        let now = now_ms().max(0) as u64;
+        // The console root-signed this one; a certificate on the frame claims a subkey signed it,
+        // so the signature is checked against the subkey and fails. The root key is not tried a
+        // second time: a frame that claims a chain is bound by it.
+        let grant = summrise_core::grant::Grant {
+            device_id: device_id(),
+            tools: vec!["state.get".to_owned()],
+            expires_at_ms: now + 60_000,
+            allow_destructive: false,
+            nonce: String::new(),
+            grant_epoch: 2,
+        };
+        let root_signed = signed_by(&signing(), grant);
+        let certificate = summrise_protocol::sign_subkey(
+            &signing(),
+            2,
+            &grant_subkey().verifying_key(),
+            now.saturating_sub(1_000),
+        );
+        let mut frame = remote_frame(call("state.get"), Some(root_signed));
+        frame.subkey = Some(certificate);
+
+        assert_eq!(admit_grant(&frame).err(), Some(GrantRefusal::BadSignature));
+    }
+
+    /// Everything after the signature is the pass it always was: a chained subkey changes the key
+    /// the bytes are checked with, never the device, the tool list or the expiry.
+    #[test]
+    fn a_chained_subkey_grant_keeps_the_scope_and_expiry_rules() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 2));
+        let now = now_ms().max(0) as u64;
+
+        // A live chained grant for `files.read` does not cover a call to another tool.
+        let (envelope, certificate) = subkey_signed_grant(
+            &signing(),
+            2,
+            now.saturating_sub(1_000),
+            now + 60_000,
+            &["files.read"],
+        );
+        let mut frame = remote_frame(call("state.get"), Some(envelope));
+        frame.subkey = Some(certificate);
+        assert_eq!(
+            admit_grant(&frame).err(),
+            Some(GrantRefusal::ToolNotCovered)
+        );
+
+        // An expired chained grant is refused as expired: the signature is not the whole admission.
+        // It must be past the expiry *and* the clock-skew allowance the door gives every grant.
+        let (envelope, certificate) = subkey_signed_grant(
+            &signing(),
+            2,
+            now.saturating_sub(1_000),
+            now.saturating_sub((CLOCK_SKEW_MS as u64).saturating_add(1_000)),
+            &["state.get"],
+        );
+        let mut frame = remote_frame(call("state.get"), Some(envelope));
+        frame.subkey = Some(certificate);
+        assert_eq!(admit_grant(&frame).err(), Some(GrantRefusal::Expired));
     }
 }

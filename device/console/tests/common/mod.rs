@@ -27,6 +27,7 @@ use summrise_console::AccessConfig;
 use summrise_console::Config;
 use summrise_console::Console;
 use summrise_console::OpsPolicy;
+use summrise_console::SubkeyConfig;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -35,6 +36,9 @@ use tower::ServiceExt;
 pub(crate) const OPERATOR_TOKEN: [u8; 32] = [0x11; 32];
 
 pub(crate) const GRANT_SEED: [u8; 32] = [0x22; 32];
+
+/// The epoch subkey the [`Fixture::with_subkey`] deployment mints with.
+pub(crate) const SUBKEY_SEED: [u8; 32] = [0x23; 32];
 
 /// The throwaway Access team the unit tests under `src/access.rs` already use: this file signs its
 /// own assertions with the same fixture key, so a page test meets the verifier the deployment runs.
@@ -169,6 +173,46 @@ impl Fixture {
         let reader = fixture.clock.clone();
         fixture.console = Console::load_with_clock(&config, move || reader.load(Ordering::Relaxed))
             .expect("the console reloads with the broker");
+        fixture.config = config;
+        fixture
+    }
+
+    /// A console whose deployment has an epoch subkey: the root signs the certificate for the
+    /// workspace epoch in force, and the console loads the subkey's key and certificate files.
+    ///
+    /// Epoch-bearing grants it mints are signed by the subkey and carry its certificate; the root
+    /// stays the chain anchor and still signs the legacy epoch-0 grants.
+    pub(crate) fn with_subkey(label: &str) -> Self {
+        let mut fixture = Self::new(label);
+        let stored: Value = serde_json::from_str(
+            &fs::read_to_string(fixture._dir.join("data").join("workspace.json"))
+                .expect("the workspace is persisted"),
+        )
+        .expect("valid workspace JSON");
+        let epoch = stored["grant_epoch"].as_u64().expect("an epoch");
+        let certificate = summrise_protocol::sign_subkey(
+            &SigningKey::from_bytes(&GRANT_SEED),
+            epoch,
+            &SigningKey::from_bytes(&SUBKEY_SEED).verifying_key(),
+            START_MS,
+        );
+        let key_file = fixture._dir.join("subkey.key");
+        write_key(&key_file, &SUBKEY_SEED);
+        let certificate_file = fixture._dir.join("subkey.json");
+        fs::write(
+            &certificate_file,
+            serde_json::to_vec(&certificate).expect("a certificate"),
+        )
+        .expect("the certificate is written");
+        let mut config = fixture.config.clone();
+        config.subkey = Some(SubkeyConfig {
+            key_file,
+            certificate_file,
+            min_epoch: 0,
+        });
+        let clock = fixture.clock.clone();
+        fixture.console = Console::load_with_clock(&config, move || clock.load(Ordering::Relaxed))
+            .expect("the console reloads with the subkey");
         fixture.config = config;
         fixture
     }
