@@ -7,7 +7,7 @@
 
 ## One sentence
 
-> **Summrise is the capability hub for AI on a real machine: one MCP endpoint with hands that work on
+> **Summrise is the capability hub for AI on a real machine: one MCP door with hands that work on
 > install, plugins when one is missing, and a console that shows every call and lets its owner take
 > the keyboard back.**
 
@@ -33,11 +33,12 @@ Capability ── declares ──▶ Tool ── called by ──▶ Call ──
      built-in (Rust) or plugin (MCP server)      on a Device, reached through Reachability
 ```
 
-The four nouns are kept; **Capability** is the object the hub organizes.
+The original four nouns are kept (Device, Session, Record, Reachability); **Capability** is the
+object the hub organizes.
 
 | noun | what it is | the failure when it is wrong |
 |---|---|---|
-| **Capability** | a named group of tools with one job: `terminal`, `files`, `browser`, `runs`, or a plugin's namespace | a catalogue nobody can explain, or a plugin that is a second product |
+| **Capability** | a named group of tools with one job: e.g. `terminal`, `files`, `screen`, `browser`, `runs`, `host`, or a plugin's namespace | a catalogue nobody can explain, or a plugin that is a second product |
 | **Device** | a real Windows machine: `summrise-launch` supervises `summrise-device` | an update that cannot be recalled, or a machine that cannot repair itself |
 | **Session** | the live object a stateful tool returns: a terminal, an SSH or serial link, a browser page, a run | "it said it ran it" with no evidence |
 | **Record** | the audit row every call leaves, and the token scope that allowed it | an action nobody can attribute, or a permission nobody can revoke |
@@ -55,9 +56,10 @@ Five promises, in the order an operator feels them. Each names the code that kee
 1. **Hands — the agent operates the real machine.** Terminal, SSH, serial, Chrome on the device's own
    network and profile, files under a declared root. Not a lookalike. *(device/device capabilities;
    the tool catalogue the device serves.)*
-2. **One door — the hub is extendable without a fork.** One MCP endpoint; the built-ins come first;
-   a missing capability is a plugin away, and its tools appear behind the same door, under the same
-   token, in the same record. *(the MCP surface; the plugin host; `plugins.*`.)*
+2. **One door — the hub is extendable without a fork.** One MCP door (a per-device path and a fleet
+   path); the built-ins come first; a missing capability is a plugin away, and its tools appear
+   behind the same door, under the same token, in the same record. *(the MCP surface; the plugin
+   host; `plugins.*`.)*
 3. **Record and brake — handing it over stays reversible.** Every call is an audit row; a token names
    its tools and whether destructive calls are allowed, and is revoked in one action. The operator
    opens the same machine's terminal or screen and takes the keyboard back; the workspace is the
@@ -77,13 +79,14 @@ The console is one hub per machine, not a control panel of features:
 
 **Overview · Machines · Activity · Access · Device**
 
-- **Overview** (the `#home` address) is the hub at a glance: the machine's running state, today's
-  record, the one action that connects a client. Before a machine is chosen it is the fleet.
+- **Overview** (the `#home` address) is the hub at a glance: the fleet's numbers and the selected
+  machine's live pulse, today's failures when there are any, recent activity, and the doors to
+  Access and Add a machine. Before a machine is chosen it is the fleet.
 - **Machines** is the fleet list, machine selection and **Add a machine**.
 - **Activity** is the record: every call, its sentence, its token, its device and its result, with the
   evidence behind the row.
-- **Access** is **Endpoint**, **Clients** and **Tokens**: how a client connects and what its
-  credentials may do.
+- **Access** is **Endpoint**, **Clients and tokens**, and the workspace access policy: how a client
+  connects, what its credentials may do, and who in this workspace may reach which machines.
 - **Device** is the operator's hands, and the machine's own answer: six tabs, **Terminal · Screen ·
   Files · Runs · Tools · Machine**, landing on Terminal. **Tools** is every tool the device
   advertises — built-in and plugin, grouped by capability — with the plugin list as a section of the
@@ -91,9 +94,10 @@ The console is one hub per machine, not a control panel of features:
 
 **Connect is a sheet, not a surface**: a verb with a focused job (endpoint, client config, tokens).
 The fifth destination is **Device**, and the **Machine** tab inside it is the selected machine's own
-page, not a second destination. The fleet is Home's zero state; Settings and About live in the
-account menu. A capability the AI reaches through MCP does not earn a permanent rail seat, and a
-sixth destination needs a deletion in the same change.
+page, not a second destination. The fleet is Home's zero state; the account menu holds the identity,
+the console version, Connect a client, Tokens, Copy console URL, Documentation and Sign out (Settings
+and About do not earn a destination). A capability the AI reaches through MCP does not earn a
+permanent rail seat, and a sixth destination needs a deletion in the same change.
 
 ## What the product is not
 
@@ -119,10 +123,10 @@ is a constraint on a change, not a mood.
 
 1. **The product is the subject.** A screen shows the machine, the capability or the call before it
    explains anything about itself. Chrome recedes.
-2. **One primary action, one accent.** The accent marks the action you want taken. If two things are
+2. **One primary action, one accent.** The accent marks the action you want taken. If two things
    carry the accent, one of them is wrong. Destructive actions are never the accent fill.
-3. **One type scale, one spacing rhythm.** Seven sizes, 13px body; space comes from a named scale, so
-   two screens built at different times still line up.
+3. **One type scale, one spacing rhythm.** The `--fs-*` scale, 14px body; space comes from a named
+   scale, so two screens built at different times still line up.
 4. **Progressive disclosure.** Fleet → hub → capability → tool → call. A first visit shows the
    machines; the catalogue appears once a machine is chosen; a tool's form appears when asked for.
    Disclosure starts from an answer, not a menu: at 1280×800 the first screen already holds the
@@ -183,8 +187,8 @@ The free path stays free, and no process listens on a non-loopback socket on a d
 - `docs/design/capability-hub-2026-11-02.md` — the plan of record: the IA, the screen specs, the
   plugin contract and the acceptance lines.
 - `docs/superpowers/plans/2026-11-02-capability-hub-v1.md` — the task map that implements it.
-- `landing/` — the public page; English in `index.html`, Chinese in `assets/lang-zh.js`, both checked
-  by `landing/check.mjs`.
+- `landing/` — the public page; English in `landing/public/index.html`, Chinese in the hashed
+  `landing/public/assets/lang-zh.<hash>.js`, both checked by `landing/check.mjs`.
 - `README.md`, `docs/QUICKSTART.md`, `docs/CONNECT-MCP.md`, `docs/PLUGINS.md` — how to install,
   connect and write a plugin.
 - `device/console-page/web/` — the React page; `device/console/` — the Rust console that embeds it.

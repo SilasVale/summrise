@@ -99,5 +99,5 @@ and exactly one destination/tab carries `aria-current` at a time — there is no
 rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail still
 labels the fifth destination **Machine**; the product statement calls it **Device**, and the label
 should read Device (code change pending). The gated Ops workspace (`opsStreamEnabled` in
-`device/console-page/web/src/App.tsx`) is an alternate tree with its own status bar; do not generalise it
-into the hub shell.
+`device/console-page/web/src/opsFlag.ts`, used by `App.tsx`) is an alternate tree with its own status
+bar; do not generalise it into the hub shell.
