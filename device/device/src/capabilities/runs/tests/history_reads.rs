@@ -1,6 +1,8 @@
 //! Reading the history back: the bounded tail, the UTF-8 row boundaries and the request limits.
 
+#[cfg(unix)]
 use super::history::read_capped;
+#[cfg(unix)]
 use super::*;
 
 #[cfg(unix)]
