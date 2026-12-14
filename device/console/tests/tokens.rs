@@ -996,6 +996,7 @@ async fn an_adopted_token_is_listed_without_any_workspace_id() {
     let config = Config {
         operator_token_file: operator,
         grant_key_file: grant,
+        subkey: None,
         data: data.clone(),
         bind: std::net::Ipv4Addr::LOCALHOST.into(),
         port: 0,

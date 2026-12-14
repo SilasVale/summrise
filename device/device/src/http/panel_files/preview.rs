@@ -1,8 +1,7 @@
-//! The Files pane's preview (`GET /api/panel/files/preview`): a read-only, byte-bounded
-//! UTF-8 view of one workspace file, behind the listing's loopback and panel-token gate.
+//! `GET /api/panel/files/preview`: the bounded UTF-8 view of one workspace file.
 //!
-//! `PREVIEW_MAX_BYTES` is `pub(super)`: the diff slice reads through the same bound when it
-//! falls back from a full read to the preview window.
+//! The gate and query are the listing's; the answer is the first-bytes window
+//! [`PREVIEW_MAX_BYTES`] names, truncated honestly rather than refused.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -14,13 +13,11 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::capabilities::files;
-
-use super::super::{error_response, page_api_binding, AppState};
-use super::listing::{files_relative_path, panel_files_query};
+use crate::http::{error_response, page_api_binding, AppState};
 
 /// The largest first-bytes window the panel preview will read. A longer file is shown truncated,
 /// never refused: the caller sees `truncated: true` and knows it is not looking at the whole file.
-pub(super) const PREVIEW_MAX_BYTES: usize = 64 * 1024;
+pub(crate) const PREVIEW_MAX_BYTES: usize = 64 * 1024;
 
 /// `GET /api/panel/files/preview?path=<relative file>`: a bounded UTF-8 view of one workspace file.
 ///
@@ -31,7 +28,7 @@ pub(super) const PREVIEW_MAX_BYTES: usize = 64 * 1024;
 /// The gate and query are the listing's: loopback peer, this boot's token, and `path` as the only
 /// parameter. A `root` selector is refused rather than ignored, so no request can even look like it
 /// picks a second root. A malformed query is this API's own 400, not the extractor's plain text.
-pub(in crate::http) async fn panel_files_preview_api(
+pub(crate) async fn panel_files_preview_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -47,7 +44,7 @@ pub(in crate::http) async fn panel_files_preview_api(
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
-    let path = match panel_files_query(raw.as_deref()) {
+    let path = match super::listing::panel_files_query(raw.as_deref()) {
         Ok(path) => path,
         Err(()) => {
             return error_response(
@@ -68,7 +65,7 @@ pub(in crate::http) async fn panel_files_preview_api(
     match files::read_preview(&app.files_root, Path::new(&path), PREVIEW_MAX_BYTES) {
         Ok(preview) => Json(FilePreview {
             root: "workspace",
-            path: files_relative_path(Path::new(&path)),
+            path: super::listing::files_relative_path(Path::new(&path)),
             encoding: "utf8",
             bytes: preview.bytes,
             truncated: preview.truncated,
@@ -147,58 +144,14 @@ fn panel_files_preview_refusal(error: files::FilesError) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::*;
+    use super::super::test_support::{assert_no_host_path, FilesApiFixture};
     use super::*;
 
     use std::fs;
 
-    use axum::body::Body;
-    use axum::http::Request;
     use serde_json::{json, Value};
 
-    use crate::http::panel_files::listing::tests::panel_files_api::{
-        assert_no_host_path, FilesApiFixture,
-    };
-    use crate::http::tests::{send, send_raw};
-
-    /// The preview route shares the panel gate and the one-parameter query, but serves bytes.
-    impl FilesApiFixture {
-        fn preview_request(&self, query: &str, token: Option<&str>, remote: bool) -> Request<Body> {
-            let mut request = Request::builder()
-                .method("GET")
-                .uri(format!("/api/panel/files/preview{query}"));
-            if let Some(token) = token {
-                request = request.header(PANEL_TOKEN_HEADER, token);
-            }
-            let mut request = request
-                .body(Body::empty())
-                .expect("the preview request builds");
-            if remote {
-                request
-                    .extensions_mut()
-                    .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
-                request
-            } else {
-                loopback(request)
-            }
-        }
-
-        async fn preview_get(&self, query: &str) -> (StatusCode, Value) {
-            send(
-                self.app.clone(),
-                self.preview_request(query, Some(&self.token), false),
-            )
-            .await
-        }
-
-        async fn preview_get_raw(&self, query: &str) -> (StatusCode, String) {
-            send_raw(
-                self.app.clone(),
-                self.preview_request(query, Some(&self.token), false),
-            )
-            .await
-        }
-    }
+    use crate::http::tests::send;
 
     /// The preview's own fixed refusal sentences; the capability's words never reach the wire.
     const PREVIEW_REFUSAL_SENTENCES: [&str; 7] = [
@@ -411,12 +364,5 @@ mod tests {
             "the escaping target is never named: {body}"
         );
         assert_no_host_path(&body, &fixture.root);
-    }
-
-    fn loopback(mut request: Request<Body>) -> Request<Body> {
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
-        request
     }
 }

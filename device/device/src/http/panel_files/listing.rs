@@ -1,12 +1,7 @@
-//! The Files pane's directory listing (`GET /api/panel/files`), plus the strict query and
-//! path helpers the preview and diff reads share.
+//! `GET /api/panel/files`: the workspace listing door of the panel files API.
 //!
-//! One workspace root, relative paths only; the answer carries names, kinds and lengths, never
-//! bytes or a host path. `panel_files_api` is `pub(in crate::http)` for the router assembly
-//! in `http.rs` (through the `panel_files` aggregator's `pub(super)` re-export, which cannot
-//! widen past the item); the shared helpers are `pub(super)` for the sibling slices, except
-//! `panel_files_decode`, which `panel_ops_query` in the parent also uses and which is
-//! therefore `pub(in crate::http)` too.
+//! The shared query parsing ([`panel_files_query`], [`panel_files_decode`]) lives here:
+//! the preview and diff doors reuse the same strict reading of the raw query.
 
 use std::net::SocketAddr;
 use std::path::{Component, Path};
@@ -18,8 +13,7 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::capabilities::files;
-
-use super::super::{error_response, page_api_binding, AppState};
+use crate::http::{error_response, page_api_binding, AppState};
 
 /// `GET /api/panel/files?path=<relative path>`: the Files pane's read-only directory listing.
 ///
@@ -31,7 +25,7 @@ use super::super::{error_response, page_api_binding, AppState};
 ///
 /// Loopback and this boot's panel token, like the other panel reads. A query this API cannot parse
 /// is its own 400 with the panel's error shape, not the extractor's plain-text rejection.
-pub(in crate::http) async fn panel_files_api(
+pub(crate) async fn panel_files_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -86,7 +80,7 @@ pub(in crate::http) async fn panel_files_api(
 /// A missing parameter is the root. Anything else — another parameter name (the MCP capability's
 /// `root` selector, for one), a duplicate `path`, a malformed `%` escape or a percent-encoded byte
 /// sequence that is not UTF-8 — is a bad request, never a silently lossy name.
-pub(super) fn panel_files_query(raw: Option<&str>) -> Result<String, ()> {
+pub(crate) fn panel_files_query(raw: Option<&str>) -> Result<String, ()> {
     let Some(raw) = raw else {
         return Ok(String::new());
     };
@@ -102,7 +96,7 @@ pub(super) fn panel_files_query(raw: Option<&str>) -> Result<String, ()> {
 }
 
 /// Percent-decode one query component as strict UTF-8, with `+` read as a space (form encoding).
-pub(in crate::http) fn panel_files_decode(component: &str) -> Result<String, ()> {
+pub(crate) fn panel_files_decode(component: &str) -> Result<String, ()> {
     let bytes = component.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -173,7 +167,7 @@ fn files_kind(kind: files::Kind) -> &'static str {
 
 /// The echo path, normalized: only normal components survive [`files::list`]'s validation, and the
 /// separators are `/` on every host so the panel reads one spelling.
-pub(super) fn files_relative_path(path: &Path) -> String {
+pub(crate) fn files_relative_path(path: &Path) -> String {
     path.components()
         .filter_map(|component| match component {
             Component::Normal(part) => part.to_str(),
@@ -236,8 +230,11 @@ fn panel_files_refusal(error: files::FilesError) -> Response {
 }
 
 #[cfg(test)]
-pub(in crate::http::panel_files) mod tests {
-    use super::super::super::*;
+mod tests {
+    use super::super::test_support::{
+        assert_no_host_path, loopback, FilesApiFixture, REFUSAL_SENTENCES,
+    };
+    use super::*;
 
     use std::fs;
 
@@ -245,400 +242,293 @@ pub(in crate::http::panel_files) mod tests {
     use axum::http::Request;
     use serde_json::{json, Value};
 
-    use crate::http::tests::{fixture, get, panel_meta, send, send_raw, Fixture};
+    use crate::capabilities;
+    use crate::http::tests::{fixture, get, panel_meta, send, send_raw};
+    use crate::http::PANEL_TOKEN_HEADER;
 
-    pub(in crate::http::panel_files) mod panel_files_api {
-        use super::*;
+    #[tokio::test]
+    async fn panel_files_api_requires_panel_token_and_loopback_peer() {
+        let fixture = FilesApiFixture::new("panel-files-auth").await;
+        let wrong = "0".repeat(64);
 
-        /// One fixture per test: the app, this boot's panel token, and the workspace the listing is
-        /// sandboxed to. Requests are `GET /api/panel/files` with the token in the panel header.
-        pub(in crate::http::panel_files) struct FilesApiFixture {
-            pub(in crate::http::panel_files) app: Router,
-            pub(in crate::http::panel_files) token: String,
-            pub(in crate::http::panel_files) root: PathBuf,
-            pub(in crate::http::panel_files) _fixture: Fixture,
-        }
-
-        impl FilesApiFixture {
-            pub(in crate::http::panel_files) async fn new(label: &str) -> Self {
-                let fixture = fixture(label, None);
-                fixture.store.save(&fixture.store.initial()).unwrap();
-                let root = fixture.config.files_root.clone();
-                fs::write(root.join("bravo.txt"), b"second").expect("the second file fixture");
-                fs::write(root.join("alpha.txt"), b"first").expect("the first file fixture");
-                fs::create_dir(root.join("sub")).expect("the subdirectory fixture");
-                fs::write(root.join("sub").join("inner.txt"), b"inner")
-                    .expect("the nested file fixture");
-                let app = fixture.app();
-                let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
-                assert_eq!(status, StatusCode::OK, "{html}");
-                let token = panel_meta(&html).expect("the panel supplies its boot token");
-                Self {
-                    app,
-                    token,
-                    root,
-                    _fixture: fixture,
-                }
-            }
-
-            /// The request the panel's script would send: loopback, this boot's token in the panel
-            /// header, and a raw query already carrying its leading `?` (or empty).
-            fn request(&self, query: &str, token: Option<&str>, remote: bool) -> Request<Body> {
-                let mut request = Request::builder()
-                    .method("GET")
-                    .uri(format!("/api/panel/files{query}"));
-                if let Some(token) = token {
-                    request = request.header(PANEL_TOKEN_HEADER, token);
-                }
-                let mut request = request
-                    .body(Body::empty())
-                    .expect("the files request builds");
-                if remote {
-                    request
-                        .extensions_mut()
-                        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
-                    request
-                } else {
-                    loopback(request)
-                }
-            }
-
-            async fn get(&self, query: &str) -> (StatusCode, Value) {
-                send(
-                    self.app.clone(),
-                    self.request(query, Some(&self.token), false),
-                )
-                .await
-            }
-
-            async fn get_raw(&self, query: &str) -> (StatusCode, String) {
-                send_raw(
-                    self.app.clone(),
-                    self.request(query, Some(&self.token), false),
-                )
-                .await
-            }
-        }
-
-        fn loopback(mut request: Request<Body>) -> Request<Body> {
-            request
-                .extensions_mut()
-                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
-            request
-        }
-
-        /// The panel names the workspace by its literal label; no response may carry a host path.
-        pub(in crate::http::panel_files) fn assert_no_host_path(body: &str, root: &Path) {
-            let root_text = root.to_str().expect("the fixture root is UTF-8");
-            assert!(
-                !body.contains(root_text),
-                "the body carries the absolute root: {body}"
-            );
-            let host = root
-                .parent()
-                .and_then(Path::to_str)
-                .expect("the fixture directory is UTF-8");
-            assert!(
-                !body.contains(host),
-                "the body carries the host directory: {body}"
-            );
-        }
-
-        /// The refusal sentences are this API's own fixed vocabulary: the capability's sentence can
-        /// name what the filesystem said, so it never reaches the wire.
-        const REFUSAL_SENTENCES: [&str; 5] = [
-            "the path must stay inside the workspace",
-            "the request named an unknown or malformed parameter",
-            "the workspace has no such directory",
-            "the path is not a directory",
-            "the directory has too many entries to list",
-        ];
-
-        #[tokio::test]
-        async fn panel_files_api_requires_panel_token_and_loopback_peer() {
-            let fixture = FilesApiFixture::new("panel-files-auth").await;
-            let wrong = "0".repeat(64);
-
-            for token in [None, Some(wrong.as_str())] {
-                let (status, value) =
-                    send(fixture.app.clone(), fixture.request("", token, false)).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-                assert_eq!(value, json!({ "error": "unauthorized" }));
-            }
-
-            let (status, value) = send(
-                fixture.app.clone(),
-                fixture.request("", Some(&fixture.token), true),
-            )
-            .await;
+        for token in [None, Some(wrong.as_str())] {
+            let (status, value) =
+                send(fixture.app.clone(), fixture.request("", token, false)).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-            assert_eq!(value, json!({ "error": "loopback_only" }));
+            assert_eq!(value, json!({ "error": "unauthorized" }));
         }
 
-        #[tokio::test]
-        async fn panel_files_api_lists_the_root_sorted_without_absolute_paths() {
-            let fixture = FilesApiFixture::new("panel-files-root").await;
-            let (status, body) = fixture.get_raw("").await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            let value: Value = serde_json::from_str(&body).expect("the listing is JSON");
+        let (status, value) = send(
+            fixture.app.clone(),
+            fixture.request("", Some(&fixture.token), true),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+        assert_eq!(value, json!({ "error": "loopback_only" }));
+    }
 
-            assert_eq!(value["root"], "workspace");
-            assert_eq!(value["path"], "", "the empty path lists the root itself");
-            assert_eq!(value["truncated"], false);
+    #[tokio::test]
+    async fn panel_files_api_lists_the_root_sorted_without_absolute_paths() {
+        let fixture = FilesApiFixture::new("panel-files-root").await;
+        let (status, body) = fixture.get_raw("").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let value: Value = serde_json::from_str(&body).expect("the listing is JSON");
 
-            let entries = value["entries"].as_array().expect("the entries array");
-            let facts: Vec<(&str, &str, u64)> = entries
-                .iter()
-                .map(|entry| {
-                    (
-                        entry["name"].as_str().expect("a name"),
-                        entry["kind"].as_str().expect("a kind"),
-                        entry["len"].as_u64().expect("a length"),
-                    )
-                })
-                .collect();
-            assert_eq!(
-                facts,
-                vec![
-                    ("alpha.txt", "file", 5),
-                    ("bravo.txt", "file", 6),
-                    ("sub", "directory", 0),
-                ],
-                "the capability sorts by name and kinds are the wire words: {value}"
-            );
-            assert_no_host_path(&body, &fixture.root);
-            assert!(
-                !body.contains('\u{FFFD}'),
-                "no replacement character stands in for a name: {body}"
-            );
-            assert!(
-                !body.contains("\"content\""),
-                "the listing carries no file bytes: {body}"
-            );
-        }
+        assert_eq!(value["root"], "workspace");
+        assert_eq!(value["path"], "", "the empty path lists the root itself");
+        assert_eq!(value["truncated"], false);
 
-        #[tokio::test]
-        async fn panel_files_api_lists_a_subdirectory_and_echoes_a_normalised_path() {
-            let fixture = FilesApiFixture::new("panel-files-sub").await;
-
-            let (status, value) = fixture.get("?path=sub").await;
-            assert_eq!(status, StatusCode::OK, "{value}");
-            assert_eq!(value["path"], "sub");
-            let entries = value["entries"].as_array().expect("the entries array");
-            assert_eq!(entries.len(), 1, "{value}");
-            assert_eq!(entries[0]["name"], "inner.txt");
-            assert_eq!(entries[0]["kind"], "file");
-            assert_eq!(entries[0]["len"], 5);
-
-            let (status, value) = fixture.get("?path=./sub/").await;
-            assert_eq!(status, StatusCode::OK, "{value}");
-            assert_eq!(
-                value["path"], "sub",
-                "the echo is normalised, not echoed raw"
-            );
-            assert_eq!(value["entries"][0]["name"], "inner.txt");
-        }
-
-        #[tokio::test]
-        async fn panel_files_api_refuses_bad_paths_without_host_detail() {
-            let fixture = FilesApiFixture::new("panel-files-refusals").await;
-
-            for (query, expected_status, expected_code) in [
-                ("?path=..", StatusCode::BAD_REQUEST, "bad_path"),
-                ("?path=/etc", StatusCode::BAD_REQUEST, "bad_path"),
-                ("?path=a/../../etc", StatusCode::BAD_REQUEST, "bad_path"),
-                ("?path=..%2Fetc", StatusCode::BAD_REQUEST, "bad_path"),
-                ("?path=a%00b", StatusCode::BAD_REQUEST, "bad_path"),
-                ("?path=a%FFb", StatusCode::BAD_REQUEST, "bad_query"),
-                ("?path=%", StatusCode::BAD_REQUEST, "bad_query"),
-                ("?path=%0", StatusCode::BAD_REQUEST, "bad_query"),
-                ("?path=%GG", StatusCode::BAD_REQUEST, "bad_query"),
-                ("?path=sub&path=sub", StatusCode::BAD_REQUEST, "bad_query"),
-                ("?path=sub&limit=1", StatusCode::BAD_REQUEST, "bad_query"),
-                ("?root=shared", StatusCode::BAD_REQUEST, "bad_query"),
-                ("?path=missing", StatusCode::NOT_FOUND, "not_found"),
+        let entries = value["entries"].as_array().expect("the entries array");
+        let facts: Vec<(&str, &str, u64)> = entries
+            .iter()
+            .map(|entry| {
                 (
-                    "?path=alpha.txt",
-                    StatusCode::BAD_REQUEST,
-                    "not_a_directory",
-                ),
-            ] {
-                let (status, body) = fixture.get_raw(query).await;
-                assert_eq!(status, expected_status, "{query}: {body}");
-                let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
-                assert_eq!(value["error"], expected_code, "{query}: {value}");
-                assert_no_host_path(&body, &fixture.root);
-                let detail = value["detail"].as_str().expect("a fixed sentence");
-                assert!(
-                    REFUSAL_SENTENCES.contains(&detail),
-                    "{query}: the capability's own message never reaches the wire: {detail}"
-                );
-                let mut keys: Vec<&str> = value
-                    .as_object()
-                    .expect("a refusal object")
-                    .keys()
-                    .map(String::as_str)
-                    .collect();
-                keys.sort_unstable();
-                assert_eq!(
-                    keys,
-                    ["detail", "error"],
-                    "{query}: the refusal shape is exact: {value}"
-                );
-            }
-        }
+                    entry["name"].as_str().expect("a name"),
+                    entry["kind"].as_str().expect("a kind"),
+                    entry["len"].as_u64().expect("a length"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            facts,
+            vec![
+                ("alpha.txt", "file", 5),
+                ("bravo.txt", "file", 6),
+                ("sub", "directory", 0),
+            ],
+            "the capability sorts by name and kinds are the wire words: {value}"
+        );
+        assert_no_host_path(&body, &fixture.root);
+        assert!(
+            !body.contains('\u{FFFD}'),
+            "no replacement character stands in for a name: {body}"
+        );
+        assert!(
+            !body.contains("\"content\""),
+            "the listing carries no file bytes: {body}"
+        );
+    }
 
-        #[cfg(unix)]
-        #[tokio::test]
-        async fn panel_files_api_refuses_an_escaping_symlink_and_a_non_utf8_name() {
-            use std::ffi::OsStr;
-            use std::os::unix::ffi::OsStrExt;
-            use std::os::unix::fs::symlink;
+    #[tokio::test]
+    async fn panel_files_api_lists_a_subdirectory_and_echoes_a_normalised_path() {
+        let fixture = FilesApiFixture::new("panel-files-sub").await;
 
-            let fixture = FilesApiFixture::new("panel-files-hostile").await;
-            let outside = fixture._fixture._dir.join("outside");
-            fs::create_dir_all(&outside).expect("the outside directory fixture");
-            fs::write(outside.join("secret.txt"), b"do not list").expect("the outside secret");
-            symlink(&outside, fixture.root.join("escape")).expect("the escaping symlink");
-            fs::create_dir(fixture.root.join("odd")).expect("the odd-name directory");
-            fs::write(
-                fixture
-                    .root
-                    .join("odd")
-                    .join(OsStr::from_bytes(b"bad\xffname")),
-                b"x",
-            )
-            .expect("the non-UTF-8 name fixture");
+        let (status, value) = fixture.get("?path=sub").await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["path"], "sub");
+        let entries = value["entries"].as_array().expect("the entries array");
+        assert_eq!(entries.len(), 1, "{value}");
+        assert_eq!(entries[0]["name"], "inner.txt");
+        assert_eq!(entries[0]["kind"], "file");
+        assert_eq!(entries[0]["len"], 5);
 
-            // A symlink is listed at its parent as itself; its target is never named or followed.
-            let (status, value) = fixture.get("").await;
-            assert_eq!(status, StatusCode::OK, "{value}");
-            let escape = value["entries"]
-                .as_array()
-                .expect("the entries array")
-                .iter()
-                .find(|entry| entry["name"] == "escape")
-                .expect("the symlink is listed by its own name");
-            assert_eq!(escape["kind"], "other");
-            assert_eq!(escape["len"], 0);
+        let (status, value) = fixture.get("?path=./sub/").await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(
+            value["path"], "sub",
+            "the echo is normalised, not echoed raw"
+        );
+        assert_eq!(value["entries"][0]["name"], "inner.txt");
+    }
 
-            let (status, body) = fixture.get_raw("?path=escape").await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    #[tokio::test]
+    async fn panel_files_api_refuses_bad_paths_without_host_detail() {
+        let fixture = FilesApiFixture::new("panel-files-refusals").await;
+
+        for (query, expected_status, expected_code) in [
+            ("?path=..", StatusCode::BAD_REQUEST, "bad_path"),
+            ("?path=/etc", StatusCode::BAD_REQUEST, "bad_path"),
+            ("?path=a/../../etc", StatusCode::BAD_REQUEST, "bad_path"),
+            ("?path=..%2Fetc", StatusCode::BAD_REQUEST, "bad_path"),
+            ("?path=a%00b", StatusCode::BAD_REQUEST, "bad_path"),
+            ("?path=a%FFb", StatusCode::BAD_REQUEST, "bad_query"),
+            ("?path=%", StatusCode::BAD_REQUEST, "bad_query"),
+            ("?path=%0", StatusCode::BAD_REQUEST, "bad_query"),
+            ("?path=%GG", StatusCode::BAD_REQUEST, "bad_query"),
+            ("?path=sub&path=sub", StatusCode::BAD_REQUEST, "bad_query"),
+            ("?path=sub&limit=1", StatusCode::BAD_REQUEST, "bad_query"),
+            ("?root=shared", StatusCode::BAD_REQUEST, "bad_query"),
+            ("?path=missing", StatusCode::NOT_FOUND, "not_found"),
+            (
+                "?path=alpha.txt",
+                StatusCode::BAD_REQUEST,
+                "not_a_directory",
+            ),
+        ] {
+            let (status, body) = fixture.get_raw(query).await;
+            assert_eq!(status, expected_status, "{query}: {body}");
             let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
-            assert_eq!(value["error"], "bad_path");
+            assert_eq!(value["error"], expected_code, "{query}: {value}");
+            assert_no_host_path(&body, &fixture.root);
+            let detail = value["detail"].as_str().expect("a fixed sentence");
             assert!(
-                !body.contains("secret") && !body.contains("outside"),
-                "an escaping target is never named: {body}"
+                REFUSAL_SENTENCES.contains(&detail),
+                "{query}: the capability's own message never reaches the wire: {detail}"
             );
-
-            let (status, body) = fixture.get_raw("?path=odd").await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-            let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
-            assert_eq!(value["error"], "invalid_name");
-            assert!(
-                !body.contains("bad"),
-                "a name that is not UTF-8 is never echoed: {body}"
-            );
-        }
-
-        #[tokio::test]
-        async fn panel_files_api_refuses_a_directory_over_the_cap_instead_of_truncating() {
-            let fixture = FilesApiFixture::new("panel-files-cap").await;
-            let many = fixture.root.join("many");
-            fs::create_dir(&many).expect("the oversized directory fixture");
-            for index in 0..=capabilities::files::MAX_LIST_ENTRIES {
-                fs::write(many.join(format!("entry-{index:05}.txt")), b"")
-                    .expect("an entry fixture");
-            }
-
-            let (status, body) = fixture.get_raw("?path=many").await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-            let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
-            assert_eq!(value["error"], "too_many_entries");
-            assert!(
-                value.get("entries").is_none(),
-                "a refused listing carries no prefix: {value}"
-            );
-            assert!(
-                !body.contains("entry-"),
-                "no partial listing leaks out: {body}"
-            );
-        }
-
-        #[tokio::test]
-        async fn panel_files_api_answer_is_bounded_and_has_no_read_or_write_fields() {
-            let fixture = FilesApiFixture::new("panel-files-bounded").await;
-            let (status, value) = fixture.get("").await;
-            assert_eq!(status, StatusCode::OK, "{value}");
-
-            let object = value.as_object().expect("the answer is an object");
-            let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+            let mut keys: Vec<&str> = value
+                .as_object()
+                .expect("a refusal object")
+                .keys()
+                .map(String::as_str)
+                .collect();
             keys.sort_unstable();
-            assert_eq!(keys, ["entries", "path", "root", "truncated"]);
-
-            let entries = value["entries"].as_array().expect("the entries array");
-            assert!(entries.len() <= capabilities::files::MAX_LIST_ENTRIES);
-            for entry in entries {
-                let mut keys: Vec<&str> = entry
-                    .as_object()
-                    .expect("an entry is an object")
-                    .keys()
-                    .map(String::as_str)
-                    .collect();
-                keys.sort_unstable();
-                assert_eq!(
-                    keys,
-                    ["kind", "len", "name"],
-                    "an entry carries no bytes, path or target: {entry}"
-                );
-            }
-        }
-
-        #[tokio::test]
-        async fn panel_files_api_never_lists_or_names_the_shared_root() {
-            let mut fixture = fixture("panel-files-shared", None);
-            fixture.store.save(&fixture.store.initial()).unwrap();
-            let shared = fixture._dir.join("shared");
-            fs::create_dir_all(&shared).expect("the shared root fixture");
-            fs::write(shared.join("operator-secret.txt"), b"shared bytes")
-                .expect("the shared secret fixture");
-            fixture.config.files_shared_root = Some(shared.clone());
-            fs::write(fixture.config.files_root.join("workspace.txt"), b"here")
-                .expect("the workspace fixture");
-
-            let app = fixture.app();
-            let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
-            assert_eq!(status, StatusCode::OK, "{html}");
-            let token = panel_meta(&html).expect("the panel supplies its boot token");
-            let request = |query: &str| {
-                let request = Request::builder()
-                    .method("GET")
-                    .uri(format!("/api/panel/files{query}"))
-                    .header(PANEL_TOKEN_HEADER, &token)
-                    .body(Body::empty())
-                    .expect("the files request builds");
-                loopback(request)
-            };
-
-            let (status, body) = send_raw(app.clone(), request("")).await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert!(
-                !body.contains("operator-secret") && !body.contains("shared bytes"),
-                "the shared root is neither listed nor read: {body}"
-            );
-            assert_no_host_path(&body, &fixture.config.files_root);
-            assert!(
-                !body.contains(shared.to_str().expect("the shared root is UTF-8")),
-                "the shared root path is never named: {body}"
-            );
-
-            let (status, body) = send_raw(app, request("?root=shared")).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-            let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
             assert_eq!(
-                value["error"], "bad_query",
-                "a root selector is not a parameter this API accepts"
+                keys,
+                ["detail", "error"],
+                "{query}: the refusal shape is exact: {value}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn panel_files_api_refuses_an_escaping_symlink_and_a_non_utf8_name() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+
+        let fixture = FilesApiFixture::new("panel-files-hostile").await;
+        let outside = fixture._fixture._dir.join("outside");
+        fs::create_dir_all(&outside).expect("the outside directory fixture");
+        fs::write(outside.join("secret.txt"), b"do not list").expect("the outside secret");
+        symlink(&outside, fixture.root.join("escape")).expect("the escaping symlink");
+        fs::create_dir(fixture.root.join("odd")).expect("the odd-name directory");
+        fs::write(
+            fixture
+                .root
+                .join("odd")
+                .join(OsStr::from_bytes(b"bad\xffname")),
+            b"x",
+        )
+        .expect("the non-UTF-8 name fixture");
+
+        // A symlink is listed at its parent as itself; its target is never named or followed.
+        let (status, value) = fixture.get("").await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let escape = value["entries"]
+            .as_array()
+            .expect("the entries array")
+            .iter()
+            .find(|entry| entry["name"] == "escape")
+            .expect("the symlink is listed by its own name");
+        assert_eq!(escape["kind"], "other");
+        assert_eq!(escape["len"], 0);
+
+        let (status, body) = fixture.get_raw("?path=escape").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+        assert_eq!(value["error"], "bad_path");
+        assert!(
+            !body.contains("secret") && !body.contains("outside"),
+            "an escaping target is never named: {body}"
+        );
+
+        let (status, body) = fixture.get_raw("?path=odd").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+        assert_eq!(value["error"], "invalid_name");
+        assert!(
+            !body.contains("bad"),
+            "a name that is not UTF-8 is never echoed: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn panel_files_api_refuses_a_directory_over_the_cap_instead_of_truncating() {
+        let fixture = FilesApiFixture::new("panel-files-cap").await;
+        let many = fixture.root.join("many");
+        fs::create_dir(&many).expect("the oversized directory fixture");
+        for index in 0..=capabilities::files::MAX_LIST_ENTRIES {
+            fs::write(many.join(format!("entry-{index:05}.txt")), b"").expect("an entry fixture");
+        }
+
+        let (status, body) = fixture.get_raw("?path=many").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+        assert_eq!(value["error"], "too_many_entries");
+        assert!(
+            value.get("entries").is_none(),
+            "a refused listing carries no prefix: {value}"
+        );
+        assert!(
+            !body.contains("entry-"),
+            "no partial listing leaks out: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn panel_files_api_answer_is_bounded_and_has_no_read_or_write_fields() {
+        let fixture = FilesApiFixture::new("panel-files-bounded").await;
+        let (status, value) = fixture.get("").await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+
+        let object = value.as_object().expect("the answer is an object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["entries", "path", "root", "truncated"]);
+
+        let entries = value["entries"].as_array().expect("the entries array");
+        assert!(entries.len() <= capabilities::files::MAX_LIST_ENTRIES);
+        for entry in entries {
+            let mut keys: Vec<&str> = entry
+                .as_object()
+                .expect("an entry is an object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["kind", "len", "name"],
+                "an entry carries no bytes, path or target: {entry}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn panel_files_api_never_lists_or_names_the_shared_root() {
+        let mut fixture = fixture("panel-files-shared", None);
+        fixture.store.save(&fixture.store.initial()).unwrap();
+        let shared = fixture._dir.join("shared");
+        fs::create_dir_all(&shared).expect("the shared root fixture");
+        fs::write(shared.join("operator-secret.txt"), b"shared bytes")
+            .expect("the shared secret fixture");
+        fixture.config.files_shared_root = Some(shared.clone());
+        fs::write(fixture.config.files_root.join("workspace.txt"), b"here")
+            .expect("the workspace fixture");
+
+        let app = fixture.app();
+        let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        let token = panel_meta(&html).expect("the panel supplies its boot token");
+        let request = |query: &str| {
+            let request = Request::builder()
+                .method("GET")
+                .uri(format!("/api/panel/files{query}"))
+                .header(PANEL_TOKEN_HEADER, &token)
+                .body(Body::empty())
+                .expect("the files request builds");
+            loopback(request)
+        };
+
+        let (status, body) = send_raw(app.clone(), request("")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            !body.contains("operator-secret") && !body.contains("shared bytes"),
+            "the shared root is neither listed nor read: {body}"
+        );
+        assert_no_host_path(&body, &fixture.config.files_root);
+        assert!(
+            !body.contains(shared.to_str().expect("the shared root is UTF-8")),
+            "the shared root path is never named: {body}"
+        );
+
+        let (status, body) = send_raw(app, request("?root=shared")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+        assert_eq!(
+            value["error"], "bad_query",
+            "a root selector is not a parameter this API accepts"
+        );
     }
 }
