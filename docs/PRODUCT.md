@@ -87,6 +87,10 @@ The console is one hub per machine, not a control panel of features:
   **Tools** · Machine. **Tools** is every tool the device advertises — built-in and plugin, grouped by
   capability — with the plugin list as a section of the same answer.
 
+Overview and Memory are not Device tabs: Overview is Home's question (and the Machine tab's live
+facts), Memory is a capability Tools owns as its `#tools-memory` section. Their old addresses
+(`#device/overview`, `#device/memory`) still resolve to the destination that answers them.
+
 **Connect is a sheet, not a surface**: a verb with a focused job (endpoint, client config, tokens).
 The fleet is Home's zero state; Settings and About live in the account menu. A capability the AI
 reaches through MCP does not earn a permanent rail seat, and a sixth destination needs a deletion in
@@ -137,6 +141,9 @@ is a constraint on a change, not a mood.
     `scripts/layout-gate.mjs`, and the console page is compared at 360/390/800/1280 in light and
     dark by `device/console-page/web/scripts/screenshot.mjs`. A change that moves a page nobody meant to
     touch is a finding.
+12. **One destination, one question.** If a sentence cannot state a destination's task, it is a
+    section of another destination, not a destination. The number of tabs is a consequence of
+    this rule, not a target.
 
 ## How we know it works
 

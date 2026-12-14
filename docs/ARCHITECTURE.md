@@ -211,10 +211,9 @@ The destination is the fragment. A reload keeps it, and the selected machine is 
 
 ```
 #home                      #machines                  #activity
-#access                    #device/overview           #device/terminal
-#device/screen             #device/files              #device/runs
-#device/tools              #device/tools/<tool>       #device/memory
-#device/machine            #run/<device-id>/<run-id>
+#access                    #device/terminal           #device/screen
+#device/files              #device/runs               #device/tools
+#device/tools/<tool>       #device/machine            #run/<device-id>/<run-id>
 ```
 
 `#home` remains the address for **Overview**. The previous shell's fragments keep working as aliases:
@@ -222,6 +221,11 @@ The destination is the fragment. A reload keeps it, and the selected machine is 
 destination; `#devices` opens Overview. `#capabilities`, `#capabilities/<tool>` and `#plugins` open
 **Device → Tools** when a machine is selected, or Overview when none is selected. There is one
 navigation; the old names are bookmarks, not a second rail.
+
+`#device/overview` and `#device/memory` are retired tab names and stay readable as bookmarks: the
+first lands on **Device → Machine**, the second on **Device → Tools** (the memory section is
+`#tools-memory`). The strip draws the six destinations, and the writer never emits a retired name,
+so the address bar settles on the real destination after one navigation.
 
 ## Console HTTP routes
 

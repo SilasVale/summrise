@@ -89,8 +89,8 @@ rail is a labelled sidebar at wide widths, an icon rail in the mid band, and a b
 640 px carrying the four global pages (Device stays reachable through the sidebar/drawer on a phone);
 the exact widths and breakpoints live in `device/console-page/web/src/app.css` (see also the layout notes
 in `Rail.tsx`) — do not restate the numbers here. Device holds Terminal, Screen, Files,
-Runs, Tools and Machine as one tab bar (with its Overview landing tab; `Rail.tsx` also carries a
-Memory tab). The selected machine is its own rail group beside the workspace destinations, so a
+Runs, Tools and Machine as one tab bar, six destinations at most. The selected machine is its own
+rail group beside the workspace destinations, so a
 destination click never loses the machine, and exactly one destination/tab carries `aria-current` at a
 time — there is no second navigation rail inside the page. Connect is a sheet, not a destination
 (`docs/PRODUCT.md`). The gated Ops workspace (`opsStreamEnabled` in
