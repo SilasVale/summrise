@@ -12,6 +12,7 @@ import { message } from "./format";
 import { Modal } from "./Modal";
 import { useRequestGate } from "./requests";
 import { downloadFile } from "./download";
+import { FileDiffPane } from "./FileDiffPane";
 import { callTool, type Grant } from "./terminal";
 import "./styles/records.css";
 
@@ -725,6 +726,10 @@ export function FilesPage({
                     Saving calls files.write and replaces the whole file with this text — the machine
                     has no partial write. The file is capped at 1 MiB.
                   </p>
+                  {/* Device-local only (the pane renders nothing without the bootstrapped
+                      panel token) and workspace-root only (the endpoint's baselines are
+                      keyed to that root); a console-served page never sees it. */}
+                  {root === "workspace" && <FileDiffPane key={open.path} path={open.path} />}
                 </>
               )}
 

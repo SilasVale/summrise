@@ -1,0 +1,126 @@
+import { useId, useState } from "react";
+import { deviceLocalPanelToken } from "./deviceLocal";
+
+/**
+ * G3 (panel-retirement design §2): the Owner recovery abort for one working transaction, as the
+ * device-local page's two-press confirm. The first press POSTs to the retained panel endpoint
+ * (`POST /api/panel/txns/:id/abort`, loopback + panel token), which answers its confirmation
+ * page and ends nothing; only the second, deliberate press sends `confirm=yes`. The device
+ * writes the authorization audit row durably before it touches the registry, so the audit
+ * still precedes the termination exactly as the old panel form's did — this component only
+ * sequences the two presses; it invents no audit line of its own.
+ *
+ * Remote (console-served) context renders nothing: the endpoint is loopback-only and needs
+ * this boot's panel token, neither of which a remote console page has, so inviting the click
+ * there could only refuse. The abort stays available on the device-local page, and the
+ * transaction's author keeps the MCP `txn.abort` door.
+ */
+
+type Stage = "idle" | "asking" | "pending" | "done" | "refused";
+
+export const PANEL_TOKEN_HEADER = "x-summrise-panel";
+
+export interface TxnAbortProps {
+  /** The working transaction's id, as the spine recorded it. */
+  txnId: string;
+  /** True only in device-local context; false renders nothing (see the header note). */
+  enabled: boolean;
+  /** Test seam; defaults to the global fetch. */
+  fetchFn?: (input: string, init?: RequestInit) => Promise<Response>;
+  /** Test seam; defaults to the bootstrapped panel token. */
+  getToken?: () => string | null;
+}
+
+export function TxnAbort({ txnId, enabled, fetchFn = fetch, getToken = deviceLocalPanelToken }: TxnAbortProps) {
+  const hintId = useId();
+  const [stage, setStage] = useState<Stage>("idle");
+  const [error, setError] = useState<string | null>(null);
+
+  if (!enabled) return null;
+
+  const post = async (confirm: boolean): Promise<Response | null> => {
+    const token = getToken();
+    if (token === null || token === "") {
+      setError("The device-local panel token is not available yet; reload the page to mint one.");
+      setStage("refused");
+      return null;
+    }
+    setStage("pending");
+    setError(null);
+    try {
+      const response = await fetchFn(`/api/panel/txns/${encodeURIComponent(txnId)}/abort`, {
+        method: "POST",
+        headers: {
+          [PANEL_TOKEN_HEADER]: token,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: confirm ? "confirm=yes" : "",
+      });
+      if (!response.ok) {
+        setError(
+          `The device refused the abort (HTTP ${response.status}). Nothing was ended by this press; reload Activity to see the current record.`
+        );
+        setStage("refused");
+        return null;
+      }
+      return response;
+    } catch {
+      setError("The abort request did not reach the device. Nothing was ended by this press.");
+      setStage("refused");
+      return null;
+    }
+  };
+
+  const ask = async () => {
+    // First press: the device answers its confirmation page and ends nothing.
+    if ((await post(false)) !== null) setStage("asking");
+  };
+
+  const confirmAbort = async () => {
+    // Second press: only now does `confirm=yes` ride, and the device audits before it ends.
+    if ((await post(true)) !== null) setStage("done");
+  };
+
+  if (stage === "done") {
+    return (
+      <p className="txn-abort-done" role="status">
+        Transaction aborted — the working record is ended. Work already done is not undone.
+      </p>
+    );
+  }
+
+  return (
+    <div className="txn-abort">
+      <p className="hint" id={hintId}>
+        {stage === "asking"
+          ? "The device asks to confirm: aborting ends this working record. It does not undo work already done."
+          : "Ends this working transaction record. It does not undo work already done."}
+      </p>
+      {stage === "asking" ? (
+        <>
+          <button type="button" className="danger" aria-describedby={hintId} onClick={() => void confirmAbort()}>
+            Abort transaction
+          </button>
+          <button type="button" onClick={() => { setStage("idle"); setError(null); }}>
+            Keep it running
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="danger"
+          aria-describedby={hintId}
+          disabled={stage === "pending"}
+          onClick={() => void ask()}
+        >
+          Abort transaction
+        </button>
+      )}
+      {error !== null && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

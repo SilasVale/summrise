@@ -40,7 +40,7 @@ authenticated principal and the server's ops policy, checked against the route
 
 ## Routes
 
-### Page and public assets (4)
+### Page and public assets (6)
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
@@ -208,7 +208,7 @@ bounded in what it may say:
 | `GET /ops/health` | The ops diagnostic shape: the first question about a dark stream is "is it deliberately dark?" — so it must answer even at `off`. See [below](#opshealth). | Ops mode and state, buffer counts, configured frame target, uptime, source states. No viewer, no credential, no event payloads. |
 | `GET /session` | The sign-in UI must be able to ask "am I signed in?" before it can draw a login box; it reports `authenticated:false` rather than refusing. | The caller's own identity on this request, and Access configuration facts. Never another caller's data. |
 | `GET /next` | It *is* the credential exchange: the one-time code in the query is the secret, and it is spent atomically. | A session cookie on success, a 401 sentence on failure. |
-| `GET /`, `/app`, `/favicon.ico`, `/assets/icon.png` | The page shell and its assets are the same bytes for everyone and carry no data; every fact they display is fetched from an authenticated route. | Static HTML/PNG. |
+| `GET /`, `/app`, `/favicon.ico`, `/assets/icon.png`, `/assets/icon-16.png`, `/assets/icon-32.png` | The page shell and its assets are the same bytes for everyone and carry no data; every fact they display is fetched from an authenticated route. | Static HTML/PNG. |
 | `POST /auth` | A session cannot exist before this exchange; the credential is in the body. | A session token, only for a valid operator token or login code. |
 | `POST /devices` | A machine has no session yet; it proves its key and spends a one-time code, in that order. | A channel token, only after the signature verifies and the code is consumed. |
 

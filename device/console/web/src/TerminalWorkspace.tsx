@@ -37,6 +37,11 @@ import { api, HttpError, type SavedConnection } from "./api";
 import { loadSessionList, type SessionListCache } from "./sessionRevCache";
 import { reconcileSessionRows, SessionPicker } from "./sessionRows";
 import { downloadFile } from "./download";
+import {
+  deviceLocalPanelToken,
+  fetchBootstrapPanelToken,
+  isDeviceLocalPath
+} from "./deviceLocal";
 import { message } from "./format";
 import { OfflineNotice } from "./OfflineNotice";
 import { Modal } from "./Modal";
@@ -364,6 +369,106 @@ function goalClaimTitle(
   return `A goal is a claim by ${holderLabel(holder, names)}, not a fact the machine observed.`;
 }
 
+/**
+ * **END RECORD IS NOT END SESSION (panel-retirement G4).** Ending a session's *record*
+ * commits its working transaction (`POST /api/panel/session/:id/end`); the shell, the
+ * terminal and the browser resources stay live. The tab menu's **End session** is the
+ * other verb — it stops the shell — and the two never share a label. This action is
+ * device-local only: the endpoint is loopback + panel-token (the bootstrapped token
+ * rides the `x-summrise-panel` header), so in console (remote) context the card offers
+ * no button at all. Two presses: the first arms and names what will happen, the second
+ * commits — the same one-more-click shape as the page's other irreversible actions.
+ */
+function SessionEndRecord({ sessionId }: { sessionId: string }) {
+  const local = isDeviceLocalPath(window.location.pathname);
+  const [token, setToken] = useState<string | null>(() => deviceLocalPanelToken());
+  const [armed, setArmed] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!local || token) return;
+    let live = true;
+    void fetchBootstrapPanelToken(window.location.pathname).then((minted) => {
+      if (live && minted) setToken(minted);
+    });
+    return () => {
+      live = false;
+    };
+  }, [local, token]);
+
+  if (!local) return null;
+  if (ended) {
+    return (
+      <p className="session-card-end-record">
+        <span className="session-card-label">Record</span>
+        <span className="hint">Record ended. The terminal session stays live.</span>
+      </p>
+    );
+  }
+
+  const endRecord = async () => {
+    if (!token || ending) return;
+    if (!armed) {
+      setArmed(true);
+      return;
+    }
+    setEnding(true);
+    setRefusal(null);
+    try {
+      const answer = await fetch(`/api/panel/session/${encodeURIComponent(sessionId)}/end`, {
+        method: "POST",
+        headers: { accept: "application/json", "x-summrise-panel": token }
+      });
+      if (answer.ok) {
+        setEnded(true);
+        return;
+      }
+      const body = (await answer.json().catch(() => null)) as { error?: unknown } | null;
+      setRefusal(
+        body?.error === "unknown_session"
+          ? "This session is not known to this device."
+          : body?.error === "no_working_session"
+            ? "This session has no working record to end."
+            : `The record did not end (HTTP ${answer.status}).`
+      );
+    } catch {
+      setRefusal("The record did not end: this device could not be reached.");
+    } finally {
+      setEnding(false);
+      setArmed(false);
+    }
+  };
+
+  return (
+    <p className="session-card-end-record">
+      <span className="session-card-label">Record</span>
+      <button
+        type="button"
+        className={armed ? "danger" : undefined}
+        disabled={!token || ending}
+        onClick={() => void endRecord()}
+      >
+        {ending ? "Ending…" : armed ? "Press again to end this record" : "End record"}
+      </button>
+      {armed && !ending && (
+        <span className="hint">
+          {" "}
+          Commits this session's work record. The terminal stays live — ending the shell is
+          the tab menu's End session.
+        </span>
+      )}
+      {refusal && (
+        <span className="error" role="alert">
+          {" "}
+          {refusal}
+        </span>
+      )}
+    </p>
+  );
+}
+
 function SessionCard({
   machine,
   tab,
@@ -442,6 +547,7 @@ function SessionCard({
           <span className="hint">No keystroke recorded since this page opened.</span>
         )}
       </p>
+      <SessionEndRecord key={tab.session} sessionId={tab.session} />
       {/* The screen tail sits under the card's facts: what the session looks like, read without attaching. */}
       {grant !== undefined && <SessionScreen grant={grant} session={tab.session} />}
     </section>

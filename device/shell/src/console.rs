@@ -1,9 +1,12 @@
-//! Which page the window opens: the console when it answers, the device's own panel otherwise.
+//! Which page the window opens: the console when it answers, the device-local React page otherwise.
 //!
 //! The design's recovery guarantee (§11, journey 6) is concrete: *when the console is unreachable —
-//! or no console is configured — the window opens the device's loopback panel*, `…/panel`. The tray
-//! used to build every window for one hardcoded console URL, so an unreachable console was a
-//! WebView2 error page and the operator had to find "Open local panel" in the menu to recover.
+//! or no console is configured — the window opens the device's loopback React page*,
+//! `…/` (panel-retirement S3 root flip; S2 pointed at `…/console-app`, before it `…/panel`). The tray used to build every
+//! window for one hardcoded console URL, so an unreachable console was a WebView2 error page and
+//! the operator had to find "Open local page" in the menu to recover. With the device's
+//! kill-switch `SUMMRISE_DEVICE_CONSOLE_PAGE=0` the root serves the panel document again
+//! (one-release rollback); after the retirement slice that rollback surface is gone with the page.
 //!
 //! The decision is deliberately portable and testable on Linux: the shell's Windows event loop
 //! cannot run in CI, but the choice between two addresses can. The probe is a TCP connect to the
@@ -107,9 +110,14 @@ fn configured_from(value: Option<&str>) -> Option<String> {
     }
 }
 
-/// The URL the window opens: the console only if one is configured **and** answers, else `panel`.
+/// The URL the window opens: the console only if one is configured **and** answers, else the
+/// device-local React page.
 pub fn window_url() -> String {
-    choose(configured().as_deref(), probe, crate::port::panel_url())
+    choose(
+        configured().as_deref(),
+        probe,
+        crate::port::local_react_url(),
+    )
 }
 
 /// The decision, separated from the environment and the network so it can be tested on any host.
@@ -211,7 +219,7 @@ mod tests {
             choose(
                 Some("http://console:7736/"),
                 |_| true,
-                "http://127.0.0.1:7737/panel"
+                "http://127.0.0.1:7737/"
             ),
             "http://console:7736/"
         );
@@ -223,9 +231,9 @@ mod tests {
             choose(
                 Some("http://console:7736/"),
                 |_| false,
-                "http://127.0.0.1:7737/panel"
+                "http://127.0.0.1:7737/"
             ),
-            "http://127.0.0.1:7737/panel"
+            "http://127.0.0.1:7737/"
         );
     }
 
@@ -235,9 +243,9 @@ mod tests {
             choose(
                 None,
                 |_| panic!("there is nothing to probe"),
-                "http://127.0.0.1:7737/panel"
+                "http://127.0.0.1:7737/"
             ),
-            "http://127.0.0.1:7737/panel"
+            "http://127.0.0.1:7737/"
         );
     }
 
@@ -331,7 +339,7 @@ mod tests {
     fn a_loopback_listener_is_reachable_and_a_malformed_url_is_not() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
         let port = listener.local_addr().expect("the port").port();
-        let url = format!("http://127.0.0.1:{port}/panel");
+        let url = format!("http://127.0.0.1:{port}/");
         let accepting = std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
                 let mut buffer = [0u8; 1];

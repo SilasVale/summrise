@@ -1,6 +1,13 @@
 import type { HostFacts } from "./api";
 import "./styles/tools-machine.css";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type RefObject
+} from "react";
 import type { Device } from "./DeviceCard";
 import { spanText } from "./age";
 import { clockTime, grouped, isoDate, lastHeardMs, message, seenAgo } from "./format";
@@ -9,6 +16,7 @@ import { PageHeading } from "./PageHeading";
 import { HostFactsBlock } from "./HostFacts";
 import { ServicesWatched } from "./ServicesWatched";
 import { DeviceSelfView } from "./DeviceSelfView";
+import { DeviceEnrollForm } from "./DeviceEnrollForm";
 import { hostFactsFailure, readHostFacts } from "./hostFactsApi";
 import { Modal } from "./Modal";
 import { useRequestGate } from "./requests";
@@ -16,6 +24,11 @@ import { callTool, ToolError, type Grant } from "./terminal";
 import { RecoveryLine } from "./RecoveryLine";
 import { RowMenu } from "./RowMenu";
 import { StartedLine } from "./StartedLine";
+import {
+  deviceLocalPanelToken,
+  fetchBootstrapPanelToken,
+  isDeviceLocalPath
+} from "./deviceLocal";
 import { updateRows } from "./updateCard";
 import { useInstaller } from "./useInstaller";
 import { fleetNewestVersion, releaseTarget, versionBelow } from "./versions";
@@ -120,11 +133,14 @@ const RESTARTED_SENTENCE =
  */
 function UpdateCard({
   device,
-  fleet = []
+  fleet = [],
+  sectionRef
 }: {
   device?: Device | null;
   /** The whole fleet, so this card can compute the same target Home's alert does. */
   fleet?: readonly { version?: string | null }[];
+  /** The card's own section, so the page can bring a `#updates` deep link into view. */
+  sectionRef?: RefObject<HTMLElement | null>;
 }) {
   const installerRead = useInstaller();
   // The card's own answer needs a read that LANDED. `undefined` (still reading) adds no clause and a
@@ -167,7 +183,12 @@ function UpdateCard({
       ? { text: `The staged installer is ${installer.version}, behind the fleet's ${newestBuild}.` }
       : null;
   return (
-    <section className="card system-update" aria-labelledby="system-update-title">
+    <section
+      ref={sectionRef}
+      id="updates"
+      className="card system-update"
+      aria-labelledby="system-update-title"
+    >
       <header>
         <strong id="system-update-title">Updates</strong>
       </header>
@@ -252,16 +273,193 @@ function ConsoleLinkLine({ device }: { device?: Device | null }) {
 /**
  * The local door to an update check, since the console has none.
  *
- * The device's own panel carries "Check for updates now" and the console's tool registry has no
- * update-check tool, so the page names the check it cannot run rather than offering a button that
- * would be a lie (or an address that resolves on the operator's machine, not the device's).
+ * Device-local only (panel-retirement G2): when this page is loaded from the device's own
+ * mount (`/console-app`, see deviceLocal.ts), the check this page could never run through
+ * the console is the device's existing `POST /api/panel/update` — panel-token form auth,
+ * loopback gate and audit口径 unchanged on the device. The button appears only there, with
+ * the bootstrapped panel token; in console (remote) context the page keeps naming the check
+ * it cannot run and offers no button that would be a lie (or an address that resolves on
+ * the operator's machine, not the device's).
  */
 function UpdateCheckLine() {
+  const local = isDeviceLocalPath(window.location.pathname);
+  const [token, setToken] = useState<string | null>(() => deviceLocalPanelToken());
+  const [checking, setChecking] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!local || token) return;
+    let live = true;
+    void fetchBootstrapPanelToken(window.location.pathname).then((minted) => {
+      if (live && minted) setToken(minted);
+    });
+    return () => {
+      live = false;
+    };
+  }, [local, token]);
+
+  if (!local) {
+    return (
+      <p className="hint system-check">
+        The console has no update-check tool: a check runs on the machine's own panel ("Check for
+        updates now").
+      </p>
+    );
+  }
+
+  const checkNow = async () => {
+    if (!token || checking) return;
+    setChecking(true);
+    setOutcome(null);
+    setRefusal(null);
+    try {
+      const answer = await fetch("/api/panel/update", {
+        method: "POST",
+        body: new URLSearchParams({ panel_token: token })
+      });
+      if (answer.ok) {
+        setOutcome(
+          "Update check requested. The scheduler answers within one poll and the update card above carries the result."
+        );
+      } else {
+        setRefusal(`The update check did not start (HTTP ${answer.status}).`);
+      }
+    } catch {
+      setRefusal("The update check did not start: this device could not be reached.");
+    } finally {
+      setChecking(false);
+    }
+  };
+
   return (
-    <p className="hint system-check">
-      The console has no update-check tool: a check runs on the machine's own panel ("Check for
-      updates now").
-    </p>
+    <div className="system-check">
+      <button type="button" disabled={!token || checking} onClick={() => void checkNow()}>
+        {checking ? "Checking…" : "Check for updates now"}
+      </button>
+      {outcome && <p className="hint">{outcome}</p>}
+      {refusal && (
+        <p className="error" role="alert">
+          {refusal}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The local connect facts (panel-retirement G7): this machine's own MCP endpoint, the
+ * install-token *file path* and the command that reads it — the token itself is never
+ * fetched, printed or copied. Device-local only: the facts come from the retained
+ * loopback snapshot (`GET /api/panel`), which carries the path and never the token, and
+ * the copyable config spells the placeholder the old panel spelled. In console (remote)
+ * context this section does not render; ConnectSheet's console-issued surface is the
+ * remote client's door and is unchanged.
+ */
+type LocalMcpFactsData = {
+  mcp_endpoint: string;
+  token_file: string;
+  token_command: string;
+};
+
+/** The copyable client config, byte-for-byte the panel's local-config spelling. */
+function localMcpConfig(facts: LocalMcpFactsData): string {
+  return [
+    "# Local MCP (this machine)",
+    "- id: mcp-summrise-local",
+    "  name: '@deepseek-ai/dsh-mcp-client'",
+    "  config:",
+    "    serverName: summrise-local",
+    "    transport: streamable-http",
+    `    url: ${facts.mcp_endpoint}`,
+    "    headers:",
+    `      Authorization: Bearer <contents of ${facts.token_file}>`
+  ].join("\n");
+}
+
+function LocalMcpFacts() {
+  const local = isDeviceLocalPath(window.location.pathname);
+  const [facts, setFacts] = useState<LocalMcpFactsData | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!local) return;
+    let live = true;
+    void fetch("/api/panel", { headers: { accept: "application/json" } })
+      .then(async (answer) => {
+        if (!answer.ok) throw new Error("snapshot refused");
+        const body = (await answer.json()) as Partial<LocalMcpFactsData>;
+        if (
+          typeof body.mcp_endpoint !== "string" ||
+          typeof body.token_file !== "string" ||
+          typeof body.token_command !== "string"
+        ) {
+          throw new Error("snapshot shape unexpected");
+        }
+        return body as LocalMcpFactsData;
+      })
+      .then((body) => {
+        if (live) setFacts(body);
+      })
+      .catch(() => {
+        if (live) setFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [local]);
+
+  if (!local) return null;
+
+  const copyConfig = async () => {
+    if (!facts) return;
+    try {
+      await navigator.clipboard.writeText(localMcpConfig(facts));
+      setCopyStatus("Config copied. Paste it into your MCP client and add the token.");
+    } catch {
+      setCopyStatus("The clipboard refused; select the config and copy it.");
+    }
+  };
+
+  return (
+    <section className="system-section" aria-labelledby="system-local-mcp">
+      <h3 id="system-local-mcp">Connect a client on this machine</h3>
+      <p className="hint">
+        For an MCP client on this machine. The path below is where it reads the token; the device
+        protects the file so only this account can open it. The token is never printed here.
+      </p>
+      {failed ? (
+        <p className="error" role="alert">
+          This machine's connect facts could not be read.
+        </p>
+      ) : !facts ? (
+        <p className="hint">Reading this machine's connect facts…</p>
+      ) : (
+        <>
+          <dl>
+            <dt>MCP endpoint</dt>
+            <dd className="mono">{facts.mcp_endpoint}</dd>
+            <dt>Install token</dt>
+            <dd className="mono">{facts.token_file}</dd>
+            <dt>Read it</dt>
+            <dd className="mono">{facts.token_command}</dd>
+          </dl>
+          <details className="secondary">
+            <summary>Client configuration</summary>
+            <pre className="config">{localMcpConfig(facts)}</pre>
+            <button type="button" onClick={() => void copyConfig()}>
+              Copy local MCP config
+            </button>
+            {copyStatus && (
+              <p className="hint" role="status">
+                {copyStatus}
+              </p>
+            )}
+          </details>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -320,6 +518,8 @@ export function SystemPage({
   consoleStartedAt,
   fleet = [],
   vitals = [],
+  revealAnchor,
+  onAnchorRevealed
 }: {
   grant: Grant;
   /** The selected machine, from the fleet read; null while it is starting or gone. */
@@ -341,6 +541,14 @@ export function SystemPage({
    */
   fleet?: readonly { version?: string | null }[];
   vitals?: VitalsSample[];
+  /**
+   * A one-shot request from the address: bring the update card into view. The fragment named the
+   * Machine tab; the card may still be absent (the machine has not reported its update status, or
+   * the fleet read has not landed), so the page waits for it instead of scrolling nothing.
+   */
+  revealAnchor?: { anchor: "updates"; nonce: number };
+  /** Called once the request was spent, so the shell can drop it and never replay it. */
+  onAnchorRevealed?: () => void;
 }) {
   const offline = deviceOnline === false;
   const [processes, setProcesses] = useState<DeviceProcess[]>([]);
@@ -374,6 +582,25 @@ export function SystemPage({
   // stops a reflex second click from spending another of the launcher's three restarts.
   const [restartUnknown, setRestartUnknown] = useState(false);
   const [restartError, setRestartError] = useState<string | null>(null);
+
+  // **THE DEEP LINK WAITS FOR THE CARD, AND SPENDS ITSELF ONCE.** `#updates` names the Machine tab,
+  // but the card is drawn from the fleet read and this page mounts before that read lands: scrolling
+  // on mount would scroll a frame with nothing to show. So the effect depends on the card's own
+  // presence, and the nonce guard means a request already spent is never replayed when the operator
+  // re-enters the tab by hand. The hint branch (no update status reported) has no anchor element:
+  // there is nothing to bring into view, and that is not an error.
+  const updatesSection = useRef<HTMLElement | null>(null);
+  const spentAnchor = useRef<number | null>(null);
+  useEffect(() => {
+    if (!revealAnchor || revealAnchor.anchor !== "updates") return;
+    if (spentAnchor.current === revealAnchor.nonce) return;
+    const anchor = updatesSection.current;
+    if (!anchor) return;
+    spentAnchor.current = revealAnchor.nonce;
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    anchor.scrollIntoView?.({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+    onAnchorRevealed?.();
+  }, [revealAnchor, device?.update, onAnchorRevealed]);
 
   // A failed first read has nothing to keep showing; a failed refresh must leave the previous rows
   // where they are, so the two are told apart by whether a list ever arrived.
@@ -683,7 +910,7 @@ export function SystemPage({
             companion: the gap before this start, when a record proves one (audit-44 F12). */}
         {device && <StartedLine device={device} updateShown />}
         <RecoveryLine device={device} consoleStartedAt={consoleStartedAt} />
-        <UpdateCard device={device} fleet={fleet} />
+        <UpdateCard device={device} fleet={fleet} sectionRef={updatesSection} />
         {device && (
           <>
             <ConsoleLinkLine device={device} />
@@ -721,6 +948,9 @@ export function SystemPage({
           </>
         )}
       </section>
+
+      <LocalMcpFacts />
+      <DeviceEnrollForm />
 
       <section className="system-section" aria-labelledby="system-self-view">
         <h3 id="system-self-view">What the machine says about itself</h3>

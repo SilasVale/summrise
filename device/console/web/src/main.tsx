@@ -7,6 +7,7 @@ import {
   checkEntryIdentity,
   type EntryIdentityVerdict,
 } from "./entryIdentity";
+import { fetchBootstrapPanelToken, isDeviceLocalEntry } from "./deviceLocal";
 import "./tokens.css";
 import "./app.css";
 
@@ -45,8 +46,27 @@ const timedFetch: typeof fetch = async (input, init) => {
 function EntryGate() {
   const [verdict, setVerdict] = useState<EntryIdentityVerdict | null>(null);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
+  // **THE DEVICE-LOCAL TOKEN IS PART OF THE BOOT, NOT A LATE ARRIVAL.** G1-G7 read
+  // `isDeviceLocalPath`/`deviceLocalPanelToken` synchronously on their first render to decide
+  // whether to draw their local-only controls, so at an address the device may be serving the app
+  // waits for the bootstrap attempt to settle before mounting. A refusal settles it too: the local
+  // door stays closed and the page keeps the remote copy instead of a half-local one.
+  const [localSettled, setLocalSettled] = useState(
+    () => !isDeviceLocalEntry(window.location.pathname)
+  );
 
   useEffect(() => {
+    // Device-local bootstrap (panel-retirement S0/B5, root signal S3.5): the token is fetched
+    // once, in memory only (deviceLocal.ts), from either entry the device serves - the canonical
+    // root or the transition alias. The attempt's own gate is the address; its answer decides
+    // whether the page is device-local.
+    if (isDeviceLocalEntry(window.location.pathname)) {
+      void fetchBootstrapPanelToken(window.location.pathname, timedFetch)
+        // A bootstrap that never answered is "no local door", not a boot failure: the attempt is
+        // bounded by `timedFetch`, and the page must mount either way.
+        .catch(() => null)
+        .finally(() => setLocalSettled(true));
+    }
     let cancelled = false;
     void checkEntryIdentity({
       origin: window.location.origin,
@@ -60,7 +80,7 @@ function EntryGate() {
     };
   }, []);
 
-  if (verdict === null) {
+  if (verdict === null || !localSettled) {
     return (
       <main style={PANEL_STYLE}>
         <p role="status">Checking this door’s identity…</p>

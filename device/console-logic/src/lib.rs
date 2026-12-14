@@ -34,6 +34,7 @@
 use serde_json::{json, Map, Number, Value};
 use wasm_bindgen::prelude::*;
 
+mod fleet_record;
 mod ops_time;
 mod run_link;
 mod terminal_tabs;
@@ -4357,96 +4358,6 @@ fn session_actor() -> Value {
     })
 }
 
-/// One ANSI escape sequence at `at`, as `terminalInput.ts`'s `ANSI_ESCAPE` matches it: the JS
-/// regex's alternatives, tried in order, with the same greedy scans.
-fn ansi_escape_len(text: &[char], at: usize) -> Option<usize> {
-    if text.get(at) != Some(&'\u{1b}') {
-        return None;
-    }
-    let char_at = |index: usize| text.get(index).copied();
-    let is_csi_param = |c: char| ('\u{30}'..='\u{3f}').contains(&c);
-    let is_csi_intermediate = |c: char| ('\u{20}'..='\u{2f}').contains(&c);
-    let is_final = |c: char| ('\u{40}'..='\u{7e}').contains(&c);
-    match char_at(at + 1) {
-        Some('[') => {
-            let mut end = at + 2;
-            while char_at(end).is_some_and(is_csi_param) {
-                end += 1;
-            }
-            while char_at(end).is_some_and(is_csi_intermediate) {
-                end += 1;
-            }
-            if char_at(end).is_some_and(is_final) {
-                return Some(end + 1 - at);
-            }
-        }
-        Some('O') => {
-            if char_at(at + 2).is_some_and(is_final) {
-                return Some(3);
-            }
-        }
-        Some(']') => {
-            let mut end = at + 2;
-            while char_at(end).is_some_and(|c| c != '\u{07}' && c != '\u{1b}') {
-                end += 1;
-            }
-            return match (char_at(end), char_at(end + 1)) {
-                (Some('\u{07}'), _) => Some(end + 1 - at),
-                (Some('\u{1b}'), Some('\\')) => Some(end + 2 - at),
-                _ => Some(end - at),
-            };
-        }
-        Some('P' | 'X' | '^' | '_') => {
-            let mut end = at + 2;
-            while char_at(end).is_some_and(|c| c != '\u{1b}') {
-                end += 1;
-            }
-            return match (char_at(end), char_at(end + 1)) {
-                (Some('\u{1b}'), Some('\\')) => Some(end + 2 - at),
-                _ => Some(end - at),
-            };
-        }
-        _ => {}
-    }
-    // The last alternative can always match the ESC alone: `\x1b[ -/]*[@-~]?`.
-    let mut end = at + 1;
-    while char_at(end).is_some_and(is_csi_intermediate) {
-        end += 1;
-    }
-    if char_at(end).is_some_and(is_final) {
-        end += 1;
-    }
-    Some(end - at)
-}
-
-/// `String.prototype.replace(ANSI_ESCAPE, "")`, left to right.
-fn strip_ansi(input: &str) -> String {
-    let chars: Vec<char> = input.chars().collect();
-    let mut out = String::new();
-    let mut at = 0;
-    while at < chars.len() {
-        match ansi_escape_len(&chars, at) {
-            Some(len) => at += len,
-            None => {
-                out.push(chars[at]);
-                at += 1;
-            }
-        }
-    }
-    out
-}
-
-/// `typedText`: the write's text with escape sequences removed, or `None` when nothing printable
-/// is left (a focus report, an arrow key, Enter).
-fn typed_text(input: &str) -> Option<String> {
-    let text = strip_ansi(input);
-    let printable = text.chars().any(|c| {
-        let code = c as u32;
-        !((0x00..=0x1f).contains(&code) || (0x7f..=0x9f).contains(&code))
-    });
-    printable.then_some(text)
-}
-
 /// A member of the call's bounded evidence, when the evidence is an object.
 fn evidence_field<'a>(line: &'a Value, key: &str) -> Option<&'a Value> {
     line.get("evidence")
@@ -4486,7 +4397,7 @@ fn command_line(line: &Value) -> Option<String> {
 fn typed_input_of(line: &Value) -> Option<String> {
     match evidence_field(line, "input") {
         Some(Value::String(input)) if input.is_empty() => Some(" ".to_string()),
-        Some(Value::String(input)) => typed_text(input),
+        Some(Value::String(input)) => terminal_typed_text_json(input),
         _ => None,
     }
 }
@@ -7770,6 +7681,9 @@ fn surface_legacy(name: &str) -> Option<Value> {
         "files" => json!({ "page": "device", "tab": "files" }),
         "runs" => json!({ "page": "device", "tab": "runs" }),
         "system" => json!({ "page": "device", "tab": "machine" }),
+        // The shell tray's "View updates" (panel-retirement S3): the Machine tab, and a one-shot
+        // request to bring the update card (`#updates`) into view. The writer never emits `anchor`.
+        "updates" => json!({ "page": "device", "tab": "machine", "anchor": "updates" }),
         "audit" => json!({ "page": "activity" }),
         _ => return None,
     })
@@ -12458,28 +12372,22 @@ mod tests {
     }
 
     #[test]
-    fn session_activity_typed_text_replicates_the_ansi_grammar() {
+    fn session_activity_typed_text_uses_the_terminal_escape_core() {
+        assert_eq!(typed("echo audit37\r"), Some("echo audit37\r".to_string()));
+        assert_eq!(typed("\u{1b}[I"), None);
+        assert_eq!(typed("\u{1b}[O"), None);
+        assert_eq!(typed("ab\u{1b}[Icd\u{1b}[O"), Some("abcd".to_string()));
         assert_eq!(
-            typed_text("echo audit37\r"),
-            Some("echo audit37\r".to_string())
-        );
-        assert_eq!(typed_text("\u{1b}[I"), None);
-        assert_eq!(typed_text("\u{1b}[O"), None);
-        assert_eq!(typed_text("ab\u{1b}[Icd\u{1b}[O"), Some("abcd".to_string()));
-        assert_eq!(
-            typed_text("\u{1b}[200~hello world\u{1b}[201~"),
+            typed("\u{1b}[200~hello world\u{1b}[201~"),
             Some("hello world".to_string())
         );
-        assert_eq!(typed_text("\u{1b}c"), None);
-        assert_eq!(typed_text("\r\n"), None);
-        assert_eq!(typed_text(" "), Some(" ".to_string()));
+        assert_eq!(typed("\u{1b}c"), None);
+        assert_eq!(typed("\r\n"), None);
+        assert_eq!(typed(" "), Some(" ".to_string()));
         // OSC closed by BEL or ST, and a bare ESC: the regex's own alternatives.
-        assert_eq!(typed_text("\u{1b}]0;title\u{07}ls"), Some("ls".to_string()));
-        assert_eq!(
-            typed_text("\u{1b}]0;title\u{1b}\\ls"),
-            Some("ls".to_string())
-        );
-        assert_eq!(typed_text("x\u{1b}"), Some("x".to_string()));
+        assert_eq!(typed("\u{1b}]0;title\u{07}ls"), Some("ls".to_string()));
+        assert_eq!(typed("\u{1b}]0;title\u{1b}\\ls"), Some("ls".to_string()));
+        assert_eq!(typed("x\u{1b}"), Some("x".to_string()));
     }
 
     #[test]
@@ -13688,6 +13596,14 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             ),
             "#device/screen/browser"
         );
+        assert_eq!(
+            hash(
+                r#"{"page":"device","tab":"machine","anchor":"updates"}"#,
+                None,
+                None,
+            ),
+            "#device/machine"
+        );
     }
 
     #[test]
@@ -13716,6 +13632,10 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             ("#files", json!({ "page": "device", "tab": "files" })),
             ("#runs", json!({ "page": "device", "tab": "runs" })),
             ("#system", json!({ "page": "device", "tab": "machine" })),
+            (
+                "#updates",
+                json!({ "page": "device", "tab": "machine", "anchor": "updates" }),
+            ),
             ("#audit", json!({ "page": "activity" })),
         ] {
             assert_eq!(surface_parse(hash, false), Some(expected), "{hash}");

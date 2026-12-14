@@ -30,6 +30,13 @@ export type Surface = {
    * [`Surface.newSession`].
    */
   openBrowser?: { url: string };
+  /**
+   * A one-shot request to bring an anchored block into view: the shell tray's `#updates` names the
+   * Machine tab's update card. Read from the fragment and consumed into page state; [`surfaceHash`]
+   * never writes it back, so the address stays the destination. Decided by the wasm grammar with
+   * the other legacy aliases (`surface_legacy` in device/console-logic).
+   */
+  anchor?: "updates";
 };
 
 /** The fragment for a surface: `#home`, `#activity[?from=&to=]`, `#device/<tab>[/<tool>]`. */

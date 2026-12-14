@@ -8,6 +8,7 @@
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 
+use crate::entry::subkey::SubkeyTrust;
 use crate::node;
 use crate::remote::{self, RemoteFrame};
 
@@ -73,15 +74,38 @@ pub(super) fn status_frame(
     }
 }
 
+/// The deployment subkey floor for control facts: the entry trust's flag, read at the door.
+///
+/// A malformed value revokes nothing (`min_epoch_from`), exactly as at the entry doors; the
+/// signed chain still gates every fact that carries a certificate.
+pub(super) fn control_subkey_floor() -> u64 {
+    crate::entry::subkey::min_epoch_from(
+        std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
+            .ok()
+            .as_deref(),
+    )
+}
+
 /// Apply a signed control-state fact, or say the frame is not a control-only one.
 ///
 /// A control frame is not a call: it is verified against the console key this device pins, raises
-/// the monotonic `(workspace, epoch)` pin, and returns without an answer, an audit row or a journal
-/// row. Every failure is silent for the same reason. A frame that mixes control with a call is
-/// dropped as malformed, so no caller can hide work behind a control section.
+/// the monotonic `(workspace, epoch)` pin, and returns without an answer, an audit row or a
+/// journal row. Every failure is silent for the same reason. A frame that mixes control with a
+/// call is dropped as malformed, so no caller can hide work behind a control section.
+///
+/// A frame carrying a `subkey` certificate beside its control fact is signed by that epoch
+/// subkey: the certificate chain-checks against the pinned root at the fact's own epoch under
+/// `subkey_min_epoch` (root signature first, then floor, equality, expiry - the protocol's
+/// order) and only then is the fact's signature checked, with the chained key. No certificate
+/// is the root path, unchanged. A present-but-broken certificate refuses the fact whole: there
+/// is no fallback to the root key for a fact that arrived claiming a subkey. Everything after
+/// the signature - the workspace check and [`node::confirm_pin`]'s monotonic confirm - is
+/// untouched: a chained fact confirms an equal epoch and raises a higher one, and a lower one
+/// still changes nothing.
 pub(super) fn handle_control(
     frame: &RemoteFrame,
     key: Option<&VerifyingKey>,
+    subkey_min_epoch: u64,
     revocations: &crate::revocations::RevocationPin,
 ) -> bool {
     let control = frame.control.as_ref();
@@ -140,6 +164,17 @@ pub(super) fn handle_control(
     let Some(key) = key else {
         return true;
     };
+    let now_ms = crate::http::now_ms().max(0) as u64;
+    // The key this fact's signature is checked with: the pinned root when no certificate rides
+    // beside the fact, else the subkey its verified chain names. A broken chain drops the fact.
+    let trust = SubkeyTrust {
+        root_key: *key,
+        min_epoch: subkey_min_epoch,
+    };
+    let key = match trust.assertion_key(frame.subkey.as_ref(), control.grant_epoch, now_ms) {
+        Ok(key) => key,
+        Err(_) => return true,
+    };
     let bytes = control.signature.as_bytes();
     if bytes.len() != 128 {
         return true;
@@ -168,10 +203,6 @@ pub(super) fn handle_control(
     }
     // A control fact is the console's statement of its current epoch, so it confirms the pin
     // even at an equal epoch; a higher one raises and confirms together.
-    node::confirm_pin(
-        &control.workspace,
-        control.grant_epoch,
-        crate::http::now_ms().max(0) as u64,
-    );
+    node::confirm_pin(&control.workspace, control.grant_epoch, now_ms);
     true
 }

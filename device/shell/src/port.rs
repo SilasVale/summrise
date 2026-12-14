@@ -76,12 +76,14 @@ fn public_port() -> Option<u16> {
     None
 }
 
-/// `http://127.0.0.1:<port>/panel` — the device's own panel, the surface the shell opens when the
-/// console is unreachable (§11, journey 6). `/` renders the same page for older links; `/panel` is
-/// the path the design names and the one the page's own enrollment redirects return to.
-pub fn panel_url() -> &'static str {
+/// `http://127.0.0.1:<port>/` — the device-local React page at the root (panel-retirement S3
+/// root flip; S2 pointed at `/console-app`, which remains as an alias until S4). The device
+/// serves it by default on loopback. With the kill-switch `SUMMRISE_DEVICE_CONSOLE_PAGE=0` the
+/// root serves the panel document instead — the one-release rollback surface, removed with the
+/// kill-switch in S5.
+pub fn local_react_url() -> &'static str {
     static URL: OnceLock<String> = OnceLock::new();
-    URL.get_or_init(|| format!("http://127.0.0.1:{}/panel", device_port()))
+    URL.get_or_init(|| format!("http://127.0.0.1:{}/", device_port()))
 }
 
 /// `127.0.0.1:<port>` — where the health document and the helper registration go.
@@ -103,9 +105,9 @@ mod tests {
     fn the_two_addresses_agree_on_the_port() {
         let port = device_port();
         assert!(
-            panel_url().ends_with(&format!(":{port}/panel")),
+            local_react_url().ends_with(&format!(":{port}/")),
             "{}",
-            panel_url()
+            local_react_url()
         );
         assert_eq!(health_addr(), format!("127.0.0.1:{port}"));
     }

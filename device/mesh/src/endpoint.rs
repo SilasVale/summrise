@@ -23,10 +23,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::frame::{self, FrameError};
-use crate::hello::{
-    Challenge, Hello, HelloError, PinResolver, PublicKey, BINDING_BYTES, BINDING_CONTEXT,
-    BINDING_LABEL,
-};
+use crate::hello::{Challenge, Hello, HelloError, PinResolver, PublicKey};
 use crate::keys::Identity;
 
 /// The mesh wire version.
@@ -126,12 +123,11 @@ mod verifier;
 
 pub use verifier::{is_pin_mismatch, peer_key_matches, PinMismatchError, PinnedServerVerifier};
 
-/// Close a connection that failed the hello check, with a reason the peer can
-/// see, and return the typed refusal.
-fn refuse_hello(connection: &quinn::Connection, error: HelloError) -> EndpointError {
-    connection.close(HELLO_REFUSED.into(), b"mesh hello refused");
-    EndpointError::Hello(error)
-}
+mod peer_session;
+
+pub use peer_session::PeerSession;
+
+pub(crate) use peer_session::connection_binding;
 
 /// A QUIC endpoint carrying one identity.
 ///
@@ -296,7 +292,7 @@ impl MeshEndpoint {
         resolver: &dyn PinResolver,
     ) -> Result<PeerSession, EndpointError> {
         let connection = self.accept().await?;
-        Self::authenticate_connection(connection, resolver).await
+        peer_session::authenticate_connection(connection, resolver).await
     }
 
     /// Authenticate one already-accepted connection under a deadline that
@@ -329,7 +325,7 @@ impl MeshEndpoint {
         let close = connection.clone();
         match tokio::time::timeout_at(
             deadline,
-            Self::authenticate_connection(connection, resolver),
+            peer_session::authenticate_connection(connection, resolver),
         )
         .await
         {
@@ -341,121 +337,10 @@ impl MeshEndpoint {
         }
     }
 
-    /// The challenge/hello exchange on one accepted connection.
-    async fn authenticate_connection(
-        connection: quinn::Connection,
-        resolver: &dyn PinResolver,
-    ) -> Result<PeerSession, EndpointError> {
-        // The server opens the bidirectional stream and speaks first on it.
-        // The challenge is the whole replay defence: it is fresh for this
-        // connection and signed by the answer below.
-        let (mut send, mut recv) = connection
-            .open_bi()
-            .await
-            .map_err(|error| EndpointError::Stream(error.to_string()))?;
-        // BEFORE THE CHALLENGE: the binding is derived from a finished handshake, and the hello that
-        // answers this challenge will be checked against it.
-        let binding = connection_binding(&connection)?;
-        let challenge = Challenge::generate();
-        frame::write(&mut send, &challenge.to_frame()?).await?;
-
-        // The first frame from the client is the application-layer
-        // authentication. A non-hello, an unknown peer, a wrong echo, or a bad
-        // signature closes the connection before anything else is read.
-        let first = frame::read(&mut recv).await?;
-        let hello = match Hello::from_frame(&first) {
-            Ok(hello) => hello,
-            Err(error) => return Err(refuse_hello(&connection, error)),
-        };
-        let Some(peer) = resolver.resolve(&hello.peer_id_hex) else {
-            return Err(refuse_hello(
-                &connection,
-                HelloError::UnknownPeer(hello.peer_id_hex.clone()),
-            ));
-        };
-        if let Err(error) = hello.verify(&peer, &challenge, &binding) {
-            return Err(refuse_hello(&connection, error));
-        }
-
-        Ok(PeerSession {
-            connection,
-            peer,
-            hello,
-            send,
-            recv,
-        })
-    }
-
     /// Close the endpoint and every connection on it.
     pub fn close(&self, code: u32, reason: &[u8]) {
         self.endpoint.close(code.into(), reason);
     }
-}
-
-/// An authenticated peer session: the connection, the resolved peer key, the
-/// client's hello, and the bidirectional stream both sides already have.
-#[derive(Debug)]
-pub struct PeerSession {
-    connection: quinn::Connection,
-    peer: PublicKey,
-    hello: Hello,
-    send: quinn::SendStream,
-    recv: quinn::RecvStream,
-}
-
-impl PeerSession {
-    /// The peer's pinned public key.
-    pub fn peer(&self) -> PublicKey {
-        self.peer
-    }
-
-    /// The hello that authenticated this session.
-    pub fn hello(&self) -> &Hello {
-        &self.hello
-    }
-
-    /// The underlying QUIC connection.
-    pub fn connection(&self) -> &quinn::Connection {
-        &self.connection
-    }
-
-    /// The send half of the session stream.
-    pub fn send(&mut self) -> &mut quinn::SendStream {
-        &mut self.send
-    }
-
-    /// The receive half of the session stream.
-    pub fn recv(&mut self) -> &mut quinn::RecvStream {
-        &mut self.recv
-    }
-
-    /// Consume the session into its parts, keeping the connection alive.
-    pub fn into_parts(
-        self,
-    ) -> (
-        quinn::Connection,
-        PublicKey,
-        Hello,
-        quinn::SendStream,
-        quinn::RecvStream,
-    ) {
-        (self.connection, self.peer, self.hello, self.send, self.recv)
-    }
-}
-
-/// Derive the hello binding from a QUIC connection's TLS session.
-///
-/// Both ends call this with the same label and context and get the same 32 bytes; any other connection
-/// (the malicious peer's own, for instance) gets different ones. The handshake is complete by the time
-/// this is called, which is what the exporter requires.
-pub(crate) fn connection_binding(
-    connection: &quinn::Connection,
-) -> Result<[u8; BINDING_BYTES], EndpointError> {
-    let mut binding = [0u8; BINDING_BYTES];
-    connection
-        .export_keying_material(&mut binding, BINDING_LABEL, BINDING_CONTEXT)
-        .map_err(|error| EndpointError::Exporter(format!("{error:?}")))?;
-    Ok(binding)
 }
 
 #[cfg(test)]

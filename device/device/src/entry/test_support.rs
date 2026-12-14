@@ -238,6 +238,7 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
         sessions,
         Arc::clone(&control) as Arc<dyn ControlPlane>,
         Some(root.verifying_key()),
+        None,
         Some(("07".repeat(16), 1)),
         AUTH_DOOR_TARGET.to_owned(),
         Arc::new(vec!["localhost".to_owned()]),

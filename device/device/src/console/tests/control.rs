@@ -93,6 +93,107 @@ fn a_bad_signature_control_frame_changes_nothing() {
     assert_eq!(node::current_pin(), before);
 }
 
+fn subkey_signer() -> SigningKey {
+    SigningKey::from_bytes(&[0x52; 32])
+}
+
+/// A control frame at `epoch` signed by the epoch subkey, carrying the certificate `cert_root`
+/// issued for `cert_epoch` at the real clock (the door checks expiry against it).
+fn subkey_control_frame(epoch: u64, cert_root: &SigningKey, cert_epoch: u64) -> RemoteFrame {
+    let subkey = subkey_signer();
+    let mut frame = control_frame(epoch, &subkey);
+    frame.subkey = Some(summrise_protocol::sign_subkey(
+        cert_root,
+        cert_epoch,
+        &subkey.verifying_key(),
+        crate::http::now_ms().max(0) as u64,
+    ));
+    frame
+}
+
+#[test]
+fn a_subkey_signed_control_fact_raises_and_confirms_the_pin() {
+    let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
+    let signer = signing();
+    node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 0));
+    assert!(handle_test_control(
+        &subkey_control_frame(3, &signer, 3),
+        Some(&signer.verifying_key())
+    ));
+    let pin = node::current_pin().expect("pinned");
+    assert_eq!(pin.grant_epoch(), 3);
+    assert!(
+        pin.is_confirmed(),
+        "a chained subkey fact confirms what it raises, exactly as a root fact does"
+    );
+}
+
+#[test]
+fn a_broken_subkey_certificate_control_fact_changes_nothing() {
+    let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
+    let signer = signing();
+    let other_root = SigningKey::from_bytes(&[0x53; 32]);
+    node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+    let before = node::current_pin();
+    // A subkey-signed fact whose certificate another root signed: refused whole.
+    assert!(handle_test_control(
+        &subkey_control_frame(9, &other_root, 9),
+        Some(&signer.verifying_key())
+    ));
+    assert_eq!(node::current_pin(), before);
+    // A root-signed fact carrying a broken certificate: refused too, never a root fallback.
+    let mut frame = control_frame(9, &signer);
+    frame.subkey = Some(summrise_protocol::sign_subkey(
+        &other_root,
+        9,
+        &subkey_signer().verifying_key(),
+        crate::http::now_ms().max(0) as u64,
+    ));
+    assert!(handle_test_control(&frame, Some(&signer.verifying_key())));
+    assert_eq!(node::current_pin(), before);
+}
+
+#[test]
+fn a_control_fact_under_the_subkey_floor_changes_nothing() {
+    let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
+    let signer = signing();
+    node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+    let before = node::current_pin();
+    assert!(handle_control(
+        &subkey_control_frame(3, &signer, 3),
+        Some(&signer.verifying_key()),
+        4,
+        &no_revocations()
+    ));
+    assert_eq!(
+        node::current_pin(),
+        before,
+        "a certificate below the floor is revoked, even at the pinned epoch"
+    );
+}
+
+#[test]
+fn a_lower_epoch_subkey_signed_fact_never_lowers_a_raised_pin() {
+    let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
+    let signer = signing();
+    node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+    assert!(handle_test_control(
+        &subkey_control_frame(6, &signer, 6),
+        Some(&signer.verifying_key())
+    ));
+    assert_eq!(node::current_pin().expect("pinned").grant_epoch(), 6);
+    assert!(handle_test_control(
+        &subkey_control_frame(4, &signer, 4),
+        Some(&signer.verifying_key())
+    ));
+    let pin = node::current_pin().expect("pinned");
+    assert_eq!(
+        pin.grant_epoch(),
+        6,
+        "a chained lower-epoch replay still cannot lower the floor"
+    );
+}
+
 #[test]
 fn a_control_frame_is_not_a_call() {
     let frame = control_frame(3, &signing());
@@ -180,7 +281,12 @@ fn a_revocation_frame_pins_and_is_not_a_call() {
     let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
     let frame = revocation_frame(&"07".repeat(16), 2, &[&"11".repeat(32)], &signer);
     assert!(frame.mcp.is_none(), "a control frame carries no call");
-    assert!(handle_control(&frame, Some(&signer.verifying_key()), &pin));
+    assert!(handle_control(
+        &frame,
+        Some(&signer.verifying_key()),
+        0,
+        &pin
+    ));
     assert_eq!(pin.epoch(), Some(2));
     assert!(pin.is_revoked(&"11".repeat(32)));
 }
@@ -194,7 +300,12 @@ fn a_frame_with_two_control_members_is_dropped() {
     let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
     let mut frame = revocation_frame(&"07".repeat(16), 2, &[&"11".repeat(32)], &signer);
     frame.control = control_frame_for(&"07".repeat(16), 9, &signer).control;
-    assert!(handle_control(&frame, Some(&signer.verifying_key()), &pin));
+    assert!(handle_control(
+        &frame,
+        Some(&signer.verifying_key()),
+        0,
+        &pin
+    ));
     assert_eq!(pin.epoch(), None, "a two-control frame pins nothing");
     assert_eq!(
         node::current_pin().expect("pinned").grant_epoch(),
@@ -211,7 +322,12 @@ fn a_revocation_from_another_workspace_is_not_applied() {
     let dir = TempDir::new("revocations-foreign");
     let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
     let frame = revocation_frame(&"08".repeat(16), 2, &[&"11".repeat(32)], &signer);
-    assert!(handle_control(&frame, Some(&signer.verifying_key()), &pin));
+    assert!(handle_control(
+        &frame,
+        Some(&signer.verifying_key()),
+        0,
+        &pin
+    ));
     assert_eq!(pin.epoch(), None, "a stranger's snapshot pins nothing");
 }
 
@@ -223,9 +339,9 @@ fn a_lower_revocation_epoch_never_lowers_the_pin() {
     let dir = TempDir::new("revocations-lower");
     let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
     let high = revocation_frame(&"07".repeat(16), 5, &[&"11".repeat(32)], &signer);
-    handle_control(&high, Some(&signer.verifying_key()), &pin);
+    handle_control(&high, Some(&signer.verifying_key()), 0, &pin);
     let low = revocation_frame(&"07".repeat(16), 4, &[&"22".repeat(32)], &signer);
-    handle_control(&low, Some(&signer.verifying_key()), &pin);
+    handle_control(&low, Some(&signer.verifying_key()), 0, &pin);
     assert_eq!(pin.epoch(), Some(5));
     assert!(pin.is_revoked(&"11".repeat(32)));
     assert!(
@@ -251,7 +367,7 @@ fn drop_frame_without_key_does_not_clear_unreadable() {
     let signer = signing();
     let frame = revocation_frame(&"07".repeat(16), 2, &[&"11".repeat(32)], &signer);
     assert!(
-        handle_control(&frame, None, &pin),
+        handle_control(&frame, None, 0, &pin),
         "a revocation frame with no key is dropped as a control frame, not a call"
     );
     assert!(

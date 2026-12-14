@@ -237,13 +237,56 @@ async fn the_identity_document_refuses_a_missing_or_unbounded_nonce() {
     }
 }
 
-/// **THE PAGE DIRECTORY OVERRIDE KEEPS ITS CONTRACT.** A configured directory is served; an
-/// unreadable one is a 500, never a silent fallback to the embedded page.
+/// Sign the page directory at `dir` (which already holds `index.html`) with a throwaway
+/// root → epoch-1 subkey chain, and return the trust a door pins for it.
+fn signed_page_fixture(dir: &std::path::Path) -> summrise_console_page::manifest::PageTrust {
+    use ed25519_dalek::SigningKey;
+    use summrise_console_page::manifest::{
+        sha256_hex, sign_manifest, sign_subkey, ManifestFile, PageTrust,
+    };
+    let root = SigningKey::from_bytes(&[7u8; 32]);
+    let subkey = SigningKey::from_bytes(&[9u8; 32]);
+    let cert = sign_subkey(&root, 1, &subkey.verifying_key());
+    std::fs::write(
+        dir.join(summrise_console_page::manifest::SUBKEY_FILE),
+        serde_json::to_string(&cert).expect("cert json"),
+    )
+    .expect("write subkey cert");
+    let index = std::fs::read(dir.join("index.html")).expect("fixture index");
+    let manifest = sign_manifest(
+        &subkey,
+        "test",
+        1_700_000_000_000,
+        1,
+        vec![ManifestFile {
+            path: "index.html".to_owned(),
+            sha256: sha256_hex(&index),
+        }],
+    );
+    std::fs::write(
+        dir.join(summrise_console_page::manifest::MANIFEST_FILE),
+        serde_json::to_string(&manifest).expect("manifest json"),
+    )
+    .expect("write manifest");
+    PageTrust {
+        root_public_key: root.verifying_key().to_bytes(),
+        min_epoch: 0,
+    }
+}
+
+/// **THE PAGE DIRECTORY OVERRIDE KEEPS ITS CONTRACT — NOW SIGNED (C2/B5).** A configured
+/// directory whose manifest chain verifies is served; an unreadable one is a 500, never a
+/// silent fallback to the embedded page, and a tampered one is refused the same way.
 #[tokio::test]
 async fn a_page_dir_override_is_served_and_an_unreadable_dir_is_an_error() {
     let dir = test_support::temp_dir("page-dir");
     std::fs::write(dir.join("index.html"), "CUSTOM-PAGE").expect("the custom page");
-    let page = Arc::new(StaticPage::new("", "").with_page_dir(Some(dir.clone())));
+    let trust = signed_page_fixture(&dir);
+    let page = Arc::new(
+        StaticPage::new("", "")
+            .with_page_dir(Some(dir.clone()))
+            .with_page_trust(Some(trust.clone())),
+    );
     let answer = static_router(page)
         .oneshot(
             Request::builder()
@@ -258,6 +301,29 @@ async fn a_page_dir_override_is_served_and_an_unreadable_dir_is_an_error() {
         .await
         .expect("a body");
     assert_eq!(&body[..], b"CUSTOM-PAGE");
+
+    // Tampering after signing is refused at request time — 500, never the
+    // embedded page and never the tampered bytes.
+    std::fs::write(dir.join("index.html"), "TAMPERED").expect("tamper");
+    let page = Arc::new(
+        StaticPage::new("", "")
+            .with_page_dir(Some(dir.clone()))
+            .with_page_trust(Some(trust)),
+    );
+    let answer = static_router(page)
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .body(axum::body::Body::empty())
+                .expect("a request"),
+        )
+        .await
+        .expect("the static router answers");
+    assert_eq!(
+        answer.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a tampered directory page is an error, not a fallback"
+    );
 
     let missing = Arc::new(StaticPage::new("", "").with_page_dir(Some(dir.join("does-not-exist"))));
     let answer = static_router(missing)
@@ -301,7 +367,7 @@ async fn the_public_router_serves_no_device_api_route() {
     }
     let page = test_support::https(door.address, &test_support::get("localhost", "/")).await;
     assert!(
-        !page.contains("summrise-panel"),
+        !page.contains(r#"name="summrise-panel""#),
         "the panel token is served only by the loopback page"
     );
 }
@@ -319,7 +385,7 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         "the public / is the built React page"
     );
     assert!(
-        !test_support::body(&page).contains("summrise-panel"),
+        !test_support::body(&page).contains(r#"name="summrise-panel""#),
         "never the loopback panel"
     );
     for path in ["/panel", "/api/state", "/mcp"] {

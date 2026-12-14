@@ -733,6 +733,13 @@ function apiReply(request, url) {
   if (method === 'GET' && pathname === '/entry/identity') {
     return json({ error: 'not_found' }, 404);
   }
+  // THE DEVICE-LOCAL BOOTSTRAP PROBE (S3.5). The page asks for its panel token at the canonical
+  // root as well as the device's legacy mount, and a console-served page has no such route: 404
+  // is this origin's honest answer, and the console error it logs is excused below by URL. A 200
+  // here would make the gate's page believe a device had served it.
+  if (method === 'GET' && pathname === '/api/panel/bootstrap') {
+    return json({ error: 'not_found' }, 404);
+  }
   if (method === 'POST' && pathname === '/enroll' && state.failEnroll) {
     return json({ error: 'enrollment_unavailable' }, 500);
   }
@@ -1342,10 +1349,16 @@ page.on('console', (message) => {
   // The last two legs answer `/fleet` and `/enroll` with 500 on purpose: the failure state is
   // what they measure, not a page fault.
   if ((state.failFleet || state.failEnroll) && message.text().includes('500')) return;
-  // The boot-time `/entry/identity` read (C3-7) is answered 404 by this fixture, which is the
-  // loopback console's honest no-identity-route answer; the browser logs it as a resource
-  // error on every page load. Excused by URL so no other 404 is let through.
-  if (message.text().includes('404') && (message.location()?.url ?? '').includes('/entry/identity')) return;
+  // The boot-time `/entry/identity` read (C3-7) and the device-local bootstrap probe (S3.5) are
+  // answered 404 by this fixture, which is the loopback console's honest no-such-route answer; the
+  // browser logs each as a resource error on every page load. Excused by URL so no other 404 is
+  // let through.
+  if (
+    message.text().includes('404') &&
+    ['/entry/identity', '/api/panel/bootstrap'].some((path) =>
+      (message.location()?.url ?? '').includes(path)
+    )
+  ) return;
   errors.push(message.text());
 });
 page.on('pageerror', (error) => errors.push('pageerror: ' + error.message));

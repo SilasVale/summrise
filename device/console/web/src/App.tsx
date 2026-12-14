@@ -457,6 +457,17 @@ export function App() {
       ? { ...initialSurface.openBrowser, nonce: ++requestNonce.current }
       : null
   );
+  /**
+   * The tray's one-shot anchor request: bring the Machine tab's update card into view. The page
+   * that owns the anchor consumes it (`onAnchorRevealed`), and a manual navigation away from the
+   * tab drops it, so re-entering the tab by hand never scrolls a second time.
+   */
+  const [revealAnchor, setRevealAnchor] = useState<{ anchor: "updates"; nonce: number } | null>(
+    () =>
+      initialSurface?.anchor
+        ? { anchor: initialSurface.anchor, nonce: ++requestNonce.current }
+        : null
+  );
   const [selected, setSelected] = useState<string | null>(initialSelected);
   const mainRef = useRef<HTMLElement>(null);
   const navigationRef = useRef<HTMLElement>(null);
@@ -1278,6 +1289,7 @@ export function App() {
       const noRequests = () => {
         setNewSession(null);
         setOpenBrowser(null);
+        setRevealAnchor(null);
       };
       // THE SIGN-IN PANEL IS AN ADDRESS, NOT A GESTURE'S SIDE EFFECT. Reachable signed in or out,
       // and never rewritten to #home by the surface effect while the hash names it.
@@ -1316,6 +1328,12 @@ export function App() {
           ? { ...surface.openBrowser, nonce: ++requestNonce.current }
           : null
       );
+      // The same nonce discipline as the two requests above: clicking the tray's "View updates"
+      // again while the address still names it is a new request only once the fragment changed,
+      // which the writer effect guarantees by canonicalising to `#device/machine`.
+      setRevealAnchor(
+        surface.anchor ? { anchor: surface.anchor, nonce: ++requestNonce.current } : null
+      );
       setRunsFocus(null);
       setPage(surface.page);
       // A fragment that names a range restores that request; one that does not puts the newest
@@ -1333,6 +1351,14 @@ export function App() {
     window.addEventListener("hashchange", apply);
     return () => window.removeEventListener("hashchange", apply);
   }, [selected]);
+
+  // A reveal request belongs to the tab it named. Pressing another tab (or leaving Device) is the
+  // operator superseding the deep link: drop it, so coming back to Machine later does not pull the
+  // view again. The anchor card itself may still be absent here (the hint branch) and that is not an
+  // error: it is simply never scrolled to, and the request is spent by the next navigation.
+  useEffect(() => {
+    if (page !== "device" || tab !== "machine") setRevealAnchor(null);
+  }, [page, tab]);
 
   // The tab is part of the surface: a window full of consoles should say which one this is, and
   // the signed-out tab should not claim a machine page it is not showing.
@@ -2282,6 +2308,8 @@ export function App() {
                          behind cannot call itself current on its own Machine tab. */
                       fleet={devices}
                       vitals={chosen ? vitals[chosen.id] ?? [] : []}
+                      revealAnchor={revealAnchor ?? undefined}
+                      onAnchorRevealed={() => setRevealAnchor(null)}
                     />
                   </section>
                 ) : null}

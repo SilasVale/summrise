@@ -436,6 +436,10 @@ pub fn rollback(data: &Path) -> Result<(), MigrationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Config, Console, OpsPolicy};
+    use ed25519_dalek::SigningKey;
+    use serde_json::json;
+    use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     struct TestDir(PathBuf);
@@ -730,5 +734,452 @@ mod tests {
         assert_eq!(token_device(&empty), None);
         let odd = serde_json::json!({ "device_ids": 5 });
         assert_eq!(token_device(&odd), None, "a shape the store cannot read");
+    }
+    const OPERATOR_TOKEN: [u8; 32] = [0x31; 32];
+    const GRANT_SEED: [u8; 32] = [0x32; 32];
+    const DEVICE_A_KEY: u8 = 0xa1;
+    const DEVICE_B_KEY: u8 = 0xb2;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn write_private(path: &Path, body: String) {
+        fs::write(path, body).expect("the fixture is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .expect("the fixture is private");
+        }
+    }
+
+    fn signing_key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn public_hex(key: &SigningKey) -> String {
+        hex(key.verifying_key().as_bytes())
+    }
+
+    /// G6: the migration record maps every legacy fact to its tenancy claim, and a rollback is a real
+    /// backout - byte-identical legacy files, no post-snapshot residue, and a re-read that invents no
+    /// ACL rows. The service-ACL half of the mapping is G5's shape and is not on this branch yet; the
+    /// token row keeps the honest legacy allow-list claim.
+    #[tokio::test]
+    async fn a_legacy_fixture_maps_every_fact_and_rolls_back_to_a_clean_legacy_load() {
+        let dir = TestDir::new("g6-migration");
+        let data = dir.join("data");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        let operator = dir.join("operator.token");
+        write_private(&operator, hex(&OPERATOR_TOKEN));
+        let grant_key = dir.join("grant.key");
+        write_private(&grant_key, hex(&GRANT_SEED));
+
+        let key = signing_key(DEVICE_A_KEY);
+        let device_id = public_hex(&key);
+        let workspace_id = "5a".repeat(16);
+        let legacy: Vec<(&str, Value)> = vec![
+            (
+                "workspace.json",
+                json!({ "id": workspace_id, "name": "legacy" }),
+            ),
+            (
+                "devices.json",
+                json!([{
+                    "id": device_id,
+                    "public_key": device_id,
+                    "registered_at_ms": 1,
+                    "last_seen_ms": 1,
+                }]),
+            ),
+            (
+                "sessions.json",
+                json!([{
+                    "token_hash": "11".repeat(32),
+                    "csrf": "22".repeat(32),
+                    "expires_at_ms": u64::MAX,
+                }]),
+            ),
+            (
+                "tokens.json",
+                json!([{
+                    "id": "aa".repeat(32),
+                    "name": "legacy-machine",
+                    "device_id": device_id,
+                    "tools": ["files.read"],
+                    "allow_destructive": false,
+                    "created_at_ms": 1_000,
+                    "hash": "33".repeat(32),
+                }]),
+            ),
+        ];
+        let before: Vec<(&str, Vec<u8>)> = legacy
+            .iter()
+            .map(|(name, value)| {
+                let bytes = serde_json::to_vec(value).expect("the fixture serializes");
+                write_private(
+                    &data.join(name),
+                    String::from_utf8(bytes.clone()).expect("JSON is UTF-8"),
+                );
+                (*name, bytes)
+            })
+            .collect();
+
+        // The migration pass records one row per legacy fact: the workspace object and its kept id
+        // space, and one row for each row of the three registries. No value is copied into a row.
+        let manifest = snapshot(&data).expect("the first migration pass snapshots");
+        let rows = |source: &str| {
+            manifest
+                .mappings
+                .iter()
+                .filter(|row| row.source == source)
+                .count()
+        };
+        assert_eq!(
+            rows("workspace.json"),
+            2,
+            "the workspace object and its kept id space: {:?}",
+            manifest.mappings
+        );
+        assert_eq!(rows("devices.json"), 1);
+        assert_eq!(rows("sessions.json"), 1);
+        assert_eq!(rows("tokens.json"), 1);
+        assert_eq!(
+            manifest.mappings.len(),
+            5,
+            "one row per legacy fact and no invented row: {:?}",
+            manifest.mappings
+        );
+        for row in &manifest.mappings {
+            assert!(
+                !format!("{row:?}").contains(&workspace_id),
+                "the recovery aid never carries a workspace id: {row:?}"
+            );
+        }
+
+        let config = Config {
+            operator_token_file: operator,
+            grant_key_file: grant_key,
+            subkey: None,
+            data: data.clone(),
+            bind: Ipv4Addr::LOCALHOST.into(),
+            port: 0,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            entry_listener: false,
+            access: None,
+            trusted_proxy: None,
+            ops_policy: OpsPolicy::default(),
+            mesh_broker: None,
+            mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
+            ops_frame_upstream: None,
+            ops_device_token_file: None,
+            ops_frame_device: None,
+        };
+        let console = Console::load(&config).expect("the legacy fixture starts the console");
+        // Loading adopts the ownerless rows and rewrites those files in place; what they were is still
+        // recorded, one row per fact, so the backout below is the migration a later read can trust.
+        let recorded: Value = serde_json::from_slice(
+            &fs::read(data.join("p3-migration.json")).expect("the manifest survives the load"),
+        )
+        .expect("the manifest is JSON");
+        assert_eq!(
+            recorded["mappings"]
+                .as_array()
+                .expect("the mappings are an array")
+                .len(),
+            5,
+            "the load adds no mapping row: {recorded}"
+        );
+        drop(console);
+
+        // A store created after the snapshot: a clean legacy load must not leave it behind.
+        fs::write(data.join("join-codes.json"), b"[]").expect("a post-snapshot store is written");
+
+        rollback(&data).expect("the rollback restores the legacy load");
+        for (name, bytes) in &before {
+            assert_eq!(
+                &fs::read(data.join(name)).expect("the restored file is readable"),
+                bytes,
+                "{name} was not restored byte-identically"
+            );
+        }
+        assert!(
+            !data.join("join-codes.json").exists(),
+            "a post-snapshot file is not left in the legacy load"
+        );
+        assert!(
+            data.join("pre-p3/post-snapshot/join-codes.json").exists(),
+            "it is kept as evidence, not deleted"
+        );
+        assert!(
+            !data.join("p3-migration.json").exists(),
+            "the manifest is removed only after the restore"
+        );
+
+        // Re-reading the restored files works, and the second read mints no ACL row: the token keeps
+        // its legacy allow list and the workspace gains no service grant or share.
+        let reread = Console::load(&config).expect("the restored legacy files load again");
+        drop(reread);
+        for name in [
+            "workspace.json",
+            "tokens.json",
+            "sessions.json",
+            "devices.json",
+        ] {
+            let text = fs::read_to_string(data.join(name)).expect("the re-read file is readable");
+            assert!(
+                !text.contains("service_grants") && !text.contains("\"shares\""),
+                "{name} gained an ACL row on re-read: {text}"
+            );
+        }
+        let second = snapshot(&data).expect("a second migration pass snapshots");
+        assert_eq!(
+            second.mappings.len(),
+            5,
+            "the re-read adds no mapping row: {:?}",
+            second.mappings
+        );
+    }
+
+    /// G6b: G5's service ACL is on main, so a legacy token's flat tool allow-list maps to it - one
+    /// manifest row per tool, and only where the mapping is exact and reversible. A partial tool list
+    /// (the ACL would admit tools the token never allowed) and a fleet token (one ACL row names one
+    /// device) keep the honest legacy claim instead: the record never widens a token's reach.
+    #[tokio::test]
+    async fn a_legacy_token_tool_list_maps_to_its_service_acl_and_reverses() {
+        let dir = TestDir::new("g6b-acl");
+        let data = dir.join("data");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        let operator = dir.join("operator.token");
+        write_private(&operator, hex(&OPERATOR_TOKEN));
+        let grant_key = dir.join("grant.key");
+        write_private(&grant_key, hex(&GRANT_SEED));
+
+        let files = summrise_core::registry::CAPABILITIES
+            .iter()
+            .find(|capability| capability.name == "files")
+            .expect("the files capability is declared");
+        let files_tools: Vec<&str> = files.tools.iter().map(|tool| tool.name).collect();
+        assert!(
+            files_tools.len() > 1,
+            "the widening case needs a capability with more than one tool"
+        );
+
+        let key = signing_key(DEVICE_A_KEY);
+        let device_id = public_hex(&key);
+        let fleet_key = signing_key(DEVICE_B_KEY);
+        let fleet_device_id = public_hex(&fleet_key);
+        let workspace_id = "5a".repeat(16);
+
+        // Three legacy tokens: one that already lists the whole `files` capability, one that lists a
+        // single tool of it, and one fleet token that lists the whole capability on two machines.
+        let full_token = json!({
+            "id": "aa".repeat(32),
+            "name": "legacy-full",
+            "device_id": device_id.clone(),
+            "tools": files_tools.clone(),
+            "allow_destructive": false,
+            "created_at_ms": 1_000,
+            "hash": "33".repeat(32),
+        });
+        let partial_token = json!({
+            "id": "bb".repeat(32),
+            "name": "legacy-partial",
+            "device_id": device_id.clone(),
+            "tools": [files_tools[0]],
+            "allow_destructive": false,
+            "created_at_ms": 1_001,
+            "hash": "44".repeat(32),
+        });
+        let fleet_token = json!({
+            "id": "cc".repeat(32),
+            "name": "legacy-fleet",
+            "device_id": "",
+            "device_ids": [device_id.clone(), fleet_device_id.clone()],
+            "tools": files_tools.clone(),
+            "allow_destructive": false,
+            "created_at_ms": 1_002,
+            "hash": "55".repeat(32),
+        });
+        let legacy: Vec<(&str, Value)> = vec![
+            (
+                "workspace.json",
+                json!({ "id": workspace_id, "name": "legacy" }),
+            ),
+            (
+                "devices.json",
+                json!([
+                    {
+                        "id": device_id,
+                        "public_key": device_id,
+                        "registered_at_ms": 1,
+                        "last_seen_ms": 1,
+                    },
+                    {
+                        "id": fleet_device_id,
+                        "public_key": fleet_device_id,
+                        "registered_at_ms": 2,
+                        "last_seen_ms": 2,
+                    },
+                ]),
+            ),
+            (
+                "sessions.json",
+                json!([{
+                    "token_hash": "11".repeat(32),
+                    "csrf": "22".repeat(32),
+                    "expires_at_ms": u64::MAX,
+                }]),
+            ),
+            (
+                "tokens.json",
+                json!([full_token, partial_token, fleet_token]),
+            ),
+        ];
+        let before: Vec<(&str, Vec<u8>)> = legacy
+            .iter()
+            .map(|(name, value)| {
+                let bytes = serde_json::to_vec(value).expect("the fixture serializes");
+                write_private(
+                    &data.join(name),
+                    String::from_utf8(bytes.clone()).expect("JSON is UTF-8"),
+                );
+                (*name, bytes)
+            })
+            .collect();
+
+        let manifest = snapshot(&data).expect("the first migration pass snapshots");
+        let acl_rows: Vec<_> = manifest
+            .mappings
+            .iter()
+            .filter(|row| row.claim.starts_with("service_acl:"))
+            .collect();
+        assert_eq!(
+            acl_rows.len(),
+            files_tools.len(),
+            "one ACL row per tool of the fully listed capability: {:?}",
+            manifest.mappings
+        );
+        for (tool_index, row) in acl_rows.iter().enumerate() {
+            assert_eq!(row.source, "tokens.json");
+            assert_eq!(row.fact, format!("tokens.json[0].tools[{tool_index}]"));
+            assert_eq!(row.claim, "service_acl:files");
+        }
+
+        // Reversible: reading the claim's facts back yields exactly the capability's tool set, so an
+        // ACL row cannot be un-mapped into a broader allow-list than the token had.
+        let mut reversed = std::collections::BTreeSet::new();
+        for row in &acl_rows {
+            let start = row
+                .fact
+                .find(".tools[")
+                .expect("an ACL row names a tool entry")
+                + ".tools[".len();
+            let end = start
+                + row.fact[start..]
+                    .find(']')
+                    .expect("the tool index is closed");
+            let tool_index: usize = row.fact[start..end]
+                .parse()
+                .expect("the tool index is a number");
+            reversed.insert(files_tools[tool_index]);
+        }
+        let whole: std::collections::BTreeSet<&str> = files_tools.iter().copied().collect();
+        assert_eq!(
+            reversed, whole,
+            "reversing the ACL row yields exactly the token's tools, never more"
+        );
+
+        // Refused safely: no ACL row for the partial list or the fleet token, and both keep the
+        // honest legacy claim rather than an invented ACL.
+        for index in [1usize, 2] {
+            let prefix = format!("tokens.json[{index}].tools[");
+            assert!(
+                !manifest
+                    .mappings
+                    .iter()
+                    .any(|row| row.fact.starts_with(&prefix)),
+                "token {index} must not be mapped to an ACL: {:?}",
+                manifest.mappings
+            );
+            assert!(
+                manifest
+                    .mappings
+                    .iter()
+                    .any(|row| row.fact == format!("tokens.json[{index}]")
+                        && row.claim == "legacy_tool_allow_list"),
+                "token {index} keeps the legacy claim"
+            );
+        }
+        for row in &manifest.mappings {
+            assert!(
+                !format!("{row:?}").contains(&workspace_id),
+                "the recovery aid never carries a workspace id: {row:?}"
+            );
+        }
+
+        let config = Config {
+            operator_token_file: operator,
+            grant_key_file: grant_key,
+            subkey: None,
+            data: data.clone(),
+            bind: Ipv4Addr::LOCALHOST.into(),
+            port: 0,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            entry_listener: false,
+            access: None,
+            trusted_proxy: None,
+            ops_policy: OpsPolicy::default(),
+            mesh_broker: None,
+            mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
+            ops_frame_upstream: None,
+            ops_device_token_file: None,
+            ops_frame_device: None,
+        };
+        let console = Console::load(&config).expect("the legacy fixture starts the console");
+        let recorded: Value = serde_json::from_slice(
+            &fs::read(data.join("p3-migration.json")).expect("the manifest survives the load"),
+        )
+        .expect("the manifest is JSON");
+        assert_eq!(
+            recorded["mappings"]
+                .as_array()
+                .expect("the mappings are an array")
+                .len(),
+            manifest.mappings.len(),
+            "the load adds no mapping row: {recorded}"
+        );
+        drop(console);
+
+        rollback(&data).expect("the rollback restores the legacy load");
+        for (name, bytes) in &before {
+            assert_eq!(
+                &fs::read(data.join(name)).expect("the restored file is readable"),
+                bytes,
+                "{name} was not restored byte-identically"
+            );
+        }
+        assert!(
+            !data.join("p3-migration.json").exists(),
+            "the manifest is removed only after the restore"
+        );
+        for name in ["workspace.json", "tokens.json"] {
+            let text = fs::read_to_string(data.join(name)).expect("the restored file is readable");
+            assert!(
+                !text.contains("service_grants") && !text.contains("\"shares\""),
+                "{name} kept an ACL row after the rollback: {text}"
+            );
+        }
+
+        // The restored allow-list reads back exactly as before: the mapping is a fixed point, so the
+        // rollback mapping and the forward mapping agree.
+        let reread = Console::load(&config).expect("the restored legacy files load again");
+        drop(reread);
+        let second = snapshot(&data).expect("a second migration pass snapshots");
+        assert_eq!(
+            second.mappings, manifest.mappings,
+            "the re-read records the same rows: the ACL mapping is reversible"
+        );
     }
 }

@@ -60,8 +60,15 @@ export const CONSOLE_LOGIC_WASM_BASE64 =
 TS
 
 # The stamp is the source half of the freshness proof: a source edit with no rebuild is a stale
-# artifact, and it is the only thing a checkout can check without a Rust toolchain.
-sha256sum Cargo.toml src/lib.rs | sha256sum | cut -d' ' -f1 > LOGIC_SOURCE.sha256
+# artifact, and it is the only thing a checkout can check without a Rust toolchain. It covers
+# Cargo.toml plus every src/**/*.rs (sorted in C order), so an edit confined to a submodule
+# cannot go stale-undetected. The xtask walk sorts the same `src/...` relative paths the same
+# way; the two orders must stay identical or every checkout disagrees with itself.
+stamp_inputs=(Cargo.toml)
+while IFS= read -r -d '' file; do
+  stamp_inputs+=("$file")
+done < <(find src -type f -name '*.rs' -print0 | LC_ALL=C sort -z)
+sha256sum "${stamp_inputs[@]}" | sha256sum | cut -d' ' -f1 > LOGIC_SOURCE.sha256
 
 printf 'wasm   : %6s bytes / %6s gzipped\n' \
   "$(stat -c%s "$DEST/console_logic_bg.wasm")" "$(gzip -9 -c "$DEST/console_logic_bg.wasm" | wc -c)"

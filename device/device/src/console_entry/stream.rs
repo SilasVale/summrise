@@ -151,6 +151,7 @@ pub(super) fn up_frame_value(id: u64, up: EntryStreamUp) -> Option<serde_json::V
         revocations: None,
         entry_stream: None,
         entry_stream_up: Some(up),
+        subkey: None,
     };
     serde_json::to_value(frame).ok()
 }
