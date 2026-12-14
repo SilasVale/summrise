@@ -37,7 +37,10 @@ pub(crate) struct ServiceDirectory {
     total: usize,
 }
 
-pub(crate) use registration::{DirectoryError, MAX_SERVICES_PER_DEVICE, MAX_SERVICES_TOTAL};
+// The cap is read only by the channels registration test; the directory's own code uses the
+// constant directly in `registration.rs`.
+#[cfg(test)]
+pub(crate) use registration::MAX_SERVICES_PER_DEVICE;
 pub(crate) use resolution::D2dResolution;
 
 impl ServiceDirectory {
