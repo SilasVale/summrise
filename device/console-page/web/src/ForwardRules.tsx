@@ -13,6 +13,7 @@ import { useLiveTools } from "./useLiveTools";
 import { useRequestGate } from "./requests";
 import type { Grant } from "./terminal";
 import { EmptyState } from "./ui/EmptyState";
+import { ErrorLine } from "./ui/ErrorLine";
 
 /**
  * The machine's forward rules: what is listening, what it carries, and the two acts that change it.
@@ -250,7 +251,7 @@ export function ForwardRules({
                     {chip.detail !== null && <> · {chip.detail}</>}
                     {observed !== null && <> · {observed}</>}
                   </p>
-                  {rule.last_error !== null && <p className="error" role="alert">{rule.last_error}</p>}
+                  {rule.last_error !== null && <ErrorLine>{rule.last_error}</ErrorLine>}
                 </div>
               </article>
             );

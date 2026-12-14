@@ -4,6 +4,7 @@ import { useRequestGate } from "./requests";
 import { callTool, toolFailure, type Grant } from "./terminal";
 import { BrowserPane } from "./BrowserPane";
 import { PageHeading } from "./PageHeading";
+import { ErrorLine } from "./ui/ErrorLine";
 import "./styles/workspaces.css";
 
 /** What `screen.capture` answers: one PNG and the size the helper reported for it. */
@@ -184,7 +185,7 @@ export function ScreenPage({
                 <span className="chip">{busy ? "Capturing…" : shot ? "Captured image" : "No image"}</span>
               </header>
             <div className="screen-capture-result" aria-busy={busy}>
-              {error && <p className="error" role="alert">{error}</p>}
+              {error && <ErrorLine>{error}</ErrorLine>}
               {nextStep && <p className="hint">{nextStep}</p>}
 
               {!shot && !error && !busy && (

@@ -14,6 +14,7 @@ import { useRequestGate } from "./requests";
 import { downloadFile } from "./download";
 import { FileDiffPane } from "./FileDiffPane";
 import { callTool, type Grant } from "./terminal";
+import { ErrorLine } from "./ui/ErrorLine";
 import "./styles/records.css";
 
 /** What a listed entry is: the three values `files.list`'s `kind` can take. */
@@ -514,7 +515,7 @@ export function FilesPage({
 
       <div className="files-workarea">
         <section className="files-browser" aria-label="Folder contents" aria-busy={loadingDir}>
-          {listError && <p className="error" role="alert">{listError}</p>}
+          {listError && <ErrorLine>{listError}</ErrorLine>}
           {listError && listed.current && (
             <p className="hint">Showing the last successful listing for {displayPath(dir)}.</p>
           )}
