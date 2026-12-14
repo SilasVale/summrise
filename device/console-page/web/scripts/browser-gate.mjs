@@ -569,16 +569,7 @@ const state = {
   /** Whether `POST /enroll` answers 500: the action failure that draws the shell banner. */
   failEnroll: false,
   /** C6 restart leg: `/health`'s uptime when set, so the page derives a console start inside the fixture gap. */
-  c6HealthUptimeS: null,
-  /** O1: ops reads/actions actually made by the page, and the last wire facts they carried. */
-  opsQueryRequests: 0,
-  opsHealthRequests: 0,
-  /** The target `/ops/health` reports; null keeps the honest not-wired viewport. */
-  opsFrameTarget: null,
-  opsTakeoverRequests: 0,
-  opsTakeoverRefuse: false,
-  opsLastCapability: null,
-  opsLastTakeoverBody: null
+  c6HealthUptimeS: null
 };
 
 /**
@@ -668,8 +659,6 @@ function pushEvent(name, data) {
 }
 
 const unhandledRequests = [];
-/** O1 contract fixture, read once at the top of the gate's `try`; `apiReply` uses the same object. */
-let o1 = null;
 /** How many bounded `runs.status` reads the recovery case's one "Check status" press made. */
 let statusReads = 0;
 // The disclosure assertions read the one contract instead of keeping a second copy of the
@@ -1189,46 +1178,6 @@ function apiReply(request, url) {
     unhandledRequests.push(`MCP ${name}`);
     return json({ error: { code: -32601, message: `browser-gate has no ${name}` } }, 200);
   }
-  // O1 ops wire surface (L2 contract). These answers are fixture-injected: the page must send the
-  // narrow capability header and a real confirm flag before a receipt can ever be returned.
-  if (method === 'GET' && pathname === '/ops/query') {
-    state.opsQueryRequests += 1;
-    state.opsLastCapability = request.headers()['x-summrise-ops-capability'] ?? null;
-    return json({
-      events: [], frames: [], next: null, more: false,
-      counts: { sessions: 0, calls: 0 },
-      source_states: { device: 'up', relay: 'up' },
-      gaps: [], rejected_cursor: false, redacted: [], viewer: 'operator@gate.test'
-    });
-  }
-  // The diagnostic shape answers at every mode and carries the console's frame configuration.
-  // `opsFrameTarget` is null unless a leg is deliberately exercising a live target.
-  if (method === 'GET' && pathname === '/ops/health') {
-    state.opsHealthRequests += 1;
-    return json({
-      mode: state.opsFrameTarget === null ? 'off' : 'local',
-      state: 'ready',
-      frames: { configured: state.opsFrameTarget !== null, target: state.opsFrameTarget },
-      sources: { device: 'recorded', host: 'reported', relay: 'down' },
-      legacy: { events: 'sse', poll_ms: 1500 }
-    });
-  }
-  if (method === 'POST' && pathname === '/ops/takeover') {
-    state.opsTakeoverRequests += 1;
-    state.opsLastCapability = request.headers()['x-summrise-ops-capability'] ?? null;
-    state.opsLastTakeoverBody = bodyOf(request);
-    if (state.opsTakeoverRefuse) return json({ error: o1.takeover.refusal_error }, 403);
-    // L2's real door: confirm true, a printable target and a lease in 1..=600000 ms. A stub that
-    // accepted anything would hide exactly the class of bug this leg exists to catch.
-    const body = state.opsLastTakeoverBody ?? {};
-    if (body.confirm !== true) return json({ error: 'confirmation_required' }, 403);
-    if (typeof body.target !== 'string' || !body.target.trim() || body.target.length > 128
-      || !Number.isInteger(body.lease_ms) || body.lease_ms < 1 || body.lease_ms > 600000) {
-      return json({ error: 'invalid_takeover' }, 403);
-    }
-    const receipt = o1.takeover.receipt;
-    return json({ ...receipt, receipt: { ...receipt.receipt, ts_ms: NOW } });
-  }
   unhandledRequests.push(`${method} ${pathname}`);
   return json({ error: 'not_found' }, 404);
 }
@@ -1367,9 +1316,6 @@ page.on('console', (message) => {
   // And for the deliberately refused sign-in: the browser logs `/auth`'s 401 as a resource error,
   // while the panel's alert is what that leg measures.
   if (state.refuseSignIn && message.text().includes('401')) return;
-  // O1's refusal leg answers `/ops/takeover` with 403 on purpose: that refusal, and the absence of
-  // a receipt, is the state under test — not a page fault.
-  if (state.opsTakeoverRefuse && message.text().includes('403')) return;
   // The last two legs answer `/fleet` and `/enroll` with 500 on purpose: the failure state is
   // what they measure, not a page fault.
   if ((state.failFleet || state.failEnroll) && message.text().includes('500')) return;
@@ -2608,12 +2554,6 @@ try {
   // A missing fixture is a real gate FAIL (caught below), never a silently skipped assertion.
   const c6 = JSON.parse(readFileSync(
     path.resolve(WEB, '../../../.superpowers/sdd/round36-release/c6-contract-fixture.json'), 'utf8'
-  ));
-  // O1: one canonical ops fixture for every flag value, viewport state, receipt and S5 token below.
-  // A missing fixture is a real gate FAIL here, never a silently skipped assertion. `apiReply`
-  // reads the same object when it answers `/ops/*`, so there is only one copy of the contract.
-  o1 = JSON.parse(readFileSync(
-    path.resolve(WEB, '../../../.superpowers/sdd/round36-release/o1-contract-fixture.json'), 'utf8'
   ));
   // **THE BOOT READ MUST BE AN HONEST 404, AND THE SIGN-IN MUST SURVIVE IT** (C3-7; P0 2.0.50).
   // Register for the response before navigating: the page asks `/entry/identity?nonce=…` as it
@@ -9085,314 +9025,6 @@ try {
     } finally {
       c6SetOutage(original);
       await c6GotoMachine();
-    }
-  }
-
-  // **O1 — FLAG-GATED OPS LIVE VIEW (fixture-driven, one code path).** The flag is injected at
-  // document start from localStorage by an init script, so every reload is a real cold mount and no
-  // product source is touched. Clock stays pinned at NOON (above); every new leg awaits DOM state
-  // with locators only — no live-clock waits, no screenshot-only assertions. Each mutation is undone
-  // in `finally`, so nothing leaks into the failure-planting legs below.
-  await page.addInitScript(() => {
-    const flag = localStorage.getItem('o1.gate.ops.stream');
-    if (flag === null) delete window.SUMMRISE_OPS_STREAM;
-    else window.SUMMRISE_OPS_STREAM = flag;
-  });
-  // The legs above end at 390 (the C6 phone legs), where app.css hides the artifact pane. Start O1
-  // at the desktop width; the 390 checks below set it explicitly and restore it in `finally`.
-  await page.setViewportSize({ width: 1280, height: 900 });
-  const o1SetFlag = async (value) => {
-    if (value === null) await page.evaluate(() => localStorage.removeItem('o1.gate.ops.stream'));
-    else await page.evaluate((v) => localStorage.setItem('o1.gate.ops.stream', v), value);
-    await page.evaluate(() => { if (location.hash !== '#home') location.hash = '#home'; });
-    await page.reload({ waitUntil: 'domcontentloaded' });
-  };
-  const o1LocalReady = async () => {
-    await o1SetFlag(o1.flag.mount);
-    await page.locator('.ops-workspace[data-ops-stream="on"][data-wired="true"]').waitFor({ state: 'visible', timeout: 10_000 });
-  };
-  // The legacy shell carries async reads (fleet, activity, relative times): a hash taken the instant
-  // the heading appears can race one of them. Read until two consecutive reads agree, so the guard
-  // compares settled DOM instead of a load race.
-  const o1LegacyDom = async () => {
-    const read = () => page.evaluate(() => {
-      const shell = document.querySelector('.shell.workspace-frame');
-      return shell ? shell.outerHTML : null;
-    });
-    let html = await read();
-    if (!html || html.length < 500) throw new Error('o1: the legacy shell did not render');
-    // The live-activity SSE can still flip a hint from "not connected" to "no recent call" a beat
-    // after the heading appears, so one equal pair is not enough: require three consecutive equal
-    // reads after a short settle.
-    await page.waitForTimeout(500);
-    let stable = 0;
-    for (let i = 0; i < 25 && stable < 2; i += 1) {
-      await page.waitForTimeout(150);
-      const next = await read();
-      stable = next === html ? stable + 1 : 0;
-      html = next;
-    }
-    if (stable < 2) throw new Error('o1: the legacy shell never settled (a live element keeps changing it)');
-    return { html, hash: createHash('sha256').update(html).digest('hex') };
-  };
-
-  // (a) OFF CLASS: no ops UI and no /ops/* transport for every off reading; the legacy shell stays
-  // byte-identical to the first (unset) reading. Only the literal `local` may mount.
-  {
-    const beforeQ = state.opsQueryRequests, beforeT = state.opsTakeoverRequests;
-    let baseline = null, baselineHtml = '', checked = 0;
-    for (const entry of o1.flag.off_class) {
-      try {
-        await o1SetFlag(entry.value);
-        await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ state: 'visible', timeout: 10_000 });
-        for (const selector of ['[data-viewport-state]', '.ops-workspace', '.ops-takeover-confirm', '.ops-appbar']) {
-          if (await page.locator(selector).count() !== 0) throw new Error(`o1 off(${entry.name}): ${selector} rendered`);
-        }
-        const dom = await o1LegacyDom();
-        if (baseline === null) { baseline = dom.hash; baselineHtml = dom.html; }
-        else if (dom.hash !== baseline) {
-          let i = 0;
-          while (i < Math.min(dom.html.length, baselineHtml.length) && dom.html[i] === baselineHtml[i]) i += 1;
-          throw new Error(`o1 off(${entry.name}): legacy DOM changed at ${i} (${dom.hash} != ${baseline}) :: base="${baselineHtml.slice(Math.max(0, i - 120), i + 160)}" now="${dom.html.slice(Math.max(0, i - 120), i + 160)}"`);
-        }
-        checked += 1;
-      } finally {
-        await o1SetFlag(null);
-      }
-    }
-    if (state.opsQueryRequests !== beforeQ || state.opsTakeoverRequests !== beforeT) {
-      throw new Error('o1 off class opened an ops transport');
-    }
-    step(`o1_flag_off_legacy_dom: ${checked} off-class values, no ops UI or /ops/* request, legacy DOM byte-identical`);
-  }
-
-  // (b) LOCAL: the live view mounts, reads /ops/query with its narrow capability, and the viewport
-  // stays honestly unwired with no <img> until real frame bytes arrive — never a fake frame.
-  {
-    const beforeQ = state.opsQueryRequests;
-    try {
-      await o1LocalReady();
-      const viewport = page.locator('.ops-artifact-pane .m1t2-viewport[data-viewport-state]');
-      await viewport.waitFor({ state: 'visible', timeout: 10_000 });
-      const stateValue = await viewport.getAttribute('data-viewport-state');
-      if (!o1.viewport.honest_states.includes(stateValue)) throw new Error(`o1 local: viewport state "${stateValue}" claims a frame`);
-      if (await viewport.locator('img').count() !== 0) throw new Error('o1 local: viewport painted <img> without real frame bytes');
-      await page.locator('.ops-artifact-pane').getByText(o1.viewport.not_wired_text, { exact: false }).waitFor({ state: 'visible', timeout: 10_000 });
-      if (await page.locator('.ops-unwired').count() !== 0) throw new Error('o1 local: a ready read still shown as unwired');
-      if (state.opsQueryRequests <= beforeQ) throw new Error('o1 local: no /ops/query read');
-      if (state.opsLastCapability !== 'ops:view:redacted') throw new Error('o1 local: read lost its capability header');
-
-      for (const width of [1280, 390]) {
-        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-        // `.ops-appbar` is display:none above 639px, so at 1280 it is out of the a11y tree: the
-        // 1280 check is "still attached", and only 390 asserts it is painted and reachable.
-        const bar = page.getByRole('navigation', { name: 'Ops quick navigation', includeHidden: true });
-        await bar.waitFor({ state: width === 390 ? 'visible' : 'attached', timeout: 10_000 });
-        if (await page.locator('.ops-workspace [aria-current="page"]').count() !== 1) throw new Error(`o1 local @${width}: not exactly one aria-current`);
-        if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) throw new Error(`o1 local @${width}: horizontal overflow`);
-        if (width === 390) {
-          const names = (await bar.getByRole('button').allTextContents()).map((s) => s.trim());
-          for (const expected of o1.appbar) if (!names.includes(expected)) throw new Error(`o1 local @390: app bar lacks "${expected}" (${names.join(',')})`);
-          const floor = await bar.getByRole('button').evaluateAll((nodes) => nodes.map((n) => ({ name: n.textContent.trim(), h: n.getBoundingClientRect().height })));
-          if (floor.some((f) => f.h + 0.01 < 40)) throw new Error(`o1 local @390: app bar control under the 40px touch floor ${JSON.stringify(floor)}`);
-          step(`o1_390_four_appbar_destinations: ${names.join(', ')}, all >=40px, one aria-current, no overflow`);
-        }
-      }
-      step(`o1_local_viewport_live: ${stateValue} viewport, no <img>, honest no-frame copy, four app-bar destinations at 390`);
-    } finally {
-      await o1SetFlag(null);
-      await page.setViewportSize({ width: 1280, height: 900 });
-    }
-  }
-
-  // (b2) LIVE FRAME: the console reports a target and a mocked console WS delivers real jpeg bytes.
-  // `routeWebSocket` is Playwright's own (no new dependency); the page still opens the documented
-  // URL, so this proves the reported target reaches the stream and a frame paints.
-  {
-    let wsUrl = null;
-    let sent = 0;
-    try {
-      state.opsFrameTarget = 'gate-target';
-      await page.routeWebSocket(/\/ops\/frames/, async (ws) => {
-        wsUrl = ws.url();
-        ws.onMessage(() => undefined);
-        // Wait one tick so the page's onmessage handler is installed before the first message.
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        ws.send(JSON.stringify({ hello: { route: '/ops/frames', viewer: 'gate', redacted: false, queued: 256, target: 'gate-target', protocol: 'ops.frames.v1' } }));
-        for (let seq = 1; seq <= 3; seq += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          // The gate pins Date.now at NOON. The page measures fps from arrival times, so advance
-          // the pinned clock (timers keep running) or every frame would arrive at one instant.
-          await page.clock.setFixedTime(NOW + seq * 250);
-          ws.send(JSON.stringify({
-            frame: { frame_id: `gate:1:${seq}`, ts: 1_700_000_000_000 + seq * 250, seq, keyframe: true, gen: 1, w: 390, h: 844, codec: 'jpeg', bytes: 3, data: 'YWJj' },
-            transport: 'ws-jpeg', label: 'live · WS JPEG'
-          }));
-          sent += 1;
-        }
-        ws.send(JSON.stringify({ gap: { count: 1, reason: 'relay_lag' } }));
-      });
-      await o1LocalReady();
-      const viewport = page.locator('.ops-artifact-pane .m1t2-viewport[data-viewport-state]');
-      await viewport.waitFor({ state: 'visible', timeout: 10_000 });
-      await viewport.locator('img[src^="blob:"]').waitFor({ state: 'visible', timeout: 10_000 });
-      await page.waitForTimeout(1_000);
-      // The stats line and the frame box mount with the first painted frame; read their
-      // attributes only once both nodes exist, so a late mount is a wait and not "no measured fps".
-      await page.locator('.ops-artifact-pane .m1t2-stats').waitFor({ state: 'attached', timeout: 10_000 });
-      await page.locator('.ops-artifact-pane .m1t2-viewport-frame').waitFor({ state: 'attached', timeout: 10_000 });
-      const stats = await page.evaluate(() => {
-        const node = document.querySelector('.ops-artifact-pane .m1t2-stats');
-        const frameBox = document.querySelector('.ops-artifact-pane .m1t2-viewport-frame');
-        return node === null ? null : {
-          fps: node.getAttribute('data-fps'),
-          bandwidth: node.getAttribute('data-bandwidth-bps'),
-          text: node.textContent,
-          lastFrameId: frameBox?.getAttribute('data-frame-id') ?? null
-        };
-      });
-      const viewportState = await viewport.getAttribute('data-viewport-state');
-      if (stats === null || stats.fps === '') {
-        throw new Error(`o1 live frame: no measured fps (sent=${sent}, ws=${wsUrl}, state=${viewportState}, stats=${JSON.stringify(stats)})`);
-      }
-      if (viewportState !== 'live') throw new Error('o1 live frame: viewport did not reach live');
-      if (wsUrl === null || !wsUrl.includes('target=gate-target')) throw new Error(`o1 live frame: the stream did not carry the reported target (${wsUrl})`);
-      if (state.opsHealthRequests === 0) throw new Error('o1 live frame: /ops/health was never read');
-      await page.setViewportSize({ width: 390, height: 844 });
-      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) throw new Error('o1 live frame @390: horizontal overflow');
-      step('o1_live_frame_paints: reported target on the WS URL, hello + 2 jpeg frames + gap; img[src^=blob:], measured fps, no overflow at 390');
-    } finally {
-      state.opsFrameTarget = null;
-      await page.clock.setFixedTime(NOW);
-      await o1SetFlag(null);
-      await page.setViewportSize({ width: 1280, height: 900 });
-    }
-  }
-
-  // (c) TAKEOVER: the first click only opens the confirm step; the second, checked action POSTs once
-  // and shows the receipt the wire returned — an audit trace with device_ack pending, never applied.
-  // A refusal shows its code with no receipt at all.
-  {
-    try {
-      await o1LocalReady();
-      const card = page.locator('.ops-takeover-confirm[aria-label="Takeover browser"]');
-      await card.waitFor({ state: 'visible', timeout: 10_000 });
-      await page.locator('.ops-takeover-confirm[data-takeover-stage="review"]').waitFor({ state: 'visible', timeout: 10_000 });
-      const beforeT = state.opsTakeoverRequests;
-      await card.getByRole('button', { name: 'Take over browser' }).click();
-      await page.locator('.ops-takeover-confirm[data-takeover-stage="confirm"]').waitFor({ state: 'visible', timeout: 10_000 });
-      if (state.opsTakeoverRequests !== beforeT) throw new Error('o1: the first click already POSTed');
-      const confirmBtn = card.getByRole('button', { name: 'Confirm takeover', exact: true });
-      if (!await confirmBtn.isDisabled()) throw new Error('o1: confirm enabled before the checkbox');
-      await card.getByRole('checkbox', { name: 'Confirm browser takeover' }).check();
-      if (await confirmBtn.isDisabled()) throw new Error('o1: confirm still disabled after the checkbox');
-      await confirmBtn.click();
-      await page.locator('.ops-takeover-confirm[data-takeover-stage="audited"]').waitFor({ state: 'visible', timeout: 10_000 });
-      if (state.opsTakeoverRequests !== beforeT + 1) throw new Error('o1: takeover did not POST exactly once');
-      if (state.opsLastCapability !== 'ops:takeover') throw new Error('o1: takeover lost its capability header');
-      const body = state.opsLastTakeoverBody;
-      if (body?.confirm !== true || typeof body?.target !== 'string' || !body.target) throw new Error(`o1: takeover body missing confirm/target ${JSON.stringify(body)}`);
-      if (!Number.isInteger(body?.lease_ms) || body.lease_ms < 1 || body.lease_ms > 600000) throw new Error(`o1: takeover body missing the lease the backend requires ${JSON.stringify(body)}`);
-      const receipt = card.locator('.ops-takeover-confirm-receipt');
-      await receipt.waitFor({ state: 'visible', timeout: 10_000 });
-      if (await receipt.getAttribute('data-receipt-trace') !== o1.takeover.receipt.receipt.trace) throw new Error('o1: shown trace is not the audited receipt from the wire');
-      if (await receipt.getAttribute('data-audited') !== 'true') throw new Error('o1: receipt not marked audited');
-      const ack = card.locator('.ops-takeover-confirm-state');
-      await ack.waitFor({ state: 'attached', timeout: 10_000 });
-      if (await ack.getAttribute('data-device-ack') !== 'pending') throw new Error('o1: device acknowledgement not pending');
-      const text = await card.innerText();
-      if (text.toLowerCase().includes(o1.takeover.no_applied_claim)) throw new Error('o1: takeover claimed applied');
-      if (!text.includes(o1.takeover.not_claimed_text)) throw new Error('o1: no honest "not claimed" sentence');
-      step('o1_takeover_receipt: two steps, audited trace from the wire, device_ack pending, no applied claim');
-
-      state.opsTakeoverRefuse = true;
-      try {
-        await card.getByRole('button', { name: 'Done' }).click();
-        await page.locator('.ops-takeover-confirm[data-takeover-stage="review"]').waitFor({ state: 'visible', timeout: 10_000 });
-        await card.getByRole('button', { name: 'Take over browser' }).click();
-        await card.getByRole('checkbox', { name: 'Confirm browser takeover' }).check();
-        await card.getByRole('button', { name: 'Confirm takeover', exact: true }).click();
-        await page.locator('.ops-takeover-confirm[data-takeover-stage="refused"]').waitFor({ state: 'visible', timeout: 10_000 });
-        const alert = card.getByRole('alert');
-        await alert.waitFor({ state: 'visible', timeout: 10_000 });
-        // O14: the refusal names the reason and the next step; the raw code is kept addressable in
-        // `title`, never as the sentence the operator has to decode. The fixture's
-        // `capability_refused` has no specific mapping, so the generic fallback is the contract.
-        const alertText = await alert.innerText();
-        if (await alert.getAttribute('title') !== o1.takeover.refusal_error) throw new Error('o1: refusal code not kept in title');
-        if (!alertText.includes('Takeover refused.')) throw new Error('o1: refusal not named');
-        if (!alertText.includes('The takeover did not go through.')) throw new Error('o1: refusal reason missing');
-        if (!alertText.includes('Try again, or open the activity record for the reason.')) throw new Error('o1: refusal next step missing');
-        if (alertText.includes(o1.takeover.refusal_error)) throw new Error('o1: raw refusal code still the sentence');
-        if (await card.locator('.ops-takeover-confirm-receipt').count() !== 0) throw new Error('o1: refusal drew a receipt');
-      } finally {
-        state.opsTakeoverRefuse = false;
-      }
-      step('o1_takeover_refusal: reason and next step shown, code in title, no receipt');
-    } finally {
-      await o1SetFlag(null);
-    }
-  }
-
-  // (d) A11Y: semantic labels, keyboard activation, and no loss under forced-colors/reduced-motion.
-  {
-    try {
-      await o1LocalReady();
-      const first = page.locator('.ops-takeover-confirm').getByRole('button', { name: 'Take over browser' });
-      await first.focus();
-      const focused = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
-      if (!focused.includes('Take over browser')) throw new Error('o1: takeover first step not keyboard focusable');
-      await page.keyboard.press('Enter');
-      await page.locator('.ops-takeover-confirm[data-takeover-stage="confirm"]').waitFor({ state: 'visible', timeout: 10_000 });
-      step('o1_a11y_keyboard: takeover reachable and activated by keyboard');
-
-      await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
-      try {
-        await o1LocalReady();
-        await page.locator('.ops-artifact-pane .m1t2-viewport[data-viewport-state]').waitFor({ state: 'visible', timeout: 10_000 });
-        await page.locator('.ops-takeover-confirm[aria-label="Takeover browser"]').waitFor({ state: 'visible', timeout: 10_000 });
-        await page.getByRole('navigation', { name: 'Ops quick navigation', includeHidden: true }).waitFor({ state: 'attached', timeout: 10_000 });
-      } finally {
-        await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
-      }
-      step('o1_a11y_media: forced-colors + reduced-motion keep semantic ops controls painted');
-    } finally {
-      await o1SetFlag(null);
-    }
-  }
-
-  // (e) S5: white surface, 20px soft-card radius and ink text intact; no title/icon (logo) drift
-  // between the ops view and the legacy page it replaced.
-  {
-    try {
-      await o1LocalReady();
-      // The card mounts a beat after the ops workspace's wired attributes (the artifact pane is
-      // part of a later commit), so measuring it without waiting is a paint race, not a fact.
-      await page.locator('.ops-takeover-confirm').waitFor({ state: 'visible', timeout: 10_000 });
-      const tokens = await page.evaluate(() => {
-        const card = document.querySelector('.ops-takeover-confirm');
-        const cs = card ? getComputedStyle(card) : null;
-        return {
-          bg: cs?.backgroundColor ?? null,
-          radius: cs?.borderRadius ?? null,
-          color: cs?.color ?? null,
-          title: document.title,
-          icon: document.querySelector('link[rel="icon"]')?.getAttribute('href') ?? null
-        };
-      });
-      for (const [key, expected] of Object.entries({ bg: o1.s5.bg, radius: o1.s5.radius, color: o1.s5.ink })) {
-        if (tokens[key] !== expected) throw new Error(`o1 S5 ${key}: ${tokens[key]} != ${expected}`);
-      }
-      await o1SetFlag(null);
-      await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ state: 'visible', timeout: 10_000 });
-      const legacy = await page.evaluate(() => ({
-        title: document.title,
-        icon: document.querySelector('link[rel="icon"]')?.getAttribute('href') ?? null
-      }));
-      if (legacy.title !== tokens.title || legacy.icon !== tokens.icon) throw new Error('o1: ops view changed the title or icon (logo/brand drift)');
-      step('o1_s5_tokens: white surface, 20px soft-card radius and ink text intact; no logo or brand change');
-    } finally {
-      await o1SetFlag(null);
     }
   }
 

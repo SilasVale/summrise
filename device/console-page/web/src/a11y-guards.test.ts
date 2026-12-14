@@ -1,7 +1,7 @@
 // Static guards for the audit's cross-file findings: every dynamic error paragraph must be an
 // assertive live region, every header cell in the three unscoped tables must name its axis, and
-// the S3 attribute findings stay fixed (frame toggles pressed, no name on an element that cannot
-// carry one, the files action note announced).
+// the S3 attribute findings stay fixed (no name on an element that cannot carry one, the files
+// action note announced).
 // Behavioural coverage for the tab, announcement and navigation fixes lives in the component tests.
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -74,13 +74,6 @@ describe("console a11y audit guards", () => {
       for (const hit of headers) {
         expect(hit.text, `${file}:${hit.line} must carry scope`).toMatch(/scope="(col|colgroup|row)"/);
       }
-    }
-  });
-
-  it("keeps pressed semantics for frame toggles, never selected", () => {
-    for (const file of ["FrameAnchor.tsx", "TypedCard.tsx"]) {
-      expect(source(file), `${file} marks the active frame with aria-pressed`).toMatch(/aria-pressed/);
-      expect(source(file), `${file} must not put aria-selected on a plain button`).not.toMatch(/aria-selected/);
     }
   });
 

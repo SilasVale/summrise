@@ -48,8 +48,8 @@ console is the React page at `/` and `/app`; `/next` survives only as the one ro
 `--login-link` code and lands on `/` (`login_link` in `device/console/src/http.rs`). The maud pages
 behind it were deleted on 2026-11-04 (`docs/OPERATIONS.md`); do not resurrect them — the flag-gated
 server-rendered shell that briefly sat behind `SUMMRISE_CONSOLE_RUST_PAGE=1` was removed when the
-React page became the only operator surface. The device's own pages (the panel, the gated Ops
-workspace) are separate.
+React page became the only operator surface. The device's own pages (the panel, the Ops routes)
+are separate.
 
 **THE PAGE'S LOOK IS TESTED, NOT ARGUED.** A styling change that skips these is a guess:
 
@@ -93,6 +93,6 @@ Runs, Tools and Machine as one tab bar (with its Overview landing tab; `Rail.tsx
 Memory tab). The selected machine is its own rail group beside the workspace destinations, so a
 destination click never loses the machine, and exactly one destination/tab carries `aria-current` at a
 time — there is no second navigation rail inside the page. Connect is a sheet, not a destination
-(`docs/PRODUCT.md`). The gated Ops workspace (`opsStreamEnabled` in
-`device/console-page/web/src/App.tsx`) is an alternate tree with its own status bar; do not generalise it
-into the hub shell.
+(`docs/PRODUCT.md`). The gated Ops workspace that was an alternate shell with its own status bar
+retired on 2026-12-14; its browser takeover card now lives on Device > Screen, and no Ops tree may be
+mounted beside the hub shell again.

@@ -69,8 +69,6 @@ import { MonitorChip } from "./MonitorChip";
 import { useMediaQuery } from "./useMediaQuery";
 import { PageHeading } from "./PageHeading";
 import { getSequentialFocusable, useDialogIsolation } from "./Modal";
-import { opsStreamEnabled } from "./opsFlag";
-import { OpsWorkspaceLive } from "./OpsWorkspaceLive";
 import { useTopDialog } from "./dialogStack";
 
 /// The selected machine survives a reload; it is deliberately not in the URL. A deep link to a
@@ -1718,18 +1716,6 @@ export function App() {
       onNotice={setNotice}
     />
   );
-
-  // O1 rollout gate. Only the literal `local` leaves the exact legacy tree above/below; on the
-  // off class none of the Ops components mount and no ops transport is opened. The live mount
-  // reads L2's `/ops/query` and binds takeover to the audited `/ops/takeover` POST.
-  if (opsStreamEnabled()) {
-    return (
-      <OpsWorkspaceLive
-        machine={chosen ? chosen.name ?? shortId(chosen.id) : "No machine selected"}
-        deviceId={chosen?.id}
-      />
-    );
-  }
 
   return (
     <div className="shell workspace-frame" data-nav-open={navigationOpen ? "true" : "false"}>
