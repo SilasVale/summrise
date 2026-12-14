@@ -510,6 +510,37 @@ function layoutProbe() {
   }
   const columnBad = !column || column.ratio < 0.5 || column.ratio > 1.02;
 
+  // DESTINATION FACTS: the page's own heading, the current markers and the visible nav inventory.
+  // A console shell mounts several navigation landmarks (rail, phone bar, Device tab strip,
+  // breadcrumb), so "one current marker" is counted per landmark, never per document. The
+  // on-screen filter drops the off-canvas phone drawer, so only the bottom bar counts there.
+  const consoleSurface = !!(main && main.matches("main[data-ui-surface]"));
+  const mainH1 = main ? [...main.querySelectorAll("h1")].filter(visible).length : 0;
+  // The rail can be in the DOM but parked off canvas (phone drawer closed); it is not navigation on
+  // screen and must not be counted beside the bottom bar.
+  const onScreen = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.right > 0 && r.left < w && r.bottom > 0 && r.top < ih;
+  };
+  const navEls = [...document.querySelectorAll("nav")].filter(visible).filter(onScreen);
+  const navs = navEls.map((nav) => ({
+    label: nav.getAttribute("aria-label") || "",
+    current: [...nav.querySelectorAll('[aria-current="page"]')].filter(visible).length,
+    destinations: [...nav.querySelectorAll("[data-destination]")].filter(visible).map((el) => el.getAttribute("data-destination"))
+  }));
+  const current = [...document.querySelectorAll('[aria-current="page"]')].filter(visible)
+    .filter((el) => navEls.includes(el.closest("nav")));
+  const destinationNavs = navs.filter((nav) => nav.label === "Destinations" || nav.label === "Primary tabs");
+  const navigationBad = consoleSurface && (
+    mainH1 !== 1 ||
+    navs.some((nav) => nav.current > 1) ||
+    current.length < 1 ||
+    // The rail and the phone bar are never both on screen: one destination navigation at a time.
+    destinationNavs.length !== 1 ||
+    // A destination control is rendered by exactly one visible group.
+    new Set(navs.flatMap((nav) => nav.destinations)).size !== navs.flatMap((nav) => nav.destinations).length
+  );
+
   // INVARIANT 8: images must not be blown up or stretched, canvases must not be CSS-resized.
   const images = [];
   document.querySelectorAll("img, canvas").forEach((el) => {
@@ -560,6 +591,7 @@ function layoutProbe() {
     overlaps: overlaps.length > 0,
     taps: tapBad,
     column: columnBad,
+    navigation: navigationBad,
     images: images.length > 0,
     any:
       docOverflow ||
@@ -573,6 +605,7 @@ function layoutProbe() {
       overlaps.length > 0 ||
       tapBad ||
       columnBad ||
+      navigationBad ||
       images.length > 0
   };
   return JSON.stringify({
@@ -604,6 +637,10 @@ function layoutProbe() {
     tapsAll: taps,
     column,
     columnBad,
+    console: consoleSurface,
+    mainH1,
+    ariaCurrent: { count: current.length, values: current.map((el) => el.getAttribute("aria-current")) },
+    navs,
     images: images.slice(0, 8),
     imagesAll: images,
     violations
@@ -704,7 +741,9 @@ for (const width of opts.widths) {
         continue;
       }
       const result = JSON.parse(answer.result.result.value);
-      const ok = !result.violations.any && result.h1 === 1;
+      // The console owns its heading inside `main`; the static landing pages keep the original
+      // document-wide count.
+      const ok = !result.violations.any && (result.console ? result.mainH1 === 1 : result.h1 === 1);
       const note = [
         result.docOverflow ? `overflow ${result.scrollWidth}>${result.width}` : "",
         result.bodyOverflow ? `body ${result.bodyScrollWidth}>${result.bodyClientWidth}` : "",
@@ -718,7 +757,11 @@ for (const width of opts.widths) {
         result.violations.taps ? `T=${describe(result.taps)}` : "",
         result.columnBad ? `column=${result.column ? result.column.sel + " ratio=" + result.column.ratio : "missing"}` : "",
         (result.images || []).length ? `I=${describe(result.images)}` : "",
-        result.h1 !== 1 ? `h1=${result.h1}` : ""
+        !result.console && result.h1 !== 1 ? `h1=${result.h1}` : "",
+        result.console && result.mainH1 !== 1 ? `mainH1=${result.mainH1}` : "",
+        result.violations.navigation
+          ? `nav=${result.ariaCurrent.count} current; ${result.navs.map((nav) => `${nav.label || "?"}:${nav.current}/${nav.destinations.length}`).join(",")}`
+          : ""
       ]
         .filter(Boolean)
         .join(" ");
@@ -755,6 +798,9 @@ for (const width of opts.widths) {
         shot,
         violations: result.violations,
         column: result.column,
+        mainH1: result.mainH1,
+        ariaCurrent: result.ariaCurrent,
+        navs: result.navs,
         counts: {
           panes: result.panesAll.length,
           clipped: result.clippedAll.length,
