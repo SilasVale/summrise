@@ -17,11 +17,30 @@
 # on the merged tree; cap 8690 (ceil10), per the task-128 merge ruling. This is
 # the single raise for that chain: afterwards the cap only moves down as the
 # lib.rs family split chain (task-142 onward) shrinks the file.
+# Cap history:
+# - host.rs 2580 -> 1787 on 2026-12-13: the plugin-host split moved the
+#   state/view types (host/types.rs) and the registry helpers
+#   (host/registry.rs) out of it; 1787 is the measured production count at
+#   the split's tip (scripts/check-monolith-ratchet.py), not a rounded number.
+# - host.rs 1787 -> 1195 on 2026-12-13: the public host API (PluginHost's
+#   methods and Drop) moved to host/api.rs; 1195 is the measured production
+#   count at the split's tip (scripts/check-monolith-ratchet.py).
+# - host.rs 1195 -> 56 on 2026-12-13: the Inner cluster (supervisor state
+#   machine, entries, broker runtime and helpers) moved to host/inner.rs;
+#   56 is the measured production count at the split's tip
+#   (scripts/check-monolith-ratchet.py).
 # Down move (2026-12-13, the api chain merge, task-128): the api chain's family
 # splits landed on top of the fmt chain and measured 8621 production lines in
 # console-logic/src/lib.rs after the conflict was resolved to the api side and
 # the crate reformatted; the cap moved 8690 -> 8630 (ceil10) in that merge, as
 # the "only down, in the change that shrinks the file" rule requires.
+# Down move (2026-12-13, the launch win split): device/launch/src/win.rs was
+# split into win/cli.rs (the command line), win/service.rs (the service
+# lifecycle), win/repair.rs (the repair task) and win/child_job.rs (the
+# kill-on-close job), win/control.rs (service control) and win/data.rs (the
+# data directory and token) and win/install.rs (install/uninstall), measuring
+# 840, 592, 554, 476, 403, 296 and then 134 production lines; cap moved
+# 1370 -> 840 -> 600 -> 560 -> 480 -> 410 -> 300 -> 140.
 # Cap history:
 # - runs.rs 1870 -> 1720 on 2026-12-13: the request/result shapes moved to
 #   capabilities/runs/types.rs; 1720 is the measured production count at the
@@ -62,26 +81,32 @@
 #   capabilities/runs/history.rs; 471 is the measured production count at the
 #   split's tip (scripts/check-monolith-ratchet.py).
 # Per-file counting notes:
-# - terminal.rs: minus-test-mods. Three inline cfg(test) modules sit mid-file
-#   (console_line_endings, end_facts, serial_refusals) with production code
-#   after them, so the first-mod cut would undercount; measured 3201.
+# - terminal.rs: minus-test-mods. The test modules are now declared into their
+#   own files (tests.rs is unix-only, windows_tests/serial_refusals are platform
+#   gated), so the mode only subtracts the declarations; measured 197.
 # - main.rs / audit.rs / update.rs: a cfg(test) support module that is not
 #   named tests/*_tests (test_support, shared_table, fixtures) counts as
 #   production under the default cut, matching the plan's measurement.
 # - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
 #
+# Cap history (downward moves after the baseline):
+# - 2026-12-13 broker.rs: 1580 -> 90. The broker split chain (task-159) moved the
+#   session, HTTP, state, api, URL policy and read-path clusters into
+#   browse/broker/*.rs; broker.rs keeps only the assembly and its test module
+#   (measured 82 production lines, cap 90 = ceil10).
+#
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8630
-device/device/src/http.rs 4860
-device/device/src/capabilities/terminal.rs 3210 minus-test-mods
-device/plugin-host/src/host.rs 2580
+device/device/src/http.rs 1150
+device/device/src/capabilities/terminal.rs 200 minus-test-mods
+device/plugin-host/src/host.rs 56
 device/console/src/ops/frames.rs 1930
 device/device/src/capabilities/runs.rs 471
 device/device/src/main.rs 1600
 device/console/src/audit.rs 1590
-device/device/src/browse/broker.rs 1580
-device/device/src/update.rs 1510
+device/device/src/browse/broker.rs 90
+device/device/src/update.rs 60
 # Grandfathered existing file over the limit, missed by the plan's candidate
 # scan (its total is under the scan's 2000-line cutoff); same ratchet rule:
 # the cap only moves down, and the new-file limit does not apply to it.
-device/launch/src/win.rs 1370
+device/launch/src/win.rs 140

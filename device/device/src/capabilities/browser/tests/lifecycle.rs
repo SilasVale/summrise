@@ -114,7 +114,6 @@ async fn a_launch_lists_one_page_and_shutdown_stops_chrome() {
 
 /// A screencast is Chrome pushing JPEG frames; the tool returns the newest one, and a stream
 /// nobody asks for can be stopped without waiting for an idle timeout.
-
 #[tokio::test]
 async fn dropping_the_registry_kills_chrome_and_nothing_launches_before_a_call() {
     let _gate = launch_gate().await;

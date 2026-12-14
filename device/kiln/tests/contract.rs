@@ -29,7 +29,7 @@ use summrise_kiln::envelope::{
 use summrise_kiln::{JobState, JobStore, ProjectConfig, WorkConfig};
 use summrise_plugin_sdk::{SdkError, SshExecRequest, SshExecResponse};
 
-#[path = "../src/plugin.rs"]
+#[path = "../src/plugin/mod.rs"]
 mod plugin;
 
 const CALL: &str = "contract-call";
