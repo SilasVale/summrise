@@ -377,3 +377,41 @@ describe("DevicePageShell's tab strip", () => {
     expect(screen.queryByRole("button", { name: /Show (earlier|later) machine views/ })).toBeNull();
   });
 });
+
+describe("DevicePageShell's tab strip keyboard", () => {
+  it("moves focus with the arrow keys, Home and End without choosing a section", () => {
+    const onTab = vi.fn();
+    render(
+      <DevicePageShell
+        tab="terminal"
+        onTab={onTab}
+        devices={[MACHINE]}
+        chosen={MACHINE}
+        onChoose={() => undefined}
+        onConnect={() => undefined}
+      >
+        {() => <p>page contents</p>}
+      </DevicePageShell>
+    );
+    const strip = screen.getByRole("navigation", { name: "Machine sections" });
+    const tab = (name: string) => within(strip).getByRole("button", { name });
+
+    tab("Terminal").focus();
+    fireEvent.keyDown(tab("Terminal"), { key: "ArrowRight" });
+    expect(tab("Screen")).toHaveFocus();
+    // The strip is a column at wide widths and a row at 390: both axes move along it.
+    fireEvent.keyDown(tab("Screen"), { key: "ArrowDown" });
+    expect(tab("Files")).toHaveFocus();
+    fireEvent.keyDown(tab("Files"), { key: "End" });
+    expect(tab("Machine")).toHaveFocus();
+    fireEvent.keyDown(tab("Machine"), { key: "ArrowUp" });
+    expect(tab("Tools")).toHaveFocus();
+    fireEvent.keyDown(tab("Tools"), { key: "Home" });
+    expect(tab("Terminal")).toHaveFocus();
+    fireEvent.keyDown(tab("Terminal"), { key: "ArrowLeft" });
+    expect(tab("Machine")).toHaveFocus();
+
+    // Moving is not choosing: no section changed, so no page's reads were fired.
+    expect(onTab).not.toHaveBeenCalled();
+  });
+});

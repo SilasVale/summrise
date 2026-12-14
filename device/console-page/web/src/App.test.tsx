@@ -713,7 +713,7 @@ describe("A3 global navigation", () => {
     const trigger = screen.getByRole("button", { name: "Navigation" });
     fireEvent.click(trigger);
     fireEvent.click(railMachine());
-    expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Machine", level: 1 })).toBeInTheDocument();
     // The device page's one aria-current marker is its machine tab in the main content, so the
     // drawer has none; opening it must still move focus into the dialog.
     fireEvent.click(trigger);
@@ -722,7 +722,8 @@ describe("A3 global navigation", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
-  it("opens the phone navigation drawer and returns focus on Escape", async () => {    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 639px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  it("opens the phone navigation drawer and returns focus on Escape", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 639px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     await openWorkspace();
     const trigger = screen.getByRole("button", { name: "Navigation" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
