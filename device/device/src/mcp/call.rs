@@ -31,6 +31,12 @@ pub(super) struct CallAudit<'a> {
     pub(super) trace: &'a str,
 }
 
+/// A gate's refusal answer: the tool answer and the audit sequence it was written at.
+///
+/// Boxed because [`CallToolResult`] is large: a gate returns this as its error variant, and an
+/// unboxed pair puts that size on every success path's frame too (`clippy::result_large_err`).
+type GateAnswer = (Result<CallToolResult, CallFailure>, Option<u64>);
+
 impl DeviceServer {
     pub(super) async fn execute_call(
         &self,
@@ -85,7 +91,7 @@ impl DeviceServer {
             .await
         {
             Ok(gated) => gated,
-            Err(answer) => return answer,
+            Err(answer) => return *answer,
         };
         // §4.2: every call is a pair, and the started half is written before anything can have a
         // side effect. A crash between the halves leaves a started event with no outcome, which is
@@ -102,15 +108,12 @@ impl DeviceServer {
             }),
         );
 
-        // A built-in's flag is the registry's; a plugin tool's is the flag its running plugin
-        // advertises. `None` from both is a name the device does not offer, and a name it does not
-        // offer is denied before any capability runs.
         let subject = match self
             .authorize_gate(&call_audit, caller, &resolution, now_ms, subject)
             .await
         {
             Ok(subject) => subject,
-            Err(answer) => return answer,
+            Err(answer) => return *answer,
         };
 
         // The policy gate: a Required tool needs a working transaction of the right scope. The
@@ -121,7 +124,7 @@ impl DeviceServer {
             .await
         {
             Ok(gated) => gated,
-            Err(answer) => return answer,
+            Err(answer) => return *answer,
         };
         // The gate's argument is not the tool's: the capability's parser never sees it. Required
         // calls carry it for the gate; exempt journal reads also strip an old console's stray tag.
@@ -158,7 +161,7 @@ impl DeviceServer {
             .await
         {
             Ok(subject) => subject,
-            Err(answer) => return answer,
+            Err(answer) => return *answer,
         };
 
         let session = admitted
@@ -197,8 +200,7 @@ impl DeviceServer {
         holder: &Holder,
         action: Option<&str>,
         subject: Option<Value>,
-    ) -> Result<(TxnResolution, Option<Value>), (Result<CallToolResult, CallFailure>, Option<u64>)>
-    {
+    ) -> Result<(TxnResolution, Option<Value>), Box<GateAnswer>> {
         let CallAudit {
             name,
             arrival,
@@ -220,7 +222,7 @@ impl DeviceServer {
                     }),
                 );
                 let seq = self.deny(audit, "deny", kind, None, None, subject).await;
-                Err((Err(CallFailure::Refused(message)), seq))
+                Err(Box::new((Err(CallFailure::Refused(message)), seq)))
             }
         }
     }
@@ -233,8 +235,7 @@ impl DeviceServer {
         resolution: &TxnResolution,
         holder: &Holder,
         subject: Option<Value>,
-    ) -> Result<(Option<TxnId>, Option<Value>), (Result<CallToolResult, CallFailure>, Option<u64>)>
-    {
+    ) -> Result<(Option<TxnId>, Option<Value>), Box<GateAnswer>> {
         let CallAudit { name, .. } = *audit;
         match self.admit_txn(name, resolution, holder) {
             Ok(admitted) => Ok((admitted, subject)),
@@ -249,7 +250,7 @@ impl DeviceServer {
                         subject,
                     )
                     .await;
-                Err((Err(CallFailure::Refused(message)), seq))
+                Err(Box::new((Err(CallFailure::Refused(message)), seq)))
             }
         }
     }
@@ -264,8 +265,11 @@ impl DeviceServer {
         resolution: &TxnResolution,
         now_ms: i64,
         subject: Option<Value>,
-    ) -> Result<Option<Value>, (Result<CallToolResult, CallFailure>, Option<u64>)> {
+    ) -> Result<Option<Value>, Box<GateAnswer>> {
         let CallAudit { name, arrival, .. } = *audit;
+        // A built-in's flag is the registry's; a plugin tool's is the flag its running plugin
+        // advertises. `None` from both is a name the device does not offer, and a name it does not
+        // offer is denied before any capability runs.
         let destructive = match registry::is_destructive(name) {
             Some(destructive) => destructive,
             None => match self.plugin_tool_destructive(name) {
@@ -282,7 +286,7 @@ impl DeviceServer {
                             subject,
                         )
                         .await;
-                    return Err((Err(CallFailure::Arguments(message)), seq));
+                    return Err(Box::new((Err(CallFailure::Arguments(message)), seq)));
                 }
             },
         };
@@ -306,7 +310,7 @@ impl DeviceServer {
                         subject,
                     )
                     .await;
-                return Err((Err(CallFailure::Denied(detail)), seq));
+                return Err(Box::new((Err(CallFailure::Denied(detail)), seq)));
             }
             Decision::Ask { prompt } => {
                 let seq = self
@@ -320,7 +324,7 @@ impl DeviceServer {
                     )
                     .await;
                 let prompt = Self::approval_prompt(caller, prompt);
-                return Err((Err(CallFailure::Approval(prompt)), seq));
+                return Err(Box::new((Err(CallFailure::Approval(prompt)), seq)));
             }
         }
         Ok(subject)
@@ -337,7 +341,7 @@ impl DeviceServer {
         admitted: &Option<TxnId>,
         action: Option<&str>,
         subject: Option<Value>,
-    ) -> Result<Option<Value>, (Result<CallToolResult, CallFailure>, Option<u64>)> {
+    ) -> Result<Option<Value>, Box<GateAnswer>> {
         let CallAudit {
             id,
             name,
@@ -363,8 +367,8 @@ impl DeviceServer {
             )
             .await
         {
-            return Err(self
-                .refuse_unwritable_audit(
+            return Err(Box::new(
+                self.refuse_unwritable_audit(
                     name,
                     action,
                     arrival,
@@ -373,7 +377,8 @@ impl DeviceServer {
                     resolution.carried.as_ref(),
                     admitted.as_ref(),
                 )
-                .await);
+                .await,
+            ));
         }
         if let Some(txn) = admitted {
             self.txns.touch(txn, crate::http::now_ms());
