@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    valid_cwd, valid_env_key, valid_id, valid_name, valid_namespace, valid_version, ManifestError,
+use super::validate::{
+    valid_cwd, valid_env_key, valid_id, valid_name, valid_namespace, valid_version,
 };
+use super::ManifestError;
 
 /// The manifest file's name, inside the plugin's directory.
 pub const MANIFEST_FILE: &str = "plugin.json";
