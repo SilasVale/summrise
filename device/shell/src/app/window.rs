@@ -45,11 +45,11 @@ pub(super) fn open_console(
         return;
     }
     // **WHICH PAGE, DECIDED BEFORE THE WINDOW EXISTS.** The console is probed once per open; an
-    // unreachable (or absent) console opens the device's own panel instead of a WebView2 error page.
+    // unreachable (or absent) console opens the device-local page instead of a WebView2 error page.
     // Resolving here rather than in `run` means a console that came back is used on the next click.
     let page = window_target();
-    if page == panel() {
-        crate::note("console unreachable or not configured; opening the local panel");
+    if page == local_react() {
+        crate::note("console unreachable or not configured; opening the local page");
     } else {
         crate::note(&format!("opening the console at {page}"));
     }
@@ -160,8 +160,8 @@ pub(super) fn drop_window(ui: &mut Option<Ui>) {
 /// Open a console deep link: build the window on it, or hand it to the page already running.
 ///
 /// A view on the console takes the fragment as its hash, so the console's own reader consumes the
-/// request without a reload (the open sessions and the sign-in survive). A view on the panel gets
-/// the whole address, because the panel has no reader for the console's fragment.
+/// request without a reload (the open sessions and the sign-in survive). A view on the local page
+/// gets the whole address, because the local page has no reader for the console's fragment.
 pub(super) fn open_fragment(
     fragment: &str,
     target: &tao::event_loop::EventLoopWindowTarget<Wake>,
@@ -170,10 +170,10 @@ pub(super) fn open_fragment(
     zoom: f64,
 ) {
     let page = window_target();
-    if page == panel() {
-        // The deep link is the console's: the panel has no Connect dialog and no Browser view to
-        // receive it, and a page that ignored the request would look like a dead row. Say why and
-        // show what this machine does have.
+    if page == local_react() {
+        // The deep link is the console's: the local page has no Connect dialog and no Browser view
+        // to receive it, and a page that ignored the request would look like a dead row. Say why
+        // and show what this machine does have.
         crate::note("console unreachable; deep link needs the console");
         open_url(&page);
         return;
@@ -186,7 +186,7 @@ pub(super) fn open_fragment(
         open_console(target, ui, profile, zoom, Some(fragment));
         return;
     };
-    if current.page == panel() {
+    if current.page == local_react() {
         match current.view.load_url(&url) {
             Ok(()) => {
                 current.page = page;
@@ -355,7 +355,7 @@ pub(super) fn save_window_geometry(window: &tao::window::Window) {
 ///
 /// Answers through the log (which a headless machine can be asked for) and through the exit code: 0
 /// means a window and a WebView2 view were created for the same target the menu would open — the
-/// console when it answers, the local panel otherwise — 1 means one of the two failed and the log
+/// console when it answers, the local page otherwise — 1 means one of the two failed and the log
 /// names which. The event loop runs for a moment because a tao window is only real once it is
 /// pumping messages.
 #[cfg(windows)]
@@ -439,12 +439,12 @@ pub fn check_window() -> i32 {
     1
 }
 
-/// Open the device's own panel in one window, and exit when the operator closes it.
+/// Open the device-local React page in one window, and exit when the operator closes it.
 ///
-/// This is the supported fallback: one visible window on the Rust `/panel`, with no tray, no helper,
-/// no first-run marker, no saved geometry and no reconnect task. It answers on the exit code: 2 for
-/// a session that cannot show a window, 1 when the window or its WebView2 view cannot be built, and
-/// 0 when the window closes (tao exits the process on [`ControlFlow::Exit`]).
+/// This is the supported fallback: one visible window on the device-local React page, with no tray,
+/// no helper, no first-run marker, no saved geometry and no reconnect task. It answers on the exit
+/// code: 2 for a session that cannot show a window, 1 when the window or its WebView2 view cannot be
+/// built, and 0 when the window closes (tao exits the process on [`ControlFlow::Exit`]).
 #[cfg(windows)]
 pub fn show_panel() -> i32 {
     // SESSION 0 HAS NO WINDOW STATION A GUI CAN USE, exactly as for `--check-window`: the event
@@ -461,9 +461,9 @@ pub fn show_panel() -> i32 {
         }
         Some(_) => {}
     }
-    // THE SUPPORTED FALLBACK IS THE DEVICE'S OWN PANEL, never the console: it is the Rust page the
+    // THE SUPPORTED FALLBACK IS THE DEVICE-LOCAL REACT PAGE, never the console: it is the page the
     // installed device already serves, and it needs no console, credential or helper.
-    let page = panel();
+    let page = local_react();
     crate::note(&format!("fallback: opening {page}"));
     // `build()` is not fallible in tao 0.34; the call can panic on a thread that already owns an
     // event loop, which is a programming error this window cannot see from inside.
@@ -479,7 +479,7 @@ pub fn show_panel() -> i32 {
         match event {
             Event::NewEvents(StartCause::Init) => {
                 let window = match WindowBuilder::new()
-                    .with_title("Summrise local panel")
+                    .with_title("Summrise local page")
                     .with_window_icon(window_icon())
                     .with_visible(true)
                     .build(target)
@@ -488,8 +488,8 @@ pub fn show_panel() -> i32 {
                     Err(error) => {
                         crate::note(&format!("fallback: the window could not be built: {error}"));
                         show_error_box(
-                            "Summrise local panel",
-                            "The local panel window could not be opened.\n\nShell log:\n%LOCALAPPDATA%\\Summrise\\shell.log",
+                            "Summrise local page",
+                            "The local page window could not be opened.\n\nShell log:\n%LOCALAPPDATA%\\Summrise\\shell.log",
                         );
                         std::process::exit(1);
                     }
@@ -513,8 +513,8 @@ pub fn show_panel() -> i32 {
                     Err(error) => {
                         crate::note(&format!("fallback: no WebView2 view: {error}"));
                         show_error_box(
-                            "Summrise local panel",
-                            "The local panel could not be displayed because its WebView2 view could not be created.\n\nWebView2 may be missing or damaged.\nShell log:\n%LOCALAPPDATA%\\Summrise\\shell.log",
+                            "Summrise local page",
+                            "The local page could not be displayed because its WebView2 view could not be created.\n\nWebView2 may be missing or damaged.\nShell log:\n%LOCALAPPDATA%\\Summrise\\shell.log",
                         );
                         std::process::exit(1);
                     }
