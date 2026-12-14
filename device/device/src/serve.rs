@@ -13,4 +13,6 @@ pub(crate) use stage::{
     report_check_update, report_swap, set_update_source_from_args, stage_from_args,
     CheckUpdateModeError, StageModeError, BASELINE_SIDECAR,
 };
-pub(crate) use startup::{ensure_state, run};
+#[cfg(test)]
+pub(crate) use startup::ensure_state;
+pub(crate) use startup::run;

@@ -4,8 +4,6 @@
 //! public door's test can prove it never reaches one of them. Test-only: nothing at runtime reads
 //! this list, and the router remains the single place a route is declared.
 
-use super::*;
-
 /// Every path the loopback router answers, for the disjointness test the entry door runs.
 ///
 /// It is the route table above in path form: a path here is served by the loopback listener with

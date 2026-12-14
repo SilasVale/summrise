@@ -1,7 +1,8 @@
 //! The public router and its TLS listener.
 //!
 //! The router is the static page, `/entry/identity`, the two entry-local probes and the matrix
-//! demultiplexer - and, when `SUMMRISE_P5_ENTRY=1` arms it, the browser call door `/entry/mcp`.
+//! demultiplexer - and, unless `SUMMRISE_P5_ENTRY=0` disables it, the browser call door
+//! `/entry/mcp`.
 //! Nothing else: no loopback route is ever merged into it. The listener accepts TLS, then hands
 //! each connection to hyper with the router; a plaintext connection fails the handshake and is
 //! dropped without an HTTP answer.

@@ -33,6 +33,19 @@ pub(crate) mod ws;
 
 use crate::config::Config;
 
+/// The deployment env naming the page-manifest revocation floor (B1/B5):
+/// the lowest epoch subkey this device still serves directory pages from.
+/// Raising it is how a compromised subkey epoch is revoked on this device.
+pub(crate) const PAGE_MANIFEST_MIN_EPOCH_FLAG: &str =
+    summrise_console_page::manifest::MIN_EPOCH_ENV;
+
+/// The revocation floor as one pure decision: a decimal epoch, else 0
+/// (nothing revoked) — a malformed deployment value revokes nothing rather
+/// than bricking the door, and the signed chain still gates every file.
+pub(crate) fn page_manifest_min_epoch(value: Option<&str>) -> u64 {
+    summrise_console_page::manifest::min_epoch_from_env_value(value)
+}
+
 /// The entry door's configuration: `entry.json` under the data directory, overridden per fact by
 /// the `--entry-*` flags.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -191,9 +204,32 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
     )?;
     let identity = crate::identity::load_or_mint(&config.data)?;
     let release = config.release();
+    // B5 (C2 ruling): a configured page directory is served only under the
+    // signed-manifest chain — root pinned here, epoch subkey signed the
+    // manifest, files hash-verified per request. Without the pinned root
+    // the door does not start with a directory configured (fail closed);
+    // with no directory the embedded page remains the bootstrap trust root.
+    // B2: this whole entry door exists only when `public_bind` is set above —
+    // per-device explicit deployment opt-in, default off.
+    let page_trust = if config.entry.page_dir.is_some() {
+        let root = crate::console::pinned_console_key().map_err(|error| {
+            EntryError::Auth(format!(
+                "a page directory is configured but no pinned root key is available: {error}"
+            ))
+        })?;
+        Some(summrise_console_page::manifest::PageTrust {
+            root_public_key: root.to_bytes(),
+            min_epoch: page_manifest_min_epoch(
+                std::env::var(PAGE_MANIFEST_MIN_EPOCH_FLAG).ok().as_deref(),
+            ),
+        })
+    } else {
+        None
+    };
     let page = std::sync::Arc::new(
         summrise_console_page::StaticPage::new(&release.version, "")
-            .with_page_dir(config.entry.page_dir.clone()),
+            .with_page_dir(config.entry.page_dir.clone())
+            .with_page_trust(page_trust),
     );
     // C3-3: the browser's sign-in and refresh need a control plane to ask over the console link.
     // Without one the door stays exactly C3-2's: the page is served, nothing can sign in.

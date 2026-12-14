@@ -12,7 +12,9 @@ mod denial;
 mod endpoint;
 mod params;
 
-pub(crate) use endpoint::{answer, handle};
+#[cfg(test)]
+pub(crate) use endpoint::answer;
+pub(crate) use endpoint::handle;
 pub(crate) use params::{parse_body, TakeoverParams};
 
 #[cfg(test)]

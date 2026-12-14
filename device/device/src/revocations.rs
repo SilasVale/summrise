@@ -1,7 +1,7 @@
 //! The device's pinned peer-revocation snapshot.
 //!
 //! The console signs a *full* snapshot of revoked peer ids with the one grant key this device
-//! already pins ([`PeerRevocationsV1`]). This module is the device's half: it verifies the
+//! already pins (the `PeerRevocationsV1` snapshot). This module is the device's half: it verifies the
 //! signature and the pinned workspace, keeps the snapshot monotonic by its own
 //! `revocation_epoch`, and persists it atomically so a revoked peer stays refused after an
 //! offline restart.
@@ -14,6 +14,7 @@
 //! **A control frame is not a call.** Applying a snapshot writes no audit row and no journal row;
 //! the refusals it causes are audited by the one admission pass that reads it, not here.
 
+#[cfg(test)]
 use summrise_protocol::revocations::{PeerRevocationsV1, RevocationsError};
 
 mod applied;

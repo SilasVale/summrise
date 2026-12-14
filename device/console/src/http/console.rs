@@ -108,7 +108,11 @@ impl Console {
             running.clone(),
             now.clone(),
             workspace.id,
-        );
+            // The manifest pin is the grant key's public half — the same key
+            // every device pins (control_plane.rs). Same caliber as the
+            // device entry door (task-55).
+            Some(grant_key.verifying_key().to_bytes()),
+        )?;
         Ok(Console {
             inner: Arc::new(Inner {
                 operator_token,

@@ -22,6 +22,13 @@
 # console-logic/src/lib.rs after the conflict was resolved to the api side and
 # the crate reformatted; the cap moved 8690 -> 8630 (ceil10) in that merge, as
 # the "only down, in the change that shrinks the file" rule requires.
+# Down move (2026-12-13, the launch win split): device/launch/src/win.rs was
+# split into win/cli.rs (the command line), win/service.rs (the service
+# lifecycle), win/repair.rs (the repair task) and win/child_job.rs (the
+# kill-on-close job), win/control.rs (service control) and win/data.rs (the
+# data directory and token) and win/install.rs (install/uninstall), measuring
+# 840, 592, 554, 476, 403, 296 and then 134 production lines; cap moved
+# 1370 -> 840 -> 600 -> 560 -> 480 -> 410 -> 300 -> 140.
 # Per-file counting notes:
 # - terminal.rs: minus-test-mods. The test modules are now declared into their
 #   own files (tests.rs is unix-only, windows_tests/serial_refusals are platform
@@ -47,8 +54,8 @@ device/device/src/capabilities/runs.rs 1870
 device/device/src/main.rs 1600
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 90
-device/device/src/update.rs 1510
+device/device/src/update.rs 60
 # Grandfathered existing file over the limit, missed by the plan's candidate
 # scan (its total is under the scan's 2000-line cutoff); same ratchet rule:
 # the cap only moves down, and the new-file limit does not apply to it.
-device/launch/src/win.rs 1370
+device/launch/src/win.rs 140

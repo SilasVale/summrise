@@ -1,10 +1,6 @@
-//! The Ops merge substrate: device record/journal rows and console activity rows joined on
-//! `trace.call` per call (or on `boot.seq`, heartbeat step, frame id where there is no call),
-//! deduplicated at ingestion, and ordered by `(source_rank, seq)` with `at_ms` only as a tie
-//! inside one source.
-//!
-//! Moved verbatim out of `activity.rs`, which keeps the sentence wording; every public item is
-//! re-exported from the parent so `crate::activity::merge_rows` and friends keep their paths.
+//! The Ops merge substrate (master §4.3): device record/journal rows and console
+//! activity rows joined on `trace.call` per call, deduplicated at ingestion, and
+//! ordered by `(source_rank, seq)` with `at_ms` only as a tie inside one source.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -463,7 +459,7 @@ pub(crate) fn sort_merged(rows: &mut [Value]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     fn merge_row(source: RowSource, provenance: Provenance, row: Value) -> MergeRow {
         MergeRow {
