@@ -6,8 +6,6 @@
 //! id and an outer `tokio::time::timeout`, so a hung renderer can never hold a broker request past
 //! its deadline. The timeout is a whole round trip, not one socket read.
 
-use serde_json::Value;
-
 #[cfg(test)]
 use futures_util::{SinkExt, StreamExt};
 #[cfg(test)]
@@ -19,55 +17,18 @@ use tokio_tungstenite::tungstenite::Message;
 
 mod client;
 mod error;
+mod parse;
 mod types;
 
 pub use client::CdpClient;
 pub use error::CdpError;
+use parse::{nested_opt_string, nested_string, parse_box, string_field};
 pub use types::{AxBox, AxNode, EvalValue, NavigateResult};
 
 /// Screenshots are large; the JSON envelope still has a hard ceiling.
 pub const CDP_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Events buffered while one command is in flight; the queue is not a memory leak.
 const MAX_BUFFERED_EVENTS: usize = 64;
-
-fn string_field(result: &Value, field: &str, method: &str) -> Result<String, CdpError> {
-    result
-        .get(field)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| CdpError::Protocol {
-            method: method.to_owned(),
-            message: format!("the reply had no {field}"),
-        })
-}
-
-fn nested_string(entry: &Value, field: &str) -> String {
-    entry
-        .get(field)
-        .and_then(|value| value.get("value").or(Some(value)))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
-fn nested_opt_string(entry: &Value, field: &str) -> Option<String> {
-    entry
-        .get(field)
-        .and_then(|value| value.get("value").or(Some(value)))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-}
-
-fn parse_box(value: Option<&Value>) -> Option<AxBox> {
-    let value = value?;
-    let number = |key: &str| value.get(key).and_then(Value::as_f64);
-    Some(AxBox {
-        x: number("x")?,
-        y: number("y")?,
-        width: number("width")?,
-        height: number("height")?,
-    })
-}
 
 #[cfg(test)]
 mod tests {
