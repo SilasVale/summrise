@@ -1439,20 +1439,36 @@ async function assertReadableControls(selector, label) {
   });
   if (!result.controls || !result.withinViewport || result.bad.length) throw new Error(`${label}: unreachable or undersized controls in the actual A3 work plane ${JSON.stringify(result)}`);
 }
-// Touch-target census (touch-target spec §6.2). It measures the rendered DOM of one surface on
-// both axes with a coarse pointer, and it names what it found: an empty page is never coverage.
-// Floors: 44 for a normal target, 24 for the explicitly dense list (WCAG 2.5.8's minimum, with the
-// 8px neighbour gap checked), and inline prose links are exempt and counted, not silently dropped.
-// A pure-icon control (no text) must clear the floor on BOTH axes; a text control's width follows
-// its text. Named `strict` selectors are regression pins: each must be measured at least once and
-// must clear its floor. Everything else is reported so the remaining offenders stay a list.
+// Touch-target census (touch-target spec §6.2), strict. It measures the rendered DOM of one
+// surface on BOTH axes with a coarse pointer, and every visible, enabled interactive element must
+// clear 44x44. The only way under that floor is TOUCH_EXCEPTIONS below -- explicit, reasoned,
+// enforced at WCAG 2.5.8's 24px floor with the 8px neighbour gap checked, and printed in the log.
+// Inline prose links are exempt and counted (2.5.8's inline exception); a disabled control is not
+// a target (its inactive exception) and is counted as inactive. Named `strict` selectors are
+// regression pins: each must be measured at least once and must clear its floor. An empty page is
+// never coverage: a surface that measures nothing throws.
 const TOUCH_CANDIDATES = 'button, summary, input:not([type="hidden"]), select, textarea, a[href], [role="tab"], [role="button"], [role="menuitem"], [role="link"]';
-const TOUCH_DENSE = ['.audit-disclosure', '.token-disclosure', '.runs-open', '.memory-open', '.files-name', '.files-crumb', '.timeline-more', '.audit-more', '.card-details > summary'];
-// Named-target failures are collected and thrown once at the end, so one run reports every pin
+// The exception list is the only door under 44. Each entry says why the target cannot grow: a
+// secondary action inside a dense data table keeps the row readable, and a row link or breadcrumb
+// is navigation inside dense text. They are still measured at 24 with the gap rule -- an exception
+// is a lower floor, not a skip. Tightening this list is tracked follow-up: every entry is a
+// target that would rather be 44.
+const TOUCH_EXCEPTIONS = [
+  { selector: '.audit-disclosure', reason: 'audit row disclosure: secondary action in a dense table' },
+  { selector: '.audit-more', reason: 'audit "more": secondary action in a dense table' },
+  { selector: '.token-disclosure', reason: 'token row disclosure: secondary action in a dense table' },
+  { selector: '.runs-open', reason: 'runs row open: secondary action in a dense list' },
+  { selector: '.memory-open', reason: 'memory row open: secondary action in a dense list' },
+  { selector: '.files-name', reason: 'file row name: row link in a dense file table' },
+  { selector: '.files-crumb', reason: 'file breadcrumb: inline navigation in a dense header' },
+  { selector: '.timeline-more', reason: 'activity timeline "more": secondary action in a dense stream' },
+  { selector: '.card-details > summary', reason: 'card details disclosure: secondary action inside a card' }
+];
+// Target failures are collected and thrown once at the end, so one run reports every surface
 // instead of stopping at the first one.
-const touchPinFailures = [];
+const touchFailures = [];
 async function assertTouchTargets(rootSelector, label, opts = {}) {
-  const settings = { floor: 44, denseFloor: 24, dense: TOUCH_DENSE, strict: [], candidates: TOUCH_CANDIDATES, ...opts };
+  const settings = { floor: 44, exceptionFloor: 24, exceptions: TOUCH_EXCEPTIONS, strict: [], candidates: TOUCH_CANDIDATES, ...opts };
   if (!await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches)) {
     throw new Error(`${label}: the pointer is not coarse, so the touch rules are not in force (the context needs hasTouch)`);
   }
@@ -1469,8 +1485,13 @@ async function assertTouchTargets(rootSelector, label, opts = {}) {
       name: (node.getAttribute('aria-label') || node.textContent || node.tagName).replace(/\s+/g, ' ').trim().slice(0, 50)
     });
     // A checkbox/radio is judged by its label; nested targets are judged once, by the outermost.
-    const effective = [...root.querySelectorAll(settings.candidates)]
-      .filter(visible)
+    // A disabled control is not a target (WCAG 2.5.8's inactive exception) and is only counted.
+    const visibleNodes = [...root.querySelectorAll(settings.candidates)].filter(visible);
+    const isInactive = (node) => node.matches(':disabled, [aria-disabled="true"]')
+      || node.closest('[aria-disabled="true"], fieldset[disabled]') !== null;
+    const inactive = visibleNodes.filter(isInactive).length;
+    const effective = visibleNodes
+      .filter((node) => !isInactive(node))
       .map((node) => node.matches('input[type="checkbox"], input[type="radio"]') ? node.closest('label') ?? node : node);
     const targets = [...new Set(effective)]
       .filter((node, _index, all) => !all.some((other) => other !== node && other.contains(node)));
@@ -1487,17 +1508,20 @@ async function assertTouchTargets(rootSelector, label, opts = {}) {
         exempt.push(describe(target).name);
         continue;
       }
-      const dense = settings.dense.some((selector) => target.matches(selector));
-      const floor = dense ? settings.denseFloor : settings.floor;
+      const excepted = settings.exceptions.filter((entry) => target.matches(entry.selector));
+      const dense = excepted.length > 0;
+      const floor = dense ? settings.exceptionFloor : settings.floor;
       const icon = target.textContent.trim() === '';
-      const entry = { ...describe(target), w: round(width), h: round(height), floor, dense, icon, strict };
+      const entry = { ...describe(target), w: round(width), h: round(height), floor, exceptions: excepted.map((entry) => entry.reason), icon, strict };
       measured.push(entry);
-      if (height + 0.01 < floor || (icon && width + 0.01 < floor)) bad.push(entry);
+      // Strict: both axes clear the floor. A text control's width follows its text, so a narrow
+      // text control is a real finding, not a rounding artifact; an exception's floor is 24.
+      if (height + 0.01 < floor || width + 0.01 < floor) bad.push(entry);
     }
     // Dense neighbours in one parent keep 8px between their boxes (the 2.5.8 spacing exception).
     const denseByParent = new Map();
     for (const target of targets) {
-      if (!settings.dense.some((selector) => target.matches(selector))) continue;
+      if (!settings.exceptions.some((entry) => target.matches(entry.selector))) continue;
       const parent = target.parentElement;
       if (!parent) continue;
       if (!denseByParent.has(parent)) denseByParent.set(parent, []);
@@ -1513,19 +1537,21 @@ async function assertTouchTargets(rootSelector, label, opts = {}) {
     return {
       controls: measured.length,
       exempt: exempt.length,
+      inactive,
       badCount: bad.length,
       bad: bad.slice(0, 12),
       gaps: gaps.slice(0, 8),
       min: measured.reduce((low, entry) => ({ w: Math.min(low.w, entry.w), h: Math.min(low.h, entry.h) }), { w: Infinity, h: Infinity }),
+      exceptions: [...new Set(measured.flatMap((entry) => entry.exceptions))],
       pinned: measured.filter((entry) => entry.strict.length),
       strictBad: bad.filter((entry) => entry.strict.length),
       missingStrict: settings.strict.filter((selector) => !seenStrict.has(selector))
     };
   }, settings);
   if (!result.controls) throw new Error(`${label}: the census measured no touch target in ${rootSelector}`);
-  console.log(`browser-gate: touch census ${label}: ${result.controls} controls, min ${result.min.w}x${result.min.h}, ${result.badCount} under floor, ${result.exempt} inline links exempt${result.badCount ? ` ${JSON.stringify(result.bad)}` : ''}${result.gaps.length ? ` dense-gap ${JSON.stringify(result.gaps)}` : ''}${result.pinned.length ? ` pinned ${JSON.stringify(result.pinned.map((entry) => ({ target: entry.strict.join(','), w: entry.w, h: entry.h })))}` : ''}`);
-  if (result.missingStrict.length) touchPinFailures.push(`${label}: named control(s) never measured: ${result.missingStrict.join(', ')}`);
-  if (result.strictBad.length) touchPinFailures.push(`${label}: named touch target under its floor: ${JSON.stringify(result.strictBad)}`);
+  console.log(`browser-gate: touch census ${label}: ${result.controls} controls, min ${result.min.w}x${result.min.h}, ${result.badCount} under floor, ${result.exceptions.length} exception(s) in force, ${result.exempt} inline links exempt, ${result.inactive} inactive${result.badCount ? ` bad ${JSON.stringify(result.bad)}` : ''}${result.gaps.length ? ` dense-gap ${JSON.stringify(result.gaps)}` : ''}${result.pinned.length ? ` pinned ${JSON.stringify(result.pinned.map((entry) => ({ target: entry.strict.join(','), w: entry.w, h: entry.h })))}` : ''}`);
+  if (result.missingStrict.length) touchFailures.push(`${label}: named control(s) never measured: ${result.missingStrict.join(', ')}`);
+  if (result.badCount) touchFailures.push(`${label}: ${result.badCount} touch target(s) under floor: ${JSON.stringify(result.bad)}`);
   return result;
 }
 async function selectConnectionSection(scope, label) {
@@ -6027,6 +6053,13 @@ try {
     `the process table offers ${processKills.menus} row menus and ${processKills.protectedCells} ` +
       `protected rows, with ${processKills.bareKill} bare Kill buttons`
   );
+  // The row menu is the process table's most repeated control, so the census reads it at the phone
+  // width as well: a `⋯` that is 40x40 there is not a target, however tidy the desktop is.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await assertTouchTargets('.system-table', 'Phone process table', { strict: ['.row-menu > summary'] });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForTimeout(300);
 
   const machinePageText = await page.locator('.system-page').innerText();
   // THE OLD SENTENCE, NOT ANY "BUILD". `build 0.3.42 · online` was the repeated status; the repair
@@ -7660,6 +7693,9 @@ try {
     { timeout: 10_000 }
   );
   await page.locator('.audit-export-menu > summary').click();
+  // The audit toolbar is the export surface: the summary and the format buttons inside its
+  // popover are measured together while the menu is open.
+  await assertTouchTargets('.audit-toolbar', 'Phone audit export menu', { strict: ['.audit-export-summary'] });
   await page
     .getByRole('button', { name: /^Export JSONL: the drawn range/ })
     .click();
@@ -8324,6 +8360,11 @@ try {
         await openSurface(entry);
         await collectRenderedAcceptance(`${entry.name}-${width}`, entry.surface, entry.density);
         if (entry.name === 'activity') await inspectActivity(`activity-evidence-${width}`);
+        // The terminal's tab strip is the workspace's main navigation: at 390 the tab, its close,
+        // and the session tools are measured as one surface.
+        if (entry.name === 'terminal' && width === 390) {
+          await assertTouchTargets('.terminal-workspace', 'Phone terminal', { strict: ['.tab-main', '.session-tools'] });
+        }
       }
     }
     const selectedWash = [242, 242, 245]; // S5 --accent-soft replaces the pre-S5 terracotta wash
@@ -8749,6 +8790,7 @@ try {
       await accountTrigger.click();
       const box = await page.locator('.account-pop').boundingBox(), trigger = await accountTrigger.boundingBox();
       if (!box || !trigger || box.x < -1 || box.y < trigger.y + trigger.height - 1 || box.x + box.width > width + 1 || box.y + box.height > (width === 390 ? 844 : 960) + 1) throw new Error(`Account popover does not open below its native trigger within ${width}`);
+      if (width === 390) await assertTouchTargets('.account-pop', 'Phone account menu');
       await page.keyboard.press('Escape');
       if (!await accountTrigger.evaluate((node) => node === document.activeElement)) throw new Error('Account close lost native trigger focus');
     }
@@ -9529,8 +9571,8 @@ try {
   if (expectedSurfaces.some((surface) => !coveredSurfaces.has(surface))) throw new Error(`Missing A3 active surfaces: ${expectedSurfaces.filter((surface) => !coveredSurfaces.has(surface)).join(', ')}`);
   const realErrors = errors.filter((line) => !planted.includes(line));
   if (realErrors.length > 0) throw new Error('console errors: ' + realErrors.join(' ;; '));
-  if (touchPinFailures.length) {
-    throw new Error(`${touchPinFailures.length} named touch target failure(s): ${touchPinFailures.join(' || ')}`);
+  if (touchFailures.length) {
+    throw new Error(`${touchFailures.length} touch target failure(s): ${touchFailures.join(' || ')}`);
   }
   console.log(
     `browser-gate: PASS — ${steps.length} steps, ${state.writes.length} bytes written, marker echoed, ` +
