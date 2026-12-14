@@ -1,23 +1,19 @@
 //! The operator identities every authenticated route extracts: who is asking
 //! ([`Operator`]), the authenticated session ([`OperatorSession`]) and the C1 mint's
-//! verified caller ([`MintCaller`]), plus the mint handler behind that caller.
+//! verified caller ([`MintCaller`]).
 //!
 //! Split from `http.rs` as the contiguous extractor block: the identity types, the one label
 //! derivation the audit uses, and the two `FromRequestParts` implementations that authenticate
-//! before a handler's body is read. `mint_assertion` is `pub(super)` because the router in
-//! `http/console.rs` mounts it.
+//! before a handler's body is read.
 
 use std::net::SocketAddr;
 
-use axum::extract::{ConnectInfo, MatchedPath, State};
-use axum::http::StatusCode;
-use axum::Json;
+use axum::extract::{ConnectInfo, MatchedPath};
 
 use super::mcp_wire::{live_token, TokenRefusal};
 use super::{ApiError, AppState};
-use crate::assertion::{self, DeviceScope, MintRequest};
+use crate::assertion::{self, DeviceScope};
 use crate::workspace::{Principal, PrincipalId, Role};
-use summrise_protocol::AssertionEnvelope;
 
 /// Who the console believes is asking: a session, or an Access identity.
 pub(crate) struct Operator {
@@ -250,56 +246,4 @@ impl axum::extract::FromRequestParts<AppState> for MintCaller {
             )
             .await)
     }
-}
-
-/// `POST /principal/assertion`: one root-signed assertion for the verified caller.
-///
-/// Mounted only under `SUMMRISE_C1_ASSERTIONS`. The response is the envelope; the client keeps its
-/// holder key and builds the proofs. One `auth` audit row names the via and the role label - never
-/// the principal id, the holder key or the assertion, which is not persisted anywhere.
-pub(super) async fn mint_assertion(
-    State(app): State<AppState>,
-    MintCaller { caller, credential }: MintCaller,
-    Json(request): Json<MintRequest>,
-) -> Result<Json<AssertionEnvelope>, ApiError> {
-    // A credential the page carried is only a holder-binding fact: the console has no pin to verify
-    // it, so it never grants authority here. It must name the key this mint is for, or the client
-    // would receive an assertion its proof can never satisfy.
-    if let Some(credential) = credential {
-        if credential.assertion.assertion.holder != request.holder {
-            return Err(app
-                .deny(None, ApiError::bad_request("holder_mismatch"))
-                .await);
-        }
-    }
-    let workspace = app.workspace();
-    let minted = match assertion::mint(&app.grant_key, &caller, &request, &workspace, (app.now)()) {
-        Ok(minted) => minted,
-        Err(refusal) => {
-            let error = if refusal.is_forbidden() {
-                ApiError::forbidden(refusal.code())
-            } else {
-                ApiError::bad_request(refusal.code())
-            };
-            return Err(app.deny(None, error).await);
-        }
-    };
-    let _ = app
-        .audit
-        .append(&crate::audit::Entry {
-            ts_ms: (app.now)(),
-            kind: "auth",
-            device_id: None,
-            status: StatusCode::OK.as_u16(),
-            detail: Some("assertion"),
-            tool: None,
-            token_id: None,
-            caller: None,
-            trace: None,
-            txn: None,
-            machine_seq: None,
-            actor: Some(caller.principal.role.as_str()),
-        })
-        .await;
-    Ok(Json(minted.envelope))
 }

@@ -1,14 +1,10 @@
-//! The `http` module's shared constants and small helpers: the values and total functions every
-//! route submodule names through `super::`.
+//! The `http` module's shared constants and clock type: the values every route submodule
+//! names through `super::`.
 //!
 //! `http.rs` stays the module assembly (router, state, wiring); this file holds the fixed numbers a
-//! request is bounded by, the console's clock type, and the three helpers that lock, read the clock
-//! and canonicalise a device id. Nothing here decides a request.
+//! request is bounded by and the console's clock type. Nothing here decides a request.
 
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use crate::hex;
+use std::sync::Arc;
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 pub(super) const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -55,25 +51,3 @@ pub(super) const BUSY_RETRY_AFTER_MS: u64 = 250;
 /// It is a value rather than a direct `SystemTime::now` call so a test can advance it: an expiry that
 /// takes a day to observe is an expiry nobody tests.
 pub(super) type Now = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-/// A device id as the audit records it: canonical lowercase hex, or absent when the caller named
-/// something that is not a 32-byte id at all. The audit is not a place for an arbitrary string.
-pub(super) fn audit_device_id(presented: &str) -> Option<String> {
-    hex::decode_32(presented).map(|bytes| hex::encode(&bytes))
-}
-
-/// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
-/// the rest, and every value guarded here is replaced rather than repaired.
-pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// The wall clock, in Unix milliseconds: the default the console's [`Now`] reads at load.
-pub(super) fn system_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}

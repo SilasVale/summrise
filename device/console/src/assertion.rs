@@ -15,8 +15,8 @@ use serde::Deserialize;
 use summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS;
 use summrise_protocol::principal::Role as ClaimRole;
 use summrise_protocol::{
-    AssertionEnvelope, Audience, Policy, PrincipalAssertion, ServiceName, ASSERTION_VERSION,
-    MAX_ASSERTION_TTL_MS,
+    AssertionEnvelope, Audience, Policy, PrincipalAssertion, ServiceName, SubkeyCertificate,
+    ASSERTION_VERSION, MAX_ASSERTION_TTL_MS,
 };
 
 use crate::workspace::{Principal, Role, Workspace, WorkspacePolicy};
@@ -27,6 +27,12 @@ use crate::workspace::{Principal, Role, Workspace, WorkspacePolicy};
 /// guard scans `http.rs` for path literals: a flag-gated route that is absent at runtime must not
 /// appear in that table as if it were always mounted. C1-7 owns the documented row.
 pub(crate) const MINT_PATH: &str = "/principal/assertion";
+
+/// The response header carrying the epoch subkey certificate beside a minted assertion.
+///
+/// It is the certificate, not a credential: an epoch, the subkey's public key, its issue time
+/// and the root's signature. The subkey's seed never leaves its private file.
+pub(crate) const SUBKEY_HEADER: &str = "x-summrise-subkey";
 
 /// The lifetime a mint gets when the caller asks for none: five minutes.
 ///
@@ -104,6 +110,10 @@ pub(crate) enum MintRefusal {
     /// The claims built from console state did not validate: an internal inconsistency, never
     /// something a request chose.
     ClaimsInvalid,
+    /// The configured epoch subkey does not chain to the workspace root (bad signature, revoked
+    /// epoch, epoch mismatch or expiry), or the configured key is not the certificate's. A
+    /// deployment fault, never something a request chose; it names no key material.
+    SubkeyInvalid,
 }
 
 impl MintRefusal {
@@ -117,6 +127,9 @@ impl MintRefusal {
             MintRefusal::ScopeDenied => "assertion_scope_denied",
             MintRefusal::ServiceUnrepresentable => "assertion_service_invalid",
             MintRefusal::ClaimsInvalid => "assertion_invalid",
+            // The same closed code as any unbuildable claim: a caller learns nothing about the
+            // deployment's keys from a refusal.
+            MintRefusal::SubkeyInvalid => "assertion_invalid",
         }
     }
 
@@ -129,6 +142,39 @@ impl MintRefusal {
 /// The signed claims, ready for the wire.
 pub(crate) struct Minted {
     pub(crate) envelope: AssertionEnvelope,
+    /// The epoch subkey certificate the signature chains to, when a subkey signed. The caller
+    /// attaches it to the credential document; `None` is the root path and the unchanged wire.
+    pub(crate) subkey: Option<SubkeyCertificate>,
+}
+
+/// The epoch subkey a mint may sign with instead of the root: the key, the root-signed
+/// certificate that chains it to the root, and the verifier's revocation floor.
+pub(crate) struct SubkeyMint<'a> {
+    pub(crate) key: &'a SigningKey,
+    pub(crate) certificate: &'a SubkeyCertificate,
+    pub(crate) min_epoch: u64,
+}
+
+/// A configured epoch subkey: the signing key, its root-signed certificate and the floor.
+///
+/// Owned because it lives for the process in the console state; [`SubkeyMint`] is the
+/// per-mint borrow of it.
+#[derive(Clone)]
+pub(crate) struct Subkey {
+    pub(crate) key: SigningKey,
+    pub(crate) certificate: SubkeyCertificate,
+    pub(crate) min_epoch: u64,
+}
+
+impl Subkey {
+    /// The mint view of this subkey.
+    pub(crate) fn mint(&self) -> SubkeyMint<'_> {
+        SubkeyMint {
+            key: &self.key,
+            certificate: &self.certificate,
+            min_epoch: self.min_epoch,
+        }
+    }
 }
 
 /// Build, validate and sign one assertion from verified state.
@@ -137,6 +183,24 @@ pub(crate) struct Minted {
 /// workspace and credential narrowings, then the claims are signed.
 pub(crate) fn mint(
     grant_key: &SigningKey,
+    caller: &Caller,
+    request: &MintRequest,
+    workspace: &Workspace,
+    now_ms: u64,
+) -> Result<Minted, MintRefusal> {
+    mint_with(grant_key, None, caller, request, workspace, now_ms)
+}
+
+/// [`mint`], optionally signing with an epoch subkey instead of the root.
+///
+/// A subkey is believed only when its certificate chains to this workspace's root
+/// (`grant_key`'s public half), is at or above `min_epoch`, names the assertion's own
+/// `grant_epoch` and is not expired - and only when the configured key is the one the
+/// certificate names. Any failure is [`MintRefusal::SubkeyInvalid`]: a broken subkey never
+/// silently falls back to the root, and never widens what the caller asked for.
+pub(crate) fn mint_with(
+    grant_key: &SigningKey,
+    subkey: Option<SubkeyMint<'_>>,
     caller: &Caller,
     request: &MintRequest,
     workspace: &Workspace,
@@ -210,14 +274,60 @@ pub(crate) fn mint(
     assertion
         .validate()
         .map_err(|_| MintRefusal::ClaimsInvalid)?;
-    let signature = grant_key.sign(assertion.canonical_message().as_bytes());
+    // The root path is byte-for-byte what it always was; a subkey changes only which key
+    // signs, after the chain that names it verified.
+    let (signing, certificate) = match subkey {
+        None => (grant_key, None),
+        Some(subkey) => {
+            let chained = subkey
+                .certificate
+                .verify_chain(
+                    &grant_key.verifying_key(),
+                    subkey.min_epoch,
+                    assertion.grant_epoch,
+                    now_ms,
+                )
+                .map_err(|_| MintRefusal::SubkeyInvalid)?;
+            if chained != subkey.key.verifying_key() {
+                return Err(MintRefusal::SubkeyInvalid);
+            }
+            (subkey.key, Some(subkey.certificate.clone()))
+        }
+    };
+    let signature = signing.sign(assertion.canonical_message().as_bytes());
 
     Ok(Minted {
         envelope: AssertionEnvelope {
             assertion,
             signature: crate::hex::encode(&signature.to_bytes()),
         },
+        subkey: certificate,
     })
+}
+
+/// Mint with the deployment's subkey when one is configured, else the root path.
+///
+/// The `None` arm calls [`mint`] itself, so "no subkey configured" is the exact old call and
+/// not a re-derivation of it.
+pub(crate) fn mint_configured(
+    grant_key: &SigningKey,
+    subkey: Option<&Subkey>,
+    caller: &Caller,
+    request: &MintRequest,
+    workspace: &Workspace,
+    now_ms: u64,
+) -> Result<Minted, MintRefusal> {
+    match subkey {
+        Some(subkey) => mint_with(
+            grant_key,
+            Some(subkey.mint()),
+            caller,
+            request,
+            workspace,
+            now_ms,
+        ),
+        None => mint(grant_key, caller, request, workspace, now_ms),
+    }
 }
 
 /// The holder key as a point, or `None` for anything that is not 64 lowercase hex naming one.
@@ -477,5 +587,155 @@ mod tests {
         key.verifying_key()
             .verify_strict(claims.canonical_message().as_bytes(), &signature)
             .expect("the root signed the canonical message");
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The epoch subkey: a configured subkey signs instead of the root, and only after its
+    // certificate chains to the root. With no subkey the output is the root path, unchanged.
+    // -------------------------------------------------------------------------------------------
+
+    const SUBKEY_SEED: [u8; 32] = [0x43; 32];
+
+    fn root() -> SigningKey {
+        SigningKey::from_bytes(&SEED)
+    }
+
+    fn subkey() -> SigningKey {
+        SigningKey::from_bytes(&SUBKEY_SEED)
+    }
+
+    /// The certificate for the fixture subkey at the workspace's epoch (1), issued at `now`.
+    fn certificate(epoch: u64, issued_at_ms: u64) -> SubkeyCertificate {
+        summrise_protocol::sign_subkey(&root(), epoch, &subkey().verifying_key(), issued_at_ms)
+    }
+
+    #[test]
+    fn a_configured_subkey_signs_the_assertion_and_carries_its_certificate() {
+        let open = workspace(WorkspacePolicy::Open, &[]);
+        let cert = certificate(1, 1_000);
+        let minted = mint_with(
+            &root(),
+            Some(SubkeyMint {
+                key: &subkey(),
+                certificate: &cert,
+                min_epoch: 0,
+            }),
+            &caller(&open, None),
+            &request("workspace", None),
+            &open,
+            1_000,
+        )
+        .expect("a subkey mint");
+        assert_eq!(minted.subkey, Some(cert));
+        let signature = ed25519_dalek::Signature::from_slice(
+            &crate::hex::decode_bytes(&minted.envelope.signature).expect("hex"),
+        )
+        .expect("a signature");
+        let message = minted.envelope.assertion.canonical_message();
+        subkey()
+            .verifying_key()
+            .verify_strict(message.as_bytes(), &signature)
+            .expect("the subkey signed");
+        assert!(
+            root()
+                .verifying_key()
+                .verify_strict(message.as_bytes(), &signature)
+                .is_err(),
+            "the root did not sign this one"
+        );
+    }
+
+    #[test]
+    fn without_a_subkey_the_mint_is_the_root_path_byte_for_byte() {
+        let open = workspace(WorkspacePolicy::Open, &[]);
+        let minted = mint(
+            &root(),
+            &caller(&open, None),
+            &request("workspace", None),
+            &open,
+            1_000,
+        )
+        .expect("a mint");
+        // Same shape as before the subkey path existed: no certificate member, and the
+        // signature is exactly the root's over the same canonical message.
+        assert_eq!(minted.subkey, None);
+        let expected = root().sign(minted.envelope.assertion.canonical_message().as_bytes());
+        assert_eq!(
+            minted.envelope.signature,
+            crate::hex::encode(&expected.to_bytes())
+        );
+        let value = minted.envelope.to_value();
+        assert_eq!(
+            value
+                .as_object()
+                .expect("an envelope object")
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["assertion", "signature"],
+            "the envelope wire is unchanged"
+        );
+    }
+
+    #[test]
+    fn a_broken_subkey_is_refused_not_fallen_back_to_the_root() {
+        use summrise_protocol::MAX_SUBKEY_CERT_AGE_MS;
+
+        let open = workspace(WorkspacePolicy::Open, &[]);
+        let other_root = SigningKey::from_bytes(&[0x44; 32]);
+        let cases = [
+            (
+                "bad root signature",
+                summrise_protocol::sign_subkey(&other_root, 1, &subkey().verifying_key(), 1_000),
+                0,
+                1_000,
+            ),
+            ("revoked epoch", certificate(1, 1_000), 2, 1_000),
+            (
+                "epoch mismatch",
+                summrise_protocol::sign_subkey(&root(), 2, &subkey().verifying_key(), 1_000),
+                0,
+                1_000,
+            ),
+            ("expired", certificate(1, 0), 0, MAX_SUBKEY_CERT_AGE_MS + 1),
+        ];
+        for (label, certificate, min_epoch, now_ms) in cases {
+            assert_eq!(
+                mint_with(
+                    &root(),
+                    Some(SubkeyMint {
+                        key: &subkey(),
+                        certificate: &certificate,
+                        min_epoch,
+                    }),
+                    &caller(&open, None),
+                    &request("workspace", None),
+                    &open,
+                    now_ms,
+                )
+                .err(),
+                Some(MintRefusal::SubkeyInvalid),
+                "{label}"
+            );
+        }
+        // A certificate for another key than the configured one is refused too.
+        let other_subkey = SigningKey::from_bytes(&[0x45; 32]);
+        let cert = summrise_protocol::sign_subkey(&root(), 1, &other_subkey.verifying_key(), 1_000);
+        assert_eq!(
+            mint_with(
+                &root(),
+                Some(SubkeyMint {
+                    key: &subkey(),
+                    certificate: &cert,
+                    min_epoch: 0,
+                }),
+                &caller(&open, None),
+                &request("workspace", None),
+                &open,
+                1_000,
+            )
+            .err(),
+            Some(MintRefusal::SubkeyInvalid),
+            "the configured key is not the certificate's"
+        );
     }
 }

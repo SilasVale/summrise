@@ -6,6 +6,17 @@ import { isDeepStrictEqual } from "node:util";
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const defaultContractDir = join(repoRoot, "device/activity-contract/v1");
 const defaultSourceFile = join(repoRoot, "device/device/src/activity_contract.rs");
+const defaultSourceDir = join(repoRoot, "device/device/src/activity_contract");
+
+// The `tool_verb` map lives in the contract module tree, not necessarily in the root file:
+// the split moved it to a submodule. The root file stays the one the imports check reads.
+function readContractTree() {
+  const files = readdirSync(defaultSourceDir)
+    .filter((name) => name.endsWith(".rs"))
+    .sort()
+    .map((name) => join(defaultSourceDir, name));
+  return [defaultSourceFile, ...files].map((file) => readFileSync(file, "utf8")).join("\n");
+}
 const groups = ["terminal", "browser", "files", "runs", "other"];
 const statuses = ["running", "ok", "failed", "refused", "unknown"];
 const supportedSchemaKeywords = new Set([
@@ -778,7 +789,7 @@ function main() {
     const source = readFileSync(defaultSourceFile, "utf8");
     const fixtures = checkFixtures();
     checkImports(source, { fileName: "activity_contract.rs" });
-    const parity = checkToolVerbParity(source);
+    const parity = checkToolVerbParity(readContractTree());
     console.log(`activity contract: ${fixtures.fixtures} fixtures, ${parity.verbs} tool verbs, and production imports passed`);
   } catch (error) {
     console.error(`activity contract: ${error.message}`);

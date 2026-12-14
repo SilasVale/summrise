@@ -1,5 +1,6 @@
 //! The public entry door: a TLS listener that serves the secret-free operator page and the
-//! device's signed identity document, plus the opt-in browser call door (`SUMMRISE_P5_ENTRY=1`).
+//! device's signed identity document, plus the browser call door (on by default;
+//! `SUMMRISE_P5_ENTRY=0` disables it).
 //!
 //! The loopback API in [`crate::http`] is unchanged by this module: the door owns its own
 //! listener, its own router and its own address. `entry.json` (or the `--entry-*` flags) turns it
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 pub(crate) mod audit;
 pub(crate) mod auth;
 pub(crate) mod browser;
+pub(crate) mod directory;
 pub(crate) mod door;
 pub(crate) mod events;
 pub(crate) mod frames;
@@ -21,6 +23,7 @@ pub(crate) mod proxy;
 pub(crate) mod routes;
 pub(crate) mod sessions;
 pub(crate) mod stream;
+pub(crate) mod subkey;
 pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -29,6 +32,19 @@ pub(crate) mod upstream;
 pub(crate) mod ws;
 
 use crate::config::Config;
+
+/// The deployment env naming the page-manifest revocation floor (B1/B5):
+/// the lowest epoch subkey this device still serves directory pages from.
+/// Raising it is how a compromised subkey epoch is revoked on this device.
+pub(crate) const PAGE_MANIFEST_MIN_EPOCH_FLAG: &str =
+    summrise_console_page::manifest::MIN_EPOCH_ENV;
+
+/// The revocation floor as one pure decision: a decimal epoch, else 0
+/// (nothing revoked) — a malformed deployment value revokes nothing rather
+/// than bricking the door, and the signed chain still gates every file.
+pub(crate) fn page_manifest_min_epoch(value: Option<&str>) -> u64 {
+    summrise_console_page::manifest::min_epoch_from_env_value(value)
+}
 
 /// The entry door's configuration: `entry.json` under the data directory, overridden per fact by
 /// the `--entry-*` flags.
@@ -188,9 +204,32 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
     )?;
     let identity = crate::identity::load_or_mint(&config.data)?;
     let release = config.release();
+    // B5 (C2 ruling): a configured page directory is served only under the
+    // signed-manifest chain — root pinned here, epoch subkey signed the
+    // manifest, files hash-verified per request. Without the pinned root
+    // the door does not start with a directory configured (fail closed);
+    // with no directory the embedded page remains the bootstrap trust root.
+    // B2: this whole entry door exists only when `public_bind` is set above —
+    // per-device explicit deployment opt-in, default off.
+    let page_trust = if config.entry.page_dir.is_some() {
+        let root = crate::console::pinned_console_key().map_err(|error| {
+            EntryError::Auth(format!(
+                "a page directory is configured but no pinned root key is available: {error}"
+            ))
+        })?;
+        Some(summrise_console_page::manifest::PageTrust {
+            root_public_key: root.to_bytes(),
+            min_epoch: page_manifest_min_epoch(
+                std::env::var(PAGE_MANIFEST_MIN_EPOCH_FLAG).ok().as_deref(),
+            ),
+        })
+    } else {
+        None
+    };
     let page = std::sync::Arc::new(
         summrise_console_page::StaticPage::new(&release.version, "")
-            .with_page_dir(config.entry.page_dir.clone()),
+            .with_page_dir(config.entry.page_dir.clone())
+            .with_page_trust(page_trust),
     );
     // C3-3: the browser's sign-in and refresh need a control plane to ask over the console link.
     // Without one the door stays exactly C3-2's: the page is served, nothing can sign in.
@@ -205,6 +244,7 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
                 .map_err(|error| EntryError::Auth(error.to_string()))?;
             let pin = crate::node::current_pin()
                 .map(|pin| (pin.workspace().to_owned(), pin.grant_epoch()));
+            let root_key = crate::console::pinned_console_key().ok();
             let page_id: String = identity.public_hex().chars().take(32).collect();
             let now = || {
                 std::time::SystemTime::now()
@@ -212,10 +252,25 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
                     .map(|elapsed| elapsed.as_millis() as u64)
                     .unwrap_or(0)
             };
+            // The cookie path's epoch subkey is pinned in the data directory and verified once,
+            // here: a certificate that does not chain refuses startup (the B5 rule - a configured
+            // artifact that fails verification is an error, never a silent fallback to the root).
+            let subkey = subkey::load_pinned(
+                &config.data,
+                root_key,
+                subkey::min_epoch_from(
+                    std::env::var(subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
+                        .ok()
+                        .as_deref(),
+                ),
+                now(),
+            )
+            .map_err(EntryError::Auth)?;
             Some(std::sync::Arc::new(auth::EntryAuth::new(
                 sessions,
                 std::sync::Arc::new(crate::console_entry::LinkedControlPlane),
-                crate::console::pinned_console_key().ok(),
+                root_key,
+                subkey,
                 pin,
                 format!("page:{page_id}"),
                 std::sync::Arc::new(config.entry.allowed_hosts.clone()),

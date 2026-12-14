@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, Extension, MatchedPath, Path, Query, State};
@@ -30,9 +30,10 @@ use ed25519_dalek::{Signature, SigningKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
+use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
 use tower_http::compression::CompressionLayer;
 
-use crate::assertion;
+use crate::assertion::{self, MintRequest};
 use crate::audit::{Absence, Audit, Caller};
 use crate::auth::{
     bearer_secret, constant_time_eq, new_session_token, random_32, Session, SESSION_LIFETIME_MS,
@@ -43,32 +44,34 @@ use crate::channels::{
 use crate::codes::{
     ConsumeError, EnrollmentCodes, EnrollmentStatus, IssueError, ENROLLMENT_TTL_MS,
 };
+#[cfg(test)]
+use crate::config::AccessConfig;
 use crate::config::{
-    load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
+    load_grant_key, load_operator_token, load_ops_device_token, load_subkey, Config, OpsPolicy,
+    StartupError,
 };
 use crate::connections;
 use crate::control_plane;
 use crate::denials::Denials;
 use crate::devices::{self, Device, DeviceRegistry, RegisterError};
 use crate::grants::{self, GrantEnvelope, GrantError, VerifyError};
-// Named by submodules through `super::*`: the parent import is the seam, not this file's own use.
 use crate::hex;
 use crate::joins::JoinCodes;
 use crate::mcp::{DeviceRef, McpWorkspaceDenied};
 use crate::tokens::{Token, TokenError, TokenKind, TokenMeta, Tokens};
 use crate::workspace::{
-    owns, MeshTrust, Principal, PrincipalId, Role, Workspace, WorkspaceId, WS_DEVICE_DENIED,
-    WS_STREAM_DENIED,
+    owns, MeshTrust, Principal, PrincipalId, Role, StoredMesh, Workspace, WorkspaceId,
+    WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
 use summrise_console_page::Page;
 use summrise_core::session_arg;
-use summrise_protocol::{ServiceUri, UriScheme};
+use summrise_protocol::enrollment::EnrollmentEnvelope;
+use summrise_protocol::{AssertionEnvelope, ServiceUri, UriScheme};
 
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
 use c4::broadcast_epoch;
-pub(crate) use calls::{consent_detail, AuditFacts, CallIdentity, LiveCall};
+pub(crate) use calls::{consent_detail, AuditFacts, CallIdentity, LiveCall, RunningCall};
 use capture::remember_capture;
-use compression::compressible;
 use enrollment::{enroll, enroll_status};
 use fleet::{list_connections, remove_connection, remove_device, rename_device, save_connection};
 use fleet_views::list_devices;
@@ -85,9 +88,8 @@ pub(crate) use session::{
     cookie_session, end_session, hash_of, local_workspace, new_session, SESSION_COOKIE,
 };
 use support::{
-    audit_device_id, lock, system_now_ms, Now, ALLOWED_ORIGINS_ENV, BUSY_RETRY_AFTER_MS,
-    MAX_SESSIONS, MAX_STANDARD_MCP_BODY_BYTES, PROXY_IDENTITY_HEADER, REGISTRATION_SKEW_MS,
-    RETRY_AFTER_MS, SECURE_COOKIE_ENV,
+    Now, ALLOWED_ORIGINS_ENV, BUSY_RETRY_AFTER_MS, MAX_SESSIONS, MAX_STANDARD_MCP_BODY_BYTES,
+    PROXY_IDENTITY_HEADER, REGISTRATION_SKEW_MS, RETRY_AFTER_MS, SECURE_COOKIE_ENV,
 };
 use tools::{live_tool_catalogue, tool_catalogue};
 
@@ -103,7 +105,7 @@ use self::mcp_wire::{
     requested_tool, resolve_device, short_device_id, token_door, unknown_device, verify_presented,
     TokenRefusal,
 };
-use self::operator::{mint_assertion, Operator, OperatorSession};
+use self::operator::{MintCaller, Operator, OperatorSession};
 use self::proxy::{access_sign_in, origin_gate, proxy_reply};
 use self::transport::{failure_for, LinkRefusal};
 
@@ -125,8 +127,6 @@ mod calls;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
-/// What the compression layer may encode: a JSON answer, and nothing else: `http/compression.rs`.
-mod compression;
 /// The console's own constructors, device resolution and router: `http/console.rs`.
 mod console;
 /// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
@@ -160,8 +160,6 @@ mod mesh;
 mod middleware;
 /// The operator identities every authenticated route extracts: `http/operator.rs`.
 mod operator;
-/// The audit and denial recording half of `impl Inner`: `http/recording.rs`.
-mod recording;
 /// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
 mod registration;
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
@@ -179,7 +177,9 @@ mod reply;
 mod runs;
 /// The operator's own session routes (`/auth`, `/session`, `/logout`): `http/session.rs`.
 mod session;
-/// The shared constants and small helpers every submodule names through `super::`: `http/support.rs`.
+/// The console state and its accessors: `http/state.rs`.
+mod state;
+/// The shared constants and clock type every submodule names through `super::`: `http/support.rs`.
 mod support;
 /// The terminal stream (`/terminal/:device/:session/stream`): `http/terminal_stream.rs`.
 mod terminal_stream;
@@ -193,10 +193,21 @@ mod txn;
 /// How long a parked call may take: the wait bounds for `runs.exec` and `terminal.read`:
 /// `http/wait.rs`.
 mod wait;
-/// The request and answer shapes of the operator's own doors: `http/wire.rs`.
+/// The assertion mint, its wire DTOs and the shared mutex/clock helpers: `http/wire.rs`.
 mod wire;
 /// The workspace routes (`/workspace*`, `/peer/resolve`, `/members*`, `/join`): `http/workspace.rs`.
 mod workspace;
+/// The Inner writers: audit lines, denials and live call events: `http/writers.rs`.
+mod writers;
+
+pub use state::Console;
+pub(crate) use state::{compressible, AppState, Inner};
+pub(crate) use wire::*;
+
+/// The fixture the workspace tests share: one source for the integration test and the unit tests
+/// in `http/workspace.rs`.
+#[cfg(test)]
+mod workspace_test_support;
 
 use txn::{
     add_refusal_next_hint, attach_one_shot_ids, copy_transaction_answer, device_txn,
@@ -206,206 +217,6 @@ use txn::{
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
 use wait::{call_wait, poll_is_silent, RUNS_MAX_PROXY_WAIT};
-use wire::{AuthRequest, AuthResponse, EnrollResponse, RegisterDevice, RegisterResponse};
-
-/// The loaded console. Cloning it is cloning the `Arc`; the router shares this state.
-#[derive(Clone)]
-pub struct Console {
-    inner: Arc<Inner>,
-}
-
-impl Console {
-    /// The state behind this console, for the entry tests that drive the dispatch through
-    /// the same router. Test-only: production wiring in `router()` clones `self.inner`
-    /// directly, so no non-test caller exists.
-    #[cfg(test)]
-    pub(crate) fn app(&self) -> AppState {
-        Arc::clone(&self.inner)
-    }
-}
-
-pub(crate) struct Inner {
-    operator_token: [u8; 32],
-    pub(crate) grant_key: SigningKey,
-    /// The one local workspace every verified credential is minted into. Loaded once at startup
-    /// from `<data>/workspace.json` (the same file the registries adopt into); the request body
-    /// never selects it. This is the principal source for every server edge.
-    ///
-    /// Behind a lock because the profile and its grants are the one part of the workspace an
-    /// admin can change while the console runs; the id is never rewritten.
-    pub(crate) workspace: Mutex<Workspace>,
-    /// Serialises the two admin writes (`/workspace/policy`, `/workspace/grants`). The read state
-    /// above is a std lock taken briefly; this one is held across the persist + audit await, so two
-    /// changes cannot interleave their read-modify-write.
-    workspace_write: tokio::sync::Mutex<()>,
-    pub(crate) sessions: Mutex<Vec<Session>>,
-    pub(crate) devices: Mutex<DeviceRegistry>,
-    /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
-    tokens: Mutex<Tokens>,
-    /// Saved terminal presets, keyed by device inside the file. Operator convenience, not device state.
-    connections: Mutex<connections::Connections>,
-    /// The last screen captures, bounded and memory only: an activity row can open the image the
-    /// device just sent, and a restart forgets every one of them.
-    captures: crate::captures::Captures,
-    codes: Mutex<EnrollmentCodes>,
-    /// One-time join codes, in their own file so an old console cannot spend one as an enrollment
-    /// code. Loaded once; a code is spent by the join that uses it.
-    joins: Mutex<JoinCodes>,
-    /// `SUMMRISE_P3_PRINCIPALS=1`. Off keeps today's single-admin session: the new routes answer
-    /// 404 and no join can mint a lesser session. The members field stays an ignored additive row.
-    p3_principals: bool,
-    /// `SUMMRISE_C1_ASSERTIONS=1`: the console mints portable principal assertions on
-    /// [`assertion::MINT_PATH`]. Off registers no route at all, so the surface is exactly today's.
-    c1_assertions: bool,
-    /// The whole origins a cookie-ambient state-changing request may carry
-    /// (`SUMMRISE_CONSOLE_ALLOWED_ORIGINS`, CSRF-1): `None` derives the one
-    /// expected origin from the request Host and forwarded-proto signal.
-    allowed_origins: Option<Vec<String>>,
-    /// Whether the session cookie carries `Secure`
-    /// (`SUMMRISE_CONSOLE_SECURE_COOKIE`, CSRF-1 §8).
-    secure_cookie: SecureCookieMode,
-    pub(crate) channels: ChannelRegistry,
-    pub(crate) audit: Audit,
-    denials: Denials,
-    /// The calls the proxy is still waiting on, for the live stream's running line. Memory only:
-    /// it is not the audit and nothing here is written to a file.
-    /// Shared with the page role, whose `/events` snapshot names the same in-flight calls.
-    running: Arc<crate::running::Running>,
-    /// The page role: the built page and the only three reads it is handed. Built at load so the
-    /// version is stamped before the first request; the router only mounts it.
-    page: Arc<Page>,
-    mcp_timeout: Duration,
-    pub(crate) now: Now,
-    started: Instant,
-    /// What `/health` reports as this build.
-    version: String,
-    /// The data directory: the login-code file lives here.
-    pub(crate) data: std::path::PathBuf,
-    /// The workspace's signed peer-revocation snapshot: bumped on a device removal, read by the
-    /// router and delivered to every live device that advertised it.
-    revocations: crate::revocations::Revocations,
-    /// When set, a verified Cloudflare Access JWT is an operator session.
-    access: Option<crate::access::Access>,
-    /// When set, a request from exactly this peer is the operator named by [`PROXY_IDENTITY_HEADER`].
-    ///
-    /// The header alone is never enough: it is what a reverse proxy says, and the address is what
-    /// makes the proxy the one entitled to say it.
-    trusted_proxy: Option<IpAddr>,
-    /// What an authenticated operator may do in `/ops`. Derived at startup; a request header never
-    /// widens it (the legacy headers are believed only from the trusted proxy above).
-    ops_policy: OpsPolicy,
-    /// The mesh broker this console asks about a device, as a canonical `http://host:port`.
-    ///
-    /// `None` means the console has no mesh view; the readiness route reports that rather than a fake
-    /// "unreachable". No operator frame moves over the mesh yet.
-    pub(crate) mesh_broker: Option<String>,
-    /// What this console trusts about the broker when it asks about a device: the pinned keys
-    /// (current and rotation) and whether public plaintext was explicitly allowed.
-    pub(crate) mesh_broker_trust: summrise_mesh::BrokerTrust,
-    /// The console's own transactions: one device-scope per machine and one per session a person is
-    /// using, begun lazily and cached here. Memory only, like the sessions and the device's own book:
-    /// a restart forgets them, and a device says `txn_unknown` if the record died with it.
-    txns: TxnBook,
-    /// The ops namespace's rollout mode and bounded event buffer. `off` is the default, so adding
-    /// this field changes no legacy route's answer; the buffer is memory-only and forgotten on restart.
-    ops: ops::OpsHub,
-    /// The frame relay's one registry: where it may dial, with which device token, and the feeds
-    /// it owns. All of it comes from startup configuration only; a request can neither read nor
-    /// replace it.
-    ops_frames: Arc<ops::frames::FeedRegistry>,
-    /// `--entry-listener on`: the device-channel entry dispatch is served. Off by default, so a
-    /// console that was never told about an entry refuses its frames like any unknown frame.
-    pub(crate) entry_listener: bool,
-}
-
-/// The state axum hands to every handler and extractor.
-pub(crate) type AppState = Arc<Inner>;
-
-impl Inner {
-    /// The local workspace as it stands now: the id is fixed, the profile and grants are not.
-    ///
-    /// The lock is held only for the clone, never across an await, so a caller may use the copy
-    /// freely and a writer is never blocked by a slow request.
-    fn workspace(&self) -> Workspace {
-        lock(&self.workspace).clone()
-    }
-
-    /// The one workspace id, copied out of the lock.
-    pub(crate) fn workspace_id(&self) -> WorkspaceId {
-        lock(&self.workspace).id
-    }
-
-    /// The broker and the keys this console would dial with: the workspace record wins when it
-    /// exists, the command line is the fallback. One answer for `/mesh` and the readiness probe,
-    /// so the two cannot disagree about what this console trusts.
-    fn effective_mesh(&self) -> Option<(String, summrise_mesh::BrokerTrust)> {
-        let workspace = self.workspace();
-        if let Some(mesh) = &workspace.mesh {
-            return Some((mesh.broker.clone(), mesh.pins.clone()));
-        }
-        self.mesh_broker
-            .clone()
-            .map(|broker| (broker, self.mesh_broker_trust.clone()))
-    }
-
-    /// The workspace's signed peer-revocation snapshot.
-    pub(crate) fn revocations(&self) -> &crate::revocations::Revocations {
-        &self.revocations
-    }
-
-    /// The verified local principal for every server edge.
-    ///
-    /// Sessions, enrollment codes and device tokens are all minted into the one workspace persisted
-    /// in `<data>/workspace.json`; that id is therefore the workspace behind a verified credential.
-    /// It is never read from a request body, a header or a self-reported email.
-    fn principal(&self) -> Principal {
-        // The verified session is the workspace's admin: it is the one credential that can change
-        // the workspace profile. Token and device edges still only use the workspace id.
-        Principal::admin(self.workspace_id())
-    }
-
-    /// Resolve a caller-named device id against the principal's workspace.
-    ///
-    /// The owner comes from the registry row, never from request data. An id this workspace does
-    /// not hold is answered exactly like one that exists nowhere: the registry is keyed by
-    /// (owner, id), so another workspace's row is simply absent here, and telling the two apart
-    /// would make every device-naming door an existence oracle for ids it was never given.
-    fn device_for(
-        &self,
-        principal: &Principal,
-        device_id: &str,
-        code: &'static str,
-    ) -> Result<Device, ApiError> {
-        if let Some(device) = lock(&self.devices).get_for(device_id, &principal.workspace) {
-            owned(self, principal, &device.owner, code)?;
-            return Ok(device.clone());
-        }
-        Err(unknown_device(device_id))
-    }
-}
-
-/// The one ownership gate shared by every server edge.
-///
-/// Both the principal and the resource owner must name this console's workspace; a mismatch becomes
-/// a bare wire code with no workspace id, device content or body. The plan abbreviates this as a
-/// three-argument helper; the code is passed explicitly because the seven `WS_*_DENIED` values are
-/// distinct per-edge wire facts (the same necessity that gives `grant_from_headers_for` its registry
-/// argument). Address-shaped routes pick `not_found` at their call site, collections `forbidden`.
-fn owned(
-    app: &Inner,
-    principal: &Principal,
-    owner: &WorkspaceId,
-    code: &'static str,
-) -> Result<(), ApiError> {
-    if principal.workspace == app.workspace_id() && owns(principal, owner) {
-        Ok(())
-    } else {
-        Err(ApiError::forbidden(code))
-    }
-}
-
-#[cfg(test)]
-mod tests;
 
 /// The console-router half of the ops acceptance: the route table is real, dispatch reaches the
 /// declared handler, and the capability layer leaves legacy paths alone.
