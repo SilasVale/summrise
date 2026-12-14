@@ -18,6 +18,7 @@ pub(crate) use audit::{
 pub use construct::baseline_exe_for;
 pub(crate) use construct::{read_pointer, PointerVersion};
 pub use ingest::spawn_swap_result_watcher;
+use model::is_sha256_hex;
 pub use model::{
     Store, StoreError, BASELINE_EXE, CURRENT_POINTER, PREVIOUS_POINTER, REPAIR_LOG_FILE,
     STATE_FILE, SWAP_REQUEST_FILE, SWAP_RESULT_FILE, VERSIONS_DIR, VERSION_SIDECAR,
@@ -25,11 +26,6 @@ pub use model::{
 pub use tail::EVENT_TAIL;
 pub(crate) use time::format_utc;
 use time::{now_ms, now_rfc3339};
-
-/// Whether `value` is exactly 64 hex characters (either case).
-fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
 
 #[cfg(test)]
 mod tests {

@@ -76,3 +76,8 @@ pub struct Store {
     pub(super) data: PathBuf,
     pub(super) release: Release,
 }
+
+/// Whether `value` is exactly 64 hex characters (either case).
+pub(super) fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
