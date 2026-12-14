@@ -1,0 +1,216 @@
+use super::*;
+use serde_json::Value;
+
+/// A tiny fake CDP endpoint: it answers each command with the next scripted reply and records
+/// the frames it saw, so the test proves the client's JSON-RPC shape and its parsing.
+async fn fake_server(script: Vec<Value>) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the fake CDP server binds a loopback port");
+    let port = listener
+        .local_addr()
+        .expect("a bound listener has an address")
+        .port();
+    let handle = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("the client connects");
+        let mut socket = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("the WebSocket handshake succeeds");
+        let mut seen = Vec::new();
+        for reply in script {
+            let frame = socket
+                .next()
+                .await
+                .expect("the client sends a command")
+                .expect("the frame is readable");
+            let Message::Text(text) = frame else {
+                panic!("CDP commands are text frames");
+            };
+            let request: Value = serde_json::from_str(text.as_str()).expect("valid JSON-RPC");
+            let id = request["id"].clone();
+            seen.push(request);
+            let mut answer = reply.clone();
+            answer
+                .as_object_mut()
+                .expect("a scripted reply is an object")
+                .insert("id".to_owned(), id);
+            socket
+                .send(Message::text(answer.to_string()))
+                .await
+                .expect("the reply is sent");
+        }
+        let _ = socket.close(None).await;
+        seen
+    });
+    (format!("ws://127.0.0.1:{port}"), handle)
+}
+
+#[tokio::test]
+async fn browse_cdp_client_drives_target_page_and_a11y_commands() {
+    let script = vec![
+        json!({ "result": { "browserContextId": "ctx-1" } }),
+        json!({ "result": { "targetId": "tab-1" } }),
+        json!({ "result": { "sessionId": "ses-1" } }),
+        json!({ "result": {} }),
+        json!({ "result": { "frameId": "f1" } }),
+        json!({ "result": { "nodes": [{ "nodeId": 1, "backendDOMNodeId": 42, "role": { "value": "button" }, "name": { "value": "Go" } }] } }),
+        json!({ "result": { "result": { "type": "string", "value": "hello" } } }),
+        json!({ "result": { "data": "aGVsbG8=" } }),
+    ];
+    let (url, server) = fake_server(script).await;
+    let mut client = CdpClient::connect(&url, Duration::from_secs(2))
+        .await
+        .expect("the client connects to the fake browser");
+    let timeout = Duration::from_secs(2);
+    let context = client
+        .create_browser_context(timeout)
+        .await
+        .expect("a context is created");
+    assert_eq!(context, "ctx-1");
+    let target = client
+        .create_target("about:blank", Some(&context), timeout)
+        .await
+        .expect("a target is created");
+    assert_eq!(target, "tab-1");
+    let session = client
+        .attach(&target, timeout)
+        .await
+        .expect("the target attaches");
+    assert_eq!(session, "ses-1");
+    client
+        .deny_downloads(&session, timeout)
+        .await
+        .expect("downloads are denied before any navigation");
+    let error = client
+        .navigate(&session, "https://example.test", timeout)
+        .await
+        .expect("the page navigates");
+    assert!(!error.refused());
+    let nodes = client
+        .ax_tree(&session, timeout)
+        .await
+        .expect("an a11y tree");
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].role, "button");
+    assert_eq!(nodes[0].name, "Go");
+    assert_eq!(nodes[0].reference, "r42");
+    let evaluated = client
+        .evaluate(&session, "document.title", timeout)
+        .await
+        .expect("an expression is evaluated");
+    assert_eq!(evaluated.value, json!("hello"));
+    assert_eq!(evaluated.kind, "string");
+    let png = client
+        .screenshot(&session, timeout)
+        .await
+        .expect("a screenshot is captured");
+    assert_eq!(png, "aGVsbG8=");
+
+    let seen = server.await.expect("the fake server finishes");
+    assert_eq!(seen.len(), 8);
+    assert_eq!(seen[0]["method"], "Target.createBrowserContext");
+    assert_eq!(seen[1]["params"]["browserContextId"], "ctx-1");
+    assert_eq!(seen[3]["method"], "Page.setDownloadBehavior");
+    assert_eq!(seen[3]["params"]["behavior"], "deny");
+    assert_eq!(seen[4]["method"], "Page.navigate");
+    assert_eq!(seen[4]["sessionId"], "ses-1");
+    assert_eq!(seen[5]["method"], "Accessibility.getFullAXTree");
+    assert_eq!(seen[7]["method"], "Page.captureScreenshot");
+}
+
+#[tokio::test]
+async fn browse_cdp_client_marks_a_download_as_a_refusal_and_blocks_clipboard() {
+    let (url, server) = fake_server(vec![json!({
+        "result": { "errorText": "download started", "isDownload": true }
+    })])
+    .await;
+    let mut client = CdpClient::connect(&url, Duration::from_secs(2))
+        .await
+        .expect("the client connects");
+    let outcome = client
+        .navigate(
+            "ses-1",
+            "https://example.test/file.zip",
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("the CDP reply arrives");
+    assert!(outcome.download);
+    assert!(outcome.refused());
+
+    let error = client
+        .command(
+            "Clipboard.readText",
+            json!({}),
+            Some("ses-1"),
+            Duration::from_millis(200),
+        )
+        .await
+        .expect_err("clipboard reads are refused locally");
+    assert!(error.to_string().contains("clipboard_refused"));
+    let error = client
+        .command(
+            "Browser.grantPermissions",
+            json!({ "permissions": ["clipboardReadWrite"] }),
+            None,
+            Duration::from_millis(200),
+        )
+        .await
+        .expect_err("clipboard permission grants are refused locally");
+    assert!(error.to_string().contains("clipboard_refused"));
+    let seen = server.await.expect("the fake server finishes");
+    assert_eq!(seen.len(), 1, "no clipboard frame ever reached the browser");
+    assert_eq!(seen[0]["method"], "Page.navigate");
+}
+
+#[tokio::test]
+async fn browse_cdp_client_reports_a_deadline_and_a_protocol_error() {
+    let (url, server) =
+        fake_server(vec![json!({ "error": { "message": "no such target" } })]).await;
+    let mut client = CdpClient::connect(&url, Duration::from_secs(2))
+        .await
+        .expect("the client connects");
+    let error = client
+        .close_target("missing", Duration::from_millis(500))
+        .await
+        .expect_err("Chrome's error becomes a CdpError");
+    assert!(matches!(error, CdpError::Protocol { .. }));
+    server.await.expect("the server finishes");
+
+    // No server replies at all: the whole round trip is bounded.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a second fake server binds");
+    let port = listener.local_addr().expect("bound").port();
+    let silent = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("a client arrives");
+        // Read the request, then hold the connection open without answering.
+        let mut socket = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("the handshake succeeds");
+        let _ = socket.next().await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let mut client = CdpClient::connect(&format!("ws://127.0.0.1:{port}"), Duration::from_secs(2))
+        .await
+        .expect("the client connects to the silent server");
+    let started = std::time::Instant::now();
+    let error = client
+        .create_browser_context(Duration::from_millis(150))
+        .await
+        .expect_err("the deadline fires");
+    assert!(matches!(error, CdpError::Timeout { .. }));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    silent.abort();
+}
+
+#[test]
+fn browse_ax_box_center_is_the_rectangle_midpoint() {
+    let spot = AxBox {
+        x: 10.0,
+        y: 20.0,
+        width: 100.0,
+        height: 40.0,
+    };
+    assert_eq!(spot.center(), (60.0, 40.0));
+}
