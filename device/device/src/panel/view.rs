@@ -3,12 +3,11 @@
 //! Everything here is a pure function of the facts the HTTP handler read once
 //! ([`super::PanelFacts`]). This module renders; it reads no device state of its own.
 
-use chrono::{Local, TimeZone};
 use maud::{html, Markup, PreEscaped, DOCTYPE};
 
 use crate::panel_workspace;
 
-use super::{style_sheet, EnrollOutcome, PanelFacts, BRAND_MARK, COPY_SCRIPT};
+use super::{local_at, style_sheet, EnrollOutcome, PanelFacts, BRAND_MARK, COPY_SCRIPT};
 
 /// The four first-class views. Activity is a preset of the workspace feed (all card kinds, no
 /// Session filter) reached by `/activity` or `?view=activity`; it is not a separate legacy page.
@@ -945,12 +944,6 @@ impl crate::activity_contract::CallPairLine for serde_json::Value {
     fn event_kind(&self) -> Option<&str> {
         self.get("event").and_then(serde_json::Value::as_str)
     }
-}
-
-/// The instant in this machine's timezone, or `None` when it is not a representable local time.
-pub(crate) fn local_at(milliseconds: u64) -> Option<chrono::DateTime<Local>> {
-    let milliseconds = i64::try_from(milliseconds).ok()?;
-    Local.timestamp_millis_opt(milliseconds).single()
 }
 
 /// One moment as the page draws it: the machine's local clock, and the exact UTC instant for the

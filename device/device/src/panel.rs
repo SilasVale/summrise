@@ -4,7 +4,6 @@
 //! it, so a browser reload is a fresh read and an enrollment is a plain form POST followed by a
 //! redirect. Browser scripts render terminal bytes and copy text already present in the document.
 
-#[cfg(test)]
 use chrono::{Local, TimeZone};
 use maud::Markup;
 
@@ -16,7 +15,7 @@ mod style;
 mod view;
 
 use self::view::render_with_view;
-pub(crate) use self::view::{call_pairs, local_at};
+pub(crate) use self::view::call_pairs;
 
 #[cfg(test)]
 use self::view::{diagnostics, final_view};
@@ -32,6 +31,15 @@ pub(crate) use self::style::{
     COMPONENTS, FINAL_P1, FINAL_PHONE_APP_BAR, FINAL_S5, MACOS_V2, MACOS_V2_LAYOUT, OPS_PARITY,
     S5_DEVICE, S5_DEVICE_COMPONENTS,
 };
+
+/// The instant in this machine's timezone, or `None` when it is not a representable local time.
+///
+/// The page renderer owns the drawing, but the workspace projection reads the same clock, so the
+/// helper lives at the module root rather than inside the retiring view (panel-retirement S4).
+pub(crate) fn local_at(milliseconds: u64) -> Option<chrono::DateTime<Local>> {
+    let milliseconds = i64::try_from(milliseconds).ok()?;
+    Local.timestamp_millis_opt(milliseconds).single()
+}
 
 /// The brand mark, the same SVG every surface of the product shows. It is markup, not data.
 const BRAND_MARK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" aria-hidden="true" focusable="false">

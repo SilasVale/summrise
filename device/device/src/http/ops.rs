@@ -23,7 +23,9 @@ pub(super) async fn ops_frame(
     if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
-    let (code, label) = activity::EMPTY_STATE_KEYS[5];
+    // The closed empty-state vocabulary's E6 pair. The vocabulary retires with the legacy
+    // activity page (panel-retirement S4), so this route names the one entry it answers.
+    let (code, label) = ("E6", "no-managed-chrome");
     error_response(
         StatusCode::SERVICE_UNAVAILABLE,
         "E6-no-managed-chrome",

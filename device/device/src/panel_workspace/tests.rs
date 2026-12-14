@@ -38,6 +38,53 @@ fn txn(id: &str, session_id: &str, state: &str, started_at_ms: u64) -> TxnFact {
     }
 }
 
+/// The same two facts in the contract's V1 shape: the Session-selection rule the workspace
+/// projection calls is `activity_contract::select_session`, so its tests speak that type.
+fn session_v1(
+    id: &str,
+    alive: bool,
+    last_call_at_ms: Option<u64>,
+    open_txn: Option<&str>,
+) -> crate::activity_contract::SessionFactsV1 {
+    crate::activity_contract::SessionFactsV1 {
+        kind: "pty".to_owned(),
+        shell: "bash".to_owned(),
+        id: id.to_owned(),
+        holder: "the operator".to_owned(),
+        goal: None,
+        goal_by: None,
+        open_txn: open_txn.map(str::to_owned),
+        open_purpose: open_txn.map(|_| "fixture work".to_owned()),
+        last_call: last_call_at_ms.map(|_| "terminal.write".to_owned()),
+        last_call_at_ms,
+        alive,
+    }
+}
+
+fn txn_v1(
+    id: &str,
+    session_id: &str,
+    state: &str,
+    started_at_ms: u64,
+) -> crate::activity_contract::TxnFactV1 {
+    crate::activity_contract::TxnFactV1 {
+        id: id.to_owned(),
+        purpose: "fixture work".to_owned(),
+        author: "the operator".to_owned(),
+        session: Some(session_id.to_owned()),
+        work_session: None,
+        state: state.to_owned(),
+        reason: None,
+        started_at_ms,
+        ended_at_ms: None,
+        calls: 1,
+        failures: 0,
+        refusals: 0,
+        duration_ms: 0,
+        retained: true,
+    }
+}
+
 fn facts() -> PanelFacts {
     PanelFacts {
         version: "test".to_owned(),
@@ -577,35 +624,36 @@ fn workspace_empty_note_is_suppressed_when_counts_disagree_with_zero_rows() {
 
 #[test]
 fn workspace_selection_explicit_known_session_wins() {
-    let sessions = vec![session("session-a", true, Some(AT))];
-    let txns = vec![txn("txn-b", "session-b", "committed", AT + 1_000)];
+    let sessions = vec![session_v1("session-a", true, Some(AT), None)];
+    let txns = vec![txn_v1("txn-b", "session-b", "committed", AT + 1_000)];
 
     assert_eq!(
-        crate::activity::select_session(&sessions, &txns, Some("session-a")),
+        crate::activity_contract::select_session(&sessions, &txns, Some("session-a")),
         Some("session-a".to_owned())
     );
 }
 
 #[test]
 fn workspace_selection_unknown_session_selects_nothing() {
-    let sessions = vec![session("session-a", true, Some(AT))];
+    let sessions = vec![session_v1("session-a", true, Some(AT), None)];
     let txns = Vec::new();
 
     assert_eq!(
-        crate::activity::select_session(&sessions, &txns, Some("session-missing")),
+        crate::activity_contract::select_session(&sessions, &txns, Some("session-missing")),
         None
     );
 }
 
 #[test]
 fn workspace_selection_working_live_session_beats_newer_idle_session() {
-    let mut working = session("session-working", true, Some(AT));
-    working.open_txn = Some("txn-working".to_owned());
-    let sessions = vec![working, session("session-idle", true, Some(AT + 60_000))];
-    let txns = vec![txn("txn-working", "session-working", "working", AT)];
+    let sessions = vec![
+        session_v1("session-working", true, Some(AT), Some("txn-working")),
+        session_v1("session-idle", true, Some(AT + 60_000), None),
+    ];
+    let txns = vec![txn_v1("txn-working", "session-working", "working", AT)];
 
     assert_eq!(
-        crate::activity::select_session(&sessions, &txns, None),
+        crate::activity_contract::select_session(&sessions, &txns, None),
         Some("session-working".to_owned())
     );
 }
@@ -613,12 +661,12 @@ fn workspace_selection_working_live_session_beats_newer_idle_session() {
 #[test]
 fn workspace_selection_newest_live_session_wins_without_working_session() {
     let sessions = vec![
-        session("session-older", true, Some(AT)),
-        session("session-newer", true, Some(AT + 1_000)),
+        session_v1("session-older", true, Some(AT), None),
+        session_v1("session-newer", true, Some(AT + 1_000), None),
     ];
 
     assert_eq!(
-        crate::activity::select_session(&sessions, &[], None),
+        crate::activity_contract::select_session(&sessions, &[], None),
         Some("session-newer".to_owned())
     );
 }
@@ -626,12 +674,12 @@ fn workspace_selection_newest_live_session_wins_without_working_session() {
 #[test]
 fn workspace_selection_newest_transaction_only_session_wins_without_live_session() {
     let txns = vec![
-        txn("txn-older", "session-older", "committed", AT),
-        txn("txn-newer", "session-newer", "committed", AT + 1_000),
+        txn_v1("txn-older", "session-older", "committed", AT),
+        txn_v1("txn-newer", "session-newer", "committed", AT + 1_000),
     ];
 
     assert_eq!(
-        crate::activity::select_session(&[], &txns, None),
+        crate::activity_contract::select_session(&[], &txns, None),
         Some("session-newer".to_owned())
     );
 }

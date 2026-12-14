@@ -9188,7 +9188,9 @@ mod tests {
                 "{value:?} must be off"
             );
         }
-        let (code, label) = activity::EMPTY_STATE_KEYS[5];
+        // The closed empty-state vocabulary's E6 pair. The vocabulary retires with the legacy
+        // activity page (panel-retirement S4), so this route names the one entry it answers.
+        let (code, label) = ("E6", "no-managed-chrome");
         assert_eq!(format!("{code}-{label}"), "E6-no-managed-chrome");
     }
 
