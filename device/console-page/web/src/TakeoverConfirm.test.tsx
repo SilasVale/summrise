@@ -61,7 +61,7 @@ describe("live takeover confirmation", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: /confirm/i }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm takeover" }));
     await waitFor(() => expect(container.querySelector("[data-receipt-trace]")).not.toBeNull());
-    const state = container.querySelector(".ops-takeover-confirm-state") as HTMLElement;
+    const state = container.querySelector(".takeover-confirm-state") as HTMLElement;
     expect(state).toHaveAttribute("data-device-ack", deviceAck);
     expect(state).toHaveAttribute("data-device-ack-state", expectedState);
     expect(state.textContent).toMatch(copy);
@@ -109,7 +109,7 @@ describe("live takeover confirmation", () => {
   it("shortens the takeover target and lease in the heading without losing the full values", () => {
     const target = "a1b2".repeat(16);
     const { container } = render(<TakeoverConfirm target={target} api={vi.fn()} />);
-    const heading = container.querySelector(".ops-takeover-confirm-title") as HTMLElement;
+    const heading = container.querySelector(".takeover-confirm-title") as HTMLElement;
     expect(heading.textContent).toBe("Browser takeover · a1b2a1b2…");
     expect(heading).toHaveAttribute("title", target);
     const scope = container.querySelector("[data-lease-ms]") as HTMLElement;
@@ -118,7 +118,7 @@ describe("live takeover confirmation", () => {
   });
 
   it("keeps S5 tokens, 390/1280 fit, keyboard focus and reduced-motion/forced-colors intact", () => {
-    const css = readFileSync(path.join(here, "opsTakeover.css"), "utf8");
+    const css = readFileSync(path.join(here, "styles", "takeover.css"), "utf8");
     expect(css).toContain("var(--surface-solid)");
     expect(css).toContain("var(--line)");
     expect(css).toContain("var(--shadow)");

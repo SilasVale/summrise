@@ -9072,7 +9072,7 @@ try {
       try {
         await o1SetFlag(entry.value);
         await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ state: 'visible', timeout: 10_000 });
-        for (const selector of ['[data-viewport-state]', '.ops-workspace', '.ops-takeover-confirm', '.ops-appbar']) {
+        for (const selector of ['[data-viewport-state]', '.ops-workspace', '.takeover-confirm', '.ops-appbar']) {
           if (await page.locator(selector).count() !== 0) throw new Error(`o1 off(${entry.name}): ${selector} rendered`);
         }
         const dom = await o1LegacyDom();
@@ -9202,29 +9202,29 @@ try {
   {
     try {
       await o1LocalReady();
-      const card = page.locator('.ops-takeover-confirm[aria-label="Takeover browser"]');
+      const card = page.locator('.takeover-confirm[aria-label="Takeover browser"]');
       await card.waitFor({ state: 'visible', timeout: 10_000 });
-      await page.locator('.ops-takeover-confirm[data-takeover-stage="review"]').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('.takeover-confirm[data-takeover-stage="review"]').waitFor({ state: 'visible', timeout: 10_000 });
       const beforeT = state.opsTakeoverRequests;
       await card.getByRole('button', { name: 'Take over browser' }).click();
-      await page.locator('.ops-takeover-confirm[data-takeover-stage="confirm"]').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('.takeover-confirm[data-takeover-stage="confirm"]').waitFor({ state: 'visible', timeout: 10_000 });
       if (state.opsTakeoverRequests !== beforeT) throw new Error('o1: the first click already POSTed');
       const confirmBtn = card.getByRole('button', { name: 'Confirm takeover', exact: true });
       if (!await confirmBtn.isDisabled()) throw new Error('o1: confirm enabled before the checkbox');
       await card.getByRole('checkbox', { name: 'Confirm browser takeover' }).check();
       if (await confirmBtn.isDisabled()) throw new Error('o1: confirm still disabled after the checkbox');
       await confirmBtn.click();
-      await page.locator('.ops-takeover-confirm[data-takeover-stage="audited"]').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('.takeover-confirm[data-takeover-stage="audited"]').waitFor({ state: 'visible', timeout: 10_000 });
       if (state.opsTakeoverRequests !== beforeT + 1) throw new Error('o1: takeover did not POST exactly once');
       if (state.opsLastCapability !== 'ops:takeover') throw new Error('o1: takeover lost its capability header');
       const body = state.opsLastTakeoverBody;
       if (body?.confirm !== true || typeof body?.target !== 'string' || !body.target) throw new Error(`o1: takeover body missing confirm/target ${JSON.stringify(body)}`);
       if (!Number.isInteger(body?.lease_ms) || body.lease_ms < 1 || body.lease_ms > 600000) throw new Error(`o1: takeover body missing the lease the backend requires ${JSON.stringify(body)}`);
-      const receipt = card.locator('.ops-takeover-confirm-receipt');
+      const receipt = card.locator('.takeover-confirm-receipt');
       await receipt.waitFor({ state: 'visible', timeout: 10_000 });
       if (await receipt.getAttribute('data-receipt-trace') !== o1.takeover.receipt.receipt.trace) throw new Error('o1: shown trace is not the audited receipt from the wire');
       if (await receipt.getAttribute('data-audited') !== 'true') throw new Error('o1: receipt not marked audited');
-      const ack = card.locator('.ops-takeover-confirm-state');
+      const ack = card.locator('.takeover-confirm-state');
       await ack.waitFor({ state: 'attached', timeout: 10_000 });
       if (await ack.getAttribute('data-device-ack') !== 'pending') throw new Error('o1: device acknowledgement not pending');
       const text = await card.innerText();
@@ -9235,11 +9235,11 @@ try {
       state.opsTakeoverRefuse = true;
       try {
         await card.getByRole('button', { name: 'Done' }).click();
-        await page.locator('.ops-takeover-confirm[data-takeover-stage="review"]').waitFor({ state: 'visible', timeout: 10_000 });
+        await page.locator('.takeover-confirm[data-takeover-stage="review"]').waitFor({ state: 'visible', timeout: 10_000 });
         await card.getByRole('button', { name: 'Take over browser' }).click();
         await card.getByRole('checkbox', { name: 'Confirm browser takeover' }).check();
         await card.getByRole('button', { name: 'Confirm takeover', exact: true }).click();
-        await page.locator('.ops-takeover-confirm[data-takeover-stage="refused"]').waitFor({ state: 'visible', timeout: 10_000 });
+        await page.locator('.takeover-confirm[data-takeover-stage="refused"]').waitFor({ state: 'visible', timeout: 10_000 });
         const alert = card.getByRole('alert');
         await alert.waitFor({ state: 'visible', timeout: 10_000 });
         // O14: the refusal names the reason and the next step; the raw code is kept addressable in
@@ -9251,7 +9251,7 @@ try {
         if (!alertText.includes('The takeover did not go through.')) throw new Error('o1: refusal reason missing');
         if (!alertText.includes('Try again, or open the activity record for the reason.')) throw new Error('o1: refusal next step missing');
         if (alertText.includes(o1.takeover.refusal_error)) throw new Error('o1: raw refusal code still the sentence');
-        if (await card.locator('.ops-takeover-confirm-receipt').count() !== 0) throw new Error('o1: refusal drew a receipt');
+        if (await card.locator('.takeover-confirm-receipt').count() !== 0) throw new Error('o1: refusal drew a receipt');
       } finally {
         state.opsTakeoverRefuse = false;
       }
@@ -9265,19 +9265,19 @@ try {
   {
     try {
       await o1LocalReady();
-      const first = page.locator('.ops-takeover-confirm').getByRole('button', { name: 'Take over browser' });
+      const first = page.locator('.takeover-confirm').getByRole('button', { name: 'Take over browser' });
       await first.focus();
       const focused = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
       if (!focused.includes('Take over browser')) throw new Error('o1: takeover first step not keyboard focusable');
       await page.keyboard.press('Enter');
-      await page.locator('.ops-takeover-confirm[data-takeover-stage="confirm"]').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('.takeover-confirm[data-takeover-stage="confirm"]').waitFor({ state: 'visible', timeout: 10_000 });
       step('o1_a11y_keyboard: takeover reachable and activated by keyboard');
 
       await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
       try {
         await o1LocalReady();
         await page.locator('.ops-artifact-pane .m1t2-viewport[data-viewport-state]').waitFor({ state: 'visible', timeout: 10_000 });
-        await page.locator('.ops-takeover-confirm[aria-label="Takeover browser"]').waitFor({ state: 'visible', timeout: 10_000 });
+        await page.locator('.takeover-confirm[aria-label="Takeover browser"]').waitFor({ state: 'visible', timeout: 10_000 });
         await page.getByRole('navigation', { name: 'Ops quick navigation', includeHidden: true }).waitFor({ state: 'attached', timeout: 10_000 });
       } finally {
         await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
@@ -9295,9 +9295,9 @@ try {
       await o1LocalReady();
       // The card mounts a beat after the ops workspace's wired attributes (the artifact pane is
       // part of a later commit), so measuring it without waiting is a paint race, not a fact.
-      await page.locator('.ops-takeover-confirm').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('.takeover-confirm').waitFor({ state: 'visible', timeout: 10_000 });
       const tokens = await page.evaluate(() => {
-        const card = document.querySelector('.ops-takeover-confirm');
+        const card = document.querySelector('.takeover-confirm');
         const cs = card ? getComputedStyle(card) : null;
         return {
           bg: cs?.backgroundColor ?? null,
