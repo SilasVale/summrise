@@ -105,7 +105,12 @@ describe("FilesPage listing", () => {
     render(<FilesPage grant={GRANT} />);
     await screen.findByRole("button", { name: "notes.txt" });
     fireEvent.change(screen.getByLabelText("Root"), { target: { value: "shared" } });
-    expect(await screen.findByRole("alert")).toHaveTextContent("the shared files root is not configured");
+    const refusal = await screen.findByRole("alert");
+    expect(refusal).toHaveTextContent(
+      "The files root could not be read. Refresh the list, or check that the machine is online."
+    );
+    // The device's own words are the line's title, not its sentence.
+    expect(refusal).toHaveAttribute("title", "the shared files root is not configured");
     expect(screen.queryByRole("button", { name: "notes.txt" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("New folder"), { target: { value: "drafts" } });
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
@@ -184,9 +189,10 @@ describe("FilesPage listing", () => {
     render(<FilesPage grant={GRANT} />);
 
     expect(await screen.findByText("The machine's files could not be read.")).toBeInTheDocument();
-    expect(
-      screen.getByText("Could not list the files root: " + sentence)
-    ).toBeInTheDocument();
+    const refusal = screen.getByText(
+      "The files root could not be read. Refresh the list, or check that the machine is online."
+    );
+    expect(refusal).toHaveAttribute("title", sentence);
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
     // A root the page cannot list offers no write that must fail, and says why once. The name is
     // filled in so Create is disabled by the unreadable root, not by an empty field. Refresh is the
@@ -240,7 +246,7 @@ describe("FilesPage opening a file", () => {
     expect(screen.getByText("/notes.txt")).toBeInTheDocument();
     expect(mocked).toHaveBeenCalledWith(GRANT, "files.read", { path: "notes.txt" });
     // The device answered, so the page is not claiming a failure.
-    expect(screen.queryByText(/Could not open/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be opened/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
@@ -318,7 +324,10 @@ describe("FilesPage opening a file", () => {
     fireEvent.click(await screen.findByRole("button", { name: "notes.txt" }));
     fireEvent.change(await screen.findByLabelText("Text editor"), { target: { value: "draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Could not save /notes.txt: write refused");
+    const refusal = await screen.findByText(
+      "The file /notes.txt could not be saved. Your draft is still here; try again."
+    );
+    expect(refusal).toHaveAttribute("title", "write refused");
     expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
     expect(screen.getByText("Unsaved changes.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -610,7 +619,7 @@ describe("FilesPage review boundaries", () => {
     });
     expect(mocked.mock.calls.filter((call) => call[1] === "files.list")).toHaveLength(listsBeforeOldAnswer);
     expect(screen.queryByText(/^(Saved|Created|Uploaded) /)).not.toBeInTheDocument();
-    expect(screen.queryByText(/old operation refused/)).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/old operation refused/)).not.toBeInTheDocument();
     if (operation === "save") expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
     else if (operation === "folder") expect(screen.getByRole("button", { name: "Creating…" })).toBeDisabled();
     else expect(screen.getByLabelText("Upload a file")).toBeDisabled();
