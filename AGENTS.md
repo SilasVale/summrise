@@ -49,8 +49,8 @@ console is the React page at `/` and `/app`; `/next` survives only as the one ro
 `--login-link` code and lands on `/` (`login_link` in `device/console/src/http.rs`). The maud pages
 behind it were deleted on 2026-11-04 (`docs/OPERATIONS.md`); do not resurrect them — the flag-gated
 server-rendered shell that briefly sat behind `SUMMRISE_CONSOLE_RUST_PAGE=1` was removed when the
-React page became the only operator surface. The device's own pages (the panel, the gated Ops
-workspace) are separate.
+React page became the only operator surface. The device's own local page at `/`, and the gated Ops
+workspace, are separate from the console page.
 
 **THE PAGE'S LOOK IS TESTED, NOT ARGUED.** A styling change that skips these is a guess:
 

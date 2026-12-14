@@ -41,7 +41,7 @@ The four nouns are kept; **Capability** is the object the hub organizes.
 | **Device** | a real Windows machine: `summrise-launch` supervises `summrise-device` | an update that cannot be recalled, or a machine that cannot repair itself |
 | **Session** | the live object a stateful tool returns: a terminal, an SSH or serial link, a browser page, a run | "it said it ran it" with no evidence |
 | **Record** | the audit row every call leaves, and the token scope that allowed it | an action nobody can attribute, or a permission nobody can revoke |
-| **Reachability** | how the operator gets to the device: the console from anywhere, the panel on the machine | a device unreachable exactly when it is wanted |
+| **Reachability** | how the operator gets to the device: the console from anywhere, the device's own local page on the machine | a device unreachable exactly when it is wanted |
 
 A **grant** is an internal wire format between the console and the device, not a noun the operator
 manages. The consent the operator gives is the **token**: which tools, which device, destructive or
@@ -67,8 +67,9 @@ Five promises, in the order an operator feels them. Each names the code that kee
    repairs what is missing, swaps only against a signed release document. A bad network is a design
    input. *(summrise-launch; release signatures; the repair path.)*
 5. **Distance — the operator can be anywhere.** The device dials out; nothing listens inbound by
-   default. One console sees the fleet. The panel at `127.0.0.1` still works when the console does not,
-   and it is the only surface that can say why the console cannot. *(the console channel; the panel.)*
+   default. One console sees the fleet. The device's local page at `127.0.0.1` still works when the
+   console does not, and it is the only surface that can say why the console cannot. *(the console
+   channel; the local React page.)*
 
 ## The five surfaces
 
@@ -106,9 +107,10 @@ sixth destination needs a deletion in the same change.
 - **Not an Electron/npm runtime.** One launcher, one app, one console, one shell. The console
   page is React 19 built at build time into one HTML file and embedded in the Rust binary; there
   is no Node at runtime and no cloud IDE. The desktop shell is `device/shell` (Rust): a tray and
-  window over the device's own pages (`/activity`, `/panel`) and the console. The legacy Electron
-  host was retired without migration of its unique surfaces (the 9444 control door, CDP panes,
-  preload bridges); nothing in the shipped product is Electron.
+  window over the console and, when the console is unreachable, the device's local page at `/`.
+  The legacy Electron host was retired (CDP panes, preload bridges); the 9444 control-door policy
+  is Rust now (`device/summrise-shell-policy`), and `device/shell` is a client of the loopback
+  route the host used to bind, not its listener. Nothing in the shipped product is Electron.
 
 ## The design rules
 
