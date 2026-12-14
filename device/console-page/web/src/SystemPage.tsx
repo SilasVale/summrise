@@ -379,6 +379,7 @@ function localMcpConfig(facts: LocalMcpFactsData): string {
 
 function LocalMcpFacts() {
   const local = isDeviceLocalPath(window.location.pathname);
+  const [token, setToken] = useState<string | null>(() => deviceLocalPanelToken());
   const [facts, setFacts] = useState<LocalMcpFactsData | null>(null);
   const [failed, setFailed] = useState(false);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
@@ -386,7 +387,30 @@ function LocalMcpFacts() {
   useEffect(() => {
     if (!local) return;
     let live = true;
-    void fetch("/api/panel", { headers: { accept: "application/json" } })
+    // **THE SNAPSHOT NEEDS THIS BOOT'S PANEL TOKEN** (G7). `/api/panel` re-authorizes every
+    // request through the device's panel gate (`x-summrise-panel`, loopback peer), and a
+    // request without the header is a 403 — the state that left this block permanently
+    // saying "could not be read" while the token sat one call away. The token is fetched
+    // once at boot (S3.5); bootstrap it here only if it has not landed, and keep the
+    // existing unreadable path when the mint refuses, rather than sending a doomed read.
+    if (!token) {
+      void fetchBootstrapPanelToken(window.location.pathname)
+        .then((minted) => {
+          if (!live) return;
+          if (minted) setToken(minted);
+          else setFailed(true);
+        })
+        .catch(() => {
+          if (live) setFailed(true);
+        });
+      return () => {
+        live = false;
+      };
+    }
+    void fetch("/api/panel", {
+      // The same header `LocalOps` and `TerminalWorkspace` send to the retained panel reads.
+      headers: { accept: "application/json", "x-summrise-panel": token }
+    })
       .then(async (answer) => {
         if (!answer.ok) throw new Error("snapshot refused");
         const body = (await answer.json()) as Partial<LocalMcpFactsData>;
@@ -408,7 +432,7 @@ function LocalMcpFacts() {
     return () => {
       live = false;
     };
-  }, [local]);
+  }, [local, token]);
 
   if (!local) return null;
 

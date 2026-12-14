@@ -726,13 +726,10 @@ function apiReply(request, url) {
       ...(state.c6HealthUptimeS === null ? {} : { uptime_s: state.c6HealthUptimeS })
     });
   }
-  // THE ENTRY IDENTITY READ (C3-7). The page fetches `/entry/identity` before it mounts; the
-  // loopback console has no such route, and a 404 is that origin's honest answer — the page
-  // reads it as `not-entry-origin` and pins nothing (entryIdentity.ts). Answering it here keeps
-  // the request handled instead of failing the gate's final unhandled-request check.
-  if (method === 'GET' && pathname === '/entry/identity') {
-    return json({ error: 'not_found' }, 404);
-  }
+  // `/entry/identity` is NOT answered here: it is a real HTTP request to this gate's server
+  // (see the server's own branch), so the page's boot read is measured over the wire instead of
+  // a Playwright stub. The console genuinely has no `/entry/*` route, and 2.0.50 broke because
+  // the page fallback answered that read with a page-shaped 303 instead of an honest 404.
   // THE DEVICE-LOCAL BOOTSTRAP PROBE (S3.5). The page asks for its panel token at the canonical
   // root as well as the device's legacy mount, and a console-served page has no such route: 404
   // is this origin's honest answer, and the console error it logs is excused below by URL. A 200
@@ -1238,6 +1235,21 @@ const server = http.createServer((request, response) => {
     response.end(ICONS.get(url.pathname));
     return;
   }
+  // **THE ENTRY IDENTITY READ IS A REAL HTTP REQUEST, NOT A PLAYWRIGHT STUB** (C3-7; P0 2.0.50).
+  // The page fetches `/entry/identity?nonce=<32 hex>` during boot and reads exactly 404 as
+  // `not-entry-origin` (entryIdentity.ts). The console has no `/entry/*` route — that namespace
+  // belongs to the device entry door — so 404 is its honest answer. Answering it over the wire
+  // is what lets the boot leg assert the status the browser actually received: the 2.0.50 break
+  // was the console's page fallback answering 303 to `/#entry/identity`, which the browser
+  // followed to 200 HTML and the page then read as `entry_identity_invalid`, replacing the whole
+  // App (sign-in included) with the identity warning. The Rust router's side of the same
+  // contract is `routes_doc::the_entry_namespace_is_never_a_page_destination`; this gate can
+  // only see its own server, so the Rust test is the one that catches a console regression.
+  if (request.method === 'GET' && url.pathname === '/entry/identity') {
+    response.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    response.end(JSON.stringify({ error: 'not_found' }));
+    return;
+  }
   // THE STREAM IS ANSWERED BY THIS SERVER, NOT BY Playwright's route stub: a stub response is one
   // complete body, and a stream that ends immediately is the failure this gate must not disguise.
   // The echo is written the moment `terminal.write` saw the marker, which is what the page reads
@@ -1371,6 +1383,8 @@ await page.route('**/*', async (route) => {
   if (url.origin !== base) return route.continue();
   if (url.pathname === '/' || url.pathname === '/index.html' || ICONS.has(url.pathname)) return route.continue();
   if (url.pathname === '/events') return route.continue();
+  // The entry identity read is the server's honest 404, not a stubbed JSON body (see its branch).
+  if (url.pathname === '/entry/identity') return route.continue();
   if (streamRoute.test(url.pathname)) return route.continue();
   const reply = apiReply(route.request(), url);
   // A held reply is how the page's own write batcher is made to split one typed line (see the
@@ -2536,7 +2550,29 @@ try {
   o1 = JSON.parse(readFileSync(
     path.resolve(WEB, '../../../.superpowers/sdd/round36-release/o1-contract-fixture.json'), 'utf8'
   ));
+  // **THE BOOT READ MUST BE AN HONEST 404, AND THE SIGN-IN MUST SURVIVE IT** (C3-7; P0 2.0.50).
+  // Register for the response before navigating: the page asks `/entry/identity?nonce=…` as it
+  // boots. A 404 is the page's `not-entry-origin`; anything page-shaped (the console fallback's
+  // 303 to `/#entry/identity`) reaches the browser as 200 HTML, becomes `entry_identity_invalid`,
+  // and `main.tsx` replaces the whole App with the identity warning — so the assertion below
+  // names the actual break instead of leaving a bare "heading never appeared" timeout.
+  const entryIdentityRead = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/entry/identity',
+    { timeout: 30_000 }
+  );
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  const entryIdentityAnswer = await entryIdentityRead;
+  const entryIdentityUrl = new URL(entryIdentityAnswer.url());
+  if (entryIdentityAnswer.status() !== 404) {
+    throw new Error(
+      `/entry/identity answered ${entryIdentityAnswer.status()} (${entryIdentityUrl.pathname}); the console has no ` +
+      'such route, and a page-shaped answer replaces the whole App with the entry identity warning'
+    );
+  }
+  if (!/^[0-9a-f]{32}$/.test(entryIdentityUrl.searchParams.get('nonce') ?? '')) {
+    throw new Error(`/entry/identity was asked without a 32-hex nonce: ${entryIdentityAnswer.url()}`);
+  }
+  step('the entry identity read is a real 404, and the sign-in survived it');
   await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor({ timeout: 10_000 });
   step('login form rendered from an unauthenticated /session');
   await renderedAcceptance('signin-1280', 'signin', 'overview');

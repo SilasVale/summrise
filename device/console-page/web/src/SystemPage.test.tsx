@@ -1230,13 +1230,17 @@ describe("SystemPage", () => {
 
   // G7 (panel retirement): the device-local Machine section presents this machine's MCP
   // connect facts from the retained snapshot — endpoint, token file path, read command,
-  // copyable config — and never the token itself.
+  // copyable config — and never the token itself. The snapshot read re-authorizes through
+  // the device's panel gate, so the request must carry this boot's `x-summrise-panel` token:
+  // a headerless read is a 403, which is what left the block permanently unreadable before.
   it("shows local connect facts in device-local context without any token bytes", async () => {
     device(() => JSON.stringify([]));
     window.history.pushState({}, "", "/console-app/");
+    const panelCalls: { input: string; init?: RequestInit }[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: string) => {
+      vi.fn(async (input: string, init?: RequestInit) => {
+        panelCalls.push({ input, init });
         // UpdateCheckLine (G2) bootstraps the panel token on mount in this context;
         // answer its two calls so only the snapshot read is under test here.
         if (input === "/api/panel/bootstrap") {
@@ -1284,6 +1288,12 @@ describe("SystemPage", () => {
     expect(await screen.findByText("http://127.0.0.1:18082/mcp")).toBeInTheDocument();
     expect(screen.getByText("/data/token")).toBeInTheDocument();
     expect(screen.getByText('cat "/data/token"')).toBeInTheDocument();
+    const snapshot = panelCalls.find((call) => call.input === "/api/panel");
+    expect(snapshot, "the page read the retained snapshot").toBeTruthy();
+    expect(
+      (snapshot?.init?.headers as Record<string, string>)["x-summrise-panel"],
+      "the snapshot read carries this boot's panel token; a headerless read is the 403 this block used to draw"
+    ).toBe("panel-secret");
     expect(document.body.textContent).not.toContain("SUPERSECRET-TOKEN");
     expect(document.body.textContent).not.toContain("SUPERSECRET-INSTALL");
     fireEvent.click(screen.getByText("Client configuration"));
@@ -1294,6 +1304,24 @@ describe("SystemPage", () => {
     expect(copied[0]).not.toContain("SUPERSECRET");
     window.history.pushState({}, "", "/");
     vi.unstubAllGlobals();
+  });
+
+  it("keeps the unreadable path when this boot's panel token cannot be minted", async () => {
+    // The refused bootstrap is a closed local door, not a crash and not a headerless read:
+    // the block keeps the sentence it always had and never posts a request it knows is a 403.
+    device(() => JSON.stringify([]));
+    window.history.pushState({}, "", "/console-app/");
+    const fetchFn = vi.fn(async (_input: string) => ({ ok: false, status: 404 }) as Response);
+    vi.stubGlobal("fetch", fetchFn);
+    render(<SystemPage grant={GRANT} device={localDevice} />);
+    expect(
+      await screen.findByText("This machine's connect facts could not be read.")
+    ).toBeInTheDocument();
+    expect(
+      fetchFn.mock.calls.some(([input]) => input === "/api/panel"),
+      "no snapshot read may go out without the panel token"
+    ).toBe(false);
+    leaveDeviceLocal();
   });
 
   it("shows no local connect section in console (remote) context", async () => {
