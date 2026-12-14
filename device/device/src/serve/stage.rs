@@ -1,0 +1,2472 @@
+//! The hidden update modes: `--stage`, `--check-update`, and the update-source setters.
+//!
+//! [`stage_from_args`] stages a verified artifact for the repair task and hands it to the
+//! launcher; [`check_update_from_args`] fetches a signed release document, verifies and
+//! stages it, and makes the same handoff; `set_update_source_from_args` and
+//! `clear_update_source_from_args` maintain the source the scheduled checker reads. `main`
+//! only dispatches to these entrances — parsing, refusal reasons and exit codes live here.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use ed25519_dalek::VerifyingKey;
+use summrise_core::manifest::Manifest;
+use summrise_core::RolledBackArtifact;
+
+use crate::store::Store;
+use crate::update::{KeyError, StagedRelease, SwapOutcome, SwapResult};
+
+/// The longest `--stage` waits for the supervisor's answer (fix design F1: at most 60 s).
+const SWAP_RESULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Print the supervisor's answer; the exit code is the machine-readable half of the contract.
+pub(crate) fn report_swap(result: &SwapResult) {
+    let version = result.version.as_deref().unwrap_or("(no version)");
+    match result.outcome {
+        SwapOutcome::Applied => println!("applied {version}"),
+        SwapOutcome::RolledBack => println!(
+            "rolled_back {version}: {}",
+            result.reason.as_deref().unwrap_or("(no reason given)")
+        ),
+        SwapOutcome::Refused => println!(
+            "refused: {}",
+            result.reason.as_deref().unwrap_or("(no reason given)")
+        ),
+    }
+}
+
+/// What one `--check-update` run produced.
+///
+/// "Already current" is a lane outcome, not an error: it exits 0 and prints a machine-readable
+/// `up_to_date <version>`. A second run of the same check is therefore a safe, successful no-op
+/// rather than a refusal the operator has to explain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CheckUpdateOutcome {
+    /// The verified document names the release this device already runs.
+    UpToDate {
+        /// The installed version the document named.
+        version: String,
+    },
+    /// The supervisor answered a swap request.
+    Swap(SwapResult),
+}
+
+/// The line an already-current device prints. A script distinguishes it from `applied`.
+fn up_to_date_line(version: &str) -> String {
+    format!("up_to_date {version}")
+}
+
+/// Hand a staged release to whichever install owns this layout.
+///
+/// A legacy install asks the supervisor through `swap.request.json` and waits for its answer. A
+/// versioned install runs the launcher (`--apply`, because these are operator-facing modes: the new
+/// version must be running when they return). `--apply` is handed the staged executable inside the
+/// version directory, which is the file its loader hashes; the directory itself is what
+/// `--install-version` takes. The launcher's refusal is returned with its own sentence; the staged
+/// version directory is left on disk for inspection.
+fn install_staged(
+    install: &Path,
+    staged: &StagedRelease,
+    data: Option<&Path>,
+) -> Result<SwapResult, String> {
+    // A legacy install keeps its old sentences: the request write is the step that can fail, and
+    // the caller's message says so. A versioned install is the launcher's transaction.
+    let versioned = matches!(&staged.staged, crate::update::Staged::Version { .. });
+    if !versioned {
+        let requested_at_ms = crate::update::request_swap(install, staged)
+            .map_err(|error| format!("cannot request the swap: {error}"))?;
+        return crate::update::await_swap_result(install, requested_at_ms, SWAP_RESULT_TIMEOUT)
+            .map_err(|error| format!("the swap was not answered: {error}"));
+    }
+
+    let options = crate::update::HandoffOptions::restart()
+        .with_data(data.map(Path::to_path_buf))
+        .with_port(data.and_then(recorded_port));
+    match crate::update::hand_off(install, staged, &options)
+        .map_err(|error| format!("cannot install the version: {error}"))?
+    {
+        crate::update::Handoff::Installed { .. } => Ok(SwapResult {
+            outcome: SwapOutcome::Applied,
+            version: Some(staged.version.clone()),
+            sha256: Some(staged.sha256.clone()),
+            at_ms: crate::update::now_ms(),
+            reason: None,
+            // The direct hand-off applies cleanly, the same class the launcher writes.
+            reason_kind: Some(crate::update::ReasonKind::None),
+        }),
+        crate::update::Handoff::Swap { requested_at_ms } => {
+            crate::update::await_swap_result(install, requested_at_ms, SWAP_RESULT_TIMEOUT)
+                .map_err(|error| format!("the swap was not answered: {error}"))
+        }
+    }
+}
+
+/// The port the running app recorded in `<data>/device.port`, when there is one.
+fn recorded_port(data: &Path) -> Option<u16> {
+    fs::read_to_string(data.join("device.port"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Print a completed check: the `up_to_date` line, or the supervisor's answer unchanged.
+pub(crate) fn report_check_update(outcome: &CheckUpdateOutcome) {
+    match outcome {
+        CheckUpdateOutcome::UpToDate { version } => println!("{}", up_to_date_line(version)),
+        CheckUpdateOutcome::Swap(result) => report_swap(result),
+    }
+}
+
+/// Why the hidden staging mode could not run.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StageModeError {
+    /// The command line is not `<artifact> <manifest.json> [--install <install>]
+    /// [--data <data>] [--force-reinstall <sha256>]`.
+    Usage,
+    /// A path could not be read, the manifest could not be parsed, or the release was refused.
+    Failed(String),
+    /// The artifact's digest is in the device's rollback memory and the operator did not name it
+    /// with `--force-reinstall`. This is a policy answer, so the mode exits 4 like `--check-update`.
+    Refused(String),
+}
+
+/// One parsed `--stage` command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StageInvocation {
+    /// The downloaded bytes to verify and stage.
+    artifact: PathBuf,
+    /// The signed manifest that says what the artifact is.
+    manifest: PathBuf,
+    /// The install root whose layout decides the staged destination (fix design F3).
+    install: PathBuf,
+    /// The data directory holding `state.json` and its rollback memory, when the operator named it.
+    data: Option<PathBuf>,
+    /// The one digest the operator explicitly allows again, as 64 lower-hex characters.
+    force_reinstall: Option<String>,
+}
+
+/// The hidden `--stage <artifact> <manifest.json> [--install <install>] [--data <data>]
+/// [--force-reinstall <sha256>]` mode.
+///
+/// This is not a second update path: the artifact is verified, written to the destination the
+/// install's layout names — the flat staged pair, or `<install>/versions/<version>/` when
+/// `current.txt` makes it versioned — and then handed to the launcher. The install is not an output
+/// path — every destination is derived from it — so a caller cannot make the app overwrite the app
+/// binary or a baseline sidecar (fix design F3). The key is the same compile-time seam the service
+/// uses, so the lifecycle test exercises the real verifier rather than a test-only one.
+///
+/// **The rollback guard needs `--data`.** `state.json` is the only place the device remembers an
+/// artifact it rolled back; when `--data` names the directory that holds it, this mode refuses a
+/// digest in that list (exit 4) unless `--force-reinstall <sha256>` names exactly that digest, and
+/// audits the override before staging. Without `--data` the mode cannot see the memory and stages the
+/// artifact — the guard is opt-in by naming the state document, and the caller that omits it is
+/// saying it does not have one.
+///
+/// **This mode never writes the state document.** The serving app is its only writer; on a
+/// pre-versioned install the durable facts are the staged pair and `<install>/swap.request.json`,
+/// which the app folds into `update.phase = staged` at its next start or poll. On a versioned install
+/// the launcher's `--apply` owns the pointer write and the restart.
+pub(crate) fn stage_from_args(args: &[OsString]) -> Result<SwapResult, StageModeError> {
+    stage_from_args_with_key(args, crate::update::release_pubkey())
+}
+
+/// The testable half of [`stage_from_args`]: the key is a parameter so a test can drive the whole
+/// mode with the fixed fixture key, exactly as `--check-update`'s key seam does.
+fn stage_from_args_with_key(
+    args: &[OsString],
+    pubkey: Result<VerifyingKey, KeyError>,
+) -> Result<SwapResult, StageModeError> {
+    let invocation = parse_stage_args(args)?;
+    let staged = stage_with_key(&invocation, pubkey)?;
+    install_staged(&invocation.install, &staged, invocation.data.as_deref())
+        .map_err(StageModeError::Failed)
+}
+
+/// Parse the stage command line.
+///
+/// `<install>` comes from `--install`, then `SUMMRISE_INSTALL`, then the install root this binary
+/// belongs to: a flat install's own directory, or — under `versions/<name>/` — the directory that
+/// holds `current.txt` (`crate::updater::install_root` makes that decision for both hidden modes). There is
+/// deliberately no argument that names either output file. `--data` is the rollback guard's input and
+/// the handoff's launcher data directory.
+fn parse_stage_args(args: &[OsString]) -> Result<StageInvocation, StageModeError> {
+    let mut artifact = None;
+    let mut manifest = None;
+    let mut install = None;
+    let mut data = None;
+    let mut force_reinstall = None;
+
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        match argument.to_str() {
+            Some("--install") => {
+                let value = arguments.next().ok_or(StageModeError::Usage)?;
+                install = Some(PathBuf::from(value));
+            }
+            Some("--data") => {
+                // The guard's input, not an ignored compatibility flag: the state document is where
+                // the rolled-back digest lives (review I3).
+                let value = arguments.next().ok_or(StageModeError::Usage)?;
+                data = Some(PathBuf::from(value));
+            }
+            Some("--force-reinstall") => {
+                let value = arguments.next().ok_or(StageModeError::Usage)?;
+                let text = value.to_str().ok_or(StageModeError::Usage)?;
+                if !is_sha256_hex(text) {
+                    return Err(StageModeError::Usage);
+                }
+                force_reinstall = Some(text.to_ascii_lowercase());
+            }
+            Some(flag) if flag.starts_with("--") => return Err(StageModeError::Usage),
+            _ => {
+                if artifact.is_none() {
+                    artifact = Some(PathBuf::from(argument));
+                } else if manifest.is_none() {
+                    manifest = Some(PathBuf::from(argument));
+                } else {
+                    return Err(StageModeError::Usage);
+                }
+            }
+        }
+    }
+
+    let (Some(artifact), Some(manifest)) = (artifact, manifest) else {
+        return Err(StageModeError::Usage);
+    };
+    let install = install
+        .or_else(|| std::env::var_os("SUMMRISE_INSTALL").map(PathBuf::from))
+        .or_else(|| crate::updater::install_root().ok())
+        .ok_or(StageModeError::Usage)?;
+
+    Ok(StageInvocation {
+        artifact,
+        manifest,
+        install,
+        data,
+        force_reinstall,
+    })
+}
+
+/// The testable half of [`stage_from_args`]: the key is a parameter so a test can supply the fixed
+/// fixture key without rebuilding the binary with `SUMMRISE_RELEASE_PUBKEY`.
+fn stage_with_key(
+    invocation: &StageInvocation,
+    pubkey: Result<VerifyingKey, KeyError>,
+) -> Result<StagedRelease, StageModeError> {
+    // Fail closed before reading a file an untrusted manifest could have named: a placeholder build
+    // cannot stage anything, and its refusal should say that rather than report a parse error.
+    let pubkey =
+        pubkey.map_err(|error| StageModeError::Failed(format!("refusing the update: {error}")))?;
+
+    let bytes = fs::read(&invocation.artifact).map_err(|error| {
+        StageModeError::Failed(format!(
+            "cannot read {}: {error}",
+            invocation.artifact.display()
+        ))
+    })?;
+    let document = fs::read(&invocation.manifest).map_err(|error| {
+        StageModeError::Failed(format!(
+            "cannot read {}: {error}",
+            invocation.manifest.display()
+        ))
+    })?;
+    let manifest: Manifest = serde_json::from_slice(&document).map_err(|error| {
+        StageModeError::Failed(format!(
+            "cannot parse {}: {error}",
+            invocation.manifest.display()
+        ))
+    })?;
+
+    // The digest guard sits before the stager so a remembered artifact is refused without being
+    // written to the layout's destination. The bytes and the signed manifest must agree first: a
+    // manifest naming a different digest is the stager's `Sha` refusal, not evidence about this
+    // artifact.
+    let digest = summrise_release::sha256_hex(&bytes);
+    let mut forced_override = None;
+    if digest.eq_ignore_ascii_case(&manifest.sha256) {
+        if let Some(data) = &invocation.data {
+            let rolled_back = read_rolled_back(data, &invocation.install)?;
+            if let Some(artifact) = rolled_back
+                .iter()
+                .find(|artifact| artifact.sha256.eq_ignore_ascii_case(&digest))
+            {
+                let forced = invocation
+                    .force_reinstall
+                    .as_deref()
+                    .is_some_and(|sha256| sha256.eq_ignore_ascii_case(&digest));
+                if !forced {
+                    return Err(StageModeError::Refused(format!(
+                        "this device rolled back the artifact {digest} (version {}, at {} ms); \
+                         pass --force-reinstall {digest} to install it anyway",
+                        artifact.version, artifact.at_ms
+                    )));
+                }
+                forced_override = Some((data.clone(), artifact.at_ms));
+            }
+        }
+    }
+
+    let staged = crate::update::stage(&bytes, &manifest, &pubkey, &invocation.install)
+        .map_err(|error| StageModeError::Failed(format!("refusing the update: {error}")))?;
+
+    // The override is audited only after the release verified: an audit line is evidence that a
+    // checked artifact was allowed again, not a record of a malformed one. The stage is already on
+    // disk, but no swap request has been written, so an audit failure stops the update.
+    if let Some((data, rolled_back_at_ms)) = forced_override {
+        crate::store::record_force_reinstall(&data, &manifest.version, &digest, rolled_back_at_ms)
+            .map_err(|error| {
+                StageModeError::Failed(format!(
+                    "cannot audit the force-reinstall override: {error}"
+                ))
+            })?;
+    }
+    Ok(staged)
+}
+
+/// Read the rollback memory from `<data>/state.json`.
+///
+/// A `--stage` run that names `--data` has asked for the guard, so a state document it cannot read is
+/// a refusal rather than an empty list: staging without the memory is exactly what the guard exists
+/// to stop.
+fn read_rolled_back(
+    data: &Path,
+    install: &Path,
+) -> Result<Vec<RolledBackArtifact>, StageModeError> {
+    let state_path = Store::new(install, data, crate::config::Release::standalone()).state_path();
+    let bytes = fs::read(&state_path).map_err(|error| {
+        StageModeError::Failed(format!(
+            "cannot read the rollback memory from {}: {error}; the rolled-back guard needs \
+             --data to name the state document",
+            state_path.display()
+        ))
+    })?;
+    let document = String::from_utf8(bytes).map_err(|_| {
+        StageModeError::Failed(format!(
+            "the state document {} is not valid UTF-8",
+            state_path.display()
+        ))
+    })?;
+    let state = summrise_core::State::parse(&document).map_err(|error| {
+        StageModeError::Failed(format!(
+            "cannot read the rollback memory from {}: {error}",
+            state_path.display()
+        ))
+    })?;
+    Ok(state.rolled_back)
+}
+
+/// Why the hidden `--check-update` mode could not run.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CheckUpdateModeError {
+    /// The command line is not `<url> [--channel stable|canary] [--install <install>]`, or the URL
+    /// is not an absolute https (or loopback http) URL. A bad command line exits 2, like `--stage`'s
+    /// usage errors.
+    Usage,
+    /// There is no state document to read: no `--data`/`SUMMRISE_DATA` was named, or the file it
+    /// names is absent. The rollback memory lives only there, so the baseline sidecar cannot stand in
+    /// for it. The message names `--data`, and the mode exits 2. (A document that exists but cannot
+    /// be inspected or parsed is [`CheckUpdateModeError::Failed`], exit 1 — it is a broken device,
+    /// not a missing argument.)
+    MissingData,
+    /// The document verified but this device must not install it: the channel is not one it follows,
+    /// or the release is older than the installed version, or its own `min_version` is above its
+    /// version. This is a policy answer, not a failed attempt — nothing was staged and nothing will
+    /// be retried, so it exits 4 like the supervisor's own `refused` and stays distinguishable from
+    /// a broken update (exit 1) in a script. An **equal** version is not this variant: it is
+    /// [`CheckUpdateOutcome::UpToDate`] and exits 0.
+    Refused(String),
+    /// The document could not be fetched or verified, the artifact could not be downloaded, the
+    /// release could not be staged, or the supervisor did not answer.
+    Failed(String),
+}
+
+/// One parsed `--check-update` command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CheckUpdateInvocation {
+    /// The release document to fetch.
+    url: String,
+    /// Accept a plaintext release host on a tunnel the operator names.
+    allow_plaintext: bool,
+    /// An explicit revocations list URL. `None` reads the artifact's sibling `revocations.json`.
+    revocations: Option<String>,
+    /// The channel this device follows; `stable` unless the operator says otherwise.
+    channel: summrise_release::Channel,
+    /// The install root to stage under; `None` means the running app's own directory.
+    install: Option<PathBuf>,
+    /// The data directory holding `state.json`, when the serving app's `--data` was given. `None`
+    /// means `SUMMRISE_DATA`; it never means `<install>/data`, which is not the launcher's data
+    /// directory.
+    data: Option<PathBuf>,
+    /// The exact digest an operator has explicitly allowed to be installed again.
+    ///
+    /// This overrides only the artifact-level refusal (a digest that rolled back here), never the
+    /// channel or version policy; the digest is checked against the document, not trusted blindly.
+    force_reinstall: Option<String>,
+}
+
+/// Parse the `--check-update <url> [--channel stable|canary] [--install <install>]
+/// [--data <data>] [--force-reinstall <sha256>]` line.
+///
+/// The URL is parsed here, before any request is made, so a malformed address or a plain-http
+/// non-loopback address is a usage error (exit 2) rather than a transport failure after a document
+/// was already trusted. `--data` is the serving app's flag, repeated here because the version policy
+/// needs the release this device is actually running and the rollback memory only the state document
+/// carries. `--force-reinstall` is a digest, validated as one here so a typo is a usage error rather
+/// than an override that silently matches nothing.
+fn parse_check_update_args(
+    args: &[OsString],
+) -> Result<CheckUpdateInvocation, CheckUpdateModeError> {
+    let mut url = None;
+    let mut revocations = None;
+    let mut channel = summrise_release::Channel::Stable;
+    let mut install = None;
+    let mut data = None;
+    let mut force_reinstall = None;
+
+    let mut allow_plaintext = false;
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        match argument.to_str() {
+            Some("--channel") => {
+                let value = arguments.next().ok_or(CheckUpdateModeError::Usage)?;
+                let text = value.to_str().ok_or(CheckUpdateModeError::Usage)?;
+                channel = text
+                    .parse::<summrise_release::Channel>()
+                    .map_err(|_| CheckUpdateModeError::Usage)?;
+            }
+            Some("--revocations") => {
+                let value = arguments.next().ok_or(CheckUpdateModeError::Usage)?;
+                let text = value.to_str().ok_or(CheckUpdateModeError::Usage)?;
+                revocations = Some(text.to_owned());
+            }
+            Some("--allow-plaintext") => allow_plaintext = true,
+            Some("--install") => {
+                let value = arguments.next().ok_or(CheckUpdateModeError::Usage)?;
+                install = Some(PathBuf::from(value));
+            }
+            Some("--data") => {
+                let value = arguments.next().ok_or(CheckUpdateModeError::Usage)?;
+                data = Some(PathBuf::from(value));
+            }
+            Some("--force-reinstall") => {
+                let value = arguments.next().ok_or(CheckUpdateModeError::Usage)?;
+                let text = value.to_str().ok_or(CheckUpdateModeError::Usage)?;
+                if !is_sha256_hex(text) {
+                    return Err(CheckUpdateModeError::Usage);
+                }
+                force_reinstall = Some(text.to_ascii_lowercase());
+            }
+            Some(flag) if flag.starts_with("--") => return Err(CheckUpdateModeError::Usage),
+            _ => {
+                if url.is_some() {
+                    return Err(CheckUpdateModeError::Usage);
+                }
+                url = Some(
+                    argument
+                        .to_str()
+                        .ok_or(CheckUpdateModeError::Usage)?
+                        .to_owned(),
+                );
+            }
+        }
+    }
+
+    let url = url.ok_or(CheckUpdateModeError::Usage)?;
+    // Validate both URLs after the whole command line is read, so `--allow-plaintext` may appear
+    // before or after the URL it applies to.
+    crate::updater::http_url(&url, allow_plaintext).map_err(|_| CheckUpdateModeError::Usage)?;
+    if let Some(revocations) = &revocations {
+        crate::updater::http_url(revocations, allow_plaintext)
+            .map_err(|_| CheckUpdateModeError::Usage)?;
+    }
+    Ok(CheckUpdateInvocation {
+        url,
+        allow_plaintext,
+        revocations,
+        channel,
+        install,
+        data,
+        force_reinstall,
+    })
+}
+
+/// Whether `value` is exactly 64 hex characters (either case).
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The launcher's signed sidecar under `<install>/baseline/current/`.
+pub(crate) const BASELINE_SIDECAR: &str = "baseline.json";
+
+/// The data directory named on the command line, if one was named.
+///
+/// `--data`, then `SUMMRISE_DATA`: both are the serving app's contract, and neither is guessed from
+/// `<install>`. A state document found at a guessed path can name a different release than the one
+/// the launcher is actually serving, which is exactly how a downgrade slips past the version policy.
+fn explicit_data_dir(invocation: &CheckUpdateInvocation) -> Option<PathBuf> {
+    invocation
+        .data
+        .clone()
+        .or_else(|| std::env::var_os("SUMMRISE_DATA").map(PathBuf::from))
+}
+
+/// The local facts the update decision needs: the release this device runs and the artifacts it
+/// remembers failing here.
+struct InstalledRelease {
+    /// The running release's version, which the version policy compares against.
+    version: String,
+    /// Artifacts the supervisor rolled back on this device, newest last.
+    rolled_back: Vec<RolledBackArtifact>,
+}
+
+/// Read the installed release and the rollback memory from a state document.
+///
+/// [`Store::load`] treats a missing file as an initial document, whose version is this binary's
+/// crate version. That convenience is wrong here: the installed version must come from the file or
+/// not at all. The caller has already checked the path with `fs::metadata`; this read is the one that
+/// must succeed. The read is all this mode does with the document: `--check-update` never writes it.
+fn state_facts(path: &Path) -> Result<InstalledRelease, CheckUpdateModeError> {
+    let bytes = fs::read(path).map_err(|error| {
+        CheckUpdateModeError::Failed(format!(
+            "cannot read the installed version from {}: {error}",
+            path.display()
+        ))
+    })?;
+    let document = String::from_utf8(bytes).map_err(|_| {
+        CheckUpdateModeError::Failed(format!(
+            "the state document {} is not valid UTF-8",
+            path.display()
+        ))
+    })?;
+    let state = summrise_core::State::parse(&document).map_err(|error| {
+        CheckUpdateModeError::Failed(format!(
+            "cannot read the installed version from {}: {error}",
+            path.display()
+        ))
+    })?;
+    Ok(InstalledRelease {
+        version: state.install.version,
+        rolled_back: state.rolled_back,
+    })
+}
+
+/// The hidden `--set-update-source` mode: write `<data>/update.json` so the serving app checks on a
+/// schedule.
+///
+/// A device with no source never looks for a release on its own; this is how an operator (or an
+/// installer) gives it one without editing the service's argv. The file is validated here, so a
+/// typo is a usage error at the moment it is written rather than a startup failure later.
+pub(crate) fn set_update_source_from_args(args: &[OsString]) -> ExitCode {
+    let mut url = None;
+    let mut channel = summrise_release::Channel::Stable;
+    let mut interval_s = crate::update_source::DEFAULT_INTERVAL_S;
+    let mut allow_plaintext = false;
+    let mut data = None;
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        match argument.to_str() {
+            Some("--channel") => match arguments.next().and_then(|value| value.to_str()) {
+                Some(text) => match text.parse::<summrise_release::Channel>() {
+                    Ok(parsed) => channel = parsed,
+                    Err(_) => return usage_update_source(),
+                },
+                None => return usage_update_source(),
+            },
+            Some("--interval") => match arguments.next().and_then(|value| value.to_str()) {
+                Some(text) => match text.parse::<u64>() {
+                    Ok(parsed) => interval_s = parsed,
+                    Err(_) => return usage_update_source(),
+                },
+                None => return usage_update_source(),
+            },
+            Some("--allow-plaintext") => allow_plaintext = true,
+            Some("--data") => match arguments.next() {
+                Some(value) => data = Some(PathBuf::from(value)),
+                None => return usage_update_source(),
+            },
+            Some(flag) if flag.starts_with("--") => return usage_update_source(),
+            _ => match argument.to_str() {
+                Some(text) if url.is_none() => url = Some(text.to_owned()),
+                Some(_) => return usage_update_source(),
+                None => return usage_update_source(),
+            },
+        }
+    }
+    let Some(url) = url else {
+        return usage_update_source();
+    };
+    let data = data.or_else(|| std::env::var_os("SUMMRISE_DATA").map(PathBuf::from));
+    let Some(data) = data else {
+        eprintln!(
+            "summrise-device: --set-update-source needs --data <data> (or SUMMRISE_DATA) naming \
+             the directory that holds state.json"
+        );
+        return ExitCode::from(2);
+    };
+    let source = crate::update_source::UpdateSource {
+        url,
+        channel,
+        interval_s,
+        allow_plaintext,
+    };
+    match crate::update_source::UpdateSource::write(&data, &source) {
+        Ok(path) => {
+            println!("update source written to {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("summrise-device: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The hidden `--update-source-clear` mode: stop checking on a schedule.
+pub(crate) fn clear_update_source_from_args(args: &[OsString]) -> ExitCode {
+    let mut data = None;
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        match argument.to_str() {
+            Some("--data") => match arguments.next() {
+                Some(value) => data = Some(PathBuf::from(value)),
+                None => return ExitCode::from(2),
+            },
+            _ => return ExitCode::from(2),
+        }
+    }
+    let data = data.or_else(|| std::env::var_os("SUMMRISE_DATA").map(PathBuf::from));
+    let Some(data) = data else {
+        eprintln!("summrise-device: --update-source-clear needs --data <data>");
+        return ExitCode::from(2);
+    };
+    let path = crate::update_source::UpdateSource::path(&data);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {
+            println!("update source removed: {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("no update source at {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("summrise-device: cannot remove {}: {error}", path.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn usage_update_source() -> ExitCode {
+    eprintln!(
+        "summrise-device: --set-update-source needs <url> [--channel stable|canary] \
+         [--interval <seconds>, {min}..{max}] [--allow-plaintext] [--data <data>]",
+        min = crate::update_source::MIN_INTERVAL_S,
+        max = crate::update_source::MAX_INTERVAL_S
+    );
+    ExitCode::from(2)
+}
+
+/// The release this device is running and what it remembers failing, which the update decision
+/// needs.
+///
+/// **The state document is required.** The rollback memory lives only in `state.json`: the launcher's
+/// signed `<install>/baseline/current/baseline.json` carries a version but no history, and an explicit
+/// version carries neither. Falling back to either would silently hand the digest guard an empty
+/// list, which is the bypass review I3 found. A missing or unreadable state document is therefore a
+/// refusal (exit 2) naming `--data`; it is never an empty memory.
+///
+/// The build's own `CARGO_PKG_VERSION` is never a fallback either: it is the version the signer was
+/// compiled at, not the version the device runs. Existence is decided with `fs::metadata`, not
+/// `Path::exists`: a permission error is a failure to report, not an absent document.
+fn installed_release(
+    invocation: &CheckUpdateInvocation,
+    install: &Path,
+) -> Result<InstalledRelease, CheckUpdateModeError> {
+    let Some(data) = explicit_data_dir(invocation) else {
+        return Err(CheckUpdateModeError::MissingData);
+    };
+    let state_path = Store::new(install, data, crate::config::Release::standalone()).state_path();
+    match fs::metadata(&state_path) {
+        Ok(_) => state_facts(&state_path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(CheckUpdateModeError::MissingData)
+        }
+        Err(error) => Err(CheckUpdateModeError::Failed(format!(
+            "cannot inspect the state document {}: {error}",
+            state_path.display()
+        ))),
+    }
+}
+
+/// The hidden `--check-update` mode: fetch, verify, stage, then hand the release to the launcher.
+///
+/// `--install` names the install root the layout derives its destination from (and whose
+/// `swap.request.json` the supervisor polls on a pre-versioned install); without it, the root is
+/// derived from this executable (`crate::updater::install_root`).
+pub(crate) async fn check_update_from_args(
+    args: &[OsString],
+) -> Result<CheckUpdateOutcome, CheckUpdateModeError> {
+    // Only the production CLI entry delivers the managed browser pack. The testable half below
+    // leaves it off, so a mock CLI test can never reach the real 129 MB pack host.
+    check_update_from_args_with_opts(args, crate::update::release_pubkey(), true).await
+}
+
+/// The testable half of [`check_update_from_args`]: the release key is an argument, so a test can
+/// drive the whole mode with the fixture key the stager's tests use. Pack delivery defaults off
+/// here — mock CLI tests must not download the pinned pack from the real host; production turns it
+/// on explicitly through [`check_update_from_args`].
+#[cfg(test)]
+async fn check_update_from_args_with_key(
+    args: &[OsString],
+    pubkey: Result<VerifyingKey, KeyError>,
+) -> Result<CheckUpdateOutcome, CheckUpdateModeError> {
+    check_update_from_args_with_opts(args, pubkey, false).await
+}
+
+/// The single implementation of the check-update mode. `deliver_browser_pack` comes from the
+/// caller: the production entry sets it, the testable entry leaves it off.
+async fn check_update_from_args_with_opts(
+    args: &[OsString],
+    pubkey: Result<VerifyingKey, KeyError>,
+    deliver_browser_pack: bool,
+) -> Result<CheckUpdateOutcome, CheckUpdateModeError> {
+    let invocation = parse_check_update_args(args)?;
+    let install = match &invocation.install {
+        Some(install) => install.clone(),
+        None => crate::updater::install_root().map_err(|error| {
+            CheckUpdateModeError::Failed(format!("cannot find the install directory: {error}"))
+        })?,
+    };
+    let installed = installed_release(&invocation, &install)?;
+    let pubkey = pubkey
+        .map_err(|error| CheckUpdateModeError::Failed(format!("refusing the update: {error}")))?;
+    let cfg = crate::updater::UpdateConfig {
+        allow_plaintext: invocation.allow_plaintext,
+        deliver_browser_pack,
+        ..crate::updater::UpdateConfig::default()
+    };
+    let policy = crate::updater::ReinstallPolicy {
+        rolled_back: &installed.rolled_back,
+        force_reinstall: invocation.force_reinstall.as_deref(),
+    };
+
+    let checked = if invocation.install.is_some() {
+        crate::updater::check_update_with(
+            &invocation.url,
+            invocation.revocations.as_deref(),
+            invocation.channel,
+            &installed.version,
+            &install,
+            &cfg,
+            policy,
+            &pubkey,
+        )
+        .await
+    } else {
+        crate::updater::check_update(
+            &invocation.url,
+            invocation.revocations.as_deref(),
+            invocation.channel,
+            &installed.version,
+            &cfg,
+            policy,
+        )
+        .await
+    };
+    let staged = match checked {
+        // The document verified and names the installed version. Nothing is staged and no swap is
+        // requested: the state document, the baseline and the running process all stay as they are.
+        Ok(crate::updater::CheckOutcome::UpToDate) => {
+            return Ok(CheckUpdateOutcome::UpToDate {
+                version: installed.version,
+            });
+        }
+        Ok(crate::updater::CheckOutcome::Staged(staged)) => staged,
+        // `select` refused the document: the signature is genuine, but this device is not the
+        // release's audience. That answer needs no retry and no investigation — it is the lane's
+        // fourth outcome, not a failure to fetch.
+        Err(crate::updater::UpdateError::Refused(reason)) => {
+            return Err(CheckUpdateModeError::Refused(format!(
+                "this device refuses the release: {reason}"
+            )));
+        }
+        // The artifact-level refusal is the same kind of policy answer: this exact build failed
+        // here. The error's Display names the version, the digest and when it failed.
+        Err(error @ crate::updater::UpdateError::RolledBack { .. })
+        | Err(error @ crate::updater::UpdateError::Revoked { .. }) => {
+            return Err(CheckUpdateModeError::Refused(format!(
+                "this device refuses the release: {error}"
+            )));
+        }
+        Err(other) => {
+            return Err(CheckUpdateModeError::Failed(format!(
+                "the update was not staged: {other}"
+            )));
+        }
+    };
+
+    // An override is an operator action, so it is audited before the supervisor is asked to swap.
+    // The updater has already checked that this is the exact digest the operator named; here the
+    // record names the artifact that failed and when, so the audit explains why an exception was
+    // made. An audit that cannot be written stops the update rather than leaving an unrecorded one.
+    if let Some(forced) = &invocation.force_reinstall {
+        if forced.eq_ignore_ascii_case(&staged.sha256) {
+            if let Some(artifact) = installed
+                .rolled_back
+                .iter()
+                .find(|artifact| artifact.sha256.eq_ignore_ascii_case(&staged.sha256))
+            {
+                let data = explicit_data_dir(&invocation).ok_or_else(|| {
+                    CheckUpdateModeError::Failed(
+                        "cannot audit the force-reinstall override: no data directory".to_owned(),
+                    )
+                })?;
+                crate::store::record_force_reinstall(
+                    &data,
+                    &staged.version,
+                    &staged.sha256,
+                    artifact.at_ms,
+                )
+                .map_err(|error| {
+                    CheckUpdateModeError::Failed(format!(
+                        "cannot audit the force-reinstall override: {error}"
+                    ))
+                })?;
+            }
+        }
+    }
+
+    // The stage is not recorded here: the serving app is the state document's only writer, and this
+    // mode may run while it serves. A legacy install leaves `swap.request.json` for the supervisor
+    // and folds its answer in later; a versioned install leaves the outcome to the launcher, which
+    // moves the pointer and (with `--apply`) restarts the service. A refusal is visible in the state
+    // the console reads, without this process ever opening the document for writing.
+    let data = explicit_data_dir(&invocation);
+    let swap =
+        install_staged(&install, &staged, data.as_deref()).map_err(CheckUpdateModeError::Failed)?;
+    Ok(CheckUpdateOutcome::Swap(swap))
+}
+
+/// The `--check-update` exit contract: 0 applied **or already current**, 3 rolled back, 4 refused,
+/// 1 error, 2 usage.
+///
+/// The supervisor's verdict is the same `SwapOutcome::exit_code` `--stage` returns. An up-to-date
+/// document is a success with nothing to do, so it shares 0 with `applied` and is distinguished by
+/// its `up_to_date <version>` line. A refused *document* exits 4: the release is not for this
+/// device (wrong channel, older than installed, or malformed policy), which is the same answer as a
+/// refused swap, while 1 is reserved for an attempt that could be retried or investigated.
+pub(crate) fn check_update_exit_code(
+    result: &Result<CheckUpdateOutcome, CheckUpdateModeError>,
+) -> u8 {
+    match result {
+        Ok(CheckUpdateOutcome::UpToDate { .. }) => 0,
+        Ok(CheckUpdateOutcome::Swap(result)) => result.outcome.exit_code(),
+        Err(CheckUpdateModeError::Usage) => 2,
+        Err(CheckUpdateModeError::MissingData) => 2,
+        Err(CheckUpdateModeError::Refused(_)) => 4,
+        Err(CheckUpdateModeError::Failed(_)) => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use ed25519_dalek::SigningKey;
+    use summrise_core::{RolledBackArtifact, UpdatePhase};
+
+    use crate::config::Release;
+    use crate::test_support::{serve_release, serve_release_with_revocations, TempDir};
+    use crate::update;
+    use crate::update::fixtures::TEST_SEED;
+
+    fn stage_args(artifact: &Path, manifest: &Path, install: &Path) -> Vec<OsString> {
+        vec![
+            artifact.to_path_buf().into_os_string(),
+            manifest.to_path_buf().into_os_string(),
+            OsString::from("--install"),
+            install.to_path_buf().into_os_string(),
+        ]
+    }
+
+    fn stage_invocation(artifact: &Path, manifest: &Path, install: &Path) -> StageInvocation {
+        StageInvocation {
+            artifact: artifact.to_path_buf(),
+            manifest: manifest.to_path_buf(),
+            install: install.to_path_buf(),
+            data: None,
+            force_reinstall: None,
+        }
+    }
+
+    #[test]
+    fn the_stage_command_line_names_the_install_not_the_destinations() {
+        let dir = TempDir::new("stage-parse");
+        let artifact = dir.join("download.exe");
+        let manifest = dir.join("release.json");
+        let install = dir.join("install");
+
+        let parsed = parse_stage_args(&stage_args(&artifact, &manifest, &install))
+            .expect("two paths and --install parse");
+
+        assert_eq!(
+            parsed,
+            StageInvocation {
+                artifact,
+                manifest,
+                install: install.clone(),
+                data: None,
+                force_reinstall: None,
+            }
+        );
+    }
+
+    #[test]
+    fn the_stage_command_line_refuses_a_third_path_or_an_unknown_flag() {
+        let install = OsString::from("--install");
+        let directory = OsString::from("/opt/summrise");
+        let artifact = OsString::from("artifact.exe");
+        let manifest = OsString::from("release.json");
+        let extra = OsString::from("summrise-device.new.json");
+
+        for args in [
+            vec![artifact.clone()],
+            vec![artifact.clone(), manifest.clone(), extra],
+            vec![
+                artifact.clone(),
+                manifest.clone(),
+                OsString::from("--verbose"),
+            ],
+            vec![artifact.clone(), manifest.clone(), install.clone()],
+            vec![
+                artifact.clone(),
+                manifest.clone(),
+                install.clone(),
+                directory,
+                OsString::from("--verbose"),
+            ],
+        ] {
+            assert_eq!(
+                parse_stage_args(&args),
+                Err(StageModeError::Usage),
+                "{args:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn the_hidden_stage_mode_writes_only_the_canonical_pair() {
+        use crate::update::fixtures::{manifest_for, signing_key};
+
+        let dir = TempDir::new("stage-cli");
+        let artifact = dir.join("download/summrise-device.new.exe");
+        let manifest_path = dir.join("release.json");
+        let install = dir.join("install");
+        let staged_path = install.join(update::STAGED_EXE);
+        let sidecar_path = install.join(update::STAGED_SIDECAR);
+        std::fs::create_dir_all(artifact.parent().expect("the download has a parent"))
+            .expect("the download directory is creatable");
+        let key = signing_key();
+        let bytes = b"the downloaded artifact";
+        std::fs::write(&artifact, bytes).expect("the fixture artifact is writable");
+        let manifest = manifest_for("2.0.3", "stable", bytes, &key, "2.0.0");
+        let document = serde_json::to_vec(&manifest).expect("a manifest serializes");
+        std::fs::write(&manifest_path, document).expect("the fixture manifest is writable");
+
+        let staged = stage_with_key(
+            &stage_invocation(&artifact, &manifest_path, &install),
+            Ok(key.verifying_key()),
+        )
+        .expect("the hidden mode stages a valid release");
+
+        assert_eq!(staged.version, "2.0.3");
+        assert_eq!(staged.sha256, manifest.sha256);
+        assert_eq!(
+            std::fs::read(&artifact).expect("the artifact is readable"),
+            bytes,
+            "the download is read, never replaced"
+        );
+        assert_eq!(
+            std::fs::read(&staged_path).expect("the staged artifact is readable"),
+            bytes
+        );
+        let sidecar: summrise_launch::Sidecar =
+            serde_json::from_slice(&std::fs::read(&sidecar_path).expect("the sidecar is readable"))
+                .expect("the sidecar is the launcher's type");
+        assert_eq!(sidecar.version, "2.0.3");
+        assert_eq!(sidecar.channel, "stable");
+        let mut names: Vec<String> = std::fs::read_dir(&install)
+            .expect("the install exists")
+            .map(|entry| {
+                entry
+                    .expect("the entry is readable")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                update::STAGED_EXE.to_owned(),
+                update::STAGED_SIDECAR.to_owned()
+            ]
+        );
+    }
+
+    /// Answer the next swap request the way a supervisor would: wait for the request file, then
+    /// write an `applied` result the CLI is waiting for. The request is left in place (the real
+    /// supervisor removes it), so a test can assert the durable fact the stager leaves behind.
+    fn answer_swap_request(install: &Path, version: &str) -> std::thread::JoinHandle<()> {
+        let request = install.join(update::SWAP_REQUEST);
+        let result = install.join(update::SWAP_RESULT);
+        let version = version.to_owned();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if let Ok(bytes) = fs::read(&request) {
+                    if let Ok(document) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                        let at_ms = document["requested_at_ms"].as_u64().unwrap_or(0) + 1;
+                        fs::write(
+                            &result,
+                            serde_json::json!({
+                                "outcome": "applied",
+                                "version": version,
+                                "at_ms": at_ms,
+                            })
+                            .to_string(),
+                        )
+                        .expect("the fake supervisor's result is writable");
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the stager never wrote its swap request");
+        })
+    }
+
+    /// A valid artifact, a manifest signed by the fixture key, and a saved state document, for the
+    /// `--stage` tests that drive the whole mode.
+    fn stage_fixture(
+        label: &str,
+    ) -> (
+        TempDir,
+        SigningKey,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        Store,
+    ) {
+        use crate::update::fixtures::{manifest_for, signing_key};
+
+        let dir = TempDir::new(label);
+        let artifact = dir.join("download/summrise-device.new.exe");
+        let manifest_path = dir.join("release.json");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(artifact.parent().expect("the download has a parent"))
+            .expect("the download directory is creatable");
+        let key = signing_key();
+        let bytes = b"the downloaded artifact";
+        std::fs::write(&artifact, bytes).expect("the fixture artifact is writable");
+        let manifest = manifest_for("2.0.3", "stable", bytes, &key, "2.0.0");
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec(&manifest).expect("a manifest serializes"),
+        )
+        .expect("the fixture manifest is writable");
+
+        let store = Store::new(&install, &data, Release::standalone());
+        store
+            .save(&store.initial())
+            .expect("the fixture state is writable");
+        (dir, key, artifact, manifest_path, install, data, store)
+    }
+
+    fn stage_args_with_data(
+        artifact: &Path,
+        manifest: &Path,
+        install: &Path,
+        data: &Path,
+    ) -> Vec<OsString> {
+        vec![
+            artifact.to_path_buf().into_os_string(),
+            manifest.to_path_buf().into_os_string(),
+            OsString::from("--install"),
+            install.to_path_buf().into_os_string(),
+            OsString::from("--data"),
+            data.to_path_buf().into_os_string(),
+        ]
+    }
+
+    #[test]
+    fn the_stage_mode_leaves_the_state_document_alone() {
+        let (_dir, key, artifact, manifest, install, data, store) =
+            stage_fixture("stage-state-untouched");
+        let before = std::fs::read(store.state_path()).expect("the fixture state is readable");
+        let args = stage_args_with_data(&artifact, &manifest, &install, &data);
+
+        let supervisor = answer_swap_request(&install, "2.0.3");
+        let result = stage_from_args_with_key(&args, Ok(key.verifying_key()))
+            .expect("the fake supervisor answers the request");
+        supervisor.join().expect("the fake supervisor finishes");
+
+        assert_eq!(result.outcome, SwapOutcome::Applied);
+        assert!(
+            store.swap_request_path().exists(),
+            "the request file is the durable fact the CLI leaves for the serving app"
+        );
+        assert_eq!(
+            std::fs::read(store.state_path()).expect("the state document is readable"),
+            before,
+            "the CLI never opens the state document for writing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stage_mode_succeeds_with_a_read_only_state_document() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, key, artifact, manifest, install, data, store) =
+            stage_fixture("stage-state-read-only");
+        std::fs::set_permissions(store.state_path(), fs::Permissions::from_mode(0o400))
+            .expect("the fixture state can be made read-only");
+        let before = std::fs::read(store.state_path()).expect("the fixture state is readable");
+        let args = stage_args_with_data(&artifact, &manifest, &install, &data);
+
+        let supervisor = answer_swap_request(&install, "2.0.3");
+        let result = stage_from_args_with_key(&args, Ok(key.verifying_key()))
+            .expect("a read-only state document cannot stop a stage that never writes it");
+        supervisor.join().expect("the fake supervisor finishes");
+
+        assert_eq!(result.outcome, SwapOutcome::Applied);
+        assert!(
+            store.swap_request_path().exists(),
+            "the request file is written even when the state document is not writable"
+        );
+        assert_eq!(
+            std::fs::read(store.state_path()).expect("the state document is readable"),
+            before,
+            "the document's bytes are untouched"
+        );
+        assert_eq!(
+            std::fs::metadata(store.state_path())
+                .expect("the document's metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o400,
+            "the mode is untouched too"
+        );
+    }
+
+    /// Seed the fixture state with the artifact this fixture's manifest names as rolled back here.
+    fn remember_the_staged_artifact_failing(
+        store: &Store,
+        manifest_path: &Path,
+    ) -> RolledBackArtifact {
+        let manifest: Manifest = serde_json::from_slice(
+            &std::fs::read(manifest_path).expect("the manifest is readable"),
+        )
+        .expect("the manifest is JSON");
+        let artifact = RolledBackArtifact {
+            sha256: manifest.sha256,
+            version: manifest.version,
+            at_ms: 1_700_000_000_000,
+        };
+        let mut state = store.load().expect("the fixture state is readable");
+        state.install.version = "2.0.0".to_owned();
+        state.record_rolled_back(artifact.clone());
+        store.save(&state).expect("the fixture state is writable");
+        artifact
+    }
+
+    #[test]
+    fn the_stage_mode_refuses_a_digest_the_state_document_remembers() {
+        let (_dir, key, artifact, manifest, install, data, store) =
+            stage_fixture("stage-rolled-back");
+        let remembered = remember_the_staged_artifact_failing(&store, &manifest);
+
+        let error = stage_from_args_with_key(
+            &stage_args_with_data(&artifact, &manifest, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .expect_err("a digest this device rolled back is refused without --force-reinstall");
+
+        match error {
+            StageModeError::Refused(message) => {
+                assert!(
+                    message.contains(&remembered.sha256),
+                    "the refusal names the digest: {message}"
+                );
+                assert!(
+                    message.contains("2.0.3"),
+                    "the refusal names the version: {message}"
+                );
+                assert!(
+                    message.contains("--force-reinstall"),
+                    "the refusal says how an operator overrides it: {message}"
+                );
+            }
+            other => panic!("a remembered digest is a policy refusal (exit 4): {other:?}"),
+        }
+        assert!(
+            !install.join(update::STAGED_EXE).exists(),
+            "the refused artifact never reaches the canonical staged pair"
+        );
+        assert!(
+            !install.join(update::SWAP_REQUEST).exists(),
+            "the refused artifact asks no supervisor to swap"
+        );
+        assert!(
+            !data.join("events.jsonl").exists(),
+            "a refusal is not an override and writes no audit line"
+        );
+    }
+
+    #[test]
+    fn the_stage_mode_force_reinstall_overrides_and_audits_the_remembered_digest() {
+        let (_dir, key, artifact, manifest, install, data, store) = stage_fixture("stage-force");
+        let remembered = remember_the_staged_artifact_failing(&store, &manifest);
+        let mut args = stage_args_with_data(&artifact, &manifest, &install, &data);
+        args.push(OsString::from("--force-reinstall"));
+        args.push(OsString::from(&remembered.sha256));
+
+        let supervisor = answer_swap_request(&install, "2.0.3");
+        let result = stage_from_args_with_key(&args, Ok(key.verifying_key()))
+            .expect("the operator's exact digest overrides the refusal");
+        supervisor.join().expect("the fake supervisor finishes");
+
+        assert_eq!(result.outcome, SwapOutcome::Applied);
+        assert!(
+            install.join(update::STAGED_EXE).exists(),
+            "the overridden artifact is staged and swapped"
+        );
+        let audit = std::fs::read_to_string(data.join("events.jsonl"))
+            .expect("the override is audited in the device's event log");
+        let line: serde_json::Value = serde_json::from_str(
+            audit
+                .lines()
+                .next()
+                .expect("the audit log carries the override line"),
+        )
+        .expect("the audit line is JSON");
+        assert_eq!(line["event"], "force_reinstall");
+        assert_eq!(line["version"], "2.0.3");
+        assert_eq!(line["sha256"], serde_json::json!(remembered.sha256));
+        assert_eq!(line["rolled_back_at_ms"], remembered.at_ms);
+    }
+
+    #[test]
+    fn the_stage_mode_force_reinstall_for_another_digest_does_not_override() {
+        let (_dir, key, artifact, manifest, install, data, store) =
+            stage_fixture("stage-force-other");
+        remember_the_staged_artifact_failing(&store, &manifest);
+        let mut args = stage_args_with_data(&artifact, &manifest, &install, &data);
+        args.push(OsString::from("--force-reinstall"));
+        args.push(OsString::from("cd".repeat(32)));
+
+        let error = stage_from_args_with_key(&args, Ok(key.verifying_key()))
+            .expect_err("only the exact digest an operator names is allowed again");
+        assert!(
+            matches!(error, StageModeError::Refused(_)),
+            "a different digest leaves the refusal in place: {error:?}"
+        );
+        assert!(!install.join(update::STAGED_EXE).exists());
+    }
+
+    #[test]
+    fn the_stage_mode_without_data_defers_the_rollback_guard() {
+        let (_dir, key, artifact, manifest, install, data, store) = stage_fixture("stage-no-data");
+        let remembered = remember_the_staged_artifact_failing(&store, &manifest);
+
+        // No `--data`: the mode cannot see the memory, so it stages. This is the documented opt-in
+        // that the help names, not a silent bypass of the guard.
+        let supervisor = answer_swap_request(&install, "2.0.3");
+        let result = stage_from_args_with_key(
+            &stage_args(&artifact, &manifest, &install),
+            Ok(key.verifying_key()),
+        )
+        .expect("a stage without --data does not consult the rollback memory");
+        supervisor.join().expect("the fake supervisor finishes");
+
+        assert_eq!(result.outcome, SwapOutcome::Applied);
+        assert_eq!(
+            std::fs::read(install.join(update::STAGED_EXE)).expect("the artifact is staged"),
+            std::fs::read(&artifact).expect("the artifact is readable"),
+            "the remembered digest {remembered:?} does not block a stage with no data directory"
+        );
+        assert!(
+            !data.join("events.jsonl").exists(),
+            "no override was audited"
+        );
+    }
+
+    #[test]
+    fn the_stage_mode_refuses_when_the_data_it_named_has_no_readable_state() {
+        let (_dir, key, artifact, manifest, install, data, _store) =
+            stage_fixture("stage-missing-state");
+        std::fs::remove_file(Store::new(&install, &data, Release::standalone()).state_path())
+            .expect("the fixture state is removable");
+
+        let error = stage_from_args_with_key(
+            &stage_args_with_data(&artifact, &manifest, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .expect_err("--data names the rollback memory; a state it cannot read is a refusal");
+        match error {
+            StageModeError::Failed(message) => assert!(
+                message.contains("state.json") && message.contains("--data"),
+                "the refusal names the document and the flag: {message}"
+            ),
+            other => {
+                panic!("an unreadable state is a failed stage, not a policy refusal: {other:?}")
+            }
+        }
+        assert!(!install.join(update::STAGED_EXE).exists());
+    }
+
+    #[test]
+    fn the_hidden_stage_mode_writes_nothing_on_a_bad_signature() {
+        use crate::update::fixtures::{manifest_for, signing_key};
+
+        let dir = TempDir::new("stage-cli-bad-signature");
+        let artifact = dir.join("download.exe");
+        let manifest_path = dir.join("release.json");
+        let install = dir.join("install");
+        let key = signing_key();
+        let bytes = b"the downloaded artifact";
+        std::fs::write(&artifact, bytes).expect("the fixture artifact is writable");
+        let mut manifest = manifest_for("2.0.3", "stable", bytes, &key, "2.0.0");
+        manifest.signature = "00".repeat(64);
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec(&manifest).expect("a manifest serializes"),
+        )
+        .expect("the fixture manifest is writable");
+
+        let result = stage_with_key(
+            &stage_invocation(&artifact, &manifest_path, &install),
+            Ok(key.verifying_key()),
+        );
+
+        assert!(
+            matches!(result, Err(StageModeError::Failed(ref message)) if message.contains("does not verify")),
+            "{result:?}"
+        );
+        assert!(
+            !install.exists(),
+            "a refusal must not even create the install directory, let alone write a pair"
+        );
+    }
+
+    #[test]
+    fn the_hidden_stage_mode_refuses_the_placeholder_key_before_reading_anything() {
+        use crate::update::KeyError;
+
+        // The paths do not exist: a placeholder build must refuse by name rather than fail on I/O.
+        let invocation = StageInvocation {
+            artifact: PathBuf::from("missing-artifact"),
+            manifest: PathBuf::from("missing-manifest.json"),
+            install: PathBuf::from("missing-install"),
+            data: None,
+            force_reinstall: None,
+        };
+
+        let result = stage_with_key(&invocation, Err(KeyError::Placeholder));
+
+        assert!(
+            matches!(result, Err(StageModeError::Failed(ref message)) if message.contains("placeholder release key")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn the_stage_command_line_parses_the_data_directory_and_an_exact_override() {
+        let sha256 = "ab".repeat(32);
+        let parsed = parse_stage_args(&[
+            OsString::from("artifact.exe"),
+            OsString::from("release.json"),
+            OsString::from("--install"),
+            OsString::from("/opt/summrise"),
+            OsString::from("--data"),
+            OsString::from("/var/lib/summrise"),
+            OsString::from("--force-reinstall"),
+            OsString::from(&sha256),
+        ])
+        .expect("--data and --force-reinstall are part of the guard's command line");
+
+        assert_eq!(parsed.install, PathBuf::from("/opt/summrise"));
+        assert_eq!(
+            parsed,
+            StageInvocation {
+                artifact: PathBuf::from("artifact.exe"),
+                manifest: PathBuf::from("release.json"),
+                install: PathBuf::from("/opt/summrise"),
+                data: Some(PathBuf::from("/var/lib/summrise")),
+                force_reinstall: Some(sha256),
+            },
+            "the data directory names the rollback memory; the digest names the one allowed override"
+        );
+        assert_eq!(
+            parse_stage_args(&[
+                OsString::from("artifact.exe"),
+                OsString::from("release.json"),
+                OsString::from("--force-reinstall"),
+                OsString::from("not-a-sha256"),
+            ]),
+            Err(StageModeError::Usage),
+            "a malformed override is a usage error, not an override that matches nothing"
+        );
+    }
+
+    #[test]
+    fn the_check_update_command_line_parses_every_flag() {
+        let sha256 = "ab".repeat(32);
+        let parsed = parse_check_update_args(&[
+            OsString::from("https://releases.example.test/release.json"),
+            OsString::from("--channel"),
+            OsString::from("canary"),
+            OsString::from("--install"),
+            OsString::from("/opt/summrise"),
+            OsString::from("--data"),
+            OsString::from("/var/lib/summrise"),
+            OsString::from("--revocations"),
+            OsString::from("https://releases.example.test/revocations.json"),
+            OsString::from("--force-reinstall"),
+            OsString::from(&sha256),
+        ])
+        .expect("a check-update line parses");
+
+        assert_eq!(
+            parsed,
+            CheckUpdateInvocation {
+                url: "https://releases.example.test/release.json".to_owned(),
+                allow_plaintext: false,
+                revocations: Some("https://releases.example.test/revocations.json".to_owned()),
+                channel: summrise_release::Channel::Canary,
+                install: Some(PathBuf::from("/opt/summrise")),
+                data: Some(PathBuf::from("/var/lib/summrise")),
+                force_reinstall: Some(sha256),
+            }
+        );
+    }
+
+    #[test]
+    fn the_check_update_command_line_defaults_to_stable_and_its_own_install() {
+        let parsed =
+            parse_check_update_args(&[OsString::from("http://127.0.0.1:8080/release.json")])
+                .expect("a URL is enough");
+
+        assert_eq!(parsed.channel, summrise_release::Channel::Stable);
+        assert_eq!(parsed.install, None);
+        assert_eq!(parsed.data, None);
+        assert_eq!(
+            parsed.force_reinstall, None,
+            "no digest is overridden unless the operator names one"
+        );
+    }
+
+    #[test]
+    fn a_malformed_check_update_url_is_a_usage_error_not_a_panic() {
+        for url in [
+            "",
+            "not a url",
+            "ftp://example.test/release.json",
+            "file:///release.json",
+            "https://",
+            "http://example.test/release.json",
+        ] {
+            assert_eq!(
+                parse_check_update_args(&[OsString::from(url)]),
+                Err(CheckUpdateModeError::Usage),
+                "{url:?} must be a typed usage error"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_check_update_command_line_is_a_usage_error() {
+        let url = OsString::from("https://releases.example.test/release.json");
+        for args in [
+            vec![],
+            vec![OsString::from("--channel")],
+            vec![
+                url.clone(),
+                OsString::from("--channel"),
+                OsString::from("beta"),
+            ],
+            vec![url.clone(), OsString::from("--install")],
+            vec![url.clone(), OsString::from("--data")],
+            vec![url.clone(), OsString::from("--release-version")],
+            vec![url.clone(), OsString::from("--force-reinstall")],
+            vec![
+                url.clone(),
+                OsString::from("--force-reinstall"),
+                OsString::from("not-a-sha256"),
+            ],
+            vec![url.clone(), OsString::from("--revocations")],
+            vec![
+                url.clone(),
+                OsString::from("--revocations"),
+                OsString::from("http://example.test/revocations.json"),
+            ],
+            vec![url.clone(), OsString::from("--verbose")],
+            vec![
+                url.clone(),
+                OsString::from("https://other.test/release.json"),
+            ],
+        ] {
+            assert_eq!(
+                parse_check_update_args(&args),
+                Err(CheckUpdateModeError::Usage),
+                "{args:?} must be refused"
+            );
+        }
+    }
+
+    /// The version-only view of [`installed_release`].
+    fn installed_version(
+        invocation: &CheckUpdateInvocation,
+        install: &Path,
+    ) -> Result<String, CheckUpdateModeError> {
+        installed_release(invocation, install).map(|release| release.version)
+    }
+
+    #[test]
+    fn the_installed_version_comes_only_from_the_state_document() {
+        let dir = TempDir::new("installed-version");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        let invocation = || CheckUpdateInvocation {
+            url: "https://example.test/release.json".to_owned(),
+            allow_plaintext: false,
+            revocations: None,
+            channel: summrise_release::Channel::Stable,
+            install: Some(install.clone()),
+            data: Some(data.clone()),
+            force_reinstall: None,
+        };
+
+        assert_eq!(
+            installed_version(&invocation(), &install),
+            Err(CheckUpdateModeError::MissingData),
+            "without a state document the mode must refuse, not fall back to a version"
+        );
+
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+
+        assert_eq!(
+            installed_version(&invocation(), &install).expect("the state document is the answer"),
+            "2.0.0"
+        );
+
+        std::fs::write(store.state_path(), "{ not a document")
+            .expect("the corrupt fixture is writable");
+        assert!(
+            matches!(
+                installed_version(&invocation(), &install),
+                Err(CheckUpdateModeError::Failed(_))
+            ),
+            "an existing state document that cannot be read is not a reason to guess a version"
+        );
+
+        // A directory at the state path is not "absent" either: fs::metadata succeeds and the read
+        // reports the malformed source, rather than falling through to another version.
+        std::fs::remove_file(store.state_path()).expect("the corrupt fixture is removable");
+        std::fs::create_dir_all(store.state_path()).expect("the directory fixture is creatable");
+        assert!(
+            matches!(
+                installed_version(&invocation(), &install),
+                Err(CheckUpdateModeError::Failed(_))
+            ),
+            "a state path that cannot be read must not be treated as missing"
+        );
+    }
+
+    fn write_baseline_sidecar(install: &Path, version: &str) {
+        let path = install
+            .join("baseline")
+            .join("current")
+            .join(BASELINE_SIDECAR);
+        std::fs::create_dir_all(path.parent().expect("the sidecar has a parent"))
+            .expect("the baseline directory is creatable");
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "version": version,
+                "channel": "stable",
+                "sha256": "0".repeat(64),
+                "signature": "0".repeat(128),
+            })
+            .to_string(),
+        )
+        .expect("the baseline sidecar is writable");
+    }
+
+    #[test]
+    fn the_baseline_sidecar_cannot_stand_in_for_the_rollback_memory() {
+        let dir = TempDir::new("installed-baseline");
+        let install = dir.join("install");
+        write_baseline_sidecar(&install, "2.0.0");
+
+        // A state document at the old guessed `<install>/data` path must not be read: the launcher's
+        // data directory is not derivable from the install root — but that is not a licence to use
+        // the baseline's version and an empty rollback list either (review I3).
+        let guessed = Store::new(&install, install.join("data"), Release::standalone());
+        let mut guessed_state = guessed.initial();
+        guessed_state.install.version = "9.9.9".to_owned();
+        guessed
+            .save(&guessed_state)
+            .expect("the decoy state is writable");
+
+        let invocation = CheckUpdateInvocation {
+            url: "https://example.test/release.json".to_owned(),
+            allow_plaintext: false,
+            revocations: None,
+            channel: summrise_release::Channel::Stable,
+            install: Some(install.clone()),
+            data: None,
+            force_reinstall: None,
+        };
+
+        assert_eq!(
+            installed_version(&invocation, &install),
+            Err(CheckUpdateModeError::MissingData),
+            "the baseline sidecar has no rollback memory, so it is not a substitute"
+        );
+    }
+
+    #[test]
+    fn the_installed_version_refuses_rather_than_using_the_crate_version() {
+        let dir = TempDir::new("installed-missing");
+        let install = dir.join("install");
+        let invocation = CheckUpdateInvocation {
+            url: "https://example.test/release.json".to_owned(),
+            allow_plaintext: false,
+            revocations: None,
+            channel: summrise_release::Channel::Stable,
+            install: Some(install.clone()),
+            data: None,
+            force_reinstall: None,
+        };
+
+        let result = installed_version(&invocation, &install);
+
+        assert_eq!(result, Err(CheckUpdateModeError::MissingData));
+        assert_eq!(
+            check_update_exit_code(&Err(CheckUpdateModeError::MissingData)),
+            2,
+            "an unknown installed version is a usage error, not a policy refusal"
+        );
+    }
+
+    fn check_update_args(url: &str, install: &Path, data: &Path) -> Vec<OsString> {
+        vec![
+            OsString::from(url),
+            OsString::from("--install"),
+            install.as_os_str().to_owned(),
+            OsString::from("--data"),
+            data.as_os_str().to_owned(),
+        ]
+    }
+
+    /// The same line with an explicit `--channel`, for the canary half of the rule.
+    fn check_update_args_on(
+        url: &str,
+        channel: &str,
+        install: &Path,
+        data: &Path,
+    ) -> Vec<OsString> {
+        let mut args = check_update_args(url, install, data);
+        args.push(OsString::from("--channel"));
+        args.push(OsString::from(channel));
+        args
+    }
+
+    /// The supervisor's answer from a completed check; a panic names the other outcome.
+    fn swap(result: CheckUpdateOutcome) -> SwapResult {
+        match result {
+            CheckUpdateOutcome::Swap(swap) => swap,
+            other => panic!("expected the supervisor's answer, got {other:?}"),
+        }
+    }
+
+    /// Write an answer that cannot be stale: its timestamp is later than any request this process
+    /// can write, so `request_swap` keeps it and `await_swap_result` returns it immediately.
+    fn write_instant_swap_answer(install: &Path) {
+        std::fs::write(
+            install.join(update::SWAP_RESULT),
+            format!(
+                r#"{{"outcome":"applied","version":"1.9.0","at_ms":{}}}"#,
+                u64::MAX
+            ),
+        )
+        .expect("the fixture swap answer is writable");
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_refuses_the_installed_versions_downgrade() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"an older release".to_vec();
+        let server = serve_release(
+            &key,
+            "1.9.0",
+            summrise_release::Channel::Stable,
+            "1.0.0",
+            artifact.clone(),
+        )
+        .await;
+
+        // The state document says this device is running 2.0.0, even though this test binary was
+        // built at CARGO_PKG_VERSION. The state is what the version policy must compare against.
+        let dir = TempDir::new("check-update-installed-state");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+        write_instant_swap_answer(&install);
+
+        let refused = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await;
+
+        assert!(
+            matches!(refused, Err(CheckUpdateModeError::Refused(ref message))
+                if message.contains("older than the installed version")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            check_update_exit_code(&refused),
+            4,
+            "a downgrade is `not for this device` (4), not a failed attempt (1)"
+        );
+        assert!(
+            !install.join(update::STAGED_EXE).exists(),
+            "the downgrade must not be staged"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_refuses_a_canary_document_on_a_stable_device() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"a canary release".to_vec();
+        let server = serve_release(
+            &key,
+            "1.9.0",
+            summrise_release::Channel::Canary,
+            "1.0.0",
+            artifact,
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-canary-mode");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        // The channel rule is reached only after the installed version is known; the fixture is a
+        // device running 2.0.0, so the canary document is refused for its channel, not for a
+        // missing local fact.
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+
+        let refused = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await;
+
+        assert!(
+            matches!(refused, Err(CheckUpdateModeError::Refused(ref message))
+                if message.contains("does not accept the release's channel")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            check_update_exit_code(&refused),
+            4,
+            "a wrong-channel release is `not for this device` (4), not a failed attempt (1)"
+        );
+        assert_eq!(
+            server
+                .artifact_hits
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the channel is decided before the artifact is downloaded"
+        );
+        assert!(
+            !install.join(update::STAGED_EXE).exists(),
+            "a channel refusal must not stage anything"
+        );
+    }
+
+    /// The revocation gate is the fourth exit-4 case: a genuine document for a withdrawn artifact is
+    /// a policy answer, not a failed fetch, and nothing is staged.
+    #[tokio::test]
+    async fn the_check_update_mode_refuses_a_revoked_release_with_exit_4() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"the withdrawn release".to_vec();
+        let sha256 = summrise_release::sha256_hex(&artifact);
+        let list = summrise_release::Revocations::sign(
+            &key,
+            summrise_release::now_ms(),
+            vec![summrise_release::RevokedRelease {
+                version: "2.0.3".to_owned(),
+                sha256: sha256.clone(),
+                reason: Some("boot loop on Windows 11".to_owned()),
+            }],
+        )
+        .expect("the fixture list signs");
+        let server = serve_release_with_revocations(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "1.0.0",
+            artifact,
+            serde_json::to_vec(&list).expect("the list serializes"),
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-revoked-mode");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+
+        let refused = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await;
+
+        match &refused {
+            Err(CheckUpdateModeError::Refused(message)) => {
+                assert!(
+                    message.contains("2.0.3"),
+                    "the refusal names the withdrawn version: {message}"
+                );
+                assert!(
+                    message.contains("boot loop on Windows 11"),
+                    "the refusal names the operator's reason: {message}"
+                );
+            }
+            other => panic!("a revoked release is a policy refusal: {other:?}"),
+        }
+        assert_eq!(
+            check_update_exit_code(&refused),
+            4,
+            "a revoked release is `not for this device`, like a wrong channel"
+        );
+        assert!(
+            !install.join(update::STAGED_EXE).exists(),
+            "a revoked release must not be staged"
+        );
+        assert!(
+            !install.join(update::SWAP_REQUEST).exists(),
+            "a revoked release must not ask the supervisor to swap"
+        );
+    }
+
+    /// A device running 2.0.0 that remembers one failed 2.0.3 artifact.
+    fn state_with_rolled_back(store: &Store, sha256: &str, at_ms: u64) {
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        state.record_rolled_back(RolledBackArtifact {
+            sha256: sha256.to_owned(),
+            version: "2.0.3".to_owned(),
+            at_ms,
+        });
+        store.save(&state).expect("the fixture state is writable");
+    }
+
+    fn force_reinstall_args(url: &str, install: &Path, data: &Path, sha256: &str) -> Vec<OsString> {
+        let mut args = check_update_args(url, install, data);
+        args.push(OsString::from("--force-reinstall"));
+        args.push(OsString::from(sha256));
+        args
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_refuses_a_rolled_back_artifact_and_names_it() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"the artifact that failed here".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact.clone(),
+        )
+        .await;
+        let sha256 = summrise_release::sha256_hex(&artifact);
+
+        let dir = TempDir::new("check-update-rolled-back-mode");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        state_with_rolled_back(&store, &sha256, 1_700_000_000_000);
+
+        let refused = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await;
+
+        match &refused {
+            Err(CheckUpdateModeError::Refused(message)) => {
+                assert!(
+                    message.contains("2.0.3"),
+                    "the refusal names the version: {message}"
+                );
+                assert!(
+                    message.contains("2023-11-14T22:13:20Z"),
+                    "the refusal names when it failed: {message}"
+                );
+            }
+            other => panic!("a rolled-back digest must be a policy refusal: {other:?}"),
+        }
+        assert_eq!(
+            check_update_exit_code(&refused),
+            4,
+            "a build that failed here is a policy answer, not a failed attempt"
+        );
+        assert_eq!(
+            server
+                .artifact_hits
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the digest is checked before the artifact is downloaded"
+        );
+        assert!(
+            !install.join(update::STAGED_EXE).exists(),
+            "a rolled-back artifact must not be staged again"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_allows_a_rebuilt_same_version() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"the rebuilt artifact".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact.clone(),
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-rebuilt-mode");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        state_with_rolled_back(&store, &"ab".repeat(32), 1_700_000_000_000);
+        write_instant_swap_answer(&install);
+
+        let result = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await
+        .expect("a different artifact with the same version is not the one that failed");
+
+        assert_eq!(swap(result).outcome, SwapOutcome::Applied);
+        assert_eq!(
+            std::fs::read(install.join(update::STAGED_EXE)).expect("the artifact is staged"),
+            artifact
+        );
+    }
+
+    #[tokio::test]
+    async fn force_reinstall_overrides_the_rolled_back_artifact_and_audits_it() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"the artifact the operator fixed".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact.clone(),
+        )
+        .await;
+        let sha256 = summrise_release::sha256_hex(&artifact);
+
+        let dir = TempDir::new("check-update-force-mode");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        state_with_rolled_back(&store, &sha256, 1_700_000_000_000);
+        write_instant_swap_answer(&install);
+
+        let result = check_update_from_args_with_key(
+            &force_reinstall_args(&server.document_url, &install, &data, &sha256),
+            Ok(key.verifying_key()),
+        )
+        .await
+        .expect("the operator's exact digest overrides the refusal");
+
+        assert_eq!(swap(result).outcome, SwapOutcome::Applied);
+        let audit = std::fs::read_to_string(data.join("events.jsonl"))
+            .expect("the override is audited in the device's event log");
+        let line: serde_json::Value = serde_json::from_str(
+            audit
+                .lines()
+                .next()
+                .expect("the audit log carries the override line"),
+        )
+        .expect("the audit line is JSON");
+        assert_eq!(line["event"], "force_reinstall");
+        assert_eq!(line["version"], "2.0.3");
+        assert_eq!(line["sha256"], serde_json::json!(sha256));
+        assert_eq!(line["rolled_back_at_ms"], 1_700_000_000_000u64);
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_stages_a_stable_document_on_a_canary_device() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"a stable release a canary device follows".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact.clone(),
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-canary-device");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+        write_instant_swap_answer(&install);
+
+        let result = check_update_from_args_with_key(
+            &check_update_args_on(&server.document_url, "canary", &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await
+        .expect("a canary device accepts both channels");
+
+        assert_eq!(swap(result).outcome, SwapOutcome::Applied);
+        assert_eq!(
+            std::fs::read(install.join(update::STAGED_EXE)).expect("the artifact is staged"),
+            artifact,
+            "the stable document reached the stager on a canary device"
+        );
+        assert_eq!(
+            server
+                .artifact_hits
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn the_testable_check_update_path_does_not_deliver_the_browser_pack() {
+        // The mock CLI path must stay offline. Under a blocked proxy, an attempt to reach the
+        // pinned pack host would surface here as `browser pack download failed`; a clean stage
+        // together with an absent `browser/current` proves delivery was not even attempted.
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"a release staged without a browser pack".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.5",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact.clone(),
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-offline-testable-path");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+        write_instant_swap_answer(&install);
+
+        let result = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await
+        .expect("the testable path completes without reaching the pack host");
+
+        assert_eq!(swap(result).outcome, SwapOutcome::Applied);
+        assert_eq!(
+            std::fs::read(install.join(update::STAGED_EXE)).expect("the artifact is staged"),
+            artifact,
+            "the release still stages normally with pack delivery off"
+        );
+        assert!(
+            !update::browser_current(&install).exists(),
+            "the testable CLI path must not download or install the managed browser pack"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_reports_up_to_date_and_changes_nothing() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"the release already installed".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact,
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-up-to-date");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.3".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+
+        let result = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await
+        .expect("a document naming the installed version is an answer");
+
+        assert!(
+            matches!(&result, CheckUpdateOutcome::UpToDate { version } if version == "2.0.3"),
+            "{result:?}"
+        );
+        assert_eq!(
+            check_update_exit_code(&Ok(result)),
+            0,
+            "already current is exit 0, so re-running a canary check reads as success"
+        );
+        assert_eq!(up_to_date_line("2.0.3"), "up_to_date 2.0.3");
+        assert_eq!(
+            server
+                .artifact_hits
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "nothing to do means the artifact is not downloaded"
+        );
+        assert!(
+            !install.join(update::STAGED_EXE).exists(),
+            "up to date must not stage an artifact"
+        );
+        assert!(
+            !install.join(update::SWAP_REQUEST).exists(),
+            "up to date must not ask the supervisor for a swap"
+        );
+        let after = store.load().expect("the state document is readable");
+        assert_eq!(
+            after.update.phase,
+            UpdatePhase::Idle,
+            "the update record is untouched by an up-to-date check"
+        );
+        assert_eq!(after.install.version, "2.0.3");
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_refuses_a_device_whose_state_document_it_cannot_read() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"the release artifact".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact,
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-baseline-mode");
+        let install = dir.join("install");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        // A device with a baseline but no state document is exactly the bypass I3 found: the
+        // baseline can name the installed version, but it carries no rollback memory.
+        write_baseline_sidecar(&install, "2.0.2");
+        write_instant_swap_answer(&install);
+
+        let result = check_update_from_args_with_key(
+            &[
+                OsString::from(&server.document_url),
+                OsString::from("--install"),
+                install.as_os_str().to_owned(),
+            ],
+            Ok(key.verifying_key()),
+        )
+        .await;
+
+        assert_eq!(
+            result,
+            Err(CheckUpdateModeError::MissingData),
+            "without a readable state document the mode refuses instead of reporting an empty memory"
+        );
+        assert_eq!(
+            check_update_exit_code(&result),
+            2,
+            "a missing state document is a usage error that names --data"
+        );
+        assert_eq!(
+            server
+                .artifact_hits
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the refusal happens before the artifact is fetched"
+        );
+        assert!(
+            !install.join(update::STAGED_EXE).exists(),
+            "a refused check stages nothing"
+        );
+        assert!(
+            !install.join(update::SWAP_REQUEST).exists(),
+            "a refused check asks no supervisor to swap"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_refuses_when_no_installed_version_is_known() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"the release artifact".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact,
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-no-version");
+        let install = dir.join("install");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+
+        let result = check_update_from_args_with_key(
+            &[
+                OsString::from(&server.document_url),
+                OsString::from("--install"),
+                install.as_os_str().to_owned(),
+            ],
+            Ok(key.verifying_key()),
+        )
+        .await;
+
+        assert_eq!(result, Err(CheckUpdateModeError::MissingData));
+        assert_eq!(
+            check_update_exit_code(&result),
+            2,
+            "an unknown installed version is a usage error, not a policy refusal"
+        );
+        assert_eq!(
+            server
+                .artifact_hits
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the mode must not fetch the artifact before it knows the installed version"
+        );
+        assert!(
+            !install.join(update::STAGED_EXE).exists(),
+            "nothing may be staged when the local version is unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_leaves_the_state_document_alone() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"the release artifact".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact,
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-leaves-state");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+        let before = std::fs::read(store.state_path()).expect("the fixture state is readable");
+
+        // The supervisor's answer is already on disk, so the mode does not wait.
+        std::fs::write(
+            install.join(update::SWAP_RESULT),
+            serde_json::json!({
+                "outcome": "refused",
+                "version": "2.0.3",
+                "at_ms": u64::MAX,
+                "reason": "the lane's fixture refusal",
+            })
+            .to_string(),
+        )
+        .expect("the fixture swap answer is writable");
+
+        let result = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await
+        .expect("the supervisor's refusal is still an answer");
+
+        assert_eq!(
+            check_update_exit_code(&Ok(result.clone())),
+            4,
+            "the supervisor's refusal is the lane's 4"
+        );
+        assert_eq!(swap(result).outcome, SwapOutcome::Refused);
+        assert!(
+            install.join(update::SWAP_REQUEST).exists(),
+            "the request is the durable fact the CLI leaves for the serving app"
+        );
+        assert_eq!(
+            std::fs::read(store.state_path()).expect("the state document is readable"),
+            before,
+            "the CLI never writes the state document: the app folds the request in at its next poll"
+        );
+        let after = store.load().expect("the state document is readable");
+        assert_eq!(
+            after.update.phase,
+            UpdatePhase::Idle,
+            "nothing recorded the stage because the serving app was not the one running"
+        );
+        assert_eq!(after.update.to, None);
+    }
+
+    #[tokio::test]
+    async fn the_check_update_mode_leaves_no_stage_when_the_request_cannot_be_written() {
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"the release artifact".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.3",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact,
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-failed-request");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+        let before = std::fs::read(store.state_path()).expect("the fixture state is readable");
+
+        // A directory at the request path makes the atomic write fail. Nothing was staged, so the
+        // document must say exactly what it said before: there is no state write to leave behind.
+        std::fs::create_dir_all(install.join(update::SWAP_REQUEST))
+            .expect("the blocking directory is creatable");
+
+        let result = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(CheckUpdateModeError::Failed(ref message))
+                if message.contains("cannot request the swap")),
+            "{result:?}"
+        );
+        assert_eq!(
+            std::fs::read(store.state_path()).expect("the state document is readable"),
+            before,
+            "a failed request leaves the document exactly as it was"
+        );
+        let after = store.load().expect("the state document is readable");
+        assert_eq!(after.update.phase, UpdatePhase::Idle);
+        assert_eq!(after.update.to, None);
+    }
+
+    #[test]
+    fn the_check_update_mode_exit_codes_are_the_lane_contract() {
+        let result = |outcome| SwapResult {
+            outcome,
+            version: Some("2.0.3".to_owned()),
+            sha256: None,
+            at_ms: 1,
+            reason: None,
+            reason_kind: None,
+        };
+
+        assert_eq!(
+            check_update_exit_code(&Ok(CheckUpdateOutcome::Swap(result(SwapOutcome::Applied)))),
+            0
+        );
+        assert_eq!(
+            check_update_exit_code(&Ok(CheckUpdateOutcome::Swap(result(
+                SwapOutcome::RolledBack
+            )))),
+            3
+        );
+        assert_eq!(
+            check_update_exit_code(&Ok(CheckUpdateOutcome::Swap(result(SwapOutcome::Refused)))),
+            4
+        );
+        assert_eq!(
+            check_update_exit_code(&Ok(CheckUpdateOutcome::UpToDate {
+                version: "2.0.3".to_owned()
+            })),
+            0,
+            "an already-current device is a success: the lane's fourth outcome is exit 0"
+        );
+        assert_eq!(up_to_date_line("2.0.3"), "up_to_date 2.0.3");
+        assert_eq!(
+            check_update_exit_code(&Err(CheckUpdateModeError::Refused(
+                "this device does not accept the release's channel".to_owned()
+            ))),
+            4,
+            "a refused document and a refused swap are the same lane answer"
+        );
+        assert_eq!(
+            check_update_exit_code(&Err(CheckUpdateModeError::Usage)),
+            2,
+            "a malformed command line is a usage error, not a failed update"
+        );
+        assert_eq!(
+            check_update_exit_code(&Err(CheckUpdateModeError::Failed(
+                "the release was not staged".to_owned()
+            ))),
+            1
+        );
+    }
+}
