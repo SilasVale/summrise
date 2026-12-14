@@ -91,14 +91,12 @@ export function ToolCatalogue({
         // and the next read after it does is the page's own mount or the operator's next visit.
         <EmptyState sentence="The console has no tool list from this machine yet." />
       ) : read === "failed" ? (
-        <div className="notice" role="status" title={live.error ?? undefined}>
-          {/* The envelope's raw sentence is evidence, not the page's sentence: it stays the
-              notice's title, where the one Retry sits beside a consequence the operator can read. */}
-          <span>The console could not read this machine's tools.</span>
-          <button type="button" onClick={() => live.retry()}>
-            Retry
-          </button>
-        </div>
+        // The envelope's raw sentence is evidence, not the page's sentence: it stays the
+        // notice's title, where the one Retry sits beside a consequence the operator can read.
+        <Notice title={live.error ?? undefined}
+          action={<button type="button" onClick={() => live.retry()}>Retry</button>}>
+          The console could not read this machine's tools.
+        </Notice>
       ) : live.tools.length === 0 ? (
         <EmptyState title="No tools"
           sentence="This machine is running a build that advertises no tools. Open Machine to see what it is running."
@@ -106,14 +104,9 @@ export function ToolCatalogue({
       ) : (
         <>
           {live.stale && (
-            <div className="notice" role="status">
-              <span>
-                Showing the last tool list the console read; it could not be refreshed.
-              </span>
-              <button type="button" onClick={() => live.retry()}>
-                Retry
-              </button>
-            </div>
+            <Notice action={<button type="button" onClick={() => live.retry()}>Retry</button>}>
+              Showing the last tool list the console read; it could not be refreshed.
+            </Notice>
           )}
           {missingTool && (
             <Notice action={<button type="button" onClick={() => onTool(null)}>Dismiss</button>}>

@@ -238,12 +238,9 @@ export function PluginList({
           ))}
         </div>
       ) : remote.error ? (
-        <div className="notice" role="status">
-          <span>{remote.error}</span>
-          <button type="button" onClick={() => void remote.reload()}>
-            Retry
-          </button>
-        </div>
+        <Notice action={<button type="button" onClick={() => void remote.reload()}>Retry</button>}>
+          {remote.error}
+        </Notice>
       ) : remote.plugins.length === 0 ? (
         <EmptyState sentence="No plugins yet. Add one when a built-in cannot do the job."
           action={<button type="button" className="primary" onClick={() => setAdding(true)}>Add plugin</button>} />

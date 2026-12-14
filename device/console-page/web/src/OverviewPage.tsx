@@ -18,6 +18,7 @@ import { RecoveryLine } from "./RecoveryLine";
 import { LocalOps } from "./LocalOps";
 import { StartedLine } from "./StartedLine";
 import { gib, platformLine } from "./HostFacts";
+import { Notice } from "./ui/Notice";
 import "./styles/fleet-overview.css";
 
 /**
@@ -455,13 +456,11 @@ export function OverviewPage(props: OverviewPageProps) {
     <div className="overview-page">
       <PageHeading level={2} title="At a glance" description="Live state, available tools and the work recorded for this machine." />
       {notice && (
-        <div className="notice" role="status" title={live.error ?? undefined}>
-          <span>
-            {notice}
-            {retryNote !== null && <span className="hint retry-outcome" title={live.retried?.error ?? undefined}>{retryNote}</span>}
-          </span>
-          <button type="button" disabled={live.retrying} onClick={() => live.retry()}>{live.retrying ? "Retrying…" : "Retry"}</button>
-        </div>
+        <Notice title={live.error ?? undefined}
+          action={<button type="button" disabled={live.retrying} onClick={() => live.retry()}>{live.retrying ? "Retrying…" : "Retry"}</button>}>
+          {notice}
+          {retryNote !== null && <span className="hint retry-outcome" title={live.retried?.error ?? undefined}>{retryNote}</span>}
+        </Notice>
       )}
       <div className="device-overview-grid">
         <div className="overview-main">
