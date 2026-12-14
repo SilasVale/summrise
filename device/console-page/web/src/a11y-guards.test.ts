@@ -116,12 +116,13 @@ describe("console a11y audit guards", () => {
     expect(code).toMatch(/aria-keyshortcuts="Delete"/);
   });
 
-  it("keeps the Ops rail a filter: pressed, never current", () => {
-    expect(source("OpsRail.tsx")).toMatch(/aria-pressed=/);
+  it("keeps the Ops rail navigation: current, never a pressed filter", () => {
     const buttons = openingTags("OpsRail.tsx", /<button\b/g);
     expect(buttons.length).toBeGreaterThan(0);
+    const current = buttons.filter((tag) => /aria-current=/.test(tag.text));
+    expect(current.length, "the two rail destinations carry the current-page marker").toBe(2);
     for (const tag of buttons) {
-      expect(tag.text, `OpsRail.tsx:${tag.line} must not claim a current page`).not.toMatch(/aria-current/);
+      expect(tag.text, `OpsRail.tsx:${tag.line} must not claim a pressed toggle`).not.toMatch(/aria-pressed/);
     }
   });
 

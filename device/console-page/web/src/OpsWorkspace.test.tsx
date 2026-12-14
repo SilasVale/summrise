@@ -5,17 +5,18 @@ import { makeOpsEvent, TEN_CARDS } from "./opsFixture";
 import type { OpsReceipt } from "./opsTypes";
 
 describe("OpsWorkspace — one workspace, one source of truth", () => {
-  it("renders typed cards with the active filter pressed and no duplicated current marker", () => {
+  it("renders typed cards with exactly one current navigation marker and no pressed rail toggle", () => {
     const { container } = render(<OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} wired />);
     // The timeline windows rows by measured height; the exhaustive 10-variant switch is
     // covered by TypedCard.test.tsx. Here we assert the real workspace mounts typed cards.
     expect(container.querySelectorAll("article[data-ui-card]").length).toBeGreaterThan(4);
     expect(container.querySelector('article[data-ui-card="browser"]')).not.toBeNull();
-    // O17: the rail entries are filters, so they say pressed and never current. A button that
-    // says both made a screen reader announce one state twice.
-    expect(document.querySelectorAll('[data-ops-nav][aria-current]')).toHaveLength(0);
-    expect(container.querySelector('[data-ops-nav="ops"]')).toHaveAttribute("aria-pressed", "true");
-    expect(container.querySelector('[data-ops-nav="steps"]')).toHaveAttribute("aria-pressed", "false");
+    // O17: the rail is navigation, so the active entry is the current page and no entry is a
+    // pressed toggle. A button that said both made a screen reader announce one state twice.
+    expect(document.querySelectorAll('[data-ops-nav][aria-current="page"]')).toHaveLength(1);
+    expect(container.querySelector('[data-ops-nav="ops"]')).toHaveAttribute("aria-current", "page");
+    expect(container.querySelector('[data-ops-nav="steps"]')).not.toHaveAttribute("aria-current");
+    expect(document.querySelectorAll('[data-ops-nav][aria-pressed]')).toHaveLength(0);
   });
 
   it("names device, session and run once each in the status bar", () => {

@@ -51,14 +51,16 @@ describe("Ops workspace 390 / 1280 static layout contract", () => {
     // Distinct destinations are asserted on rendered markup in OpsWorkspace.test.tsx.
   });
 
-  it("keeps the Ops rail a pressed filter with no aria-current, and writes static render snapshots", () => {
+  it("keeps the Ops rail a current page with no pressed filter, and writes static render snapshots", () => {
     const markup = renderToStaticMarkup(
       <OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} wired />
     );
     // One assertion, not a loop over identical markup: width is a CSS concern checked above.
-    // O17: the rail entry is a filter, so it says pressed and never current-page.
-    expect(markup).not.toContain('aria-current="page"');
-    expect(markup).toContain('data-ops-nav="ops" aria-pressed="true"');
+    // O17: the rail is navigation, so the active entry is the current page and never a pressed
+    // toggle. The app bar keeps its own pressed filter semantics.
+    expect(markup.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(markup).toContain('data-ops-nav="ops" aria-current="page"');
+    expect(markup).not.toMatch(/data-ops-nav="[^"]*"[^>]*aria-pressed/);
     expect(markup).toContain('data-ops-stream="on"');
     expect(markup).toContain('data-wired="true"');
 

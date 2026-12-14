@@ -1,10 +1,9 @@
 /**
  * Ops rail. Steps is a filter preset of Ops, not a hidden route; Machine is a single details
- * drawer opened from the rail, never a second page. The rail entries change the card filter, so
- * they carry `aria-pressed` bound to the active filter (O17) and nothing else: a pressed filter
- * is not a current page, and `aria-current` on the same button made a screen reader say
- * "pressed, current page" twice for one state. Clearing filters is a toolbar action, not a rail
- * destination (O16).
+ * drawer opened from the rail, never a second page. The rail entries are navigation, so the
+ * active one carries `aria-current="page"` (O17) and never `aria-pressed`: a pressed toggle is
+ * not a destination, and carrying both made a screen reader say "pressed, current page" twice
+ * for one state. Clearing filters is a toolbar action, not a rail destination (O16).
  */
 /**
  * The drawer is controlled by OpsWorkspace so the rail and the 390 app bar open the same one
@@ -56,12 +55,12 @@ export function OpsRail({
     <nav className="ops-rail" aria-label="Ops sections">
       <div className="ops-rail-items">
         <button type="button" className="ops-rail-btn" data-ops-nav="ops"
-          aria-pressed={active === "ops"}
+          aria-current={active === "ops" ? "page" : undefined}
           onClick={() => onOps?.()}>
           <span aria-hidden="true">◫</span><span>Activity</span>
         </button>
         <button type="button" className="ops-rail-btn" data-ops-nav="steps"
-          aria-pressed={active === "steps"}
+          aria-current={active === "steps" ? "page" : undefined}
           onClick={() => onSteps?.()}>
           <span aria-hidden="true">⌁</span><span>Steps</span>
         </button>
