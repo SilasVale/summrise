@@ -59,12 +59,16 @@ use read::{
 
 use state::Inner;
 
-use url::{validate_url, validate_url_with};
+use url::validate_url;
+#[cfg(test)]
+use url::validate_url_with;
 
 use session::{
-    click_session, dispose_page, drain_reason, eval_session, navigate_session, new_page,
-    open_session, recover_browser, screenshot_session, snapshot_session, supervise, type_session,
+    click_session, dispose_page, eval_session, navigate_session, new_page, open_session,
+    screenshot_session, snapshot_session, supervise, type_session,
 };
+#[cfg(test)]
+use session::{drain_reason, recover_browser};
 pub use startup::from_args;
 use startup::AppState;
 // `broker::run` stays reachable for symmetry with `from_args`; nothing in this binary
