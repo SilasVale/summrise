@@ -380,7 +380,7 @@ mod ownership_tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod token_tests {
     use crate::hex;
 
     use super::*;
