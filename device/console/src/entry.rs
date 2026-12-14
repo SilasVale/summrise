@@ -317,15 +317,11 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::http_dispatch::{entry_reply_body, http_dispatch, reply_headers};
     use super::stream::frames_stream;
     use super::*;
     use crate::config::{Config, OpsPolicy};
-    use crate::entry::http_dispatch::{base64_encode, http_header_forwarded};
-    use crate::entry::stream::StreamUpOutcome;
     use crate::http::Console;
-    use axum::http::HeaderMap;
-    use summrise_protocol::{StreamKind, MAX_ENTRY_HTTP_REPLY_BYTES};
+    use summrise_protocol::StreamKind;
 
     pub(crate) const NOW: u64 = 1_700_000_000_000;
 
@@ -473,12 +469,6 @@ mod tests {
             "entry"
         );
     }
-
-    /// A member's verified session mints a member assertion for that member - never an
-    /// owner's. The role and principal in the assertion come from the session the refresh
-    /// token named, so no session can be widened by passing through the entry.
-
-    /// The exchange is the only bootstrap: a session it created can be revoked by refresh.
 
     /// One inner `entry.request.v1` body with the request line spelled out.
     pub(crate) fn http_call(
