@@ -53,6 +53,7 @@ mod loopback;
 mod ops;
 mod ops_api;
 mod ops_stream;
+mod page_api;
 mod panel_audit;
 mod panel_aux;
 mod panel_browser;
@@ -82,6 +83,7 @@ use ops_stream::{
     device_console_page_enabled, ops_frames_enabled, ops_stream_enabled, OpsStreamMode,
 };
 use ops_stream::{device_console_page_enabled_for, ops_frames_enabled_for, ops_stream_from};
+use page_api::{authorize_page_api, page_api_binding, page_api_binding_body};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
 use panel_call::{panel_call_begin, panel_not_audited, publish_panel_call};
@@ -337,45 +339,6 @@ async fn activity_page(
         &source_boot,
     );
     Html(markup.into_string()).into_response()
-}
-
-/// Authorize one page API call: the principal is verified against exactly this request in the
-/// door's one pass, then the legacy panel token / grant fallback runs as before.
-///
-/// The door is the caller's so a test can inject a pinned one; the route builds it from this
-/// boot's console facts. `request` is the call being served, never a hash the caller computed.
-fn authorize_page_api(
-    door: Option<&crate::remote::PrincipalDoor<'_>>,
-    auth: &crate::ops_console::ConsoleAuth,
-    headers: &HeaderMap,
-    request: &crate::principal::RequestBinding<'_>,
-    now_ms: u64,
-) -> Result<crate::ops_console::Admission, crate::ops_console::Refusal> {
-    crate::ops_console::authorize_with_principal(headers, auth, now_ms, door, request)
-}
-
-/// The page API request binding for one HTTP call: the method, the request path exactly as the
-/// sender wrote it (query included, since that is what it hashed), and the parsed body - which a
-/// GET has none of. Nothing else identifies the call.
-fn page_api_binding<'a>(method: &'a Method, uri: &'a Uri) -> crate::principal::RequestBinding<'a> {
-    page_api_binding_body(method, uri, None)
-}
-
-/// The same binding for a call that carries a parsed JSON (or form-fields) body: the holder
-/// signs the canonical form of exactly this value, so a proof captured from one call cannot
-/// authorize another body at the same path.
-fn page_api_binding_body<'a>(
-    method: &'a Method,
-    uri: &'a Uri,
-    body: Option<&'a serde_json::Value>,
-) -> crate::principal::RequestBinding<'a> {
-    crate::principal::RequestBinding::PageApi {
-        method: method.as_str(),
-        path: uri
-            .path_and_query()
-            .map_or_else(|| uri.path(), |path| path.as_str()),
-        body,
-    }
 }
 
 /// The transcript's facts: the panel's bounded audit tail, read once per request, plus this boot's
