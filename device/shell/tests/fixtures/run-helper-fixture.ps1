@@ -75,9 +75,7 @@ try {
     'UNEXECUTED: WTS suite requires exactly one eligible session, the expected active session; launcher not invoked' | Set-Content (Join-Path $root 'interactive-unexecuted.txt')
     return
   }
-  $desktop = Join-Path $root 'desktop'
-  New-Item -ItemType Directory -Path $desktop | Out-Null
-  Copy-Item -LiteralPath $driver -Destination (Join-Path $desktop 'SummriseDesktop.exe')
+  Copy-Item -LiteralPath $driver -Destination (Join-Path $root 'summrise-shell.exe')
   # Private synthetic artifacts only: the selected interactive user must be able to write results.
   & icacls.exe $root /grant '*S-1-5-32-545:(OI)(CI)(M)' | Out-File (Join-Path $root 'private-acl.log')
   if ($LASTEXITCODE -ne 0) { throw 'private fixture ACL unavailable; launcher not invoked' }
@@ -88,7 +86,7 @@ try {
   if (-not $launch.WaitForExit(15000) -or $launch.ExitCode -ne 0) { throw 'existing launcher could not start private WTS suite' }
   $deadline = [DateTime]::UtcNow.AddSeconds(120)
   while (-not (Test-Path -LiteralPath (Join-Path $root 'interactive-results.json'))) {
-    if (Test-Path -LiteralPath (Join-Path $desktop 'fixture-failure.txt')) { throw 'interactive fixture failed; diagnostics retained' }
+    if (Test-Path -LiteralPath (Join-Path $root 'fixture-failure.txt')) { throw 'interactive fixture failed; diagnostics retained' }
     if ([DateTime]::UtcNow -gt $deadline) { throw 'interactive fixture result deadline exceeded' }
     Start-Sleep -Milliseconds 200
   }

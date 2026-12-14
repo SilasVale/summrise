@@ -41,13 +41,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # The Electron payload is built here, not fetched: `-DDESKTOP_SOURCE` below makes the setup
-      # carry this tree, so the installed `desktop\` is the one this run compiled.
+      # Node is for the committed console page build below; there is no Electron payload to
+      # build any more -- the Rust shell is the only local surface the installer carries.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: device/desktop-electron/package-lock.json
+          cache-dependency-path: device/console/web/package-lock.json
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
         with:
           toolchain: 1.98.1
@@ -170,47 +170,6 @@ jobs:
             --version "$VERSION" --channel "$CHANNEL" \
             --out device/target/release/summrise-device.sidecar.json
 
-      # **THE PAYLOAD THE INSTALLER PACKAGES IS BUILT HERE.** NSIS only copies `desktop\` when
-      # DESKTOP_SOURCE is defined; without this step the setup ships the Rust shell and the Electron
-      # transcript change is never installed by the installer CI proves.
-      - name: build the Electron payload
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd device/desktop-electron
-          npm ci
-          # THE TYPE CHECK AND UNIT TESTS ARE THE PAYLOAD'S OWN GATE, BEFORE PACKAGING. The fallback
-          # trigger and its tray row are TypeScript; src/*.js is generated from it by build:js
-          # (the JS twins are gitignored, never committed), so a build that skips its tests
-          # would package a host the tests reject.
-          npm run build:js
-          test -f src/main.js
-          test -f src/helper-host.js
-          test -f src/fallback-shell.js
-          node --test test/*.mjs
-          npm run dist -- --win dir
-          test -f dist/win-unpacked/SummriseDesktop.exe
-          test -f dist/win-unpacked/resources/app.asar
-          # THE ASAR MUST CARRY THE FALLBACK LAUNCHER, not only the generated main.js: the tray
-          # imports `./fallback-shell`, so a missing module turns the row into a runtime error.
-          asar_list="$(mktemp)"
-          npx asar list dist/win-unpacked/resources/app.asar > "$asar_list"
-          if ! grep -qE '^[/\\]src[/\\]fallback-shell\.js[[:space:]]*$' "$asar_list"; then
-            echo "::error::the built asar does not carry src/fallback-shell.js"
-            rm -f "$asar_list"
-            exit 1
-          fi
-          rm -f "$asar_list"
-          echo "payload asar carries src/fallback-shell.js"
-          node - <<'NODE'
-          const fs = require('fs');
-          const asar = require('@electron/asar');
-          for (const file of ['main.js', 'helper-host.js']) {
-            const packaged = asar.extractFile('dist/win-unpacked/resources/app.asar', 'src/' + file);
-            if (!packaged.equals(fs.readFileSync('src/' + file))) throw new Error('ASAR bytes differ: ' + file);
-          }
-          NODE
-
       - name: install NSIS
         shell: powershell
         run: |
@@ -276,6 +235,22 @@ jobs:
           $bytes = (Get-Item -LiteralPath $zip).Length
           Write-Host "browser pack: Chrome for Testing $env:BROWSER_PACK_VERSION sha256=$actual bytes=$bytes path=$dest"
 
+      # The Evergreen bootstrapper is bundled so a machine without the WebView2 runtime still
+      # gets one at install time (the Rust shell's renderer). It is Microsoft's always-latest
+      # bootstrapper, so no digest can be pinned across releases; the step logs sha256+size so
+      # the run record names the exact bytes that shipped.
+      - name: fetch the WebView2 bootstrapper
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP 'webview2\MicrosoftEdgeWebview2Setup.exe'
+          New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $dest
+          if (-not (Test-Path -LiteralPath $dest -PathType Leaf)) { throw "WebView2 bootstrapper download missing: $dest" }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLowerInvariant()
+          $bytes = (Get-Item -LiteralPath $dest).Length
+          Write-Host "webview2 bootstrapper: sha256=$hash bytes=$bytes path=$dest"
+
       - name: build the installer
         shell: bash
         env:
@@ -284,9 +259,8 @@ jobs:
           set -euo pipefail
           makensis="/c/Program Files (x86)/NSIS/makensis.exe"
           test -x "$makensis"
-          desktop_dir="$(cygpath -u "$GITHUB_WORKSPACE")/device/desktop-electron/dist/win-unpacked"
-          test -f "$desktop_dir/SummriseDesktop.exe"
-          desktop_source="$(cygpath -w "$desktop_dir")"
+          webview2_source="$(cygpath -w "$RUNNER_TEMP/webview2/MicrosoftEdgeWebview2Setup.exe")"
+          test -f "$RUNNER_TEMP/webview2/MicrosoftEdgeWebview2Setup.exe"
           # The prepare step extracted and hash-verified the pack here; convert the Windows path for
           # the NSIS -DBROWSER_SOURCE define (the same define summrise.nsi:735 packages).
           browser_dir="$RUNNER_TEMP/browser-pack/chrome-headless-shell-win64"
@@ -303,15 +277,15 @@ jobs:
           done
           cp ../target/release/summrise-device.sidecar.json "$missing_source/"
           if "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
-            -DSOURCE="$(cygpath -w "$missing_source")" -DDESKTOP_SOURCE="$desktop_source" \
-            -DBROWSER_SOURCE="$browser_source" summrise.nsi; then
+            -DSOURCE="$(cygpath -w "$missing_source")" \
+            -DBROWSER_SOURCE="$browser_source" -DWEBVIEW2_SOURCE="$webview2_source" summrise.nsi; then
             echo "::error::NSIS accepted a payload without summrise-helper.exe"
             exit 1
           fi
           "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
             -DSOURCE="$(cygpath -w ../target/release)" \
-            -DDESKTOP_SOURCE="$desktop_source" \
-            -DBROWSER_SOURCE="$browser_source" summrise.nsi
+            \
+            -DBROWSER_SOURCE="$browser_source" -DWEBVIEW2_SOURCE="$webview2_source" summrise.nsi
           ls -l "SummriseSetup-$VERSION-$CHANNEL.exe"
 
       # Signing is opt-in and shell-guarded: a repository without a certificate still gets an
@@ -417,39 +391,31 @@ jobs:
             Write-Host "WebView2 runtime: msedgewebview2.exe at $($webview2Exes[0].FullName)"
           }
 
-          # The installed Electron payload is the thing the installer exists to deliver.
-          $desktop = 'C:\SummriseCI\desktop\SummriseDesktop.exe'
-          if (-not (Test-Path -LiteralPath $desktop -PathType Leaf)) { throw "the Electron desktop was not installed: $desktop" }
-          $installedAsar = 'C:\SummriseCI\desktop\resources\app.asar'
-          if (-not (Test-Path -LiteralPath $installedAsar -PathType Leaf)) { throw "the installed payload has no resources\app.asar: $installedAsar" }
-          $builtAsar = 'device/desktop-electron/dist/win-unpacked/resources/app.asar'
-          if (-not (Test-Path -LiteralPath $builtAsar -PathType Leaf)) { throw "the built payload is missing: $builtAsar" }
-          $installedHash = (Get-FileHash -LiteralPath $installedAsar -Algorithm SHA256).Hash
-          $builtHash = (Get-FileHash -LiteralPath $builtAsar -Algorithm SHA256).Hash
-          Write-Host "installed asar sha256: $installedHash"
-          Write-Host "built asar sha256:     $builtHash"
-          if ($installedHash -ne $builtHash) { throw "the installed app.asar is not the one this run built" }
+          # The installed Rust shell is the only local surface the installer delivers.
+          $shell = 'C:\SummriseCI\summrise-shell.exe'
+          if (-not (Test-Path -LiteralPath $shell -PathType Leaf)) { throw "the Rust shell was not installed: $shell" }
+          if (Test-Path -LiteralPath 'C:\SummriseCI\desktop\SummriseDesktop.exe' -PathType Leaf) { throw "a stale Electron desktop payload was installed" }
           $run = (Get-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name SummriseShell).SummriseShell
           Write-Host "Run value: $run"
-          if ($run -ne '"C:\SummriseCI\desktop\SummriseDesktop.exe"') {
-            throw "the Run value does not start the installed desktop payload: $run"
+          if ($run -ne '"C:\SummriseCI\summrise-shell.exe"') {
+            throw "the Run value does not start the installed Rust shell: $run"
           }
           # Resolve the actual common links; merely finding a .lnk cannot prove its launch contract.
-          $desktopLink = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Summrise.lnk'
+          $shellLink = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Summrise.lnk'
           $programsLink = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Summrise.lnk'
           $shortcutShell = New-Object -ComObject WScript.Shell
           function Assert-SummriseShortcuts {
-            foreach ($path in @($desktopLink, $programsLink)) {
+            foreach ($path in @($shellLink, $programsLink)) {
               if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "the installed shortcut is missing: $path" }
               $link = $shortcutShell.CreateShortcut($path)
               Write-Host "shortcut: $path target=$($link.TargetPath) args=$($link.Arguments) cwd=$($link.WorkingDirectory) icon=$($link.IconLocation) show=$($link.WindowStyle)"
-              if ($link.TargetPath -ine $desktop) { throw "shortcut target differs: $path -> $($link.TargetPath)" }
-              if ($link.Arguments -cne '--show') { throw "shortcut arguments differ: $path -> $($link.Arguments)" }
-              if ($link.WorkingDirectory -ine (Split-Path -Parent $desktop)) { throw "shortcut working directory differs: $path -> $($link.WorkingDirectory)" }
+              if ($link.TargetPath -ine $shell) { throw "shortcut target differs: $path -> $($link.TargetPath)" }
+              if ($link.Arguments -cne '') { throw "shortcut arguments differ (default open-window carries no arguments): $path -> $($link.Arguments)" }
+              if ($link.WorkingDirectory -ine (Split-Path -Parent $shell)) { throw "shortcut working directory differs: $path -> $($link.WorkingDirectory)" }
               if ($link.IconLocation -notmatch '^(.*),\s*([+-]?\d+)\s*$') { throw "shortcut icon has no resource index: $path -> $($link.IconLocation)" }
               $iconPath = $Matches[1].Trim().Trim('"').Trim()
               $iconIndex = [int]$Matches[2]
-              if ($iconPath -ine $desktop -or $iconIndex -ne 0) { throw "shortcut icon differs: $path -> $($link.IconLocation)" }
+              if ($iconPath -ine $shell -or $iconIndex -ne 0) { throw "shortcut icon differs: $path -> $($link.IconLocation)" }
               if ($link.WindowStyle -ne 1) { throw "shortcut show state differs: $path -> $($link.WindowStyle)" }
             }
           }
@@ -464,17 +430,6 @@ jobs:
           Write-Host "same-root reinstall exit: $($repair.ExitCode)"
           if ($repair.ExitCode -ne 0) { throw "the same-root reinstall failed: $($repair.ExitCode)" }
           Assert-SummriseShortcuts
-
-          Push-Location 'device/desktop-electron'
-          try {
-            $entries = & npx asar list 'dist/win-unpacked/resources/app.asar'
-            if ($LASTEXITCODE -ne 0) { throw "npx asar list failed: $LASTEXITCODE" }
-          } finally {
-            Pop-Location
-          }
-          if (-not ($entries -match '^[/\\]src[/\\]device-page\.js$')) { throw "the built asar does not carry src/device-page.js" }
-          if ($entries -match '[/\\]panel[/\\]activity\.html$') { throw "the built asar still carries panel/activity.html" }
-          Write-Host "payload asar lists src/device-page.js and not panel/activity.html"
 
           # **THE SHELL SMOKE IS HONEST ABOUT THE WINDOW STATION.** A GitHub-hosted Windows job is
           # session 0, which has no interactive desktop: `--check-window` must refuse with exit 2 and

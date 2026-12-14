@@ -1,11 +1,11 @@
-//! THE PORTED CASES — `agent/summrise-desktop-electron/test/url-policy.test.mjs`, case for case.
+//! THE PORTED CASES — `the retired Electron shell's test/url-policy.test.mjs`, case for case.
 //!
 //! **THE JAVASCRIPT SUITE HAD 11 `test(...)` BLOCKS AND THIS FILE HAS 11 `#[test]` FUNCTIONS**, one per
 //! block, each with that block's own name in its doc comment so a reader can match them by grep:
 //!
 //! ```text
 //!   cargo test -p summrise-url-policy                    # 11 ported cases + 2 for the JS classes
-//!   grep -c '^test(' agent/summrise-desktop-electron/test/url-policy.test.mjs   # deleted by this landing
+//!   grep -c '^test(' the retired Electron shell's test/url-policy.test.mjs   # deleted by this landing
 //! ```
 //!
 //! The bodies are the same assertions in the same order, including the ones that only carry a message
@@ -14,7 +14,7 @@
 //!
 //! The `.mjs` file is DELETED in this landing rather than left to rot: it imported
 //! `../src/url-policy.js`, which no longer exists. What still executes the SHIPPED artifact is
-//! `agent/summrise-desktop-electron/test/url-policy-wasm.test.mjs` — a wiring test, not a second copy
+//! `the retired Electron shell's test/url-policy-wasm.test.mjs` — a wiring test, not a second copy
 //! of these cases (they would be two implementations of one oracle, which is how oracles drift).
 
 use crate::*;

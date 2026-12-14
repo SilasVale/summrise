@@ -21,15 +21,13 @@ let passed = 0;
 for (const producer of ["publisher", "workflow"]) for (const signed of [false, true]) for (const missing of [true, false]) {
   const root = await mkdtemp(join(tmpdir(), "summrise-producer-"));
   try {
-    for (const dir of ["scripts", "device/installer", "device/target/release", "bin", "desktop", "device/desktop-electron/dist/win-unpacked", "out", "temp"]) await mkdir(join(root, dir), { recursive: true });
+    for (const dir of ["scripts", "device/installer", "device/target/release", "bin", "out", "temp"]) await mkdir(join(root, dir), { recursive: true });
     await writeFile(join(root, "scripts/publish-canary.bash"), publisher);
     // The committed-console-page check is orthogonal to the five-PE proof. Shim it to pass so the
     // publisher reaches the build/sign/package section under test instead of aborting on a file
     // this disposable root intentionally omits.
     await writeFile(join(root, "scripts/build-web.sh"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
     await copyFile(join(repo, "device/installer/summrise.nsi"), join(root, "device/installer/summrise.nsi"));
-    await writeFile(join(root, "desktop/SummriseDesktop.exe"), "desktop");
-    await writeFile(join(root, "device/desktop-electron/dist/win-unpacked/SummriseDesktop.exe"), "desktop");
     await writeFile(join(root, "temp/fake.pfx"), "fake certificate, never a credential");
     const tool = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
@@ -60,7 +58,7 @@ else if (tool === 'makensis') {
 `;
     for (const name of ["cargo", "signtool", "makensis", "cygpath"]) await writeFile(join(root, "bin", name), tool, { mode: 0o755 });
     // The release signer is a separate real subprocess, seeded through the compiler shim.
-    const env = { ...process.env, PRODUCER_ROOT: root, NODE_OPTIONS: "", PATH: `${root}/bin:${process.env.PATH}`, MISSING_HELPER: missing ? "1" : "0", SUMMRISE_LAUNCHER_PUBKEY: "fixture", SUMMRISE_RELEASE_PUBKEY: "fixture", SUMMRISE_CONSOLE_GRANT_KEY: "fixture", SUMMRISE_DESKTOP_SOURCE: `${root}/desktop`, RUNNER_TEMP: `${root}/temp`, GITHUB_WORKSPACE: root, VERSION: "2.0.18", CHANNEL: "canary", PORT: "18090", SUMMRISE_SIGN_PFX: signed ? `${root}/temp/fake.pfx` : "", PFX_BASE64: signed ? Buffer.from("fixture").toString("base64") : "", PFX_PASSWORD: "", GITHUB_ENV: `${root}/temp/env` };
+    const env = { ...process.env, PRODUCER_ROOT: root, NODE_OPTIONS: "", PATH: `${root}/bin:${process.env.PATH}`, MISSING_HELPER: missing ? "1" : "0", SUMMRISE_LAUNCHER_PUBKEY: "fixture", SUMMRISE_RELEASE_PUBKEY: "fixture", SUMMRISE_CONSOLE_GRANT_KEY: "fixture", RUNNER_TEMP: `${root}/temp`, GITHUB_WORKSPACE: root, VERSION: "2.0.18", CHANNEL: "canary", PORT: "18090", SUMMRISE_SIGN_PFX: signed ? `${root}/temp/fake.pfx` : "", PFX_BASE64: signed ? Buffer.from("fixture").toString("base64") : "", PFX_PASSWORD: "", GITHUB_ENV: `${root}/temp/env` };
     let result;
     if (producer === "publisher") result = spawnSync("bash", ["scripts/publish-canary.bash", "--version", "2.0.18", "--mirror", "http://127.0.0.1:18100", "--launcher-key", "fixture", "--release-key", "fixture", "--out", `${root}/out`], { cwd: root, env, encoding: "utf8" });
     else {

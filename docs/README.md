@@ -33,7 +33,6 @@ written and are not updated.
 | [../device/README.md](../device/README.md) | The device runtime: workspace members, supervision, enrolment, updates and keys. |
 | [../device/console-logic/README.md](../device/console-logic/README.md) | The console page's decisions, in Rust. |
 | [../device/activity-contract/README.md](../device/activity-contract/README.md) | Activity Contract V1: schemas, fixtures and compatibility. |
-| [../device/desktop-electron/README.md](../device/desktop-electron/README.md) | The legacy Electron local surface. |
 | [../landing/README.md](../landing/README.md) | The public landing page: assets, checks, capture, deploy. |
 | [../examples/plugins/hello/README.md](../examples/plugins/hello/README.md) | The reference plugin. |
 | [../examples/plugins/kiln/README.md](../examples/plugins/kiln/README.md) | The optional Kiln plugin example. |

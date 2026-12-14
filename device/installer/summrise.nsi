@@ -662,7 +662,7 @@ Section "Summrise runtime" SecRuntime
   File /oname=summrise-shell.exe "${SOURCE}\summrise-shell.exe"
   File /oname=summrise-helper.exe "${SOURCE}\summrise-helper.exe"
   ${IfNot} ${FileExists} "$INSTDIR\summrise-helper.exe"
-    FileWrite $6 "helper: missing after copy; refusing incomplete desktop$\r$\n"
+    FileWrite $6 "helper: missing after copy; refusing incomplete install$\r$\n"
     FileClose $6
     SetErrorLevel 1
     Abort
@@ -678,56 +678,43 @@ Section "Summrise runtime" SecRuntime
     Abort
   ${EndIf}
   FileWrite $6 "shell: summrise-shell.exe present$\r$\n"
-  ; **WEBVIEW2 IS THE FALLBACK'S RENDERER, AND ITS ABSENCE IS LOGGED, NOT FATAL.** The Electron
-  ; default ships its own Chromium, so a machine without the Edge WebView2 runtime still gets the
-  ; product; the fallback window would show an error page instead of `/panel`, and this line is what
-  ; says so in the setup log. The machine-wide runtime registers under WOW6432Node even on 64-bit
-  ; Windows (the installer itself is 32-bit and the runtime is shared).
+  ; **WEBVIEW2 IS THE SHELL'S RENDERER, AND THE SETUP ENSURES IT.** There is no Electron
+  ; payload shipping its own Chromium any more: the Rust shell's WebView2 window needs the
+  ; Evergreen runtime on the machine. The release bundles Microsoft's Evergreen bootstrapper
+  ; (WEBVIEW2_SOURCE, fetched by installer CI / publish-canary), so a machine without the
+  ; runtime gets one here instead of an error page. A bootstrapper failure is logged and the
+  ; install continues (the device service is unaffected; the shell window names the absence).
+  ; The machine-wide runtime registers under WOW6432Node even on 64-bit Windows (the installer
+  ; itself is 32-bit and the runtime is shared).
   ClearErrors
   ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
   ${If} ${Errors}
-    FileWrite $6 "webview2 runtime: not registered$\r$\n"
-  ${ElseIf} $0 == ""
-    FileWrite $6 "webview2 runtime: not registered$\r$\n"
+    StrCpy $0 ""
+  ${EndIf}
+  ${If} $0 == ""
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    File /oname=MicrosoftEdgeWebview2Setup.exe "${WEBVIEW2_SOURCE}"
+    SetOutPath "$INSTDIR"
+    FileWrite $6 "webview2 runtime: not registered; running bundled Evergreen bootstrapper$\r$\n"
+    nsExec::ExecToStack '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install'
+    Pop $0
+    Pop $1
+    FileWrite $6 "webview2 bootstrapper: exit $0$\r$\n$1$\r$\n"
+    ClearErrors
+    ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+    ${If} ${Errors}
+      StrCpy $0 ""
+    ${EndIf}
+  ${EndIf}
+  ${If} $0 == ""
+    FileWrite $6 "webview2 runtime: still not registered after bootstrapper; the shell window will report its absence$\r$\n"
   ${Else}
     FileWrite $6 "webview2 runtime: '$0'$\r$\n"
   ${EndIf}
-  ; The local surface is the Electron app when the release carries it; `--start-shell` prefers
-  ; `desktop\SummriseDesktop.exe` over the Rust shell, so shipping both is safe.
-  !ifdef DESKTOP_SOURCE
-    SetOutPath "$INSTDIR\desktop"
-    File /r "${DESKTOP_SOURCE}\*"
-    ; The tray starts in the logged-in user's session, so a payload only Administrators can execute
-    ; starts nothing at login. Every replacement of this directory re-applies the ACE, not only a
-    ; first install: a copy that inherits an Administrators-only ACL is the failure that once left a
-    ; machine with the service running and no icon.
-    nsExec::Exec 'icacls.exe "$INSTDIR\desktop" /grant *S-1-5-32-545:(OI)(CI)(RX) /T'
-    Pop $0
-    SetOutPath "$INSTDIR"
-  !endif
-  ; **THE CONFIG'S READER IS THE HOST, WHICH RUNS AS THE LOGGED-IN USER.** `etc\config.yaml` is
-  ; pre-existing (this installer never creates it) and its DACL is protected: SYSTEM and
-  ; Administrators only, inheritance off. The tray gets the user's filtered token, so without this
-  ; ACE its stat/open is denied and the self-check can only say "not readable". The grant is
-  ; exactly one ACE - the interactive user's SID, Read only (R), on that one file - resolved by
-  ; the script from the machine's own processes, never a group, no inheritance flags, no token copy
-  ; and no config relocation. It is re-applied on every upgrade; the file is guarded by FileExists;
-  ; an icacls refusal is logged and never aborts the install (the host then says readable:false).
-  ; `$PLUGINSDIR` is the one embedded script's run directory and is deleted when the setup exits,
-  ; so nothing lands in $INSTDIR. (The AccessControl plugin is not part of this NSIS build; icacls
-  ; is the installer's existing precedent, see the desktop ACL above.)
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-  File "/oname=summrise-grant-config-read.ps1" "grant-config-read.ps1"
-  SetOutPath "$INSTDIR"
-  ${If} ${FileExists} "$INSTDIR\etc\config.yaml"
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\summrise-grant-config-read.ps1" "$INSTDIR\etc\config.yaml"'
-    Pop $0
-    Pop $1
-    FileWrite $6 "config-acl: exit $0$\r$\n$1$\r$\n"
-  ${Else}
-    FileWrite $6 "config-acl: absent: no config at $INSTDIR\etc\config.yaml; skipped$\r$\n"
-  ${EndIf}
+  ; The Rust shell is the only local surface this release carries. A stale desktop\ payload
+  ; from an older install is left on disk here (the uninstaller removes that directory) but is
+  ; never started: --start-shell resolves summrise-shell.exe only.
   File /oname=summrise-device.sidecar.json "${SOURCE}\summrise-device.sidecar.json"
   ; The browser is a product asset, not a machine prerequisite: a clean Windows machine with only
   ; Edge must still get the headless Chromium the browser capability drives. `current` is stable
@@ -741,11 +728,7 @@ Section "Summrise runtime" SecRuntime
 
   ; The runtime is a headless service; the tray is the visible half. HKLM Run starts it in the
   ; logged-in user's session at every login, with no elevation and no second credential.
-  !ifdef DESKTOP_SOURCE
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell" '"$INSTDIR\desktop\SummriseDesktop.exe"'
-  !else
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell" '"$INSTDIR\summrise-shell.exe"'
-  !endif
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell" '"$INSTDIR\summrise-shell.exe"'
 
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
@@ -1026,15 +1009,11 @@ Section "Summrise runtime" SecRuntime
   ${EndIf}
   ; These two common links belong to the installer and are repaired on every successful install.
   ; SetOutPath supplies the shortcut's working directory; targets stay under the stable root.
-  !ifdef DESKTOP_SOURCE
-    StrCpy $R0 "$INSTDIR\desktop\SummriseDesktop.exe"
-    StrCpy $R1 "--show"
-    SetOutPath "$INSTDIR\desktop"
-  !else
-    StrCpy $R0 "$INSTDIR\summrise-shell.exe"
-    StrCpy $R1 "--panel"
-    SetOutPath "$INSTDIR"
-  !endif
+  ; Shortcut semantics are unified: no arguments, the default open-window path (console
+  ; first, device panel fallback). --panel stays an explicit operator argument only.
+  StrCpy $R0 "$INSTDIR\summrise-shell.exe"
+  StrCpy $R1 ""
+  SetOutPath "$INSTDIR"
   ${If} ${FileExists} "$R0"
     ClearErrors
     CreateShortCut "$DESKTOP\Summrise.lnk" "$R0" "$R1" "$R0" 0 SW_SHOWNORMAL "" "Summrise"
@@ -1100,7 +1079,7 @@ Section "Uninstall"
   SetShellVarContext all
   SetRegView 64
   FileOpen $9 "$TEMP\summrise-uninstall.log" w
-  Call un.StopDesktopHelper
+  Call un.StopNativeHelper
   ${If} $R5 != "1"
     FileWrite $9 "helper: cleanup failed; no payload deleted$\r$\n"
     FileClose $9
