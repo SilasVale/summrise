@@ -15,6 +15,7 @@
 
 mod consts;
 mod dial;
+mod entry_file;
 mod error;
 mod files;
 mod flags;
