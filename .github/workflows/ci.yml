@@ -3,7 +3,7 @@
 #     `Tests N passed`; landing: `landing: ok`. Grep the wrong line and a silent suite looks green.
 #   · WINDOWS IS THE TARGET. The lifecycle suite runs on `windows-latest` only; on Linux
 #     `cargo xwin check --workspace --target x86_64-pc-windows-msvc` is a compile check, not execution proof.
-#   · THE PAGE'S LOOK IS CHECKED BY EYE AS WELL AS BY GATE: `node device/console/web/scripts/screenshot.mjs <tag>`
+#   · THE PAGE'S LOOK IS CHECKED BY EYE AS WELL AS BY GATE: `node device/console-page/web/scripts/screenshot.mjs <tag>`
 #     writes light and dark renders at 360/390/800/1280 to /tmp/console-react-shot/<tag>/ — look at them.
 #   · THE DISK IS THE CONSTRAINT (one HDD). `device/target` grows after a full run; clean it.
 #   · THE PAGE'S PURE DECISIONS ARE RUST-RUN. `cargo test --manifest-path device/console-logic/Cargo.toml` and
@@ -279,7 +279,7 @@ jobs:
           cache: npm
           cache-dependency-path: tools/playwright/package-lock.json
       - name: install the page's build dependencies
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: npm ci
       - name: install the gate's browser tooling
         working-directory: tools/playwright
@@ -290,14 +290,14 @@ jobs:
         working-directory: tools/playwright
         run: npx playwright install --with-deps chromium
       - name: the page typechecks
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: npm run typecheck
       # **THE JSDOM SUITE IS A BLOCKING GATE.** Its tests assert the markup, labels and component
       # decisions that typecheck cannot see (an empty state's sentence, a rename that must not
       # freeze a generated label). Run it before the build check so a red suite fails on its own
       # name, not as a stale page.
       - name: the page's suite
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: npm test
       # The suite's exit code is not self-explanatory: vitest can print pass counts and still exit 1
       # because a forked worker missed its hard-coded 60 s worker-start budget (START_TIMEOUT = 6e4;
@@ -305,7 +305,7 @@ jobs:
       # summary at all. `npm test` is scripts/test-guard.mjs, which names those cases instead of
       # letting them read as green. Its classification is tested on its own here.
       - name: the suite's exit code means what it says
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: node --test scripts/test-guard.node.mjs
       # The page is embedded in the console binary with include_str!, so a source change that does
       # not update dist/index.html still compiles and still ships yesterday's UI. This is the gate.
@@ -315,7 +315,7 @@ jobs:
       # shell; the gate fails on any console error, which is how the missing saved-connections stub
       # was found.
       - name: sign in, open a pty, read the marker back, and count the token rows
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: npm run gate:browser
 
   device-windows:

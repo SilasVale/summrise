@@ -17,11 +17,11 @@ mod assets {
     /// The brand mark at 128 px: the browser tab's icon and the console's face in a task switcher.
     /// The React build already points at `/assets/icon.png`, so this route is the page's, not the
     /// deleted surface's.
-    pub(super) const ICON: &[u8] = include_bytes!("../../console/assets/icon.png");
+    pub(super) const ICON: &[u8] = include_bytes!("../assets/icon.png");
     /// The same mark at the two sizes a browser tab actually asks for. A 128 px file scaled down
     /// to 16 px loses the ridges; these are rasterized at their own size.
-    pub(super) const ICON_16: &[u8] = include_bytes!("../../console/assets/icon-16.png");
-    pub(super) const ICON_32: &[u8] = include_bytes!("../../console/assets/icon-32.png");
+    pub(super) const ICON_16: &[u8] = include_bytes!("../assets/icon-16.png");
+    pub(super) const ICON_32: &[u8] = include_bytes!("../assets/icon-32.png");
 }
 /// The page role's static half: the built page, its icon and an optional operator directory.
 ///

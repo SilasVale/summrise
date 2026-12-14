@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const CONTRACT_REL = "device/run-limits/v1.json";
 const RUST_REL = "device/core/src/capabilities/runs.rs";
-const TS_REL = "device/console/web/src/runHonesty.ts";
+const TS_REL = "device/console-page/web/src/runHonesty.ts";
 const DEDUPE_SENTINEL = "device/device/src/runs_dedupe.rs";
 const PENDING_SENTINEL = "device/device/src/runs_pending.rs";
 const EXIT_SENTINEL = "device/device/src/runs_exit.rs";

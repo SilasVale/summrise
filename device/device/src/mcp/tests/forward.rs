@@ -154,7 +154,7 @@ fn the_forward_list_serves_every_field_the_row_state_has() {
 
     // AND THE PAGE DRAWS ALL OF THEM. `forwardApi.ts` is read as text because its `ForwardRow`
     // is a type, and its members are the surface's contract with this answer.
-    let page = include_str!("../../../../console/web/src/forwardApi.ts");
+    let page = include_str!("../../../../console-page/web/src/forwardApi.ts");
     let absent: Vec<&String> = source_keys
         .iter()
         .filter(|key| {
@@ -163,7 +163,7 @@ fn the_forward_list_serves_every_field_the_row_state_has() {
         .collect();
     assert!(
         absent.is_empty(),
-        "forward.list serves {absent:?}, and console/web/src/forwardApi.ts's ForwardRow has no \
+        "forward.list serves {absent:?}, and console-page/web/src/forwardApi.ts's ForwardRow has no \
          member for it — the device sends a fact the page cannot draw"
     );
 }

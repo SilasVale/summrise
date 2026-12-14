@@ -106,7 +106,7 @@ const ICONS = new Map(await Promise.all(Object.entries(ICON_FILES)
 
 const indexHtml = await readFile(DIST_INDEX).catch((error) => {
   console.error(`browser-gate: cannot read ${DIST_INDEX}: ${error.message}`);
-  console.error('browser-gate: build the page first: cd device/console/web && npm run build');
+  console.error('browser-gate: build the page first: cd device/console-page/web && npm run build');
   process.exit(2);
 });
 

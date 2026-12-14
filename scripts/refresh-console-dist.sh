@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Refresh the committed console page on one PR branch: merge main, rebuild dist, verify, push.
 #
-# device/console/web/dist/index.html is a build artifact that is committed on purpose
+# device/console-page/web/dist/index.html is a build artifact that is committed on purpose
 # (include_str! embeds it, so the binary is built from a tree with no Node in it). Every console
 # branch that merges main conflicts on that generated file; this script does by hand what the
 # lanes did 8 times in one day: merge origin/main, let the rebuild resolve dist, run the stale
@@ -21,7 +21,7 @@
 # skipped when the committed page already equals the build output (compared by blob hash).
 set -euo pipefail
 
-DIST="device/console/web/dist/index.html"
+DIST="device/console-page/web/dist/index.html"
 WT="$PWD"
 PUSH=0
 DRY_RUN=0
@@ -120,13 +120,13 @@ main_state() {
 # Node is only needed to build the page; the dependency tree is gitignored and shared between
 # worktrees on this box, so link the main checkout's copy instead of installing per worktree.
 MAIN_WT="$(dirname "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)")"
-NODE_MODULES="$WT/device/console/web/node_modules"
+NODE_MODULES="$WT/device/console-page/web/node_modules"
 NODE_PLAN="present"
 if [ ! -d "$NODE_MODULES" ]; then
-    if [ -d "$MAIN_WT/device/console/web/node_modules" ]; then
-        NODE_PLAN="link from $MAIN_WT/device/console/web/node_modules"
+    if [ -d "$MAIN_WT/device/console-page/web/node_modules" ]; then
+        NODE_PLAN="link from $MAIN_WT/device/console-page/web/node_modules"
     else
-        NODE_PLAN="MISSING - run npm ci in device/console/web first"
+        NODE_PLAN="MISSING - run npm ci in device/console-page/web first"
     fi
 fi
 
@@ -158,12 +158,12 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # --- real run -------------------------------------------------------------------------------
-if [ "$NODE_PLAN" = "MISSING - run npm ci in device/console/web first" ]; then
+if [ "$NODE_PLAN" = "MISSING - run npm ci in device/console-page/web first" ]; then
     die "$NODE_PLAN"
 fi
 if [ ! -d "$NODE_MODULES" ]; then
-    say "linking node_modules from $MAIN_WT/device/console/web/node_modules"
-    ln -s "$MAIN_WT/device/console/web/node_modules" "$NODE_MODULES"
+    say "linking node_modules from $MAIN_WT/device/console-page/web/node_modules"
+    ln -s "$MAIN_WT/device/console-page/web/node_modules" "$NODE_MODULES"
 fi
 
 say "fetching origin/main"

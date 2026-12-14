@@ -46,7 +46,7 @@ describe("client-facing run limitation copy", () => {
 
   // The resolved variants are the ones chosen by the files at this base:
   // runs_dedupe.rs / runs_pending.rs / runs_exit.rs are all present.
-  // Literal path from this package's cwd (device/console/web), which is where vitest runs.
+  // Literal path from this package's cwd (device/console-page/web), which is where vitest runs.
   const fixture = JSON.parse(
     readFileSync("../../../device/run-limits/v1.json", "utf8")
   ) as {

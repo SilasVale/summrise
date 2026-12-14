@@ -616,7 +616,7 @@ const ICON_PNG = Buffer.from(
 
 const indexHtml = await readFile(DIST_INDEX).catch((error) => {
   console.error(`screenshot: cannot read ${DIST_INDEX}: ${error.message}`);
-  console.error('screenshot: build the page first: cd device/console/web && npm run build');
+  console.error('screenshot: build the page first: cd device/console-page/web && npm run build');
   process.exit(2);
 });
 

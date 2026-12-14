@@ -25,9 +25,9 @@ use sha2::{Digest, Sha256};
 const REL_CARGO_TOML: &str = "device/console-logic/Cargo.toml";
 const REL_LIB_RS: &str = "device/console-logic/src/lib.rs";
 const REL_STAMP: &str = "device/console-logic/LOGIC_SOURCE.sha256";
-const REL_GLUE: &str = "device/console/web/src/wasm/console_logic.js";
-const REL_WASM: &str = "device/console/web/src/wasm/console_logic_bg.wasm";
-const REL_TS: &str = "device/console/web/src/wasm/console_logic_bg.ts";
+const REL_GLUE: &str = "device/console-page/web/src/wasm/console_logic.js";
+const REL_WASM: &str = "device/console-page/web/src/wasm/console_logic_bg.wasm";
+const REL_TS: &str = "device/console-page/web/src/wasm/console_logic_bg.ts";
 
 const MSG_STALE: &str =
     "the crate sources changed after the last build (LOGIC_SOURCE.sha256 is stale)";
@@ -39,7 +39,7 @@ const MSG_NO_BASE64: &str = "console_logic_bg.ts has no base64 constant";
 const MSG_UNDECODABLE: &str = "the inlined base64 in console_logic_bg.ts is not decodable";
 
 const FIX_LINE: &str =
-    "  fix: ./device/console-logic/build.sh && git add device/console-logic device/console/web/src/wasm";
+    "  fix: ./device/console-logic/build.sh && git add device/console-logic device/console-page/web/src/wasm";
 
 pub fn run(root: &Path, args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     // argv-ignored quirk (spec §2.6): any trailing tokens run the check unchanged.
@@ -267,7 +267,7 @@ mod tests {
             format_fail(MSG_STALE),
             "console-logic: the crate sources changed after the last build \
              (LOGIC_SOURCE.sha256 is stale)\n  fix: ./device/console-logic/build.sh \
-             && git add device/console-logic device/console/web/src/wasm\n"
+             && git add device/console-logic device/console-page/web/src/wasm\n"
         );
     }
 
@@ -298,7 +298,7 @@ mod tests {
     const PASS_LINE: &str =
         "console-logic: ok \u{2014} source dd7df0c1c68d\u{2026}, wasm 4 B, inlined 4 B, glue patched\n";
     const FIX_SUFFIX: &str =
-        "\n  fix: ./device/console-logic/build.sh && git add device/console-logic device/console/web/src/wasm\n";
+        "\n  fix: ./device/console-logic/build.sh && git add device/console-logic device/console-page/web/src/wasm\n";
 
     fn write(root: &Path, rel: &str, bytes: &[u8]) {
         let path = root.join(rel);
@@ -432,14 +432,14 @@ mod tests {
             assert_eq!(
                 stderr,
                 "console-logic: cannot read \
-                 device/console/web/src/wasm/console_logic_bg.wasm: \
+                 device/console-page/web/src/wasm/console_logic_bg.wasm: \
                  No such file or directory (os error 2)\n"
             );
         } else {
             assert!(
                 stderr.starts_with(
                     "console-logic: cannot read \
-                     device/console/web/src/wasm/console_logic_bg.wasm: "
+                     device/console-page/web/src/wasm/console_logic_bg.wasm: "
                 ),
                 "{stderr:?}"
             );

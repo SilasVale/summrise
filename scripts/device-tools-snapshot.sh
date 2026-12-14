@@ -4,7 +4,7 @@
 #   bash scripts/device-tools-snapshot.sh <device-id-or-name> [release]
 #
 # The console's pages call tools by name, and the name list they are checked against is
-# `device/console/web/src/device-tools.snapshot.json` — a MEASURED artifact, not a hand-typed one. This script re-takes the
+# `device/console-page/web/src/device-tools.snapshot.json` — a MEASURED artifact, not a hand-typed one. This script re-takes the
 # measurement from the console's own `/fleet/<id>/tools` route (the same route the pages read), so refreshing it is one command
 # instead of a careful edit.
 #
@@ -22,7 +22,7 @@ set -euo pipefail
 DEVICE="${1:?usage: device-tools-snapshot.sh <device-id-or-name> [release]}"
 RELEASE="${2:-measured}"
 BASE="${CONSOLE_URL:-https://console.saisi.online}"
-OUT="$(cd "$(dirname "$0")/.." && pwd)/device/console/web/src/device-tools.snapshot.json"
+OUT="$(cd "$(dirname "$0")/.." && pwd)/device/console-page/web/src/device-tools.snapshot.json"
 
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT

@@ -60,7 +60,7 @@ Options:
               landing/** selects the CI landing gates (check, phone layout) plus a
               fingerprint idempotence guard; scripts/**, device/device/**, the device
               crate dirs and Cargo files select their matching CI gates; Rust changes
-              select fmt/clippy/both cargo filters; device/console/web also selects the
+              select fmt/clippy/both cargo filters; device/console-page/web also selects the
               optional npm test gate. A changed path in a gated area with no selected
               gate is a FAIL, never a silent PASS. docs/** has no CI gate and is noted.
   --console   Include the optional console suite: npm test -- --maxWorkers=1.
@@ -129,7 +129,7 @@ cmd_for() {
       printf 'cargo test --offline --manifest-path device/Cargo.toml -p summrise-device %q' "$HTTP_TESTS_FILTER"
       ;;
     console-npm)
-      printf 'cd device/console/web && npm test -- --maxWorkers=1'
+      printf 'cd device/console-page/web && npm test -- --maxWorkers=1'
       ;;
     landing-check)
       printf 'node landing/check.mjs'
@@ -209,7 +209,7 @@ if [ "$CHANGED" -eq 1 ]; then
     # The release-CI device crates: their JS/TS surfaces get the JS gates, their
     # Rust/Cargo files are covered by the rule above.
     printf '%s\n' "$changed" | grep -qE '^device/(bus|record|launch|shell|installer|desktop-electron)/.*\.(js|jsx|ts|tsx|mjs)$' && { add js-syntax; add js-behavior; }
-    if printf '%s\n' "$changed" | grep -qE '^device/console/web/'; then
+    if printf '%s\n' "$changed" | grep -qE '^device/console-page/web/'; then
       add console-npm   # optional: dropped below when vitest is absent
     fi
 
@@ -252,7 +252,7 @@ fi
 if [ "$CONSOLE" -eq 1 ]; then
   is_selected console-npm || add console-npm
 fi
-if [ ! -x device/console/web/node_modules/.bin/vitest ]; then drop console-npm; fi
+if [ ! -x device/console-page/web/node_modules/.bin/vitest ]; then drop console-npm; fi
 
 if [ "$LIST" -eq 1 ]; then
   printf '%-14s %-22s %s\n' 'GATE' 'MODE' 'COMMAND'
@@ -276,12 +276,12 @@ run_gate() {
   detail=''
 
   if ! is_selected "$id"; then
-    if [ "$id" = console-npm ] && [ ! -x device/console/web/node_modules/.bin/vitest ]; then
-      detail='skipped (no vitest; npm install in device/console/web)'
+    if [ "$id" = console-npm ] && [ ! -x device/console-page/web/node_modules/.bin/vitest ]; then
+      detail='skipped (no vitest; npm install in device/console-page/web)'
     elif [ "$FAST" -eq 1 ] && { [ "$id" = clippy ] || [ "$id" = final-view ] || [ "$id" = http-tests ]; }; then
       detail='skipped (--fast)'
     elif [ "$id" = console-npm ]; then
-      detail='optional (use --console, or change device/console/web with --changed)'
+      detail='optional (use --console, or change device/console-page/web with --changed)'
     else
       detail='not selected (--changed)'
     fi

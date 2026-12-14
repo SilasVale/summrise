@@ -676,7 +676,7 @@ pub(crate) const FINAL_S5: &str = r##"
 /// A3 is still the canonical sheet (`summrise_ui::TOKENS`); this block is appended after every A3
 /// layer and re-declares only the *public* custom properties, so each component moves to S5 by
 /// reading the names it already reads - no layout, component structure or business logic changes.
-/// The values are the shipped console overlay (`device/console/web/src/s5-tokens.css`), which is
+/// The values are the shipped console overlay (`device/console-page/web/src/s5-tokens.css`), which is
 /// the S5 contract's console-side implementation; scoping them to the workspace body leaves the
 /// dark block above and any non-workspace surface byte-identical. Light only: the block is scoped
 /// to `prefers-color-scheme: light`, so it never re-declares a token in the dark scheme (whose

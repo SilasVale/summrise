@@ -7,7 +7,7 @@
 
 pub(super) const CONTRACT_REL: &str = "device/run-limits/v1.json";
 pub(super) const RUST_REL: &str = "device/core/src/capabilities/runs.rs";
-pub(super) const TS_REL: &str = "device/console/web/src/runHonesty.ts";
+pub(super) const TS_REL: &str = "device/console-page/web/src/runHonesty.ts";
 pub(super) const DEDUPE_SENTINEL: &str = "device/device/src/runs_dedupe.rs";
 pub(super) const PENDING_SENTINEL: &str = "device/device/src/runs_pending.rs";
 pub(super) const EXIT_SENTINEL: &str = "device/device/src/runs_exit.rs";

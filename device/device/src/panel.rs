@@ -38,7 +38,7 @@ const BRAND_MARK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" 
   <!-- Summrise brand mark (R48 pick N3b, 2026-12-10): filled squared S + sun arc over the top
        terminal. Inline master A: S follows currentColor (ink on light, white on dark);
        sun arc stays fixed #e8590c. File/img surfaces carry baked tile master B instead
-       (device/console/web/src/logo.svg). Kept in step by the brand-mark test below. -->
+       (device/console-page/web/src/logo.svg). Kept in step by the brand-mark test below. -->
   <path d="M32.5 17 H20 C16.9 17 15.5 19.2 15.5 22.5 C15.5 25.8 18 28 21.5 28 H26.5 C30 28 32.5 30.2 32.5 33.5 C32.5 36.8 31.1 39 28 39 H15.5" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="square" stroke-linejoin="round"/>
   <path d="M27.5 7.65 A5 5 0 0 1 37.5 7.65" fill="none" stroke="#e8590c" stroke-width="4.5" stroke-linecap="round"/>
 </svg>"##;
