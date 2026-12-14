@@ -107,6 +107,25 @@ impl SubkeyTrust {
         certificate.verify_chain(&self.root_key, self.min_epoch, signed_epoch, now_ms)
     }
 
+    /// The key one signed document's signature is checked with.
+    ///
+    /// No certificate is the ordinary path: the root itself, exactly as before. A certificate
+    /// is believed only after the chain verifies for the document's own `signed_epoch`, and
+    /// then it is its subkey - never both, never the certificate's say-so alone. Every door
+    /// that verifies a root- or subkey-signed document shares this one decision instead of
+    /// copying an assertion-named one.
+    pub(crate) fn document_key(
+        &self,
+        certificate: Option<&SubkeyCertificate>,
+        signed_epoch: u64,
+        now_ms: u64,
+    ) -> Result<VerifyingKey, SubkeyError> {
+        match certificate {
+            None => Ok(self.root_key),
+            Some(certificate) => self.verify(certificate, signed_epoch, now_ms),
+        }
+    }
+
     /// The key one assertion's signature is checked with.
     ///
     /// No certificate is the ordinary path: the root itself, exactly as before. A certificate
@@ -118,10 +137,7 @@ impl SubkeyTrust {
         signed_epoch: u64,
         now_ms: u64,
     ) -> Result<VerifyingKey, SubkeyError> {
-        match certificate {
-            None => Ok(self.root_key),
-            Some(certificate) => self.verify(certificate, signed_epoch, now_ms),
-        }
+        self.document_key(certificate, signed_epoch, now_ms)
     }
 }
 
