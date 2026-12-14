@@ -57,6 +57,7 @@ import { pageVersion } from "./consoleVersion";
 import { ScreenPage } from "./ScreenPage";
 import { MemoryPage } from "./MemoryPage";
 import { WorkspaceAdmin } from "./WorkspaceAdmin";
+import { AccessSetupCard } from "./AccessSetup";
 import { SystemPage } from "./SystemPage";
 import { HomePage, type FleetRead } from "./HomePage";
 import { OverviewPage } from "./OverviewPage";
@@ -1918,6 +1919,10 @@ export function App() {
             <PageHeading title="Access" description="Connect your clients and manage the credentials they use." kicker="Workspace" />
             <WorkspaceAdmin devices={devices} />
             <ConnectSheet key={chosen?.id ?? "fleet"} presentation="page" device={chosen} devices={devices} onClose={() => go("home")} />
+            {/* The installer moved here from Home's first screen: this destination already owns
+                connecting clients and bringing machines into the workspace. It is a disclosure,
+                so the common Access screen is still its two panels. */}
+            <AccessSetupCard devices={devices} onNotice={setNotice} />
           </div>
         )}
 
