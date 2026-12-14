@@ -295,6 +295,9 @@ pub(super) async fn panel_snapshot(
         Ok(events) => serde_json::json!(events),
         Err(_) => serde_json::Value::Null,
     };
+    // The local connect facts (panel-retirement G7): endpoint, token *file* and its read
+    // command — the same derivations the panel facts carry, never the token itself.
+    let (token_file, token_command) = panel::token_facts(&app.data.display().to_string());
     Ok(Json(serde_json::json!({
         "version": app.release.version,
         "channel": app.release.channel,
@@ -302,6 +305,9 @@ pub(super) async fn panel_snapshot(
         "pid": std::process::id(),
         "state": state,
         "data_dir": app.data.display().to_string(),
+        "mcp_endpoint": format!("http://127.0.0.1:{}/mcp", app.port),
+        "token_file": token_file,
+        "token_command": token_command,
         "events": events,
         "updateEvents": update_events,
         "forwardEvents": forward_events,
