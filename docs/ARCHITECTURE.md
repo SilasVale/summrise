@@ -365,7 +365,7 @@ age, not this snapshot.
 ## Looking at the page without a live console
 
 The screenshot harness serves the built file from loopback, answers the JSON routes with fixtures,
-and captures the destinations and the Device workspace in light and dark:
+and captures the destinations and the Device workspace in the page's one light palette:
 
 ```bash
 cd device/console-page/web

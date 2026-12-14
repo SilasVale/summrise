@@ -62,16 +62,18 @@ workspace) are separate.
   installs no browser: install the locked tooling and a Chromium first, as CI does
   (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`).
 - `node device/console-page/web/scripts/screenshot.mjs <tag>` — the rendered gallery in
-  `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in light and dark
-  (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). Look at it; a change that moves a
-  page nobody meant to touch is the finding.
+  `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in the page's one light
+  palette (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). The script's dark pass
+  captures the same page twice; it is removed with the page refactor. Look at it; a change that
+  moves a page nobody meant to touch is the finding.
 - `scripts/build-web.sh --check` — the committed page is the source; the binary cannot ship
   yesterday's UI silently. It *verifies* the committed wasm through the Rust xtask first (a stale
   `LOGIC_SOURCE.sha256` fails the check); rebuilding it is `./device/console-logic/build.sh`.
 - `cargo test -p summrise-console-page` — the token contract
   (`device/console-page/tests/tokens.rs`): the generated sheet must match `device/ui`, and the type
   sizes, spacing rhythm, radii, palette and every text pair the page draws are measured against WCAG
-  AA in both themes. The test is the source of truth for the counts — do not restate them here.
+  AA in the page's one light palette. The test is the source of truth for the counts — do not restate
+  them here.
   `cargo test -p summrise-console` is the console suite proper (the one token test that needs console
   internals lives in `device/console/tests/api_tokens.rs`).
 - `cargo test --manifest-path device/console-logic/Cargo.toml` and
