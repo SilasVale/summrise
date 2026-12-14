@@ -6,6 +6,7 @@ import type { LiveLine } from "./liveActivity";
 import { DEVICE_TABS, DEVICE_TAB_LABELS, type DeviceTab } from "./Rail";
 import { DevicePicker } from "./DevicePicker";
 import { OfflineNotice } from "./OfflineNotice";
+import { PageHeading } from "./PageHeading";
 import type { Grant } from "./terminal";
 
 /**
@@ -156,20 +157,18 @@ export function DevicePageShell({
   };
   return (
     <div className="page device-page" hidden={hidden}>
-      <header className="page-head device-heading" data-heading-level={1}>
-        <div className="page-heading-copy">
-          <p className="page-kicker">Machine workspace</p>
-          <h1 className="page-title">{chosen ? chosen.name ?? shortId(chosen.id) : "Choose a machine"}</h1>
-          {chosen && <p className="page-description">
-            <span className={"chip " + (chosen.online ? "chip-ok" : "chip-off")}>
-              {chosen.online ? "Online" : "Offline"}
-            </span>{" "}<span className="mono">{shortId(chosen.id)}</span>
-          </p>}
-        </div>
-        {chosen && <div className="page-actions device-connect">
-          <button type="button" onClick={onConnect}>Connect a client</button>
-        </div>}
-      </header>
+      <PageHeading
+        kicker="Machine workspace"
+        title={chosen ? chosen.name ?? shortId(chosen.id) : "Choose a machine"}
+        description={chosen && <>
+          <span className={"chip " + (chosen.online ? "chip-ok" : "chip-off")}>
+            {chosen.online ? "Online" : "Offline"}
+          </span>{" "}<span className="mono">{shortId(chosen.id)}</span>
+        </>}
+        actions={chosen && <button type="button" onClick={onConnect}>Connect a client</button>}
+        className="device-heading"
+        actionsClassName="device-connect"
+      />
       {chosen && grant ? (
         <div className="device-layout">
           <div className="device-tabs-wrap">
