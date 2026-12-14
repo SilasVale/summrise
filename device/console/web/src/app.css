@@ -2186,6 +2186,12 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .activity-layout { grid-template-columns: minmax(0, 1fr); }
   .activity-inspector { position: relative; }
 }
+@media (max-width: 720px) {
+  /* Narrow topbar: the chip's notify toggle yields before the machine label is flexed to
+     zero width. The meta span stays whole: the gate's phone rule keeps the build version
+     beside the machine at 390, and the status word already drops at 639. */
+  .monitor-chip-notify { display: none; }
+}
 @media (max-width: 639px) {
   .account-label { display: none; }
   .machine-menu { min-width: 0; }
@@ -2357,6 +2363,11 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   [role="dialog"] summary { min-height: 40px; }
   [role="dialog"] a[href] { min-height: 40px; }
   .account > summary { min-height: 40px; }
+  /* The monitor chip is a topbar control, outside `main`, so the phone floor has to name it
+     (the browser gate's A3 matrix measured it 46.9x32 at 390 and 639). Two classes because
+     `button.chip` sets 32px at (0,1,1); `.chip` alone would lose the cascade. The plain span
+     state gets the same floor so the topbar does not change height with the machine's state. */
+  .topbar .monitor-chip { min-height: 40px; }
   .terminal-stage { min-height: 0; }
   .activity-rail { max-height: 44vh; }
   .activity-rail-head { padding: var(--sp-2); }
@@ -2403,7 +2414,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .tab-close, .session-menu-row button { min-width: 40px; min-height: 40px; }
   .workspace-nav-backdrop { display: block; position: fixed; inset: 0; z-index: 44; background: var(--scrim); border: 0; border-radius: 0; }
   .topbar-inner { height: 64px; padding: 0 var(--sp-4); gap: var(--sp-2); }
-  .workspace-breadcrumb > span { display: none; }
+  .workspace-breadcrumb { display: none; }
   .page { padding: var(--sp-4); gap: var(--sp-5); }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
   .metric-card { padding: var(--sp-4); }

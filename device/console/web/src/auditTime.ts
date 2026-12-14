@@ -8,6 +8,17 @@
  * and a local day is read with `Date`'s local methods, the same cut the browser draws.
  */
 
+import {
+  auditClockInputDecision,
+  auditParseRangeQueryDecision,
+  auditPresetRangeDecision,
+  auditRangeQueryDecision,
+  auditRangeSentenceDecision,
+  auditRangeTextDecision,
+  matchClauseDecision,
+  type LocalFieldsData
+} from "./logic";
+
 /** A half-open local interval, `[from, to)`, in Unix milliseconds. */
 export type AuditRange = { from: number; to: number };
 
@@ -48,54 +59,33 @@ function startOfLocalDay(now: number): number {
  * and `Last week` are rolling windows, because their words are. An hour is 3,600,000 ms of instant,
  * not a slice of one calendar day: at 00:30 it starts at 23:30 yesterday and keeps the previous
  * day's tail. `Yesterday` ends at today's midnight: its last moment is the one before it, which
- * `[from, to)` already means.
+ * `[from, to)` already means. The local day starts are this shell's (`Date`'s local calendar);
+ * which window a preset draws from them is the wasm module's decision.
  */
 export function presetRange(preset: AuditPreset, now = Date.now()): AuditRange {
-  switch (preset) {
-    case "hour":
-      return { from: now - 60 * 60_000, to: now };
-    case "today":
-      return { from: startOfLocalDay(now), to: now };
-    case "yesterday": {
-      const today = startOfLocalDay(now);
-      const yesterday = new Date(today);
-      yesterday.setDate(yesterday.getDate() - 1);
-      return { from: yesterday.getTime(), to: today };
-    }
-    case "week":
-      return { from: now - 7 * 24 * 60 * 60_000, to: now };
-  }
+  const today = startOfLocalDay(now);
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const range = auditPresetRangeDecision(preset, now, today, yesterday.getTime());
+  if (range === null) throw new RangeError(`unknown preset: ${preset}`);
+  return range;
 }
 
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-/** `HH:MM` in the browser's timezone. */
-function clock(ms: number): string {
+/**
+ * One moment's local calendar fields, read with `Date`'s local methods.
+ *
+ * The local calendar is the platform's (the browser's zone); the words made from it are the wasm
+ * module's. This is the same seam `isoDate` uses: the shell supplies the fields, Rust decides.
+ */
+function fields(ms: number): LocalFieldsData {
   const at = new Date(ms);
-  return `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-}
-
-/** `2026-11-05` in the browser's timezone: the console's one absolute date. */
-function monthDay(ms: number): string {
-  const at = new Date(ms);
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-}
-
-/** `2026-11-05 09:07`, the shape the `since` clause reads. */
-function monthDayTime(ms: number): string {
-  return `${monthDay(ms)} ${clock(ms)}`;
-}
-
-function sameLocalDay(left: number, right: number): boolean {
-  const first = new Date(left);
-  const second = new Date(right);
-  return (
-    first.getFullYear() === second.getFullYear() &&
-    first.getMonth() === second.getMonth() &&
-    first.getDate() === second.getDate()
-  );
+  return {
+    year: at.getFullYear(),
+    month: at.getMonth(),
+    day: at.getDate(),
+    hours: at.getHours(),
+    minutes: at.getMinutes()
+  };
 }
 
 /**
@@ -105,19 +95,7 @@ function sameLocalDay(left: number, right: number): boolean {
  * person names the boundary they chose.
  */
 export function rangeText(range: AuditRange): string {
-  if (sameLocalDay(range.from, range.to)) {
-    return `${clock(range.from)}–${clock(range.to)} of ${monthDay(range.from)}`;
-  }
-  return `${monthDay(range.from)} ${clock(range.from)} – ${monthDay(range.to)} ${clock(range.to)}`;
-}
-
-/** `1,000`: the comma a person reads a count with, without the host's locale deciding it. */
-function grouped(count: number): string {
-  return String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-}
-
-function records(count: number): string {
-  return `${grouped(count)} ${count === 1 ? "record" : "records"}`;
+  return auditRangeTextDecision(fields(range.from), fields(range.to));
 }
 
 /** How many of the drawn lines a table filter kept, and how many were drawn before it. */
@@ -133,9 +111,7 @@ export type MatchCounts = { matched: number; drawn: number };
  * line matches, because that is not a fact worth restating.
  */
 export function matchClause(match: MatchCounts | null): string | null {
-  if (match === null || match.matched === match.drawn) return null;
-  const noun = match.drawn === 1 ? "call matches" : "calls match";
-  return `${grouped(match.matched)} of the ${grouped(match.drawn)} ${noun} the filters`;
+  return matchClauseDecision(match);
 }
 
 /**
@@ -153,21 +129,18 @@ export function rangeSentence(
   facts: RangeFacts | null = null,
   match: MatchCounts | null = null
 ): string {
-  const atLimit = facts?.at_limit === true;
-  const head = atLimit
-    ? `Showing the newest ${records(count)} of ${rangeText(range)} — the window's limit`
-    : `Showing ${rangeText(range)}, ${records(count)}`;
-  const clauses: string[] = [];
-  if (facts?.since_ms != null) clauses.push(`since ${monthDayTime(facts.since_ms)}`);
-  if (facts?.bounded === true) {
-    clauses.push(`the ${grouped(facts.scan_limit ?? 50_000)}-record scan bound cut it`);
-  }
-  // **THE RANGE SAYS HOW MANY OF ITS LINES THE FILTER KEPT.** The measured 390 shape read
-  // `29 lines` over `No calls match …`; the count is the range's answer, and the filter's own
-  // count is the second number the operator needs to see the filter work.
-  const kept = matchClause(match);
-  if (kept !== null) clauses.push(kept);
-  return clauses.length === 0 ? head : `${head}; ${clauses.join("; ")}`;
+  return auditRangeSentenceDecision(
+    fields(range.from),
+    fields(range.to),
+    count,
+    {
+      since: facts?.since_ms != null ? fields(facts.since_ms) : null,
+      bounded: facts?.bounded === true,
+      scan_limit: facts?.scan_limit ?? null,
+      at_limit: facts?.at_limit === true
+    },
+    match
+  );
 }
 
 /**
@@ -177,11 +150,7 @@ export function rangeSentence(
  * presets keep their milliseconds in the fragment.
  */
 export function dateTimeInputValue(ms: number): string {
-  const at = new Date(ms);
-  return (
-    `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}` +
-    `T${pad(at.getHours())}:${pad(at.getMinutes())}`
-  );
+  return auditClockInputDecision(fields(ms));
 }
 
 /**
@@ -219,7 +188,7 @@ export function parseDateTimeInput(value: string): number | null {
 
 /** The query part of an Activity range fragment: exact milliseconds, so the link is the request. */
 export function rangeQuery(range: AuditRange): string {
-  return `from=${Math.trunc(range.from)}&to=${Math.trunc(range.to)}`;
+  return auditRangeQueryDecision(range.from, range.to);
 }
 
 /**
@@ -232,11 +201,5 @@ export function parseRangeQuery(query: string): AuditRange | null {
   const params = new URLSearchParams(query);
   const from = params.get("from");
   const to = params.get("to");
-  if (from === null || to === null) return null;
-  if (!/^\d+$/.test(from) || !/^\d+$/.test(to)) return null;
-  const fromMs = Number(from);
-  const toMs = Number(to);
-  if (!Number.isSafeInteger(fromMs) || !Number.isSafeInteger(toMs)) return null;
-  if (fromMs >= toMs) return null;
-  return { from: fromMs, to: toMs };
+  return auditParseRangeQueryDecision(from, to);
 }

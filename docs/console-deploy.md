@@ -117,7 +117,7 @@ on the host; no bytes pass through an AI context.
 | mirror directory | `/tmp/canary-mirror` on the Linux box |
 | mirror address the host uses | `http://100.85.163.159:18100` (tailnet) |
 | version source | `SUMMRISE_BUILD_VERSION` at build time (`device/console/build.rs`); without it the binary reports `CARGO_PKG_VERSION` |
-| operator page | `/` — the React page; `/next` is the legacy page and only a `code` query goes there |
+| operator page | `/` — the React page; `/next` is the login-code shim (303 to `/`), useful only for a `code` query |
 
 ## Before you deploy
 

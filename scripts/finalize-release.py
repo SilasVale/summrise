@@ -30,7 +30,7 @@ TRUSTED_CLI=E/'trusted-cli-copy-2/summrise-release'
 TRUSTED_CLI_SHA='699b07634285d39cb17d9d27b5bfe44b2182a125622bdedcc5f70fbf45f89764'
 TRUSTED_CLI_BYTES=1229752
 ADAPTER_MODULE=E/'release-bundle-prep/revision-8/adapter/mirror_adapter.py'
-ADAPTER_MODULE_SHA='8d1014eec130856a1cec361b87f1844f3f8411f7f2163e8b525ce202acae4ed5'
+ADAPTER_MODULE_SHA='eeb1d8659f53c40549a5cb6ad62a906a08f6cc77271f33e1f313611a033060a4'
 FROZEN_ADAPTER_SHA='b1e0fa1ac3bafda474cd2712b36eb65d5dea7a1ec1f2270909688da38ba4dc97'
 # The manifest keeps the six revision-5 metadata keys unchanged and adds one metadata key,
 # `tooling`, beside them: the CLI bytes that signed the bundle and the release sources that

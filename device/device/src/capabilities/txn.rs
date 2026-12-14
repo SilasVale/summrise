@@ -8,28 +8,34 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use summrise_core::capabilities::txn::CAPABILITY;
-use summrise_core::txn::{Txn, TxnError, TxnId, TxnState};
-use summrise_core::{Goal, Holder, SessionRef};
-
-use crate::capabilities::terminal::{goal_json, PtyError, PtyRegistry, SessionId};
-use crate::capabilities::Ctx;
-use crate::mcp::{parse, ToolError};
-use crate::txns::{BeginError, TxnRegistry};
-
-/// Whether `tool` is one this capability declares.
-pub fn owns(tool: &str) -> bool {
-    CAPABILITY
-        .tools
-        .iter()
-        .any(|declared| declared.name == tool)
-}
-
-/// Every tool this capability declares, for the registry-alignment test.
+use summrise_core::txn::TxnError;
 #[cfg(test)]
-pub fn names() -> impl Iterator<Item = &'static str> {
-    CAPABILITY.tools.iter().map(|tool| tool.name)
-}
+use summrise_core::txn::{TxnId, TxnState};
+#[cfg(test)]
+use summrise_core::Goal;
+use summrise_core::Holder;
+use summrise_core::SessionRef;
+
+use crate::capabilities::terminal::PtyError;
+#[cfg(test)]
+use crate::capabilities::terminal::{PtyRegistry, SessionId};
+use crate::mcp::ToolError;
+use crate::txns::TxnRegistry;
+
+mod begin;
+mod records;
+mod session;
+mod tool;
+
+use begin::begin;
+#[cfg(test)]
+use begin::AFTER_BEGIN_CHECK;
+use records::{abort, end};
+use session::{goal_now, live_session};
+
+#[cfg(test)]
+pub use tool::names;
+pub use tool::{call, owns};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,216 +56,6 @@ struct CommitArgs {
 struct AbortArgs {
     txn: String,
     reason: Option<String>,
-}
-
-pub fn call(
-    tool: &str,
-    arguments: serde_json::Map<String, Value>,
-    ctx: &Ctx<'_>,
-) -> Result<String, ToolError> {
-    let by = &ctx.holder;
-    match tool {
-        "txn.begin" => begin(ctx.terminal, ctx.txns, by, parse(arguments, tool)?),
-        "txn.commit" => end(
-            ctx.terminal,
-            ctx.txns,
-            by,
-            tool,
-            parse(arguments, tool)?,
-            TxnState::Committed,
-        ),
-        "txn.abort" => abort(ctx.terminal, ctx.txns, by, parse(arguments, tool)?),
-        other => Err(ToolError::Internal(format!(
-            "{other}: the txn capability does not declare this tool"
-        ))),
-    }
-}
-
-fn begin(
-    terminal: &PtyRegistry,
-    txns: &TxnRegistry,
-    by: &Holder,
-    arguments: BeginArgs,
-) -> Result<String, ToolError> {
-    if arguments.goal.is_some() && arguments.session.is_none() {
-        return Err(ToolError::Arguments(
-            "txn.begin: a goal belongs to a session; a device-scope begin has no session goal to \
-             write"
-                .to_owned(),
-        ));
-    }
-    // The purpose is validated before anything is written: a begin that is refused for its text
-    // must not leave a goal behind. `Txn::open` is the one validator; this probe record is dropped.
-    Txn::open(
-        TxnId::new("txn-probe"),
-        &arguments.purpose,
-        by.clone(),
-        None,
-        0,
-        None,
-        None,
-    )
-    .map_err(|error| text_error("txn.begin", error))?;
-
-    let now = crate::http::now_ms();
-    let session = arguments.session.as_deref().map(SessionRef::new);
-    let id = match &session {
-        Some(session) => {
-            let id = live_session(terminal, session)?;
-            // Keep the preflight's refusal order, but reserve nothing here: admission is checked
-            // again under the guard that also obtains the goal and inserts the record.
-            if let Err(error) = txns.check_begin(by, Some(session)) {
-                return Err(begin_refusal(txns, by, Some(session), error));
-            }
-            #[cfg(test)]
-            after_begin_check();
-            Some(id)
-        }
-        None => {
-            if let Err(error) = txns.check_begin(by, None) {
-                return Err(begin_refusal(txns, by, None, error));
-            }
-            None
-        }
-    };
-
-    let txn = txns
-        .begin_with_goal(
-            by.clone(),
-            &arguments.purpose,
-            session.clone(),
-            now,
-            || match (&id, arguments.goal.as_deref()) {
-                (Some(id), Some(text)) => terminal.set_goal(id, Some(text), by, now),
-                (Some(id), None) => crate::txns::registered_goal(terminal, id).ok_or_else(|| {
-                    PtyError::UnknownSession {
-                        id: id.as_str().to_owned(),
-                    }
-                }),
-                (None, _) => Ok(None),
-            },
-        )
-        .map_err(|error| match error {
-            BeginError::Txn(error) => begin_refusal(txns, by, session.as_ref(), error),
-            BeginError::Goal(error) => goal_error("txn.begin", error),
-        })?;
-    Ok(json!({
-        "txn": txn.id().as_str(),
-        "started_at_ms": txn.started_at_ms(),
-        "goal_at_start": txn.goal_at_start().map(goal_json),
-    })
-    .to_string())
-}
-
-// A one-shot scheduling seam at the old check/write boundary; compiled out of shipped code.
-#[cfg(test)]
-thread_local! {
-    static AFTER_BEGIN_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn after_begin_check() {
-    AFTER_BEGIN_CHECK.with(|hook| {
-        let pause = hook.borrow_mut().take();
-        if let Some(pause) = pause {
-            pause();
-        }
-    });
-}
-
-fn end(
-    terminal: &PtyRegistry,
-    txns: &TxnRegistry,
-    by: &Holder,
-    tool: &str,
-    arguments: CommitArgs,
-    state: TxnState,
-) -> Result<String, ToolError> {
-    let id = TxnId::new(&arguments.txn);
-    let txn = working(txns, tool, &id)?;
-    let receipt = txns
-        .end(
-            &id,
-            by,
-            state,
-            None,
-            goal_now(terminal, &txn),
-            crate::http::now_ms(),
-        )
-        .map_err(|error| txn_error(tool, error))?;
-    Ok(receipt.to_json().to_string())
-}
-
-fn abort(
-    terminal: &PtyRegistry,
-    txns: &TxnRegistry,
-    by: &Holder,
-    arguments: AbortArgs,
-) -> Result<String, ToolError> {
-    let tool = "txn.abort";
-    let id = TxnId::new(&arguments.txn);
-    let txn = working(txns, tool, &id)?;
-    let receipt = txns
-        .end(
-            &id,
-            by,
-            TxnState::Aborted,
-            arguments.reason.as_deref(),
-            goal_now(terminal, &txn),
-            crate::http::now_ms(),
-        )
-        .map_err(|error| txn_error(tool, error))?;
-    Ok(receipt.to_json().to_string())
-}
-
-/// The record `txn.commit`/`txn.abort` names, or the typed refusal that says why there is none.
-fn working(txns: &TxnRegistry, tool: &str, id: &TxnId) -> Result<Txn, ToolError> {
-    let Some(txn) = txns.get(id) else {
-        return Err(declined(
-            tool,
-            "txn_unknown",
-            "no transaction with that id is open on this device",
-        ));
-    };
-    if txn.state().is_ended() {
-        return Err(declined(
-            tool,
-            "txn_ended",
-            "that transaction has ended; begin a new one",
-        ));
-    }
-    Ok(txn)
-}
-
-/// The session's goal now, so the receipt can say whether the umbrella changed under the work.
-///
-/// A session that is **gone** (closed after the transaction began) has no goal to read, and that is
-/// not the same fact as "the goal was cleared while the session lived": reporting `null` there
-/// would make a commit-after-close look like a clear. The snapshot the begin took is the honest
-/// answer — the umbrella under which the work ran — so it is returned unchanged when the session
-/// cannot answer.
-fn goal_now(terminal: &PtyRegistry, txn: &Txn) -> Option<Goal> {
-    crate::txns::goal_now(terminal, txn)
-}
-
-/// The live session a `txn.begin {session}` binds to, or the refusal that says it is not live.
-fn live_session(terminal: &PtyRegistry, session: &SessionRef) -> Result<SessionId, ToolError> {
-    let Some(id) = SessionId::parse(session.as_str()) else {
-        return Err(declined(
-            "txn.begin",
-            "unknown_session",
-            "that session id is not one this device mints",
-        ));
-    };
-    if terminal.holder_of(&id).is_none() {
-        return Err(declined(
-            "txn.begin",
-            "unknown_session",
-            "that session is unknown or has been closed",
-        ));
-    }
-    Ok(id)
 }
 
 /// A refusal with the kind the audit and the client both carry.
@@ -998,35 +794,5 @@ mod tests {
                 "the refusal names the fix {fix:?}: {message}"
             );
         }
-    }
-
-    #[test]
-    fn the_router_names_exactly_the_registrys_transaction_tools() {
-        // A source-reading test on purpose: the module kept a second, hand-maintained copy of the
-        // registry's list, and a behavioural assertion cannot see a duplicate that currently agrees
-        // with it. Reading the real file makes a reintroduced copy fail the suite.
-        let source = include_str!("txn.rs");
-        // Built at run time so this guard never plants the token it forbids.
-        let second_copy = ["pub const ", "NAMES"].concat();
-        assert!(
-            !source.contains(second_copy.as_str()),
-            "the registry is the single source of the transaction tool names"
-        );
-
-        let declared: Vec<&str> = summrise_core::capabilities::txn::CAPABILITY
-            .tools
-            .iter()
-            .map(|tool| tool.name)
-            .collect();
-        assert_eq!(
-            names().collect::<Vec<_>>(),
-            declared,
-            "the router reads the registry's list, not a second copy"
-        );
-        for tool in &declared {
-            assert!(owns(tool), "{tool}: the router runs every declared tool");
-        }
-        assert!(!owns("txn"));
-        assert!(!owns("terminal.write"));
     }
 }

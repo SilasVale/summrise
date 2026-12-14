@@ -1,0 +1,1027 @@
+use std::ffi::OsString;
+use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use reqwest::Url;
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+
+use super::*;
+use crate::test_support::TempDir;
+
+/// What the fake console signs into its registration answer when a credential is requested.
+struct CredentialSpec {
+    key: SigningKey,
+    workspace: String,
+    epoch: u64,
+    node: Option<String>,
+    peer_key: Option<String>,
+}
+
+/// What one fake console answers.
+struct FakeState {
+    /// When set, every registration is refused with this console error code.
+    refusal: Option<&'static str>,
+    /// When set, the answer carries a credential signed by this key.
+    credential: Option<CredentialSpec>,
+    /// When set, the answer carries this workspace mesh record.
+    mesh: Option<Value>,
+    /// The next token's counter; the token is its 64-hex form.
+    tokens: AtomicU64,
+    /// Every body the console received, in order.
+    seen: Mutex<Vec<Value>>,
+}
+
+/// An in-process console that verifies the registration proof the way the real one does.
+struct FakeConsole {
+    base_url: String,
+    state: Arc<FakeState>,
+    _handle: tokio::task::JoinHandle<()>,
+}
+
+impl FakeConsole {
+    async fn start(refusal: Option<&'static str>) -> FakeConsole {
+        Self::start_inner(refusal, None, None).await
+    }
+
+    /// A fake console whose answer carries this workspace mesh record.
+    async fn start_with_mesh(mesh: Value) -> FakeConsole {
+        Self::start_inner(None, None, Some(mesh)).await
+    }
+
+    /// A fake console whose answer carries a credential signed by `key`. `node`/`peer_key`
+    /// override the registered id so a mismatch can be tested end to end.
+    async fn start_with_credential(
+        key: SigningKey,
+        workspace: String,
+        epoch: u64,
+        node: Option<String>,
+        peer_key: Option<String>,
+    ) -> FakeConsole {
+        Self::start_inner(
+            None,
+            Some(CredentialSpec {
+                key,
+                workspace,
+                epoch,
+                node,
+                peer_key,
+            }),
+            None,
+        )
+        .await
+    }
+
+    async fn start_inner(
+        refusal: Option<&'static str>,
+        credential: Option<CredentialSpec>,
+        mesh: Option<Value>,
+    ) -> FakeConsole {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback listener");
+        let base_url = format!("http://{}", listener.local_addr().expect("an address"));
+        let state = Arc::new(FakeState {
+            refusal,
+            credential,
+            mesh,
+            tokens: AtomicU64::new(0),
+            seen: Mutex::new(Vec::new()),
+        });
+        let app = Router::new()
+            .route("/devices", post(register))
+            .with_state(Arc::clone(&state));
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        FakeConsole {
+            base_url,
+            state,
+            _handle: handle,
+        }
+    }
+
+    /// Every registration body the console received, in order.
+    fn requests(&self) -> Vec<Value> {
+        self.state.seen.lock().expect("the body list").clone()
+    }
+
+    /// The token the `index`-th successful registration issued (zero-based).
+    fn token(&self, index: u64) -> String {
+        format!("{:064x}", index + 1)
+    }
+}
+
+async fn register(State(state): State<Arc<FakeState>>, Json(body): Json<Value>) -> Response {
+    state.seen.lock().expect("the body list").push(body.clone());
+    if let Some(refusal) = state.refusal {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": refusal }))).into_response();
+    }
+
+    let Some(id) = body.get("id").and_then(Value::as_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_id" })),
+        )
+            .into_response();
+    };
+    let Some(public_key) = body.get("public_key").and_then(Value::as_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_public_key" })),
+        )
+            .into_response();
+    };
+    let Some(code) = body.get("code").and_then(Value::as_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing_code" })),
+        )
+            .into_response();
+    };
+    let Some(ts_ms) = body.get("ts_ms").and_then(Value::as_u64) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing_ts" })),
+        )
+            .into_response();
+    };
+    let Some(signature) = body.get("signature").and_then(Value::as_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing_signature" })),
+        )
+            .into_response();
+    };
+
+    let Ok(id_bytes) = summrise_mesh::keys::hex_decode(id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_id" })),
+        )
+            .into_response();
+    };
+    let Ok(key_bytes) = summrise_mesh::keys::hex_decode(public_key) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_public_key" })),
+        )
+            .into_response();
+    };
+    let (Ok(id_bytes), Ok(key_bytes)) = (
+        <[u8; 32]>::try_from(id_bytes),
+        <[u8; 32]>::try_from(key_bytes),
+    ) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_key" })),
+        )
+            .into_response();
+    };
+    if id_bytes != key_bytes {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "id_mismatch" })),
+        )
+            .into_response();
+    }
+    let Ok(key) = VerifyingKey::from_bytes(&key_bytes) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_public_key" })),
+        )
+            .into_response();
+    };
+    let Ok(signature) = summrise_mesh::keys::hex_decode(signature)
+        .and_then(|bytes| <[u8; 64]>::try_from(bytes).map_err(|_| summrise_mesh::KeyError::BadHex))
+    else {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "bad_signature" })),
+        )
+            .into_response();
+    };
+    let message = format!("register\n{id}\n{code}\n{ts_ms}");
+    if key
+        .verify_strict(message.as_bytes(), &Signature::from_bytes(&signature))
+        .is_err()
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "bad_signature" })),
+        )
+            .into_response();
+    }
+
+    let token = format!("{:064x}", state.tokens.fetch_add(1, Ordering::SeqCst) + 1);
+    let credential = state.credential.as_ref().map(|spec| {
+        let node = spec.node.as_deref().unwrap_or(id);
+        let peer_key = spec.peer_key.as_deref().unwrap_or(id);
+        // A struct literal, not `new`: the two-name divergence is the attack being tested,
+        // and the device's reader must refuse it rather than the fixture refusing to send.
+        let body = summrise_protocol::enrollment::EnrollmentV1 {
+            v: 1,
+            workspace: spec.workspace.clone(),
+            node: node.to_owned(),
+            peer_key: peer_key.to_owned(),
+            grant_epoch: spec.epoch,
+            issued_at_ms: 0,
+        };
+        let signature = summrise_mesh::keys::hex_encode(
+            &spec
+                .key
+                .sign(body.canonical_message().as_bytes())
+                .to_bytes(),
+        );
+        json!({ "enrollment": body, "signature": signature })
+    });
+    let mut answer = json!({
+            "id": id,
+            "public_key": public_key,
+            "registered_at_ms": 0,
+            "last_seen_ms": 0,
+            "token": token,
+    });
+    if let Some(credential) = credential {
+        answer["enrollment"] = credential;
+    }
+    if let Some(mesh) = &state.mesh {
+        answer["mesh"] = mesh.clone();
+    }
+    (StatusCode::OK, Json(answer)).into_response()
+}
+
+#[cfg(unix)]
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .expect("the file exists")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[tokio::test]
+async fn a_valid_enrolment_writes_the_token_and_the_console_link_owner_only() {
+    let console = FakeConsole::start(None).await;
+    let dir = TempDir::new("enroll-valid");
+    let data = dir.join("data");
+    let invocation = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "a".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+
+    let enrollment = enroll(&invocation)
+        .await
+        .expect("a valid registration response enrols the device");
+
+    assert_eq!(enrollment.id.len(), 64, "the id is the public key in hex");
+    assert_eq!(
+        enrollment.token,
+        console.token(0),
+        "the mode returns the token the console issued"
+    );
+
+    let token_path = data.join("console-token.json");
+    let token: Value = serde_json::from_slice(
+        &fs::read(&token_path).expect("the registration response is written"),
+    )
+    .expect("the token file is JSON");
+    assert_eq!(token["id"], enrollment.id);
+    assert_eq!(token["token"], enrollment.token);
+
+    let link_path = data.join("console.json");
+    let link: Value =
+        serde_json::from_slice(&fs::read(&link_path).expect("the console link is written"))
+            .expect("the console link is JSON");
+    assert_eq!(link["url"], console.base_url);
+    assert_eq!(
+        link["token_file"].as_str(),
+        Some(token_path.to_str().expect("a UTF-8 path")),
+        "the link names the token file this run wrote"
+    );
+
+    assert!(
+        data.join("identity.key").is_file(),
+        "the identity is minted beside the files it named"
+    );
+    let requests = console.requests();
+    assert_eq!(requests.len(), 1, "one registration was sent");
+    assert_eq!(requests[0]["id"], enrollment.id);
+    assert_eq!(requests[0]["code"], invocation.code);
+    #[cfg(unix)]
+    {
+        assert_eq!(mode(&token_path), 0o600, "the token is owner-only");
+        assert_eq!(mode(&link_path), 0o600, "the console link is owner-only");
+    }
+}
+
+#[tokio::test]
+async fn a_second_enrolment_is_refused_without_force_and_replaces_with_it() {
+    let console = FakeConsole::start(None).await;
+    let dir = TempDir::new("enroll-conflict");
+    let data = dir.join("data");
+    let first = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "a".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+    let first = enroll(&first).await.expect("the first code enrols");
+    let token_path = data.join("console-token.json");
+    let before = fs::read(&token_path).expect("the first response is on disk");
+
+    let second = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "b".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+    let error = enroll(&second)
+        .await
+        .expect_err("a second enrolment replaces a working token");
+    assert!(
+        matches!(error, EnrollError::TokenConflict { .. }),
+        "the refusal is typed, not a string: {error}"
+    );
+    assert_eq!(error.exit_code(), 1, "a token-file conflict is a refusal");
+    assert_eq!(
+        fs::read(&token_path).expect("the first response is still there"),
+        before,
+        "the refused run leaves the token alone"
+    );
+    assert_eq!(
+        console.requests().len(),
+        1,
+        "the refused run does not contact the console, so it spends no code"
+    );
+
+    let forced = EnrollInvocation {
+        force: true,
+        ..second
+    };
+    let replaced = enroll(&forced)
+        .await
+        .expect("--force replaces the token file");
+    assert_eq!(
+        console.requests().len(),
+        2,
+        "the forced run is the one that reaches the console"
+    );
+    assert_ne!(
+        replaced.token, first.token,
+        "a new registration rotates the token"
+    );
+    let token: Value =
+        serde_json::from_slice(&fs::read(&token_path).expect("the replaced response is on disk"))
+            .expect("the token file is JSON");
+    assert_eq!(token["token"], replaced.token);
+}
+
+#[tokio::test]
+async fn a_spent_code_is_a_typed_refusal_that_writes_nothing() {
+    let console = FakeConsole::start(Some("unknown_code")).await;
+    let dir = TempDir::new("enroll-spent");
+    let data = dir.join("data");
+    let invocation = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "c".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+
+    let error = enroll(&invocation)
+        .await
+        .expect_err("a spent code cannot enrol");
+    assert!(
+        matches!(
+            error,
+            EnrollError::Refused {
+                status: 403,
+                reason: ConsoleRefusal::SpentCode,
+                ..
+            }
+        ),
+        "the refusal is the console's own answer: {error}"
+    );
+    assert_eq!(error.exit_code(), 1, "a spent code is a refusal");
+    assert!(
+        !data.join("console-token.json").exists(),
+        "a refused registration writes no token"
+    );
+    assert!(
+        !data.join("console.json").exists(),
+        "a refused registration arms no console link"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_signature_is_a_typed_refusal_that_writes_nothing() {
+    let console = FakeConsole::start(Some("bad_signature")).await;
+    let dir = TempDir::new("enroll-bad-signature");
+    let data = dir.join("data");
+    let invocation = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "d".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+
+    let error = enroll(&invocation)
+        .await
+        .expect_err("the console's signature check is the one that decides");
+    assert!(
+        matches!(
+            error,
+            EnrollError::Refused {
+                status: 403,
+                reason: ConsoleRefusal::BadSignature,
+                ..
+            }
+        ),
+        "the refusal names the console's reason: {error}"
+    );
+    assert_eq!(error.exit_code(), 1);
+    assert!(!data.join("console-token.json").exists());
+    assert!(!data.join("console.json").exists());
+}
+
+#[test]
+fn a_bad_console_url_is_a_usage_error() {
+    let dir = TempDir::new("enroll-bad-url");
+    let data = dir.join("data");
+    for url in [
+        "not-a-url",
+        "ftp://console.example.test",
+        "http://",
+        "http://console.example.test/?query=1",
+        "http://console.example.test/#fragment",
+    ] {
+        let args = vec![
+            OsString::from(url),
+            OsString::from("code"),
+            OsString::from("--data"),
+            data.clone().into_os_string(),
+        ];
+        let error =
+            parse_enroll_args(&args).expect_err("a URL that is not a console base cannot enrol");
+        assert!(matches!(error, EnrollError::BadUrl(_)), "{url}: {error}");
+        assert_eq!(error.exit_code(), 2, "{url}: a bad URL is usage");
+    }
+}
+
+#[test]
+fn the_console_url_is_https_unless_loopback_and_carries_no_userinfo() {
+    for url in [
+        "https://console.example.test",
+        "https://console.example.test/console",
+        "http://127.0.0.1:18082",
+        "http://[::1]:18082",
+        "http://localhost:18082",
+    ] {
+        assert_eq!(
+            parse_console_url(url, false)
+                .ok()
+                .map(|parsed| parsed.to_string()),
+            Url::parse(url).ok().map(|parsed| parsed.to_string()),
+            "{url} is an allowed console base"
+        );
+    }
+
+    for url in [
+        // The long-lived channel token comes back over this URL: plain http to a remote host
+        // would put the one-time code and the token on the wire in cleartext (review I1).
+        "http://console.example.test",
+        "http://203.0.113.10:18082",
+        // The base is persisted in console.json and printed, so credentials in it leak twice.
+        "https://user:pass@console.example.test",
+        "https://user@console.example.test",
+    ] {
+        let error = parse_console_url(url, false).expect_err("this console base is refused");
+        assert!(
+            matches!(error, EnrollError::BadUrl(_)),
+            "{url}: the refusal is a usage error: {error}"
+        );
+        assert_eq!(error.exit_code(), 2, "{url}: a bad URL is usage");
+        assert!(
+            error.to_string().contains("https"),
+            "{url}: the refusal names the transport rule: {error}"
+        );
+    }
+}
+
+/// A console that answers `POST /devices` with a redirect to a *different* origin. A redirect is
+/// a status this mode reports, not a second host it follows with the one-time code.
+async fn redirect(State(target): State<String>) -> Redirect {
+    Redirect::temporary(&target)
+}
+
+#[tokio::test]
+async fn a_redirect_to_another_origin_is_not_followed() {
+    use tokio::io::AsyncWriteExt;
+
+    // The other origin counts connections. It must see none.
+    let other = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback listener");
+    let other_address = other.local_addr().expect("an address");
+    let hits = Arc::new(AtomicU64::new(0));
+    let hits_in_task = Arc::clone(&hits);
+    let other_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = other.accept().await {
+            hits_in_task.fetch_add(1, Ordering::SeqCst);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await;
+        }
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback listener");
+    let base_url = format!("http://{}", listener.local_addr().expect("an address"));
+    let app = Router::new()
+        .route("/devices", post(redirect))
+        .with_state(format!("http://{other_address}/devices"));
+    let console_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new("enroll-redirect");
+    let data = dir.join("data");
+    let invocation = EnrollInvocation {
+        console_url: base_url,
+        code: "9".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+    let error = enroll(&invocation)
+        .await
+        .expect_err("a redirect is a status to report, not a target to follow");
+    assert!(
+        matches!(error, EnrollError::Status { status: 307, .. }),
+        "the redirect itself is the answer: {error}"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "the one-time code never reached the redirect's other origin"
+    );
+    assert!(!data.join("console-token.json").exists());
+    assert!(!data.join("console.json").exists());
+
+    console_task.abort();
+    other_task.abort();
+}
+
+#[tokio::test]
+async fn an_absent_console_is_a_refusal_that_writes_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback listener");
+    let port = listener.local_addr().expect("an address").port();
+    drop(listener);
+
+    let dir = TempDir::new("enroll-absent");
+    let data = dir.join("data");
+    let invocation = EnrollInvocation {
+        console_url: format!("http://127.0.0.1:{port}"),
+        code: "e".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+
+    let error = enroll(&invocation)
+        .await
+        .expect_err("nothing answers on the closed port");
+    assert!(
+        matches!(error, EnrollError::Console { .. }),
+        "the refusal is a transport failure, not a registration answer: {error}"
+    );
+    assert_eq!(error.exit_code(), 1);
+    assert!(!data.join("console-token.json").exists());
+    assert!(!data.join("console.json").exists());
+}
+
+#[tokio::test]
+async fn the_mesh_fields_in_console_json_survive_the_merge() {
+    let console = FakeConsole::start(None).await;
+    let dir = TempDir::new("enroll-mesh");
+    let data = dir.join("data");
+    fs::create_dir_all(&data).expect("the data directory is creatable");
+    let link_path = data.join("console.json");
+    fs::write(
+        &link_path,
+        serde_json::to_vec(&json!({
+            "url": "http://old.example.test",
+            "token_file": "/old/console-token.json",
+            "mesh_broker": "http://127.0.0.1:8080",
+            "mesh_relay": "127.0.0.1:9000",
+            "mesh_stun": "203.0.113.10:3478",
+        }))
+        .expect("the fixture link is JSON"),
+    )
+    .expect("the fixture link is writable");
+
+    let invocation = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "f".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+    enroll(&invocation).await.expect("the registration enrols");
+
+    let link: Value =
+        serde_json::from_slice(&fs::read(&link_path).expect("the merged console link is on disk"))
+            .expect("the merged console link is JSON");
+    assert_eq!(
+        link["url"], console.base_url,
+        "the console URL is replaced with this run's"
+    );
+    assert_eq!(
+        link["token_file"].as_str(),
+        Some(
+            data.join("console-token.json")
+                .to_str()
+                .expect("a UTF-8 path")
+        ),
+        "the token path is this run's"
+    );
+    assert_eq!(
+        link["mesh_broker"], "http://127.0.0.1:8080",
+        "the mesh broker survives the console merge"
+    );
+    assert_eq!(
+        link["mesh_relay"], "127.0.0.1:9000",
+        "the mesh relay survives the console merge"
+    );
+    assert_eq!(
+        link["mesh_stun"], "203.0.113.10:3478",
+        "the mesh STUN reflector survives the console merge"
+    );
+}
+
+/// Enroll once against `console`, optionally after pre-writing a console link, and return
+/// the merged link the device left on disk.
+async fn enroll_and_read_link(console: &FakeConsole, tag: &str, existing: Option<Value>) -> Value {
+    let dir = TempDir::new(tag);
+    let data = dir.join("data");
+    fs::create_dir_all(&data).expect("the data directory is creatable");
+    if let Some(existing) = existing {
+        fs::write(
+            data.join("console.json"),
+            serde_json::to_vec(&existing).expect("the fixture link is JSON"),
+        )
+        .expect("the fixture link is writable");
+    }
+    let invocation = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "a".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+    enroll(&invocation).await.expect("the registration enrols");
+    serde_json::from_slice(&fs::read(data.join("console.json")).expect("the link is on disk"))
+        .expect("the merged link is JSON")
+}
+
+/// The delivered record replaces the three mesh keys as one: a broker, its pin and the
+/// rotation pin. The file keeps the owner-only write the token uses.
+#[tokio::test]
+async fn a_mesh_delivery_writes_the_three_keys_owner_only() {
+    let primary = summrise_mesh::Identity::generate().public_hex();
+    let next = summrise_mesh::Identity::generate().public_hex();
+    let console = FakeConsole::start_with_mesh(json!({
+        "broker": "https://broker.example.test:8443",
+        "pins": [primary.clone(), next.clone()],
+    }))
+    .await;
+    let dir = TempDir::new("enroll-mesh-delivery");
+    let data = dir.join("data");
+    fs::create_dir_all(&data).expect("the data directory is creatable");
+    let invocation = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "b".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+    enroll(&invocation).await.expect("the registration enrols");
+
+    let link_path = data.join("console.json");
+    let link: Value =
+        serde_json::from_slice(&fs::read(&link_path).expect("the link")).expect("JSON");
+    assert_eq!(link["mesh_broker"], "https://broker.example.test:8443");
+    assert_eq!(link["mesh_broker_pin"], primary);
+    assert_eq!(link["mesh_broker_pin_next"], next);
+    #[cfg(unix)]
+    assert_eq!(
+        mode(&link_path),
+        0o600,
+        "the delivered pin is a private fact"
+    );
+}
+
+/// A registration answer without the member preserves what the file already had: an older
+/// console must not erase a pin an operator put there.
+#[tokio::test]
+async fn an_absent_mesh_delivery_leaves_the_existing_pin_untouched() {
+    let pin = summrise_mesh::Identity::generate().public_hex();
+    let console = FakeConsole::start(None).await;
+    let link = enroll_and_read_link(
+        &console,
+        "enroll-mesh-absent",
+        Some(json!({
+            "url": "http://old.example.test",
+            "token_file": "/old/console-token.json",
+            "mesh_broker": "https://old.example.test:8443",
+            "mesh_broker_pin": pin.clone(),
+        })),
+    )
+    .await;
+    assert_eq!(
+        link["mesh_broker"], "https://old.example.test:8443",
+        "an absent delivery preserves the broker"
+    );
+    assert_eq!(link["mesh_broker_pin"], pin, "and the pin");
+    assert!(link.get("mesh_broker_pin_next").is_none());
+}
+
+/// A delivered record with no pins removes the stale ones: a leftover pin beside a
+/// plaintext broker would make the app refuse to start.
+#[tokio::test]
+async fn a_delivery_with_no_pins_clears_a_stale_pin() {
+    let stale = summrise_mesh::Identity::generate().public_hex();
+    let console = FakeConsole::start_with_mesh(json!({
+        "broker": "http://127.0.0.1:8080",
+        "pins": [],
+    }))
+    .await;
+    let link = enroll_and_read_link(
+        &console,
+        "enroll-mesh-clear",
+        Some(json!({
+            "mesh_broker_pin": stale.clone(),
+            "mesh_broker_pin_next": stale.clone(),
+        })),
+    )
+    .await;
+    assert_eq!(link["mesh_broker"], "http://127.0.0.1:8080");
+    assert!(
+        link.get("mesh_broker_pin").is_none(),
+        "the stale primary pin is removed: {link}"
+    );
+    assert!(
+        link.get("mesh_broker_pin_next").is_none(),
+        "the stale rotation pin is removed: {link}"
+    );
+}
+
+/// The runtime refuses a plaintext channel to another machine unless the file says so, and the
+/// flag the operator gave enrollment is what must carry over — a second decision in the file
+/// would be one the operator cannot see.
+#[tokio::test]
+async fn an_enrollment_over_plaintext_records_the_allowance() {
+    let console = FakeConsole::start(None).await;
+    let dir = TempDir::new("enroll-plaintext");
+    let data = dir.join("data");
+
+    let invocation = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "e".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: true,
+    };
+    enroll(&invocation).await.expect("the registration enrols");
+    let link: Value =
+        serde_json::from_slice(&fs::read(data.join("console.json")).expect("the link is on disk"))
+            .expect("the link is JSON");
+    assert_eq!(link["allow_plaintext"], json!(true), "{link}");
+
+    // Without the flag the field is absent: a file written by an https enrollment must not
+    // grant a plaintext channel it never needed.
+    let second = TempDir::new("enroll-plaintext-off");
+    let data = second.join("data");
+    let invocation = EnrollInvocation {
+        console_url: console.base_url.clone(),
+        code: "d".repeat(64),
+        data: data.clone(),
+        force: false,
+        allow_plaintext: false,
+    };
+    enroll(&invocation)
+        .await
+        .expect("the second registration enrols");
+    let link: Value =
+        serde_json::from_slice(&fs::read(data.join("console.json")).expect("the link is on disk"))
+            .expect("the link is JSON");
+    assert!(
+        link.get("allow_plaintext").is_none(),
+        "no flag, no allowance in the file: {link}"
+    );
+}
+
+#[test]
+fn the_data_directory_defaults_to_install_data() {
+    let dir = TempDir::new("enroll-default-data");
+    let install = dir.join("install");
+    let args = vec![
+        OsString::from("http://127.0.0.1:18082"),
+        OsString::from("code"),
+        OsString::from("--install"),
+        install.clone().into_os_string(),
+    ];
+
+    let invocation = parse_enroll_args(&args).expect("install and the two positionals parse");
+    assert_eq!(
+        invocation.data,
+        install.join("data"),
+        "the launcher's default is <install>/data"
+    );
+}
+
+#[test]
+fn a_missing_code_is_a_usage_error() {
+    let dir = TempDir::new("enroll-missing-code");
+    let data = dir.join("data");
+    let args = vec![
+        OsString::from("http://127.0.0.1:18082"),
+        OsString::from("--data"),
+        data.into_os_string(),
+    ];
+
+    let error = parse_enroll_args(&args).expect_err("a code is required");
+    assert!(matches!(error, EnrollError::Usage));
+    assert_eq!(error.exit_code(), 2);
+}
+
+#[test]
+fn plaintext_http_is_accepted_only_with_the_flag() {
+    let strict = parse_console_url("http://console.example.test:19000", false)
+        .expect_err("plain http is refused by default");
+    assert!(matches!(strict, EnrollError::BadUrl(_)), "{strict:?}");
+    let allowed = parse_console_url("http://console.example.test:19000", true)
+        .expect("the operator can name a trusted tunnel");
+    assert_eq!(allowed.scheme(), "http");
+    assert_eq!(allowed.host_str(), Some("console.example.test"));
+}
+
+#[test]
+fn the_plaintext_flag_widens_the_scheme_and_nothing_else() {
+    assert!(parse_console_url("http://user:pass@host:19000", true).is_err());
+    assert!(parse_console_url("http://host:19000/?next=x", true).is_err());
+    assert!(parse_console_url("http://host:19000/#frag", true).is_err());
+    assert!(parse_console_url("ftp://host:19000", true).is_err());
+    assert!(parse_console_url("host:19000", true).is_err());
+}
+
+// ---- P3-2: verify the credential before writing it, and persist it additively ----
+
+fn console_key() -> SigningKey {
+    SigningKey::from_bytes(&[0x53; 32])
+}
+
+fn invocation(console_url: &str, data: &std::path::Path) -> EnrollInvocation {
+    EnrollInvocation {
+        console_url: console_url.to_owned(),
+        code: "e".repeat(64),
+        data: data.to_owned(),
+        force: false,
+        allow_plaintext: false,
+    }
+}
+
+#[tokio::test]
+async fn enrollment_persists_a_verified_credential() {
+    let key = console_key();
+    let console =
+        FakeConsole::start_with_credential(key.clone(), "ab".repeat(16), 3, None, None).await;
+    let dir = TempDir::new("enroll-credential-ok");
+    let data = dir.join("data");
+
+    enroll_with_key(
+        &invocation(&console.base_url, &data),
+        Some(key.verifying_key()),
+    )
+    .await
+    .expect("a verified credential enrols the device");
+
+    let token_path = data.join("console-token.json");
+    let stored: Value = serde_json::from_slice(
+        &fs::read(&token_path).expect("the registration response is written"),
+    )
+    .expect("the token file is JSON");
+    let envelope: summrise_protocol::enrollment::EnrollmentEnvelope =
+        serde_json::from_value(stored["enrollment"].clone())
+            .expect("the credential is stored beside the token");
+    assert_eq!(envelope.enrollment.workspace, "ab".repeat(16));
+    assert_eq!(envelope.enrollment.node, envelope.enrollment.peer_key);
+    assert_eq!(envelope.enrollment.grant_epoch, 3);
+    assert_eq!(stored["token"], console.token(0));
+    #[cfg(unix)]
+    assert_eq!(
+        mode(&token_path),
+        0o600,
+        "the additive file stays owner-only"
+    );
+}
+
+#[tokio::test]
+async fn a_credential_for_another_node_or_key_is_refused_before_writing() {
+    let key = console_key();
+    let other = "cd".repeat(32);
+    // The node and the peer key are two names for one identity; either divergence is refused
+    // with a typed code before a single byte is written.
+    for (node, peer_key) in [(Some(other.clone()), None), (None, Some(other.clone()))] {
+        let console =
+            FakeConsole::start_with_credential(key.clone(), "ab".repeat(16), 1, node, peer_key)
+                .await;
+        let dir = TempDir::new("enroll-credential-mismatch");
+        let data = dir.join("data");
+
+        let error = enroll_with_key(
+            &invocation(&console.base_url, &data),
+            Some(key.verifying_key()),
+        )
+        .await
+        .expect_err("a credential for another identity is refused");
+        assert!(
+            matches!(
+                error,
+                EnrollError::Credential(
+                    summrise_protocol::enrollment::EnrollmentError::NodeMismatch
+                        | summrise_protocol::enrollment::EnrollmentError::KeyMismatch
+                )
+            ),
+            "the refusal is typed: {error}"
+        );
+        assert_eq!(error.exit_code(), 1);
+        assert!(!data.join("console-token.json").exists());
+        assert!(!data.join("console.json").exists());
+    }
+}
+
+#[tokio::test]
+async fn a_bad_signature_is_refused_before_writing() {
+    let wrong = SigningKey::from_bytes(&[0x99; 32]);
+    let key = console_key();
+    let console = FakeConsole::start_with_credential(wrong, "ab".repeat(16), 1, None, None).await;
+    let dir = TempDir::new("enroll-credential-bad-sig");
+    let data = dir.join("data");
+
+    let error = enroll_with_key(
+        &invocation(&console.base_url, &data),
+        Some(key.verifying_key()),
+    )
+    .await
+    .expect_err("the console key the device pins does not verify this signature");
+    assert!(
+        matches!(
+            error,
+            EnrollError::Credential(summrise_protocol::enrollment::EnrollmentError::BadSignature)
+        ),
+        "the refusal is typed: {error}"
+    );
+    assert!(!data.join("console-token.json").exists());
+    assert!(
+        !error.to_string().contains("token"),
+        "the refusal carries no credential material: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_registration_still_enrolls_with_the_flag_off() {
+    let console = FakeConsole::start(None).await;
+    let dir = TempDir::new("enroll-credential-legacy");
+    let data = dir.join("data");
+
+    // Even a build that pins no console key can enroll a legacy answer: there is no credential
+    // to verify. The flag-off path is byte-for-byte today's path.
+    enroll_with_key(&invocation(&console.base_url, &data), None)
+        .await
+        .expect("a registration without a credential still enrols");
+    let stored: Value = serde_json::from_slice(
+        &fs::read(data.join("console-token.json")).expect("the token file is written"),
+    )
+    .expect("the token file is JSON");
+    assert!(stored.get("enrollment").is_none(), "no credential member");
+}

@@ -21,6 +21,15 @@
 // shell history, never a log line. The assertion is a short-lived credential and
 // is never worth writing to disk: re-mint it instead.
 
+import {
+  canonicalJson as canonicalJsonWasm,
+  holderProofMessage as holderProofMessageWasm,
+  principalAcceptAssertion,
+  principalAssertionMessage as principalAssertionMessageWasm,
+  principalAssertionStale,
+  principalCredentialGate,
+} from "./logic";
+
 /// The one header a page request carries its principal credential in.
 export const PRINCIPAL_CREDENTIAL_HEADER = "x-summrise-principal-credential";
 
@@ -54,6 +63,16 @@ export type AssertionClaims = {
 /// An assertion and the workspace root's signature over its canonical message.
 export type AssertionEnvelope = { assertion: AssertionClaims; signature: string };
 
+/// The epoch subkey certificate a mint response may report: the root-signed statement that
+/// one epoch's subkey may sign. Public material only - epoch, subkey public key, issue time
+/// and the root's signature; the subkey's private half never leaves the control role.
+export type SubkeyCertificate = {
+  epoch: number;
+  public_key: string;
+  issued_at_ms: number;
+  signature: string;
+};
+
 /// The holder's proof that it holds the key the assertion names, bound to one request.
 export type HolderProof = {
   v: number;
@@ -68,7 +87,13 @@ export type HolderProof = {
 export type ProofEnvelope = { proof: HolderProof; signature: string };
 
 /// Both halves a caller presents: the assertion it was given and the proof it made.
-export type PrincipalCredential = { assertion: AssertionEnvelope; proof: ProofEnvelope };
+export type PrincipalCredential = {
+  assertion: AssertionEnvelope;
+  proof: ProofEnvelope;
+  /// The certificate that chains the assertion's signature to the root, when the mint
+  /// reported one. Absent is the root-signed path, exactly the old credential.
+  subkey?: SubkeyCertificate;
+};
 
 /// Why the page has no usable holder, or no usable assertion. Closed and fieldless:
 /// the page shows one code and one sentence, never key material.
@@ -98,6 +123,8 @@ export type HolderKeyState = { kind: "absent" } | HolderKey | HolderRefusal;
 export type PrincipalState = {
   holder: HolderKeyState;
   assertion: { present: boolean; expiresAtMs: number | null };
+  /// The epoch subkey certificate the held assertion was minted with, or null.
+  subkey: SubkeyCertificate | null;
 };
 
 /// The outcome of asking for a credential for one request.
@@ -114,6 +141,8 @@ export type CredentialOutcome =
 let holder: HolderKeyState = { kind: "absent" };
 let assertion: AssertionEnvelope | null = null;
 let assertionHash: string | null = null;
+/// The certificate the mint reported beside the held assertion, if any. Never persisted.
+let subkey: SubkeyCertificate | null = null;
 /// The page door's id: 16 random bytes, made once per page load and never stored.
 let pageId: string | null = null;
 /// The generation counter: a key generation that finishes after `forget` is discarded.
@@ -164,14 +193,15 @@ export function principalState(): PrincipalState {
     assertion: {
       present: assertion !== null,
       expiresAtMs: assertion?.assertion.expires_at_ms ?? null
-    }
+    },
+    subkey
   };
 }
 
 /// Whether the held assertion is close enough to expiry to be re-minted first.
 export function assertionStale(now = Date.now()): boolean {
-  const expires = assertion?.assertion.expires_at_ms;
-  return expires !== undefined && now >= expires - ASSERTION_REFRESH_SKEW_MS;
+  // The window arithmetic is the wasm's; only the held expiry crosses.
+  return principalAssertionStale(assertion?.assertion.expires_at_ms ?? null, now, ASSERTION_REFRESH_SKEW_MS);
 }
 
 /// Wipe the holder key, the assertion and the page id.
@@ -184,6 +214,7 @@ export function forgetPrincipal(): void {
   holder = { kind: "absent" };
   assertion = null;
   assertionHash = null;
+  subkey = null;
   pageId = null;
   pendingHolder = null;
 }
@@ -247,53 +278,28 @@ export async function rotateHolder(): Promise<HolderKeyState> {
 
 /// The exact bytes the workspace root signs for an assertion (Rust
 /// `PrincipalAssertion::canonical_message`): one field per line, no trailing newline.
+///
+/// The join is decided in Rust (`device/console-logic`, through the `logic.ts` seam); this
+/// shell keeps only the typed claims it was handed.
 export function principalAssertionMessage(claims: AssertionClaims): string {
-  return [
-    "principal-assertion",
-    String(claims.v),
-    claims.workspace,
-    claims.principal,
-    claims.role,
-    (claims.services ?? []).join(","),
-    String(claims.grant_epoch),
-    String(claims.issued_at_ms),
-    String(claims.expires_at_ms),
-    claims.audience,
-    claims.policy,
-    claims.holder,
-    String(claims.allow_destructive),
-    claims.nonce
-  ].join("\n");
+  return principalAssertionMessageWasm(claims);
 }
 
 /// The exact bytes the holder key signs for a proof (Rust
 /// `HolderProof::canonical_message`).
 export function holderProofMessage(proof: HolderProof): string {
-  return [
-    "holder-proof",
-    String(proof.v),
-    proof.assertion_hash,
-    proof.nonce,
-    String(proof.issued_at_ms),
-    proof.target,
-    proof.request_hash
-  ].join("\n");
+  return holderProofMessageWasm(proof);
 }
 
 /// The canonical JSON both ends of a holder proof hash.
 ///
 /// Object keys sort, arrays keep their order, no whitespace is written, and scalars
 /// use `JSON.stringify`'s spelling. It mirrors the Rust `canonical_json`; the two
-/// must agree or every proof fails verification.
+/// must agree or every proof fails verification. The sorting/spelling decision is
+/// Rust's; this shell forwards the value as JSON text (its domain is JSON values —
+/// `credentialFor` hashes a body `JSON.parse` produced).
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const object = value as Record<string, unknown>;
-  const members = Object.keys(object)
-    .filter((key) => object[key] !== undefined)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`);
-  return `{${members.join(",")}}`;
+  return canonicalJsonWasm(value);
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -321,19 +327,25 @@ function pageTarget(): string {
 ///
 /// The console signs the holder key the mint request named; if that is not this
 /// page's key the assertion can never be proven, so it is refused instead of kept.
-export async function acceptAssertion(envelope: AssertionEnvelope): Promise<HolderRefusal | null> {
-  const key = holder;
-  if (key.kind !== "ready") {
-    return refuse("holder_mismatch", "the page has no holder key to match the assertion against");
-  }
-  if (envelope.assertion?.holder !== key.publicHex) {
-    return refuse("holder_mismatch", "the assertion names a different holder key");
-  }
-  if (Date.now() >= envelope.assertion.expires_at_ms) {
-    return refuse("assertion_expired", "the console answered with an assertion that has expired");
+export async function acceptAssertion(
+  envelope: AssertionEnvelope,
+  certificate: SubkeyCertificate | null = null
+): Promise<HolderRefusal | null> {
+  // The chain (ready holder, named holder, unexpired window) is the wasm's decision.
+  const decision = principalAcceptAssertion(
+    holder.kind === "ready",
+    holder.kind === "ready" ? holder.publicHex : "",
+    envelope.assertion?.holder ?? null,
+    envelope.assertion?.expires_at_ms ?? null,
+    Date.now()
+  );
+  if (decision.kind === "refused") {
+    // The wasm's codes are exactly HolderRefusalCode's closed set.
+    return { kind: "refused", code: decision.code as HolderRefusalCode, reason: decision.reason };
   }
   assertion = envelope;
   assertionHash = await assertionHashHex(envelope);
+  subkey = certificate;
   return null;
 }
 
@@ -346,15 +358,26 @@ export async function credentialFor(request: {
   path: string;
   body?: unknown;
 }): Promise<CredentialOutcome> {
-  if (holder.kind === "refused") return holder;
-  if (holder.kind === "absent") return { kind: "none" };
-  if (assertion === null || assertionHash === null) {
-    return refuse("no_assertion", "the page has a holder key but no assertion to present");
+  // The state gate is the wasm's decision; the shell still owns the state writes it asks for.
+  const gate = principalCredentialGate(
+    holder.kind,
+    assertion !== null && assertionHash !== null,
+    assertion?.assertion.expires_at_ms ?? null,
+    Date.now()
+  );
+  if (gate.kind === "holder_refused") return holder as HolderRefusal;
+  if (gate.kind === "none") return { kind: "none" };
+  if (gate.kind === "refused") {
+    if (gate.clear) {
+      assertion = null;
+      assertionHash = null;
+    }
+    return refuse(gate.code as HolderRefusalCode, gate.reason);
   }
-  if (Date.now() >= assertion.assertion.expires_at_ms) {
-    assertion = null;
-    assertionHash = null;
-    return refuse("assertion_expired", "the assertion expired; the page must ask for another");
+  // `proceed` is only answered for a ready holder with a present, unexpired assertion. This
+  // guard restates that for the type system; the old code's own checks already returned here.
+  if (holder.kind !== "ready" || assertion === null || assertionHash === null) {
+    return refuse("no_assertion", "the page has a holder key but no assertion to present");
   }
   const proof: HolderProof = {
     v: 1,
@@ -380,7 +403,11 @@ export async function credentialFor(request: {
     );
     return {
       kind: "credential",
-      credential: { assertion, proof: { proof, signature: hex(new Uint8Array(signature)) } }
+      credential: {
+        assertion,
+        proof: { proof, signature: hex(new Uint8Array(signature)) },
+        ...(subkey === null ? {} : { subkey })
+      }
     };
   } catch {
     return refuse("ed25519_unavailable", "the holder key could not sign the proof");

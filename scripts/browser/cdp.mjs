@@ -10,6 +10,14 @@ import { MissingBrowser, browserProfileRoot, browserSharedMemoryArgs, findChrome
 
 export const delay = ms => new Promise(r => setTimeout(r, ms));
 export const requireThat = (value, detail) => { if (!value) throw new Error(detail); };
+// Chromium's own targets are not pages the panel can drive. Newer builds add auxiliary kinds
+// (`service_worker`, `browser_ui`, ...); a browser-control page is only useful when it has a page
+// socket and is not one of Chrome's internal UI schemes. Keep about: acceptable: a fresh browser
+// often exposes only about:blank, and older Chromium did too.
+const INTERNAL_PAGE_SCHEMES = ['devtools://', 'chrome://', 'chrome-untrusted://', 'edge://'];
+export const isRealPageTarget = target => !!target && target.type === 'page' && target.type !== 'browser_ui' && target.type !== 'service_worker'
+  && typeof target.webSocketDebuggerUrl === 'string' && target.webSocketDebuggerUrl.startsWith('ws')
+  && !INTERNAL_PAGE_SCHEMES.some(scheme => String(target.url || '').toLowerCase().startsWith(scheme));
 
 // Bounded CDP commands reject on protocol errors, socket loss, and timeout. No error object from
 // Chrome is printed: those objects can contain expression source, URLs, or private page values.

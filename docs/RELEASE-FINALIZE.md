@@ -15,9 +15,9 @@ before copying a command. The finalizer's source is short enough to read: the au
 ## Notation
 
 ```bash
-VERSION=2.0.49; CHANNEL=canary; TAG=v$VERSION
+VERSION=2.0.50; CHANNEL=canary; TAG=v$VERSION
 REPO=SilasVale/summrise
-WT=/home/zss/summrise-product/.superpowers/worktrees/release-2048   # release worktree at $MAIN
+WT=/home/zss/summrise-product   # main worktree at $MAIN; see the note below
 E=/home/zss/summrise-product/.superpowers/sdd/round36-release        # local evidence root (never published)
 EV=$E/evidence-$VERSION
 CFG=$E/finalize-config-$VERSION.json
@@ -34,7 +34,11 @@ ghapi(){ p=$1; shift; curl -fsS -H "Authorization: Bearer $TOKEN" \
   -H 'Accept: application/vnd.github+json' "https://api.github.com$p" "$@"; }
 ```
 
-> **2026-12-12 注记（L3027）**：上面 Notation 是 2.0.49 发布时的实例值（`VERSION=2.0.49`、worktree 名 `release-2048`）。下一版发布时请按 Lead 定版号填写并核对实际 release worktree 路径，勿照抄 `2.0.49`——该版本 tag 已存在。
+> **Note:** The Notation block above uses the 2.0.50 instance values (`VERSION=2.0.50`, `WT` = the
+> main worktree). For the next release, set `VERSION` to the Lead-approved version and point `WT` at
+> the actual clean release worktree — the main worktree above, or a fresh worktree created at `$MAIN`
+> — and verify `HEAD == origin/main` and a clean status (S0) before running any step. Do not copy
+> these instance values into the next release.
 
 `E/` is local draft evidence, not part of the published docs tree (the same convention as the release
 records in `RELEASE.md`). The finalizer reads the token from `~/.git-credentials` in-process; nothing in
@@ -226,9 +230,10 @@ Optional `--release-before/--release-after/--bundle` additionally requires norma
 
 ## S2 · Config, HOLD smoke and the HOLD gate
 
-The config is built offline by the release lane's `build-finalize-config.py` (in `$E`, not in this
-tree). Its only writes are `$CFG` and `$CFG.sha256`. Create the release-source-root worktree first:
-the finalizer verifies that the trusted bundle's source pins are readable from it.
+The config is built offline by the checked-in `$WT/scripts/build-finalize-config.py` (it reads the
+trusted pins and validators from `$FIN`; it fetches nothing). Its only writes are `$CFG` and
+`$CFG.sha256`. Create the release-source-root worktree first: the finalizer verifies that the
+trusted bundle's source pins are readable from it.
 
 ```bash
 RSR=$WT-finalize
@@ -243,13 +248,16 @@ test "$(jq length "$EV/draft/draft-assets.json")" = 16 && echo "16 asset rows"
 
 INVENTORY_SHA256=$(sha256sum "$EV/draft/leaves/inventory.json" | cut -d' ' -f1)
 LAUNCHER_PUBKEY=<verified launcher public key>; RELEASE_PUBKEY=<verified release public key>
-python3 -B "$E/build-finalize-config.py" --finalizer "$FIN" \
+POINTER_PATH=<production channel pointer path>   # the file $POINTER serves; outside the artifact root
+python3 -B "$WT/scripts/build-finalize-config.py" --finalizer "$FIN" \
   --version "$VERSION" --tag "$TAG" --source-sha "$MAIN" --channel "$CHANNEL" \
+  --authority-from-source-sha \
   --release-id "$DRAFT_ID" --ci-run-id "$CI_RUN_ID" --installer-run-id "$INSTALLER_RUN_ID" \
   --inventory "$EV/draft/leaves/inventory.json" --inventory-sha256 "$INVENTORY_SHA256" \
   --assets "$EV/draft/draft-assets.json" --sha256-map "$EV/draft/leaves/SHA256SUMS" \
   --launcher-public-key "$LAUNCHER_PUBKEY" --release-public-key "$RELEASE_PUBKEY" \
-  --pointer-previous "$POINTER_PREV" --receipt "$E/mapping-receipt-2.0.27.json" \
+  --pointer-previous "$POINTER_PREV" --pointer-path "$POINTER_PATH" \
+  --publication-lock "$LOCK" --receipt "$E/mapping-receipt-2.0.50.json" \
   --checkout "$WT" --release-source-root "$RSR" \
   --check-mapping --config "$CFG" --config-sha256-out "$CFG.sha256"
 ```
@@ -258,18 +266,25 @@ python3 -B "$E/build-finalize-config.py" --finalizer "$FIN" \
 `config_sha256`, and `"checks":["trusted_pins","generator_crosschecks","validate_config",
 "validate_mapping"]`.
 
-Fill the authority tuple the finalizer reads (`authority.{main_sha,tag_sha,draft_target_commitish}`;
-the builder may leave them as `TODO:` text), then re-pin the sidecar **last** - it is the sha256 of the
-final raw bytes, just 64 hex and a newline:
+`--authority-from-source-sha` pins the authority tuple the finalizer reads
+(`authority.{main_sha,tag_sha,draft_target_commitish}`) to `$MAIN`; S1 already proved main,
+tag(peeled) and the draft target agree. Verify it rather than editing the config by hand, and confirm
+the sidecar still matches the final raw bytes - it is just 64 hex and a newline:
 
 ```bash
-jq --arg m "$MAIN" '.authority = {main_sha:$m, tag_sha:$m, draft_target_commitish:$m}' \
-  "$CFG" > "$CFG.tmp" && mv "$CFG.tmp" "$CFG"
-sha256sum "$CFG" | cut -d' ' -f1 > "$CFG.sha256"
+jq --arg m "$MAIN" -e '.authority == {main_sha:$m, tag_sha:$m, draft_target_commitish:$m}' \
+  "$CFG" >/dev/null && echo "authority pinned"
+test "$(sha256sum "$CFG" | cut -d' ' -f1)" = "$(cat "$CFG.sha256")" && echo "sidecar matches"
 grep -c 'TODO:' "$CFG" || true; grep -c 'TBD-' "$CFG" || true   # both 0 (count both spellings)
 python3 -m json.tool "$CFG" >/dev/null && echo "json ok"
 jq -r '[.authority.main_sha,.authority.tag_sha,.source_sha,.authority.draft_target_commitish]|unique|length' "$CFG"   # 1
 ```
+
+The artifact root comes from the mapping receipt; `--artifact-root` supplies it when the receipt
+carries none and must agree with the receipt when the receipt carries one. The publication lock is
+outside the public artifact root by contract: the builder refuses a lock inside the artifact root
+whenever a mapping block is built, and the finalizer re-checks it before the finalize phase takes
+the lock.
 
 The HOLD gate (no `--execute`; never `--skip-authority-precheck`):
 

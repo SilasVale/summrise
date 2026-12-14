@@ -29,7 +29,7 @@ use summrise_kiln::envelope::{
 use summrise_kiln::{JobState, JobStore, ProjectConfig, WorkConfig};
 use summrise_plugin_sdk::{SdkError, SshExecRequest, SshExecResponse};
 
-#[path = "../src/plugin.rs"]
+#[path = "../src/plugin/mod.rs"]
 mod plugin;
 
 const CALL: &str = "contract-call";
@@ -66,8 +66,13 @@ fn set_mode(path: &Path, mode: u32) {
 
 fn script(root: &Path, name: &str, body: &str) {
     let path = root.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    set_mode(&path, 0o755);
+    // Staged and renamed for the reason tests/preflight.rs records: a fork on
+    // another test thread can inherit this file's write descriptor and make
+    // the exec of it fail ETXTBSY.
+    let staged = root.join(format!(".{name}.staged"));
+    fs::write(&staged, format!("#!/bin/sh\n{body}\n")).unwrap();
+    set_mode(&staged, 0o755);
+    fs::rename(&staged, &path).unwrap();
 }
 
 /// A work-host fixture: real scripts, an owner-only work config, and a store.
