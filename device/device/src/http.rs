@@ -48,6 +48,8 @@ mod app_state;
 mod enroll_aux;
 mod gate;
 mod journal_read;
+#[cfg(test)]
+mod loopback;
 mod ops;
 mod panel_audit;
 mod panel_aux;
@@ -68,6 +70,8 @@ mod txn_facts;
 use activity_api::activity_api;
 use enroll_aux::{enroll_from_panel, enroll_from_panel_form};
 use journal_read::journal_read_api;
+#[cfg(test)]
+pub(crate) use loopback::LOOPBACK_ROUTES;
 use ops::{ops_frame, ops_frames_ws};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
@@ -107,59 +111,6 @@ async fn require_install_token(
 fn loopback_addr(port: u16) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, port))
 }
-
-/// Every path the loopback router answers, for the disjointness test the entry door runs.
-///
-/// It is the route table above in path form: a path here is served by the loopback listener with
-/// the device's own authority, and the public door must never reach one of them.
-#[cfg(test)]
-pub(crate) const LOOPBACK_ROUTES: &[&str] = &[
-    "/",
-    "/panel",
-    "/activity",
-    "/api/activity",
-    "/journal/read",
-    "/ops/frame",
-    "/ops/frames",
-    "/panel/enroll",
-    "/api/panel/update",
-    "/api/panel",
-    "/api/panel/workspace",
-    "/api/panel/ops",
-    "/api/panel/files",
-    "/api/panel/files/preview",
-    "/api/panel/files/diff",
-    "/api/panel/browser",
-    "/api/panel/browser/open",
-    "/api/panel/browser/navigate",
-    "/api/panel/browser/close",
-    "/api/panel/browser/stop",
-    "/api/panel/browser/cast",
-    "/api/panel/browser/screenshot",
-    "/api/panel/browser/cast/stop",
-    "/api/panel/txns",
-    "/api/panel/txns/:id/abort",
-    "/api/panel/session/:id/end",
-    "/api/runs/:id",
-    "/api/terminal",
-    "/api/terminal/create",
-    "/api/terminal/:id/write",
-    "/api/terminal/:id/read",
-    "/api/terminal/:id/close",
-    "/api/terminal/:id/resize",
-    "/panel/xterm.js",
-    "/panel/addon-fit.js",
-    "/panel/xterm.css",
-    "/panel/panel-terminal.js",
-    "/panel/panel-workspace.js",
-    "/api/enroll",
-    "/api/health",
-    "/api/status",
-    "/api/state",
-    "/api/authorize",
-    "/helper",
-    "/mcp",
-];
 
 async fn bind(config: &Config) -> io::Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind(loopback_addr(config.port)).await
