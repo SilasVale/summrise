@@ -75,9 +75,7 @@ pub(crate) use loopback::LOOPBACK_ROUTES;
 use ops::{ops_frame, ops_frames_ws};
 use ops_stream::{device_console_page_enabled, ops_frames_enabled, ops_stream_enabled};
 #[cfg(test)]
-use ops_stream::{
-    device_console_page_enabled_for, ops_frames_enabled_for, ops_stream_from, OpsStreamMode,
-};
+use ops_stream::{device_console_page_enabled_for, ops_frames_enabled_for, OpsStreamMode};
 use page_api::{authorize_page_api, page_api_binding, page_api_binding_body};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;

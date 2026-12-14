@@ -7,7 +7,9 @@
 //! refusal is a `ToolError::Declined` with the kind the audit and the client both name.
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
+#[cfg(test)]
+use serde_json::Value;
 use summrise_core::txn::TxnError;
 #[cfg(test)]
 use summrise_core::txn::{TxnId, TxnState};

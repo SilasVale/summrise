@@ -41,17 +41,28 @@
 //! a cwd outside the sandbox, or the spawn itself — return no result. Completed nonzero or timed-out
 //! runs fail the tool call while retaining their bounded capture in the tool error.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::io::{self, Read, Write};
+#[cfg(test)]
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::thread;
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use crate::capabilities::files;
+#[cfg(test)]
 use crate::runs_exit::{disposition_of, ExitDisposition};
+#[cfg(test)]
 use crate::runs_live::RunState;
+#[cfg(test)]
 use crate::runs_pending::PendingFact;
 mod types;
 
@@ -65,10 +76,12 @@ mod error;
 pub use error::RunsError;
 mod worker;
 
+#[cfg(test)]
 use worker::{RegisterError, WorkerRegistry};
 
 mod executor;
 
+#[cfg(test)]
 use executor::AcceptDecision;
 pub use executor::Runs;
 

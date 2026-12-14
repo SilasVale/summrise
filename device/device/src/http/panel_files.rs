@@ -25,7 +25,7 @@ mod test_support {
     use axum::Router;
     use serde_json::Value;
 
-    use crate::http::tests::{boot_token, fixture, get, send, send_raw, Fixture};
+    use crate::http::tests::{boot_token, fixture, send, send_raw, Fixture};
     use crate::http::PANEL_TOKEN_HEADER;
 
     pub(crate) struct FilesApiFixture {

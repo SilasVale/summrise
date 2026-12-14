@@ -23,7 +23,9 @@ mod types;
 pub use connect::{connect, open, open_forward};
 pub use handler::ClientHandler;
 pub use known_hosts::KnownHosts;
-pub use session::{SshReader, SshSession};
+#[cfg(test)]
+pub use session::SshReader;
+pub use session::SshSession;
 pub use types::{Auth, SshError};
 
 #[cfg(test)]

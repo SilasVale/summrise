@@ -36,8 +36,6 @@ pub(crate) use activity::*;
 
 #[cfg(test)]
 mod live;
-#[cfg(test)]
-pub(crate) use live::*;
 
 #[cfg(test)]
 mod tests;

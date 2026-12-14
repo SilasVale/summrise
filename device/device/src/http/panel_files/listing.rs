@@ -243,7 +243,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use crate::capabilities;
-    use crate::http::tests::{boot_token, fixture, get, send, send_raw};
+    use crate::http::tests::{boot_token, fixture, send, send_raw};
     use crate::http::PANEL_TOKEN_HEADER;
 
     #[tokio::test]
