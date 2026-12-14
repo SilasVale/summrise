@@ -300,6 +300,7 @@ pub struct EntryAuth {
 
 impl EntryAuth {
     /// Build the auth state with a fresh holder key.
+    #[allow(clippy::too_many_arguments)] // one per distinct field; a params bag would only restate EntryAuth
     pub(crate) fn new(
         sessions: EntrySessions,
         control: Arc<dyn ControlPlane>,
