@@ -2,7 +2,9 @@
 //! activity-contract gate — hand-written JSON-Schema subset validation of the
 //! 11 v1 fixtures, manifest/fixture cross-checks, the production import
 //! guard over `device/device/src/activity_contract.rs`, and tool-verb parity
-//! between that file's `tool_verb` and the table shared with this module.
+//! between the contract module tree's `tool_verb` (the root file plus every
+//! `.rs` submodule in `device/device/src/activity_contract/`) and the table
+//! shared with this module.
 //!
 //! 【步0留痕】基底 `3562b8852c9716e8acf1f5c529dd4ec6355e5160` 已复测（S3 在
 //! 祖先链／xtask 面与 089f44c5 差为空或已归因／S5 两新文件缺席）；
@@ -112,6 +114,7 @@ use source_guard::check_imports;
 use tool_verb::check_tool_verb_parity;
 
 const SOURCE_REL: &str = "device/device/src/activity_contract.rs";
+const SOURCE_DIR_REL: &str = "device/device/src/activity_contract";
 const CONTRACT_REL: &str = "device/activity-contract/v1";
 const GROUPS: [&str; 5] = ["terminal", "browser", "files", "runs", "other"];
 const STATUSES: [&str; 5] = ["running", "ok", "failed", "refused", "unknown"];
@@ -145,7 +148,11 @@ fn run_inner(root: &Path, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32
     if let Err(message) = check_imports(&source, "activity_contract.rs") {
         return report(&message, stderr);
     }
-    let verbs = match check_tool_verb_parity(&source) {
+    let tree = match read_contract_tree(root, &source) {
+        Ok(tree) => tree,
+        Err(message) => return report(&message, stderr),
+    };
+    let verbs = match check_tool_verb_parity(&tree) {
         Ok(count) => count,
         Err(message) => return report(&message, stderr),
     };
@@ -154,6 +161,44 @@ fn run_inner(root: &Path, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32
         "activity contract: {fixtures} fixtures, {verbs} tool verbs, and production imports passed"
     );
     0
+}
+
+/// The contract module tree's text for the tool-verb parity check: the root
+/// file (already read for the imports check, which reads the root alone)
+/// plus every `.rs` submodule in sorted order, joined with `"\n"` — mirroring
+/// `readContractTree()` in `scripts/check-activity-contract.mjs`, because the
+/// split moved `tool_verb` out of the root file into a submodule. A missing
+/// submodule directory means no submodules (a copied tree may hold only the
+/// root stub); any other read failure keeps the C-S5-1 relative-path tail.
+fn read_contract_tree(root: &Path, source: &str) -> Result<String, String> {
+    let dir = root.join(SOURCE_DIR_REL);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(source.to_owned());
+        }
+        Err(error) => return Err(format!("{SOURCE_DIR_REL}: {error}")),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("{SOURCE_DIR_REL}: {error}"))?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let mut tree = source.to_owned();
+    for path in &files {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        let rel = format!("{SOURCE_DIR_REL}/{name}");
+        tree.push('\n');
+        tree.push_str(&read_lossy(path, &rel)?);
+    }
+    Ok(tree)
 }
 
 fn read_lossy(path: &Path, rel: &str) -> Result<String, String> {

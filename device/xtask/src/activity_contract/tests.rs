@@ -1371,6 +1371,25 @@ fn t_f9_copy_tree_io_json_and_wrapped_surfaces_c_s5_1_c_s5_2() {
     );
 }
 
+/// The contract module tree's text: the root file plus every submodule, because the split moved
+/// `tool_verb` out of the root. The imports check still reads the root file alone.
+fn contract_tree_source() -> String {
+    let dir = repo_root().join("device/device/src/activity_contract");
+    let mut files = vec![repo_root().join("device/device/src/activity_contract.rs")];
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+        .iter()
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn verb_stub(pairs: &[(&str, &str)]) -> String {
     let mut source = String::from("fn tool_verb(tool: &str) -> &'static str { match tool { ");
     for (tool, verb) in pairs {
@@ -1382,8 +1401,7 @@ fn verb_stub(pairs: &[(&str, &str)]) -> String {
 
 #[test]
 fn t_tool_verb_parity_mutations_and_naive_brace_count_c_s5_6() {
-    let real = std::fs::read_to_string(repo_root().join("device/device/src/activity_contract.rs"))
-        .unwrap();
+    let real = contract_tree_source();
     assert_eq!(check_tool_verb_parity(&real).unwrap(), 14);
     assert_eq!(
         check_tool_verb_parity(&verb_stub(&REQUIRED_TOOL_VERBS)).unwrap(),
