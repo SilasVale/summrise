@@ -52,7 +52,8 @@ import type { Grant } from "./terminal";
 import { FilesPage } from "./FilesPage";
 import { RunsPage } from "./RunsPage";
 import { parseRunLink, runLink } from "./run-link";
-import { parseSurfaceHash, surfaceHash } from "./surface-link";
+import { machineFromHash, parseSurfaceHash, surfaceHash } from "./surface-link";
+import { navigate, noteAddressChange, useAddressEpoch } from "./navigation";
 import { pageVersion } from "./consoleVersion";
 import { ScreenPage } from "./ScreenPage";
 import { MemoryPage } from "./MemoryPage";
@@ -73,8 +74,9 @@ import { opsStreamEnabled } from "./opsFlag";
 import { OpsWorkspaceLive } from "./OpsWorkspaceLive";
 import { useTopDialog } from "./dialogStack";
 
-/// The selected machine survives a reload; it is deliberately not in the URL. A deep link to a
-/// device-specific surface without one lands on the picker instead.
+/// The selected machine survives a reload. It also rides the address (`?machine=`) when the
+/// address names the Device workspace, so a shared link reproduces the same machine; this key is
+/// the fallback for a link that does not carry one, and the memory of the machine menu.
 const SELECTED_KEY = "summrise.selected.device";
 
 /// The sign-in panel's address. The panel used to be reachable only through Account → Sign out, so a
@@ -410,8 +412,10 @@ export function App() {
   const [initialRun] = useState(() => parseRunLink(window.location.hash));
   // The machine is read once, before the fragment: the two retired rail destinations only become the
   // machine's Tools tab when there is a machine to put them under.
+  // The address wins over the remembered machine: a link that names one must open it, or a
+  // shared device surface would silently land on the receiver's last selection.
   const [initialSelected] = useState<string | null>(
-    () => initialRun?.deviceId ?? readSelectedDevice()
+    () => initialRun?.deviceId ?? machineFromHash(window.location.hash) ?? readSelectedDevice()
   );
   // **A TRAY REQUEST IS CONSUMED, NOT REMEMBERED.** Each one-shot fragment the page reads gets a new
   // nonce, and the child effect that handles it is keyed by that nonce: the same fragment arriving
@@ -1189,7 +1193,7 @@ export function App() {
     // THE WAY OUT LEAVES THE PANEL'S ADDRESS. The signed-out card is a page with a URL, not a state
     // a reader can only reach by pressing this button (audit-39 F6).
     setSignInRoute(true);
-    window.history.replaceState(null, "", SIGN_IN_HASH);
+    navigate("form", SIGN_IN_HASH);
   };
 
   /**
@@ -1197,23 +1201,55 @@ export function App() {
    *
    * A service address is remembered as the address only when this console advertises the
    * capability; an older console is handed the bare name it has always accepted (ADR N3).
+   *
+   * A machine change is a SCOPE change, not a position: the destination stays and the writer
+   * below replaces the address's `?machine=`. The state that belonged to the old machine (a run
+   * to focus, the tool sheet, Screen's view) goes with it; the drawer closes because the picker
+   * was inside it.
    */
   const choose = (id: string | null) => {
     const next = id !== null && !serviceUriCapability ? (serviceNameOf(id) ?? id) : id;
     setSelected(next);
     storeSelectedDevice(next);
+    setRunsFocus(null);
+    setOpenTool(null);
+    setScreenView("desktop");
+    setNavigationOpen(false);
+    return next;
   };
 
   const go = (next: Page) => {
     navigationReturnFocus.current = next === page ? navigationTrigger.current : null;
     setNavigationOpen(false);
     setPage(next);
-    if (next === "device" && page !== "device") setTab("terminal");
+    // A persistent switcher keeps the machine workspace's section. Forcing Terminal here made the
+    // tab unreachable by Back: the entry said `#device/files` and the page drew Terminal.
     setOpenTool(null);
   };
 
+  /**
+   * A door into a machine's workspace: one pushed entry, then the state that draws it.
+   *
+   * The address is written first and whole (destination, tab and machine), so Back returns to
+   * the page the door was on. Persistent switchers do not call this: they change state and the
+   * writer below replaces the current entry.
+   */
+  const enterDevice = (machine: string | null, nextTab: DeviceTab) => {
+    navigate("enter", surfaceHash({ page: "device", tab: nextTab, machine: machine ?? undefined }));
+    setPage("device");
+    setTab(nextTab);
+  };
+
+  /** A door into Activity; the caller sets the filter that gives the slice its context. */
+  const enterActivity = () => {
+    navigate("enter", "#activity");
+    setPage("activity");
+  };
+
   const openRun = (deviceId: string, runId: string) => {
-    window.history.replaceState(null, "", runLink(deviceId, runId));
+    // A run is a position: it names a machine AND a record, so it is the first entry Back can
+    // return from. The writer leaves this address alone while the page is the run's own surface.
+    navigate("enter", runLink(deviceId, runId));
     setSelected(deviceId);
     storeSelectedDevice(deviceId);
     setRunsFocus(runId);
@@ -1250,12 +1286,16 @@ export function App() {
       view: page === "device" && tab === "screen" ? screenView : undefined,
       // The Table's range is the page's address while it is chosen, so the same link reopens the
       // same request. Clearing it puts `#activity` back.
-      range: page === "activity" ? activityRange ?? undefined : undefined
+      range: page === "activity" ? activityRange ?? undefined : undefined,
+      // The machine rides the Device workspace's address, so a reload or a shared link
+      // reproduces the same machine instead of the reader's last selection.
+      machine: page === "device" ? selected ?? undefined : undefined
     });
-    if (window.location.hash !== wanted) window.history.replaceState(null, "", wanted);
+    if (window.location.hash !== wanted) navigate("form", wanted);
   }, [
     page,
     tab,
+    selected,
     screenView,
     openTool,
     runsFocus,
@@ -1282,6 +1322,12 @@ export function App() {
   // fragment and nothing read it back: Back and Forward moved the URL and left the view where it was,
   // and a link pasted into a running tab did nothing until a reload. The same parsers the first render
   // uses apply every fragment change, so a hash the app cannot read leaves the screen alone.
+  //
+  // A traversal is the one writer that must not write again: `popstate` fires for Back/Forward,
+  // `hashchange` for a traversal too AND for a native anchor (and the tray's fragment assignment).
+  // The two events arrive together for one traversal, so the popstate's hash is remembered and
+  // its hashchange is dropped. A Back onto an entry with the same hash fires only popstate, and
+  // that still applies (at least the machine and the overlay close).
   useEffect(() => {
     const apply = () => {
       // A fragment that names no request clears the one carried by the fragment before it: the
@@ -1307,10 +1353,14 @@ export function App() {
         setRunsFocus(run.runId);
         setPage("device");
         setTab("runs");
+        setOpenTool(null);
+        setScreenView("desktop");
         return;
       }
       const surface = parseSurfaceHash(window.location.hash, {
-        machineSelected: selected !== null
+        // A link that names a machine counts as one even before the selection is restored: the
+        // retired destinations decide between Home and the machine's Tools tab on this flag.
+        machineSelected: selected !== null || machineFromHash(window.location.hash) !== null
       });
       if (!surface) {
         noRequests();
@@ -1334,23 +1384,66 @@ export function App() {
       setRevealAnchor(
         surface.anchor ? { anchor: surface.anchor, nonce: ++requestNonce.current } : null
       );
+      // **A RESTORE IS FULL, NOT A PATCH.** Every fragment names the whole position, so the
+      // state it does not name is put back to its default. A partial apply left the previous
+      // tab's `screenView` behind, and the writer then replaced the entry Back had just landed
+      // on with the state it had left behind (the entry no longer meant what it said).
       setRunsFocus(null);
       setPage(surface.page);
+      // The machine is part of the address now; a fragment without one keeps the remembered
+      // machine (a legacy link, or the first open of a shared surface).
+      if (surface.machine) {
+        setSelected(surface.machine);
+        storeSelectedDevice(surface.machine);
+      }
       // A fragment that names a range restores that request; one that does not puts the newest
       // window back. A range link can only be shown by the Table.
       setActivityRange(surface.range ?? null);
       if (surface.range) setActivityView("table");
       if (surface.page === "device") {
-        if (surface.tab) setTab(surface.tab);
-        if (surface.tab === "screen" && surface.view) setScreenView(surface.view);
+        setTab(surface.tab ?? "terminal");
+        setScreenView(surface.tab === "screen" ? surface.view ?? "desktop" : "desktop");
         setOpenTool(surface.tab === "tools" ? surface.tool ?? null : null);
       } else {
         setOpenTool(null);
+        setScreenView("desktop");
       }
     };
-    window.addEventListener("hashchange", apply);
-    return () => window.removeEventListener("hashchange", apply);
+    let traversedHash: string | null = null;
+    const onPopState = () => {
+      traversedHash = window.location.hash;
+      noteAddressChange();
+      apply();
+    };
+    const onHashChange = () => {
+      if (traversedHash === window.location.hash) {
+        traversedHash = null;
+        return;
+      }
+      noteAddressChange();
+      apply();
+    };
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("hashchange", onHashChange);
+    };
   }, [selected]);
+
+  // An overlay never owns a history entry, and it does not outlive the address under it: a pushed
+  // door or a Back closes the shell's overlays. A form write (opening the sheet itself) does not
+  // bump the epoch, so a sheet is never closed by its own opening.
+  const addressEpoch = useAddressEpoch();
+  const lastAddressEpoch = useRef(addressEpoch);
+  useEffect(() => {
+    if (lastAddressEpoch.current === addressEpoch) return;
+    lastAddressEpoch.current = addressEpoch;
+    setConnect(null);
+    setRenaming(null);
+    setRemoving(null);
+    setNavigationOpen(false);
+  }, [addressEpoch]);
 
   // A reveal request belongs to the tab it named. Pressing another tab (or leaving Device) is the
   // operator superseding the deep link: drop it, so coming back to Machine later does not pull the
@@ -1529,6 +1622,9 @@ export function App() {
   /// where the fleet panel lives. A live code already in hand is shown again rather than silently
   /// minting a second one-time code; Dismiss forgets it, and the next press mints a fresh one.
   const addMachine = () => {
+    // From another destination this is a door (the code panel is on Home); on Home it is the
+    // same position and writes nothing.
+    if (page !== "home") navigate("enter", "#home");
     setPage("home");
     choose(null);
     clearFailure("enroll");
@@ -1733,7 +1829,19 @@ export function App() {
 
   return (
     <div className="shell workspace-frame" data-nav-open={navigationOpen ? "true" : "false"}>
-      <a className="skip-link" href="#main">Skip to content</a>
+      {/* A skip link is not a position: it moves focus into the content, and the address stays
+          the surface it names. Letting the browser follow `#main` pushed an entry nothing could
+          return to (and a reload lost the surface with it). */}
+      <a
+        className="skip-link"
+        href="#main"
+        onClick={(event) => {
+          event.preventDefault();
+          mainRef.current?.focus();
+        }}
+      >
+        Skip to content
+      </a>
       <div className="workspace-nav-layer" ref={navigationLayerRef}>
       <aside className="workspace-sidebar" id="workspace-navigation" ref={navigationRef} hidden={phone && !navigationOpen}
         aria-label="Workspace navigation" role={phone && navigationOpen ? "dialog" : undefined}
@@ -1771,10 +1879,7 @@ export function App() {
               }
               onOpen={
                 chosen !== null
-                  ? () => {
-                      setPage("device");
-                      setTab("machine");
-                    }
+                  ? () => enterDevice(selected ?? chosen.id, "machine")
                   : undefined
               }
             />
@@ -1860,33 +1965,21 @@ export function App() {
             // DESKTOP-…` stayed where they were (audit-43 F1). It now selects and opens Device →
             // Overview; the attention row opens Device → Machine, where an absent machine's last
             // facts live. The topbar menu and the picker stay choosers.
-            onOpen={(id) => {
-              choose(id);
-              setPage("device");
-              setTab("overview");
-            }}
-            onOpenMachine={(id) => {
-              choose(id);
-              setPage("device");
-              setTab("machine");
-            }}
-            onOpenTab={(id, tab) => {
-              choose(id);
-              setPage("device");
-              setTab(tab);
-            }}
+            onOpen={(id) => enterDevice(choose(id), "overview")}
+            onOpenMachine={(id) => enterDevice(choose(id), "machine")}
+            onOpenTab={(id, tab) => enterDevice(choose(id), tab)}
             liveLines={live.lines}
             liveState={live.state}
             liveRunning={live.running}
             onFailedMachine={(deviceId) => {
               // The row's count and the page's filter are the same two facts: this machine, the failures.
               setActivityFilter((current) => ({ ...current, device: deviceId, status: "failed" }));
-              setPage("activity");
+              enterActivity();
             }}
             onFailedToday={() => {
               // **THE DAY'S FAILURES, ONE CLICK (the two-hundredth list).** Activity's own filters, set the way the number was counted.
               setActivityFilter((current) => ({ ...current, status: "failed" }));
-              setPage("activity");
+              enterActivity();
             }}
             onNow={(call) => {
               // **A FINISHED RUN'S LINE OPENS THE RUN (the hundred-and-ninety-sixth list).** `runs.exec` names its run in the detail, and
@@ -1898,7 +1991,7 @@ export function App() {
               }
               // Otherwise Activity opens scoped to the call: its tool and its machine, both of which the page's filter already carries.
               setActivityFilter((current) => ({ ...current, tool: call.tool, device: call.deviceId ?? "" }));
-              setPage("activity");
+              enterActivity();
             }}
             onRename={(device) => {
               setRenaming(device);
@@ -1911,14 +2004,8 @@ export function App() {
             onDismissCode={() => setCode(null)}
             onNotice={setNotice}
             onConnect={() => setConnect({ section: "endpoint", device: chosen })}
-            onDevice={() => {
-              setPage("device");
-              setTab("overview");
-            }}
-            onTools={() => {
-              setPage("device");
-              setTab("tools");
-            }}
+            onDevice={() => enterDevice(selected, "overview")}
+            onTools={() => enterDevice(selected, "tools")}
           />
         )}
 
@@ -2142,11 +2229,7 @@ export function App() {
                     );
                   }}
                   nowMs={activityPaused && pausedAt !== null ? pausedAt : undefined}
-                  onWatch={(deviceId) => {
-                    choose(deviceId);
-                    setPage("device");
-                    setTab("terminal");
-                  }}
+                  onWatch={(deviceId) => enterDevice(choose(deviceId), "terminal")}
                   onManageToken={(tokenId) =>
                     setConnect({ section: "tokens", device: chosen, tokenId })
                   }
@@ -2231,7 +2314,7 @@ export function App() {
                     device={chosen}
                     consoleHealth={consoleHealth}
                     onTools={() => setTab("tools")}
-                    onActivity={() => setPage("activity")}
+                    onActivity={() => enterActivity()}
                     onTab={(next) => setTab(next)}
                     liveLines={live.lines}
                     liveRunning={live.running}

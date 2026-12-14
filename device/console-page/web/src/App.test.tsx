@@ -821,7 +821,9 @@ describe("App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open machine for attic" }));
 
-    await waitFor(() => expect(window.location.hash).toBe("#device/machine"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/machine?machine=dev-attic-0002")
+    );
     expect(
       await screen.findByRole("heading", { name: "Machine operations", level: 2 })
     ).toBeInTheDocument();
@@ -836,11 +838,129 @@ describe("App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
 
-    await waitFor(() => expect(window.location.hash).toBe("#device/overview"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/overview?machine=dev-workshop-0001")
+    );
     expect(
       await screen.findByRole("heading", { name: "At a glance", level: 2 })
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
+  });
+
+  it("pushes one entry for a machine door, and replaces for a tab or a machine switch", async () => {
+    await bootAndSignIn();
+    const push = vi.spyOn(window.history, "pushState");
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
+      await waitFor(() =>
+        expect(window.location.hash).toBe("#device/overview?machine=dev-workshop-0001")
+      );
+      // A door enters a position: exactly one entry, so Back returns to Home.
+      expect(push).toHaveBeenCalledTimes(1);
+
+      const sections = screen.getByRole("navigation", { name: "Machine sections" });
+      fireEvent.click(within(sections).getByRole("button", { name: "Files" }));
+      await waitFor(() =>
+        expect(window.location.hash).toBe("#device/files?machine=dev-workshop-0001")
+      );
+      // A tab is a form inside the position: the entry is replaced, not stacked.
+      expect(push).toHaveBeenCalledTimes(1);
+
+      selectDevice("attic");
+      await waitFor(() =>
+        expect(window.location.hash).toBe("#device/files?machine=dev-attic-0002")
+      );
+      // The machine switcher is a scope change, not a new position: same entry.
+      expect(push).toHaveBeenCalledTimes(1);
+    } finally {
+      push.mockRestore();
+    }
+  });
+
+  it("a rail switch replaces the entry instead of stacking one per click", async () => {
+    await bootAndSignIn();
+    const push = vi.spyOn(window.history, "pushState");
+    try {
+      const rail = screen.getByRole("navigation", { name: "Destinations" });
+      fireEvent.click(within(rail).getByRole("button", { name: "Activity" }));
+      await waitFor(() => expect(window.location.hash).toBe("#activity"));
+      fireEvent.click(within(rail).getByRole("button", { name: "Access" }));
+      await waitFor(() => expect(window.location.hash).toBe("#access"));
+      // The rail is on screen the whole time: one click returns, so it never stacks entries.
+      expect(push).not.toHaveBeenCalled();
+    } finally {
+      push.mockRestore();
+    }
+  });
+
+  it("restores the entry Back names in full, and never writes it again", async () => {
+    await bootAndSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/overview?machine=dev-workshop-0001")
+    );
+    const tab = (name: string) =>
+      within(screen.getByRole("navigation", { name: "Machine sections" })).getByRole("button", { name });
+    fireEvent.click(tab("Files"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/files?machine=dev-workshop-0001")
+    );
+
+    const push = vi.spyOn(window.history, "pushState");
+    // Back to the entry before the tab: the tab switch replaced, it did not stack, so this is
+    // the Overview the door pushed.
+    act(() => {
+      window.history.replaceState(null, "", "#device/overview?machine=dev-workshop-0001");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await waitFor(() => expect(tab("Overview")).toHaveAttribute("aria-current", "page"));
+    // **THE ENTRY BACK LANDED ON IS NOT REWRITTEN.** A partial apply kept the Files tab and the
+    // writer then replaced this entry with `#device/files`.
+    expect(window.location.hash).toBe("#device/overview?machine=dev-workshop-0001");
+    expect(push).not.toHaveBeenCalled();
+
+    // A fragment that names no tab restores the default rather than keeping the one it left.
+    act(() => {
+      window.history.replaceState(null, "", "#device?machine=dev-workshop-0001");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await waitFor(() => expect(tab("Terminal")).toHaveAttribute("aria-current", "page"));
+    expect(window.location.hash).toBe("#device/terminal?machine=dev-workshop-0001");
+
+    // The same for Screen's view: `#device/screen` means Desktop, not the Browser left behind.
+    fireEvent.click(tab("Screen"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/screen?machine=dev-workshop-0001")
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Browser" }));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/screen/browser?machine=dev-workshop-0001")
+    );
+    act(() => {
+      window.history.replaceState(null, "", "#device/screen?machine=dev-workshop-0001");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Machine screen" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      )
+    );
+    expect(window.location.hash).toBe("#device/screen?machine=dev-workshop-0001");
+    push.mockRestore();
+  });
+
+  it("opens a device deep link on the machine it names, not the remembered one", async () => {
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    signedIn = true;
+    window.history.replaceState(null, "", "#device/files?machine=dev-attic-0002");
+    render(<App />);
+    expect(await screen.findByLabelText("Machine: attic")).toBeInTheDocument();
+    expect(await screen.findByRole("main")).toHaveAttribute("data-ui-surface", "files");
+    await waitFor(() => expect(window.location.hash).toBe("#device/files?machine=dev-attic-0002"));
   });
 
   it("shows the console's own 401 sentence in the sign-in panel", async () => {
@@ -1894,7 +2014,9 @@ describe("App", () => {
       await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
       expect(scrollIntoView.mock.contexts[0]).toHaveAttribute("id", "updates");
       // The anchor is a request, not an address: the bar keeps the destination.
-      await waitFor(() => expect(window.location.hash).toBe("#device/machine"));
+      await waitFor(() =>
+        expect(window.location.hash).toBe("#device/machine?machine=dev-workshop-0001")
+      );
 
       // Leave the tab by hand, then come back: the deep link was spent, so nothing scrolls again.
       const section = (name: string) =>
@@ -2061,7 +2183,9 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
     expect(await screen.findByRole("dialog", { name: "files.read" })).toBeInTheDocument();
     // The old fragment keeps working, and the address bar is rewritten as the tab's own link.
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools/files.read"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools/files.read?machine=dev-workshop-0001")
+    );
     window.history.replaceState(null, "", window.location.pathname);
   });
 
@@ -2080,7 +2204,9 @@ describe("App", () => {
 
     expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
     expect(await screen.findByRole("dialog", { name: "files.read" })).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools/files.read"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools/files.read?machine=dev-workshop-0001")
+    );
     window.history.replaceState(null, "", window.location.pathname);
   });
 
@@ -2098,7 +2224,9 @@ describe("App", () => {
     // **THE REQUEST IS STATE, NOT THE ADDRESS.** The writer canonicalises the one-shot, so the next
     // click is a NEW fragment rather than the one already in the bar; only then can a repeated tray
     // click reach the dialog again.
-    await waitFor(() => expect(window.location.hash).toBe("#device/terminal"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/terminal?machine=dev-workshop-0001")
+    );
     window.history.replaceState(null, "", "#device/terminal/new=local");
     window.dispatchEvent(new Event("hashchange"));
     await waitFor(() => expect(connectKind()).toBe("pty"));
@@ -2119,7 +2247,9 @@ describe("App", () => {
     // The link is stale: the machine has no such tool. Silence would read as "the console ignored
     // me", so the page says which fact it is.
     expect(await screen.findByText("That tool is not on this machine.")).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools/not-a-tool"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools/not-a-tool?machine=dev-workshop-0001")
+    );
     window.history.replaceState(null, "", window.location.pathname);
   });
 
@@ -3153,7 +3283,9 @@ describe("App", () => {
     expect(await screen.findByRole("button", { name: /files\.read/ })).toBeInTheDocument();
     expect(await screen.findByText("Hello")).toBeInTheDocument();
     expect(screen.getByLabelText("Command")).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools?machine=dev-workshop-0001")
+    );
   });
 
   it("opens the machine's Tools tab from the hub's counts line", async () => {
@@ -3171,7 +3303,9 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "Tools on this machine", level: 3 })).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "Plugins", level: 3 })).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools?machine=dev-workshop-0001")
+    );
   });
 
   // Each retired link is its own test: the two used to share one loop, and the second boot racing
@@ -3195,7 +3329,9 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { name: "Tools", level: 2 }, { timeout: 3000 })
     ).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools?machine=dev-workshop-0001")
+    );
     view.unmount();
   });
 
@@ -3204,7 +3340,9 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { name: "Tools", level: 2 }, { timeout: 3000 })
     ).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools?machine=dev-workshop-0001")
+    );
     view.unmount();
   });
 
