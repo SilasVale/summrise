@@ -24,6 +24,7 @@ use crate::scripts::{
 mod process;
 mod status;
 mod supervisor;
+mod types;
 
 pub use process::cancel_job;
 use process::*;
@@ -31,6 +32,8 @@ use status::{cli_secret_values, redact_summary_with};
 pub use status::{job_logs, job_status, project_secret_values};
 use supervisor::start_supervisor;
 pub use supervisor::{start_supervisor_with, supervise, supervisor_may_execute};
+pub use types::JobStatus;
+use types::{error, job_directory, RequestDescriptor};
 
 // Must match the store's MAX_SUMMARY_BYTES (jobs.rs): a longer summary would
 // make finish() reject a genuinely successful build and reconcile it Unknown.
@@ -38,59 +41,6 @@ const MAX_SUMMARY_BYTES: usize = 1024;
 const MAX_JOBS: u32 = 256;
 #[cfg(unix)]
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
-
-/// A safe, typed view of a durable job record: no host paths or arguments.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct JobStatus {
-    pub job_id: String,
-    pub request_id: String,
-    pub project: String,
-    pub state: JobState,
-    pub exit_code: Option<i32>,
-    pub summary: Option<String>,
-}
-
-impl From<&JobRecord> for JobStatus {
-    fn from(record: &JobRecord) -> Self {
-        Self {
-            job_id: record.job_id.clone(),
-            request_id: record.request_id.clone(),
-            project: record.project.clone(),
-            state: record.state,
-            exit_code: record.exit_code,
-            summary: record.summary.clone(),
-        }
-    }
-}
-
-/// The private descriptor the supervisor reads to reconstruct one build.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RequestDescriptor {
-    job_id: String,
-    project: String,
-    arguments: Vec<String>,
-    /// The exact work config that authorized this job. Persisted in the
-    /// owner-only job directory so the detached supervisor never depends on
-    /// the caller's environment or a config that may change before it runs.
-    config: WorkConfig,
-    /// Configured `env.json` values resolved when this job was authorized, so
-    /// the detached supervisor can redact them in the raw log at rest. This
-    /// descriptor is written 0600 in the owner-only job directory — the same
-    /// protection as `env.json` itself — and these values are never rendered
-    /// in an error sentence or any display text. `default` keeps a previously
-    /// written descriptor readable without weakening that boundary.
-    #[serde(default)]
-    values: Vec<String>,
-}
-
-fn error(error: JobError) -> CliError {
-    CliError::new(error.code(), error.to_string())
-}
-
-fn job_directory(store: &JobStore, job_id: &str) -> PathBuf {
-    store.root.join("jobs").join(job_id)
-}
 
 /// Validates inputs and runs preflight, then durably starts a detached build.
 ///
