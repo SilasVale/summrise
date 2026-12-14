@@ -16,6 +16,7 @@ mod resolve;
 mod route;
 
 pub use flags::{enabled, route_grant_on, PEER_ROUTE_TTL_MS, ROUTER_FLAG, ROUTE_GRANT_FLAG};
+#[cfg(test)]
 use flags::{route_grant_enabled, router_enabled};
 pub use grant::{issue_route, issue_route_for, GrantInput, GrantRefusal, TargetGrantInput};
 pub use resolve::{resolve, ResolveDevice, ResolveRefusal, ResolveScope};
