@@ -4,6 +4,7 @@ use super::ops::{self, capability::Refusal};
 use super::*;
 use axum::body::Body;
 use axum::http::Request;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use tower::ServiceExt;
 
@@ -43,6 +44,7 @@ fn real_console_with_frames(upstream: Option<&str>) -> Console {
     let key = dir.join("grant.key");
     for (path, secret) in [(&token, "11".repeat(32)), (&key, "22".repeat(32))] {
         std::fs::write(path, secret).unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     let config = Config {
