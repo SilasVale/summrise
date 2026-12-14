@@ -44,6 +44,7 @@ mod call;
 mod call_failure;
 mod dispatch;
 mod door;
+mod finish;
 mod invoke;
 mod registry;
 mod server;

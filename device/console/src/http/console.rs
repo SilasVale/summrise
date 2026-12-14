@@ -60,6 +60,14 @@ impl Console {
         // One workspace id, resolved once at load from the persisted file. The registries below
         // adopt legacy rows into this same id, so every store agrees on what "owned" means.
         let workspace = Workspace::local(&config.data)?;
+        // The subkey chain is verified once, against this workspace's epoch: a certificate that
+        // cannot sign this workspace's assertions refuses startup, never falls back to the root.
+        let subkey = load_subkey(
+            config.subkey.as_ref(),
+            &grant_key.verifying_key(),
+            workspace.grant_epoch,
+            (now)(),
+        )?;
         let revocations = crate::revocations::Revocations::load(
             &config.data,
             &grant_key,
@@ -100,11 +108,16 @@ impl Console {
             running.clone(),
             now.clone(),
             workspace.id,
-        );
+            // The manifest pin is the grant key's public half — the same key
+            // every device pins (control_plane.rs). Same caliber as the
+            // device entry door (task-55).
+            Some(grant_key.verifying_key().to_bytes()),
+        )?;
         Ok(Console {
             inner: Arc::new(Inner {
                 operator_token,
                 grant_key,
+                subkey,
                 workspace: Mutex::new(workspace),
                 workspace_write: tokio::sync::Mutex::new(()),
                 sessions: Mutex::new(crate::auth::load_sessions(&config.data, (now)())),

@@ -387,3 +387,39 @@ pub(super) fn invalid_protocol_request(id: Value, message: &str) -> Response {
     )
         .into_response()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_tool_call_is_recognized_only_for_tools_call() {
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "files.read", "arguments": {} },
+        });
+        assert_eq!(requested_tool(&call), Ok(Some("files.read")));
+
+        let other = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        assert_eq!(requested_tool(&other), Ok(None));
+
+        let missing = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "arguments": {} },
+        });
+        assert_eq!(requested_tool(&missing), Err(()));
+
+        let empty = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "" },
+        });
+        assert_eq!(requested_tool(&empty), Err(()));
+    }
+}

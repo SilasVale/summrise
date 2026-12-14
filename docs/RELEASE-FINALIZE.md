@@ -15,9 +15,9 @@ before copying a command. The finalizer's source is short enough to read: the au
 ## Notation
 
 ```bash
-VERSION=2.0.49; CHANNEL=canary; TAG=v$VERSION
+VERSION=2.0.50; CHANNEL=canary; TAG=v$VERSION
 REPO=SilasVale/summrise
-WT=/home/zss/summrise-product/.superpowers/worktrees/release-2048   # release worktree at $MAIN
+WT=/home/zss/summrise-product   # main worktree at $MAIN; see the note below
 E=/home/zss/summrise-product/.superpowers/sdd/round36-release        # local evidence root (never published)
 EV=$E/evidence-$VERSION
 CFG=$E/finalize-config-$VERSION.json
@@ -34,7 +34,11 @@ ghapi(){ p=$1; shift; curl -fsS -H "Authorization: Bearer $TOKEN" \
   -H 'Accept: application/vnd.github+json' "https://api.github.com$p" "$@"; }
 ```
 
-> **2026-12-12 注记（L3027）**：上面 Notation 是 2.0.49 发布时的实例值（`VERSION=2.0.49`、worktree 名 `release-2048`）。下一版发布时请按 Lead 定版号填写并核对实际 release worktree 路径，勿照抄 `2.0.49`——该版本 tag 已存在。
+> **Note:** The Notation block above uses the 2.0.50 instance values (`VERSION=2.0.50`, `WT` = the
+> main worktree). For the next release, set `VERSION` to the Lead-approved version and point `WT` at
+> the actual clean release worktree — the main worktree above, or a fresh worktree created at `$MAIN`
+> — and verify `HEAD == origin/main` and a clean status (S0) before running any step. Do not copy
+> these instance values into the next release.
 
 `E/` is local draft evidence, not part of the published docs tree (the same convention as the release
 records in `RELEASE.md`). The finalizer reads the token from `~/.git-credentials` in-process; nothing in
@@ -253,7 +257,7 @@ python3 -B "$WT/scripts/build-finalize-config.py" --finalizer "$FIN" \
   --assets "$EV/draft/draft-assets.json" --sha256-map "$EV/draft/leaves/SHA256SUMS" \
   --launcher-public-key "$LAUNCHER_PUBKEY" --release-public-key "$RELEASE_PUBKEY" \
   --pointer-previous "$POINTER_PREV" --pointer-path "$POINTER_PATH" \
-  --publication-lock "$LOCK" --receipt "$E/mapping-receipt-2.0.27.json" \
+  --publication-lock "$LOCK" --receipt "$E/mapping-receipt-2.0.50.json" \
   --checkout "$WT" --release-source-root "$RSR" \
   --check-mapping --config "$CFG" --config-sha256-out "$CFG.sha256"
 ```
@@ -276,8 +280,11 @@ python3 -m json.tool "$CFG" >/dev/null && echo "json ok"
 jq -r '[.authority.main_sha,.authority.tag_sha,.source_sha,.authority.draft_target_commitish]|unique|length' "$CFG"   # 1
 ```
 
-The artifact root comes from the mapping receipt; `--artifact-root` overrides it and must agree with
-the receipt. The publication lock is outside the public artifact root by contract.
+The artifact root comes from the mapping receipt; `--artifact-root` supplies it when the receipt
+carries none and must agree with the receipt when the receipt carries one. The publication lock is
+outside the public artifact root by contract: the builder refuses a lock inside the artifact root
+whenever a mapping block is built, and the finalizer re-checks it before the finalize phase takes
+the lock.
 
 The HOLD gate (no `--execute`; never `--skip-authority-precheck`):
 

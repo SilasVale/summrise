@@ -122,6 +122,7 @@ impl Fixture {
         let config = Config {
             operator_token_file: token_file,
             grant_key_file,
+            subkey: None,
             data,
             bind: std::net::Ipv4Addr::LOCALHOST.into(),
             port: 0,
