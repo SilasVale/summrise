@@ -104,6 +104,11 @@ jobs:
       # wiring that the in-process tests cannot, and it is the same script a developer runs locally.
       - name: the product loop, the real binaries
         run: ./scripts/smoke-local.sh
+      # **THE SAME LOOP THROUGH THE ENTRY DOOR, NO CONSOLE BINARY.** One device process serves the
+      # panel/MCP/audit legs on loopback and the React page, signed identity and host gate on its
+      # TLS entry listener — so removing the console legs loses no product-loop proof.
+      - name: the product loop through the entry door
+        run: ./scripts/smoke-entry-door.sh
       # **THE OPERATOR'S LOOP, WHICH NO UNIT TEST OWNS.** This enrolls a real device into a real
       # console through the one-time code, mints a token, calls host.facts through the console's
       # /mcp/<device>, and reads the call out of both audits — the journey §11 describes, executed.
