@@ -561,7 +561,6 @@ describe("S5 light layout contract", () => {
     expect(tokenPx(tokens(), "lh-metric")).toBe(contract.metric.line);
     expect(valueFor(css(), ".page-title", "font-size")).toBe("var(--fs-xl)");
     expect(valueFor(css(), '.page-head[data-heading-level="2"] .page-title', "font-size")).toBe("var(--fs-lg)");
-    expect(valueFor(css(), ".metric-value", "font-size")).toBe("var(--fs-metric)");
     expect(valueFor(css(), "body", "font")).toBe("var(--fs-md) / var(--lh-body) var(--font)");
   });
 
@@ -639,11 +638,11 @@ describe("S5 light layout contract", () => {
   it("keeps overview metrics and the main/aside work planes distinct", () => {
     expect(splitCss(valueFor(css(), ".dashboard-grid", "grid-template-columns"), " ")).toHaveLength(2);
     for (const selector of [".dashboard-main", ".dashboard-aside"]) expect(valueFor(css(), selector, "min-width")).toBe("0");
-    expect(valueFor(css(), ".metric-value", "font-variant-numeric")).toBe("tabular-nums");
+    expect(valueFor(css(), ".home-verdict-line", "font-variant-numeric")).toBe("tabular-nums");
     expect(jsxElements("HomePage.tsx", "PageHeading")).toHaveLength(1);
     for (const [tag, plane] of [["div", "dashboard-main"], ["aside", "dashboard-aside"]])
       expect(jsxElements("HomePage.tsx", tag).some((node) => classNames(node).includes(plane)), plane).toBe(true);
-    expect(jsxElements("HomePage.tsx", "dl").some((node) => classNames(node).includes("metric-grid"))).toBe(true);
+    expect(jsxElements("HomePage.tsx", "p").some((node) => classNames(node).includes("home-verdict-line"))).toBe(true);
   });
 
   it("lets local task layouts refine work planes instead of applying global card geometry", () => {

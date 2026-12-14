@@ -30,13 +30,15 @@ export function AccessSetupCard(props: {
           onNotice={props.onNotice}
         />
       ) : installerRead.state === "failed" ? (
-        <p className="hint installer-stale">
-          The installer could not be read, so this page cannot offer the download or say which
-          build it carries.{" "}
-          <button type="button" className="mini" onClick={installerRead.retry}>
-            Try the installer again
-          </button>
-        </p>
+        <section className="installer installer-strip" aria-label="Install the device runtime">
+          <p className="hint installer-stale">
+            The installer could not be read, so this page cannot offer the download or say which
+            build it carries.{" "}
+            <button type="button" className="mini" onClick={installerRead.retry}>
+              Try the installer again
+            </button>
+          </p>
+        </section>
       ) : (
         <p className="hint">Reading the installer…</p>
       )}

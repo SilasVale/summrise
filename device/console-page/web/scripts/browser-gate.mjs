@@ -2656,19 +2656,28 @@ try {
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
   step('signed in through /auth; the fleet is Home\'s zero state');
-  // **THE DOOR IS WHERE THE PERSON ARRIVES.** The fleet's zero state is where Add-a-machine starts,
-  // and the enrollment command it prints assumes the runtime is installed. The block must name the
-  // file the console holds — its filename, size and short sha, all from `/installer` — and its
+  // **THE DOOR IS WHERE THE PERSON ARRIVES - AND THE INSTALLER LIVES ON ACCESS NOW.** The block
+  // used to be a permanent card on Home's first screen; it is a disclosure on Access, the
+  // destination that owns bringing a machine in (the home-first-screen lane). It must still name
+  // the file the console holds - its filename, size and short sha, all from `/installer` - and its
   // link must be the same-origin download, not a fetch the page turns into a blob.
-  await page.getByRole('heading', { name: 'Install the device runtime' }).waitFor({ timeout: 10_000 });
-  const installerLink = page.getByRole('link', { name: 'Download Windows installer' });
+  const installerReadsBefore = state.installerRequests;
+  await clickWorkspace('Access');
+  await page.getByRole('heading', { name: 'Access', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  const accessSetup = page.locator('details.access-setup');
+  await accessSetup.waitFor({ timeout: 10_000 });
+  if ((await accessSetup.getAttribute('open')) !== null) {
+    throw new Error('Access draws the installer open instead of behind a disclosure');
+  }
+  await accessSetup.locator('summary').click();
+  const installerLink = accessSetup.getByRole('link', { name: 'Download Windows installer' });
   if ((await installerLink.getAttribute('href')) !== '/installer/download') {
     throw new Error(`the installer link points at ${await installerLink.getAttribute('href')}`);
   }
   if ((await installerLink.getAttribute('download')) === null) {
     throw new Error('the installer link is not a download');
   }
-  const installerLine = (await page.locator('.installer .hint').textContent())?.trim();
+  const installerLine = (await accessSetup.locator('.installer .hint').textContent())?.trim();
   const expectedInstallerLine =
     'SummriseSetup-0.3.280.exe · 6.3 MiB · sha256 26d39c12…';
   if (installerLine !== expectedInstallerLine) {
@@ -2679,38 +2688,27 @@ try {
   // **THE SHORT HASH IS A PREFIX, AND THE FULL DIGEST IS ONE GESTURE AWAY.** The strip showed only
   // `sha256 26d39c12…` with no title and no copy; the 64 hex characters are the title now and a
   // labelled control copies them.
-  const installerDigest = await page.locator('.installer .hint span[title]').first().getAttribute('title');
+  const installerDigest = await accessSetup.locator('.installer .hint span[title]').first().getAttribute('title');
   if (installerDigest !== INSTALLER.sha256) {
     throw new Error(`the installer digest title read ${JSON.stringify(installerDigest)}`);
   }
-  if ((await page.getByRole('button', { name: 'Copy digest' }).count()) !== 1) {
+  if ((await accessSetup.getByRole('button', { name: 'Copy digest' }).count()) !== 1) {
     throw new Error('the installer strip has no Copy digest control');
   }
-  if (state.installerRequests !== 1) {
-    throw new Error(`the fleet read /installer ${state.installerRequests} times, not once`);
+  if (state.installerRequests !== installerReadsBefore + 1) {
+    throw new Error(`Access read /installer ${state.installerRequests - installerReadsBefore} times, not once`);
   }
   // **A SPARE FILE IS NOT THE PAGE'S CALL TO ACTION (the thirty-sixth list).** Measured on the live
   // page: an accent-filled `Download Windows installer` sat directly above the strip's own sentence
-  // saying the fleet had already outrun that file — the page's loudest control inviting a press whose
-  // answer it had given, on a fleet where the file could fix nothing. When the fleet is past the file
-  // the strip says what it is for, and its download is a NEUTRAL control: the page's one accent button
-  // is `Add a machine`.
+  // saying the fleet had already outrun that file. When the fleet is past the file the strip says
+  // what it is for, and its download is a NEUTRAL control.
   const installerState = await page.evaluate(() => {
-    const strip = document.querySelector('.installer');
+    const strip = document.querySelector('.access-setup .installer');
     const link = strip?.querySelector('a');
-    const accentButtons = [...document.querySelectorAll('.page-actions a, .page-actions button')]
-      .filter((element) => {
-        const style = getComputedStyle(element);
-        return /accent-solid|primary/.test(element.className) || style.backgroundColor === 'rgb(29, 29, 31)';
-      })
-      .map((element) => (element.textContent ?? '').trim());
-    const style = link ? getComputedStyle(link) : null;
     return {
       heading: strip?.querySelector('h2')?.textContent?.trim() ?? '',
       linkClass: link?.className ?? '',
-      linkBg: style?.backgroundColor ?? '',
-      stale: /already past this file/.test(strip?.textContent ?? ''),
-      accentButtons
+      stale: /already past this file/.test(strip?.textContent ?? '')
     };
   });
   if (installerState.stale) {
@@ -2726,16 +2724,16 @@ try {
     }
   }
   // **A FAILED INSTALLER READ SAYS SO (the fortieth list).** Measured live: with `/installer`
-  // answering 500 the page lost the strip entirely — 100 px gone, no sentence, no retry — because
-  // the hook's `catch` set the same `null` that "not read yet" used. This leg breaks the read in the
-  // page's own origin and refuses a page that answers with silence.
+  // answering 500 the page lost the strip entirely - 100 px gone, no sentence, no retry - because
+  // the hook's `catch` set the same `null` that "not read yet" used. This leg breaks the read in
+  // the page's own origin and refuses a page that answers with silence.
   await page.route('**/installer', (route) =>
     route.fulfill({ status: 500, body: JSON.stringify({ error: 'the gate broke it on purpose' }) })
   );
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(2500);
   const failedInstaller = await page.evaluate(() => {
-    const strip = document.querySelector('.installer');
+    const strip = document.querySelector('.access-setup .installer');
     if (!strip) return { present: false, text: '', retry: false, download: false };
     return {
       present: true,
@@ -2749,7 +2747,7 @@ try {
     };
   });
   if (!failedInstaller.present) {
-    throw new Error('a failed installer read drew nothing at all — the page answered with silence');
+    throw new Error('a failed installer read drew nothing at all - the page answered with silence');
   }
   if (!/could not be read/.test(failedInstaller.text)) {
     throw new Error(`a failed installer read did not say so: "${failedInstaller.text}"`);
@@ -2760,6 +2758,10 @@ try {
   if (!failedInstaller.retry) {
     throw new Error('a failed installer read offers no retry');
   }
+  await page.unroute('**/installer');
+  await clickWorkspace('Overview');
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+
   // **A ZERO FLEET'S NEXT STEP IS ONE CARD (the fortieth list).** Measured live at 1440 on a fleet
   // of zero: `page-head` 65, `empty-state` 100, and the installer strip 66 BELOW both — with the
   // empty state's sentence saying "start with the installer below". The page's next step was its
@@ -2894,8 +2896,7 @@ try {
 
   step(
     `the installer's state is honest: "${installerState.heading}", its download is a ` +
-      `${installerState.linkClass.includes('installer-spare') ? 'secondary' : 'primary'} control, ` +
-      `and the page's accent button is ${installerState.accentButtons.join(' / ') || 'none'}`
+      `${installerState.linkClass.includes('installer-spare') ? 'spare' : 'neutral'} control on Access`
   );
 
   step(
@@ -3055,23 +3056,29 @@ try {
   // one row with the door that opens that machine.
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', level: 1, exact: true }).waitFor({ timeout: 10_000 });
-  // The fleet's verdict now lives in the Fleet summary's metric cards, computed once by fleetFacts:
-  // the same four numbers the removed `.home-fleet-verdict` sentence used to state ("3 of 4 online ·
-  // 4 need attention"). Read the cards, not a second sentence, so one source stays one source.
-  const facts1440 = await page.evaluate(() =>
-    Object.fromEntries(
-      [...document.querySelectorAll('section[aria-label="Fleet summary"] .metric-card')].map((card) => [
-        card.querySelector('.metric-label')?.textContent?.trim() ?? '',
-        card.querySelector('.metric-value')?.textContent?.trim() ?? ''
+  // The fleet's verdict is ONE line where four equal metric cards used to be, computed once by
+  // fleetFacts. Read the rendered line and its four spans, so the totals are proved from the page.
+  const facts1440 = await page.evaluate(() => {
+    const summary = document.querySelector('section[aria-label="Fleet summary"]');
+    const spans = Object.fromEntries(
+      [...(summary?.querySelectorAll('.home-verdict-line > span') ?? [])].map((span) => [
+        span.className.replace('home-verdict-', ''),
+        span.textContent?.trim() ?? ''
       ])
-    )
-  );
-  for (const [label, value] of Object.entries({ Online: '3', Offline: '1', 'Needs attention': '4', Machines: '4' })) {
-    if (facts1440[label] !== value) {
-      throw new Error(`Home's ${label} metric read ${JSON.stringify(facts1440[label])} at 1440, expected ${value}`);
+    );
+    return {
+      lines: summary?.querySelectorAll('.home-verdict-line').length ?? 0,
+      text: summary?.querySelector('.home-verdict-line')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+      spans
+    };
+  });
+  for (const [key, value] of Object.entries({ online: '3 online', offline: '1 offline', attention: '4 needing attention', total: '4 machines' })) {
+    if (facts1440.spans[key] !== value) {
+      throw new Error(`Home's ${key} verdict read ${JSON.stringify(facts1440.spans[key])} at 1440, expected ${JSON.stringify(value)}`);
     }
   }
-  step("at 1440 Home's fleet summary reads 3 online, 1 offline, 4 needing attention of 4 machines");
+  if (facts1440.lines !== 1) throw new Error(`Home draws ${facts1440.lines} verdict lines, not one`);
+  step(`at 1440 Home's fleet verdict is one line: "${facts1440.text}"`);
   const attention1440 = await page.evaluate(() => {
     const block = document.querySelector('.attention');
     if (!block) return null;
@@ -3177,7 +3184,7 @@ try {
   // and Home said `The release is 0.3.291; the machines below are not on it.` — three of four were
   // on or past it. The block measures against the newer of the fleet's newest build and the staged
   // installer, and its sentence says which of the two it is; this leg checks both halves.
-  const releaseTarget = await page.evaluate(() => {
+  const releaseTarget = await page.evaluate(async () => {
     const parse = (text) => {
       const match = /(\d+\.\d+\.\d+)/.exec(text ?? '');
       return match ? match[1].split('.').map(Number) : null;
@@ -3190,14 +3197,19 @@ try {
       return 0;
     };
     const line = document.querySelector('.attention-release')?.textContent?.trim() ?? '';
-    const installerText = document.querySelector('.installer')?.textContent ?? '';
+    // The installer strip is on Access now, so the target's second number is read from the same
+    // answer the page reads (`/installer`), not from a DOM echo that no longer exists here.
+    const answer = await fetch('/installer')
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null);
+    const installer = answer?.available ? parse(answer.version) : null;
     const builds = [...document.querySelectorAll('.machine-work-facts dd')].map(
       (node) => parse(node.textContent)
     );
     const newest = builds.filter(Boolean).sort(compare).pop() ?? null;
     return {
       line,
-      installer: parse(installerText),
+      installer,
       newest,
       fleetForm: /in the fleet is/.test(line),
       releaseForm: /The release is/.test(line)
@@ -3239,8 +3251,7 @@ try {
   );
 
   step(
-    `the fleet summary reads ${facts1440.Online}/${facts1440.Machines} online, ` +
-      `${facts1440['Needs attention']} needing attention; Needs attention lists ${attention1440.rows.length} machines ` +
+    `the fleet verdict reads "${facts1440.text}"; Needs attention lists ${attention1440.rows.length} machines ` +
       `with ${attention1440.rows.reduce((sum, row) => sum + row.problems.length, 0)} problems, ` +
       `one release line ("${releaseLine}") and one door each`
   );
@@ -3275,7 +3286,6 @@ try {
       })()
     }));
     const tableBox = table?.getBoundingClientRect();
-    const installer = document.querySelector('.installer');
     return {
       headers: [...(table?.querySelectorAll('thead th') ?? [])].map((th) =>
         th.textContent?.trim() ?? ''
@@ -3284,7 +3294,7 @@ try {
       text: document.querySelector('.page')?.textContent ?? '',
       tableTop: tableBox ? Math.round(tableBox.top) : null,
       tableBottom: tableBox ? Math.round(tableBox.bottom) : null,
-      installerTop: installer ? Math.round(installer.getBoundingClientRect().top) : null
+      installer: document.querySelectorAll('.installer').length
     };
   });
   if (
@@ -3339,18 +3349,14 @@ try {
   if (!startTitle?.includes(`(${startInstant})`)) {
     throw new Error(`the row's start title "${startTitle}" does not carry the exact instant`);
   }
-  if (
-    fleet1440.installerTop === null ||
-    fleet1440.tableBottom === null ||
-    fleet1440.installerTop < fleet1440.tableBottom
-  ) {
-    throw new Error('the installer is not below the fleet table');
+  if (fleet1440.installer !== 0) {
+    throw new Error('Machines still draws the installer strip, which moved to Access');
   }
   if (await page.locator('.metric-grid, .machine-work-grid').count()) throw new Error('Machines repeats the Overview cards instead of a dedicated inventory');
   step(
     `the fleet is a 4-row table (${fleet1440.rows
       .map((row) => `${row.name} ${row.height}px`)
-      .join(', ')}), 14 px names, a version chip and a start line; the installer sits below it`
+      .join(', ')}), 14 px names, a version chip and a start line; no installer`
   );
 
   // New inventory controls filter the actual fleet without changing its total or selection.
@@ -3393,9 +3399,8 @@ try {
   // operator's brief is that a section headed "Selected machine" answers at a glance, so the card
   // states the name, `online`, and the build once each — and still repeats no AGE (the row's), no
   // second presence spelling and no third copy of the version elsewhere on the page.
-  await page.locator('.machine-summary').waitFor({ state: 'visible', timeout: 10_000 });
-  if ((await page.locator('section[aria-label="Fleet summary"] .metric-card').count()) !== 4) {
-    throw new Error('opening a machine hid Home\'s fleet summary');
+  if ((await page.locator('.home-verdict-line').count()) !== 1) {
+    throw new Error('opening a machine hid Home\'s fleet verdict');
   }
   if ((await page.locator('.attention').count()) === 0) {
     throw new Error('opening a machine hid Home\'s Needs attention block');
@@ -3407,12 +3412,13 @@ try {
   const headRung = await page.evaluate(() => {
     const title = document.querySelector('.home-page .page-head h1');
     const read = (el) => el ? { size: getComputedStyle(el).fontSize, weight: getComputedStyle(el).fontWeight, line: getComputedStyle(el).lineHeight } : null;
-    return { title: read(title), metrics: [...document.querySelectorAll('.metric-value')].map(read), labels: [...document.querySelectorAll('.metric-label')].map((el) => el.textContent.trim()), values: [...document.querySelectorAll('.metric-value')].map((el) => el.textContent.trim()) };
+    const verdict = document.querySelector('.home-verdict-line');
+    return { title: read(title), verdict: read(verdict), verdictText: verdict?.textContent?.replace(/\s+/g, ' ').trim() ?? '' };
   });
   if (!headRung.title || headRung.title.size !== '28px' || headRung.title.line !== '36px' || headRung.title.weight !== '650') throw new Error(`Wrong A3 Overview title ${JSON.stringify(headRung)}`);
-  if (JSON.stringify(headRung.labels) !== JSON.stringify(['Online', 'Offline', 'Needs attention', 'Machines']) || JSON.stringify(headRung.values) !== JSON.stringify(['3', '1', '4', '4'])) throw new Error(`Overview metrics misstate the actual fleet ${JSON.stringify(headRung)}`);
-  if (headRung.metrics.some((metric) => metric.size !== '32px' || metric.line !== '40px' || metric.weight !== '650')) throw new Error('Fleet metrics lost the A3 metric hierarchy');
-  step('Overview uses page28/36, metric32/40 and four truthful fleet facts');
+  if (headRung.verdictText !== '3 online · 1 offline · 4 needing attention · 4 machines') throw new Error(`Overview verdict misstates the actual fleet ${JSON.stringify(headRung)}`);
+  if (!headRung.verdict || headRung.verdict.size !== '14px') throw new Error('Fleet verdict lost its status-line rung');
+  step('Overview uses page28/36 over one 14 px verdict line with four truthful fleet totals');
 
   // **THE PAGE PAINTS FROM THE TOKEN PALETTE, AND FROM NOTHING ELSE (rules 1 and 6, the hundred-and-sixty-second list).**
   // Measured live 2026-11-12 at 1440 in both themes: Home drew **5** text inks and Activity **6**, and every one of them is a
@@ -3481,69 +3487,21 @@ try {
   }
   step(`Home's ${icons.total} icons are hidden or labelled, and there are no more`);
 
+  // **THE SELECTED MACHINE IS ONE HIGHLIGHT, NOT A SECOND CARD.** The summary card was the same
+  // machine stated a third time (topbar, highlighted row, card); ia-audit judged it a duplicate of
+  // Device > Overview and the home-first-screen lane deleted it. What stays is the single highlight
+  // and the topbar's own presence word.
   const selectedHome = await page.evaluate(() => {
-    const summary = document.querySelector('.machine-summary');
     const current = document.querySelector('.machine-work-card.is-current');
     const menuState = document.querySelector('.machine-menu-state');
     return {
-      heading: summary?.querySelector('h2')?.textContent?.trim() ?? '',
-      who: summary?.querySelector('.machine-summary-who')?.textContent?.trim() ?? '',
-      text: summary?.textContent ?? '',
       currentRows: document.querySelectorAll('.machine-work-card.is-current').length,
       currentName: current?.querySelector('h3')?.textContent?.trim() ?? '',
+      summary: document.querySelectorAll('.machine-summary').length,
       menuState: menuState?.textContent?.trim() ?? ''
     };
   });
-  // **THE CARD'S HEADING IS THE SELECTED MACHINE'S NAME (the thirty-fifth list).** It used to read
-  // the generic `Selected machine` and then a line repeating the name, the presence word and the
-  // build — three facts the topbar picker and the highlighted row already stated. The name is the
-  // heading now, and it must be the machine the highlight is on: two statements of one subject are
-  // only worth their height if they agree.
-  // **THE SELECTED CARD IS THE CARD, TOO (the thirty-eighth list).** It was the one Home block that
-  // hand-wrote its own padding — 14px 18px against the grammar's 16 — while `.card` sat beside it
-  // unused. Read on the rendered element, at both widths: the phone's override sets a smaller
-  // padding on purpose (a 390 px column cannot afford 16 px on each side), so the assertion is the
-  // CARD's grammar, which is what the class brings, not the desktop's padding value.
-  const selectedCard = await page.evaluate(() => {
-    const summary = document.querySelector('.machine-summary');
-    if (!summary) return null;
-    const style = getComputedStyle(summary);
-    return {
-      card: summary.classList.contains('card'),
-      radius: style.borderTopLeftRadius,
-      leftEdge: style.borderLeftWidth
-    };
-  });
-  if (selectedCard === null) throw new Error('Home draws no .machine-summary');
-  if (!selectedCard.card) throw new Error("the selected-machine card is not on the card grammar");
-  if (selectedCard.radius !== '20px') {
-    throw new Error(`the selected-machine card's corner is ${selectedCard.radius}`);
-  }
-  // And its accent edge is deliberate: rule 16, the page's one accent edge, still 3 px.
-  if (selectedCard.leftEdge !== '3px') {
-    throw new Error(`the selected card's accent edge is ${selectedCard.leftEdge}, not 3px`);
-  }
-  if (selectedHome.heading !== selectedHome.currentName) {
-    throw new Error(
-      `the summary's heading read ${JSON.stringify(selectedHome.heading)}, the highlighted row ` +
-        `names ${JSON.stringify(selectedHome.currentName)}`
-    );
-  }
-  // An online machine says nothing else about itself: presence is the row's dot and age.
-  if (/^online|online · seen/.test(selectedHome.who)) {
-    throw new Error(`the summary repeats an online machine's presence: ${selectedHome.who}`);
-  }
-  // **THE NAME IS STATED ONCE, AND NOT AGAIN WITH ITS PRESENCE AND BUILD.** The old line read
-  // `DESKTOP-CPH4KB2 · online · 0.3.42` while the row below stated the same three facts; an online
-  // machine draws no such line now, so the card's whole identity is its heading.
-  if (selectedHome.who !== '') {
-    throw new Error(`the summary drew a second identity line: ${JSON.stringify(selectedHome.who)}`);
-  }
-  for (const repeated of ['last seen', 'seen ', '· v0.3.246 · v0.3.', 'Running']) {
-    if (selectedHome.text.includes(repeated)) {
-      throw new Error(`the summary repeats ${JSON.stringify(repeated)}: "${selectedHome.text}"`);
-    }
-  }
+  if (selectedHome.summary !== 0) throw new Error('Home still draws the duplicate selected-machine card');
   if (selectedHome.currentRows !== 1 || selectedHome.currentName !== 'DESKTOP-CPH4KB2') {
     throw new Error(`the selected row read ${JSON.stringify(selectedHome)}`);
   }
@@ -3551,23 +3509,22 @@ try {
     throw new Error(`the topbar's presence word read ${JSON.stringify(selectedHome.menuState)}`);
   }
   step(
-    `the selected row is highlighted once and the summary's heading IS the machine ` +
-      `("${selectedHome.heading}"), with no second identity line; the topbar says "online"`
+    `the selected machine is highlighted once ("${selectedHome.currentName}") with no second summary card; the topbar says "online"`
   );
 
   // ux-audit-console.md:24 (P1) required the Device crumb, tab and section heading to stop being
   // three homonyms; the migration keeps "Overview" as the tab label and renames the section to
   // "At a glance" at level 2. Assert the exact new label AND its heading level.
   await page
-    .locator('.machine-summary')
+    .locator('.machine-work-card.is-current')
     .getByRole('button', { name: 'Open DESKTOP-CPH4KB2' })
     .click();
   await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
-  const summaryHash = await page.evaluate(() => window.location.hash);
-  if (summaryHash !== '#device/overview') {
-    throw new Error(`the summary's Open door landed on ${JSON.stringify(summaryHash)}`);
+  const workHash = await page.evaluate(() => window.location.hash);
+  if (workHash !== '#device/overview') {
+    throw new Error(`the work card's Open door landed on ${JSON.stringify(workHash)}`);
   }
-  step('the summary door opened DESKTOP-CPH4KB2 on Device → Overview');
+  step('the work card door opened DESKTOP-CPH4KB2 on Device → Overview');
 
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
@@ -3644,8 +3601,10 @@ try {
     return { label, ...measured };
   };
 
-  // A3's overview is a main/aside dashboard of metrics and machine work cards, not a roster stack.
-  await page.locator('.installer.installer-strip').waitFor({ timeout: 10_000 });
+  // A3's overview is a main/aside dashboard of machine work cards, not a roster stack. The
+  // installer strip that used to anchor this read lives on Access now, and the four metric cards
+  // are one verdict line, so the frame is read from that line.
+  await page.locator('.home-verdict-line').waitFor({ timeout: 10_000 });
   const frame = await page.evaluate(() => {
     const page = document.querySelector('.home-page'), main = document.querySelector('.dashboard-main'), aside = document.querySelector('.dashboard-aside');
     if (!page || !main || !aside) return null;
@@ -3653,13 +3612,52 @@ try {
     return { width: page.getBoundingClientRect().width, padding: cs.padding, gap: cs.rowGap,
       primaryBeforeAside: main.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_FOLLOWING,
       separatePlanes: a.right <= b.left + 1 && a.width > b.width && Math.abs(a.top - b.top) < 2,
-      metrics: page.querySelectorAll('.metric-card').length, cards: page.querySelectorAll('.machine-work-card').length,
+      verdict: page.querySelectorAll('.home-verdict-line').length, cards: page.querySelectorAll('.machine-work-card').length,
       inventory: page.querySelectorAll('table.fleet-table').length,
-      regions: ['.attention', '.home-setup', '.home-recent-context'].map((selector) => ({ selector, count: page.querySelectorAll(selector).length })) };
+      setup: page.querySelectorAll('.home-setup').length,
+      regions: ['.attention', '.home-recent-context'].map((selector) => ({ selector, count: page.querySelectorAll(selector).length })) };
   });
   if (!frame || frame.width > 1441 || frame.padding !== '32px' || frame.gap !== '24px') throw new Error(`Wrong A3 overview frame ${JSON.stringify(frame)}`);
-  if (!frame.primaryBeforeAside || !frame.separatePlanes || frame.metrics !== 4 || frame.cards !== 4 || frame.inventory !== 0 || frame.regions.some((region) => region.count !== 1)) throw new Error(`Overview lost its primary machines/compact aside/recent work hierarchy ${JSON.stringify(frame)}`);
-  step('Overview has four metrics, four work cards, a compact supporting aside and separate recent work; inventory lives on Machines');
+  if (!frame.primaryBeforeAside || !frame.separatePlanes || frame.verdict !== 1 || frame.cards !== 4 || frame.inventory !== 0 || frame.setup !== 0 || frame.regions.some((region) => region.count !== 1)) throw new Error(`Overview lost its machines/aside/recent hierarchy ${JSON.stringify(frame)}`);
+  step('Overview has one verdict line, four work cards, a compact supporting aside and separate recent work; inventory and setup live elsewhere');
+
+  // **THE FIRST-SCREEN BUDGET IS MEASURED, NOT ARGUED (the design constitution's C4/C5 and the
+  // interaction budget).** At 1280x800: at most four visual blocks, at most twelve visible
+  // controls, and exactly one `.primary`. The elements are the page's own regions and its real
+  // controls, so a card that grows a second button or an aside that comes back is a failure here.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForTimeout(200);
+  const budget = await page.evaluate(() => {
+    const vh = innerHeight, vw = innerWidth;
+    const rect = (el) => el.getBoundingClientRect();
+    const inFirst = (el) => {
+      const r = rect(el);
+      return r.width > 0 && r.height > 0 && r.top < vh && r.bottom > 0 && r.left < vw && r.right > 0;
+    };
+    const startsInFirst = (el) => {
+      const r = rect(el);
+      return r.height > 0 && r.top >= 0 && r.top < vh;
+    };
+    const blocks = ['.home-fleet-summary', '.home-machines', '.attention', '.home-recent-context', '.first-run']
+      .flatMap((selector) => [...document.querySelectorAll(selector)])
+      .filter(startsInFirst)
+      .map((el) => el.className.toString().split(' ')[0]);
+    const interactions = [...document.querySelectorAll('main button, main a[href], main input, main summary, main select, main textarea')]
+      .filter((el) => !el.disabled && inFirst(el) && getComputedStyle(el).visibility !== 'hidden');
+    const primary = [...document.querySelectorAll('main .primary')].filter(inFirst);
+    return {
+      blocks,
+      interactions: interactions.length,
+      primary: primary.length,
+      primaryNames: primary.map((el) => el.textContent.trim())
+    };
+  });
+  if (budget.blocks.length > 4) throw new Error(`Home's first screen draws ${budget.blocks.length} blocks: ${JSON.stringify(budget.blocks)}`);
+  if (budget.interactions > 12) throw new Error(`Home's first screen draws ${budget.interactions} interactions`);
+  if (budget.primary !== 1) throw new Error(`Home's first screen draws ${budget.primary} primary actions: ${JSON.stringify(budget.primaryNames)}`);
+  step(`Home's first screen at 1280x800: ${budget.blocks.length} blocks (${budget.blocks.join(', ')}), ${budget.interactions} interactions, ${budget.primary} primary ("${budget.primaryNames.join(' / ')}")`);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForTimeout(150);
 
   const homeScale = await scalePass('Home at 1440');
   step(
@@ -4943,7 +4941,7 @@ try {
         Boolean(timeline.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING),
       footerText: footer?.textContent?.trim() ?? '',
       installer: document.querySelectorAll('.installer').length,
-      verdict: document.querySelectorAll('.attention, section[aria-label="Fleet summary"] .metric-card').length
+      verdict: document.querySelectorAll('.attention, .home-verdict-line').length
     };
   });
   // **THE HEAD DRAWS THREE STEPS, AND THE COUNT IS THE MIDDLE ONE (the hundred-and-seventh list).** The

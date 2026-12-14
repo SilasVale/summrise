@@ -465,14 +465,23 @@ async function boot() {
 }
 
 /** Boot signed out, sign in with the operator token, and wait for the fleet on Home. */
-/** The fleet's totals have one home now: the summary cards. The removed subline is gone. */
+/** The fleet's totals have one home now: the verdict line. */
 async function fleetCounts(online: number, total: number, needing: number): Promise<void> {
-  const metrics = await screen.findByRole("region", { name: "Fleet summary" });
+  const summary = await screen.findByRole("region", { name: "Fleet summary" });
   await waitFor(() => {
-    expect(within(metrics).getByText("Online").nextElementSibling).toHaveTextContent(String(online));
-    expect(within(metrics).getByText("Offline").nextElementSibling).toHaveTextContent(String(total - online));
-    expect(within(metrics).getByText("Needs attention").nextElementSibling).toHaveTextContent(String(needing));
-    expect(within(metrics).getByText("Machines").nextElementSibling).toHaveTextContent(String(total));
+    expect(summary.querySelector(".home-verdict-online")).toHaveTextContent(`${online} online`);
+    expect(summary.querySelector(".home-verdict-offline")).toHaveTextContent(`${total - online} offline`);
+    expect(summary.querySelector(".home-verdict-attention")).toHaveTextContent(`${needing} needing attention`);
+    expect(summary.querySelector(".home-verdict-total")).toHaveTextContent(`${total} machines`);
+  });
+}
+
+/** Wait for the machine in context to be highlighted in its work card (there is no summary card). */
+async function currentMachine(name: string): Promise<void> {
+  await waitFor(() => {
+    const card = document.querySelector(".machine-work-card.is-current");
+    expect(card).not.toBeNull();
+    expect(card?.querySelector("h3")).toHaveTextContent(name);
   });
 }
 
@@ -527,12 +536,13 @@ function selectDevice(name: string) {
   fireEvent.click(within(menu).getByRole("button", { name: new RegExp(`^${name}`) }));
 }
 
-/** Open the selected machine's own page from Home's summary: Device → Overview. */
+/** Open the selected machine's own page from Home's work card: Device → Overview. */
 async function openOverview() {
-  const summary = screen.getByRole("region", { name: "Selected machine" });
-  // **ONE VERB, ONE NAME (audit-44 F9).** The summary's door was `Open Device`; it is `Open`,
-  // named for the machine it opens, like the fleet row and the picker.
-  fireEvent.click(within(summary).getByRole("button", { name: /^Open / }));
+  const card = document.querySelector(".machine-work-card.is-current");
+  if (!card) throw new Error("Home drew no current machine card");
+  // **ONE VERB, ONE NAME (audit-44 F9).** The card's door is `Open workspace`, named for the
+  // machine it opens, like the fleet row and the picker.
+  fireEvent.click(within(card as HTMLElement).getByRole("button", { name: /^Open / }));
   expect(
     await screen.findByRole("heading", { name: "At a glance", level: 2 })
   ).toBeInTheDocument();
@@ -2019,7 +2029,7 @@ describe("App", () => {
     });
     await bootAndSignIn();
     selectDevice("workshop");
-    await screen.findByRole("region", { name: "Selected machine" });
+    await currentMachine("workshop");
 
     // The header's own menu, opened on the selected machine.
     fireEvent.click(screen.getByLabelText("Machine: workshop"));
@@ -2072,7 +2082,7 @@ describe("App", () => {
     await bootAndSignIn();
     // A catalogue belongs to a machine, so pick one the way a person does.
     fireEvent.click(screen.getAllByRole("button", { name: /workshop/ })[0]);
-    await screen.findByRole("region", { name: "Selected machine" });
+    await currentMachine("workshop");
 
     // The late path: no reload, no click — the fragment changes on a page that is already mounted.
     window.history.replaceState(null, "", "#capabilities/files.read");
@@ -3073,12 +3083,10 @@ describe("App", () => {
 
     selectDevice("workshop");
 
-    // Selecting stores the machine and stays on Home: the fleet keeps its verdict and its table,
-    // and the machine is a summary section. The machine's own page is Device.
+    // Selecting stores the machine and stays on Home: the fleet keeps its verdict and its cards.
+    // The machine's own page is Device.
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeInTheDocument();
-    const summary = screen.getByRole("region", { name: "Selected machine" });
-    // The selected machine is highlighted in the table, not repeated in the summary.
-    expect(summary).not.toHaveTextContent("Running");
+    await currentMachine("workshop");
     const card = screen.getByRole("article", { name: "workshop" });
     expect(card).toHaveClass("is-current");
     expect(within(card).getByRole("button", { name: "Open workshop" })).toHaveAttribute("aria-pressed", "true");

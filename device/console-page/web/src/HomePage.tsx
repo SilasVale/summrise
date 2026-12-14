@@ -275,12 +275,19 @@ function AttentionBlock(props: {
   );
 }
 
-/** The dashboard opens work; the inventory below owns management and filtering. */
-function MachineWorkCard({ device, selected, onOpen, onFacts }: {
+/**
+ * The dashboard opens work; the inventory below owns management and filtering.
+ *
+ * ONE DOOR PER CARD (the home-first-screen lane). The card used to carry a second text action,
+ * `Machine details`, beside the filled `Open workspace`; the machine's own page is one tab away
+ * from the workspace this opens, and the attention rows already own the "something is wrong with
+ * this machine" door. Two doors per card, four cards deep, is what pushed Home's first screen
+ * past its interaction budget.
+ */
+function MachineWorkCard({ device, selected, onOpen }: {
   device: Device;
   selected: boolean;
   onOpen: () => void;
-  onFacts: () => void;
 }) {
   const label = device.name ?? shortId(device.id);
   return (
@@ -304,7 +311,6 @@ function MachineWorkCard({ device, selected, onOpen, onFacts }: {
         <button type="button" aria-label={`Open ${label}`} aria-pressed={selected} onClick={onOpen}>
           Open workspace <span aria-hidden="true">→</span>
         </button>
-        <button type="button" className="link" onClick={onFacts}>Machine details</button>
       </footer>
     </article>
   );
@@ -597,10 +603,7 @@ function FleetHome(props: HomePageProps) {
           <div className="dashboard-main">
             <section className="home-machines" aria-labelledby="home-machines-heading">
               <div className="section-heading home-section-heading">
-                <div>
-                  <h2 id="home-machines-heading">Your machines</h2>
-                </div>
-                <a className="btn" href="#machines">View all machines <span aria-hidden="true">→</span></a>
+                <h2 id="home-machines-heading">Your machines</h2>
               </div>
               {/* **THE SKELETON LIVES WHERE ITS REPLACEMENT WILL LIVE.** It used to sit above
                   `.dashboard-grid`, so the `/fleet` answer removed 200 px above the grid and pushed
@@ -616,7 +619,7 @@ function FleetHome(props: HomePageProps) {
                 {props.devices.length > 0 && (
                   <div className="machine-work-grid" role="group" aria-label="Machine workspaces">
                     {props.devices.map((device) => <MachineWorkCard key={device.id} device={device}
-                      selected={props.selectedId === device.id} onOpen={() => props.onOpen(device.id)} onFacts={() => props.onOpenMachine(device.id)} />)}
+                      selected={props.selectedId === device.id} onOpen={() => props.onOpen(device.id)} />)}
                   </div>
                 )}
               </div>
