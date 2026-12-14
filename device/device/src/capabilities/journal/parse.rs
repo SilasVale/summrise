@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::mcp::ToolError;
 
-use super::{MAX_DAY_SPAN_MS, MAX_READ_ROWS, MAX_TRACES, MAX_TRACE_CHARS};
+use super::dispatch::{MAX_DAY_SPAN_MS, MAX_READ_ROWS, MAX_TRACES, MAX_TRACE_CHARS};
 
 pub(super) fn parse_traces(
     arguments: Map<String, Value>,

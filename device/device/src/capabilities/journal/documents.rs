@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Value};
 
-use super::{call_of, DAY_LOOKBACK_PAGE, DAY_LOOKBACK_ROWS, SCAN_ROWS};
+use super::dispatch::{call_of, DAY_LOOKBACK_PAGE, DAY_LOOKBACK_ROWS, SCAN_ROWS};
 
 pub(super) fn no_journal_document() -> Value {
     json!({
