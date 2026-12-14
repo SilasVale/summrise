@@ -17,6 +17,10 @@ export type EmptyStateProps = {
   className?: string;
   /** The element to draw: a section unless the call site's layout is a div. */
   as?: "section" | "div";
+  /** The live-region role, when the block announces itself rather than being read where it sits. */
+  role?: "status";
+  /** The title's level: h3 inside a page, h2 when the block is the page's own answer. */
+  headingLevel?: 2 | 3;
 };
 
 /**
@@ -31,13 +35,16 @@ export function EmptyState({
   action,
   inCard,
   className,
-  as = "section"
+  as = "section",
+  role,
+  headingLevel = 3
 }: EmptyStateProps) {
   const Element = as;
+  const Title = headingLevel === 2 ? "h2" : "h3";
   return (
-    <Element className={["empty-state", inCard && "in-card", className].filter(Boolean).join(" ")}>
+    <Element className={["empty-state", inCard && "in-card", className].filter(Boolean).join(" ")} role={role}>
       {icon}
-      {title && <h3>{title}</h3>}
+      {title && <Title>{title}</Title>}
       {sentence !== undefined && <p className="hint">{sentence}</p>}
       {children}
       {action}

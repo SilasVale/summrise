@@ -22,6 +22,7 @@ import {
 } from "./runFormat";
 import { runLimitDetail, runLimitation } from "./runHonesty";
 import { readRunStatus, type StatusRead } from "./runStatus";
+import { ErrorLine } from "./ui/ErrorLine";
 
 /**
  * Runs, as a page: the history of the last runs and the record one kept.
@@ -301,7 +302,7 @@ export function RunsPage({
           </>
         }
       />
-      {historyError && <p className="error" role="alert">{historyError}</p>}
+      {historyError && <ErrorLine>{historyError}</ErrorLine>}
       {historyError && listed.current && (
         <p className="hint">Showing the last successful history read; these records have not been refreshed.</p>
       )}

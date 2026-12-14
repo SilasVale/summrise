@@ -565,7 +565,7 @@ export function FilesPage({
           ) : null}
 
           {actionNote && <p className="hint" role="status">{actionNote}</p>}
-          {actionError && <p className="error" role="alert">{actionError}</p>}
+          {actionError && <ErrorLine>{actionError}</ErrorLine>}
 
           {/* The list has no tab stop of its own: every row below is a focusable button, and
               focusing one scrolls it into view. A list is not a control. */}
@@ -672,7 +672,7 @@ export function FilesPage({
         </section>
         <section className="files-editor-area" aria-label="File workspace">
           {opening !== null && <p className="hint" role="status">Reading {displayFile(opening)}…</p>}
-          {fileError && <p className="error" role="alert">{fileError}</p>}
+          {fileError && <ErrorLine>{fileError}</ErrorLine>}
 
           {open && (
             <section className="files-viewer">

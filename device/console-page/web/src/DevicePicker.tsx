@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Device } from "./api";
 import { lastHeardMs, seenAgo, shortId } from "./format";
 import type { FleetRead } from "./HomePage";
+import { Notice } from "./ui/Notice";
 import "./styles/fleet-overview.css";
 
 /** How many of a machine's service names a row shows before the `+N` door. */
@@ -134,15 +135,10 @@ export function DevicePicker({
       {refusal && (
         // The console's own sentence shape for `AmbiguousService`, minus its token scope: this page
         // is the operator, and every machine here is in scope. The name is not resolved.
-        <div className="notice" role="alert">
-          <span>
-            device {refusal.service} is ambiguous: it names a service offered by more than one
-            machine: {boundedMachines(refusal.holders)}; use the machine id instead
-          </span>
-          <button type="button" onClick={() => setRefusal(null)}>
-            Dismiss
-          </button>
-        </div>
+        <Notice tone="error" action={<button type="button" onClick={() => setRefusal(null)}>Dismiss</button>}>
+          device {refusal.service} is ambiguous: it names a service offered by more than one
+          machine: {boundedMachines(refusal.holders)}; use the machine id instead
+        </Notice>
       )}
       <ul className="picker fleet-picker" aria-label="Choose a machine">
         {devices.map((device) => {

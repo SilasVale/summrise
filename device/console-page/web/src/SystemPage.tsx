@@ -33,6 +33,7 @@ import {
 } from "./deviceLocal";
 import { updateRows } from "./updateCard";
 import { useInstaller } from "./useInstaller";
+import { ErrorLine } from "./ui/ErrorLine";
 import { Notice } from "./ui/Notice";
 import { fleetNewestVersion, releaseTarget, versionBelow } from "./versions";
 import type { VitalsSample } from "./vitals";
@@ -974,7 +975,7 @@ export function SystemPage({
           </button>
         </div>
         {restarting && <p className="hint">Asking the app to restart…</p>}
-        {restartError && <p className="error" role="alert">{restartError}</p>}
+        {restartError && <ErrorLine>{restartError}</ErrorLine>}
         {restarted && (
           <>
             <p>{RESTARTED_SENTENCE}</p>
@@ -1029,7 +1030,7 @@ export function SystemPage({
             (or Enter) to ask it for this one.
           </p>
         )}
-        {listError && <p className="error" role="alert">{listError}</p>}
+        {listError && <ErrorLine>{listError}</ErrorLine>}
 
         {outcome && (
           <section className="card system-kill">

@@ -16,6 +16,7 @@ import {
 import { Sheet } from "./Sheet";
 import { toolsReadState } from "./toolsRead";
 import { EmptyState } from "./ui/EmptyState";
+import { ErrorLine } from "./ui/ErrorLine";
 import { Notice } from "./ui/Notice";
 import type { LiveToolsState } from "./useLiveTools";
 
@@ -238,12 +239,9 @@ export function PluginList({
           ))}
         </div>
       ) : remote.error ? (
-        <div className="notice" role="status">
-          <span>{remote.error}</span>
-          <button type="button" onClick={() => void remote.reload()}>
-            Retry
-          </button>
-        </div>
+        <Notice action={<button type="button" onClick={() => void remote.reload()}>Retry</button>}>
+          {remote.error}
+        </Notice>
       ) : remote.plugins.length === 0 ? (
         <EmptyState sentence="No plugins yet. Add one when a built-in cannot do the job."
           action={<button type="button" className="primary" onClick={() => setAdding(true)}>Add plugin</button>} />
@@ -500,7 +498,7 @@ function AddPluginSheet({
             ) : null}
           </div>
         )}
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && <ErrorLine>{error}</ErrorLine>}
 
         <details className="plugin-about">
           <summary>What is a plugin?</summary>

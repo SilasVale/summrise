@@ -57,4 +57,56 @@ describe("EmptyState", () => {
       '<section class="empty-state"><p class="hint">No forward rules configured.</p><p class="hint">A rule is written on the machine itself.</p></section>'
     );
   });
+
+  it("pins the HomePage no-match block: a div, in a card, announcing itself around an h2", () => {
+    const { container } = render(
+      <EmptyState as="div" inCard role="status" headingLevel={2} title="No machines match these filters."
+        action={<button type="button">Clear filters</button>} />
+    );
+    expect(container.innerHTML).toBe(
+      '<div class="empty-state in-card" role="status"><h2>No machines match these filters.</h2><button type="button">Clear filters</button></div>'
+    );
+  });
+
+  it("pins the PluginList older-build block", () => {
+    const { container } = render(
+      <EmptyState title="Older build" sentence="This machine needs a newer Summrise to host plugins."
+        action={<button type="button">Open Machine</button>} />
+    );
+    expect(container.innerHTML).toBe(
+      '<section class="empty-state"><h3>Older build</h3><p class="hint">This machine needs a newer Summrise to host plugins.</p><button type="button">Open Machine</button></section>'
+    );
+  });
+
+  it("pins the PluginList no-plugins block", () => {
+    const { container } = render(
+      <EmptyState sentence="No plugins yet. Add one when a built-in cannot do the job."
+        action={<button type="button" className="primary">Add plugin</button>} />
+    );
+    expect(container.innerHTML).toBe(
+      '<section class="empty-state"><p class="hint">No plugins yet. Add one when a built-in cannot do the job.</p><button type="button" class="primary">Add plugin</button></section>'
+    );
+  });
+
+  it("pins the ToolCatalogue no-tools block", () => {
+    const { container } = render(
+      <EmptyState title="No tools"
+        sentence="This machine is running a build that advertises no tools. Open Machine to see what it is running."
+        action={<button type="button">Open Machine</button>} />
+    );
+    expect(container.innerHTML).toBe(
+      '<section class="empty-state"><h3>No tools</h3><p class="hint">This machine is running a build that advertises no tools. Open Machine to see what it is running.</p><button type="button">Open Machine</button></section>'
+    );
+  });
+
+  it("pins the ToolCatalogue no-match block: a plain paragraph child, no hint class", () => {
+    const { container } = render(
+      <EmptyState action={<button type="button">Clear the search</button>}>
+        <p>No tool matches "xterm".</p>
+      </EmptyState>
+    );
+    expect(container.innerHTML).toBe(
+      '<section class="empty-state"><p>No tool matches "xterm".</p><button type="button">Clear the search</button></section>'
+    );
+  });
 });
