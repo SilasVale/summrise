@@ -47,7 +47,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: device/console/web/package-lock.json
+          cache-dependency-path: device/console-page/web/package-lock.json
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
         with:
           toolchain: 1.98.1

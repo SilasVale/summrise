@@ -153,6 +153,6 @@ fn submodule_edit_fails_stale_through_the_binary() {
         stderr,
         "console-logic: the crate sources changed after the last build \
          (LOGIC_SOURCE.sha256 is stale)\n  fix: ./device/console-logic/build.sh \
-         && git add device/console-logic device/console/web/src/wasm\n"
+         && git add device/console-logic device/console-page/web/src/wasm\n"
     );
 }
