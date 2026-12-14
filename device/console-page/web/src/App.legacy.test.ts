@@ -56,6 +56,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
     why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
   },
+  {
+    sha: "2aab2051df1b83dff2564af7529e603576e732f20779ee0e6b6d6e20d3730170",
+    why: "home first screen: the installer card moves to Access and Home's selected-machine summary is deleted - 25c96f73",
+  },
 ];
 
 describe("flag-off legacy page", () => {
