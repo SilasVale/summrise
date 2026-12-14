@@ -74,7 +74,7 @@ describe("DeviceEnrollForm — the Machine tab's device-local enrollment form (G
     render(<DeviceEnrollForm />);
     // Fetching the bootstrap is the only way the token could arrive, and outside the device mount
     // the page must not even ask: no mint, no form, no local door.
-    await waitFor(() => expect(screen.queryByText("Enrol this machine")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Enroll this machine")).toBeNull());
     expect(screen.queryByLabelText("Console URL")).toBeNull();
   });
 
@@ -82,7 +82,7 @@ describe("DeviceEnrollForm — the Machine tab's device-local enrollment form (G
     stubFetch(answer(true, {}, "http://localhost/console-app?enrolled=1"), false);
     atDeviceLocalPath();
     render(<DeviceEnrollForm />);
-    await waitFor(() => expect(screen.queryByText("Enrol this machine")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Enroll this machine")).toBeNull());
   });
 
   it("posts the four fields to /panel/enroll with the boot token and draws the enrolled banner", async () => {
@@ -130,7 +130,7 @@ describe("DeviceEnrollForm — the Machine tab's device-local enrollment form (G
     await fillAndSubmit();
     await waitFor(() =>
       expect(
-        screen.getByText(/Enrolment failed \(token_conflict\): a console token already exists/),
+        screen.getByText(/Enrollment failed \(token_conflict\): a console token already exists/),
       ).toBeInTheDocument(),
     );
   });
