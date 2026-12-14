@@ -1,9 +1,10 @@
 //! The panel's call admission: opening one audited panel-owned transaction per operation.
 //!
 //! [`panel_call_begin`] admits the call and [`panel_transaction`] resolves the session it runs
-//! under; [`panel_call_end`] (beside the other panel routes) closes the record. The shared types
-//! ([`crate::http::PanelCall`], [`crate::http::PanelCallError`]) and the event publisher stay in
-//! [`crate::http`] because every panel door uses them, and the test-only pause hook lives here
+//! under; [`panel_call_end`] (beside the other panel routes) closes the record. The journal
+//! pair's publisher and the unwritable-audit refusal live here beside the admission; the
+//! shared type ([`crate::http::PanelCall`]) stays in [`crate::http`] because every panel door
+//! uses it, and the test-only pause hook lives here
 //! with the admission it pauses.
 
 use super::*;
@@ -152,4 +153,34 @@ pub(super) fn after_panel_begin_check() {
             pause();
         }
     });
+}
+
+/// Publish one half of a panel call's journal pair, when this process has a journal.
+pub(super) fn publish_panel_call(
+    app: &AppState,
+    kind: &str,
+    trace: &str,
+    payload: serde_json::Value,
+) {
+    if let Some(bus) = &app.bus {
+        let _ = bus.publish_traced(
+            summrise_bus::Plane::Control,
+            kind,
+            None,
+            Some(trace),
+            payload,
+        );
+    }
+}
+
+/// What a panel handler answers when its own audit line cannot be written: the operation did not
+/// run, and the refusal says why without pretending the device is broken.
+pub(super) fn panel_not_audited() -> Response {
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "audit_unwritable",
+        Some(
+            "the device's event log could not be written, so the operation was not run".to_owned(),
+        ),
+    )
 }

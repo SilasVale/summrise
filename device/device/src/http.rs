@@ -84,7 +84,7 @@ use ops_stream::{
 use ops_stream::{device_console_page_enabled_for, ops_frames_enabled_for, ops_stream_from};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
-use panel_call::panel_call_begin;
+use panel_call::{panel_call_begin, panel_not_audited, publish_panel_call};
 use panel_call_error::PanelCallError;
 use panel_facts::panel_facts;
 use panel_reads::{panel_ops_api, panel_workspace_api};
@@ -627,31 +627,6 @@ impl Drop for PanelCall<'_> {
             let _ = self.release(reason);
         }
     }
-}
-
-/// Publish one half of a panel call's journal pair, when this process has a journal.
-fn publish_panel_call(app: &AppState, kind: &str, trace: &str, payload: serde_json::Value) {
-    if let Some(bus) = &app.bus {
-        let _ = bus.publish_traced(
-            summrise_bus::Plane::Control,
-            kind,
-            None,
-            Some(trace),
-            payload,
-        );
-    }
-}
-
-/// What a panel handler answers when its own audit line cannot be written: the operation did not
-/// run, and the refusal says why without pretending the device is broken.
-fn panel_not_audited() -> Response {
-    error_response(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "audit_unwritable",
-        Some(
-            "the device's event log could not be written, so the operation was not run".to_owned(),
-        ),
-    )
 }
 
 fn work_session_id(id: &str) -> Option<WorkSessionId> {
