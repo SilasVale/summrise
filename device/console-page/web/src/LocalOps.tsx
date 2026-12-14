@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { deviceLocalPanelToken, fetchBootstrapPanelToken, isDeviceLocalPath } from "./deviceLocal";
+import { fetchWithTimeout } from "./net/timeouts";
 
 /**
  * G6 (panel-retirement design §2): the Operations surface on the device-local page only.
@@ -42,7 +43,12 @@ export interface LocalOpsProps {
   getToken?: () => string | null;
 }
 
-export function LocalOps({ enabled, fetchFn = fetch, getToken = deviceLocalPanelToken }: LocalOpsProps) {
+/// The default door for the panel reads: the global fetch, bounded as an ordinary read. Module
+/// level, so a render does not hand effects a new function identity.
+const panelRead: (input: string, init?: RequestInit) => Promise<Response> = (input, init) =>
+  fetchWithTimeout(input, init, "read");
+
+export function LocalOps({ enabled, fetchFn = panelRead, getToken = deviceLocalPanelToken }: LocalOpsProps) {
   const local =
     enabled ??
     (typeof window !== "undefined" && isDeviceLocalPath(window.location.pathname));

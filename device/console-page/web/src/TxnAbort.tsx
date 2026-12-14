@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { deviceLocalPanelToken } from "./deviceLocal";
+import { fetchWithTimeout } from "./net/timeouts";
 
 /**
  * G3 (panel-retirement design §2): the Owner recovery abort for one working transaction, as the
@@ -31,7 +32,12 @@ export interface TxnAbortProps {
   getToken?: () => string | null;
 }
 
-export function TxnAbort({ txnId, enabled, fetchFn = fetch, getToken = deviceLocalPanelToken }: TxnAbortProps) {
+/// The default door for the abort write: the global fetch, bounded as a write (it cannot be
+/// retried blindly). Module level, so a render does not hand effects a new function identity.
+const panelWrite: (input: string, init?: RequestInit) => Promise<Response> = (input, init) =>
+  fetchWithTimeout(input, init, "write");
+
+export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = deviceLocalPanelToken }: TxnAbortProps) {
   const hintId = useId();
   const [stage, setStage] = useState<Stage>("idle");
   const [error, setError] = useState<string | null>(null);

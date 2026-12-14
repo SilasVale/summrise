@@ -4,6 +4,7 @@ import {
   fetchBootstrapPanelToken,
   isDeviceLocalPath,
 } from "./deviceLocal";
+import { fetchWithTimeout } from "./net/timeouts";
 
 /**
  * **ENROL THIS MACHINE, ON THE MACHINE'S OWN PAGE (panel-retirement G1).**
@@ -75,14 +76,14 @@ export function DeviceEnrollForm() {
     if (force) body.set("force", "on");
     if (allowPlaintext) body.set("allow_plaintext", "on");
     try {
-      const response = await fetch("/panel/enroll", {
+      const response = await fetchWithTimeout("/panel/enroll", {
         method: "POST",
         headers: {
           "content-type": "application/x-www-form-urlencoded",
           "x-summrise-panel": token,
         },
         body: body.toString(),
-      });
+      }, "write");
       setBanner(await outcomeOf(response));
     } catch {
       setBanner({ kind: "unknown", text: UNKNOWN_SENTENCE });

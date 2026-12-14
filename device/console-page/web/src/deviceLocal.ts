@@ -18,6 +18,8 @@
  * still re-authorizes per request.
  */
 
+import { fetchWithTimeout } from "./net/timeouts";
+
 export const DEVICE_LOCAL_PREFIX = "/console-app";
 
 /** The transition alias: an address only the device serves. */
@@ -67,7 +69,11 @@ export function deviceLocalPanelToken(): string | null {
  */
 export async function fetchBootstrapPanelToken(
   pathname: string,
-  fetchFn: FetchFn = (input, init) => fetch(input, init),
+  // The default door is bounded as bootstrap work: mint+redeem is what the page waits on before it
+  // can draw, and an unbounded default would let a silent router hold the mount forever. A caller
+  // that injects its own fetch (a test seam, or the boot's own) decides its deadline; main.tsx
+  // passes the same bootstrap-bounded one.
+  fetchFn: FetchFn = (input, init) => fetchWithTimeout(input, init, "bootstrap"),
 ): Promise<string | null> {
   if (!isDeviceLocalEntry(pathname)) return null;
   if (cachedPanelToken) return cachedPanelToken;

@@ -8,6 +8,7 @@ import {
   type EntryIdentityVerdict,
 } from "./entryIdentity";
 import { fetchBootstrapPanelToken, isDeviceLocalEntry } from "./deviceLocal";
+import { fetchWithTimeout } from "./net/timeouts";
 import "./tokens.css";
 import "./app.css";
 
@@ -32,16 +33,12 @@ const CODE_STYLE: CSSProperties = {
   overflowWrap: "anywhere",
 };
 
-/** The identity fetch, bounded so a door that accepts the page but never answers cannot hang the boot. */
-const timedFetch: typeof fetch = async (input, init) => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
-  try {
-    return await fetch(input, { ...init, signal: init?.signal ?? controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-};
+/**
+ * The boot's reads (entry identity, panel token), bounded by the bootstrap deadline so a door that
+ * accepts the page but never answers cannot hang the boot. The deadline and its reasoning live in
+ * `net/timeouts.ts`; this page only decides that its boot work is bootstrap work.
+ */
+const bootFetch: typeof fetch = (input, init) => fetchWithTimeout(input, init, "bootstrap");
 
 function EntryGate() {
   const [verdict, setVerdict] = useState<EntryIdentityVerdict | null>(null);
@@ -61,9 +58,9 @@ function EntryGate() {
     // root or the transition alias. The attempt's own gate is the address; its answer decides
     // whether the page is device-local.
     if (isDeviceLocalEntry(window.location.pathname)) {
-      void fetchBootstrapPanelToken(window.location.pathname, timedFetch)
+      void fetchBootstrapPanelToken(window.location.pathname, bootFetch)
         // A bootstrap that never answered is "no local door", not a boot failure: the attempt is
-        // bounded by `timedFetch`, and the page must mount either way.
+        // bounded by the bootstrap deadline (`bootFetch`), and the page must mount either way.
         .catch(() => null)
         .finally(() => setLocalSettled(true));
     }
@@ -71,7 +68,7 @@ function EntryGate() {
     void checkEntryIdentity({
       origin: window.location.origin,
       storage: browserEntryIdentityStorage(),
-      fetchFn: timedFetch,
+      fetchFn: bootFetch,
     }).then((result) => {
       if (!cancelled) setVerdict(result);
     });

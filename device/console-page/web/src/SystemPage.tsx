@@ -20,6 +20,7 @@ import { DeviceEnrollForm } from "./DeviceEnrollForm";
 import { hostFactsFailure, readHostFacts } from "./hostFactsApi";
 import { Modal } from "./Modal";
 import { useRequestGate } from "./requests";
+import { fetchWithTimeout } from "./net/timeouts";
 import { callTool, ToolError, type Grant } from "./terminal";
 import { RecoveryLine } from "./RecoveryLine";
 import { RowMenu } from "./RowMenu";
@@ -314,10 +315,10 @@ function UpdateCheckLine() {
     setOutcome(null);
     setRefusal(null);
     try {
-      const answer = await fetch("/api/panel/update", {
+      const answer = await fetchWithTimeout("/api/panel/update", {
         method: "POST",
         body: new URLSearchParams({ panel_token: token })
-      });
+      }, "write");
       if (answer.ok) {
         setOutcome(
           "Update check requested. The scheduler answers within one poll and the update card above carries the result."
@@ -407,10 +408,10 @@ function LocalMcpFacts() {
         live = false;
       };
     }
-    void fetch("/api/panel", {
+    void fetchWithTimeout("/api/panel", {
       // The same header `LocalOps` and `TerminalWorkspace` send to the retained panel reads.
       headers: { accept: "application/json", "x-summrise-panel": token }
-    })
+    }, "read")
       .then(async (answer) => {
         if (!answer.ok) throw new Error("snapshot refused");
         const body = (await answer.json()) as Partial<LocalMcpFactsData>;
