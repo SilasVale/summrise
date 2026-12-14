@@ -15,8 +15,9 @@ use tokio::sync::mpsc;
 use crate::audit;
 use crate::audit::Caller;
 
+use super::state::Live;
 use super::{
-    lock, ChannelRegistry, Live, OpenChannel, Outbound, Pending, RequestError, CHANNEL_CAPACITY,
+    lock, ChannelRegistry, OpenChannel, Outbound, Pending, RequestError, CHANNEL_CAPACITY,
 };
 
 impl ChannelRegistry {
