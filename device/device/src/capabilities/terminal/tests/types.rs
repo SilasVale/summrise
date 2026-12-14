@@ -9,17 +9,12 @@ use super::*;
 /// other terminal call timing out. This test fills a large retained tail, holds the ring as the
 /// feed does, parks a read on it, and proves the read is parked *and* the registry is free —
 /// the two facts that let another call (a `list`, a `create`, a `write`) run meanwhile.
-
 /// A page is the oldest retained bytes, and its cursor advances by exactly what it carried;
 /// paging the whole ring reconstructs the no-limit answer byte for byte.
-
 /// A page does not soften a refusal: a cursor the ring dropped is still refused with the same
 /// sentence, and the retained start it names is readable in pages.
-
 /// A shell that exits naturally is reported once, with the child's own exit facts.
-
 /// A shell killed by a signal is reported as a signal, not with an invented exit code.
-
 #[test]
 fn a_kind_this_build_cannot_create_is_a_typed_refusal() {
     let fixture = Fixture::new("pty-unsupported-kind");
