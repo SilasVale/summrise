@@ -192,6 +192,11 @@ pub(super) async fn remove_device(
     let _write = app.workspace_write.lock().await;
     let mut workspace = app.workspace();
     let workspace_id = workspace.id.to_string();
+    // The epoch the configured subkey's certificate names. It was minted against the epoch that is
+    // current *now*: the bump below invalidates tokens issued before it, it does not re-issue the
+    // certificate, and startup refuses a certificate whose epoch differs from the workspace's. The
+    // mint-side binding (C5b M1 Step 5, D1) therefore takes the pre-bump value.
+    let pre_bump_epoch = workspace.grant_epoch;
     match workspace
         .bump_grant_epoch(&principal, &app.data, (app.now)(), &app.audit)
         .await
@@ -213,11 +218,10 @@ pub(super) async fn remove_device(
     // revoking the wrong id. A live device learns the snapshot now; a reconnect is owed it.
     let workspace_id = app.workspace_id();
     if node_mode_enabled() && is_canonical_peer_id(&device_id) {
-        // The mint-side subkey binding (C5b M1 Step 5, D1): the grant epoch just bumped above
-        // is the epoch the configured subkey's certificate must name. The snapshot itself
-        // carries no grant epoch, so `grant_key` stays the chain anchor argument and the root
-        // signs only when no subkey is configured.
-        let grant_epoch = app.workspace().grant_epoch;
+        // The mint-side subkey binding (C5b M1 Step 5, D1): the snapshot itself carries no grant
+        // epoch, so `grant_key` stays the chain anchor argument and the root signs only when no
+        // subkey is configured. `signed_epoch` is the certificate's own epoch (see above).
+        let grant_epoch = pre_bump_epoch;
         match app.revocations().revoke(
             &device_id,
             (app.now)(),
