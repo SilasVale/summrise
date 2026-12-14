@@ -318,11 +318,10 @@ fn run_row_mirrors_the_durable_record_shape() {
     assert_eq!(names, expected, "RunRow must mirror runs/types.rs::Record");
 
     // A rename or an added field in the durable struct cannot drift silently.
-    let source =
-        fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/capabilities/runs/types.rs"),
-        )
-            .expect("the durable record source is readable");
+    let source = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/capabilities/runs/types.rs"),
+    )
+    .expect("the durable record source is readable");
     let start = source
         .find("pub struct Record {")
         .expect("the durable Record is declared");

@@ -104,7 +104,7 @@
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
 device/console-logic/src/lib.rs 8630
-device/device/src/http.rs 1150
+device/device/src/http.rs 500
 device/device/src/capabilities/terminal.rs 200 minus-test-mods
 device/plugin-host/src/host.rs 56
 device/console/src/ops/frames.rs 1930

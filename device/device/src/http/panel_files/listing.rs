@@ -243,7 +243,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use crate::capabilities;
-    use crate::http::tests::{fixture, get, panel_meta, send, send_raw};
+    use crate::http::tests::{boot_token, fixture, get, send, send_raw};
     use crate::http::PANEL_TOKEN_HEADER;
 
     #[tokio::test]
@@ -498,9 +498,7 @@ mod tests {
             .expect("the workspace fixture");
 
         let app = fixture.app();
-        let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
-        assert_eq!(status, StatusCode::OK, "{html}");
-        let token = panel_meta(&html).expect("the panel supplies its boot token");
+        let token = boot_token(app.clone()).await;
         let request = |query: &str| {
             let request = Request::builder()
                 .method("GET")

@@ -9,6 +9,7 @@ use crate::panel::TxnFact;
 /// would ask the endpoint for the workspace root. Only normal components survive, joined with `/`
 /// on every host — the same normalization the Files API echoes, so the button names exactly the key
 /// the loopback diff endpoint expects.
+#[cfg(test)]
 pub(crate) fn diff_path_from_args(args: &str) -> Option<String> {
     let raw = args
         .split_whitespace()

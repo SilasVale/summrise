@@ -350,7 +350,7 @@ async fn a_page_dir_override_is_served_and_an_unreadable_dir_is_an_error() {
 #[tokio::test]
 async fn the_public_router_serves_no_device_api_route() {
     let door = test_support::start().await;
-    for path in ["/api/state", "/api/health", "/panel"] {
+    for path in ["/api/state", "/api/health", "/api/panel"] {
         let answer = test_support::https(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
             test_support::status(&answer),
@@ -388,7 +388,7 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         !test_support::body(&page).contains(r#"name="summrise-panel""#),
         "never the loopback panel"
     );
-    for path in ["/panel", "/api/state", "/mcp"] {
+    for path in ["/api/panel", "/api/state", "/mcp"] {
         let answer = test_support::https(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
             test_support::status(&answer),
@@ -551,7 +551,7 @@ async fn ask(door: &test_support::StartedDoor, method: &str, path: &str, body: &
 }
 
 /// **AN UNKNOWN PATH IS A CLOSED 404.** Not a 501 (nothing is known), not a 403 (nothing is
-/// refused), and never a device-local handler: `/panel` and `/api/state` are the loopback
+/// refused), and never a device-local handler: `/api/panel` and `/api/state` are the loopback
 /// surface's names and the public door does not have them.
 #[tokio::test]
 async fn unknown_paths_are_404_and_never_501_or_403() {
@@ -560,7 +560,7 @@ async fn unknown_paths_are_404_and_never_501_or_403() {
         "/nope",
         "/fleet/x/y",
         "/tokens/x/rotate/again",
-        "/panel",
+        "/api/panel",
         "/api/state",
     ] {
         let answer = ask(&door, "GET", path, "").await;

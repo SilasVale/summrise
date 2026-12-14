@@ -565,9 +565,7 @@ mod tests {
                         .and_then(|terminal| terminal.upgrade())
                 })
                 .expect("the actual router retains its real terminal service");
-            let (status, html) = send_raw(app.clone(), local(get("/panel", None))).await;
-            assert_eq!(status, StatusCode::OK);
-            let token = panel_meta(&html).expect("the panel supplies its boot token");
+            let token = boot_token(app.clone()).await;
             Self {
                 app,
                 token,

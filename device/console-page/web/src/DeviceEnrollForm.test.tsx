@@ -70,7 +70,7 @@ afterEach(() => {
 
 describe("DeviceEnrollForm — the Machine tab's device-local enrollment form (G1)", () => {
   it("draws nothing in console context, where the CLI command is the surface", async () => {
-    stubFetch(answer(true, {}, "http://localhost/panel?enrolled=1"));
+    stubFetch(answer(true, {}, "http://localhost/console-app?enrolled=1"));
     render(<DeviceEnrollForm />);
     // Fetching the bootstrap is the only way the token could arrive, and outside the device mount
     // the page must not even ask: no mint, no form, no local door.
@@ -79,14 +79,14 @@ describe("DeviceEnrollForm — the Machine tab's device-local enrollment form (G
   });
 
   it("draws nothing device-locally when the bootstrap is refused", async () => {
-    stubFetch(answer(true, {}, "http://localhost/panel?enrolled=1"), false);
+    stubFetch(answer(true, {}, "http://localhost/console-app?enrolled=1"), false);
     atDeviceLocalPath();
     render(<DeviceEnrollForm />);
     await waitFor(() => expect(screen.queryByText("Enrol this machine")).toBeNull());
   });
 
   it("posts the four fields to /panel/enroll with the boot token and draws the enrolled banner", async () => {
-    const fetchMock = stubFetch(answer(true, {}, "http://localhost:7738/panel?enrolled=1"));
+    const fetchMock = stubFetch(answer(true, {}, "http://localhost:7738/console-app?enrolled=1"));
     await renderDeviceLocalForm();
     expect(screen.getByText(/New enrollment code/)).toBeInTheDocument();
 
@@ -113,7 +113,7 @@ describe("DeviceEnrollForm — the Machine tab's device-local enrollment form (G
   });
 
   it("sends force and allow_plaintext as on when ticked, like the panel's checkboxes", async () => {
-    const fetchMock = stubFetch(answer(true, {}, "http://localhost/panel?enrolled=1"));
+    const fetchMock = stubFetch(answer(true, {}, "http://localhost/console-app?enrolled=1"));
     await renderDeviceLocalForm();
     await fillAndSubmit(true, true);
     await waitFor(() => expect(screen.getByText(/Enrolled\./)).toBeInTheDocument());
@@ -125,7 +125,7 @@ describe("DeviceEnrollForm — the Machine tab's device-local enrollment form (G
   });
 
   it("draws the panel's sentence for the redirect's error code", async () => {
-    stubFetch(answer(true, {}, "http://localhost/panel?error=token_conflict"));
+    stubFetch(answer(true, {}, "http://localhost/console-app?error=token_conflict"));
     await renderDeviceLocalForm();
     await fillAndSubmit();
     await waitFor(() =>

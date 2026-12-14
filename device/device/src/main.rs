@@ -17,7 +17,6 @@
 
 #![forbid(unsafe_code)]
 
-mod activity;
 mod activity_contract;
 mod browse;
 mod capabilities;

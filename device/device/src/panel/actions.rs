@@ -29,7 +29,7 @@ pub(crate) fn action_page(
             }
             body class="app local-workspace" {
                 header class="topbar" {
-                    a class="brand" href="/panel" {
+                    a class="brand" href="/console-app" {
                         (PreEscaped(BRAND_MARK))
                         span class="brand-name" { "Summrise" }
                     }
@@ -54,7 +54,7 @@ pub(crate) fn action_page(
                             @if let Some(form) = form {
                                 (form)
                             }
-                            nav class="action-back" aria-label="Back to the panel" {
+                            nav class="action-back" aria-label="Back to this machine" {
                                 @for (href, label) in back_links {
                                     a class="button" href=(href) { (label) }
                                 }
@@ -89,26 +89,8 @@ pub(crate) fn update_error_page(reason: &str) -> Markup {
         Some("The scheduled checks still run. Retry from Updates, or check the update source in Machine details."),
         &[],
         None,
-        &[("/panel#updates", "Back to Updates"), ("/panel", "Open the panel")],
+        &[("/console-app#updates", "Back to Updates"), ("/console-app", "Open the device page")],
     )
 }
 
 // Legacy Activity ledger fixtures: kept only for the gated renderer tests.
-/// The shared Owner recovery form for the Activity ledger. A transaction is a
-/// record, not an atomic operation: the button ends the record; it does not roll work back.
-///
-/// The form is one native POST and works without JavaScript: the endpoint answers a confirmation
-/// page first, and only its explicit yes ends the record. Its destructive weight is carried by the
-/// surface's `.txn-abort` styling, and the consequence sentence is bound to the button so a screen
-/// reader announces what the action ends before it is pressed.
-#[cfg(test)]
-pub(crate) fn txn_abort_form(id: &str, panel_token: &str) -> Markup {
-    let hint_id = format!("txn-abort-hint-{id}");
-    html! {
-        form method="post" action=(format!("/api/panel/txns/{id}/abort")) class="txn-abort" {
-            input type="hidden" name="panel_token" value=(panel_token);
-            p class="hint" id=(hint_id.clone()) { "Ends this working transaction record. It does not undo work already done." }
-            button type="submit" aria-describedby=(hint_id) { "Abort transaction" }
-        }
-    }
-}

@@ -26,10 +26,6 @@ use summrise_core::{
     ToolCall, Transport, TxnError, TxnId, TxnState, MAX_OPEN_TXNS,
 };
 
-#[cfg(test)]
-use summrise_core::Goal;
-
-use crate::activity;
 use crate::browse::ops_frames;
 use crate::capabilities::{self, browser, terminal};
 use crate::config::{Config, Release};
@@ -43,7 +39,6 @@ use crate::restart;
 use crate::store::{Store, EVENT_TAIL};
 use crate::watchdog;
 
-mod activity_api;
 mod app_state;
 mod enroll_aux;
 mod gate;
@@ -51,10 +46,8 @@ mod journal_read;
 #[cfg(test)]
 mod loopback;
 mod ops;
-mod ops_api;
 mod ops_stream;
 mod page_api;
-mod panel_activity;
 mod panel_audit;
 mod panel_aux;
 mod panel_bootstrap;
@@ -75,20 +68,17 @@ mod status_wire;
 mod token_file;
 mod txn_facts;
 
-use activity_api::activity_api;
 use enroll_aux::{enroll_from_panel, enroll_from_panel_form};
 use journal_read::journal_read_api;
 #[cfg(test)]
 pub(crate) use loopback::LOOPBACK_ROUTES;
 use ops::{ops_frame, ops_frames_ws};
-use ops_api::ops_wire_json;
 use ops_stream::{device_console_page_enabled, ops_frames_enabled, ops_stream_enabled};
 #[cfg(test)]
 use ops_stream::{
     device_console_page_enabled_for, ops_frames_enabled_for, ops_stream_from, OpsStreamMode,
 };
 use page_api::{authorize_page_api, page_api_binding, page_api_binding_body};
-use panel_activity::{activity_page, local_panel, panel_page, ActivityQuery};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
 use panel_bootstrap::{panel_bootstrap_redeem, panel_bootstrap_ticket};
@@ -242,53 +232,6 @@ struct WorkspaceQuery {
     limit: Option<u64>,
 }
 
-/// The transcript's facts: the panel's bounded audit tail, read once per request, plus this boot's
-/// token and id and the instant a running call's duration is measured to.
-fn activity_facts(
-    app: &AppState,
-    _selected_txn: Option<&str>,
-    _selected_session: Option<&str>,
-) -> activity::ActivityFacts {
-    let (audit, truncated) =
-        match read_audit_tail(&app.data.join("events.jsonl"), panel::TIMELINE_LINES) {
-            Ok(tail) => (Some(tail.lines), tail.truncated),
-            // The transcript says the audit could not be read; that is not the empty record.
-            Err(_) => (None, false),
-        };
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0);
-
-    #[cfg(test)]
-    let txns = txn_facts(app, audit.as_deref(), now_ms);
-    #[cfg(test)]
-    let sessions = session_facts(app, audit.as_deref(), &txns);
-
-    activity::ActivityFacts {
-        #[cfg(test)]
-        txns,
-        #[cfg(test)]
-        sessions,
-        #[cfg(test)]
-        selected_txn: _selected_txn.map(str::to_owned),
-        #[cfg(test)]
-        selected_session: _selected_session.map(str::to_owned),
-        #[cfg(test)]
-        host: crate::console::host_name().unwrap_or_else(|| "this machine".to_owned()),
-        #[cfg(test)]
-        version: app.release.version.clone(),
-        #[cfg(test)]
-        channel: app.release.channel.clone(),
-        audit,
-        truncated,
-        now_ms,
-        boot: app.boot,
-        #[cfg(test)]
-        panel_token: app.panel_token.clone(),
-    }
-}
-
 /// 32 bytes from the operating system's generator, as lowercase hex: the same shape the helper's and
 /// the console's tokens have, and for the same reason — a token that is guessable is not a token.
 fn mint_panel_token() -> String {
@@ -303,16 +246,6 @@ fn mint_panel_token() -> String {
 
     text
 }
-
-/// The xterm the panel's terminal needs, served from the binary so the page has no CDN dependency.
-const PANEL_XTERM_JS: &str = include_str!("../assets/xterm.js");
-const PANEL_XTERM_CSS: &str = include_str!("../assets/xterm.css");
-const PANEL_XTERM_FIT: &str = include_str!("../assets/addon-fit.js");
-/// The panel's own terminal glue, kept apart from the emulator: this is the file that speaks
-/// `/api/terminal/*` and knows the page's element ids.
-const PANEL_TERMINAL_JS: &str = include_str!("../assets/panel-terminal.js");
-/// The workspace's bounded audit poll, Follow behavior and target-aware Browser cast loop.
-const PANEL_WORKSPACE_JS: &str = include_str!("../assets/panel-workspace.js");
 
 /// `GET /api/terminal`: the live terminal sessions, read-only, for the panel's list.
 async fn panel_terminal(
@@ -402,11 +335,6 @@ thread_local! {
     // The single-Overview page no longer prints `data-boot`; the cursor contract still needs this
     // boot to be asserted by the route tests. Capture the router's own id without a product DTO.
     static PANEL_TEST_BOOT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn test_boot() -> u64 {
-    PANEL_TEST_BOOT.with(std::cell::Cell::get)
 }
 
 #[cfg(all(test, unix))]
@@ -570,7 +498,6 @@ async fn register_helper(State(app): State<AppState>, headers: HeaderMap, body: 
 mod tests {
     use super::*;
 
-    use crate::http::ops_api::ops_wire_json;
     use crate::http::panel_call::panel_transaction;
     use crate::http::panel_reads::panel_ops_query;
     use crate::http::reads::read_audit_tail;
@@ -833,9 +760,7 @@ mod tests {
                             .and_then(|terminal| terminal.upgrade())
                     })
                     .expect("the actual router retains its real terminal service");
-                let (status, html) = send_raw(app.clone(), peer(get("/panel", None))).await;
-                assert_eq!(status, StatusCode::OK);
-                let token = panel_meta(&html).expect("the actual panel supplies its boot token");
+                let token = boot_token(app.clone()).await;
                 Self {
                     app,
                     txns,
@@ -1240,7 +1165,7 @@ mod tests {
                 html.contains(&format!(r#"name="panel_token" value="{token}""#)),
                 "the confirmation form carries the token that authorized the ask: {html}"
             );
-            assert!(html.contains(r#"href="/activity""#), "{html}");
+            assert!(html.contains(r#"href="/console-app#activity""#), "{html}");
         }
 
         #[tokio::test]
@@ -1254,7 +1179,7 @@ mod tests {
                 assert_eq!(status, StatusCode::FORBIDDEN, "{html}");
                 assert!(html.contains("This panel is not authorized"), "{html}");
                 assert!(
-                    html.contains(r#"href="/activity""#),
+                    html.contains(r#"href="/console-app#activity""#),
                     "the refusal keeps a way back: {html}"
                 );
                 assert!(
@@ -1320,7 +1245,7 @@ mod tests {
             assert!(html.contains("Transaction aborted"), "{html}");
             assert!(html.contains(id.as_str()), "{html}");
             assert!(html.contains("ended from the device panel"), "{html}");
-            assert!(html.contains(r#"href="/activity""#), "{html}");
+            assert!(html.contains(r#"href="/console-app#activity""#), "{html}");
             assert!(
                 !html.contains(r#""state":"aborted""#),
                 "never the raw receipt: {html}"
@@ -1402,7 +1327,7 @@ mod tests {
                 assert_eq!(status, expected_status, "{html}");
                 assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
                 assert!(html.contains(expected_sentence), "{html}");
-                assert!(html.contains(r#"href="/activity""#), "{html}");
+                assert!(html.contains(r#"href="/console-app#activity""#), "{html}");
                 assert_eq!(
                     fixture.audit().len(),
                     before,
@@ -1745,7 +1670,7 @@ mod tests {
                 "the page carries the reason: {html}"
             );
             assert!(
-                html.contains(r#"href="/panel#updates""#),
+                html.contains(r#"href="/console-app#updates""#),
                 "the page carries the way back: {html}"
             );
             assert!(
@@ -2785,9 +2710,7 @@ mod tests {
                 )
                 .expect("the workspace fixture has transaction capacity");
 
-                let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
-                assert_eq!(status, StatusCode::OK);
-                let token = panel_meta(&html).expect("the panel supplies its boot token");
+                let token = boot_token(app.clone()).await;
 
                 let mut lines = Vec::new();
                 for index in 0_u64..55 {
@@ -3021,9 +2944,7 @@ mod tests {
                 lines.push(call_end(7, 1_700_000_006_001, true, None));
                 write_audit(&fixture, &lines);
 
-                let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
-                assert_eq!(status, StatusCode::OK);
-                let token = panel_meta(&html).expect("the panel supplies its boot token");
+                let token = boot_token(app.clone()).await;
 
                 Self {
                     app,
@@ -3221,964 +3142,6 @@ mod tests {
         }
     }
 
-    // A missing case or a fixture served as placeholder HTML would hide a whole browser scenario.
-    #[tokio::test]
-    async fn device_ui_fixture_manifest_serves_current_renderers() {
-        let fixture = fixture("device-ui-contract", Some(&token_hex()));
-        let app = device_ui_fixture_app(
-            fixture.app(),
-            Arc::new(Mutex::new(json!({"panel":"/panel","activity":"/activity"}))),
-            Arc::new(Mutex::new("f".repeat(64))),
-        );
-        let (status, manifest) = send(app.clone(), get("/__ui-fixtures/manifest", None)).await;
-        assert_eq!(status, StatusCode::OK, "browser matrix manifest must exist");
-        let cases = manifest["cases"].as_array().expect("named browser cases");
-        assert_eq!(cases.len(), 22);
-        for case in cases {
-            let (status, html) =
-                send_raw(app.clone(), get(case["url"].as_str().unwrap(), None)).await;
-            assert_eq!(status, StatusCode::OK, "{}", case["name"]);
-            assert!(html.contains("<!DOCTYPE html>"));
-            assert!(html.contains("summrise-panel"));
-            assert_eq!(
-                html.matches("<h1").count(),
-                1,
-                "{} keeps an honest document title",
-                case["name"]
-            );
-            assert!(html.contains(if case["kind"] == "panel" {
-                "id=\"content\""
-            } else {
-                "id=\"main\""
-            }));
-            let marker = match case["name"].as_str().unwrap() {
-                "panel-normal" => "https://console.example.test",
-                "panel-first" => "id=\"enroll-form\"",
-                "panel-empty" => "No call has been recorded on this machine yet.",
-                "panel-unreadable" => "id=\"workspace-unreadable\"",
-                "panel-bounded-long" => "The newest 200 lines; older lines are not shown.",
-                "panel-workspace-working" => "Opened https://example.test/workspace",
-                "panel-workspace-machine" => "Ran a command",
-                "panel-workspace-empty" => "No call has been recorded on this machine yet.",
-                "panel-workspace-browser" => "id=\"browser-frame\"",
-                "panel-workspace-files" => "id=\"files-list\"",
-                "panel-workspace-bounded-long" => "https://example.test/very-long-url-",
-                "activity-working" => "data-state=\"working\"",
-                "activity-refused" => "class=\"current-refusal\"",
-                "activity-closed-failure" => "data-goal=\"unavailable\"",
-                "activity-aborted" => "data-state=\"aborted\"",
-                "activity-orphan" => "data-retained=\"false\"",
-                "activity-no-goal" => "data-goal=\"none\"",
-                "activity-no-session-empty" => "data-state=\"empty\"",
-                "activity-no-session-recorded" => "data-state=\"rows\"",
-                "activity-unreadable" => "data-state=\"unreadable\"",
-                "activity-multi-long" => "session-fixture-second-distinguishable",
-                "activity-missing-session" => "data-missing-session=\"session-fixture-missing\"",
-                other => panic!("unexpected browser case {other}"),
-            };
-            assert!(
-                html.contains(marker),
-                "{} must render its named scenario",
-                case["name"]
-            );
-            match case["name"].as_str().unwrap() {
-                "panel-workspace-working" => {
-                    assert!(html.contains("data-session=\"session-fixture-current\""));
-                    assert!(html.contains("terminal.write"));
-                    assert!(html.contains("browser.open"));
-                    assert!(html.contains("id=\"follow-current\""));
-                }
-                "panel-workspace-machine" => {
-                    assert!(html.contains("Unattributed work"));
-                    assert!(html.contains("<h3>Showing: unattributed work</h3>"));
-                    assert!(!html.contains("data-session=\"session-fixture-current\""));
-                }
-                "panel-workspace-empty" => {
-                    assert!(html.contains("id=\"workspace-empty\""));
-                    assert!(!html.contains("data-event-id="));
-                }
-                "panel-workspace-browser" => {
-                    assert!(html.contains("id=\"browser-targets\""));
-                    assert!(html.contains("id=\"browser-address\""));
-                    assert!(html.contains("id=\"browser-frame\""));
-                }
-                "panel-workspace-files" => {
-                    assert!(html.contains("data-view=\"files\""));
-                    assert!(html.contains("id=\"files-breadcrumbs\""));
-                    assert!(html.contains("id=\"files-status\""));
-                    assert!(html.contains("id=\"files-retry\""));
-                    assert!(!html.contains("available in a later stage"));
-                }
-                "panel-workspace-bounded-long" => {
-                    assert!(html.contains("command=printf"));
-                    assert!(html.contains("path=/tmp/directory"));
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(
-            send_raw(fixture.app(), get("/__ui-fixtures/manifest", None))
-                .await
-                .0,
-            StatusCode::NOT_FOUND,
-            "fixture routes are opt-in test utilities, never production routes"
-        );
-    }
-
-    const DEVICE_UI_CASES: &[(&str, &str)] = &[
-        ("panel-normal", "panel"),
-        ("panel-first", "panel"),
-        ("panel-empty", "panel"),
-        ("panel-unreadable", "panel"),
-        ("panel-bounded-long", "panel"),
-        ("panel-workspace-working", "panel"),
-        ("panel-workspace-machine", "panel"),
-        ("panel-workspace-empty", "panel"),
-        ("panel-workspace-browser", "panel"),
-        ("panel-workspace-files", "panel"),
-        ("panel-workspace-bounded-long", "panel"),
-        ("activity-working", "activity"),
-        ("activity-refused", "activity"),
-        ("activity-closed-failure", "activity"),
-        ("activity-aborted", "activity"),
-        ("activity-orphan", "activity"),
-        ("activity-no-goal", "activity"),
-        ("activity-no-session-empty", "activity"),
-        ("activity-no-session-recorded", "activity"),
-        ("activity-unreadable", "activity"),
-        ("activity-multi-long", "activity"),
-        ("activity-missing-session", "activity"),
-    ];
-    const UI_FIXTURE_NOW: u64 = 1_790_000_600_000;
-
-    fn device_ui_session(id: &str) -> panel::SessionFacts {
-        panel::SessionFacts {
-            kind: "pty".into(),
-            shell: "/bin/bash".into(),
-            id: id.into(),
-            holder: "fixture author".into(),
-            goal: Some("Make the machine's work understandable 让设备工作清楚可见".into()),
-            goal_by: Some("fixture author".into()),
-            open_txn: Some("txn-fixture-current".into()),
-            open_purpose: Some("Inspect the isolated workspace".into()),
-            last_call: Some("files.read".into()),
-            last_call_at_ms: Some(UI_FIXTURE_NOW - 1_000),
-            alive: true,
-        }
-    }
-
-    fn device_ui_txn(id: &str, state: &str) -> panel::TxnFact {
-        panel::TxnFact {
-            id: id.into(),
-            purpose: "Inspect the isolated workspace and report observed results".into(),
-            author: "fixture author".into(),
-            session: Some("session-fixture-current".into()),
-            work_session: None,
-            state: state.into(),
-            reason: (state == "aborted").then(|| "The attempt did not achieve its purpose".into()),
-            started_at_ms: UI_FIXTURE_NOW - 60_000,
-            ended_at_ms: (state != "working").then_some(UI_FIXTURE_NOW - 1_000),
-            calls: 1,
-            failures: 0,
-            refusals: 0,
-            duration_ms: 59_000,
-            retained: true,
-        }
-    }
-
-    fn device_ui_audit(txn: &str, failed: bool, refused: bool) -> Vec<Value> {
-        vec![
-            json!({"id":1,"ts_ms":UI_FIXTURE_NOW-2_000,"event":"begin","tool":"runs.exec",
-                "decision":if refused {"deny"} else {"allow"},"transport":"loopback","txn":txn,
-                "args":"fixture command; isolated temporary workspace"}),
-            json!({"id":1,"ts_ms":UI_FIXTURE_NOW-1_000,"event":"end","ok":!failed,
-                "error_kind":if refused {"no_grant"} else if failed {"tool_failed"} else {""},
-                "transport":"loopback","txn":txn}),
-        ]
-    }
-
-    // These are facts supplied to the production renderer, never simulated successful backends.
-    fn device_ui_panel_case(name: &str) -> panel::PanelFacts {
-        let data_dir = "/tmp/summrise-ui-fixture".to_owned();
-        let (token_file, token_command) = panel::token_facts(&data_dir);
-        let mut facts = panel::PanelFacts {
-            version: "2.0.15".into(),
-            channel: "canary".into(),
-            sha256: "b".repeat(64),
-            pid: 4242,
-            data_dir,
-            mcp_endpoint: "http://127.0.0.1:18080/mcp".into(),
-            token_file,
-            token_command,
-            state: Some(
-                json!({"schema":1,"update":{"phase":"idle","to":null,"outcome":null,"lastResultAtMs":null}}),
-            ),
-            events: Vec::new(),
-            audit: Some(device_ui_audit("txn-fixture-current", false, false)),
-            audit_truncated: false,
-            console_attempt: None,
-            console_url: Some("https://console.example.test".into()),
-            sessions: vec![device_ui_session("session-fixture-current")],
-            txns: vec![device_ui_txn("txn-fixture-current", "working")],
-            panel_token: "f".repeat(64),
-        };
-        match name {
-            "panel-workspace-working" => {
-                facts.audit = Some(vec![
-                    json!({"id":1,"ts_ms":UI_FIXTURE_NOW-2_000,"event":"begin","tool":"terminal.write",
-                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current",
-                        "args":"session=session-fixture-current command=cargo test"}),
-                    json!({"id":1,"ts_ms":UI_FIXTURE_NOW-1_500,"event":"end","ok":true,
-                        "outcome":"characters written","transport":"loopback","txn":"txn-fixture-current"}),
-                    json!({"id":2,"ts_ms":UI_FIXTURE_NOW-1_000,"event":"begin","tool":"browser.open",
-                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current",
-                        "args":"url=https://example.test/workspace"}),
-                    json!({"id":2,"ts_ms":UI_FIXTURE_NOW-500,"event":"end","ok":true,
-                        "outcome":"opened","transport":"loopback","txn":"txn-fixture-current"}),
-                ]);
-            }
-            "panel-workspace-machine" => {
-                facts.sessions.clear();
-                facts.txns.clear();
-                facts.audit = Some(vec![
-                    json!({"id":3,"ts_ms":UI_FIXTURE_NOW-2_000,"event":"begin","tool":"runs.exec",
-                        "decision":"allow","transport":"loopback","args":"command=cargo test --manifest-path device/Cargo.toml"}),
-                    json!({"id":3,"ts_ms":UI_FIXTURE_NOW-1_000,"event":"end","ok":true,
-                        "outcome":"exit status 0","transport":"loopback"}),
-                ]);
-            }
-            "panel-workspace-empty" => {
-                facts.sessions.clear();
-                facts.txns.clear();
-                facts.audit = Some(Vec::new());
-            }
-            "panel-workspace-browser" => {
-                facts.sessions.clear();
-                facts.txns.clear();
-                facts.audit = Some(vec![
-                    json!({"id":4,"ts_ms":UI_FIXTURE_NOW-2_000,"event":"begin","tool":"terminal.write",
-                        "decision":"allow","transport":"loopback","args":"command=inspect-workspace"}),
-                    json!({"id":4,"ts_ms":UI_FIXTURE_NOW-1_500,"event":"end","ok":true,
-                        "outcome":"characters written","transport":"loopback"}),
-                    json!({"id":5,"ts_ms":UI_FIXTURE_NOW-1_000,"event":"begin","tool":"browser.navigate",
-                        "decision":"allow","transport":"loopback","args":"url=https://example.test/browser"}),
-                    json!({"id":5,"ts_ms":UI_FIXTURE_NOW-500,"event":"end","ok":true,
-                        "outcome":"loaded","transport":"loopback"}),
-                ]);
-            }
-            "panel-workspace-bounded-long" => {
-                let url = format!(
-                    "https://example.test/very-long-url-{}",
-                    "segment".repeat(28)
-                );
-                let command = format!("printf '%s' '{}'", "command".repeat(30));
-                let path = format!("/tmp/{}/notes.txt", "directory".repeat(25));
-                facts.sessions[0].shell = path.clone();
-                facts.audit = Some(vec![
-                    json!({"id":6,"ts_ms":UI_FIXTURE_NOW-3_000,"event":"begin","tool":"terminal.write",
-                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current","args":format!("command={command}")}),
-                    json!({"id":6,"ts_ms":UI_FIXTURE_NOW-2_500,"event":"end","ok":true,
-                        "outcome":"characters written","transport":"loopback","txn":"txn-fixture-current"}),
-                    json!({"id":7,"ts_ms":UI_FIXTURE_NOW-2_000,"event":"begin","tool":"browser.open",
-                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current","args":format!("url={url}")}),
-                    json!({"id":7,"ts_ms":UI_FIXTURE_NOW-1_500,"event":"end","ok":true,
-                        "outcome":"opened","transport":"loopback","txn":"txn-fixture-current"}),
-                    json!({"id":8,"ts_ms":UI_FIXTURE_NOW-1_000,"event":"begin","tool":"files.write",
-                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current","args":format!("path={path}")}),
-                    json!({"id":8,"ts_ms":UI_FIXTURE_NOW-500,"event":"end","ok":true,
-                        "outcome":"bytes written","transport":"loopback","txn":"txn-fixture-current"}),
-                ]);
-            }
-            "panel-first" => {
-                facts.console_url = None;
-                facts.sessions.clear();
-                facts.txns.clear();
-                facts.audit = Some(Vec::new());
-            }
-            "panel-empty" => {
-                facts.sessions.clear();
-                facts.txns.clear();
-                facts.audit = Some(Vec::new());
-            }
-            "panel-unreadable" => {
-                facts.state = None;
-                facts.audit = None;
-                facts.sessions.clear();
-                facts.txns.clear();
-            }
-            "panel-bounded-long" => {
-                let long = "VeryLongWorkspaceSegment超长工作目录".repeat(12);
-                facts.data_dir = format!("/tmp/{long}/summrise");
-                (facts.token_file, facts.token_command) = panel::token_facts(&facts.data_dir);
-                facts.console_url = Some(format!("https://console.example.test/{long}"));
-                facts.sessions[0].goal = Some(long.clone());
-                facts.sessions[0].holder = long.clone();
-                facts.sessions[0].shell = format!("/tmp/{long}/shell");
-                facts.txns[0].purpose = long;
-                facts.txns[0].calls = 100;
-                facts.txns[0].failures = 8;
-                facts.audit = Some(
-                    (0..100u64)
-                        .flat_map(|id| {
-                            let mut pair =
-                                device_ui_audit("txn-fixture-current", id % 13 == 0, false);
-                            for row in &mut pair {
-                                row["id"] = json!(id);
-                                row["ts_ms"] = json!(UI_FIXTURE_NOW - 200_000 + id * 1_000);
-                            }
-                            pair
-                        })
-                        .collect(),
-                );
-                facts.audit_truncated = true;
-            }
-            _ => {}
-        }
-        facts.events = facts
-            .audit
-            .as_ref()
-            .map(|rows| rows.iter().rev().take(EVENT_TAIL).cloned().collect())
-            .unwrap_or_default();
-        facts
-    }
-
-    fn device_ui_activity_case(name: &str) -> activity::ActivityFacts {
-        let txn = "txn-fixture-current";
-        let mut facts = activity::ActivityFacts {
-            audit: Some(device_ui_audit(txn, false, false)),
-            truncated: false,
-            now_ms: UI_FIXTURE_NOW,
-            boot: 1,
-            panel_token: "f".repeat(64),
-            txns: vec![device_ui_txn(txn, "working")],
-            sessions: vec![device_ui_session("session-fixture-current")],
-            selected_txn: Some(txn.into()),
-            selected_session: Some("session-fixture-current".into()),
-            host: "isolated UI fixture".into(),
-            version: "2.0.15".into(),
-            channel: "canary".into(),
-        };
-        match name {
-            "activity-refused" => {
-                facts.audit = Some(device_ui_audit(txn, true, true));
-                facts.txns[0].calls = 0;
-                facts.txns[0].refusals = 1;
-            }
-            "activity-closed-failure" => {
-                facts.audit = Some(device_ui_audit(txn, true, false));
-                facts.txns[0] = device_ui_txn(txn, "committed");
-                facts.txns[0].failures = 1;
-                facts.sessions.clear();
-            }
-            "activity-aborted" => {
-                facts.txns[0] = device_ui_txn(txn, "aborted");
-            }
-            "activity-orphan" => {
-                // The HTTP fact reader retains the audit's transaction id after its registry
-                // receipt is gone; the renderer does not derive this fact itself.
-                facts.txns = vec![panel::TxnFact {
-                    id: txn.into(),
-                    state: "unknown".into(),
-                    started_at_ms: UI_FIXTURE_NOW - 60_000,
-                    retained: false,
-                    ..panel::TxnFact::default()
-                }];
-                facts.sessions.clear();
-                facts.selected_session = None;
-            }
-            "activity-no-goal" => {
-                facts.sessions[0].goal = None;
-                facts.sessions[0].goal_by = None;
-            }
-            "activity-no-session-empty"
-            | "activity-no-session-recorded"
-            | "activity-unreadable" => {
-                facts.txns.clear();
-                facts.sessions.clear();
-                facts.selected_session = None;
-                facts.selected_txn = None;
-                facts.audit = match name {
-                    "activity-unreadable" => None,
-                    "activity-no-session-empty" => Some(Vec::new()),
-                    _ => Some(vec![
-                        json!({"id":7,"event":"begin","ts_ms":UI_FIXTURE_NOW-1_000,"tool":"host.facts","decision":"allow","transport":"loopback"}),
-                        json!({"id":7,"event":"end","ts_ms":UI_FIXTURE_NOW,"ok":true}),
-                    ]),
-                };
-            }
-            "activity-multi-long" => {
-                let long =
-                    "InspectLongWorkspaceAndExplainObservedResults检查超长工作目录与实际结果"
-                        .repeat(10);
-                facts.sessions[0].goal = Some(long.clone());
-                facts.sessions[0].holder = long.clone();
-                facts.txns[0].purpose = long;
-                let mut second = device_ui_session("session-fixture-second-distinguishable");
-                second.goal = Some("Review the other session's goal 审阅另一会话".into());
-                second.open_txn = None;
-                second.open_purpose = None;
-                facts.sessions.push(second);
-                let mut old = device_ui_txn("txn-fixture-earlier", "committed");
-                old.failures = 1;
-                old.started_at_ms -= 120_000;
-                facts.txns.push(old);
-                facts.audit.as_mut().unwrap().extend(
-                    device_ui_audit("txn-fixture-earlier", true, false)
-                        .into_iter()
-                        .map(|mut row| {
-                            row["id"] = json!(2);
-                            row
-                        }),
-                );
-            }
-            "activity-missing-session" => {
-                // An explicit `?session=` the record does not name selects nothing
-                // (`select_session` returns None for an unknown explicit id), so the page states
-                // the missing session as its title while the known session stays in the rail.
-                facts.selected_session = Some("session-fixture-missing".into());
-            }
-            _ => {}
-        }
-        facts
-    }
-
-    fn device_ui_fixture_app(
-        app: Router,
-        live: Arc<Mutex<Value>>,
-        panel_token: Arc<Mutex<String>>,
-    ) -> Router {
-        let manifest = axum::routing::get(move || {
-            let live = live.lock().expect("fixture manifest").clone();
-            async move {
-                let cases: Vec<Value> = DEVICE_UI_CASES
-                    .iter()
-                    .map(|(name, kind)| {
-                        let mut item = json!({
-                            "name": name,
-                            "url": format!("/__ui-fixtures/{name}"),
-                            "kind": kind,
-                            "expectedH1Count": 1,
-                        });
-                        if *name == "panel-workspace-files" {
-                            item["view"] = json!("files");
-                        }
-                        item
-                    })
-                    .collect();
-                Json(json!({"cases": cases, "live": live}))
-            }
-        });
-        let page_token = panel_token.clone();
-        app.route("/__ui-fixtures/manifest", manifest).route(
-            "/__ui-fixtures/:name",
-            axum::routing::get(
-                move |axum::extract::Path(name): axum::extract::Path<String>| {
-                    let token = page_token.lock().expect("fixture page token").clone();
-                    device_ui_fixture_page(name, token)
-                },
-            ),
-        )
-    }
-
-    async fn device_ui_fixture_page(name: String, panel_token: String) -> Response {
-        let Some((_, kind)) = DEVICE_UI_CASES.iter().find(|(case, _)| *case == name) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        let html = if *kind == "panel" {
-            let mut facts = device_ui_panel_case(&name);
-            if name == "panel-workspace-files" {
-                // This fixture exercises the real Files endpoint, so its page must carry the same
-                // boot token as the router rather than the synthetic token used by frozen fixtures.
-                facts.panel_token = panel_token;
-            }
-            let requested = match name.as_str() {
-                "panel-workspace-working" => Some("session-fixture-current"),
-                "panel-workspace-machine" | "panel-workspace-browser" | "panel-workspace-files" => {
-                    Some("machine")
-                }
-                _ => None,
-            };
-            // The flat panel resolves its first-class view from ?view=. Fixtures that exercise a
-            // workspace must render that view, not the Overview default, or their controls stay
-            // hidden and the semantic capture is structurally wrong.
-            let view = match name.as_str() {
-                "panel-empty"
-                | "panel-first"
-                | "panel-unreadable"
-                | "panel-workspace-empty"
-                | "panel-workspace-machine" => Some("work"),
-                "panel-workspace-working"
-                | "panel-workspace-browser"
-                | "panel-workspace-files"
-                | "panel-workspace-bounded-long" => Some("live"),
-                _ => None,
-            };
-            panel::page_with_view(&facts, requested, view, "acceptance-boot")
-        } else {
-            activity::page(&device_ui_activity_case(&name))
-        };
-        Html(html.into_string()).into_response()
-    }
-
-    /// Abort only the temporary listener this test created, including on a failed assertion.
-    struct DeviceUiServer(PanelServer);
-
-    impl Drop for DeviceUiServer {
-        fn drop(&mut self) {
-            self.0._handle.abort();
-        }
-    }
-
-    async fn device_ui_close_sessions(server: &PanelServer, panel_token: &str) {
-        let http = client();
-        let response = http
-            .get(format!("{}/api/terminal", server.base_url))
-            .header(PANEL_TOKEN_HEADER, panel_token)
-            .send()
-            .await
-            .expect("fixture session list");
-        let sessions: Value =
-            serde_json::from_str(&response.text().await.expect("fixture sessions text"))
-                .expect("fixture sessions JSON");
-        for session in sessions["sessions"].as_array().expect("fixture sessions") {
-            let id = session["id"].as_str().expect("fixture session id");
-            let closed = http
-                .post(format!("{}/api/terminal/{id}/close", server.base_url))
-                .header(PANEL_TOKEN_HEADER, panel_token)
-                .send()
-                .await
-                .expect("temporary session closes");
-            assert_eq!(
-                closed.status(),
-                StatusCode::OK,
-                "only an owned fixture session is closed"
-            );
-        }
-    }
-
-    struct DeviceUiSeedTask(tokio::task::JoinHandle<Value>);
-
-    impl Drop for DeviceUiSeedTask {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
-    async fn device_ui_seed_task<F>(
-        server: &PanelServer,
-        panel_token: &str,
-        seed: F,
-    ) -> Result<Value, tokio::task::JoinError>
-    where
-        F: std::future::Future<Output = Value> + Send + 'static,
-    {
-        let mut task = DeviceUiSeedTask(tokio::spawn(seed));
-        let result = (&mut task.0).await;
-        if result.is_err() {
-            // Keep the owned listener alive until all partially seeded sessions have closed.
-            device_ui_close_sessions(server, panel_token).await;
-        }
-        result
-    }
-
-    #[tokio::test]
-    async fn device_ui_seed_failure_closes_its_owned_sessions() {
-        let install_token = mint_panel_token();
-        let fixture = fixture("device-ui-seed-failure", Some(&install_token));
-        let server = DeviceUiServer(PanelServer::start(fixture.app()).await);
-        let http = client();
-        let panel_token = served_token(&http, &server.0).await;
-        let base_url = server.0.base_url.clone();
-        let failed = device_ui_seed_task(&server.0, &panel_token, async move {
-            let mut mcp = McpClient::start(&base_url, &install_token).await;
-            mcp.call("terminal.create", json!({"kind":"pty"})).await;
-            panic!("controlled owned browser-seed preparation failure");
-        })
-        .await;
-        let response = http
-            .get(format!("{}/api/terminal", server.0.base_url))
-            .header(PANEL_TOKEN_HEADER, &panel_token)
-            .send()
-            .await
-            .expect("the device answers");
-        let text = response.text().await.expect("the answer is text");
-        let after_failure: Value = serde_json::from_str(&text).unwrap();
-        device_ui_close_sessions(&server.0, &panel_token).await;
-        assert!(failed.unwrap_err().is_panic());
-        assert_eq!(
-            after_failure["sessions"],
-            json!([]),
-            "failed preparation must close its actual temporary sessions before returning"
-        );
-    }
-
-    async fn device_ui_seed(server: &PanelServer, install_token: &str) -> Value {
-        let panel_token = served_token(&client(), server).await;
-        let base_url = server.base_url.clone();
-        let install_token = install_token.to_owned();
-        match device_ui_seed_task(server, &panel_token, async move {
-            device_ui_seed_calls(&base_url, &install_token).await
-        })
-        .await
-        {
-            Ok(seed) => seed,
-            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-            Err(error) => panic!("owned browser seed task failed: {error}"),
-        }
-    }
-
-    async fn device_ui_seed_calls(base_url: &str, install_token: &str) -> Value {
-        let mut mcp = McpClient::start(base_url, install_token).await;
-        let mut session_ids = Vec::new();
-        let mut txn_ids = Vec::new();
-        for (index, goal) in [
-            "Inspect the isolated browser workspace",
-            "Review the second session's observations",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let created = mcp
-                .call("terminal.create", json!({"kind":"pty","goal":goal}))
-                .await;
-            let id = created["id"]
-                .as_str()
-                .expect("actual temporary session")
-                .to_owned();
-            let begun = mcp.call("txn.begin", json!({"session":id,"purpose":format!("Prepare browser acceptance session {}",index+1)})).await;
-            let txn = begun["txn"]
-                .as_str()
-                .expect("actual retained transaction")
-                .to_owned();
-            // The install door names the terminal session explicitly for session-bound work.
-            mcp.call("terminal.read", json!({"id":id,"cursor":0,"txn":txn}))
-                .await;
-            if index == 0 {
-                let receipt = mcp.call("txn.commit", json!({"txn":txn})).await;
-                assert_eq!(receipt["state"], "committed");
-            }
-            session_ids.push(id);
-            txn_ids.push(txn);
-        }
-        // A machine call from the install door requires its own device-scope transaction.
-        let begun = mcp
-            .call(
-                "txn.begin",
-                json!({"purpose":"Prepare the browser's actual machine-run detail"}),
-            )
-            .await;
-        let run_txn = begun["txn"]
-            .as_str()
-            .expect("actual device-scope transaction")
-            .to_owned();
-        let run = mcp
-            .call(
-                "runs.exec",
-                json!({"command":"echo SUMMRISE_UI_SEEDED_RUN","shell":true,"txn":run_txn}),
-            )
-            .await;
-        let run_id = run["id"].as_str().expect("actual local run id").to_owned();
-        let receipt = mcp.call("txn.commit", json!({"txn":run_txn})).await;
-        assert_eq!(receipt["state"], "committed");
-        json!({
-            "panel":"/panel","root":"/","activity":"/activity",
-            "sessionIds":session_ids,"txnIds":txn_ids,"runId":run_id,"runTxnId":run_txn,
-            "receipt":format!("/activity?session={}&txn={}",session_ids[0],txn_ids[0]),
-            "invalidSerialPort":"/__ui-fixtures/invalid-serial-port",
-            "enrollConsoleUrl":"not-a-url","enrollCode":"e".repeat(64),
-            "ptyMarker":format!("SUMMRISE_UI_{}", &mint_panel_token()[..16]),
-            "controlledFailures":"CDP response interception only; no serial hardware or remote console"
-        })
-    }
-
-    #[tokio::test]
-    async fn device_ui_browser_seed_preserves_real_transaction_scopes() {
-        let install_token = mint_panel_token();
-        let fixture = fixture("device-ui-seed-scopes", Some(&install_token));
-        fixture.saved_state();
-        let (app, txns) = fixture.app_and_txns();
-        let server = DeviceUiServer(PanelServer::start(app).await);
-        let http = client();
-        let panel_token = served_token(&http, &server.0).await;
-        let seed = device_ui_seed(&server.0, &install_token).await;
-        let response = http
-            .get(format!("{}/api/terminal", server.0.base_url))
-            .header(PANEL_TOKEN_HEADER, &panel_token)
-            .send()
-            .await
-            .expect("the device answers");
-        let text = response.text().await.expect("the answer is text");
-        let sessions: Value = serde_json::from_str(&text).expect("actual seeded session list");
-        let ids = seed["sessionIds"].as_array().expect("two seeded sessions");
-        let txn_ids = seed["txnIds"]
-            .as_array()
-            .expect("two session-bound records");
-        assert_eq!(ids.len(), 2);
-        assert_eq!(txn_ids.len(), 2);
-        let records: Vec<_> = txn_ids
-            .iter()
-            .map(|id| {
-                txns.get(&TxnId::new(id.as_str().unwrap()))
-                    .expect("actual session record")
-            })
-            .collect();
-        let run_txn = txns
-            .get(&TxnId::new(
-                seed["runTxnId"]
-                    .as_str()
-                    .expect("actual machine run transaction"),
-            ))
-            .expect("retained machine receipt");
-        let run = http
-            .get(format!(
-                "{}/api/runs/{}",
-                server.0.base_url,
-                seed["runId"].as_str().expect("actual run id")
-            ))
-            .header(PANEL_TOKEN_HEADER, &panel_token)
-            .send()
-            .await
-            .expect("actual run detail");
-        let run_status = run.status();
-        let run: Value = serde_json::from_str(&run.text().await.unwrap()).unwrap();
-        let audit: Vec<Value> = fs::read_to_string(fixture.config.data.join("events.jsonl"))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let (activity_status, _activity) = get_text(
-            &http,
-            &format!(
-                "{}/activity?session={}",
-                server.0.base_url,
-                ids[0].as_str().unwrap()
-            ),
-        )
-        .await;
-        device_ui_close_sessions(&server.0, &panel_token).await;
-        for (index, goal) in [
-            "Inspect the isolated browser workspace",
-            "Review the second session's observations",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let id = ids[index].as_str().unwrap();
-            let session = sessions["sessions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|s| s["id"] == id)
-                .expect("actual live seeded session");
-            assert_eq!(session["goal"]["text"], *goal);
-            assert_eq!(records[index].session().map(SessionRef::as_str), Some(id));
-            assert_eq!(records[index].goal_at_start().map(Goal::text), Some(*goal));
-            assert_eq!(
-                records[index].state(),
-                if index == 0 {
-                    TxnState::Committed
-                } else {
-                    TxnState::Working
-                }
-            );
-            assert_eq!(
-                (
-                    records[index].calls(),
-                    records[index].failures(),
-                    records[index].refusals()
-                ),
-                (1, 0, 0)
-            );
-        }
-        assert!(run_txn.is_device_scope());
-        assert_eq!(run_txn.state(), TxnState::Committed);
-        assert_eq!(
-            (run_txn.calls(), run_txn.failures(), run_txn.refusals()),
-            (1, 0, 0)
-        );
-        assert_eq!(run_status, StatusCode::OK);
-        assert_eq!(run["run"]["id"], seed["runId"]);
-        assert_eq!(activity_status, StatusCode::OK);
-        // The Overview IA bounds the feed to the newest window; the machine run's own retained
-        // record is the authority that the old global disclosure used to reflect.
-        assert_eq!(
-            run_txn.purpose(),
-            "Prepare the browser's actual machine-run detail",
-            "the machine run keeps its device-scope claim"
-        );
-        assert!(audit.iter().any(|row| row["event"] == "begin"
-            && row["tool"] == "runs.exec"
-            && row["txn"] == seed["runTxnId"]));
-        assert!(
-            audit.len() < panel::TIMELINE_LINES,
-            "the actual run stays in the global browser feed window"
-        );
-        assert_eq!(
-            seed["receipt"],
-            format!(
-                "/activity?session={}&txn={}",
-                ids[0].as_str().unwrap(),
-                txn_ids[0].as_str().unwrap()
-            )
-        );
-    }
-
-    // This gate catches backend/view drift: its browser must type into a real PTY, navigate actual
-    // session/receipt queries and exercise the existing protected panel forms. Failure fixtures are
-    // separately named in the manifest and must never be reported as remote operator successes.
-    #[tokio::test]
-    #[ignore = "browser runtime required; CI invokes device_ui_browser_acceptance"]
-    async fn device_ui_browser_acceptance() {
-        let install_token = mint_panel_token();
-        let fixture = fixture("device-ui-browser", Some(&install_token));
-        fixture.saved_state();
-        let files_root = fixture.config.files_root.clone();
-        fs::create_dir_all(files_root.join("docs/nested")).expect("Files fixture directories");
-        fs::create_dir_all(files_root.join("empty")).expect("Files empty fixture directory");
-        fs::write(files_root.join("README.md"), b"fixture notes\n")
-            .expect("Files fixture root file");
-        fs::write(files_root.join("docs/guide.md"), b"nested guide\n")
-            .expect("Files fixture nested file");
-        for index in 0..40 {
-            fs::write(
-                files_root
-                    .join("docs/nested")
-                    .join(format!("note-{index:02}.txt")),
-                b"nested fixture\n",
-            )
-            .expect("Files fixture long-list file");
-        }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink("private-symlink-target", files_root.join("workspace-link"))
-            .expect("Files fixture other entry");
-        let live = Arc::new(Mutex::new(
-            json!({"panel":"/panel","root":"/","activity":"/activity"}),
-        ));
-        let chrome = std::env::var_os("CHROME")
-            .into_iter()
-            .chain(
-                [
-                    "google-chrome",
-                    "google-chrome-stable",
-                    "chromium",
-                    "chromium-browser",
-                ]
-                .map(std::ffi::OsString::from),
-            )
-            .find(|candidate| {
-                std::process::Command::new(candidate)
-                    .arg("--version")
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success())
-            })
-            .map(PathBuf::from)
-            .expect("the real-browser gate needs an installed headless Chromium");
-        let chrome_env = chrome.clone();
-        let browser = Arc::new(browser::BrowserRegistry::with_chrome(
-            &fixture.config.data,
-            chrome,
-        ));
-        let (app, routed_browser, _txns, _runs) =
-            fixture.app_and_txns_with_browser(Arc::clone(&browser));
-        assert!(
-            Arc::ptr_eq(&browser, &routed_browser),
-            "the acceptance router must retain the exact headless-only fixture registry"
-        );
-        let fixture_panel_token = Arc::new(Mutex::new(String::new()));
-        let server = DeviceUiServer(
-            PanelServer::start(device_ui_fixture_app(
-                app,
-                Arc::clone(&live),
-                Arc::clone(&fixture_panel_token),
-            ))
-            .await,
-        );
-        let http = client();
-        let panel_token = served_token(&http, &server.0).await;
-        *fixture_panel_token
-            .lock()
-            .expect("fixture page token handoff") = panel_token.clone();
-        let seed = device_ui_seed(&server.0, &install_token).await;
-        *live.lock().expect("browser live handoff") = seed;
-
-        // Verify security on the actual router before the browser touches any controls.
-        for path in ["/api/terminal/create", "/api/panel/update", "/panel/enroll"] {
-            let request = http.post(format!("{}{path}", server.0.base_url));
-            let response = if path == "/api/terminal/create" {
-                request
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(json!({"kind":"pty"}).to_string())
-                    .send()
-                    .await
-            } else {
-                request.form(&[("panel_token", "")]).send().await
-            }
-            .expect("token refusal answers");
-            assert_eq!(
-                response.status(),
-                StatusCode::FORBIDDEN,
-                "protected action {path}"
-            );
-        }
-        let response = http
-            .get(format!("{}/api/activity", server.0.base_url))
-            .send()
-            .await
-            .expect("activity refuses missing token");
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-
-        let out = std::env::var_os("SUMMRISE_DEVICE_UI_OUT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::var_os("CARGO_TARGET_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(std::env::temp_dir)
-                    .join("device-ui-browser-acceptance")
-            });
-        fs::create_dir_all(&out).expect("owned browser evidence directory");
-        let script =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/device-ui-browser.mjs");
-        let result = tokio::time::timeout(
-            Duration::from_secs(480),
-            tokio::process::Command::new("node")
-                .arg(script)
-                .arg("--base-url")
-                .arg(&server.0.base_url)
-                .arg("--out")
-                .arg(&out)
-                // ONE browser for both halves of the gate. The registry above and the Node
-                // driver each used to resolve their own Chromium from CHROME/PATH; a step that
-                // changes PATH can give them different binaries, and the cast interaction then
-                // compares frames from one browser while driving another.
-                .env("CHROME", &chrome_env)
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await;
-
-        // Close only this fixture's sessions, even when the browser reports a failure.
-        device_ui_close_sessions(&server.0, &panel_token).await;
-        let result = result
-            .expect("device UI browser gate exceeded eight minutes")
-            .expect("Node must be installed for the browser gate");
-        fs::write(out.join("driver.stdout.log"), &result.stdout).expect("driver stdout evidence");
-        fs::write(out.join("driver.stderr.log"), &result.stderr).expect("driver stderr evidence");
-        fs::write(
-            out.join("driver.exit"),
-            format!("{}\n", result.status.code().unwrap_or(-1)),
-        )
-        .expect("driver exit evidence");
-        assert!(
-            result.status.success(),
-            "device UI browser gate failed ({:?}); evidence: {}",
-            result.status.code(),
-            out.display()
-        );
-        println!("Device UI browser evidence: {}", out.display());
-    }
-
     pub(crate) fn get(uri: &str, bearer: Option<&str>) -> Request<Body> {
         let mut request = Request::builder().method("GET").uri(uri);
         if let Some(token) = bearer {
@@ -4257,6 +3220,46 @@ mod tests {
             .await
             .expect("the body is readable");
         (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// This boot's panel token, through the production path the React page uses: mint a
+    /// single-use bootstrap ticket over loopback and redeem it once. The page that used to carry
+    /// the token in its meta tag retired (panel-retirement S4).
+    pub(crate) async fn boot_token(app: Router) -> String {
+        let loopback = || ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23456)));
+        let mut request = get("/api/panel/bootstrap", None);
+        request.extensions_mut().insert(loopback());
+        request.headers_mut().insert(
+            header::HOST,
+            header::HeaderValue::from_static("127.0.0.1:7737"),
+        );
+        let (status, minted) = send(app.clone(), request).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the bootstrap ticket mints: {minted}"
+        );
+        let ticket = minted["ticket"]
+            .as_str()
+            .expect("the ticket is a string")
+            .to_owned();
+
+        let mut request = post(
+            "/api/panel/bootstrap/redeem",
+            None,
+            json!({ "ticket": ticket }),
+        );
+        request.extensions_mut().insert(loopback());
+        request.headers_mut().insert(
+            header::HOST,
+            header::HeaderValue::from_static("127.0.0.1:7737"),
+        );
+        let (status, redeemed) = send(app, request).await;
+        assert_eq!(status, StatusCode::OK, "the ticket redeems: {redeemed}");
+        redeemed["panel_token"]
+            .as_str()
+            .expect("the redeem answers this boot's panel token")
+            .to_owned()
     }
 
     // ---- C1/L3033: the device-hosted console page under `/console-app` ----
@@ -4366,7 +3369,7 @@ mod tests {
              fixture claimed first in this process: {stamped:?}"
         );
         assert!(
-            panel_meta(&body).is_none(),
+            !body.contains(r#"name="summrise-panel""#),
             "the static page carries no panel token meta tag"
         );
 
@@ -4398,8 +3401,7 @@ mod tests {
             "the static router owns no /events stream"
         );
 
-        // S3 root flip: with the page enabled `/` serves the same stamped React page, and
-        // `/panel` still serves the panel document (the alias lives until S4).
+        // S3 root flip: with the page enabled `/` serves the same stamped React page.
         let (status, _, root_body) = get_path(app_on.clone(), "/").await;
         assert_eq!(
             status,
@@ -4412,22 +3414,8 @@ mod tests {
             "the root page is the same stamped page as /console-app"
         );
         assert!(
-            panel_meta(&root_body).is_none(),
+            !root_body.contains(r#"name="summrise-panel""#),
             "the root React page carries no panel token meta tag"
-        );
-        let mut panel_req = get("/panel", None);
-        panel_req
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23456))));
-        let (status, panel_body) = send_raw(app_on.clone(), panel_req).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "flag on: GET /panel alias still serves"
-        );
-        assert!(
-            panel_body.contains("summrise-panel"),
-            "the /panel alias is still the panel document with its token meta"
         );
 
         // Default-on (S1) and root-flipped (S3): with the variable unset `/` and
@@ -4447,11 +3435,11 @@ mod tests {
             "flag unset (default): GET / is the React page"
         );
 
-        // Non-loopback behaviour is unchanged by the flip: the panel page still refuses a
-        // remote peer even though the console page now mounts by default.
+        // Non-loopback behaviour is unchanged by the flip: a loopback-gated panel read still
+        // refuses a remote peer even though the console page now mounts by default.
         let remote = Request::builder()
             .method("GET")
-            .uri("/panel")
+            .uri("/api/panel")
             .body(Body::empty())
             .unwrap();
         let mut remote = remote;
@@ -4462,31 +3450,18 @@ mod tests {
         assert_eq!(
             status,
             StatusCode::FORBIDDEN,
-            "remote peer still refused by /panel: {raw}"
+            "remote peer still refused by the loopback-gated panel read: {raw}"
         );
 
-        // The kill-switch: exactly `0` (or `off`) constructs nothing, and the root falls
-        // back to the panel document for the one-release rollback room (S3 semantics).
+        // The kill-switch: exactly `0` (or `off`) constructs nothing. The page it used to
+        // restore retired with the panel document (panel-retirement S4), so the root is 404
+        // under the switch; the flag itself leaves in the next release slice (S5).
         std::env::set_var("SUMMRISE_DEVICE_CONSOLE_PAGE", "0");
         let app_off = fixture.app();
-        for path in ["/console-app", "/console-app/app"] {
+        for path in ["/console-app", "/console-app/app", "/"] {
             let (status, _, _) = get_path(app_off.clone(), path).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "kill-switch 0: GET {path}");
         }
-        let mut root_req = get("/", None);
-        root_req
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23456))));
-        let (status, panel_root) = send_raw(app_off.clone(), root_req).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "kill-switch 0: GET / serves the panel"
-        );
-        assert!(
-            panel_root.contains("summrise-panel"),
-            "kill-switch root is the panel document with its token meta"
-        );
     }
 
     fn authorize_body(tool: &str) -> Value {
@@ -5278,22 +4253,33 @@ mod tests {
         (status, text)
     }
 
-    /// The panel token the served page carries, extracted the way the page's own script reads it.
-    pub(crate) fn panel_meta(content: &str) -> Option<String> {
-        const OPEN: &str = r#"<meta name="summrise-panel" content=""#;
-        let start = content.find(OPEN)? + OPEN.len();
-        let rest = &content[start..];
-        let end = rest.find('"')?;
-
-        Some(rest[..end].to_owned())
-    }
-
     async fn served_token(client: &reqwest::Client, server: &PanelServer) -> String {
-        // The panel document is `/panel` since the S3 root flip put the React page at `/`.
-        let (status, html) = get_text(client, &format!("{}/panel", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
+        let response = client
+            .get(format!("{}/api/panel/bootstrap", server.base_url))
+            .send()
+            .await
+            .expect("the bootstrap ticket answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let minted: Value =
+            serde_json::from_str(&response.text().await.expect("the ticket is text"))
+                .expect("the ticket is JSON");
+        let ticket = minted["ticket"].as_str().expect("a ticket").to_owned();
 
-        panel_meta(&html).expect("the panel carries this boot's token in its meta tag")
+        let response = client
+            .post(format!("{}/api/panel/bootstrap/redeem", server.base_url))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(json!({ "ticket": ticket }).to_string())
+            .send()
+            .await
+            .expect("the redeem answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let redeemed: Value =
+            serde_json::from_str(&response.text().await.expect("the redeem is text"))
+                .expect("the redeem is JSON");
+        redeemed["panel_token"]
+            .as_str()
+            .expect("this boot's panel token")
+            .to_owned()
     }
 
     async fn post_enroll(
@@ -5332,270 +4318,6 @@ mod tests {
         request
             .body(Body::from(body.to_string()))
             .expect("the request builds")
-    }
-
-    #[tokio::test]
-    async fn the_panel_page_carries_a_fresh_token_and_the_enroll_form() {
-        let fixture = fixture("panel-page", None);
-        let client = client();
-        // Two separately built routers: each one mints its own boot token.
-        let first = PanelServer::start(fixture.app()).await;
-        let second = PanelServer::start(fixture.app()).await;
-
-        let (status, html) = get_text(&client, &format!("{}/panel", first.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        let token = panel_meta(&html).expect("GET /panel carries the panel token meta tag");
-        assert_eq!(token.len(), 64, "the token is 32 bytes as hex: {token}");
-        assert!(
-            token
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
-            "the token is lowercase hex: {token}"
-        );
-        // The form is a plain POST now: the page carries the token in a hidden field because a form
-        // cannot set `x-summrise-panel`, and the answer is a redirect with the outcome.
-        assert!(
-            html.contains("action=\"/panel/enroll\""),
-            "the enroll form posts to the panel's own route"
-        );
-        assert!(
-            html.contains("name=\"panel_token\""),
-            "the form carries this boot's token in a field"
-        );
-        for id in [
-            "enroll-console",
-            "enroll-code",
-            "enroll-force",
-            "enroll-plaintext",
-            "enroll-submit",
-            "enroll-status",
-            "local-endpoint",
-            "local-token-file",
-            "local-token-command",
-            "local-config",
-            "copy-local",
-            "local-copy-status",
-        ] {
-            assert!(
-                html.contains(&format!("id=\"{id}\"")),
-                "the form carries #{id}: {html}"
-            );
-        }
-        assert!(
-            html.contains(r#"role="status""#),
-            "the status line is announced to a screen reader"
-        );
-        assert!(
-            html.contains(r#"src="/panel/panel-workspace.js""#),
-            "the Overview IA loads one workspace asset; the page no longer carries the terminal glue"
-        );
-        assert!(
-            html.contains("Connect a client"),
-            "the panel explains the local MCP path"
-        );
-        assert!(
-            html.contains("Copy local MCP config"),
-            "the local config is copyable"
-        );
-        assert!(
-            !html.contains("__PANEL_TOKEN__"),
-            "the served page carries the token, not the placeholder"
-        );
-
-        let (other_status, other_html) =
-            get_text(&client, &format!("{}/panel", second.base_url)).await;
-        assert_eq!(other_status, StatusCode::OK);
-        let other = panel_meta(&other_html).expect("the second server carries its own token");
-        assert_ne!(token, other, "a second boot gets a second token");
-    }
-
-    #[tokio::test]
-    async fn the_panel_lists_the_live_terminal_sessions() {
-        let fixture = fixture("panel-terminal", None);
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-
-        let (status, html) = get_text(&client, &format!("{}/panel", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            html.contains("id=\"terminal-sessions\""),
-            "the panel's terminal card carries the live list"
-        );
-
-        let panel_token = served_token(&client, &server).await;
-        let response = client
-            .get(format!("{}/api/terminal", server.base_url))
-            .header(PANEL_TOKEN_HEADER, &panel_token)
-            .send()
-            .await
-            .expect("the device answers");
-        let status = response.status();
-        let body = response.text().await.expect("the answer is text");
-        assert_eq!(status, StatusCode::OK);
-        let list: serde_json::Value =
-            serde_json::from_str(&body).expect("the terminal list is JSON");
-        assert_eq!(list["sessions"], serde_json::json!([]));
-    }
-
-    /// The workspace keeps an orphan transaction id as evidence without inventing a receipt.
-    #[tokio::test]
-    async fn the_panel_workspace_keeps_an_orphan_transaction_without_a_receipt() {
-        let fixture = fixture("panel-orphan-receipt", None);
-        write_audit(&fixture, &orphan_audit());
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-
-        let (status, html) = get_text(&client, &format!("{}/panel", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            html.contains("data-txn=\"txn-gone\""),
-            "the workspace keeps the orphan transaction id as evidence: {html}"
-        );
-        assert!(
-            !html.contains("0 calls · 0 failures · 0 refused"),
-            "the unretained fact's zero counters are not printed as a receipt: {html}"
-        );
-    }
-
-    /// The ledger is built from the same facts: an orphan keeps the claim its `txn.begin` row
-    /// carries in this tail, while its receipt (counts and declared ending) is not retained.
-    #[tokio::test]
-    async fn the_activity_ledger_shows_an_orphans_claim_but_not_its_receipt() {
-        let fixture = fixture("activity-orphan-purpose", None);
-        write_audit(&fixture, &orphan_audit());
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-
-        let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        // The Overview IA paints one workspace event list: an orphan keeps the transaction id the
-        // audit carried, its claim is the begin row's own argument, and no receipt ending is invented.
-        let start = html
-            .find(r#"<ol class="workspace-event-list""#)
-            .expect("the workspace event list is drawn");
-        let end = html[start..].find("</ol>").expect("the event list closes");
-        let events = &html[start..start + end];
-
-        assert!(
-            events.contains(r#"data-txn="txn-gone""#),
-            "the orphan's transaction id survives as evidence: {events}"
-        );
-        assert!(
-            events.contains("purpose=fix the parser"),
-            "the claim comes from the audit's own begin row: {events}"
-        );
-        assert!(
-            !events.contains("Committed.") && !events.contains("Aborted."),
-            "a missing receipt declares no ending: {events}"
-        );
-        assert!(
-            events.contains(r#"data-group="other""#) && !events.contains(r#"data-group="machine""#),
-            "an orphan's scope is unknown, so no machine group is guessed: {events}"
-        );
-    }
-
-    /// When the `txn.begin` row has left the bounded tail, nothing here can report the claim: the
-    /// ledger says the purpose is not retained, and still invents no receipt.
-    #[tokio::test]
-    async fn an_orphan_whose_begin_left_the_tail_says_its_purpose_is_not_retained() {
-        let fixture = fixture("activity-orphan-begin-gone", None);
-        let at = 1_761_566_400_000u64;
-        // The id arrives on a call row; its `txn.begin` row is older than this tail.
-        write_audit(
-            &fixture,
-            &[
-                json!({
-                    "id": 2, "ts_ms": at + 1_000, "event": "begin", "tool": "files.read",
-                    "decision": "allow", "transport": "panel", "txn": "txn-gone"
-                }),
-                json!({
-                    "id": 2, "ts_ms": at + 1_100, "event": "end", "ok": true,
-                    "transport": "panel", "txn": "txn-gone"
-                }),
-            ],
-        );
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-
-        let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        // The Overview IA keeps the id on the call row and shows no purpose the tail cannot proof.
-        let start = html
-            .find(r#"<ol class="workspace-event-list""#)
-            .expect("the workspace event list is drawn");
-        let end = html[start..].find("</ol>").expect("the event list closes");
-        let events = &html[start..start + end];
-
-        assert!(
-            events.contains(r#"data-txn="txn-gone""#),
-            "the orphan id still travels with the call: {events}"
-        );
-        assert!(
-            !events.contains("fix the parser"),
-            "a claim whose begin left the tail is not invented: {events}"
-        );
-        assert!(
-            events.contains(r#"data-evidence="arguments">(none recorded)<"#),
-            "the evidence says no argument was recorded: {events}"
-        );
-        assert!(
-            !events.contains("Committed.") && !events.contains("Aborted."),
-            "a missing receipt declares no ending: {events}"
-        );
-    }
-
-    /// A panel operation audits `args: None`, so the workspace summary's "last call" cannot come
-    /// from a `session=` argument. It is attributed by the row's `txn` to the registry's session.
-    #[tokio::test]
-    async fn the_workspace_summary_finds_a_call_the_panel_wrote() {
-        let fixture = fixture("panel-session-last-call", None);
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
-
-        let response = client
-            .post(format!("{}/api/terminal/create", server.base_url))
-            .header("x-summrise-panel", &token)
-            .header("content-type", "application/json")
-            .body(json!({ "kind": "pty" }).to_string())
-            .send()
-            .await
-            .expect("the device answers");
-        assert_eq!(response.status(), StatusCode::OK);
-        let created: Value =
-            serde_json::from_str(&response.text().await.expect("the create answer is text"))
-                .expect("the create answer is JSON");
-        let id = created["id"].as_str().expect("a session id").to_owned();
-
-        let response = client
-            .post(format!("{}/api/terminal/{id}/write", server.base_url))
-            .header("x-summrise-panel", &token)
-            .header("content-type", "application/json")
-            .body(json!({ "data": "echo panel\n" }).to_string())
-            .send()
-            .await
-            .expect("the device answers");
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let (status, html) = get_text(&client, &format!("{}/panel", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        let start = html
-            .find("class=\"workspace-session-summary\"")
-            .expect("the workspace summarizes the selected session");
-        let end = start
-            + html[start..]
-                .find("</div>")
-                .expect("the session summary closes");
-        let summary = &html[start..end];
-
-        assert!(
-            summary.contains("Last call") && summary.contains("terminal.write"),
-            "the panel's own write is the session's last call: {summary}"
-        );
-        assert!(
-            !summary.contains("No call recorded in this window."),
-            "the summary no longer claims the window holds no call: {summary}"
-        );
     }
 
     /// One orphan transaction as the audit writes it: a `txn.begin` row whose end mints the id, then
@@ -6423,81 +5145,6 @@ mod tests {
         request
     }
 
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn a_verified_principal_opens_the_panel_page_and_api_without_the_panel_token() {
-        use crate::principal::RequestBinding;
-        use summrise_protocol::Role;
-
-        let _guard = crate::node::EPOCH_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
-            &"07".repeat(16),
-            1,
-        ));
-        let fixture = fixture("panel-principal-ok", None);
-        fixture.store.save(&fixture.store.initial()).expect("state");
-        let app = principal_panel_app(&fixture);
-
-        // The panel page itself: loopback, carrying the boot token in its meta tag, and a
-        // principal presented with the request changes nothing about that answer.
-        let page_binding = RequestBinding::PageApi {
-            method: "GET",
-            path: "/panel",
-            body: None,
-        };
-        let page_credential = principal_panel_credential(Role::Admin, &page_binding);
-        let (status, html) = send_raw(
-            app.clone(),
-            principal_panel_request("GET", "/panel", Some(&page_credential), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "principal reaches the panel page");
-        let panel_token =
-            panel_meta(&html).expect("the panel supplies its boot token in its meta tag");
-
-        // A protected API read with only the principal header: admitted, 200.
-        let workspace_binding = RequestBinding::PageApi {
-            method: "GET",
-            path: "/api/panel/workspace",
-            body: None,
-        };
-        let credential = principal_panel_credential(Role::Admin, &workspace_binding);
-        let (status, value) = send(
-            app.clone(),
-            principal_panel_request("GET", "/api/panel/workspace", Some(&credential), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{value}");
-
-        // The proof is single-use: presenting it again is a replay.
-        let (status, _) = send(
-            app.clone(),
-            principal_panel_request("GET", "/api/panel/workspace", Some(&credential), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "a replayed proof is refused");
-
-        // The token path does not regress beside the new one.
-        let (status, _) = send(
-            app,
-            principal_panel_request(
-                "GET",
-                "/api/panel/workspace",
-                None,
-                Some(&panel_token),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "the panel token still opens the API"
-        );
-    }
-
     /// The priority the dual-read promises: the panel token is checked first and
     /// short-circuits, so a request carrying both is answered by the token and the
     /// principal's single-use proof is not burned - it still verifies on its own afterwards.
@@ -6518,14 +5165,7 @@ mod tests {
         fixture.store.save(&fixture.store.initial()).expect("state");
         let app = principal_panel_app(&fixture);
 
-        let (status, html) = send_raw(
-            app.clone(),
-            principal_panel_request("GET", "/panel", None, None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let panel_token =
-            panel_meta(&html).expect("the panel supplies its boot token in its meta tag");
+        let panel_token = boot_token(app.clone()).await;
 
         let binding = RequestBinding::PageApi {
             method: "GET",
@@ -6846,565 +5486,6 @@ mod tests {
         );
     }
 
-    /// `/api/activity` follows the panel's dual-read: this boot's token first (short-circuit),
-    /// then only a verified C1 principal - never the legacy frames-only console grant.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn the_activity_route_prefers_the_panel_token_and_admits_only_a_principal() {
-        use crate::principal::RequestBinding;
-        use ed25519_dalek::Signer;
-        use summrise_protocol::Role;
-
-        let _guard = crate::node::EPOCH_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
-            &"07".repeat(16),
-            1,
-        ));
-        let fixture = fixture("activity-principal", None);
-        fixture.store.save(&fixture.store.initial()).expect("state");
-        let app = principal_panel_app(&fixture);
-
-        let (status, html) = send_raw(
-            app.clone(),
-            principal_panel_request("GET", "/activity", None, None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let panel_token = panel_meta(&html).expect("the activity page carries the panel token");
-
-        let binding = RequestBinding::PageApi {
-            method: "GET",
-            path: "/api/activity",
-            body: None,
-        };
-        let credential = principal_panel_credential(Role::Admin, &binding);
-
-        // Both credentials: the token answers, and the proof is left unconsumed.
-        let (status, _) = send(
-            app.clone(),
-            principal_panel_request(
-                "GET",
-                "/api/activity",
-                Some(&credential),
-                Some(&panel_token),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "the token admits the call");
-
-        // The same proof, now alone, still verifies: the token short-circuit spent no nonce.
-        let (status, value) = send(
-            app.clone(),
-            principal_panel_request("GET", "/api/activity", Some(&credential), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "the proof was not burned: {value}");
-
-        // And now it is spent.
-        let (status, _) = send(
-            app.clone(),
-            principal_panel_request("GET", "/api/activity", Some(&credential), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "a replayed proof is refused");
-
-        // A grant the door itself admits as a legacy frames-only credential is still not a
-        // panel credential: the route refuses it.
-        let console_key = ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]);
-        let grant = summrise_core::grant::Grant {
-            device_id: principal_panel_device(),
-            tools: vec![crate::ops_console::OPS_FRAMES_TOOL.to_owned()],
-            expires_at_ms: now_ms().max(0) as u64 + 60_000,
-            allow_destructive: false,
-            nonce: "22".repeat(16),
-            grant_epoch: 0,
-        };
-        let signature =
-            console_key.sign(summrise_core::grant::canonical_message(&grant).as_bytes());
-        let grant_text = serde_json::to_string(&summrise_core::grant::GrantEnvelope {
-            grant,
-            signature: signature
-                .to_bytes()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        })
-        .expect("a grant envelope");
-        let auth = crate::ops_console::ConsoleAuth {
-            device_id: Some(principal_panel_device()),
-            key: Some(console_key.verifying_key()),
-            c1_verify: true,
-            ..crate::ops_console::ConsoleAuth::default()
-        };
-        let target = format!("panel:{}", principal_panel_device());
-        let door = crate::remote::PrincipalDoor::new(&target, &auth.principal_replay, auth.key);
-        let mut grant_headers = HeaderMap::new();
-        grant_headers.insert(
-            crate::ops_console::CONSOLE_GRANT_HEADER,
-            grant_text.parse().expect("a header value"),
-        );
-        let admitted = authorize_page_api(
-            Some(&door),
-            &auth,
-            &grant_headers,
-            &binding,
-            now_ms().max(0) as u64,
-        );
-        assert!(
-            matches!(admitted, Ok(crate::ops_console::Admission::Legacy)),
-            "the grant is a valid legacy admission: {admitted:?}"
-        );
-        let mut request = Request::builder()
-            .method("GET")
-            .uri("/api/activity")
-            .header(crate::ops_console::CONSOLE_GRANT_HEADER, &grant_text)
-            .body(Body::empty())
-            .expect("the request builds");
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
-        let (status, value) = send(app, request).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(value["error"], "unauthorized");
-    }
-
-    async fn activity_query(
-        client: &reqwest::Client,
-        base_url: &str,
-        token: &str,
-        query: &str,
-    ) -> (StatusCode, Value) {
-        let response = client
-            .get(format!("{base_url}/api/activity{query}"))
-            .header("x-summrise-panel", token)
-            .send()
-            .await
-            .expect("the activity route answers");
-        let status = response.status();
-        let text = response.text().await.expect("the answer is text");
-
-        (
-            status,
-            serde_json::from_str(&text).expect("the answer is JSON"),
-        )
-    }
-
-    async fn activity_answer(
-        client: &reqwest::Client,
-        base_url: &str,
-        token: &str,
-        after: &str,
-        limit: u64,
-    ) -> (StatusCode, Value) {
-        activity_query(
-            client,
-            base_url,
-            token,
-            &format!("?after={after}&limit={limit}"),
-        )
-        .await
-    }
-
-    #[tokio::test]
-    async fn the_transcript_page_is_loopback_only_and_needs_the_panel_token() {
-        let fixture = fixture("activity-loopback", None);
-        write_audit(
-            &fixture,
-            &[
-                call_begin(1, 1_761_566_401_000, "files.list", None),
-                call_end(1, 1_761_566_401_100, true, None),
-            ],
-        );
-        let app = fixture.app();
-        let remote = SocketAddr::from(([203, 0, 113, 10], 40_123));
-
-        // The page carries this boot's token, so a request that reached the listener through
-        // something else gets no page.
-        let mut request = get("/activity", None);
-        request.extensions_mut().insert(ConnectInfo(remote));
-        let response = app
-            .clone()
-            .oneshot(request)
-            .await
-            .expect("the router answers");
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-            .await
-            .expect("the refusal is readable");
-        let refusal: Value = serde_json::from_slice(&bytes).expect("the refusal is JSON");
-        assert_eq!(refusal, json!({ "error": "loopback_only" }));
-
-        let mut request = get("/activity", None);
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(loopback_addr(0)));
-        let response = app
-            .clone()
-            .oneshot(request)
-            .await
-            .expect("the router answers");
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-            .await
-            .expect("the page is readable");
-        let html = String::from_utf8_lossy(&bytes).into_owned();
-        let token = panel_meta(&html).expect("the transcript carries this boot's token");
-        assert_eq!(token.len(), 64, "the token is 32 bytes as hex: {token}");
-        assert!(
-            token
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
-            "the token is lowercase hex: {token}"
-        );
-        assert_eq!(
-            html.matches(&token).count(),
-            3,
-            "the token appears in the meta tag and the two panel forms, nowhere else"
-        );
-        assert_eq!(
-            html.matches(&format!(r#"name="panel_token" value="{token}""#))
-                .count(),
-            2,
-            "both native POST forms carry this boot's token"
-        );
-
-        // The streaming route is the other half of the same page: without the panel token it is
-        // refused even on loopback.
-        let mut request = get("/api/activity", None);
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(loopback_addr(0)));
-        let (status, answer) = send(app.clone(), request).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(answer, json!({ "error": "unauthorized" }));
-
-        // The right token on the wrong peer is still refused: the token exists only on this machine.
-        let mut request = Request::builder()
-            .method("GET")
-            .uri("/api/activity")
-            .header("x-summrise-panel", &token)
-            .body(Body::empty())
-            .expect("the request builds");
-        request.extensions_mut().insert(ConnectInfo(remote));
-        let (status, answer) = send(app, request).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(answer, json!({ "error": "loopback_only" }));
-    }
-
-    #[tokio::test]
-    async fn the_transcript_run_detail_names_the_session_and_the_command() {
-        let fixture = fixture("activity-run-detail", None);
-        write_audit(
-            &fixture,
-            &[
-                call_begin(
-                    1,
-                    1_761_566_401_000,
-                    "terminal.write",
-                    Some("session=session-1"),
-                ),
-                call_end(1, 1_761_566_401_100, true, None),
-                call_begin(2, 1_761_566_402_000, "runs.exec", Some("echo srm_deadbeef")),
-                call_end(2, 1_761_566_402_040, true, Some("run-1")),
-            ],
-        );
-        let record = serde_json::json!({
-            "id": "run-1",
-            "command": "cmd /c echo srm_deadbeef0123456789",
-            "args": [],
-            "cwd": "C:\\ProgramData\\Summrise\\workspace",
-            "exit_code": 0,
-            "timed_out": false,
-            "duration_ms": 42,
-            "started_at_ms": 1_761_566_402_000u64,
-            "stdout_bytes": 26,
-            "stderr_bytes": 0
-        });
-        std::fs::write(
-            fixture.config.data.join("runs.jsonl"),
-            format!("{record}\n"),
-        )
-        .expect("the run history is written");
-
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        let token = panel_meta(&html).expect("the page carries the panel token");
-
-        // The Overview IA attributes the terminal call on its event row; a run is shown by its own
-        // tool evidence, while its id and command stay on the run-detail route below.
-        let events_at = html
-            .find(r#"<ol class="workspace-event-list""#)
-            .expect("the workspace event list is drawn");
-        let events_end = html[events_at..].find("</ol>").expect("the list closes");
-        let events = &html[events_at..events_at + events_end];
-        // The Overview IA shows only recorded sessions the registry knows; the audit row is the
-        // authority for this call's explicit session argument.
-        let audit = fs::read_to_string(fixture.config.data.join("events.jsonl"))
-            .expect("the audit is written");
-        assert!(
-            audit.lines().any(|line| {
-                let row: Value = serde_json::from_str(line).expect("an audit line is JSON");
-                row["tool"] == json!("terminal.write") && row["args"] == json!("session=session-1")
-            }),
-            "the terminal call names its session: {audit}"
-        );
-        assert!(
-            events.contains(r#"data-evidence="tool">runs.exec<"#)
-                && events.contains("echo srm_deadbeef"),
-            "the run call carries its own command as evidence: {events}"
-        );
-
-        let answer = client
-            .get(format!("{}/api/runs/run-1", server.base_url))
-            .header("x-summrise-panel", &token)
-            .send()
-            .await
-            .expect("the run detail route answers");
-        assert_eq!(answer.status(), StatusCode::OK);
-        let body: Value = serde_json::from_str(&answer.text().await.expect("the answer is text"))
-            .expect("the answer is JSON");
-        assert_eq!(
-            body["run"]["command"], "cmd /c echo srm_deadbeef0123456789",
-            "the expand reads the command the audit deliberately does not carry: {body}"
-        );
-        assert_eq!(
-            body["run"]["id"],
-            json!("run-1"),
-            "the run the page's event named is the one the detail route resolves: {body}"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_activity_route_streams_rows_after_a_cursor_and_reports_more() {
-        let fixture = fixture("activity-cursor", None);
-        let at = 1_761_566_401_000;
-        write_audit(
-            &fixture,
-            &[
-                call_begin(1, at, "runs.exec", Some("echo one")),
-                call_end(1, at + 100, true, Some("run-1")),
-                call_begin(2, at + 1_000, "files.read", Some("notes.txt")),
-                call_end(2, at + 1_100, true, None),
-                call_begin(3, at + 2_000, "terminal.write", Some("session=session-1")),
-                call_end(3, at + 2_100, true, None),
-            ],
-        );
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        let token = panel_meta(&html).expect("the page carries the panel token");
-        // The Overview IA dropped the page's `data-boot`; the router's own boot is the cursor id.
-        let boot = test_boot().to_string();
-
-        let (status, first) =
-            activity_answer(&client, &server.base_url, &token, &format!("{boot}.0"), 2).await;
-        assert_eq!(status, StatusCode::OK);
-        let rows = first["rows"].as_array().expect("the page carries rows");
-        assert_eq!(rows.len(), 2, "the limit is the page size: {first}");
-        assert_eq!(rows[0]["tool"], "runs.exec", "oldest first: {first}");
-        assert_eq!(rows[1]["tool"], "files.read", "oldest first: {first}");
-        assert_eq!(first["more"], true, "a third row is not in this page");
-
-        let next = first["next"].as_u64().expect("the page carries its cursor");
-        let (status, second) = activity_answer(
-            &client,
-            &server.base_url,
-            &token,
-            &format!("{boot}.{next}"),
-            2,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let rows = second["rows"].as_array().expect("the page carries rows");
-        assert_eq!(
-            rows.last().map(|row| row["tool"].clone()),
-            Some(json!("terminal.write")),
-            "the rest of the record ends with the third call: {second}"
-        );
-        assert!(
-            rows.iter().any(|row| row["id"] == json!(3)),
-            "the third call is not skipped: {second}"
-        );
-        assert_eq!(second["more"], false, "nothing follows the last row");
-
-        // A cursor from another boot is not this boot's numbering: the route answers the newest
-        // window rather than nothing for a page whose cursor is stale.
-        let stale = boot
-            .parse::<u64>()
-            .expect("the boot id is decimal")
-            .saturating_add(1);
-        let (status, restarted) =
-            activity_answer(&client, &server.base_url, &token, &format!("{stale}.0"), 2).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            !restarted["rows"]
-                .as_array()
-                .expect("the page carries rows")
-                .is_empty(),
-            "a stale cursor still answers rows: {restarted}"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_activity_route_needs_the_panel_token() {
-        let fixture = fixture("activity-token", None);
-        write_audit(
-            &fixture,
-            &[
-                call_begin(1, 1_761_566_401_000, "files.list", None),
-                call_end(1, 1_761_566_401_100, true, None),
-                call_begin(2, 1_761_566_402_000, "runs.exec", Some("false")),
-                call_end(2, 1_761_566_402_100, false, None),
-                call_begin(3, 1_761_566_403_000, "terminal.write", None),
-            ],
-        );
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        let token = panel_meta(&html).expect("the page carries the panel token");
-
-        let anonymous = client
-            .get(format!("{}/api/activity", server.base_url))
-            .send()
-            .await
-            .expect("the anonymous request runs");
-        assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
-
-        let wrong = format!(
-            "{}{}",
-            if token.starts_with('0') { '1' } else { '0' },
-            &token[1..]
-        );
-        let refused = client
-            .get(format!("{}/api/activity", server.base_url))
-            .header("x-summrise-panel", &wrong)
-            .send()
-            .await
-            .expect("the refused request runs");
-        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-
-        let answer = client
-            .get(format!("{}/api/activity", server.base_url))
-            .header("x-summrise-panel", &token)
-            .send()
-            .await
-            .expect("the authorized request runs");
-        assert_eq!(answer.status(), StatusCode::OK);
-        let text = answer.text().await.expect("the answer is text");
-        let body: Value = serde_json::from_str(&text).expect("the answer is JSON");
-        let object = body.as_object().expect("the answer is an object");
-        assert_eq!(
-            object.len(),
-            4,
-            "the answer is exactly rows, next, more and counts: {text}"
-        );
-        for key in ["rows", "next", "more", "counts"] {
-            assert!(object.contains_key(key), "the answer carries {key}: {text}");
-        }
-        assert_eq!(body["counts"]["total"], 3, "{text}");
-        assert_eq!(body["counts"]["failed"], 1, "{text}");
-        assert_eq!(body["counts"]["groups"]["files"], 1, "{text}");
-        assert_eq!(body["counts"]["groups"]["runs"], 1, "{text}");
-        assert_eq!(body["counts"]["groups"]["terminal"], 1, "{text}");
-        assert_eq!(body["counts"]["groups"]["other"], 0, "{text}");
-        let rows = body["rows"].as_array().expect("the answer carries rows");
-        assert_eq!(rows.len(), 3, "{text}");
-        assert!(
-            rows[0]["end_seq"].is_u64(),
-            "a completed row carries its end sequence: {text}"
-        );
-        assert!(
-            rows[1]["end_seq"].is_u64(),
-            "a completed row carries its end sequence: {text}"
-        );
-        assert_eq!(
-            rows[2]["end_seq"],
-            Value::Null,
-            "a running row's end sequence is null: {text}"
-        );
-        assert!(
-            !text.contains(&token),
-            "the page token never travels in the body: {text}"
-        );
-    }
-
-    /// `?txn=<id>` names the expanded entry; without it, the newest entry is the default (no
-    /// working record exists on this fixture).
-    #[tokio::test]
-    async fn the_activity_page_expands_the_transaction_the_query_names() {
-        let fixture = fixture("activity-txn", None);
-        let at = 1_761_566_400_000u64;
-        let lines = vec![
-            json!({
-                "id": 1, "ts_ms": at, "event": "begin", "tool": "txn.begin",
-                "decision": "allow", "transport": "loopback", "args": "purpose=fix the parser"
-            }),
-            json!({
-                "id": 1, "ts_ms": at + 5, "event": "end", "ok": true,
-                "outcome": "started", "transport": "loopback", "txn": "txn-1"
-            }),
-            json!({
-                "id": 2, "ts_ms": at + 1_000, "event": "begin", "tool": "files.read",
-                "decision": "allow", "transport": "loopback", "txn": "txn-1"
-            }),
-            json!({
-                "id": 2, "ts_ms": at + 1_100, "event": "end", "ok": true,
-                "transport": "loopback", "txn": "txn-1"
-            }),
-            json!({
-                "id": 3, "ts_ms": at + 30_000, "event": "begin", "tool": "txn.begin",
-                "decision": "allow", "transport": "loopback", "args": "purpose=verify the suite"
-            }),
-            json!({
-                "id": 3, "ts_ms": at + 30_005, "event": "end", "ok": true,
-                "outcome": "started", "transport": "loopback", "txn": "txn-2"
-            }),
-            json!({
-                "id": 4, "ts_ms": at + 31_000, "event": "begin", "tool": "files.list",
-                "decision": "allow", "transport": "loopback", "txn": "txn-2"
-            }),
-            json!({
-                "id": 4, "ts_ms": at + 31_100, "event": "end", "ok": true,
-                "transport": "loopback", "txn": "txn-2"
-            }),
-        ];
-        write_audit(&fixture, &lines);
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-
-        let (status, default) = get_text(&client, &format!("{}/activity", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        // The single Overview IA has one flat event list: both retained transactions appear as
-        // evidence, and `?txn=` is a legacy hint that cannot hide or invent a second expansion.
-        assert!(
-            default.contains(r#"data-evidence="transaction">txn-1<"#)
-                && default.contains(r#"data-evidence="transaction">txn-2<"#)
-                && default.contains("purpose=fix the parser")
-                && default.contains("purpose=verify the suite"),
-            "both transactions keep their own claim in the newest window: {default}"
-        );
-
-        let (status, selected) =
-            get_text(&client, &format!("{}/activity?txn=txn-1", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            selected.contains(r#"data-evidence="transaction">txn-1<"#)
-                && selected.contains(r#"data-evidence="transaction">txn-2<"#),
-            "the named transaction is present and the other is not substituted: {selected}"
-        );
-        assert!(
-            !selected.contains(r#"data-txn="txn-1" data-expanded="#),
-            "the Overview IA has no second expanded ledger: {selected}"
-        );
-    }
-
     /// A real MCP client for the route tests: the streamable transport's handshake, then tool calls.
     ///
     /// The activity page reads a session's goal from the live registry, and `terminal.create` /
@@ -7417,6 +5498,18 @@ mod tests {
         session: String,
         protocol: String,
         next_id: u64,
+    }
+
+    /// The one JSON-RPC message in an MCP answer, read off the streamable HTTP transport.
+    async fn mcp_message(response: reqwest::Response) -> Value {
+        let body = response.text().await.expect("the MCP answer is text");
+        let data = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(str::trim)
+            .rfind(|data| !data.is_empty())
+            .unwrap_or_else(|| panic!("no JSON-RPC message in {body:?}"));
+        serde_json::from_str(data).expect("the JSON-RPC data is JSON")
     }
 
     impl McpClient {
@@ -7517,590 +5610,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{tool} answers text: {message}"));
             serde_json::from_str(text).expect("the tool's text is JSON")
         }
-    }
-
-    /// The JSON-RPC message in a streamable-HTTP answer: its last non-empty SSE `data:` line.
-    async fn mcp_message(response: reqwest::Response) -> Value {
-        let body = response.text().await.expect("the MCP answer is text");
-        let data = body
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(str::trim)
-            .rfind(|data| !data.is_empty())
-            .unwrap_or_else(|| panic!("no JSON-RPC message in {body:?}"));
-        serde_json::from_str(data).expect("the JSON-RPC data is JSON")
-    }
-
-    /// The document is the session the query names: its goal is the title, and a session the record
-    /// does not know is named as missing rather than silently replaced by another.
-    #[tokio::test]
-    async fn the_activity_page_is_the_document_of_the_session_the_query_names() {
-        let fixture = fixture("activity-session-query", Some(&token_hex()));
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let mut mcp = McpClient::start(&server.base_url, &token_hex()).await;
-        let first = mcp
-            .call(
-                "terminal.create",
-                json!({ "kind": "pty", "goal": "read the installer's config" }),
-            )
-            .await;
-        let first = first["id"].as_str().expect("a session id").to_owned();
-        let second = mcp
-            .call(
-                "terminal.create",
-                json!({ "kind": "pty", "goal": "ship the spine this week" }),
-            )
-            .await;
-        let second = second["id"].as_str().expect("a session id").to_owned();
-        assert_ne!(first, second, "two sessions were opened");
-
-        let (status, html) = get_text(
-            &client,
-            &format!("{}/activity?session={second}", server.base_url),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        // The Overview IA selects one workspace session: its link is marked active and its own
-        // goal is the summary, with no second session's claim mixed in.
-        assert!(
-            html.contains(&format!(
-                r#"data-session="{second}" data-active-session="true""#
-            )),
-            "the query selects its session: {html}"
-        );
-        let summary_at = html
-            .find(r#"<div class="workspace-session-summary""#)
-            .expect("the selected session's summary is drawn");
-        let summary_end = html[summary_at..]
-            .find("</div>")
-            .expect("the session summary closes");
-        let summary = &html[summary_at..summary_at + summary_end];
-        assert!(
-            summary.contains(&format!("<h3>{second}</h3>")),
-            "the selected session owns the summary: {summary}"
-        );
-        assert!(
-            summary.contains("ship the spine this week"),
-            "the selected session's goal is shown: {summary}"
-        );
-        assert!(
-            !summary.contains("read the installer's config"),
-            "another session's goal is never shown: {summary}"
-        );
-
-        let (status, html) = get_text(
-            &client,
-            &format!("{}/activity?session=nope", server.base_url),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            html.contains(
-                "Session nope is not in this workspace window. No other Session was substituted."
-            ),
-            "the page names the session the query asked for: {html}"
-        );
-        assert!(
-            html.contains(r#"role="alert""#),
-            "the unknown session is announced: {html}"
-        );
-        assert!(
-            !html.contains(r#"<div class="workspace-session-summary""#),
-            "a session the record does not know substitutes no other session: {html}"
-        );
-    }
-
-    fn activity_app(fixture: &Fixture, device: &crate::mcp::DeviceServer) -> Router {
-        let state = AppState {
-            token: None,
-            store: fixture.store.clone(),
-            release: fixture.config.release(),
-            helper: None,
-            data: fixture.config.data.clone(),
-            files_root: fixture.config.files_root.clone(),
-            port: 0,
-            panel_token: "test-panel-token".to_owned(),
-            bootstrap_tickets: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            boot: 1,
-            audit: Arc::new(crate::mcp::Audit::new(&fixture.config.data)),
-            supervised: false,
-            restart: restart::none(),
-            terminal: device.terminal_registry(),
-            browser: Arc::new(browser::BrowserRegistry::new(
-                &fixture.config.data,
-                &fixture.config.install,
-            )),
-            txns: Arc::clone(device.txns()),
-            baselines: Arc::new(Baselines::new()),
-            bus: None,
-            console_auth: crate::ops_console::ConsoleAuth::default(),
-        };
-        Router::new()
-            .route("/activity", axum::routing::get(activity_page))
-            .with_state(state)
-    }
-
-    async fn client_session_call(
-        device: &crate::mcp::DeviceServer,
-        tool: &str,
-        arguments: Value,
-    ) -> Value {
-        let scopes = vec!["*".to_owned()];
-        let reply = device
-            .handle(
-                &json!({
-                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": { "name": tool, "arguments": arguments }
-                }),
-                crate::mcp::Caller::Console {
-                    token_id: "session-client",
-                    scopes: &scopes,
-                    allow_destructive: true,
-                    arrival: crate::mcp::Arrival::Console,
-                    trace: None,
-                },
-            )
-            .await;
-        assert_eq!(reply["result"]["isError"], false, "{tool}: {reply}");
-        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
-    }
-
-    /// Run the real dispatcher and serve its retained audit through the normal activity route.
-    /// This keeps client policy, child outcomes, receipts and the page's facts on the same registries.
-    #[tokio::test]
-    async fn activity_process_effects_follow_real_execution_and_policy() {
-        let fixture = fixture("activity-real-processes", None);
-        let device = crate::mcp::DeviceServer::new(&fixture.config, terminal::Limits::default());
-        let scopes = vec!["*".to_owned()];
-        let caller = crate::mcp::Caller::Console {
-            token_id: "process-client",
-            scopes: &scopes,
-            allow_destructive: true,
-            arrival: crate::mcp::Arrival::Console,
-            trace: None,
-        };
-        let create = device
-            .handle(
-                &json!({
-                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": { "name": "terminal.create", "arguments": { "kind": "pty" } }
-                }),
-                caller,
-            )
-            .await;
-        let created: Value =
-            serde_json::from_str(create["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        let session = created["id"]
-            .as_str()
-            .expect("client creates a real session");
-        let server = PanelServer::start(activity_app(&fixture, &device)).await;
-        let http = client();
-        let timeout_command = if cfg!(windows) {
-            "ping -n 5 127.0.0.1 >NUL"
-        } else {
-            "sleep 5"
-        };
-        let denied_scopes = vec!["files.*".to_owned()];
-        let cases = [
-            (
-                "nonzero",
-                json!({"command": "exit 7", "shell": true}),
-                true,
-                true,
-                1,
-                1,
-                0,
-            ),
-            (
-                "timeout",
-                json!({"command": timeout_command, "shell": true, "timeout_ms": 50}),
-                true,
-                true,
-                1,
-                1,
-                0,
-            ),
-            (
-                "missing-program",
-                json!({"command": "summrise-no-such-process-round27"}),
-                true,
-                true,
-                0,
-                1,
-                0,
-            ),
-            (
-                "invalid-cwd",
-                json!({"command": "unused", "cwd": "../"}),
-                true,
-                true,
-                0,
-                1,
-                0,
-            ),
-            ("arguments", json!({"command": 7}), true, true, 0, 1, 0),
-            (
-                "approval",
-                json!({"command": "exit 0", "shell": true}),
-                true,
-                false,
-                0,
-                0,
-                1,
-            ),
-            (
-                "denied",
-                json!({"command": "exit 0", "shell": true}),
-                false,
-                true,
-                0,
-                0,
-                1,
-            ),
-        ];
-        for (label, mut arguments, covered, consent, _processes, calls, refusals) in cases {
-            let begun = device.handle(&json!({
-                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": { "name": "txn.begin", "arguments": { "session": session, "purpose": label } }
-            }), caller).await;
-            let begun: Value =
-                serde_json::from_str(begun["result"]["content"][0]["text"].as_str().unwrap())
-                    .unwrap();
-            let txn = begun["txn"].as_str().unwrap();
-            arguments["txn"] = json!(txn);
-            let reply = device
-                .handle(
-                    &json!({
-                        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                        "params": { "name": "runs.exec", "arguments": arguments }
-                    }),
-                    crate::mcp::Caller::Console {
-                        token_id: "process-client",
-                        scopes: if covered { &scopes } else { &denied_scopes },
-                        allow_destructive: consent,
-                        arrival: crate::mcp::Arrival::Console,
-                        trace: None,
-                    },
-                )
-                .await;
-            if label == "arguments" {
-                assert_eq!(reply["error"]["code"], -32602, "{label}: {reply}");
-            } else if refusals == 0 {
-                assert_eq!(reply["result"]["isError"], true, "{label}: {reply}");
-            } else {
-                assert!(reply["error"].is_object(), "{label}: {reply}");
-            }
-            let committed = device
-                .handle(
-                    &json!({
-                        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                        "params": { "name": "txn.commit", "arguments": { "txn": txn } }
-                    }),
-                    caller,
-                )
-                .await;
-            let receipt: Value =
-                serde_json::from_str(committed["result"]["content"][0]["text"].as_str().unwrap())
-                    .unwrap();
-            assert_eq!(receipt["observed"]["calls"], calls, "{label}: {receipt}");
-            assert_eq!(
-                receipt["observed"]["failures"],
-                if refusals == 0 { 1 } else { 0 },
-                "{label}: {receipt}"
-            );
-            assert_eq!(
-                receipt["observed"]["refusals"], refusals,
-                "{label}: {receipt}"
-            );
-            let (status, html) = get_text(
-                &http,
-                &format!("{}/activity?session={session}&txn={txn}", server.base_url),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK);
-            // The single Overview IA paints one typed event list. The dispatcher's own receipt above
-            // owns the counts; the page's job is to show the real run as evidence in that list.
-            let start = html
-                .find(r#"<ol class="workspace-event-list""#)
-                .expect("the workspace event list is drawn");
-            let end = html[start..].find("</ol>").expect("the event list closes");
-            let events = &html[start..start + end];
-            assert!(
-                events.contains(&format!(r#"data-txn="{txn}""#)),
-                "{label}: the transaction is visible in the workspace feed: {events}"
-            );
-            assert!(
-                events.contains(r#"data-evidence="tool">runs.exec<"#),
-                "{label}: the run is shown as its own evidence row: {events}"
-            );
-            assert!(
-                if refusals > 0 {
-                    events.contains(r#"data-status="refused""#)
-                } else {
-                    events.contains(r#"data-status="failed""#)
-                },
-                "{label}: policy decides the row's status: {events}"
-            );
-            // The legacy effects sentence belongs to the removed ledger renderer, not to this page.
-            assert!(
-                !events.contains("processes ") && !events.contains("Observed in this window:"),
-                "{label}: the Overview IA prints typed cards, not the legacy effects line: {events}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn activity_closed_session_goal_is_unavailable() {
-        let fixture = fixture("activity-closed-goal", Some(&token_hex()));
-        let (app, txns) = fixture.app_and_txns();
-        let http = client();
-        let server = PanelServer::start(app).await;
-        let mut mcp = McpClient::start(&server.base_url, &token_hex()).await;
-        let created = mcp
-            .call(
-                "terminal.create",
-                json!({"kind": "pty", "goal": "original session goal"}),
-            )
-            .await;
-        let session = created["id"].as_str().unwrap();
-        let begun = mcp
-            .call(
-                "txn.begin",
-                json!({"session": session, "purpose": "retained purpose"}),
-            )
-            .await;
-        let txn = begun["txn"].as_str().unwrap();
-        mcp.call("terminal.write", json!({"id": session, "data": "\n"}))
-            .await;
-        let closed = mcp.call("terminal.close", json!({"id": session})).await;
-        assert_eq!(closed["txn_aborted"], txn);
-        let record = txns
-            .get(&TxnId::new(txn))
-            .expect("the aborted transaction is retained");
-        assert_eq!(record.state(), TxnState::Aborted);
-        assert_eq!(record.reason(), Some("the terminal session closed"));
-        assert_eq!(
-            record.goal_at_start().map(|goal| goal.text()),
-            Some("original session goal")
-        );
-
-        let (status, html) = get_text(
-            &http,
-            &format!("{}/activity?session={session}&txn={txn}", server.base_url),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        // A closed session's goal is not carried into the Overview summary; the aborted record's
-        // purpose stays as the event's own evidence instead of a second ledger.
-        let summary_at = html
-            .find(r#"<div class="workspace-session-summary""#)
-            .expect("the session summary is drawn");
-        let summary_end = html[summary_at..]
-            .find("</div>")
-            .expect("the session summary closes");
-        let summary = &html[summary_at..summary_at + summary_end];
-        assert!(
-            summary.contains(&format!("<h3>{session}</h3>")),
-            "the closed session is still named: {summary}"
-        );
-        assert!(
-            summary.contains(r#"class="workspace-goal none""#)
-                && !summary.contains("original session goal")
-                && !summary.contains("retained purpose"),
-            "the goal the record no longer holds is not invented: {summary}"
-        );
-        let events_at = html
-            .find(r#"<ol class="workspace-event-list""#)
-            .expect("the workspace event list is drawn");
-        let events_end = html[events_at..].find("</ol>").expect("the list closes");
-        let events = &html[events_at..events_at + events_end];
-        assert!(
-            events.contains(&format!(r#"data-txn="{txn}""#)),
-            "the session's aborted record remains among the events: {events}"
-        );
-        // The Overview IA bounds the event list to the newest window; the retained record itself is
-        // the authority for the claim the removed ledger renderer used to print.
-        assert_eq!(
-            txns.get(&TxnId::new(txn))
-                .expect("the aborted transaction is retained")
-                .purpose(),
-            "retained purpose",
-            "the aborted record still carries its own claim"
-        );
-    }
-
-    #[tokio::test]
-    async fn activity_selects_session_with_newest_transaction_backed_machine_work() {
-        let fixture = fixture("activity-machine-recency", None);
-        let device = crate::mcp::DeviceServer::new(&fixture.config, terminal::Limits::default());
-        let http = client();
-        let server = PanelServer::start(activity_app(&fixture, &device)).await;
-        let first = client_session_call(
-            &device,
-            "terminal.create",
-            json!({"kind": "pty", "goal": "newest machine work"}),
-        )
-        .await;
-        let first = first["id"].as_str().unwrap();
-        let second = client_session_call(
-            &device,
-            "terminal.create",
-            json!({"kind": "pty", "goal": "older terminal work"}),
-        )
-        .await;
-        let second = second["id"].as_str().unwrap();
-        let older = client_session_call(
-            &device,
-            "txn.begin",
-            json!({"session": second, "purpose": "terminal work"}),
-        )
-        .await;
-        let older = older["txn"].as_str().unwrap();
-        client_session_call(&device, "terminal.read", json!({"id": second})).await;
-        let newest = client_session_call(
-            &device,
-            "txn.begin",
-            json!({"session": first, "purpose": "machine work"}),
-        )
-        .await;
-        let newest = newest["txn"].as_str().unwrap();
-        client_session_call(&device, "files.list", json!({"path": "", "txn": newest})).await;
-        // An unrelated id/session-looking string in a run command cannot move it to session B.
-        client_session_call(&device, "runs.exec", json!({"command": format!("echo id={second} session={second}"), "shell": true, "txn": newest})).await;
-        let (_, working) = get_text(&http, &format!("{}/activity", server.base_url)).await;
-        // The Overview IA marks the one selected session and shows its own goal in the summary.
-        assert!(
-            working.contains(&format!(
-                r#"data-session="{first}" data-active-session="true""#
-            )),
-            "working selection: {working}"
-        );
-        assert!(
-            working.contains("newest machine work") && !working.contains("older terminal work"),
-            "the working record's goal is the summary: {working}"
-        );
-
-        client_session_call(&device, "txn.commit", json!({"txn": older})).await;
-        client_session_call(&device, "txn.commit", json!({"txn": newest})).await;
-        let (_, committed) = get_text(&http, &format!("{}/activity", server.base_url)).await;
-        assert!(
-            committed.contains(&format!(
-                r#"data-session="{first}" data-active-session="true""#
-            )),
-            "closed transaction selection: {committed}"
-        );
-        assert!(
-            committed.contains("newest machine work") && !committed.contains("older terminal work"),
-            "the committed record's goal is the summary: {committed}"
-        );
-        // Exempt terminal operations still attribute their explicit session without a txn.
-        client_session_call(
-            &device,
-            "terminal.goal",
-            json!({"id": second, "action": "clear"}),
-        )
-        .await;
-        let (_, terminal) = get_text(&http, &format!("{}/activity", server.base_url)).await;
-        assert!(
-            terminal.contains(&format!(
-                r#"data-session="{second}" data-active-session="true""#
-            )),
-            "terminal fallback selects the session whose goal was cleared: {terminal}"
-        );
-        assert!(
-            terminal.contains(r#"class="workspace-goal none""#)
-                && terminal.contains("No goal set."),
-            "a known goal cleared is shown as unset: {terminal}"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_activity_page_ignores_a_theme_query() {
-        let fixture = fixture("activity-one-palette", None);
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-
-        let (status, plain) = get_text(&client, &format!("{}/activity", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-
-        let (status, asked) =
-            get_text(&client, &format!("{}/activity?theme=dark", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        // The page carries the second the device started, so two reads can straddle a second
-        // boundary: compare everything else byte for byte.
-        fn without_started_at(page: &str) -> String {
-            const FIELD: &str = "\"startedAt\":\"";
-            let mut out = String::with_capacity(page.len());
-            let mut rest = page;
-            while let Some(at) = rest.find(FIELD) {
-                out.push_str(&rest[..at + FIELD.len()]);
-                rest = &rest[at + FIELD.len()..];
-                match rest.find('"') {
-                    Some(end) => rest = &rest[end..],
-                    None => break,
-                }
-            }
-            out.push_str(rest);
-            out
-        }
-        assert_eq!(
-            without_started_at(&asked),
-            without_started_at(&plain),
-            "a theme query changes no byte of the page: the product has one palette"
-        );
-        assert!(
-            !asked.contains("data-theme"),
-            "the page declares no theme attribute"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_activity_route_returns_the_newest_rows_without_a_cursor() {
-        let fixture = fixture("activity-newest", None);
-        let at = 1_761_566_400_000u64;
-        let mut lines = Vec::with_capacity(120);
-        for index in 1..=60u64 {
-            let start = at + index * 1_000;
-            lines.push(call_begin(index, start, "files.list", None));
-            lines.push(call_end(index, start + 100, true, None));
-        }
-        write_audit(&fixture, &lines);
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
-
-        // No cursor: the newest 50 rows by default, oldest first, and older rows remain.
-        let (status, answer) = activity_query(&client, &server.base_url, &token, "").await;
-        assert_eq!(status, StatusCode::OK);
-        let rows = answer["rows"].as_array().expect("the answer carries rows");
-        assert_eq!(rows.len(), 50, "the default page is 50 rows: {answer}");
-        assert_eq!(
-            rows[0]["id"], 11,
-            "the newest window, still oldest first: {answer}"
-        );
-        assert_eq!(rows[49]["id"], 60, "{answer}");
-        assert_eq!(answer["more"], true, "ten older rows remain");
-        assert_eq!(
-            answer["counts"]["total"], 60,
-            "the counts cover the window, not the page"
-        );
-
-        // limit=0 clamps up to one row: the newest.
-        let (status, one) = activity_query(&client, &server.base_url, &token, "?limit=0").await;
-        assert_eq!(status, StatusCode::OK);
-        let rows = one["rows"].as_array().expect("the answer carries rows");
-        assert_eq!(rows.len(), 1, "{one}");
-        assert_eq!(rows[0]["id"], 60, "the newest row: {one}");
-
-        // limit=999 is bounded by this window's 60 rows; the 200 cap is unit-tested.
-        let (status, all) = activity_query(&client, &server.base_url, &token, "?limit=999").await;
-        assert_eq!(status, StatusCode::OK);
-        let rows = all["rows"].as_array().expect("the answer carries rows");
-        assert_eq!(rows.len(), 60, "{all}");
-        assert_eq!(rows[0]["id"], 1, "{all}");
-        assert_eq!(rows[59]["id"], 60, "{all}");
-        assert_eq!(all["more"], false, "{all}");
     }
 
     #[tokio::test]
@@ -8375,24 +5884,11 @@ mod tests {
         let app = fixture.app();
         let remote = SocketAddr::from(([203, 0, 113, 10], 40_123));
 
-        // The token is only reachable on loopback: reading the same router from a remote peer gets
-        // no page, because the page carries this boot's credential.
-        // The panel document is `/panel` since the S3 root flip put the React page at `/`.
-        let mut local = get("/panel", None);
-        local.extensions_mut().insert(ConnectInfo(loopback_addr(0)));
-        let response = app
-            .clone()
-            .oneshot(local)
-            .await
-            .expect("the router answers");
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-            .await
-            .expect("the page is readable");
-        let html = String::from_utf8_lossy(&bytes).into_owned();
-        let token = panel_meta(&html).expect("the loopback read carries the token");
+        // The token is only reachable on loopback: the bootstrap door that mints it refuses a
+        // remote peer, and so does every read that carries it.
+        let token = boot_token(app.clone()).await;
 
-        let mut request = get("/panel", None);
+        let mut request = get("/api/panel", None);
         request.extensions_mut().insert(ConnectInfo(remote));
         let response = app
             .clone()
@@ -8402,7 +5898,7 @@ mod tests {
         assert_eq!(
             response.status(),
             StatusCode::FORBIDDEN,
-            "the page carries this boot's token; a non-loopback reader gets no page"
+            "the panel read carries this boot's token; a non-loopback reader is refused"
         );
 
         let mut request = post_enroll_request(
@@ -8435,10 +5931,10 @@ mod tests {
     async fn panel_terminal_read_exposes_a_real_temporary_pty_exit() {
         let fixture = fixture("panel-read-exit-projection", None);
         let http = client();
-        let server = DeviceUiServer(PanelServer::start(fixture.app()).await);
-        let token = served_token(&http, &server.0).await;
+        let server = PanelServer::start(fixture.app()).await;
+        let token = served_token(&http, &server).await;
         let created = http
-            .post(format!("{}/api/terminal/create", server.0.base_url))
+            .post(format!("{}/api/terminal/create", server.base_url))
             .header(PANEL_TOKEN_HEADER, &token)
             .header(header::CONTENT_TYPE, "application/json")
             .body(json!({"kind":"pty"}).to_string())
@@ -8460,7 +5956,7 @@ mod tests {
         // MEASURED ON A REAL WINDOWS DEVICE, not inferred: `exit 7\n` left the session alive
         // with no exit code at all, and `exit 7\r\n` ended it with exit code 7 and no signal.
         let written = http
-            .post(format!("{}/api/terminal/{id}/write", server.0.base_url))
+            .post(format!("{}/api/terminal/{id}/write", server.base_url))
             .header(PANEL_TOKEN_HEADER, &token)
             .header(header::CONTENT_TYPE, "application/json")
             .body(json!({"data":"exit 7\r\n"}).to_string())
@@ -8480,7 +5976,7 @@ mod tests {
             let read = http
                 .get(format!(
                     "{}/api/terminal/{id}/read?cursor={cursor}&wait_ms=250",
-                    server.0.base_url
+                    server.base_url
                 ))
                 .header(PANEL_TOKEN_HEADER, &token)
                 .send()
@@ -8498,7 +5994,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
         let closed = http
-            .post(format!("{}/api/terminal/{id}/close", server.0.base_url))
+            .post(format!("{}/api/terminal/{id}/close", server.base_url))
             .header(PANEL_TOKEN_HEADER, &token)
             .send()
             .await
@@ -8513,19 +6009,6 @@ mod tests {
             "the child's observed exit code must reach the view"
         );
         assert_eq!(ended.get("signal"), Some(&Value::Null));
-    }
-
-    #[test]
-    fn the_panel_terminal_attaches_a_session_that_is_already_running() {
-        // The route answers `{sessions:[…]}`; a reload must use that shape rather than leave the
-        // canvas empty while the server-rendered card says a session exists.
-        assert!(PANEL_TERMINAL_JS.contains("attachExisting"));
-        assert!(PANEL_TERMINAL_JS.contains("answer.sessions"));
-        assert!(PANEL_TERMINAL_JS.contains("alive === false"));
-        assert!(
-            PANEL_TERMINAL_JS.contains("wait_ms=15000"),
-            "the panel read long-polls instead of asking again every 150 ms"
-        );
     }
 
     #[test]
@@ -8646,174 +6129,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_panel_workspace_reads_the_device_own_audit() {
-        let fixture = fixture("panel-timeline", None);
-        let mut text = String::new();
-        for index in 0..250u64 {
-            let at = 1_761_566_400_000 + index * 1_000;
-            text.push_str(&format!(
-                "{}\n{}\n",
-                json!({
-                    "id": index,
-                    "ts_ms": at,
-                    "event": "begin",
-                    "tool": if index % 2 == 0 { "host.facts" } else { "runs.exec" },
-                    "decision": "allow",
-                    "transport": "loopback"
-                }),
-                json!({
-                    "id": index,
-                    "ts_ms": at + 500,
-                    "event": "end",
-                    "ok": index % 13 != 0,
-                    "transport": "loopback"
-                })
-            ));
-        }
-        fs::write(fixture.config.data.join("events.jsonl"), text)
-            .expect("the audit fixture is written");
-        let server = PanelServer::start(fixture.app()).await;
-        let (status, html) = get_text(&client(), &format!("{}/panel", server.base_url)).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            html.contains("The newest 200 lines; older lines are not shown."),
-            "the route tells the page the read was cut: {html}"
-        );
-        assert!(
-            html.contains("id=\"workspace-events\""),
-            "the device audit feeds the workspace activity pane: {html}"
-        );
-        assert!(
-            html.contains("data-status=\"failed\""),
-            "the audit's `ok: false` is a failed workspace event: {html}"
-        );
-        assert!(
-            html.contains("Ran a command"),
-            "the newest command is drawn with its natural-language summary: {html}"
-        );
-        assert!(!html.contains("<li class=\"timeline-row"));
-    }
-
-    #[tokio::test]
-    async fn the_rust_panel_renders_the_facts_the_html_page_shows() {
-        let mut fixture = fixture_with_release(
-            "panel-rust-page",
-            None,
-            Some("2.0.3"),
-            Some("b1946ac92492d2347c6235b4d2611184"),
-            Some(Channel::Stable),
-        );
-        fixture.config.port = 18_080;
-        fixture.saved_state();
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-
-        let (status, html) = get_text(&client, &format!("{}/panel", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        let token = panel_meta(&html).expect("GET /panel carries the panel token meta tag");
-        assert_eq!(token.len(), 64, "the token is 32 bytes as hex: {token}");
-
-        for fact in [
-            "2.0.3",
-            "stable",
-            "b1946ac92492d2347c6235b4d2611184",
-            "http://127.0.0.1:18080/mcp",
-            "Connect a client",
-            "Console",
-            "Diagnostics",
-            "Recent events",
-            "schema",
-            "Machine · Runtime</p><p class=\"value\">Running</p>",
-            "<title>Summrise — this machine</title>",
-        ] {
-            assert!(
-                html.contains(fact),
-                "{fact:?} is missing from /panel: {html}"
-            );
-        }
-        let build = html
-            .split_once(r#"id="build""#)
-            .expect("the build section")
-            .1
-            .split_once("</dl>")
-            .expect("the build section closes")
-            .0;
-        assert!(
-            build.contains("stable")
-                && build.contains("b1946ac92492d2347c6235b4d2611184")
-                && !build.contains("pid "),
-            "the build section reads as plain language: {build}"
-        );
-        // The command is PowerShell on Windows and a shell on Linux; the test asks the same
-        // function the page asked instead of assuming the separator (this assertion is why the
-        // Windows job was red while every Linux suite passed).
-        let (token_file, command) = panel::token_facts(&fixture.config.data.display().to_string());
-        assert!(
-            html.contains(&command.replace('"', "&quot;")),
-            "the read command names the token file ({command}): {html}"
-        );
-        assert!(
-            html.contains(&token_file),
-            "the token path is printed: {html}"
-        );
-        assert!(html.contains(r#"action="/panel/enroll""#));
-        assert!(html.contains(r#"name="panel_token""#));
-
-        // A live session is read from the same registry `/api/terminal` reads, and the page is
-        // rendered at request time rather than cached: one created after the first GET shows up.
-        let response = client
-            .post(format!("{}/api/terminal/create", server.base_url))
-            .header("x-summrise-panel", &token)
-            .header("content-type", "application/json")
-            .body(json!({ "kind": "pty" }).to_string())
-            .send()
-            .await
-            .expect("the device answers");
-        assert_eq!(response.status(), StatusCode::OK);
-        let created: Value =
-            serde_json::from_str(&response.text().await.expect("the create answer is text"))
-                .expect("the create answer is JSON");
-        let id = created["id"].as_str().expect("a session id").to_owned();
-
-        let (status, html) = get_text(&client, &format!("{}/panel", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        let start = html
-            .find("id=\"terminal-sessions\"")
-            .expect("the sessions list");
-        // The card's own close, not a later card's title: the page's card order is the panel's to
-        // decide, and the session list only has to be inside the Terminal card.
-        let end = start
-            + html[start..]
-                .find("</section>")
-                .expect("the terminal card closes");
-        let sessions = &html[start..end];
-        assert!(
-            sessions.contains(&id) && sessions.contains("pty"),
-            "the live session is in its section: {sessions}"
-        );
-
-        let _ = client
-            .post(format!("{}/api/terminal/{id}/close", server.base_url))
-            .header("x-summrise-panel", &token)
-            .send()
-            .await;
-    }
-
-    #[tokio::test]
-    async fn the_rust_panel_refuses_a_non_loopback_peer() {
+    async fn panel_reads_refuse_a_non_loopback_peer() {
         let fixture = fixture("panel-rust-non-loopback", None);
         let app = fixture.app();
         let remote = SocketAddr::from(([203, 0, 113, 10], 40_123));
 
-        let mut request = get("/panel", None);
+        let mut request = get("/api/panel", None);
         request.extensions_mut().insert(ConnectInfo(remote));
         let (status, answer) = send(app.clone(), request).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(
             answer,
             json!({ "error": "loopback_only" }),
-            "the rendered page carries the token, so a remote peer gets no page"
+            "the panel read carries this boot's token, so a remote peer gets no answer"
         );
 
         let mut request = Request::builder()
@@ -8839,9 +6167,7 @@ mod tests {
             .build()
             .expect("a client that leaves the redirect visible");
         let server = PanelServer::start(fixture.app()).await;
-        let (status, html) = get_text(&client, &format!("{}/panel", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        let token = panel_meta(&html).expect("the form carries this boot's token");
+        let token = served_token(&client, &server).await;
         let code = "a".repeat(64);
 
         // A form with the wrong hidden token must not reach the console.
@@ -8882,15 +6208,9 @@ mod tests {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok()),
-            Some("/panel?enrolled=1")
+            Some("/console-app?enrolled=1")
         );
         assert_eq!(console.requests().len(), 1, "the real enrollment ran");
-
-        let (status, page) =
-            get_text(&client, &format!("{}/panel?enrolled=1", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(page.contains(r#"class="enroll-status ok""#));
-        assert!(page.contains("Enrolled."));
 
         // A second enrollment is a conflict until the form's force box is ticked; the redirect says
         // which code the page should explain.
@@ -8911,18 +6231,8 @@ mod tests {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok()),
-            Some("/panel?error=token_conflict")
+            Some("/console-app?error=token_conflict")
         );
-
-        let (status, page) = get_text(
-            &client,
-            &format!("{}/panel?error=token_conflict", server.base_url),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(page.contains(r#"class="enroll-status error""#));
-        assert!(page.contains("Enrolment failed (token_conflict)"));
-        assert!(page.contains("a console token already exists"));
 
         // The force checkbox is a form field, not a JSON boolean: `on` must reach `enroll`'s force.
         let response = client
@@ -8942,7 +6252,7 @@ mod tests {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok()),
-            Some("/panel?enrolled=1"),
+            Some("/console-app?enrolled=1"),
             "force rotates the existing enrollment"
         );
         assert_eq!(
@@ -8965,71 +6275,13 @@ mod tests {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok()),
-            Some("/panel?error=usage")
+            Some("/console-app?error=usage")
         );
         assert_eq!(
             console.requests().len(),
             2,
             "an incomplete form never reaches the console"
         );
-    }
-
-    #[tokio::test]
-    async fn the_panel_serves_its_own_terminal_assets() {
-        // The terminal is xterm now, embedded in this binary; a build without the assets is a page
-        // whose terminal never opens. These are the page's embedded script and sheet routes.
-        let fixture = fixture("panel-assets", None);
-        for (path, content_type, marker) in [
-            (
-                "/panel/xterm.js",
-                "text/javascript; charset=utf-8",
-                "Terminal",
-            ),
-            (
-                "/panel/addon-fit.js",
-                "text/javascript; charset=utf-8",
-                "FitAddon",
-            ),
-            ("/panel/xterm.css", "text/css; charset=utf-8", "xterm"),
-            (
-                "/panel/panel-terminal.js",
-                "text/javascript; charset=utf-8",
-                "term-host",
-            ),
-            (
-                "/panel/panel-workspace.js",
-                "text/javascript; charset=utf-8",
-                "browser-targets",
-            ),
-        ] {
-            let response = fixture
-                .app()
-                .oneshot(
-                    Request::builder()
-                        .uri(path)
-                        .body(Body::empty())
-                        .expect("a request"),
-                )
-                .await
-                .expect("the asset answers");
-            assert_eq!(response.status(), StatusCode::OK, "{path}");
-            assert_eq!(
-                response
-                    .headers()
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok()),
-                Some(content_type),
-                "{path}"
-            );
-            let body = axum::body::to_bytes(response.into_body(), 8 << 20)
-                .await
-                .expect("a body");
-            assert!(
-                body.windows(marker.len())
-                    .any(|window| window == marker.as_bytes()),
-                "{path} carries its marker"
-            );
-        }
     }
 
     // ---- M0-T2: device ops read seam ----
@@ -9046,297 +6298,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ops_stream_opens_only_on_the_literal_on_and_e6_is_closed() {
-        assert!(ops_stream_from(Some("on")));
-        for value in [
-            None,
-            Some(""),
-            Some("off"),
-            Some("OFF"),
-            Some("shadow"),
-            Some("1"),
-            Some("local"),
-            Some("relay"),
-            Some(" ON "),
-            Some("ON"),
-        ] {
-            assert!(!ops_stream_from(value), "{value:?} must keep legacy bytes");
-        }
-        assert_eq!(OpsStreamMode::parse(Some("on")), OpsStreamMode::On);
-        assert_eq!(OpsStreamMode::parse(Some("local")), OpsStreamMode::Local);
-        assert_eq!(OpsStreamMode::parse(Some("relay")), OpsStreamMode::Relay);
-        for value in [
-            None,
-            Some(""),
-            Some("off"),
-            Some("OFF"),
-            Some("shadow"),
-            Some("1"),
-            Some(" ON "),
-            Some("ON"),
-        ] {
-            assert_eq!(
-                OpsStreamMode::parse(value),
-                OpsStreamMode::Off,
-                "{value:?} must be off"
-            );
-        }
-        let (code, label) = activity::EMPTY_STATE_KEYS[5];
-        assert_eq!(format!("{code}-{label}"), "E6-no-managed-chrome");
-    }
-
-    /// The reconciliation default: `local` mounts the ops workspace on the web side, but the
-    /// device's additive wire keys stay literal-`on` only. A `local` answer must be the exact
-    /// pre-M0 byte string even when the audit rows carry every additive key.
-    #[test]
-    fn local_does_not_add_wire_keys() {
-        let at = 1_761_566_401_000;
-        let traced = [
-            call_begin(1, at, "runs.exec", Some("echo one")),
-            call_end(1, at + 100, true, Some("run-1")),
-        ];
-        let mut stamped = traced.clone();
-        stamped[0]["run"] = json!("device-1:panel:1:1");
-        stamped[0]["call"] = json!("call-1");
-        stamped[0]["txn"] = json!("txn-1");
-        stamped[0]["token_id"] = json!("token-1");
-        let page = |lines: &[Value]| {
-            let rows = activity::rows(lines, at + 500, 7);
-            activity::page_of(&rows, None, 50, 7, false)
-        };
-        let legacy_text =
-            serde_json::to_string(&page(&traced)).expect("the pre-M0 serializer's bytes");
-        let local_text = ops_wire_json(&page(&stamped), ops_stream_from(Some("local")));
-        assert_eq!(local_text, legacy_text, "local adds no wire key");
-        let local: Value = serde_json::from_str(&local_text).expect("local is JSON");
-        for key in OPS_ROW_KEYS {
-            assert!(local["rows"][0].get(key).is_none(), "local hides {key}");
-        }
-        let mode = OpsStreamMode::parse(Some("local"));
-        assert!(mode.opens_frames(), "local opens the frame plane");
-        assert!(!mode.opens_wire_keys(), "local never opens wire keys");
-    }
-
     /// The four keys T1 added; with the gate off they must be absent from every row.
     const OPS_ROW_KEYS: [&str; 4] = ["run", "call", "txn", "actor"];
-
-    #[test]
-    fn the_off_projection_removes_only_the_four_additive_row_keys() {
-        let at = 1_761_566_401_000;
-        let traced = [
-            call_begin(1, at, "runs.exec", Some("echo one")),
-            call_end(1, at + 100, true, Some("run-1")),
-        ];
-        let mut stamped = traced.clone();
-        stamped[0]["run"] = json!("device-1:panel:1:1");
-        stamped[0]["call"] = json!("call-1");
-        stamped[0]["txn"] = json!("txn-1");
-        stamped[0]["token_id"] = json!("token-1");
-
-        let page = |lines: &[Value]| {
-            let rows = activity::rows(lines, at + 500, 7);
-            activity::page_of(&rows, None, 50, 7, false)
-        };
-        let on_text = ops_wire_json(&page(&stamped), true);
-        let on: Value = serde_json::from_str(&on_text).expect("on is JSON");
-        let row = &on["rows"][0];
-        assert_eq!(row["run"], json!("device-1:panel:1:1"));
-        assert_eq!(row["call"], json!("call-1"));
-        assert_eq!(row["txn"], json!("txn-1"));
-        assert_eq!(row["actor"]["token_id"], json!("token-1"));
-
-        let off_text = ops_wire_json(&page(&stamped), false);
-        let off: Value = serde_json::from_str(&off_text).expect("off is JSON");
-        let off_row = &off["rows"][0];
-        for key in OPS_ROW_KEYS {
-            assert!(off_row.get(key).is_none(), "off removes {key}: {off}");
-        }
-        // The exact pre-M0 bytes, not just the same JSON with sorted keys: a legacy line of the
-        // same call projects identically with the gate either way, and the off projection of the
-        // traced line equals those bytes.
-        let legacy_text = ops_wire_json(&page(&traced), true);
-        assert_eq!(
-            off_text, legacy_text,
-            "off is byte-identical to the legacy answer"
-        );
-        assert_eq!(
-            ops_wire_json(&page(&traced), false),
-            legacy_text,
-            "a legacy line is unaffected by the gate"
-        );
-        assert_eq!(
-            legacy_text,
-            serde_json::to_string(&page(&traced)).expect("the old serializer"),
-            "the projection keeps the old serializer's field order"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_activity_route_stays_bounded_and_resumes_at_its_cursor() {
-        let _guard = OPS_ENV_LOCK.lock().await;
-        let _env = OpsEnvGuard;
-        std::env::set_var("SUMMRISE_OPS_STREAM", "on");
-
-        let fixture = fixture("ops-activity-bounded", None);
-        let at = 1_761_566_401_000;
-        let mut lines = Vec::new();
-        for id in 1..=3 {
-            let mut begin = call_begin(id, at + id * 1_000, "runs.exec", Some("echo"));
-            begin["call"] = json!(format!("call-{id}"));
-            begin["txn"] = json!("txn-1");
-            lines.push(begin);
-            lines.push(call_end(id, at + id * 1_000 + 100, true, None));
-        }
-        write_audit(&fixture, &lines);
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
-        let (status, _html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
-        assert_eq!(status, StatusCode::OK);
-        // The Overview IA dropped the page's `data-boot`; the router's own boot is the cursor id.
-        let boot = test_boot().to_string();
-        let cursor = |seq: u64| format!("{boot}.{seq}");
-
-        let (status, first) =
-            activity_answer(&client, &server.base_url, &token, &cursor(0), 2).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            first["rows"].as_array().map(Vec::len),
-            Some(2),
-            "limit bounds new begins"
-        );
-        assert_eq!(first["more"], true);
-        assert_eq!(first["rows"][0]["call"], json!("call-1"));
-        assert_eq!(first["rows"][0]["txn"], json!("txn-1"));
-        let next = first["next"].as_u64().expect("the page carries a cursor");
-
-        let (status, second) =
-            activity_answer(&client, &server.base_url, &token, &cursor(next), 2).await;
-        assert_eq!(status, StatusCode::OK);
-        let rows = second["rows"].as_array().expect("the resume carries rows");
-        assert!(
-            rows.iter().any(|row| row["call"] == json!("call-3")),
-            "the third begin follows the cursor: {second}"
-        );
-        assert_eq!(
-            rows.last().map(|row| row["call"].clone()),
-            Some(json!("call-3"))
-        );
-        assert_eq!(second["more"], false);
-
-        // A limit beyond the 200 cap is clamped, not refused; a cursor from another boot is a
-        // fresh newest-window read, not an empty answer.
-        let (status, capped) =
-            activity_answer(&client, &server.base_url, &token, &cursor(0), 10_000).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            capped["rows"].as_array().expect("rows").len() <= activity::MAX_ROWS,
-            "the 200-row cap holds"
-        );
-        let stale_boot = boot.parse::<u64>().expect("a decimal boot id") + 1;
-        let (status, stale) = activity_answer(
-            &client,
-            &server.base_url,
-            &token,
-            &format!("{stale_boot}.0"),
-            2,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(!stale["rows"].as_array().expect("rows").is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_journal_read_seam_is_bounded_pages_and_stays_backward_compatible() {
-        let _guard = OPS_ENV_LOCK.lock().await;
-        let fixture = fixture("ops-journal-read", None);
-        let bus = Arc::new(
-            summrise_bus::Bus::open(fixture.config.data.join("journal"))
-                .expect("the journal opens"),
-        );
-        for (kind, call) in [
-            ("call.started", Some("call-1")),
-            ("call.finished", Some("call-1")),
-        ] {
-            bus.publish_traced(
-                summrise_bus::Plane::Control,
-                kind,
-                None,
-                call,
-                json!({ "tool": "runs.exec", "door": "console", "ok": true }),
-            )
-            .expect("the journal row is published");
-        }
-        bus.publish("device.started", json!({ "port": 18_080 }))
-            .expect("a third, untraced row is published");
-
-        let client = client();
-        let server = PanelServer::start(fixture.app_with_bus(Some(Arc::clone(&bus)))).await;
-        let token = served_token(&client, &server).await;
-        let url = |query: &str| format!("{}/journal/read{query}", server.base_url);
-
-        // Off (the default): the capability's window document is relayed unchanged.
-        let response = client
-            .get(url("?limit=2"))
-            .header("x-summrise-panel", &token)
-            .send()
-            .await
-            .expect("the seam answers");
-        assert_eq!(response.status(), StatusCode::OK);
-        let first: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
-        assert_eq!(first["journal"], true);
-        assert_eq!(first["rows"].as_array().map(Vec::len), Some(2));
-        assert_eq!(first["more"], true);
-        assert!(first["rows"][0].get("call").is_none(), "off adds no field");
-        assert!(first["oldest_seq"].as_u64().is_some_and(|seq| seq >= 1));
-
-        let before = first["rows"][1]["seq"].as_u64().expect("a row has a seq");
-        let response = client
-            .get(url(&format!("?before={before}&limit=2")))
-            .header("x-summrise-panel", &token)
-            .send()
-            .await
-            .expect("the older page answers");
-        let older_status = response.status();
-        let older: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
-        assert_eq!(older_status, StatusCode::OK);
-        assert!(
-            older["rows"]
-                .as_array()
-                .expect("rows")
-                .iter()
-                .all(|row| row["seq"].as_u64() < Some(before)),
-            "before is an exclusive cursor"
-        );
-
-        for query in ["?limit=0", "?limit=201", "?before=0", "?before=abc"] {
-            let response = client
-                .get(url(query))
-                .header("x-summrise-panel", &token)
-                .send()
-                .await
-                .expect("the refusal answers");
-            let status = response.status();
-            let text = response.text().await.unwrap();
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {text}");
-            let error: Value = serde_json::from_str(&text).expect("the refusal is JSON");
-            assert!(error.get("error").is_some(), "{query}: {text}");
-        }
-
-        // On: the canonical `call` key is projected from the row's own trace, additively.
-        std::env::set_var("SUMMRISE_OPS_STREAM", "on");
-        let _env = OpsEnvGuard;
-        let response = client
-            .get(url("?limit=2"))
-            .header("x-summrise-panel", &token)
-            .send()
-            .await
-            .expect("the seam answers");
-        let on: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
-        assert_eq!(on["rows"][0]["call"], on["rows"][0]["trace"]);
-        assert_eq!(on["rows"][0]["type"], first["rows"][0]["type"]);
-    }
 
     #[tokio::test]
     async fn the_ops_frame_route_is_registered_and_dispatches_the_e6_empty_state() {
@@ -9463,61 +6426,5 @@ mod tests {
         let body: Value = serde_json::from_str(&on.text().await.unwrap()).unwrap();
         assert_eq!(body["error"], json!("upgrade_required"));
         std::env::remove_var("SUMMRISE_OPS_STREAM");
-    }
-
-    /// The off-path invariant, at the route boundary: every off-class flag value returns the same
-    /// byte string as an unset flag, and no additive key appears even when the audit carries one.
-    #[tokio::test]
-    async fn legacy_activity_bytes_are_unchanged_when_the_flag_is_off() {
-        let _guard = OPS_ENV_LOCK.lock().await;
-        let _env = OpsEnvGuard;
-        let client = client();
-        let at = 1_761_566_401_000;
-        let mut stamped = call_begin(1, at, "runs.exec", Some("echo one"));
-        stamped["run"] = json!("device-1:panel:1:1");
-        stamped["call"] = json!("call-1");
-        stamped["txn"] = json!("txn-1");
-        stamped["token_id"] = json!("token-1");
-
-        let answer = |idx: usize, value: Option<&str>| {
-            let value = value.map(str::to_owned);
-            let stamped = stamped.clone();
-            let client = client.clone();
-            async move {
-                match value.as_deref() {
-                    Some(value) => std::env::set_var("SUMMRISE_OPS_STREAM", value),
-                    None => std::env::remove_var("SUMMRISE_OPS_STREAM"),
-                }
-                let label = format!("ops-legacy-bytes-{idx}");
-                let fixture = fixture(&label, None);
-                write_audit(&fixture, &[stamped, call_end(1, at + 100, true, None)]);
-                let server = PanelServer::start(fixture.app()).await;
-                let token = served_token(&client, &server).await;
-                let response = client
-                    .get(format!("{}/api/activity?limit=50", server.base_url))
-                    .header("x-summrise-panel", &token)
-                    .send()
-                    .await
-                    .expect("the activity route answers");
-                assert_eq!(response.status(), StatusCode::OK);
-                response.text().await.expect("the answer is text")
-            }
-        };
-
-        let baseline = answer(0, None).await;
-        let baseline_json: Value = serde_json::from_str(&baseline).expect("baseline is JSON");
-        for key in OPS_ROW_KEYS {
-            assert!(
-                baseline_json["rows"][0].get(key).is_none(),
-                "unset hides {key}"
-            );
-        }
-        for (idx, value) in ["off", "OFF", "shadow", "", "local", "relay", "ON", "bogus"]
-            .into_iter()
-            .enumerate()
-        {
-            let text = answer(idx + 1, Some(value)).await;
-            assert_eq!(text, baseline, "{value:?} must return the legacy bytes");
-        }
     }
 }

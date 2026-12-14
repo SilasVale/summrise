@@ -77,10 +77,10 @@ fn public_port() -> Option<u16> {
 }
 
 /// `http://127.0.0.1:<port>/` — the device-local React page at the root (panel-retirement S3
-/// root flip; S2 pointed at `/console-app`, which remains as an alias until S4). The device
-/// serves it by default on loopback. With the kill-switch `SUMMRISE_DEVICE_CONSOLE_PAGE=0` the
-/// root serves the panel document instead — the one-release rollback surface, removed with the
-/// kill-switch in S5.
+/// root flip; S2 pointed at `/console-app`, which remains as an alias until S5). The device
+/// serves it by default on loopback. The one-release kill-switch
+/// `SUMMRISE_DEVICE_CONSOLE_PAGE=0` used to restore the panel document at `/`; that page retired
+/// (panel-retirement S4), so the flag now only turns the local page off until S5 removes it.
 pub fn local_react_url() -> &'static str {
     static URL: OnceLock<String> = OnceLock::new();
     URL.get_or_init(|| format!("http://127.0.0.1:{}/", device_port()))

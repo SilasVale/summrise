@@ -18,7 +18,7 @@ import {
  * this form and keeps printing the CLI command for the operator to run on the machine.
  *
  * **THE OUTCOME RIDES THE REDIRECT, READ HERE.** `/panel/enroll` answers a redirect to
- * `/panel?enrolled=1` or `/panel?error=<code>` so a reload cannot repeat the write. A fetch submit
+ * `/console-app?enrolled=1` or `/console-app?error=<code>` so a reload cannot repeat the write. A fetch submit
  * follows that redirect itself; the final URL is the outcome, and this banner draws it with the
  * panel's own sentences (`failure_sentence` in `device/device/src/panel/view.rs`) — the operator
  * reads the device's words, in whichever shell the browser is standing in.

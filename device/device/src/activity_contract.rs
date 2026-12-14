@@ -15,6 +15,9 @@ mod types;
 mod workspace;
 
 pub(crate) use call::*;
+// The profile adapters' last non-test caller was the legacy activity renderer (panel-retirement
+// S4); the contract's own tests still exercise them, so the re-export stays test-visible.
+#[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use profile::*;
 pub(crate) use select::*;
 pub(crate) use session::*;

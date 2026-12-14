@@ -53,7 +53,7 @@ pub(super) async fn panel_update(
             app.data.join(crate::update_source::REQUEST_FILE),
             b"manual\n",
         ) {
-            Ok(()) => Redirect::to("/panel#updates").into_response(),
+            Ok(()) => Redirect::to("/console-app#updates").into_response(),
             Err(error) => fail(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("The update request could not be written: {error}."),

@@ -4,9 +4,9 @@
 //! or no console is configured — the window opens the device's loopback React page*,
 //! `…/` (panel-retirement S3 root flip; S2 pointed at `…/console-app`, before it `…/panel`). The tray used to build every
 //! window for one hardcoded console URL, so an unreachable console was a WebView2 error page and
-//! the operator had to find "Open local page" in the menu to recover. With the device's
-//! kill-switch `SUMMRISE_DEVICE_CONSOLE_PAGE=0` the root serves the panel document again
-//! (one-release rollback); after the retirement slice that rollback surface is gone with the page.
+//! the operator had to find "Open local page" in the menu to recover. The one-release kill-switch
+//! `SUMMRISE_DEVICE_CONSOLE_PAGE=0` used to restore the panel document at the root; that page
+//! retired (panel-retirement S4), so the rollback surface is gone and the flag leaves in S5.
 //!
 //! The decision is deliberately portable and testable on Linux: the shell's Windows event loop
 //! cannot run in CI, but the choice between two addresses can. The probe is a TCP connect to the

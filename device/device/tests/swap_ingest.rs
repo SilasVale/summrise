@@ -46,18 +46,6 @@ impl Drop for TempDir {
     }
 }
 
-/// This boot's panel token: the meta tag the panel page carries it in.
-fn panel_token(html: &str) -> String {
-    let marker = r#"<meta name="summrise-panel" content=""#;
-    let start = html
-        .find(marker)
-        .unwrap_or_else(|| panic!("the panel page carries its token"))
-        + marker.len();
-    let rest = &html[start..];
-    let end = rest.find('"').expect("the token is quoted");
-    rest[..end].to_owned()
-}
-
 /// A real device process that is killed and reaped when the test ends, including on a panic.
 struct Running {
     child: Child,
@@ -127,23 +115,49 @@ impl Running {
     }
 
     /// The real panel snapshot, over loopback HTTP, with no production hook in the fixture.
-    /// The read needs this boot's panel token, which only the panel page serves.
+    /// The read needs this boot's panel token, which the S0/B5 bootstrap serves now that the
+    /// server-rendered panel page retired (S4): ticket first, then a single-use redeem.
     async fn panel_snapshot(&self) -> Value {
         let http = reqwest::Client::new();
-        let page = http
-            .get(format!("http://127.0.0.1:{}/panel", self.port))
+        let ticket: Value = http
+            .get(format!(
+                "http://127.0.0.1:{}/api/panel/bootstrap",
+                self.port
+            ))
             .send()
             .await
-            .unwrap_or_else(|error| panic!("GET /panel is answered: {error}"));
-        assert!(
-            page.status().is_success(),
-            "the panel page answers: {}",
-            page.status()
-        );
-        let html = page.text().await.expect("the panel page is text");
+            .unwrap_or_else(|error| panic!("GET /api/panel/bootstrap is answered: {error}"))
+            .text()
+            .await
+            .map(|body| serde_json::from_str::<Value>(&body).expect("the bootstrap ticket is JSON"))
+            .unwrap_or_else(|error| panic!("the bootstrap answer is readable: {error}"));
+        let ticket = ticket
+            .get("ticket")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("the bootstrap answer carries a ticket: {ticket}"))
+            .to_owned();
+        let redeemed: Value = http
+            .post(format!(
+                "http://127.0.0.1:{}/api/panel/bootstrap/redeem",
+                self.port
+            ))
+            .body(serde_json::json!({ "ticket": ticket }).to_string())
+            .header("content-type", "application/json")
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("POST bootstrap redeem is answered: {error}"))
+            .text()
+            .await
+            .map(|body| serde_json::from_str::<Value>(&body).expect("the redeem answer is JSON"))
+            .unwrap_or_else(|error| panic!("the redeem answer is readable: {error}"));
+        let token = redeemed
+            .get("panel_token")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("the redeem answer carries the panel token: {redeemed}"))
+            .to_owned();
         let response = http
             .get(format!("http://127.0.0.1:{}/api/panel", self.port))
-            .header("x-summrise-panel", panel_token(&html))
+            .header("x-summrise-panel", token)
             .send()
             .await
             .unwrap_or_else(|error| panic!("GET /api/panel is answered: {error}"));

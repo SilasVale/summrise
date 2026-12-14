@@ -166,10 +166,6 @@ binary's identity.
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_PANEL_DIR` | `device/device/src/panel.rs:3245` | unset: the ignored test returns | directory | Writes the review panel HTML (`render_panel_for_review`). | test | unset |
-| `SUMMRISE_DEVICE_UI_OUT` | `device/device/src/http.rs:9826` | `$CARGO_TARGET_DIR/device-ui-browser-acceptance`, else the temp dir | directory | Where the browser-acceptance gate keeps its evidence. | test | unset |
-| `SUMMRISE_A11Y_DUMP` | `scripts/device-ui-browser.mjs:1247` | off | any non-empty value | Dumps the accessibility artifacts of the browser gate. | test | unset |
-| `SUMMRISE_A11Y_PANEL_DIR` | `scripts/device-ui-a11y-rendered.test.mjs:22` | unset: the test cannot resolve panel assets | directory | Panel pages the rendered a11y test serves read-only. | test | unset |
 | `SUMMRISE_CHROME_PROFILE` | `device/launch/tests/windows_lifecycle.rs:1064,1068` | unset | path | The Chrome profile the Windows lifecycle test inspects. | test | unset |
 | `SUMMRISE_FORWARD_VIA` | `device/device/tests/forward_wire.rs:244`; `scripts/measure-forward-concurrency.py:231` | unset: the ignored e2e refuses to start | `user@host:port` | The SSH server the real-sshd forward e2e connects through. | test | unset |
 | `SUMMRISE_FORWARD_KEY` | `device/device/tests/forward_wire.rs:246`; `scripts/measure-forward-concurrency.py:232` | unset: the ignored e2e refuses to start | path | The client key for that e2e. | test | unset |

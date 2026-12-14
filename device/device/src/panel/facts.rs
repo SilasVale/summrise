@@ -1,7 +1,5 @@
 //! The panel's vocabulary: what the page is told, and one transaction or session as it prints.
 
-use crate::console::RetryNote;
-
 /// The newest audit lines the workspace reads. The device's audit can be 64 MiB; a panel reload is a
 /// glance, not a log export, so it reads a bounded tail and says when older lines exist.
 pub(crate) const TIMELINE_LINES: usize = 200;
@@ -89,27 +87,19 @@ pub(crate) fn holder_label(holder: &summrise_core::Holder) -> String {
 
 /// Everything the panel shows, read from the same sources `/api/panel` reads.
 #[derive(Debug)]
+// The page renderer that read `version`, `channel` and `console_url` retired with panel-retirement
+// S4; the surviving reads project the audit, sessions and transactions, and the tests still read
+// the whole vocabulary.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct PanelFacts {
     pub(crate) version: String,
     pub(crate) channel: String,
-    pub(crate) sha256: String,
-    pub(crate) pid: u32,
-    /// Where the device writes its token and state; the page derives the token path from it.
-    pub(crate) data_dir: String,
-    /// The loopback MCP endpoint a client on this machine connects to.
-    pub(crate) mcp_endpoint: String,
-    pub(crate) token_file: String,
-    pub(crate) token_command: String,
-    /// `None` is "the device could not read its state document", not "there is no state".
-    pub(crate) state: Option<serde_json::Value>,
-    pub(crate) events: Vec<serde_json::Value>,
     /// The audit's newest lines, oldest first, for the workspace. `None` is "the audit could not be
     /// read"; `Some(vec![])` is "the audit has no lines", which the page says differently.
     pub(crate) audit: Option<Vec<serde_json::Value>>,
     /// True when the audit held more lines than [`TIMELINE_LINES`], so the page says older lines are
     /// not shown instead of presenting the tail as the whole record.
     pub(crate) audit_truncated: bool,
-    pub(crate) console_attempt: Option<RetryNote>,
     /// The console this machine is linked to, when `console.json` names one.
     pub(crate) console_url: Option<String>,
     pub(crate) sessions: Vec<SessionFacts>,
@@ -117,17 +107,6 @@ pub(crate) struct PanelFacts {
     /// endings and, with `retained: false`, groups read only from the audit — present so the page can
     /// say the receipt is gone, never as a receipt with zero counts.
     pub(crate) txns: Vec<TxnFact>,
-    /// This boot's panel token: the page carries it in its meta tag and its form.
-    pub(crate) panel_token: String,
-}
-
-/// How an enrollment form POST ended, as the redirect query spells it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum EnrollOutcome {
-    /// The console link and token were written.
-    Enrolled,
-    /// The enrollment was refused; the value is the stable code the redirect carries.
-    Failed(String),
 }
 
 /// The token file's path and the command that reads it, for a client on this machine.

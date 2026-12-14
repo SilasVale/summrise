@@ -11,9 +11,6 @@
 #[cfg(test)]
 pub(crate) const LOOPBACK_ROUTES: &[&str] = &[
     "/",
-    "/panel",
-    "/activity",
-    "/api/activity",
     "/journal/read",
     "/ops/frame",
     "/ops/frames",
@@ -45,11 +42,6 @@ pub(crate) const LOOPBACK_ROUTES: &[&str] = &[
     "/api/terminal/:id/read",
     "/api/terminal/:id/close",
     "/api/terminal/:id/resize",
-    "/panel/xterm.js",
-    "/panel/addon-fit.js",
-    "/panel/xterm.css",
-    "/panel/panel-terminal.js",
-    "/panel/panel-workspace.js",
     "/api/enroll",
     "/api/health",
     "/api/status",

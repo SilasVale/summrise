@@ -237,7 +237,7 @@ mod tests {
     use crate::capabilities::terminal;
     use crate::files_baseline::Baselines;
     use crate::http::router::router_with_browser;
-    use crate::http::tests::{fixture, get, panel_meta, send_raw, Fixture};
+    use crate::http::tests::{boot_token, fixture, get, send_raw, Fixture};
     use crate::http::PANEL_TOKEN_HEADER;
     use crate::plugins::host::PluginHost;
     use crate::restart;
@@ -293,9 +293,7 @@ mod tests {
                 None,
             )
             .0;
-            let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
-            assert_eq!(status, StatusCode::OK, "{html}");
-            let token = panel_meta(&html).expect("the panel supplies its boot token");
+            let token = boot_token(app.clone()).await;
             Self {
                 app,
                 token,
