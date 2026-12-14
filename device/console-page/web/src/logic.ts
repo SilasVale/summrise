@@ -201,7 +201,23 @@ function bytes(base64: string): Uint8Array {
   return out;
 }
 
-await init({ module_or_path: bytes(CONSOLE_LOGIC_WASM_BASE64) });
+/**
+ * The wasm module's one initialization, exposed instead of awaited at module scope.
+ *
+ * This used to be a top-level `await init(...)`, so the whole module graph waited for wasm decode
+ * and compile before `main.tsx` ran: `#root` stayed empty, and an init failure was a blank page no
+ * ErrorBoundary could reach. Module evaluation now finishes with this promise pending: `main.tsx`
+ * draws a wasm-free boot shell, attaches a handler, and mounts the app only once it resolves.
+ * Every function in this file needs the instance, so none may be called before `wasmReady` settles.
+ */
+export const wasmReady: Promise<void> = init({
+  module_or_path: bytes(CONSOLE_LOGIC_WASM_BASE64),
+}).then(() => undefined);
+
+// The boot shell is the one place that displays a failed init. This no-op handler keeps an
+// environment that imports logic without awaiting it (a feature module, a unit test) from also
+// reporting the same failure as an unhandled rejection.
+void wasmReady.catch(() => {});
 
 /** The first twelve UTF-16 code units of an id, with an ellipsis only when something was cut. */
 export function shortId(id: string): string {
