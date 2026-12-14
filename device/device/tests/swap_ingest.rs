@@ -46,6 +46,18 @@ impl Drop for TempDir {
     }
 }
 
+/// This boot's panel token: the meta tag the panel page carries it in.
+fn panel_token(html: &str) -> String {
+    let marker = r#"<meta name="summrise-panel" content=""#;
+    let start = html
+        .find(marker)
+        .unwrap_or_else(|| panic!("the panel page carries its token"))
+        + marker.len();
+    let rest = &html[start..];
+    let end = rest.find('"').expect("the token is quoted");
+    rest[..end].to_owned()
+}
+
 /// A real device process that is killed and reaped when the test ends, including on a panic.
 struct Running {
     child: Child,
@@ -115,10 +127,23 @@ impl Running {
     }
 
     /// The real panel snapshot, over loopback HTTP, with no production hook in the fixture.
+    /// The read needs this boot's panel token, which only the panel page serves.
     async fn panel_snapshot(&self) -> Value {
         let http = reqwest::Client::new();
+        let page = http
+            .get(format!("http://127.0.0.1:{}/panel", self.port))
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("GET /panel is answered: {error}"));
+        assert!(
+            page.status().is_success(),
+            "the panel page answers: {}",
+            page.status()
+        );
+        let html = page.text().await.expect("the panel page is text");
         let response = http
             .get(format!("http://127.0.0.1:{}/api/panel", self.port))
+            .header("x-summrise-panel", panel_token(&html))
             .send()
             .await
             .unwrap_or_else(|error| panic!("GET /api/panel is answered: {error}"));
