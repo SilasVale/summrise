@@ -13,7 +13,11 @@ pub(super) fn config(broker: &str, relay: Option<SocketAddr>, punch_timeout_ms: 
 }
 
 /// The same config with an explicit relay set, in preference order.
-pub(super) fn config_with_relays(broker: &str, relays: Vec<SocketAddr>, punch_timeout_ms: u64) -> MeshConfig {
+pub(super) fn config_with_relays(
+    broker: &str,
+    relays: Vec<SocketAddr>,
+    punch_timeout_ms: u64,
+) -> MeshConfig {
     MeshConfig {
         relays,
         ..config(broker, None, punch_timeout_ms)
