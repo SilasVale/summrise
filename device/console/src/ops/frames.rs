@@ -126,6 +126,7 @@ mod tests {
     pub(super) fn signing() -> GrantSigning {
         GrantSigning {
             key: Arc::new(SigningKey::from_bytes(&[0x22; 32])),
+            subkey: None,
             now: Arc::new(|| 1_700_000_000_000),
             epoch: Arc::new(|| 1),
         }
