@@ -65,18 +65,22 @@ workspace) are separate.
   (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). Look at it; a change that moves a
   page nobody meant to touch is the finding.
 - `scripts/build-web.sh --check` — the committed page is the source; the binary cannot ship
-  yesterday's UI silently. It rebuilds the wasm logic via the Rust xtask first.
-- `cargo test -p summrise-console` — the console suite and the token contract
-  (`device/console/tests/tokens.rs`): the generated sheet must match `device/ui`, and the type sizes,
-  spacing rhythm, radii, palette and every text pair the page draws are measured against WCAG AA in
-  both themes. The test is the source of truth for the counts — do not restate them here.
+  yesterday's UI silently. It *verifies* the committed wasm through the Rust xtask first (a stale
+  `LOGIC_SOURCE.sha256` fails the check); rebuilding it is `./device/console-logic/build.sh`.
+- `cargo test -p summrise-console-page` — the token contract
+  (`device/console-page/tests/tokens.rs`): the generated sheet must match `device/ui`, and the type
+  sizes, spacing rhythm, radii, palette and every text pair the page draws are measured against WCAG
+  AA in both themes. The test is the source of truth for the counts — do not restate them here.
+  `cargo test -p summrise-console` is the console suite proper (the one token test that needs console
+  internals lives in `device/console/tests/api_tokens.rs`).
 - `cargo test --manifest-path device/console-logic/Cargo.toml` and
   `cargo run --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic` — the page's pure
   decisions are Rust/wasm, the artifact is committed, and the check fails when a source edit was not
   rebuilt (CI `device` job). `node scripts/check-console-logic.mjs` survives only as `build-web.sh`'s
   fallback when cargo is absent.
-- `node scripts/layout-gate.mjs <pages-dir> <width…>` — CI runs it on the rendered device panel
-  (390, 1280) and on `landing/public` (390, 768, 1280); a page that scrolls sideways fails.
+- `node scripts/layout-gate.mjs <pages-dir> <width…>` — CI runs it on `landing/public`
+  (390, 768, 1280); a page that scrolls sideways fails. The rendered device panel that used to be
+  its second subject retired with Panel S4.
 
 **THE PAGE'S SHAPE IS FIVE SURFACES — Overview · Machines · Activity · Access · Device**
 (`docs/PRODUCT.md`, "The five surfaces"; labels in `device/console-page/web/src/Rail.tsx`). There is no
