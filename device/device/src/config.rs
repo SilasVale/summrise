@@ -25,7 +25,7 @@ mod release;
 mod types;
 
 pub use consts::*;
-pub use dial::{p5_dial, p5_dial_enabled};
+pub use dial::p5_dial_enabled;
 pub use error::ConfigError;
 pub(crate) use mesh_delivery::{merge_mesh_delivery, MeshDelivery};
 pub use release::Release;
