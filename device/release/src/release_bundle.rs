@@ -19,54 +19,16 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-/// The five artifact roles, in the Python layout order.
-pub const ROLES: [&str; 5] = ["launch", "device", "console", "shell", "setup"];
-/// Release sources whose bytes decide what the verifier accepts (Python `RELEASE_SOURCE_FILES`).
-pub const RELEASE_SOURCE_FILES: [&str; 5] = [
-    "src/verify.rs",
-    "src/lib.rs",
-    "src/document.rs",
-    "src/bin/summrise-release.rs",
-    "tests/cli.rs",
-];
+/// The artifact roles, names and release-source list: `release_bundle/consts.rs`.
+mod consts;
 
-pub const INVENTORY: &str = "inventory.json";
-pub const INVENTORY_SIG: &str = "inventory.sidecar.json";
-pub const SUMS: &str = "SHA256SUMS";
-pub const READY: &str = "READY";
+pub use consts::{INVENTORY, INVENTORY_SIG, READY, RELEASE_SOURCE_FILES, ROLES, SUMS};
 
-/// A business failure whose `Display` is the Python helper's message text.
-#[derive(Debug)]
-pub struct ReleaseBundleError(String);
+/// The bundle error and its helpers: `release_bundle/error.rs`.
+mod error;
 
-impl fmt::Display for ReleaseBundleError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ReleaseBundleError {}
-
-impl From<std::io::Error> for ReleaseBundleError {
-    fn from(err: std::io::Error) -> Self {
-        ReleaseBundleError(err.to_string())
-    }
-}
-
-/// Result alias for bundle operations.
-pub type Result<T> = std::result::Result<T, ReleaseBundleError>;
-
-fn fail<T>(message: impl Into<String>) -> Result<T> {
-    Err(ReleaseBundleError(message.into()))
-}
-
-fn require(condition: bool, message: impl Into<String>) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        fail(message)
-    }
-}
+use error::{fail, require};
+pub use error::{ReleaseBundleError, Result};
 
 /// The bundle argument and record model: `release_bundle/model.rs`.
 mod model;
@@ -91,42 +53,10 @@ mod metadata;
 
 use metadata::{metadata_value, sidecar_name};
 
-struct Layout {
-    artifacts: Vec<(&'static str, String)>,
-    doc: String,
-    files: BTreeSet<String>,
-}
+/// The bundle layout: `release_bundle/layout.rs`.
+mod layout;
 
-fn layout(version: &str, channel: &str) -> Layout {
-    let artifacts: Vec<(&'static str, String)> = ROLES
-        .iter()
-        .map(|role| {
-            let name = if *role == "setup" {
-                format!("SummriseSetup-{version}-{channel}.exe")
-            } else {
-                format!("summrise-{role}-{version}-{channel}.exe")
-            };
-            (*role, name)
-        })
-        .collect();
-    let doc = format!("release-{version}-{channel}.json");
-    let mut files = BTreeSet::new();
-    for (_, name) in &artifacts {
-        files.insert(name.clone());
-        files.insert(sidecar_name(name));
-    }
-    files.insert(doc.clone());
-    files.insert(sidecar_name(&doc));
-    Layout {
-        artifacts,
-        doc,
-        files,
-    }
-}
-
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
+use layout::{layout, path_text};
 
 /// Signing and artifact verification primitives: `release_bundle/sign.rs`.
 mod sign;
@@ -137,87 +67,23 @@ use sign::{run_signer, sign_sidecar, verify_artifact};
 mod json;
 
 pub use json::write_new;
-use json::{get, read_json, sorted_pretty, sums_text};
+use json::{field, get, json_python_str, read_json, sorted_pretty, sums_text};
 
 /// The bundle verifier (`verify`): `release_bundle/verify.rs`.
 mod verify;
 
 pub use verify::verify;
 
-fn resolve_lenient(path: &Path) -> PathBuf {
-    if let Ok(resolved) = std::fs::canonicalize(path) {
-        return resolved;
-    }
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().unwrap_or_default().join(path)
-    };
-    // Canonicalize the longest existing ancestor, then re-apply the missing suffix.
-    let mut existing = absolute.clone();
-    let mut suffix: Vec<PathBuf> = Vec::new();
-    while !existing.exists() {
-        match existing.file_name() {
-            Some(name) => {
-                suffix.push(PathBuf::from(name));
-                match existing.parent() {
-                    Some(parent) => existing = parent.to_path_buf(),
-                    None => break,
-                }
-            }
-            None => break,
-        }
-    }
-    let mut resolved = std::fs::canonicalize(&existing).unwrap_or(existing);
-    for part in suffix.iter().rev() {
-        if part.as_os_str() == ".." {
-            resolved.pop();
-        } else if part.as_os_str() != "." {
-            resolved.push(part);
-        }
-    }
-    resolved
-}
+/// Bundle path resolution and READY invalidation: `release_bundle/paths.rs`.
+mod paths;
 
-fn is_inside(inner: &Path, outer: &Path) -> bool {
-    // Python: `outer in candidate.parents` (strict ancestors only).
-    inner.ancestors().skip(1).any(|a| a == outer)
-}
+pub use paths::invalidate_ready;
+use paths::{is_inside, resolve_lenient};
 
 /// The bundle stager (`stage`): `release_bundle/stage.rs`.
 mod stage;
 
 pub use stage::stage;
-
-/// Python `invalidate_ready()`: on a failed verify, remove only this directory's own READY.
-pub fn invalidate_ready(out: &Path) -> Result<()> {
-    let ready = out.join(READY);
-    if out.is_dir() && !is_symlink(out) && ready.is_file() && !is_symlink(&ready) {
-        let expected = std::fs::canonicalize(out)?.join(READY);
-        require(
-            resolve_lenient(&ready) == expected,
-            "READY resolved outside destination",
-        )?;
-        std::fs::remove_file(&ready)?;
-    }
-    Ok(())
-}
-
-fn json_python_str(value: &Value) -> String {
-    // The `str(...)` spellings the authority comparison can distinguish.
-    match value {
-        Value::Null => "None".to_string(),
-        Value::Bool(true) => "True".to_string(),
-        Value::Bool(false) => "False".to_string(),
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn field(value: &Value, key: &str) -> Value {
-    get(value, key).cloned().unwrap_or(Value::Null)
-}
 
 /// The authority receipt validator: `release_bundle/authority.rs`.
 mod authority;

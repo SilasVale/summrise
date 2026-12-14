@@ -51,3 +51,19 @@ pub(super) fn read_json(path: &Path) -> Result<Value> {
 pub(super) fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.as_object().and_then(|map| map.get(key))
 }
+
+pub(super) fn json_python_str(value: &Value) -> String {
+    // The `str(...)` spellings the authority comparison can distinguish.
+    match value {
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn field(value: &Value, key: &str) -> Value {
+    get(value, key).cloned().unwrap_or(Value::Null)
+}
