@@ -265,6 +265,7 @@ fn ops_frame_upstream_and_credential_are_configured_together_and_validated() {
 
 #[test]
 fn ops_device_token_file_is_private_and_non_empty() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let dir = std::env::temp_dir().join(format!(
@@ -278,22 +279,26 @@ fn ops_device_token_file_is_private_and_non_empty() {
     let path = dir.join("device.token");
 
     std::fs::write(&path, "server-token\n").unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         load_ops_device_token(&path).expect("a private token"),
         "server-token"
     );
 
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(matches!(
-        load_ops_device_token(&path),
-        Err(StartupError::InsecurePermissions {
-            name: OPS_DEVICE_TOKEN_FLAG,
-            ..
-        })
-    ));
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            load_ops_device_token(&path),
+            Err(StartupError::InsecurePermissions {
+                name: OPS_DEVICE_TOKEN_FLAG,
+                ..
+            })
+        ));
 
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     std::fs::write(&path, " \n").unwrap();
     assert!(matches!(
         load_ops_device_token(&path),
