@@ -323,7 +323,6 @@ mod tests {
     }
 
     /// The pack fetcher never guesses a URL: a malformed pin is refused before any request.
-
     async fn serve_document(document: ReleaseDocument) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -348,7 +347,6 @@ mod tests {
     /// The pause between chunks is what makes the count meaningful: a client that reads the whole
     /// body lets the server write all of it, while a client that refuses at the cap closes the
     /// socket and the next write fails long before `total` is reached.
-
     async fn serve_streaming_body(total: usize) -> (String, tokio::task::JoinHandle<usize>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
