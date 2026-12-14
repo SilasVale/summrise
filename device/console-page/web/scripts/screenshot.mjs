@@ -4,8 +4,8 @@
 //   node scripts/screenshot.mjs [tag]
 //
 // The page in `dist/index.html` is a single file, but it still asks its same-origin origin for JSON.
-// This script starts a loopback HTTP server that serves that one file, then lets Playwright answer
-// every console route with a fixture. No console, no credentials, no network.
+// This script loads that one file at a fixed synthetic origin and lets Playwright answer every
+// console route with a fixture. No console, no credentials, no network.
 //
 // Output is `<tag>/` under `/tmp/console-react-shot` (override the parent with CONSOLE_SHOT_ROOT):
 //
@@ -13,6 +13,20 @@
 //   <page>-dark.png     1280x900, dark
 //   <page>-<width>[-dark].png   every destination at 800x900, 390x844 and 360x844
 //   index.html          a gallery of all of them
+//
+// TWO RUNS OF THE SAME PAGE ARE THE SAME PIXELS. The clock is an input, not the wall:
+// SHOT_NOW=2026-12-14T15:00:00Z pins the instant every fixture timestamp is relative to and the
+// instant the page's own clock answers (Playwright's clock, so Date is fixed while timers keep
+// running). Unset, the run keeps the old behaviour and uses the wall clock. The context also fixes
+// the locale (en-US), the zone (UTC), the motion preference and the seed of Math.random, and every
+// capture waits for the fonts and starts from the top of the page. A run with SHOT_NOW set is
+// meant to be byte-comparable with the next one; a run without it is not.
+//
+// The page is served at ONE FIXED ORIGIN, https://console.screenshot.test, by Playwright's route
+// interception rather than by a listener on an ephemeral port: the origin is drawn on the page
+// (Connect shows `${location.origin}/mcp/...`), so a random port would be a different picture every
+// run. An https origin with a routed request is a secure context, so the page's WebCrypto works
+// exactly as it does on the loopback address it used to be served from.
 //
 // Pages that need a device grant (Files, Terminal, Browser, Screen, Memory, Monitors, Runs, System,
 // Events) are captured in their device-picker state. The script does not mint a grant and does not
@@ -24,7 +38,6 @@
 
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import http from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -48,6 +61,10 @@ if (!OUT.startsWith(OUT_ROOT + path.sep)) {
   console.error(`screenshot: refusing output outside ${OUT_ROOT}: ${OUT}`);
   process.exit(2);
 }
+
+// The page is English and UTC in every run: the host's locale and zone must not reach a pixel.
+const LOCALE = 'en-US';
+const TIME_ZONE = 'UTC';
 
 // ---------------------------------------------------------------------------------------------
 // Playwright resolution. `playwright-core` is a tool here, not an application dependency, so it is
@@ -88,7 +105,26 @@ if (!playwright) {
 // run so two passes cannot disagree about what "four minutes ago" means.
 // ---------------------------------------------------------------------------------------------
 
-const NOW = Date.now();
+/**
+ * THE CLOCK IS AN INPUT, NOT THE WALL.
+ *
+ * Every fixture timestamp is relative to `NOW` (see the audit lines), so two runs of the same page
+ * differ only because the wall clock moved: an age reads "4 minutes ago" in one run and "5 minutes
+ * ago" in the next, a ticker redraws, and a countdown changes. `SHOT_NOW` pins that instant; unset,
+ * the run uses the wall clock and is not reproducible. The page gets the same instant through
+ * Playwright's clock (`installDeterminism`), so the fixture's timestamps and the page's "now"
+ * cannot disagree.
+ */
+const NOW = (() => {
+  const pinned = process.env.SHOT_NOW;
+  if (pinned === undefined || pinned === '') return Date.now();
+  const parsed = Date.parse(pinned);
+  if (!Number.isFinite(parsed)) {
+    console.error(`screenshot: SHOT_NOW is not a date: ${JSON.stringify(pinned)}`);
+    process.exit(2);
+  }
+  return parsed;
+})();
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -431,6 +467,63 @@ const TOKENS = [
   }
 ];
 
+/**
+ * What the machine has remembered, as `memory.list` answers it: `{ ok, results }` with the richer
+ * record shape (`device/console-page/web/src/memoryApi.ts`). The stamps are relative to `NOW` in
+ * seconds, the way the device writes them, so a pinned clock also pins "3 hours ago" on the page.
+ */
+const NOW_SECONDS = Math.floor(NOW / 1000);
+const MEMORY = [
+  {
+    id: 'mem-screenshot-01',
+    title: 'A baseline tag is immutable',
+    content:
+      'baseline-<sha> is run once and never again: the script clears its own tag directory, so a rerun would quietly replace the pictures a verdict was made from.',
+    tags: ['screenshots', 'workflow'],
+    namespace: 'notes',
+    source: 'agent',
+    created_at: NOW_SECONDS - 2 * HOUR / 1000,
+    updated_at: NOW_SECONDS - 2 * HOUR / 1000,
+    deleted: false
+  },
+  {
+    id: 'mem-screenshot-02',
+    title: 'The diff threshold comes after the clock',
+    content:
+      'A pixel threshold cannot tell a moved page from a moved timestamp. Freeze NOW first, then every file with a changed pixel is a real finding.',
+    tags: ['screenshots', 'threshold'],
+    namespace: 'notes',
+    source: 'agent',
+    created_at: NOW_SECONDS - 5 * HOUR / 1000,
+    updated_at: NOW_SECONDS - 4 * HOUR / 1000,
+    deleted: false
+  },
+  {
+    id: 'mem-screenshot-03',
+    title: 'Workshop is the machine in context',
+    content:
+      'The gallery photographs the device workspace against the workshop machine: two sessions, the hello plugin, and a catalogue the console can read.',
+    tags: ['fixture', 'device'],
+    namespace: 'fleet',
+    source: 'operator',
+    created_at: NOW_SECONDS - 26 * HOUR / 1000,
+    updated_at: NOW_SECONDS - 26 * HOUR / 1000,
+    deleted: false
+  },
+  {
+    id: 'mem-screenshot-04',
+    title: 'An old record the page still lists',
+    content:
+      'Deleted records are retired, not invented away: the page draws what the device answered, so a record without a stamp simply has no date.',
+    tags: ['fixture'],
+    namespace: 'notes',
+    source: 'agent',
+    created_at: NOW_SECONDS - 9 * DAY / 1000,
+    updated_at: NOW_SECONDS - 9 * DAY / 1000,
+    deleted: false
+  }
+];
+
 /** The console writes a sentence for every stored line; the stub must too, or the page renders codes. */
 const LINE_SENTENCES = {
   'runs.exec': 'Ran a command',
@@ -539,11 +632,13 @@ const AUDIT = [
  * number, which lets the harness wait for the LAST row by name and not only by count.
  */
 const BIG_AUDIT = (() => {
-  const dayStart = new Date(NOW);
-  dayStart.setHours(0, 0, 0, 0);
+  // Midnight is UTC's, not the host's: the browser context runs in UTC, so a host in another zone
+  // would otherwise start this day at a different instant and move every row of the day.
+  const at = new Date(NOW);
+  const dayStart = Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate());
   // Spread the day's lines from a second ago back towards midnight. The step is at least 1 ms so no
   // two rows can share the audit's (time, tool, status) identity.
-  const step = Math.max(1, Math.floor((NOW - dayStart.getTime() - MINUTE) / 999));
+  const step = Math.max(1, Math.floor((NOW - dayStart - MINUTE) / 999));
   const tools = ['files.read', 'files.list', 'runs.exec', 'terminal.write', 'memory.search', 'system.net_test'];
   return Array.from({ length: 1000 }, (_, index) => {
     const tool = tools[index % tools.length];
@@ -603,9 +698,13 @@ const HEALTH = { version: '0.3.218', devices: DEVICES.length };
 const MESH = { configured: true, broker: 'https://mesh.summrise.test' };
 
 // ---------------------------------------------------------------------------------------------
-// The loopback server. Only `/` and the page's icon link are real responses; every console route is
-// answered by Playwright before the request reaches this server.
+// The page's origin. ONE FIXED ORIGIN, served by Playwright's route interception (see installPage):
+// the origin is drawn on the page, so an ephemeral port would make every run's picture different.
+// The origin is https so the page keeps the secure context (WebCrypto, clipboard) a loopback
+// address gave it; nothing actually connects, the navigation request is fulfilled in the browser.
 // ---------------------------------------------------------------------------------------------
+
+const ORIGIN = 'https://console.screenshot.test';
 
 // A valid 1x1 PNG for the page's `<link rel="icon">`. Without it Chromium logs a missing resource,
 // which is noise unrelated to the console.
@@ -619,51 +718,6 @@ const indexHtml = await readFile(DIST_INDEX).catch((error) => {
   console.error('screenshot: build the page first: cd device/console-page/web && npm run build');
   process.exit(2);
 });
-
-async function startServer() {
-  const server = http.createServer((request, response) => {
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-    if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-      response.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store'
-      });
-      response.end(indexHtml);
-      return;
-    }
-    if (
-      request.method === 'GET' &&
-      (url.pathname === '/assets/icon.png' || url.pathname === '/favicon.ico')
-    ) {
-      response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
-      response.end(ICON_PNG);
-      return;
-    }
-    response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-    response.end('not found');
-  });
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
-  const address = server.address();
-  if (!address || typeof address === 'string') {
-    throw new Error('the loopback server did not report a port');
-  }
-  return { server, origin: `http://127.0.0.1:${address.port}` };
-}
-
-async function stopServer(server) {
-  if (!server) return;
-  await new Promise((resolve) => {
-    server.close(() => resolve());
-    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
-  });
-}
 
 // ---------------------------------------------------------------------------------------------
 // Stub routes. A null answer means "no stub": the route handler turns that into a 404, records a
@@ -831,6 +885,20 @@ function replyFor(request, url) {
             { type: 'text', text: JSON.stringify({ ok: true, interval_secs: 15, targets: [] }) }
           ]
         }
+      });
+    }
+    if (name === 'memory.list' || name === 'memory.search') {
+      // The Memory tab: one store, two tools. `search` is a substring over title, content and tags;
+      // `list` enumerates. Both answer the device's `{ ok, results }` shape.
+      const query = String(body?.request?.params?.arguments?.query ?? '').trim().toLowerCase();
+      const results =
+        query === ''
+          ? MEMORY
+          : MEMORY.filter((row) =>
+              `${row.title}\n${row.content}\n${row.tags.join(' ')}`.toLowerCase().includes(query)
+            );
+      return json({
+        result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, results }) }] }
       });
     }
     if (name === 'plugins.list') {
@@ -1073,6 +1141,12 @@ const PAGES = [
     state: 'the fleet zero state: each machine\'s build, reachability and the way in'
   },
   {
+    id: 'machines',
+    label: 'Machines',
+    heading: 'Machines',
+    state: 'the fleet as a table: find a machine and open its workspace, or manage its enrollment'
+  },
+  {
     id: 'overview',
     label: 'Machine',
     tab: 'Overview',
@@ -1088,10 +1162,23 @@ const PAGES = [
       'the machine\'s one answer: the exec form first, then the live tool catalogue and the plugin list'
   },
   {
+    id: 'memory',
+    label: 'Machine',
+    tab: 'Memory',
+    heading: 'Memory',
+    state: 'the device workspace: what the machine has remembered, searched and read only'
+  },
+  {
     id: 'activity',
     label: 'Activity',
     heading: 'Activity',
     state: 'the timeline: machine chips and one search over the record'
+  },
+  {
+    id: 'access',
+    label: 'Access',
+    heading: 'Access',
+    state: 'the workspace\'s door: connect a client, mint a token, read what was granted'
   },
   {
     id: 'terminal',
@@ -1211,19 +1298,28 @@ async function installPage(page, state, origin) {
       return;
     }
 
-    // The page is served by the loopback server; its icon is too. Everything else is the console's
-    // JSON surface and must be answered here.
+    // The page and its icon are the only real documents; everything else on this origin is the
+    // console's JSON surface and must be answered here.
     if (url.origin !== origin) {
       await route.abort('blockedbyclient').catch(() => {});
       return;
     }
-    if (
-      url.pathname === '/' ||
-      url.pathname === '/index.html' ||
-      url.pathname === '/assets/icon.png' ||
-      url.pathname === '/favicon.ico'
-    ) {
-      await route.continue();
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+        body: indexHtml
+      });
+      return;
+    }
+    if (url.pathname === '/favicon.ico' || /^\/assets\/icon(-\d+)?\.png$/.test(url.pathname)) {
+      // Every icon the built page links, not only `icon.png`: a 404 here is console noise that has
+      // nothing to do with the console.
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'image/png', 'cache-control': 'no-store' },
+        body: ICON_PNG
+      });
       return;
     }
 
@@ -1260,7 +1356,14 @@ async function installPage(page, state, origin) {
         await fulfill(route, json({ error: 'screenshot_stub_missing', path: url.pathname }, 404));
         return;
       }
-      await route.continue();
+      // Nothing else exists on this origin. The old loopback server answered 404 here, and the
+      // page's entry-identity probe reads a 404 as "not an entry origin" (entryIdentity.ts); a
+      // real connection attempt would be a network failure instead, which it treats as untrusted.
+      await route.fulfill({
+        status: 404,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+        body: 'not found'
+      });
     } catch (error) {
       state.apiFailures.push({
         page: state.label,
@@ -1285,10 +1388,83 @@ async function settle(page, state, quietMs = 150) {
   while (state.pending.size > 0 && Date.now() < deadline) {
     await delay(25);
   }
+  // Web fonts settle before the pixels are read: a font that swaps in after the capture would be a
+  // diff that is not a change of the page.
+  await page.evaluate(() => document.fonts?.ready ?? null).catch(() => {});
   await delay(quietMs);
 }
 
 const isDevicePage = (meta) => meta.tab !== undefined;
+
+/**
+ * One browser context, one machine: the same locale, the same zone, no motion.
+ *
+ * The zone is the page's as well as the fixture's (UTC), so "today", a date format and a day
+ * boundary cannot follow the host. `prefers-reduced-motion` is the page's own switch: its stylesheet
+ * turns the sheet, live and rail animations off when it is set.
+ */
+function contextOptions({ viewport, colorScheme = 'light' }) {
+  return {
+    viewport,
+    colorScheme,
+    deviceScaleFactor: 1,
+    locale: LOCALE,
+    timezoneId: TIME_ZONE,
+    reducedMotion: 'reduce'
+  };
+}
+
+/**
+ * ONE PAGE, TWO RUNS, THE SAME PIXELS.
+ *
+ * The clock is Playwright's: `setFixedTime` makes `Date.now()` and `new Date()` answer the pinned
+ * instant in every frame (and after every navigation) while timers keep running in real time, so
+ * the app's one-second ticker redraws the same second instead of a moving one, and a countdown
+ * cannot advance between two runs. `install()` would fake the timers too and hang every wait that
+ * polls, which is why this is the fixed-time form.
+ *
+ * Three smaller sources are closed in the same init script, before the page's own code runs:
+ * randomness (a seeded `Math.random`, and `crypto.randomUUID` when the browser lets it be
+ * replaced), motion (transitions off and the caret hidden; infinite animations are what the
+ * capture's `animations: 'disabled'` cancels), and scroll restoration (a navigation starts at the
+ * top, and `resetScroll` puts every scroller back before a capture).
+ */
+async function installDeterminism(page) {
+  await page.clock.setFixedTime(new Date(NOW));
+  await page.addInitScript(() => {
+    let seed = 0x5eed5eed;
+    Math.random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x1_0000_0000;
+    };
+    try {
+      let minted = 0;
+      crypto.randomUUID = () => `00000000-0000-4000-8000-${String(minted++).padStart(12, '0')}`;
+    } catch {
+      /* read-only in some browsers; no captured page mints one anyway */
+    }
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+    const style = document.createElement('style');
+    style.textContent =
+      '*,*::before,*::after{transition:none!important;caret-color:transparent!important}';
+    const attach = () => (document.head ?? document.documentElement).appendChild(style);
+    if (document.head) attach();
+    else document.addEventListener('DOMContentLoaded', attach, { once: true });
+  });
+}
+
+/** Put every scroller back at its origin: a capture is of the top unless it is of a scroll. */
+async function resetScroll(page) {
+  await page.evaluate(() => {
+    window.scrollTo(0, 0);
+    for (const node of document.querySelectorAll('*')) {
+      if (node instanceof HTMLElement && (node.scrollTop !== 0 || node.scrollLeft !== 0)) {
+        node.scrollTop = 0;
+        node.scrollLeft = 0;
+      }
+    }
+  });
+}
 
 async function assertPage(page, meta) {
   // THE PAGE NAME IS DRAWN ONCE, IN THE CONTENT. The top bar used to repeat it as a crumb; removing
@@ -1448,12 +1624,7 @@ async function capturePage(page, state, meta, pass) {
     });
     console.log('DEBUG ' + JSON.stringify({ pass: pass.key, page: meta.id, ...overflow }));
   }
-  await page.evaluate(() => {
-    for (const node of document.querySelectorAll('main, .body, .shell')) {
-      if (node instanceof HTMLElement) node.scrollTop = 0;
-    }
-    window.scrollTo(0, 0);
-  });
+  await resetScroll(page);
   await page.mouse.move(8, 8);
   const file = `${meta.id}${pass.suffix}.png`;
   await page.screenshot({ path: path.join(OUT, file), animations: 'disabled', fullPage: false });
@@ -1680,12 +1851,7 @@ async function capturePage(page, state, meta, pass) {
       else await firstLine.click();
       await page.locator('.evidence').first().waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => undefined);
       // Opening the row scrolled the page; the table capture that follows must start at the top.
-      await page.evaluate(() => {
-        for (const node of document.querySelectorAll('main, .body, .shell')) {
-          if (node instanceof HTMLElement) node.scrollTop = 0;
-        }
-        window.scrollTo(0, 0);
-      });
+      await resetScroll(page);
     }
     // The page opens on the timeline; the table, its disclosure and "Open in Runs" are one tab
     // away. The harness photographs the table because that is where the id and the run link live.
@@ -1857,16 +2023,16 @@ async function captureActivity1000(browser, origin, width) {
   const passKey = `${width}-light`;
   const state = newState({ key: passKey });
   state.label = 'activity-1000';
-  const context = await browser.newContext({
-    viewport: { width, height: width < 640 ? 844 : 900 },
-    colorScheme: 'light',
-    deviceScaleFactor: 1
-  });
+  const context = await browser.newContext(
+    contextOptions({ viewport: { width, height: width < 640 ? 844 : 900 } })
+  );
   const page = await context.newPage();
+  await installDeterminism(page);
   await installPage(page, state, origin);
   stubAudit = BIG_AUDIT;
   try {
     await page.goto(origin + '/#activity', { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.evaluate(() => document.fonts.ready).catch(() => {});
     // **A DAY IS SIXTY ROWS AND ONE DOOR (backlog item 2).** The 1000-row day first draws its newest
     // 60; the door opens the rest in place, and only then is the last row `Call 1000`. The measured
     // time is to the whole day painted, because that is what the reader reaches.
@@ -1884,11 +2050,39 @@ async function captureActivity1000(browser, origin, width) {
       { timeout: 30_000 }
     );
     // The fold itself is the picture the operator asked for: 60 rows and one door above the rest.
-    // The door sits where the day stops being drawn, so the capture scrolls it into view.
-    await page.evaluate(() => {
+    // The door sits where the day stops being drawn, so the capture scrolls it into view. The
+    // position is measured only after the day has stopped moving (the same top on two frames, with
+    // the fonts settled) and is rounded: measuring mid-layout put the scroll one pixel off between
+    // two runs of the same page, a diff of the whole list rather than of a timestamp.
+    // The day's header is still filling in while the rows draw, so the wait is for the page's
+    // requests to be quiet, not only for the rows to exist.
+    await settle(page, state);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      // A row's entry animation moves it for a moment; a position measured mid-animation is a
+      // different position in every run. Finite animations are finished first (an infinite one
+      // throws and is left to the capture's `animations: 'disabled'`).
+      for (const animation of document.getAnimations()) {
+        try {
+          animation.finish();
+        } catch {
+          /* infinite: not finishable, and not part of the fold's layout */
+        }
+      }
       const main = document.querySelector('main');
-      const door = document.querySelector('.timeline-more');
-      if (main && door) main.scrollTop = door.getBoundingClientRect().top - 120;
+      const door = () => document.querySelector('.timeline-more');
+      if (!main || !door()) return;
+      let previous = null;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const top = door().getBoundingClientRect().top;
+        if (previous !== null && Math.abs(top - previous) < 0.01) break;
+        previous = top;
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))
+        );
+      }
+      main.scrollTop = Math.round(door().getBoundingClientRect().top - 120);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     });
     const foldedFile = `activity-folded-${width}.png`;
     await page.screenshot({ path: path.join(OUT, foldedFile), animations: 'disabled', fullPage: false });
@@ -2159,21 +2353,28 @@ const consoleErrors = [];
 const captureFailures = [];
 
 let browser = null;
-let server = null;
 
 try {
   await rm(OUT, { recursive: true, force: true });
   await mkdir(OUT, { recursive: true });
   console.log(`screenshot: tag ${RAW_TAG} -> ${OUT}`);
+  console.log(
+    `screenshot: clock ${new Date(NOW).toISOString()}` +
+      (process.env.SHOT_NOW
+        ? ' (SHOT_NOW)'
+        : ' (wall clock; set SHOT_NOW to make two runs comparable)')
+  );
 
-  const started = await startServer();
-  server = started.server;
-  const origin = started.origin;
-  console.log(`screenshot: serving dist/index.html at ${origin}/`);
+  const origin = ORIGIN;
+  console.log(`screenshot: serving dist/index.html at ${origin}/ (routed, no listener)`);
 
   try {
     browser = await playwright.chromium.launch(
-      process.env.CONSOLE_BROWSER ? { executablePath: process.env.CONSOLE_BROWSER } : {}
+      {
+        ...(process.env.CONSOLE_BROWSER ? { executablePath: process.env.CONSOLE_BROWSER } : {}),
+        // The browser's own language agrees with the context's locale: neither is the host's.
+        args: [`--lang=${LOCALE}`]
+      }
     );
   } catch (error) {
     throw new Error(
@@ -2183,12 +2384,9 @@ try {
   }
 
   for (const pass of PASSES) {
-    const context = await browser.newContext({
-      viewport: pass.viewport,
-      colorScheme: pass.colorScheme,
-      deviceScaleFactor: 1
-    });
+    const context = await browser.newContext(contextOptions(pass));
     const page = await context.newPage();
+    await installDeterminism(page);
     const state = newState(pass);
     await installPage(page, state, origin);
 
@@ -2245,7 +2443,6 @@ try {
   }
 } finally {
   await browser?.close().catch(() => {});
-  await stopServer(server);
 }
 
 const files = await readdir(OUT).catch(() => []);
