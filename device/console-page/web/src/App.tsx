@@ -1208,7 +1208,9 @@ export function App() {
     navigationReturnFocus.current = next === page ? navigationTrigger.current : null;
     setNavigationOpen(false);
     setPage(next);
-    if (next === "device" && page !== "device") setTab("terminal");
+    // The Device tab is the operator's last one, not a reset to Terminal: leaving the workspace
+    // and coming back shows what they were looking at. The first entry is Terminal because that
+    // is the tab state's initial value (and the writer's for a bare `#device`).
     setOpenTool(null);
   };
 

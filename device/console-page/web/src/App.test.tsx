@@ -3115,6 +3115,23 @@ describe("App", () => {
     }
   });
 
+  it("returns to the Device tab you left, and lands on Terminal the first time", async () => {
+    // I4a: leaving Device for a global destination and coming back used to force Terminal,
+    // throwing away the tab the operator was in the middle of. The tab's own state is the
+    // memory; the first entry is Terminal because that is its initial value.
+    await bootAndSignIn();
+    selectDevice("workshop");
+    fireEvent.click(railMachine());
+    const sections = () => within(screen.getByRole("navigation", { name: "Machine sections" }));
+    expect(sections().getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(sections().getByRole("button", { name: "Files" }));
+    expect(sections().getByRole("button", { name: "Files" })).toHaveAttribute("aria-current", "page");
+    const rail = () => within(screen.getByRole("navigation", { name: "Destinations" }));
+    fireEvent.click(rail().getByRole("button", { name: "Overview" }));
+    fireEvent.click(railMachine());
+    expect(sections().getByRole("button", { name: "Files" })).toHaveAttribute("aria-current", "page");
+  });
+
   it("shows the machine's version once per surface: the header chip, and not the page again", async () => {
     await bootAndSignIn();
     selectDevice("workshop");
