@@ -14,7 +14,9 @@ use super::{service_names, NodeError, NodeId};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NodePanel {
     /// The loopback port the panel is served on (the device's configured port).
-    port: u16,
+    // pub(super): the node tests construct a panel directly; the local_origin
+    // accessor remains the view outside the node module tree.
+    pub(super) port: u16,
 }
 
 impl NodePanel {

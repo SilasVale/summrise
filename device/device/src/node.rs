@@ -8,25 +8,25 @@
 //!
 //! The panel is an address, not a service: [`NodePanel::uri`] derives `panel://<node id>` at the
 //! door, and the device never registers it. The one registered member stays
-//! [`ServiceRegistration`] v1, built here so the node module is its single source.
+//! `ServiceRegistration` v1, built here so the node module is its single source.
 
 // P2-2's console identity check is the view's first runtime reader; the rest of the view is
 // exercised by this module's tests, so it is not dead - only not yet wired.
 #![allow(dead_code)]
 
-use std::fmt;
-use std::path::PathBuf;
+#[cfg(test)]
+use summrise_protocol::ServiceName;
 
-use summrise_protocol::{ServiceName, ServiceRegistration};
-
+#[cfg(test)]
 use crate::config::Config;
-use crate::identity;
 
 mod registration;
 pub(crate) use self::registration::{registration, service_names};
 
 mod panel;
-pub(crate) use self::panel::{Node, NodePanel};
+pub(crate) use self::panel::Node;
+#[allow(unused_imports)] // NodePanel is named by the module doc and the node tests only
+pub(crate) use self::panel::NodePanel;
 
 mod id;
 pub(crate) use self::id::{NodeId, NodeIdError};

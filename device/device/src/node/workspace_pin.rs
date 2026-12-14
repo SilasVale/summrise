@@ -20,9 +20,11 @@ use std::fmt;
 /// enrollment credential and forgets it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkspacePin {
-    workspace: String,
-    grant_epoch: u64,
-    confirmed_at_ms: Option<u64>,
+    // pub(super): the sibling epoch cluster mutates the pin it raises/confirms;
+    // outside the node module tree the accessors above are the only view.
+    pub(super) workspace: String,
+    pub(super) grant_epoch: u64,
+    pub(super) confirmed_at_ms: Option<u64>,
 }
 
 /// Why a fact could not be reconciled with the pinned workspace and epoch.
