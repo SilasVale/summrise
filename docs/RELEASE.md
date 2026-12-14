@@ -1119,17 +1119,17 @@ two failures and exited 1. That was a real state for a day.
 
 ## The page itself
 
-The operator page is React 19 in `device/console/web`: Vite builds one `dist/index.html` and
+The operator page is React 19 in `device/console-page/web`: Vite builds one `dist/index.html` and
 `summrise-console` embeds it with `include_str!`. There is no Node at runtime. To look at the
 destinations without a live console:
 
 ```bash
-node device/console/web/scripts/screenshot.mjs <tag>
+node device/console-page/web/scripts/screenshot.mjs <tag>
 ```
 
 `GET /next` is a 303 shim for login-code redemption (`?code=…`); it renders nothing. The maud pages,
 assets and tests behind it were deleted on 2026-11-04, and the screenshots of the operator's pages
-come from the React page's own harness (`device/console/web/scripts/screenshot.mjs`).
+come from the React page's own harness (`device/console-page/web/scripts/screenshot.mjs`).
 
 ## Rolling back
 

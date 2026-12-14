@@ -1,7 +1,7 @@
 <h1 align="center">Summrise</h1>
 
 <p align="center">
-  <img src="device/console/web/src/logo.svg" width="88" height="88" alt="Summrise"><br>
+  <img src="device/console-page/web/src/logo.svg" width="88" height="88" alt="Summrise"><br>
   <strong>The capability hub for AI on a real machine.</strong><br>
   One MCP endpoint with hands that work on install, plugins when one is missing, and a console that shows every call and lets its owner take the keyboard back.
 </p>

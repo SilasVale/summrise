@@ -19,13 +19,13 @@ Linux `cargo test` proves the portable half. `--windows` compiles the Windows-on
 it proves they build, not that they pass. `ci.yml` also carries a provisional `device-macos` job
 (`continue-on-error: true`): it reports macOS smoke evidence without blocking a merge.
 
-The console page is **React 19** (`device/console/web`). Vite builds it into one self-contained HTML
+The console page is **React 19** (`device/console-page/web`). Vite builds it into one self-contained HTML
 file, `summrise-console` embeds that file with `include_str!`, and `/` serves it. `GET /next` is a
 303 shim that redeems a login code (`?code=…`, printed by `--login-link`) and hands the browser to the
 React page; the maud pages behind it were deleted on 2026-11-04. There is no Node at runtime.
 
 ```bash
-cd device/console/web
+cd device/console-page/web
 npm ci && npm run typecheck && npm test && npm run build
 cd ../../..
 scripts/build-web.sh --check     # fail when the committed dist is stale
