@@ -8,7 +8,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map, Value};
 use summrise_core::grant::CLOCK_SKEW_MS;
 use summrise_core::{
-    authorize, registry, ApprovalState, Ctx, Decision, RowKind, Subject, ToolCall, TxnId,
+    authorize, registry, ApprovalState, Ctx, Decision, Holder, RowKind, Subject, ToolCall, TxnId,
     TxnPolicy, WORKING_TXN_ARG,
 };
 
@@ -17,10 +17,11 @@ use super::audit_summary::EndLineFacts;
 use super::record_authorize_call;
 use super::{
     alias_target, close_browser_session_on_end, end_line_facts, row_kind_name, summarize_args,
-    token_id_of, Arrival, CallFailure, Caller, DeviceServer, ToolError,
+    token_id_of, Arrival, CallFailure, Caller, DeviceServer, ToolError, TxnResolution,
 };
 
 /// The per-call fields every audit row repeats.
+#[derive(Clone, Copy)]
 struct CallAudit<'a> {
     id: u64,
     name: &'a str,
@@ -30,6 +31,12 @@ struct CallAudit<'a> {
     args_summary: Option<&'a str>,
     trace: &'a str,
 }
+
+/// A gate's refusal answer: the tool answer and the audit sequence it was written at.
+///
+/// Boxed because [`CallToolResult`] is large: a gate returns this as its error variant, and an
+/// unboxed pair puts that size on every success path's frame too (`clippy::result_large_err`).
+type GateAnswer = (Result<CallToolResult, CallFailure>, Option<u64>);
 
 impl DeviceServer {
     pub(super) async fn execute_call(
@@ -80,25 +87,12 @@ impl DeviceServer {
         // call the grant denies, a call the gate refuses and a call that never reaches a capability
         // all carry the same transaction on their audit row and count as a refusal of it. A lookup
         // refuses nothing yet; the policy gate below decides.
-        let resolution = match self.resolve_txn(name, &arguments, &holder) {
-            Ok(resolution) => resolution,
-            Err((kind, message)) => {
-                let _started = self.publish_call_event(
-                    "call.started",
-                    &trace,
-                    subject.clone(),
-                    json!({
-                        "tool": name,
-                        "door": arrival.as_str(),
-                        "txn": Value::Null,
-                        "row_kind": row_kind_name(RowKind::of_row(name, action.as_deref(), "call.started")),
-                    }),
-                );
-                let seq = self
-                    .deny(&call_audit, "deny", kind, None, None, subject)
-                    .await;
-                return (Err(CallFailure::Refused(message)), seq);
-            }
+        let (resolution, subject) = match self
+            .resolve_gate(&call_audit, &arguments, &holder, action.as_deref(), subject)
+            .await
+        {
+            Ok(gated) => gated,
+            Err(answer) => return *answer,
         };
         // §4.2: every call is a pair, and the started half is written before anything can have a
         // side effect. A crash between the halves leaves a started event with no outcome, which is
@@ -179,21 +173,12 @@ impl DeviceServer {
         // The policy gate: a Required tool needs a working transaction of the right scope. The
         // refusal carries the resolved candidate and counts against it, exactly like an
         // authorization denial, so a call refused for its transaction is still in the receipt.
-        let admitted = match self.admit_txn(name, &resolution, &holder) {
-            Ok(admitted) => admitted,
-            Err((kind, message)) => {
-                let seq = self
-                    .deny(
-                        &call_audit,
-                        "deny",
-                        kind,
-                        resolution.counted.as_ref(),
-                        resolution.carried.as_ref(),
-                        subject,
-                    )
-                    .await;
-                return (Err(CallFailure::Refused(message)), seq);
-            }
+        let (admitted, subject) = match self
+            .admit_gate(&call_audit, &resolution, &holder, subject)
+            .await
+        {
+            Ok(gated) => gated,
+            Err(answer) => return *answer,
         };
         // The gate's argument is not the tool's: the capability's parser never sees it. Required
         // calls carry it for the gate; exempt journal reads also strip an old console's stray tag.
@@ -262,17 +247,116 @@ impl DeviceServer {
             .as_ref()
             .and_then(|id| self.txns.get(id))
             .and_then(|txn| txn.work_session().map(|id| id.as_str().to_owned()));
-        match self
+        let result = self
             .invoke(name, arguments, &holder, session.clone(), work_session)
-            .await
-        {
+            .await;
+        self.finish_invocation(
+            &call_audit,
+            result,
+            session.as_deref(),
+            &resolution,
+            &admitted,
+            action.as_deref(),
+            purpose.as_deref(),
+            subject,
+        )
+        .await
+    }
+
+    /// Resolve the call's transaction, or refuse the call when the lookup itself fails: the
+    /// started half and the denial pair are written here, and the refusal is the answer.
+    async fn resolve_gate(
+        &self,
+        audit: &CallAudit<'_>,
+        arguments: &Map<String, Value>,
+        holder: &Holder,
+        action: Option<&str>,
+        subject: Option<Value>,
+    ) -> Result<(TxnResolution, Option<Value>), Box<GateAnswer>> {
+        let CallAudit {
+            name,
+            arrival,
+            trace,
+            ..
+        } = *audit;
+        match self.resolve_txn(name, arguments, holder) {
+            Ok(resolution) => Ok((resolution, subject)),
+            Err((kind, message)) => {
+                let _started = self.publish_call_event(
+                    "call.started",
+                    trace,
+                    subject.clone(),
+                    json!({
+                        "tool": name,
+                        "door": arrival.as_str(),
+                        "txn": Value::Null,
+                        "row_kind": row_kind_name(RowKind::of_row(name, action, "call.started")),
+                    }),
+                );
+                let seq = self.deny(audit, "deny", kind, None, None, subject).await;
+                Err(Box::new((Err(CallFailure::Refused(message)), seq)))
+            }
+        }
+    }
+
+    /// Admit the resolved transaction candidate, or refuse the call when it is not a working
+    /// transaction of the right scope: the denial pair is written here, and the refusal is the answer.
+    async fn admit_gate(
+        &self,
+        audit: &CallAudit<'_>,
+        resolution: &TxnResolution,
+        holder: &Holder,
+        subject: Option<Value>,
+    ) -> Result<(Option<TxnId>, Option<Value>), Box<GateAnswer>> {
+        let CallAudit { name, .. } = *audit;
+        match self.admit_txn(name, resolution, holder) {
+            Ok(admitted) => Ok((admitted, subject)),
+            Err((kind, message)) => {
+                let seq = self
+                    .deny(
+                        audit,
+                        "deny",
+                        kind,
+                        resolution.counted.as_ref(),
+                        resolution.carried.as_ref(),
+                        subject,
+                    )
+                    .await;
+                Err(Box::new((Err(CallFailure::Refused(message)), seq)))
+            }
+        }
+    }
+
+    /// Write the outcome of the one capability call: its audit half, its journal row and answer.
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_invocation(
+        &self,
+        audit: &CallAudit<'_>,
+        result: Result<String, ToolError>,
+        session: Option<&str>,
+        resolution: &TxnResolution,
+        admitted: &Option<TxnId>,
+        action: Option<&str>,
+        purpose: Option<&str>,
+        subject: Option<Value>,
+    ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
+        let CallAudit {
+            id,
+            name,
+            arrival,
+            peer,
+            token_id,
+            trace,
+            ..
+        } = *audit;
+        match result {
             Ok(text) => {
                 let (facts, ended_txn) = self
                     .finish_call(
                         id,
                         name,
                         &text,
-                        session.as_deref(),
+                        session,
                         arrival,
                         peer,
                         token_id,
@@ -281,14 +365,14 @@ impl DeviceServer {
                     .await;
                 let payload = Self::finished_payload(
                     name,
-                    action.as_deref(),
+                    action,
                     arrival,
                     &facts,
                     ended_txn.as_ref(),
-                    purpose.as_deref(),
+                    purpose,
                     &text,
                 );
-                let seq = self.publish_call_event("call.finished", &trace, subject, payload);
+                let seq = self.publish_call_event("call.finished", trace, subject, payload);
                 (
                     Ok(CallToolResult::success(vec![ContentBlock::text(text)])),
                     seq,
@@ -311,15 +395,9 @@ impl DeviceServer {
                 .await;
                 let seq = self.publish_call_event(
                     "call.denied",
-                    &trace,
+                    trace,
                     subject,
-                    Self::denied_payload(
-                        name,
-                        action.as_deref(),
-                        arrival,
-                        kind,
-                        resolution.carried.as_ref(),
-                    ),
+                    Self::denied_payload(name, action, arrival, kind, resolution.carried.as_ref()),
                 );
                 let failure = match data {
                     Some(data) => CallFailure::RefusedNamed(message, data),
@@ -362,15 +440,9 @@ impl DeviceServer {
                 .await;
                 let seq = self.publish_call_event(
                     "call.denied",
-                    &trace,
+                    trace,
                     subject,
-                    Self::denied_payload(
-                        name,
-                        action.as_deref(),
-                        arrival,
-                        kind,
-                        resolution.carried.as_ref(),
-                    ),
+                    Self::denied_payload(name, action, arrival, kind, resolution.carried.as_ref()),
                 );
                 let failure = match data {
                     Some(data) => CallFailure::RefusedNamed(message, data),

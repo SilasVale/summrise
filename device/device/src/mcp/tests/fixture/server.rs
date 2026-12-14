@@ -1,4 +1,3 @@
-use super::client::*;
 use super::*;
 
 pub(crate) const TOKEN: [u8; 32] = [0x6b; 32];
@@ -66,7 +65,7 @@ pub(crate) async fn start_with_limits_and_shared(
         entry: crate::entry::EntryConfig::default(),
     };
     let store = Store::new(&config.install, &config.data, config.release());
-    let (app, browser) = crate::http::router_with_limits(&config, store, limits);
+    let (app, browser) = crate::http::router::router_with_limits(&config, store, limits);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a loopback listener");

@@ -6,7 +6,11 @@ use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
 use super::*;
+use crate::cert;
 use crate::frame::{self, Frame, Kind};
+use crate::hello::BINDING_BYTES;
+use crate::keys::PUBLIC_KEY_BYTES;
+use rustls::pki_types::CertificateDer;
 
 fn loopback() -> SocketAddr {
     "127.0.0.1:0".parse().expect("a loopback address")
