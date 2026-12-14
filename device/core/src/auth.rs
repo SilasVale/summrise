@@ -17,7 +17,7 @@ mod decision;
 pub use self::decision::{Decision, DenyReason};
 
 mod types;
-pub use self::types::{ApprovalState, Ctx, Grant, Subject, ToolCall, Transport};
+pub use self::types::{permits, ApprovalState, Ctx, Grant, Subject, ToolCall, Transport};
 
 #[cfg(test)]
 mod tests;
