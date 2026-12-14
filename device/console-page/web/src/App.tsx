@@ -1847,7 +1847,6 @@ export function App() {
         {(page === "home" || page === "machines") && (
           <HomePage
             view={page === "machines" ? "machines" : "overview"}
-            device={chosen}
             devices={devices}
             fleetRead={fleetRead}
             onRetryFleet={() => void load().catch(() => {})}
@@ -1911,14 +1910,6 @@ export function App() {
             onDismissCode={() => setCode(null)}
             onNotice={setNotice}
             onConnect={() => setConnect({ section: "endpoint", device: chosen })}
-            onDevice={() => {
-              setPage("device");
-              setTab("overview");
-            }}
-            onTools={() => {
-              setPage("device");
-              setTab("tools");
-            }}
           />
         )}
 
