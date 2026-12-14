@@ -429,6 +429,45 @@ mod tests {
     }
 
     #[test]
+    fn sentence_names_kind_lowercases_like_js_on_non_ascii() {
+        // The expected values are the JS oracle's
+        // (`sentence.toLowerCase().includes(kind.toLowerCase())`), recorded and
+        // dual-run by `sentenceNamesWasm.test.ts`; both sides run this same table.
+        // Rust lowercases chars and JS UTF-16 code units, so the entries that could
+        // part ways are the ones with context-sensitive or multi-char mappings:
+        // Greek final sigma (JS applies the Final_Sigma context), İ, ẞ, ǅ, Deseret,
+        // the Kelvin sign, Cherokee and the combining diaeresis.
+        let cases: &[(&str, &str, bool)] = &[
+            ("SESSION.IDLE on 工坊", "session", true),
+            ("Session.Idle on 工坊", "SESSION", true),
+            ("terminal 2 opened on 工坊", "session", false),
+            ("ας έγινε η σύνδεση", "Σ", true),
+            ("ΑΣ", "ς", true),
+            ("ΑΣ Α", "Σ", false),
+            ("ΣΣ", "σς", true),
+            ("İstanbul", "i̇", true),
+            ("istanbul", "İ", false),
+            ("ẞ ready", "ß", true),
+            ("ǅungla", "ǆ", true),
+            ("𐐀 DESERET", "𐐨", true),
+            ("KELVIN K", "k", true),
+            ("ᏣᎳᎩ", "ꮳ", true),
+            ("ΐ", "ΐ", true),
+            ("straße", "STRASSE", false),
+            ("日本語の文", "日本", true),
+            ("", "", true),
+            ("anything", "", true),
+        ];
+        for &(sentence, kind, expected) in cases {
+            assert_eq!(
+                sentence_names_kind(sentence, kind),
+                expected,
+                "{sentence:?} / {kind:?}"
+            );
+        }
+    }
+
+    #[test]
     fn machine_label_prefers_the_name_and_falls_back_to_the_short_id() {
         assert_eq!(
             machine_label_json(r#"{"id":"0123456789abcdef0123","name":"Alpha"}"#),
