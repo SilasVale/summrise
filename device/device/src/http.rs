@@ -54,6 +54,7 @@ mod ops;
 mod ops_api;
 mod ops_stream;
 mod page_api;
+mod panel_activity;
 mod panel_audit;
 mod panel_aux;
 mod panel_bootstrap;
@@ -87,6 +88,7 @@ use ops_stream::{
     device_console_page_enabled_for, ops_frames_enabled_for, ops_stream_from, OpsStreamMode,
 };
 use page_api::{authorize_page_api, page_api_binding, page_api_binding_body};
+use panel_activity::{activity_page, local_panel, panel_page, ActivityQuery};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
 use panel_bootstrap::{panel_bootstrap_redeem, panel_bootstrap_ticket};
@@ -229,123 +231,15 @@ fn uptime_secs(started_at: &str) -> Option<u64> {
     (now >= started).then(|| ((now - started) / 1000) as u64)
 }
 
-/// `GET /`: the device-local panel, with this boot's panel token in its meta tag.
-///
-/// Loopback-only by peer address, like `/api/panel`. The page now carries a credential, so a request
-/// that reached the listener through something else gets no page rather than the token.
-async fn local_panel(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-
-    // The same page `/panel` renders, from the same facts: the HTML file is gone, and there is one
-    // place a panel section is written.
-    Html(panel::page(&panel_facts(&app), None, &app.boot.to_string()).into_string()).into_response()
-}
-
 /// The header the panel's script sends the token in. A cross-site page cannot set a custom header
 /// without a CORS preflight, and this API never grants one.
 const PANEL_TOKEN_HEADER: &str = "x-summrise-panel";
-
-/// The rendered panel's query: the enrollment form's redirect says whether it worked.
-#[derive(Deserialize)]
-struct PanelQuery {
-    enrolled: Option<String>,
-    error: Option<String>,
-    session: Option<String>,
-    /// The first-class view selected by the flat sidebar. Everything else keeps working without it.
-    view: Option<String>,
-}
-
-/// `GET /panel`: the panel rendered from [`panel::PanelFacts`] instead of `panel.html`.
-///
-/// The gate is the same one `GET /` uses — a loopback peer, refused with `loopback_only` — because
-/// the page carries this boot's token. A failed enrollment comes back here as `?error=<code>` and a
-/// successful one as `?enrolled=1`, so the page is always one server-rendered read.
-async fn panel_page(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Query(query): Query<PanelQuery>,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-
-    let facts = panel_facts(&app);
-    let source_boot = app.boot.to_string();
-    let view = query.view.as_deref();
-    let markup = if let Some(error) = query.error {
-        panel::enroll_result_with_view(
-            &facts,
-            panel::EnrollOutcome::Failed(error),
-            query.session.as_deref(),
-            view,
-            &source_boot,
-        )
-    } else if query.enrolled.as_deref() == Some("1") {
-        panel::enroll_result_with_view(
-            &facts,
-            panel::EnrollOutcome::Enrolled,
-            query.session.as_deref(),
-            view,
-            &source_boot,
-        )
-    } else {
-        panel::page_with_view(&facts, query.session.as_deref(), view, &source_boot)
-    };
-
-    Html(markup.into_string()).into_response()
-}
 
 /// The AI workspace's optional Session selection and bounded event page.
 #[derive(Deserialize)]
 struct WorkspaceQuery {
     session: Option<String>,
     limit: Option<u64>,
-}
-
-/// The transcript's query string: the stream's cursor and page size, and the session the document
-/// is about. An unknown `txn` parameter is ignored here; transaction expansion is owned by the
-/// ledger renderer, not by these two read handlers.
-#[derive(Deserialize)]
-struct ActivityQuery {
-    /// The cursor a poll asks after, `boot.seq`, as the row contract spells it.
-    after: Option<String>,
-    /// The new-begin page size, clamped to `1..=200`. Late-end updates are outside it.
-    limit: Option<u64>,
-    /// The session the page is the document of. The selection rule accepts it only when
-    /// the record knows it; an id the record does not know names nothing and is said as missing.
-    session: Option<String>,
-}
-
-/// `GET /activity`: the panel's Activity preset, not a second legacy document.
-///
-/// Loopback-only by peer address, like the panel: the page carries this boot's panel token, so a
-/// request that arrived through something else gets no page and no token. The token is in the page's
-/// meta tag only; the view reads it from there. Old bookmarks keep working: a Session named in the
-/// query is still honoured as the feed's filter, while the route itself paints the all-cards preset.
-/// `/api/activity` is untouched — it still serves the legacy stream contract.
-async fn activity_page(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Query(query): Query<ActivityQuery>,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-
-    let facts = panel_facts(&app);
-    let source_boot = app.boot.to_string();
-    let markup = panel::page_with_view(
-        &facts,
-        query.session.as_deref(),
-        Some("activity"),
-        &source_boot,
-    );
-    Html(markup.into_string()).into_response()
 }
 
 /// The transcript's facts: the panel's bounded audit tail, read once per request, plus this boot's
