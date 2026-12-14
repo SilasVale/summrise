@@ -1,0 +1,386 @@
+use super::*;
+
+/// The design's example document (§4.2) with its placeholders filled in.
+///
+/// Kept as the literal wire document rather than as constructed values: this is the fixture that
+/// proves the schema in the design and the schema in the Rust types are the same schema.
+const EXAMPLE: &str = r#"{
+      "schema": 1,
+      "install": { "dir": "D:\\Summrise", "version": "2.0.3", "channel": "stable" },
+      "baseline": { "version": "2.0.3", "sha256": "b1946ac92492d2347c6235b4d2611184", "exe": "D:\\Summrise\\baseline\\current\\summrise-device.exe" },
+      "service": { "state": "running", "pid": 1234, "startedAt": "2026-10-20T12:00:00Z" },
+      "lastVerdict": { "ts": "2026-10-20T12:00:00Z", "outcome": "ok", "detail": "started" },
+      "sessions": [ { "id": "session-1", "kind": "pty", "state": "attached" } ],
+      "update": { "phase": "idle", "to": null, "outcome": null, "lastResultAtMs": null }
+}"#;
+
+#[test]
+fn the_designs_example_document_round_trips() {
+    let state = State::parse(EXAMPLE).expect("the design's example is a valid document");
+
+    assert_eq!(state.schema, SCHEMA_VERSION);
+    assert_eq!(state.install.dir, r"D:\Summrise");
+    assert_eq!(state.install.version, "2.0.3");
+    assert_eq!(state.install.channel, "stable");
+    assert_eq!(state.baseline.version, "2.0.3");
+    assert_eq!(
+        state.baseline.exe,
+        r"D:\Summrise\baseline\current\summrise-device.exe"
+    );
+    assert_eq!(state.service.state, ServiceState::Running);
+    assert_eq!(state.service.pid, 1234);
+    assert_eq!(state.service.started_at, "2026-10-20T12:00:00Z");
+    assert_eq!(state.last_verdict.outcome, VerdictOutcome::Ok);
+    assert_eq!(state.sessions.len(), 1);
+    assert_eq!(state.sessions[0].id, "session-1");
+    assert_eq!(state.sessions[0].kind, SessionKind::Pty);
+    assert_eq!(state.sessions[0].state, SessionState::Attached);
+    assert_eq!(state.update.phase, UpdatePhase::Idle);
+    assert_eq!(state.update.to, None);
+    assert_eq!(state.update.outcome, None);
+    assert_eq!(state.update.last_result_at_ms, None);
+
+    let written = state.to_json();
+    let reread = State::parse(&written).expect("what to_json writes parses");
+    assert_eq!(reread, state);
+}
+
+/// A document written before the update outcome fields existed is still a document: they are
+/// optional and default, not a schema change that turns an upgrade into an error.
+#[test]
+fn a_document_without_the_optional_update_fields_still_parses() {
+    let document = EXAMPLE.replace(r#", "outcome": null, "lastResultAtMs": null"#, "");
+    let state = State::parse(&document).expect("the optional update fields default");
+    assert_eq!(state.update.outcome, None);
+    assert_eq!(state.update.last_result_at_ms, None);
+}
+
+/// The wake record is one field: when the last check started and what asked for it. A document
+/// written before it existed reads as "never checked", and the pair round-trips in camelCase.
+#[test]
+fn the_last_update_check_defaults_and_round_trips() {
+    let mut state = State::parse(EXAMPLE).expect("the design's example is a valid document");
+    assert_eq!(state.update.last_check, None);
+
+    state.update.last_check = Some(UpdateCheck {
+        at_ms: 1_762_364_400_000,
+        trigger: UpdateCheckTrigger::Channel,
+    });
+    let document = state.to_json();
+    let value: serde_json::Value = serde_json::from_str(&document).expect("state is JSON");
+    assert_eq!(value["update"]["lastCheck"]["atMs"], 1_762_364_400_000u64);
+    assert_eq!(value["update"]["lastCheck"]["trigger"], "channel");
+    assert_eq!(
+        State::parse(&document).expect("what to_json writes parses"),
+        state
+    );
+}
+
+/// I3: the repair-log offset is a fact in the one document, so it has one writer and survives a
+/// restart. A document written before the field existed reads as "nothing consumed yet" rather
+/// than becoming a schema error (`#[serde(default)]`), and the value round-trips.
+#[test]
+fn the_repair_offset_defaults_for_an_older_document_and_round_trips() {
+    let state = State::parse(EXAMPLE).expect("the design's example is a valid document");
+    assert_eq!(
+        state.repair_offset, 0,
+        "an older document has consumed no repair log"
+    );
+
+    let mut consumed = state.clone();
+    consumed.repair_offset = 4_096;
+    let written = consumed.to_json();
+    let document: serde_json::Value = serde_json::from_str(&written).expect("to_json writes JSON");
+    assert_eq!(
+        document["repairOffset"], 4_096,
+        "the offset is a camelCase document field"
+    );
+    let reread = State::parse(&written).expect("the offset round-trips");
+    assert_eq!(reread.repair_offset, 4_096);
+}
+
+/// A rollback is remembered by artifact, not by version: the digest is the key, the version is
+/// what the operator reads, and the time is when the supervisor answered. The list is part of
+/// the one document and defaults for a document written before it existed.
+#[test]
+fn the_rolled_back_list_defaults_for_an_older_document_and_round_trips() {
+    let state = State::parse(EXAMPLE).expect("the design's example is a valid document");
+    assert!(
+        state.rolled_back.is_empty(),
+        "an older document remembers no rollback"
+    );
+
+    let mut state = state;
+    state.record_rolled_back(RolledBackArtifact {
+        sha256: "aa".repeat(32),
+        version: "2.0.3".to_owned(),
+        at_ms: 1_700_000_000_000,
+    });
+    let written = state.to_json();
+    let document: serde_json::Value = serde_json::from_str(&written).expect("to_json writes JSON");
+    assert_eq!(
+        document["rolledBack"][0]["sha256"],
+        serde_json::json!("aa".repeat(32)),
+        "the digest is a camelCase document field"
+    );
+    assert_eq!(document["rolledBack"][0]["version"], "2.0.3");
+    assert_eq!(document["rolledBack"][0]["atMs"], 1_700_000_000_000u64);
+    let reread = State::parse(&written).expect("the rolled-back list round-trips");
+    assert_eq!(reread, state);
+}
+
+/// The same artifact can roll back twice (an operator retried it); the document must remember it
+/// once, by digest. Hex case is not a second artifact.
+#[test]
+fn a_duplicate_sha_is_recorded_once() {
+    let mut state = State::parse(EXAMPLE).expect("the design's example is a valid document");
+    let first = RolledBackArtifact {
+        sha256: "AB".repeat(32),
+        version: "2.0.3".to_owned(),
+        at_ms: 1_000,
+    };
+
+    state.record_rolled_back(first.clone());
+    state.record_rolled_back(RolledBackArtifact {
+        sha256: "ab".repeat(32),
+        version: "2.0.4".to_owned(),
+        at_ms: 2_000,
+    });
+
+    assert_eq!(state.rolled_back.len(), 1, "one digest is one artifact");
+    assert_eq!(
+        state.rolled_back[0], first,
+        "the first record keeps its version and time"
+    );
+}
+
+/// Sixteen is the cap: an operator needs recent failures, not an unbounded document. The oldest
+/// entry is evicted first, so the list is the newest sixteen in the order they were recorded.
+#[test]
+fn the_rolled_back_list_keeps_the_newest_sixteen() {
+    let mut state = State::parse(EXAMPLE).expect("the design's example is a valid document");
+
+    for index in 0..=MAX_ROLLED_BACK {
+        state.record_rolled_back(RolledBackArtifact {
+            sha256: format!("{index:064x}"),
+            version: format!("2.0.{index}"),
+            at_ms: index as u64,
+        });
+    }
+
+    assert_eq!(state.rolled_back.len(), MAX_ROLLED_BACK);
+    assert_eq!(
+        state.rolled_back[0].at_ms, 1,
+        "the oldest artifact is the one evicted"
+    );
+    assert_eq!(
+        state.rolled_back[MAX_ROLLED_BACK - 1].at_ms,
+        MAX_ROLLED_BACK as u64,
+        "the newest artifact is kept"
+    );
+}
+
+#[test]
+fn the_written_document_uses_the_designs_key_names() {
+    let state = State::parse(EXAMPLE).expect("the design's example is a valid document");
+    let document: serde_json::Value =
+        serde_json::from_str(&state.to_json()).expect("to_json writes JSON");
+    let object = document.as_object().expect("a state document is an object");
+
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "baseline",
+            "install",
+            "lastVerdict",
+            "repairOffset",
+            "rolledBack",
+            "schema",
+            "service",
+            "sessions",
+            "update"
+        ]
+    );
+    assert!(
+        !object.contains_key("last_verdict"),
+        "the document is camelCase on the wire"
+    );
+
+    let service = object["service"].as_object().expect("service is an object");
+    assert!(service.contains_key("startedAt"));
+    assert!(!service.contains_key("started_at"));
+
+    let update = object["update"].as_object().expect("update is an object");
+    assert_eq!(update.get("to"), Some(&serde_json::Value::Null));
+    assert!(update.contains_key("outcome"));
+    assert!(update.contains_key("lastResultAtMs"));
+}
+
+#[test]
+fn an_unknown_schema_version_is_rejected() {
+    assert_eq!(SCHEMA_VERSION, 1);
+
+    for version in ["0", "2", "99"] {
+        let document = EXAMPLE.replace("\"schema\": 1", &format!("\"schema\": {version}"));
+        assert!(
+            matches!(State::parse(&document), Err(StateError::UnsupportedSchema)),
+            "schema {version} must be rejected as unsupported"
+        );
+    }
+}
+
+#[test]
+fn a_missing_required_field_is_rejected() {
+    let base: serde_json::Value = serde_json::from_str(EXAMPLE).expect("the fixture is JSON");
+    let object = base.as_object().expect("the fixture is an object");
+
+    for field in [
+        "schema",
+        "install",
+        "baseline",
+        "service",
+        "lastVerdict",
+        "sessions",
+        "update",
+    ] {
+        let mut without = object.clone();
+        without.remove(field);
+        let document = serde_json::to_string(&without).expect("serializes");
+        assert!(
+            matches!(State::parse(&document), Err(StateError::Invalid(_))),
+            "a document without `{field}` must be rejected, not defaulted"
+        );
+    }
+
+    // Nested required fields are required too — `deny_unknown_fields` does not imply this, so the
+    // fixture proves it at the second level.
+    for (parent, field) in [
+        ("install", "version"),
+        ("baseline", "sha256"),
+        ("service", "pid"),
+        ("lastVerdict", "outcome"),
+        ("update", "phase"),
+    ] {
+        let mut without = base.clone();
+        without[parent]
+            .as_object_mut()
+            .expect("parent is an object")
+            .remove(field);
+        let document = serde_json::to_string(&without).expect("serializes");
+        assert!(
+            matches!(State::parse(&document), Err(StateError::Invalid(_))),
+            "a document without `{parent}.{field}` must be rejected"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_field_is_rejected() {
+    let document = EXAMPLE.replace("\"schema\": 1,", "\"schema\": 1, \"build\": \"abc\",");
+    assert!(
+        matches!(State::parse(&document), Err(StateError::Invalid(_))),
+        "an unknown top-level field must be rejected"
+    );
+
+    let document = EXAMPLE.replace("\"pid\": 1234,", "\"pid\": 1234, \"threads\": 8,");
+    assert!(
+        matches!(State::parse(&document), Err(StateError::Invalid(_))),
+        "an unknown nested field must be rejected"
+    );
+}
+
+#[test]
+fn every_enum_writes_its_wire_name() {
+    let cases = [
+        (serde_json::to_string(&UpdatePhase::Idle), "\"idle\""),
+        (
+            serde_json::to_string(&UpdatePhase::Downloading),
+            "\"downloading\"",
+        ),
+        (serde_json::to_string(&UpdatePhase::Staged), "\"staged\""),
+        (
+            serde_json::to_string(&UpdatePhase::Applying),
+            "\"applying\"",
+        ),
+        (serde_json::to_string(&VerdictOutcome::Ok), "\"ok\""),
+        (
+            serde_json::to_string(&VerdictOutcome::Repaired),
+            "\"repaired\"",
+        ),
+        (
+            serde_json::to_string(&VerdictOutcome::NeedsAttention),
+            "\"needs_attention\"",
+        ),
+        (serde_json::to_string(&SessionKind::Pty), "\"pty\""),
+        (serde_json::to_string(&SessionKind::Ssh), "\"ssh\""),
+        (serde_json::to_string(&SessionKind::Serial), "\"serial\""),
+        (
+            serde_json::to_string(&SessionState::Creating),
+            "\"creating\"",
+        ),
+        (
+            serde_json::to_string(&SessionState::Attached),
+            "\"attached\"",
+        ),
+        (
+            serde_json::to_string(&SessionState::Detached),
+            "\"detached\"",
+        ),
+        (serde_json::to_string(&SessionState::Reaped), "\"reaped\""),
+        (serde_json::to_string(&SessionState::Closed), "\"closed\""),
+        (
+            serde_json::to_string(&ServiceState::Starting),
+            "\"starting\"",
+        ),
+        (serde_json::to_string(&ServiceState::Running), "\"running\""),
+        (
+            serde_json::to_string(&ServiceState::Stopping),
+            "\"stopping\"",
+        ),
+        (serde_json::to_string(&ServiceState::Stopped), "\"stopped\""),
+        (
+            serde_json::to_string(&UpdateOutcome::Applied),
+            "\"applied\"",
+        ),
+        (
+            serde_json::to_string(&UpdateOutcome::RolledBack),
+            "\"rolled_back\"",
+        ),
+        (
+            serde_json::to_string(&UpdateOutcome::Refused),
+            "\"refused\"",
+        ),
+    ];
+
+    for (actual, expected) in cases {
+        assert_eq!(actual.expect("an enum variant serializes"), expected);
+    }
+}
+
+#[test]
+fn session_kind_and_state_are_lower_case_on_the_wire() {
+    let row = SessionRow {
+        id: "session-1".to_owned(),
+        kind: SessionKind::Pty,
+        state: SessionState::Attached,
+    };
+    let json = serde_json::to_string(&row).expect("a session row serializes");
+
+    assert!(
+        json.contains("\"kind\":\"pty\""),
+        "kind is lower-case: {json}"
+    );
+    assert!(
+        json.contains("\"state\":\"attached\""),
+        "state is lower-case: {json}"
+    );
+
+    // The closed wire vocabulary is enforced in both directions.
+    let document = EXAMPLE.replace("\"kind\": \"pty\"", "\"kind\": \"Pty\"");
+    assert!(
+        matches!(State::parse(&document), Err(StateError::Invalid(_))),
+        "a capitalised kind is not a wire value"
+    );
+}
