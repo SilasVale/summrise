@@ -270,7 +270,7 @@ export function FilesPage({
       } else {
         setOpen(null);
         setFileError({
-          text: `The file ${displayFile(path)} could not be opened. Try again, or open it as base64 if it is not text.`,
+          text: `The file ${displayFile(path)} could not be opened. Try again.`,
           detail: sentence
         });
       }
