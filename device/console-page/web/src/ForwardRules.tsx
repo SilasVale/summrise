@@ -12,6 +12,7 @@ import { spanText } from "./age";
 import { useLiveTools } from "./useLiveTools";
 import { useRequestGate } from "./requests";
 import type { Grant } from "./terminal";
+import { EmptyState } from "./ui/EmptyState";
 
 /**
  * The machine's forward rules: what is listening, what it carries, and the two acts that change it.
@@ -182,13 +183,8 @@ export function ForwardRules({
         // Measured 2026-11-11 by the card-level pass: this `.empty-state` sits inside `.system-section` and measured
         // **1.000** — a card painted the card's own colour, 962x147 of hairline around nothing. The atom records two
         // shapes; a block inside a card takes the one with no surface of its own.
-        <section className="empty-state in-card">
-          <h3>Older build</h3>
-          <p className="hint">
-            This machine does not advertise the forward tools yet. It needs a newer Summrise to
-            carry rules. Forward support is not enabled on this build.
-          </p>
-        </section>
+        <EmptyState inCard title="Older build"
+          sentence="This machine does not advertise the forward tools yet. It needs a newer Summrise to carry rules. Forward support is not enabled on this build." />
       ) : offline ? (
         <p className="hint">
           The machine is offline; the rules it carries are read when it answers.
@@ -210,7 +206,7 @@ export function ForwardRules({
           ))}
         </div>
       ) : rows.length === 0 ? (
-        <section className="empty-state">
+        <EmptyState>
           <p className="hint">
             No forward rules configured. A rule takes a port on this machine and carries it through
             one SSH connection to a host that opens nothing of its own.
@@ -224,7 +220,7 @@ export function ForwardRules({
             A rule is written on the machine itself — <code>forwards.json</code> in its data
             directory — and appears here once the machine carries it.
           </p>
-        </section>
+        </EmptyState>
       ) : (
         <div className="forward-list">
           {rows.map((rule) => {

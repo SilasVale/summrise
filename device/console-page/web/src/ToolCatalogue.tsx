@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { filterTools, groupByCapability } from "./capabilities";
 import { ToolSheet } from "./ToolSheet";
 import { toolsReadState } from "./toolsRead";
+import { EmptyState } from "./ui/EmptyState";
 import type { LiveToolsState } from "./useLiveTools";
 
 /**
@@ -87,9 +88,7 @@ export function ToolCatalogue({
         // **NO RETRY AN OFFLINE MACHINE CANNOT USE (audit-43 F9).** The shell above already says
         // the machine is away and dates it; a press here could not read anything until it returns,
         // and the next read after it does is the page's own mount or the operator's next visit.
-        <section className="empty-state">
-          <p className="hint">The console has no tool list from this machine yet.</p>
-        </section>
+        <EmptyState sentence="The console has no tool list from this machine yet." />
       ) : read === "failed" ? (
         <div className="notice" role="status" title={live.error ?? undefined}>
           {/* The envelope's raw sentence is evidence, not the page's sentence: it stays the

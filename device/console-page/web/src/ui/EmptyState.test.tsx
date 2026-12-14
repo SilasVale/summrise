@@ -25,4 +25,36 @@ describe("EmptyState", () => {
       '<section class="empty-state"><span aria-hidden="true">▤</span><h3>No records</h3><p class="hint">Nothing is recorded yet.</p></section>'
     );
   });
+
+  it("draws the in-card shape with no surface of its own", () => {
+    const { container } = render(<EmptyState inCard title="Older build"
+      sentence="This machine does not advertise the forward tools yet." />);
+    expect(container.innerHTML).toBe(
+      '<section class="empty-state in-card"><h3>Older build</h3><p class="hint">This machine does not advertise the forward tools yet.</p></section>'
+    );
+  });
+
+  it("draws a div-shaped block with its extra classes, body children and action group", () => {
+    const { container } = render(
+      <EmptyState as="div" className="timeline-empty timeline-empty-filtered" icon={<svg aria-hidden="true" />}
+        action={<div className="timeline-empty-actions"><button type="button">Clear search</button></div>}>
+        <p className="hint" role="status">No activity matches the search.</p>
+      </EmptyState>
+    );
+    expect(container.innerHTML).toBe(
+      '<div class="empty-state timeline-empty timeline-empty-filtered"><svg aria-hidden="true"></svg><p class="hint" role="status">No activity matches the search.</p><div class="timeline-empty-actions"><button type="button">Clear search</button></div></div>'
+    );
+  });
+
+  it("draws more than one paragraph through children, after the sentence", () => {
+    const { container } = render(
+      <EmptyState>
+        <p className="hint">No forward rules configured.</p>
+        <p className="hint">A rule is written on the machine itself.</p>
+      </EmptyState>
+    );
+    expect(container.innerHTML).toBe(
+      '<section class="empty-state"><p class="hint">No forward rules configured.</p><p class="hint">A rule is written on the machine itself.</p></section>'
+    );
+  });
 });

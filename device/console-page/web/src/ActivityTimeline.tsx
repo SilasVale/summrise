@@ -26,6 +26,7 @@ import {
 import { journalRowSentence, useJournalRow } from "./useJournalRow";
 import { EvidenceInspector } from "./EvidenceInspector";
 import { SegmentedTabs, type Segment } from "./SegmentedTabs";
+import { EmptyState } from "./ui/EmptyState";
 import "./styles/activity.css";
 
 /** S5 §6.5's one 1.5px ink-line icon for an empty record. */
@@ -1355,8 +1356,30 @@ export function ActivityTimeline(props: {
         props.unread ? null : filtering ? (
           // A filter that hides every row is not "nothing happened": the page names what narrowed
           // the list and keeps the way back next to it.
-          <div className="empty-state timeline-empty timeline-empty-filtered">
-            <EmptyIcon />
+          <EmptyState
+            as="div"
+            className="timeline-empty timeline-empty-filtered"
+            icon={<EmptyIcon />}
+            action={
+              <div className="timeline-empty-actions">
+                {clientsOnly && (
+                  <button type="button" onClick={() => setClientsOnly(false)}>
+                    Show every caller
+                  </button>
+                )}
+                {needle !== "" && (
+                  <button type="button" onClick={() => setQuery("")}>
+                    Clear search
+                  </button>
+                )}
+                {device !== "" && (
+                  <button type="button" onClick={() => setDevice("")}>
+                    Clear machine filter
+                  </button>
+                )}
+              </div>
+            }
+          >
             <p className="hint" role="status">
               {status !== "all"
                 ? `No ${status === "failed" ? "failed" : "successful"} ${clientsOnly ? "client calls" : "activity"}${
@@ -1370,27 +1393,20 @@ export function ActivityTimeline(props: {
                   ? `No activity matches “${query.trim()}”${device !== "" ? ` on ${deviceLabel}` : ""}.`
                   : `No activity on ${deviceLabel}.`}
             </p>
-            <div className="timeline-empty-actions">
-              {clientsOnly && (
-                <button type="button" onClick={() => setClientsOnly(false)}>
-                  Show every caller
-                </button>
-              )}
-              {needle !== "" && (
-                <button type="button" onClick={() => setQuery("")}>
-                  Clear search
-                </button>
-              )}
-              {device !== "" && (
-                <button type="button" onClick={() => setDevice("")}>
-                  Clear machine filter
-                </button>
-              )}
-            </div>
-          </div>
+          </EmptyState>
         ) : (
-          <div className="empty-state timeline-empty">
-            <EmptyIcon />
+          <EmptyState
+            as="div"
+            className="timeline-empty"
+            icon={<EmptyIcon />}
+            action={
+              <div className="timeline-empty-actions">
+                <button type="button" onClick={() => props.onConnect?.()}>
+                  Connect a client
+                </button>
+              </div>
+            }
+          >
             {/*
              * S5 §6.5 — one icon, ONE sentence (at most two lines), one action. The old copy had
              * three explanatory paragraphs; the journal boundary is still stated in the footer,
@@ -1402,12 +1418,7 @@ export function ActivityTimeline(props: {
                   ? "No activity yet — direct calls live in each machine's own journal."
                   : "No activity yet — connect a client to route the first call here.")}
             </p>
-            <div className="timeline-empty-actions">
-              <button type="button" onClick={() => props.onConnect?.()}>
-                Connect a client
-              </button>
-            </div>
-          </div>
+          </EmptyState>
         )
       ) : (
         <div className="timeline">
