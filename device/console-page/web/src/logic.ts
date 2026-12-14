@@ -182,12 +182,59 @@ import init, {
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
-/** Decode the build-time base64 into the bytes wasm-bindgen instantiates from. */
-function bytes(base64: string): Uint8Array {
+/**
+ * Decode the build-time base64 into the gzip stream the page decompresses at startup.
+ *
+ * The `Uint8Array<ArrayBuffer>` spelling is what DecompressionStream's writer accepts; a plain
+ * `Uint8Array` may be backed by a shared buffer in the type system.
+ */
+function base64Bytes(base64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(base64);
   const out = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) out[index] = binary.charCodeAt(index);
   return out;
+}
+
+/**
+ * Decompress the inlined wasm with the browser's own gzip decoder.
+ *
+ * The page is one HTML file, so the module travels as text: build.sh inlines base64(gzip(wasm)).
+ * `DecompressionStream("gzip")` is the platform's inflate (Chromium 80+, WebView2, Firefox 113+,
+ * Safari 16.4+), which is why the page carries no JavaScript decoder of its own. The read side is
+ * also the error side: a corrupt stream rejects it, and the boot shell renders that rejection in
+ * its failure panel instead of leaving a blank page. A browser without the API gets a sentence
+ * naming it, through the same panel.
+ */
+async function gunzip(compressed: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error(
+      "this browser cannot decompress the console's wasm: DecompressionStream is not available",
+    );
+  }
+  const decompressor = new DecompressionStream("gzip");
+  const writer = decompressor.writable.getWriter();
+  // The read below observes the same error; this handler only keeps the write side from becoming
+  // an unhandled rejection of its own.
+  void writer
+    .write(compressed)
+    .then(() => writer.close())
+    .catch(() => {});
+  const reader = decompressor.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.length;
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
 }
 
 /**
@@ -199,9 +246,9 @@ function bytes(base64: string): Uint8Array {
  * draws a wasm-free boot shell, attaches a handler, and mounts the app only once it resolves.
  * Every function in this file needs the instance, so none may be called before `wasmReady` settles.
  */
-export const wasmReady: Promise<void> = init({
-  module_or_path: bytes(CONSOLE_LOGIC_WASM_BASE64),
-}).then(() => undefined);
+export const wasmReady: Promise<void> = gunzip(base64Bytes(CONSOLE_LOGIC_WASM_BASE64))
+  .then((bytes) => init({ module_or_path: bytes }))
+  .then(() => undefined);
 
 // The boot shell is the one place that displays a failed init. This no-op handler keeps an
 // environment that imports logic without awaiting it (a feature module, a unit test) from also

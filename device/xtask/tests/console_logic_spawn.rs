@@ -6,8 +6,30 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const PASS_LINE: &str =
-    "console-logic: ok \u{2014} source dd7df0c1c68d\u{2026}, wasm 4 B, inlined 4 B, glue patched\n";
+/// base64(gzip(bytes)): the fixture must carry the same shape build.sh inlines.
+fn gzip_base64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write as _;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(bytes).unwrap();
+    base64::engine::general_purpose::STANDARD.encode(encoder.finish().unwrap())
+}
+
+fn gzip_len(bytes: &[u8]) -> usize {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(gzip_base64(bytes))
+        .unwrap()
+        .len()
+}
+
+fn pass_line() -> String {
+    format!(
+        "console-logic: ok \u{2014} source dd7df0c1c68d\u{2026}, wasm 4 B, inlined {} B gzip, glue patched\n",
+        gzip_len(&[0, 1, 2, 3])
+    )
+}
 
 struct TempRoot(PathBuf);
 
@@ -54,7 +76,11 @@ fn passing_tree() -> TempRoot {
     write(
         &root,
         "device/console-page/web/src/wasm/console_logic_bg.ts",
-        b"export const CONSOLE_LOGIC_WASM_BASE64 =\n  'AAECAw==';\n",
+        format!(
+            "export const CONSOLE_LOGIC_WASM_BASE64 =\n  '{}';\n",
+            gzip_base64(&[0, 1, 2, 3])
+        )
+        .as_bytes(),
     );
     TempRoot(root)
 }
@@ -75,7 +101,7 @@ fn spawn(args: &[String], cwd: &Path) -> (i32, String, String) {
 fn assert_pass(args: &[String]) {
     let (code, stdout, stderr) = spawn(args, &std::env::temp_dir());
     assert_eq!(code, 0, "{args:?}");
-    assert_eq!(stdout, PASS_LINE, "{args:?}");
+    assert_eq!(stdout, pass_line(), "{args:?}");
     assert_eq!(stderr, "", "{args:?}");
 }
 
@@ -135,7 +161,10 @@ fn submodule_edit_fails_stale_through_the_binary() {
     assert_eq!(code, 0);
     assert_eq!(
         stdout,
-        "console-logic: ok \u{2014} source 8c0c9cc11f7e\u{2026}, wasm 4 B, inlined 4 B, glue patched\n"
+        format!(
+            "console-logic: ok \u{2014} source 8c0c9cc11f7e\u{2026}, wasm 4 B, inlined {} B gzip, glue patched\n",
+            gzip_len(&[0, 1, 2, 3])
+        )
     );
     assert_eq!(stderr, "");
     write(

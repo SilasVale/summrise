@@ -1,7 +1,12 @@
 //! Port of `scripts/check-console-logic.mjs` (Slice 1 spec §2): the committed wasm
 //! artifact must be the artifact its Rust sources describe — the source stamp
 //! (Cargo.toml plus every `src/**/*.rs`, sorted) re-derives, the glue is the
-//! patched branch, and the inlined base64 decodes back to the committed bytes.
+//! patched branch, and the inlined base64 gunzips back to the committed bytes.
+//!
+//! The page inlines base64(gzip(wasm)): HTML can only carry text, and the
+//! browser's DecompressionStream("gzip") restores the module at startup. This
+//! check therefore decodes and decompresses, and compares the result to the
+//! committed `.wasm`; a base64 that is not gzip is a distinct verdict.
 //!
 //! Parity is byte-exact (streams split: verdicts to stderr, success to stdout)
 //! except the OUTPUT-DEVIATION register D1–D4 (spec §2.5): unreadable inputs get a
@@ -13,7 +18,7 @@
 //! The handler ignores `args` completely (spec §2.6): the mjs reads no argv, so
 //! `console-logic --help` runs the check — that silent acceptance *is* parity.
 
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::Path;
 
 use base64::Engine;
@@ -39,6 +44,7 @@ const MSG_GLUE_BRANCH: &str =
     "the glue's default branch is not the built one (build.sh patches it)";
 const MSG_NO_BASE64: &str = "console_logic_bg.ts has no base64 constant";
 const MSG_UNDECODABLE: &str = "the inlined base64 in console_logic_bg.ts is not decodable";
+const MSG_NOT_GZIP: &str = "the inlined base64 in console_logic_bg.ts is not gzip";
 
 const FIX_LINE: &str =
     "  fix: ./device/console-logic/build.sh && git add device/console-logic device/console-page/web/src/wasm";
@@ -86,7 +92,7 @@ fn run_inner(root: &Path, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32
         return fail(message, stderr);
     }
 
-    // Bytes (mjs:45-52): committed wasm, then the inlined base64 it must equal.
+    // Bytes (mjs:45-52): committed wasm, then the inlined base64(gzip) it must decompress to.
     let Some(wasm) = read_input(root, REL_WASM, stderr) else {
         return 1;
     };
@@ -97,22 +103,34 @@ fn run_inner(root: &Path, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32
     let Some(capture) = extract_base64(&ts) else {
         return fail(MSG_NO_BASE64, stderr);
     };
-    let inlined = match base64::engine::general_purpose::STANDARD.decode(capture) {
+    let inlined_gzip = match base64::engine::general_purpose::STANDARD.decode(capture) {
         Ok(bytes) => bytes,
         // D2 (spec §2.5): Node's decoder never throws; the crate's does. Pinned.
         Err(_) => return fail(MSG_UNDECODABLE, stderr),
     };
+    let inlined = match gunzip(&inlined_gzip) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail(MSG_NOT_GZIP, stderr),
+    };
     if inlined != wasm {
         let message = format!(
-            "the inlined bytes ({}) differ from the committed wasm ({})",
+            "the inlined gzip ({} B) gunzips to {} B, not the committed wasm ({} B)",
+            inlined_gzip.len(),
             inlined.len(),
             wasm.len()
         );
         return fail(&message, stderr);
     }
 
-    let _ = stdout.write_all(format_ok(&expected, wasm.len(), inlined.len()).as_bytes());
+    let _ = stdout.write_all(format_ok(&expected, wasm.len(), inlined_gzip.len()).as_bytes());
     0
+}
+
+/// Decompress one gzip stream, the inverse of what `build.sh` inlined.
+fn gunzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(bytes).read_to_end(&mut out)?;
+    Ok(out)
 }
 
 /// Read one input under `root`. On error, the D1 line (spec §2.5): exactly one
@@ -264,7 +282,7 @@ fn format_ok(expected: &str, wasm_len: usize, inlined_len: usize) -> String {
     let first12: String = expected.chars().take(12).collect();
     format!(
         "console-logic: ok \u{2014} source {first12}\u{2026}, wasm {wasm_len} B, \
-         inlined {inlined_len} B, glue patched\n"
+         inlined {inlined_len} B gzip, glue patched\n"
     )
 }
 
@@ -274,6 +292,24 @@ mod tests {
     use std::path::PathBuf;
 
     const REL_LIB_RS: &str = "device/console-logic/src/lib.rs";
+
+    /// base64(gzip(bytes)), the exact shape build.sh inlines (level is irrelevant to the reader).
+    fn gzip_base64(bytes: &[u8]) -> String {
+        use base64::Engine as _;
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write as _;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(bytes).unwrap();
+        base64::engine::general_purpose::STANDARD.encode(encoder.finish().unwrap())
+    }
+
+    fn gzip_len(bytes: &[u8]) -> usize {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(gzip_base64(bytes))
+            .unwrap()
+            .len()
+    }
 
     // ---- pure-function unit tests (spec §3.1) ----
 
@@ -369,7 +405,7 @@ mod tests {
     fn format_ok_and_format_fail_exact_bytes() {
         assert_eq!(
             format_ok("dd7df0c1c68df756200648431ccda7ccb529a2e1d1791cd6c68fb250383339e2", 4, 4),
-            "console-logic: ok \u{2014} source dd7df0c1c68d\u{2026}, wasm 4 B, inlined 4 B, glue patched\n"
+            "console-logic: ok \u{2014} source dd7df0c1c68d\u{2026}, wasm 4 B, inlined 4 B gzip, glue patched\n"
         );
         assert_eq!(
             format_fail(MSG_STALE),
@@ -403,10 +439,15 @@ mod tests {
         }
     }
 
-    const PASS_LINE: &str =
-        "console-logic: ok \u{2014} source dd7df0c1c68d\u{2026}, wasm 4 B, inlined 4 B, glue patched\n";
     const FIX_SUFFIX: &str =
         "\n  fix: ./device/console-logic/build.sh && git add device/console-logic device/console-page/web/src/wasm\n";
+
+    fn pass_line() -> String {
+        format!(
+            "console-logic: ok \u{2014} source dd7df0c1c68d\u{2026}, wasm 4 B, inlined {} B gzip, glue patched\n",
+            gzip_len(&[0, 1, 2, 3])
+        )
+    }
 
     fn write(root: &Path, rel: &str, bytes: &[u8]) {
         let path = root.join(rel);
@@ -415,7 +456,7 @@ mod tests {
     }
 
     /// A passing tree built from fixture bytes: Cargo.toml=b"x", lib.rs=b"y" (so the
-    /// stamp is the §3.1 known answer), wasm=[0,1,2,3], ts=`AAECAw==`, clean glue.
+    /// stamp is the §3.1 known answer), wasm=[0,1,2,3], ts=base64(gzip([0,1,2,3])), clean glue.
     fn passing_tree() -> TempRoot {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
@@ -445,7 +486,11 @@ mod tests {
         write(
             &root,
             REL_TS,
-            b"export const CONSOLE_LOGIC_WASM_BASE64 =\n  'AAECAw==';\n",
+            format!(
+                "export const CONSOLE_LOGIC_WASM_BASE64 =\n  '{}';\n",
+                gzip_base64(&[0, 1, 2, 3])
+            )
+            .as_bytes(),
         );
         TempRoot(root)
     }
@@ -470,7 +515,7 @@ mod tests {
         let tree = passing_tree();
         let (code, stdout, stderr) = capture(&tree.0);
         assert_eq!(code, 0);
-        assert_eq!(stdout, PASS_LINE);
+        assert_eq!(stdout, pass_line());
         assert_eq!(stderr, "");
     }
 
@@ -515,7 +560,7 @@ mod tests {
             format_ok(
                 "8c0c9cc11f7ee1bc9dbb6caeb13cc738f18ee0609f82b7a2c99809bc378d590c",
                 4,
-                4
+                gzip_len(&[0, 1, 2, 3])
             )
         );
         assert_eq!(stderr, "");
@@ -545,7 +590,7 @@ mod tests {
         write(&tree.0, REL_STAMP, format!("{stamp}\n").as_bytes());
         let (code, stdout, stderr) = capture(&tree.0);
         assert_eq!(code, 0);
-        assert_eq!(stdout, format_ok(&stamp, 4, 4));
+        assert_eq!(stdout, format_ok(&stamp, 4, gzip_len(&[0, 1, 2, 3])));
         assert_eq!(stderr, "");
     }
 
@@ -579,18 +624,36 @@ mod tests {
     #[test]
     fn cl_m4_base64_flip_same_length() {
         let tree = passing_tree();
+        let flipped = gzip_base64(&[1, 0, 2, 3]);
         write(
             &tree.0,
             REL_TS,
-            b"export const CONSOLE_LOGIC_WASM_BASE64 =\n  'BAECAw==';\n",
+            format!("export const CONSOLE_LOGIC_WASM_BASE64 =\n  '{flipped}';\n").as_bytes(),
         );
         let (code, stdout, stderr) = capture(&tree.0);
         assert_eq!(code, 1);
         assert_eq!(stdout, "");
         assert_eq!(
             stderr,
-            fail_stderr("the inlined bytes (4) differ from the committed wasm (4)")
+            fail_stderr(&format!(
+                "the inlined gzip ({} B) gunzips to 4 B, not the committed wasm (4 B)",
+                gzip_len(&[1, 0, 2, 3])
+            ))
         );
+    }
+
+    #[test]
+    fn base64_that_is_not_gzip_is_its_own_verdict() {
+        let tree = passing_tree();
+        write(
+            &tree.0,
+            REL_TS,
+            b"export const CONSOLE_LOGIC_WASM_BASE64 =\n  'AAECAw==';\n",
+        );
+        let (code, stdout, stderr) = capture(&tree.0);
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(stderr, fail_stderr(MSG_NOT_GZIP));
     }
 
     #[test]
