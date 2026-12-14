@@ -11,8 +11,10 @@
 //! with `ops:view:redacted` as the default. A cursor is always scoped to one device before it is
 //! handed back, so a snapshot cannot send a viewer into another machine's stream.
 
+#[cfg(test)]
 use std::collections::VecDeque;
 
+#[cfg(test)]
 use serde_json::json;
 
 pub(crate) mod buffer;
@@ -37,7 +39,7 @@ pub(crate) use cursor::{Cursor, GapEvent, OpsFrame};
 pub(crate) use redact::redact_row;
 pub(crate) use responses::{invalid_body, invalid_query, not_implemented, ops_disabled};
 pub(crate) use resume::{ReplaySlice, Resume};
-pub(crate) use route::{is_ops_path, OpsHub, OpsMode, OpsRoute, OPS_ROUTES};
+pub(crate) use route::{is_ops_path, OpsHub, OpsMode, OPS_ROUTES};
 pub(crate) use viewer::{Actor, Viewer};
 
 /// Per-subscriber queue cap. A full queue emits one `gap` and keeps the connection; it never grows
