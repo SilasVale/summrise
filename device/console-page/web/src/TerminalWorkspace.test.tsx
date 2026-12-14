@@ -441,9 +441,13 @@ describe("TerminalWorkspace tab names", () => {
     render(<TerminalWorkspace grant={GRANT} />);
 
     const alert = await screen.findByRole("alert");
-    // The refusal keeps the sentence the tab's fault path uses; only the prefix names this page.
+    // The page names the read that failed; the fault path's own sentence is the line's title.
     expect(alert).toHaveTextContent(
-      "Could not read this machine's sessions. The console session expired before the call reached the machine. Reload and sign in again."
+      "Could not read this machine's sessions. Try again, or reload and sign in again if it keeps failing."
+    );
+    expect(alert).toHaveAttribute(
+      "title",
+      "The console session expired before the call reached the machine. Reload and sign in again."
     );
     expect(alert).not.toHaveTextContent("this device's sessions");
   });
@@ -1781,7 +1785,10 @@ describe("TerminalWorkspace recovery", () => {
     fireEvent.click(await screen.findByText("Saved connections (1)"));
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
 
-    expect(await screen.findByText("Could not open: device disconnected")).toBeInTheDocument();
+    const refusal = await screen.findByText(
+      "Could not open the session. Check the connection details, then try again."
+    );
+    expect(refusal).toHaveAttribute("title", "device disconnected");
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   });
 
@@ -1912,7 +1919,10 @@ describe("TerminalWorkspace recovery", () => {
     expect(within(dialog).getByText(/stops the shell/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "End session" }));
 
-    expect(await screen.findByText(/Could not close pty · .*: device disconnected/)).toBeInTheDocument();
+    const refusal = await screen.findByText(
+      /Could not close pty · .*\. The session may still be open; try again\./
+    );
+    expect(refusal).toHaveAttribute("title", "device disconnected");
     expect(screen.getByRole("tab", { name: /pty · / })).toBeInTheDocument();
   });
 });

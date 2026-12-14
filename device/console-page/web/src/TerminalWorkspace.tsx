@@ -125,6 +125,15 @@ const FAULT_LABELS: Record<FaultKind, string> = {
 };
 
 /**
+ * One line that reports an outcome.
+ *
+ * `text` is the page's own sentence: what failed and what the operator can do next. `detail` is the
+ * route's answer kept as the line's title. The terminal keeps working around these lines; none is a
+ * dialog, and none takes the keyboard.
+ */
+type StatusLine = { text: string; detail?: string };
+
+/**
  * How often an empty session list is re-read.
  *
  * The list is the device's answer, so it cannot be pushed: a shell that starts from another tab, a
@@ -625,7 +634,7 @@ export function TerminalWorkspace({
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [faults, setFaults] = useState<Record<string, Fault>>({});
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<StatusLine | null>(null);
   /**
    * The jump's answer, in its own line so it can be a live region. The general `status` line also
    * reports presets and exports and stays a plain paragraph; mixing the two would announce those.
@@ -661,7 +670,7 @@ export function TerminalWorkspace({
   const [documentShown, setDocumentShown] = useState(documentIsVisible);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsRef = useRef<HTMLDetailsElement>(null);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listError, setListError] = useState<StatusLine | null>(null);
   const [presets, setPresets] = useState<SavedConnection[]>([]);
   // A preference of the operator, not of a tab: every xterm and every tab opened later uses it.
   const [fontSize, setFontSize] = useState(() => loadFontSize(fontStorage()));
@@ -1729,11 +1738,14 @@ export function TerminalWorkspace({
             ]
       );
       setActive(session);
-      setStatus("");
+      setStatus(null);
       return null;
     } catch (cause) {
       const sentence = message(cause);
-      setStatus("Could not open: " + sentence);
+      setStatus({
+        text: "Could not open the session. Check the connection details, then try again.",
+        detail: sentence
+      });
       return sentence;
     }
   };
@@ -1786,7 +1798,7 @@ export function TerminalWorkspace({
       );
       return;
     }
-    setStatus(`Opening "${saved.name}"…`);
+    setStatus({ text: `Opening "${saved.name}"…` });
     if (saved.kind === "serial") {
       void openWith({ kind: "serial", port: saved.port_path, baud: saved.baud ?? 115200 }, saved.name);
       return;
@@ -1814,7 +1826,7 @@ export function TerminalWorkspace({
       setPresets((previous) => [...previous, saved]);
       setPresetError(null);
       setPresetDialog(false);
-      setStatus(`Preset "${saved.name}" saved.`);
+      setStatus({ text: `Preset "${saved.name}" saved.` });
     } catch (cause) {
       setPresetError(message(cause));
     }
@@ -1824,15 +1836,18 @@ export function TerminalWorkspace({
     try {
       await api.removeConnection(grant.deviceId, saved.id);
       setPresets((previous) => previous.filter((entry) => entry.id !== saved.id));
-      setStatus(`Forgot "${saved.name}".`);
+      setStatus({ text: `Forgot "${saved.name}".` });
     } catch (cause) {
       // A preset already gone is the state the operator asked for; anything else leaves the row in
       // place so a second Forget is possible and the page does not claim a remove that did not happen.
       if (cause instanceof HttpError && cause.status === 404) {
         setPresets((previous) => previous.filter((entry) => entry.id !== saved.id));
-        setStatus(`"${saved.name}" was already gone.`);
+        setStatus({ text: `"${saved.name}" was already gone.` });
       } else {
-        setStatus(`Could not forget "${saved.name}": ${message(cause)}`);
+        setStatus({
+          text: `Could not forget "${saved.name}". Try again.`,
+          detail: message(cause)
+        });
       }
     }
   };
@@ -1891,14 +1906,18 @@ export function TerminalWorkspace({
         return new Map(sessions.map((entry) => [entry.id, entry]));
       });
       if (announce) {
-        setStatus(
-          sessions.length === 0
-            ? "No open session on this machine."
-            : `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this machine.`
-        );
+        setStatus({
+          text:
+            sessions.length === 0
+              ? "No open session on this machine."
+              : `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this machine.`
+        });
       }
     } catch (cause) {
-      setListError("Could not read this machine's sessions. " + terminalFault(cause));
+      setListError({
+        text: "Could not read this machine's sessions. Try again, or reload and sign in again if it keeps failing.",
+        detail: terminalFault(cause)
+      });
     } finally {
       setListing(false);
     }
@@ -2009,9 +2028,10 @@ export function TerminalWorkspace({
       // A session already gone is closed. Any other failure means the device may still be running
       // it; keep the tab so the sentence, the id and a second Close all stay on screen.
       if (!(cause instanceof ToolError && cause.status === 404)) {
-        setStatus(
-          `Could not close ${tabLabel(tab, Date.now())}: ${message(cause)}. The session may still be open.`
-        );
+        setStatus({
+          text: `Could not close ${tabLabel(tab, Date.now())}. The session may still be open; try again.`,
+          detail: message(cause)
+        });
         return;
       }
     }
@@ -2114,13 +2134,14 @@ export function TerminalWorkspace({
         "text/plain"
       );
       const exported = Math.max(0, transcript.to - transcript.from);
-      setStatus(
-        transcript.dropped > 0
-          ? `Exported ${exported} bytes; ${transcript.dropped} bytes are no longer retained by the machine.`
-          : `Exported ${exported} bytes.`
-      );
+      setStatus({
+        text:
+          transcript.dropped > 0
+            ? `Exported ${exported} bytes; ${transcript.dropped} bytes are no longer retained by the machine.`
+            : `Exported ${exported} bytes.`
+      });
     } catch (cause) {
-      setStatus("Could not export: " + message(cause));
+      setStatus({ text: "Could not export the terminal transcript. Try again.", detail: message(cause) });
     }
   };
 
@@ -2227,7 +2248,11 @@ export function TerminalWorkspace({
           detail="A shell cannot start until it reconnects; the console keeps trying on its own."
         />
       )}
-      {status && <p className={status.startsWith("Could not") ? "error" : "hint"}>{status}</p>}
+      {status && (
+        <p className={status.text.startsWith("Could not") ? "error" : "hint"} title={status.detail}>
+          {status.text}
+        </p>
+      )}
 
       {/* The jump's success or miss is the one answer here a screen reader must hear: it arrives
           after a click and has no other visible focus change. It is its own status region so the
@@ -2269,7 +2294,7 @@ export function TerminalWorkspace({
               </div>
             </div>
             {listError ? (
-              <p className="error" role="alert">{listError}</p>
+              <p className="error" role="alert" title={listError.detail}>{listError.text}</p>
             ) : available.length > 0 ? (
               <SessionPicker entries={available} onAttach={attachTo} />
             ) : listing ? (
