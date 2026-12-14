@@ -1478,7 +1478,8 @@ mod tests {
                 }),
             ),
         ] {
-            let (status, refusal) = send(fixture.app(), post_json_bearer(path, &session, body)).await;
+            let (status, refusal) =
+                send(fixture.app(), post_json_bearer(path, &session, body)).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {refusal}");
             assert_eq!(
                 refusal["error"],
@@ -1539,7 +1540,9 @@ mod tests {
         let refusals = audit_lines(&fixture)
             .await
             .into_iter()
-            .filter(|row| row["kind"] == json!("denied") && row["detail"] == json!("invalid_policy"))
+            .filter(|row| {
+                row["kind"] == json!("denied") && row["detail"] == json!("invalid_policy")
+            })
             .count();
         assert_eq!(refusals, 3, "every refusal is audited");
     }
@@ -1609,13 +1612,11 @@ mod tests {
                 .len(),
             64
         );
-        assert!(
-            audit_lines(&fixture)
-                .await
-                .iter()
-                .any(|row| row["kind"] == json!("denied")
-                    && row["detail"] == json!("grant_limit_reached"))
-        );
+        assert!(audit_lines(&fixture)
+            .await
+            .iter()
+            .any(|row| row["kind"] == json!("denied")
+                && row["detail"] == json!("grant_limit_reached")));
     }
 
     #[tokio::test]
@@ -1823,7 +1824,8 @@ mod tests {
                 "workspace_policy_denied",
             ),
         ] {
-            let (status, refusal) = send(fixture.app(), post_json_bearer(path, &member, body)).await;
+            let (status, refusal) =
+                send(fixture.app(), post_json_bearer(path, &member, body)).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {refusal}");
             assert_eq!(refusal["error"], json!(expected), "{path}");
         }
@@ -1883,7 +1885,8 @@ mod tests {
             json!(before + 1),
             "the existing epoch is the revocation mechanism"
         );
-        let (status, refusal) = send(fixture.app(), get_bearer("/workspace", &joined_session)).await;
+        let (status, refusal) =
+            send(fixture.app(), get_bearer("/workspace", &joined_session)).await;
         assert_eq!(
             status,
             StatusCode::UNAUTHORIZED,
