@@ -45,7 +45,6 @@ import {
 import { message } from "./format";
 import { OfflineNotice } from "./OfflineNotice";
 import { Modal } from "./Modal";
-import { PageHeading } from "./PageHeading";
 import {
   connectArguments,
   documentIsVisible,
@@ -292,8 +291,15 @@ function lastTypedLine(
  *
  * **IT IS A SNAPSHOT, NOT A WINDOW**: the card reads once per session and again when asked. A live tail belongs to the terminal
  * below, which already streams; a second stream in the card would be two answers to one question.
+ *
+ * **IT READS WHEN ASKED, NOT WHEN DRAWN (the progressive-disclosure rule).** The card sits beside the terminal whenever a
+ * session is attached, so a read on mount would be one `terminal.screen` device call per session switch for a snapshot nobody
+ * opened. The native disclosure is the request: the read runs when it is opened (or when "Read again" is pressed), and the
+ * body is rendered only while it is open. "Visible" is `open && visible` -- the disclosure is expanded and the workspace it
+ * lives in is the one on screen (`TerminalWorkspace` already knows that; a hidden tab does not read).
  */
-function SessionScreen({ grant, session }: { grant: Grant; session: string }) {
+function SessionScreen({ grant, session, visible }: { grant: Grant; session: string; visible: boolean }) {
+  const [open, setOpen] = useState(false);
   const [lines, setLines] = useState<string[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [reading, setReading] = useState(false);
@@ -335,24 +341,34 @@ function SessionScreen({ grant, session }: { grant: Grant; session: string }) {
   }, [grant, session]);
 
   useEffect(() => {
+    if (!open || !visible) return;
     void read();
-  }, [read]);
+  }, [open, visible, read]);
 
   return (
-    <div className="session-card-screen">
-      <p className="session-card-label">
-        The session's screen
-        <button type="button" className="link" disabled={reading} onClick={() => void read()}>
-          {reading ? "Reading…" : "Read again"}
-        </button>
-      </p>
-      {failed && <p className="hint">The session's screen could not be read.</p>}
-      {!failed && lines !== null && lines.length === 0 && (
-        <p className="hint">The session has produced no output yet.</p>
+    <details
+      className="session-card-screen"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="session-card-screen-summary">
+        <span className="session-card-label">The session's screen</span>
+      </summary>
+      {open && (
+        <>
+          <p className="session-card-label">
+            <button type="button" className="link" disabled={reading} onClick={() => void read()}>
+              {reading ? "Reading…" : "Read again"}
+            </button>
+          </p>
+          {failed && <p className="hint">The session's screen could not be read.</p>}
+          {!failed && lines !== null && lines.length === 0 && (
+            <p className="hint">The session has produced no output yet.</p>
+          )}
+          {!failed && lines !== null && lines.length > 0 && <pre className="session-screen">{lines.join("\n")}</pre>}
+          {!failed && lines === null && <p className="hint">Reading the session's screen…</p>}
+        </>
       )}
-      {!failed && lines !== null && lines.length > 0 && <pre className="session-screen">{lines.join("\n")}</pre>}
-      {!failed && lines === null && <p className="hint">Reading the session's screen…</p>}
-    </div>
+    </details>
   );
 }
 
@@ -476,13 +492,15 @@ function SessionCard({
   deviceId,
   grant,
   sessionEntry,
-  tokenNames
+  tokenNames,
+  visible
 }: {
   machine: string;
   tab: Tab;
   liveLines: readonly LiveLine[];
   deviceId: string;
   grant?: Grant;
+  visible: boolean;
   /**
    * The device's row for this session, when the page has read one. `undefined` is not "no goal":
    * it is the page not having an answer, and the card says so.
@@ -548,8 +566,9 @@ function SessionCard({
         )}
       </p>
       <SessionEndRecord key={tab.session} sessionId={tab.session} />
-      {/* The screen tail sits under the card's facts: what the session looks like, read without attaching. */}
-      {grant !== undefined && <SessionScreen grant={grant} session={tab.session} />}
+      {/* The screen tail sits under the card's facts: what the session looks like, read without
+          attaching -- and only once its disclosure asks, never on mere mount. */}
+      {grant !== undefined && <SessionScreen key={tab.session} grant={grant} session={tab.session} visible={visible} />}
     </section>
   );
 }
@@ -2217,7 +2236,6 @@ export function TerminalWorkspace({
 
   return (
     <div className={"terminal-workspace" + (tabs.length === 0 ? " terminal-workspace-empty" : "")}>
-      <PageHeading level={2} title="Terminal" kicker="Machine workspace" description="Sessions, output and recorded activity on this machine." />
       {/* THE MACHINE'S STATE IS THE FIRST FACT ON THE PAGE, not a sentence produced after a failed
           call. An offline machine is why a page can be legitimately empty, and saying so here is the
           difference between "the console is broken" and "the machine will be back". */}
@@ -2381,6 +2399,7 @@ export function TerminalWorkspace({
                 grant={grant}
                 sessionEntry={sessionsById.get(activeTab.session)}
                 tokenNames={tokenNames}
+                visible={visible}
               />
             )}
           </div>

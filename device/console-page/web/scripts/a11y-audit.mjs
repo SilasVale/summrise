@@ -1387,7 +1387,8 @@ try {
   await page.getByRole('dialog').first().waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
 
   await deviceTab(page, 'Terminal');
-  await page.getByRole('heading', { name: 'Terminal', exact: true, level: 2 }).waitFor({
+  // The Device tab strip already names Terminal; the page carries no second title of its own.
+  await page.locator('.terminal-page:not([hidden]) .terminal-workspace').waitFor({
     state: 'visible',
     timeout: 5_000
   });

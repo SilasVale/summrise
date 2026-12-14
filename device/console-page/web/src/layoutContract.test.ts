@@ -543,11 +543,14 @@ describe("S5 light layout contract", () => {
   });
 
   it("makes tool callsites request the section level under the machine heading", () => {
-    for (const file of ["OverviewPage.tsx", "TerminalWorkspace.tsx", "ScreenPage.tsx", "BrowserPane.tsx", "FilesPage.tsx", "RunsPage.tsx", "MemoryPage.tsx", "ToolsTab.tsx", "SystemPage.tsx"]) {
+    for (const file of ["OverviewPage.tsx", "ScreenPage.tsx", "BrowserPane.tsx", "FilesPage.tsx", "RunsPage.tsx", "MemoryPage.tsx", "ToolsTab.tsx", "SystemPage.tsx"]) {
       const headings = jsxElements(file, "PageHeading");
       expect(headings.length, file).toBeGreaterThan(0);
       for (const heading of headings) expect(headingLevel(heading), file).toBe(contract.head.toolLevel);
     }
+    // Terminal is the exception: the Device tab strip already names it, so the page carries no
+    // second title of its own (a repeated h2 was the same word one line lower).
+    expect(jsxElements("TerminalWorkspace.tsx", "PageHeading")).toHaveLength(0);
     for (const file of ["HomePage.tsx", "App.tsx"]) for (const heading of jsxElements(file, "PageHeading")) expect(headingLevel(heading) ?? 1, file).toBe(contract.head.pageLevel);
   });
 
