@@ -366,12 +366,12 @@ function dom(node: ReactNode): HTMLElement {
 }
 const machine: Device = { id: "layout-fixture", name: "Fixture machine", online: true, version: "1", last_seen_ms: null };
 function deviceDom(hidden = false, tab: DeviceTab = "terminal"): HTMLElement {
-  const toolHeading = destination(`device/${tab}`).heading.h2 ?? tab;
+  const toolHeading = destination(`device/${tab}`).heading.h2;
   return dom(createElement(DevicePageShell, {
     tab, onTab: () => {}, devices: [machine], chosen: machine,
     onChoose: () => {}, onConnect: () => {}, hidden,
     children: () => createElement(Fragment, null,
-      createElement(PageHeading, { title: toolHeading, level: 2 }),
+      toolHeading === null ? null : createElement(PageHeading, { title: toolHeading, level: 2 }),
       createElement("section", { className: "terminal-page", hidden: true }, "Mounted terminal fixture"))
   }));
 }
@@ -584,11 +584,11 @@ describe("S5 light layout contract", () => {
   });
 
   it("keeps the destination as h1, the opened machine as status and its working tool as h2", () => {
-    const container = deviceDom();
+    const container = deviceDom(false, "machine");
     expect(within(container).getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(within(container).getByRole("heading", { level: 1, name: "Machine" })).toBeTruthy();
     expect(within(container).getByText(machine.name!, { selector: ".device-status-name" })).toBeTruthy();
-    expect(within(container).getByRole("heading", { level: 2, name: "Terminal" })).toBeTruthy();
+    expect(within(container).getByRole("heading", { level: 2, name: "Machine operations" })).toBeTruthy();
     expect(within(container).getByRole("navigation", { name: "Machine sections" })).toBeTruthy();
     expect(valueFor(css(), ".device-layout", "grid-template-columns")).toBe(`${contract.rail.deviceSections}px minmax(0, 1fr)`);
     expect(valueFor(css(), ".device-nav", "flex-direction", PHONE)).toBe("row");
@@ -850,8 +850,11 @@ describe("destination contract", () => {
       // The h1 names the destination; the opened machine is the status line under it (page-slots).
       expect(h1[0].textContent, tab).toBe(destination("device").label);
       expect(within(container).getByText(machine.name!, { selector: ".device-status-name" }), tab).toBeTruthy();
-      expect(within(container).getAllByRole("heading", { level: 2 }).map((node) => node.textContent), tab)
-        .toEqual([destination(`device/${tab}`).heading.h2]);
+      const toolH2 = destination(`device/${tab}`).heading.h2;
+      // queryAll, not getAll: a tab with no tool h2 (Terminal: the tab strip names it) has zero,
+      // and getAll's failure path pretty-prints roles, which jsdom cannot name for this tree.
+      expect(within(container).queryAllByRole("heading", { level: 2 }).map((node) => node.textContent), tab)
+        .toEqual(toolH2 === null ? [] : [toolH2]);
     }
     // The navs never own the page heading; the page does.
     for (const entry of GLOBAL_PAGES) {

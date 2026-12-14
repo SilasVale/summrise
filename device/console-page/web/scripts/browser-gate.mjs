@@ -40,6 +40,7 @@ const DIST_INDEX = path.join(WEB, 'dist', 'index.html');
 const LAYOUT_CONTRACT = JSON.parse(readFileSync(path.resolve(WEB, '../../../docs/superpowers/specs/layout-contract.json'), 'utf8'));
 const CONTRACT_DESTINATIONS = LAYOUT_CONTRACT.navigation.destinations;
 const DESTINATION_BY_SURFACE = Object.fromEntries(CONTRACT_DESTINATIONS.map((entry) => [entry.surface, entry]));
+const DESTINATION_LABELS = Object.fromEntries(CONTRACT_DESTINATIONS.map((entry) => [entry.id, entry.label]));
 const RAIL_LABELS = CONTRACT_DESTINATIONS.filter((entry) => entry.nav.rail).map((entry) => entry.label);
 const PHONE_LABELS = LAYOUT_CONTRACT.navigation.phonePrimary.map(
   (id) => CONTRACT_DESTINATIONS.find((entry) => entry.id === id)?.label
@@ -1421,7 +1422,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
   await page.keyboard.press('Tab');
   await first.focus();
   await first.scrollIntoViewIfNeeded();
-  const { value: facts, evidence: textPaintScope } = await withAuthorPaintScope(page, (authorPaintScope) => page.evaluate(async ({ surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope, destinationBySurface, railLabels, phoneLabels, deviceTabCount }) => {
+  const { value: facts, evidence: textPaintScope } = await withAuthorPaintScope(page, (authorPaintScope) => page.evaluate(async ({ surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope, destinationBySurface, destinationLabels, railLabels, phoneLabels, deviceTabCount }) => {
     const visible = (el) => el.getClientRects().length > 0 &&
       el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
       !el.closest('[hidden], [aria-hidden="true"]');
@@ -1959,10 +1960,18 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     });
     const headings = [...main.querySelectorAll('h1')].filter(visible).map((el) => ({ text: el.textContent.trim(), size: style(el).fontSize, line: style(el).lineHeight, weight: style(el).fontWeight }));
     const toolHeadings = [...main.querySelectorAll('.device-content .page-head[data-heading-level="2"] h2')].filter(visible).map((el) => ({ text: el.textContent.trim(), size: style(el).fontSize, line: style(el).lineHeight, weight: style(el).fontWeight }));
-    // The contract names each destination's page heading: `self` is its own label, `machine` and
-    // `parent` inherit the selected machine's name (a Device tab's h1 is the machine).
+    // The contract names each destination's page heading: `self` is its own label, `parent` is
+    // its parent destination's label (a Device tab's h1 names the Device destination, Machine),
+    // and `machine` is the Device container's own label. Only a surface with no destination falls
+    // back to the selected machine's name.
     const destination = destinationBySurface[surface] ?? null;
-    const expectedHeading = destination && destination.heading.h1 === 'self' ? destination.label : expectedMachine;
+    const expectedHeading = destination === null
+      ? expectedMachine
+      : destination.heading.h1 === 'self'
+        ? destination.label
+        : destination.heading.h1 === 'parent'
+          ? destinationLabels[destination.parent] ?? expectedMachine
+          : destination.label;
     const navigation = [...document.querySelectorAll('nav.rail button.rail-btn')].map((el) => el.textContent.trim());
     // THE CURRENT MARKER IS COUNTED PER NAV LANDMARK, not per document: the rail, the phone bar,
     // the Device tab strip and a page's breadcrumb each name a location in their own group. The
@@ -2039,7 +2048,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       navigationToggle: toggle && visible(toggle), minimumControl,
       textNodes: text.length, controls: controls.length, paintedTextNodes, paintedControls, short, small, serif, status, meta, roles, lowContrast, nonTextContrast,
       ...(requiredText ? { requiredTextPaint } : {}) };
-  }, { surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope, destinationBySurface: DESTINATION_BY_SURFACE, railLabels: RAIL_LABELS, phoneLabels: PHONE_LABELS, deviceTabCount: DEVICE_TAB_COUNT }));
+  }, { surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope, destinationBySurface: DESTINATION_BY_SURFACE, destinationLabels: DESTINATION_LABELS, railLabels: RAIL_LABELS, phoneLabels: PHONE_LABELS, deviceTabCount: DEVICE_TAB_COUNT }));
   if (requiredText && facts.requiredTextPaint.length !== requiredText.count) {
     throw new Error(`${label}: expected ${requiredText.count} painted text nodes matching ${requiredText.selector}, got ${JSON.stringify(facts.requiredTextPaint)}`);
   }
@@ -7762,7 +7771,8 @@ try {
     throw new Error(`the current fleet card's fresh body point is missing or not primary: ${JSON.stringify(currentDoor)}`);
   }
   await page.mouse.click(currentDoor.bodyPoint.x, currentDoor.bodyPoint.y);
-  await page.getByRole('heading', { name: currentDoor.name, exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  // The Device h1 names the destination; the opened machine is the status line under it.
+  await page.waitForFunction((name) => document.querySelector('.device-status-name')?.textContent?.trim() === name, currentDoor.name, { timeout: 10_000 });
   await page.waitForFunction(() => window.location.hash === '#device/terminal', null, { timeout: 10_000 });
   await clickWorkspace('Machines');
   await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
@@ -8611,7 +8621,21 @@ try {
           document.querySelector('.device-page')?.prepend(spacer);
           main.scrollTop = 0;
         } else {
-          main.scrollTop = 0;
+          // The fixture is about CLIPPING, not about the fold: the contrast census skips a control
+          // that is not fully on screen. The page grew above the run form (the Device purpose line
+          // and status), so scroll just enough to lift the control 80 px above the bottom edge -
+          // the focused first control stays visible, and the wrapper's clip is what the leg proves.
+          const before = input.getBoundingClientRect();
+          const overflow = before.bottom - (innerHeight - 80);
+          if (overflow > 0) {
+            let scroller = null;
+            for (let parent = input.parentElement; parent; parent = parent.parentElement) {
+              const style = getComputedStyle(parent);
+              if (['auto', 'scroll'].includes(style.overflowY) && parent.scrollHeight > parent.clientHeight) { scroller = parent; break; }
+            }
+            if (scroller) scroller.scrollTop += overflow;
+            else window.scrollBy(0, overflow);
+          }
           const rect = input.getBoundingClientRect();
           const wrapper = document.createElement('div');
           wrapper.id = 'contrast-clip-fixture';

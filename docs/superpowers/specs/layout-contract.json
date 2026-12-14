@@ -89,7 +89,7 @@
       { "id": "device/terminal", "label": "Terminal", "kind": "tab", "parent": "device",
         "route": "#device/terminal", "surface": "terminal",
         "question": "What is running on this machine?",
-        "heading": { "h1": "parent", "h2": "Terminal" },
+        "heading": { "h1": "parent", "h2": null },
         "nav": { "rail": false, "phone": false, "deviceTab": true },
         "primaryAction": null },
       { "id": "device/screen", "label": "Screen", "kind": "tab", "parent": "device",
