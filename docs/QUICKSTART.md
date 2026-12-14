@@ -16,7 +16,7 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
 Since 2.0.0 the setup file is channel-qualified (older releases used the unqualified name). The
 version to install is whatever `https://console.saisi.online/installers/release-canary.json` reports —
-at 2.0.46 it names 2.0.46, so the example asset is `SummriseSetup-2.0.46-canary.exe`. Do not treat a
+at 2.0.49 it names 2.0.49, so the example asset is `SummriseSetup-2.0.49-canary.exe`. Do not treat a
 version pinned in these docs as current; read the pointer first.
 
 The device's own panel is loopback only and has no login — if you can read it, you are on the box.
