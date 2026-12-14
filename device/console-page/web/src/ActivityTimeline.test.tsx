@@ -84,7 +84,8 @@ function evidencePanel(): HTMLElement {
 
 /** Open the only closed row on the page; the row itself is the control. */
 function openRow() {
-  fireEvent.click(screen.getByRole("button", { expanded: false }));
+  // Scoped to the record: the filter disclosure is another aria-expanded control.
+  fireEvent.click(within(screen.getByRole("region", { name: "Evidence" })).getByRole("button", { expanded: false }));
 }
 
 describe("A3 selected activity evidence", () => {
@@ -109,7 +110,8 @@ describe("A3 selected activity evidence", () => {
     expect(within(inspector).getByText("inspector-second.txt")).toBeInTheDocument();
     expect(firstButton).not.toHaveAttribute("aria-expanded", "true");
     expect(secondButton).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getAllByRole("button", { expanded: true })).toHaveLength(1);
+    // One expanded row in the record; the filter disclosure is the page's other one.
+    expect(within(record).getAllByRole("button", { expanded: true })).toHaveLength(1);
   });
 
   it("closes by its control or Escape and returns focus to the selected row", () => {
@@ -458,7 +460,9 @@ describe("ActivityTimeline", () => {
     expect(screen.getByText("cargo test")).toBeInTheDocument();
     expect(screen.getByText("Output")).toBeInTheDocument();
     expect(screen.getByText(/PASS 441 tests/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { expanded: true })).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Evidence" })).getByRole("button", { expanded: true })
+    ).toBeInTheDocument();
   });
 
   it("says an audit row has no evidence instead of drawing an empty panel", () => {
@@ -1409,6 +1413,20 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
     expect(timeline?.querySelector(".audit-source")).toBeNull();
     expect(capped).toHaveTextContent("Showing the newest 1000 records — the window's limit.");
     expect(footer?.querySelector(".audit-source")).toHaveTextContent(/^Reading audit\.jsonl/);
+  });
+});
+
+describe("ActivityTimeline's filter disclosure", () => {
+  it("folds the filter fields behind one button on a wide screen too, and reopens them", () => {
+    render(<ActivityTimeline lines={[fromAlpha]} devices={devices} />);
+    const toggle = screen.getByRole("button", { name: /^Filters/ });
+    // The desktop opens the row by default; the button is the same disclosure the phone has.
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("searchbox", { name: "Search activity" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByRole("searchbox", { name: "Search activity" })).toBeInTheDocument();
   });
 });
 

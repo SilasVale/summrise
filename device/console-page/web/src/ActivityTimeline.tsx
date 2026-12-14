@@ -987,8 +987,9 @@ export function ActivityTimeline(props: {
   // **THE PHONE SHOWS THE RECORD FIRST (the hundred-and-thirty-fourth list).** Measured 2026-11-11 at
   // 390 x 844: the three filter blocks stacked to 320 px and the first record began at **y = 676** —
   // two rows above the bottom bar. Collapsed behind one button, the same page starts the record at
-  // **y = 428**: five rows. The control is the phone's only; the desktop keeps the row it had.
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  // **y = 428**: five rows. The desktop keeps its row open by default (the record already starts
+  // above the fold there), but the same button folds it: one disclosure, both widths.
+  const [filtersOpen, setFiltersOpen] = useState(!phone);
   const [ownClientsOnly, setOwnClientsOnly] = useState(false);
   const clientsOnly = filterable && (props.clientsOnly ?? ownClientsOnly);
   const [ownStatus, setOwnStatus] = useState<"all" | "ok" | "failed">("all");
@@ -1143,7 +1144,7 @@ export function ActivityTimeline(props: {
           </button>
         </div>
       )}
-      {filterable && phone && (
+      {filterable && (
         <button
           type="button"
           className="activity-filters-toggle"
@@ -1157,7 +1158,7 @@ export function ActivityTimeline(props: {
           )}
         </button>
       )}
-      {filterable && (!phone || filtersOpen) && (
+      {filterable && filtersOpen && (
         <div className="timeline-filters" id="activity-filters">
           {/* THE SEARCH FIELD IS DRAWN FIRST (grid row 1, both columns), so it is first in the DOM
               too: a keyboard user must not meet the chips before the field above them. */}

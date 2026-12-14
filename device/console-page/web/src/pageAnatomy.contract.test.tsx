@@ -777,6 +777,16 @@ describe("Activity -- one status, one primary per state, one current per landmar
     expect(screen.queryByText("Listed the plugins")).toBeNull();
   });
 
+  it("a filtered-empty record keeps a way back: Clear search restores the rows", async () => {
+    await openDestination("activity", { audit: "rows" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity" }), {
+      target: { value: "zzzz-no-such-call" }
+    });
+    const clear = await screen.findByRole("button", { name: "Clear search" });
+    fireEvent.click(clear);
+    expect(screen.getByText("Read notes.txt")).toBeInTheDocument();
+  });
+
   it("the empty record's Connect a client is its one primary, and it opens Connect", async () => {
     await openDestination("activity");
     expect(measure("activity").primaries).toEqual(["Connect a client"]);
