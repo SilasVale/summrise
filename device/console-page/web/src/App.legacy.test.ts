@@ -131,6 +131,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "6944eb0a7ad9a318e304724dcfc913039dbde04271558c8542bafed1a11ab3eb",
     why: "integration/stage3: terminal-a11y merged over the Stage 2 page (the bottom bar keeps PRIMARY_PAGES and drops its marker while the drawer covers it; screenReaderMode and the dialog fixes land on the surviving tree) - fix/terminal-a11y b22b7ec1",
   },
+  {
+    sha: "bd6d0cfd2379eb56397f2e3218e22416d88a520b3dac28927e5d787ea5c2ef7c",
+    why: "transplant/keyboard-nav: the phone drawer focuses the machine workspace when the rail has no current marker on a device page - 286366ab (fix/keyboard-nav) replayed on integration/stage1 19e0574a",
+  },
 ];
 
 describe("flag-off legacy page", () => {

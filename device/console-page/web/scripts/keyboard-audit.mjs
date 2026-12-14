@@ -3,7 +3,7 @@
 //
 //   node scripts/keyboard-audit.mjs
 //
-// For each of the twelve destinations at 1280 and 390 it walks the page with Tab from the top and
+// For each of the ten destinations at 1280 and 390 it walks the page with Tab from the top and
 // records every stop: the element's accessible name, whether it is visible, and whether a focus
 // ring is drawn. It reports:
 //
@@ -1352,7 +1352,8 @@ function escapedKey(text) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// States: the twelve destinations, at both widths.
+// States: the ten destinations, at both widths. (Transplanted onto integration/stage1, whose
+// Device strip is six tabs: Overview and Memory are gone, so the walk stops naming them.)
 // ---------------------------------------------------------------------------------------------
 
 const DESTINATIONS = [
@@ -1360,13 +1361,11 @@ const DESTINATIONS = [
   ["Machines", "#machines", "h1"],
   ["Activity", "#activity", "h1"],
   ["Access", "#access", "h1"],
-  ["Device Overview", "#device/overview", "h1"],
   ["Device Terminal", "#device/terminal", "h2"],
   ["Device Screen", "#device/screen", "h2"],
   ["Device Files", "#device/files", "h2"],
   ["Device Runs", "#device/runs", "h2"],
   ["Device Tools", "#device/tools", "h2"],
-  ["Device Memory", "#device/memory", "h2"],
   ["Device Machine", "#device/machine", "h2"]
 ];
 
@@ -1421,8 +1420,8 @@ try {
     await skipLink(page, "Overview", width);
     // Rail: only at the wide width is it a visible sidebar; the phone's rail is the drawer.
     if (width >= 1280) await stripKeys(page, "Overview", width, "nav.rail .rail-btn", "rail", false);
-    await goTo(page, "#device/overview", "Device Overview");
-    await stripKeys(page, "Device Overview", width, "nav.device-tabs .device-tab", "device tabs");
+    await goTo(page, "#device/terminal", "Device Terminal");
+    await stripKeys(page, "Device Terminal", width, "nav.device-tabs .device-tab", "device tabs");
     if (width < 640) await drawerAudit(page, "Overview", width);
 
     // Connect is a sheet reachable from the account menu on every page.
