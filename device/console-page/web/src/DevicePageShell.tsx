@@ -30,7 +30,7 @@ export function DevicePageShell({
   chosen: Device | null;
   onChoose: (id: string) => void;
   onConnect: () => void;
-  /** Open the enrollment panel on Overview, for the picker's empty state. */
+  /** Add a machine: the same verb Home's fleet panel owns. The empty picker offers it. */
   onAddMachine?: () => void;
   /** The fleet read's state, so the picker can tell reading, failed and empty apart. */
   fleetRead?: FleetRead;
@@ -81,16 +81,18 @@ export function DevicePageShell({
               </nav>
             </div>
             <section className="device-events" aria-labelledby="device-events-title">
-              <details>
-                <summary><strong id="device-events-title">Events</strong>{journal.length > 0 && <> <span className="chip chip-ok">Live</span></>}</summary>
-                {journal.length === 0 ? (
-                  <div className="hint">
-                    <p>No sessions or plugin events yet on this machine.</p>
-                    <button type="button" onClick={() => onTab("terminal")}>
-                      Open a terminal
-                    </button>
-                  </div>
-                ) : (
+              {journal.length === 0 ? (
+                // **A DISCLOSURE WITH NOTHING TO DISCLOSE IS NOT DRAWN.** The strip is a glance at
+                // this machine's newest sessions and plugin events; before it has any, the closed
+                // `details` was a control whose only content was the sentence that there is nothing
+                // inside. The sentence stays, the control does not.
+                <div className="device-events-empty">
+                  <strong id="device-events-title">Events</strong>
+                  <p className="hint">No sessions or plugin events yet on this machine.</p>
+                </div>
+              ) : (
+                <details>
+                  <summary><strong id="device-events-title">Events</strong> <span className="chip chip-ok">Live</span></summary>
                   <ol className="device-events-list">
                     {journal.map((line) => <li className="device-event" key={`${line.device_id ?? ""}:${line.ts_ms}:${line.sentence}`}>
                       <time className="device-event-time" dateTime={new Date(line.ts_ms).toISOString()} title={exactMoment(line.ts_ms)}>{clockTime(line.ts_ms)}</time>
@@ -98,8 +100,8 @@ export function DevicePageShell({
                       {!sentenceNamesKind(line.sentence, line.kind) && <span className="device-event-kind">{line.kind}</span>}
                     </li>)}
                   </ol>
-                )}
-              </details>
+                </details>
+              )}
             </section>
           </div>
           <div className="device-content" data-slot="content">
