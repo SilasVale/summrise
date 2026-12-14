@@ -26,12 +26,5 @@ mod error;
 
 pub use error::*;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SshProfileDocument {
-    version: u32,
-    profiles: Vec<SshProfile>,
-}
-
 #[cfg(test)]
 mod tests;

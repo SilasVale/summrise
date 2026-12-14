@@ -5,6 +5,13 @@
 
 use super::*;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SshProfileDocument {
+    version: u32,
+    profiles: Vec<SshProfile>,
+}
+
 /// Validated, owner-only SSH profiles loaded from the device data directory.
 #[derive(Clone, Debug, Default)]
 pub struct SshProfileStore {
