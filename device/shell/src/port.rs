@@ -87,7 +87,7 @@ pub fn local_react_url() -> &'static str {
 }
 
 /// `http://127.0.0.1:<port>/activity` — the device's operations transcript, the tray's
-/// "Open transcript" row. Same resolved port as [`panel_url`].
+/// "Open transcript" row. Same resolved port as [`local_react_url`].
 pub fn activity_url() -> &'static str {
     static URL: OnceLock<String> = OnceLock::new();
     URL.get_or_init(|| format!("http://127.0.0.1:{}/activity", device_port()))
