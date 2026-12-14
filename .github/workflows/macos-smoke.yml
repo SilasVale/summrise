@@ -1,0 +1,33 @@
+name: macos smoke
+
+# **PROVISIONAL EVIDENCE, NOT A GATE.** The code paths are `cfg(unix)` and the unit and smoke are
+# shared with Linux, but this project has not executed on macOS yet. It reports the first evidence
+# instead of claiming it.
+#
+# It lives in its own workflow because a macOS runner that GitHub fails to allocate ends in
+# `cancelled`, and `continue-on-error` does not cover cancellation: in `ci.yml` that cancelled job
+# failed the whole run, and the installer's "exact main CI is successful" authority check then
+# refused the release. A workflow that can only fail itself cannot block a release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  device-macos:
+    name: device (macOS smoke, provisional)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
+        with:
+          toolchain: 1.98.1
+      - name: build the device for macOS
+        run: cargo build --manifest-path device/Cargo.toml -p summrise-device
+      - name: the core serves on macOS
+        run: ./scripts/device-unix-smoke.sh

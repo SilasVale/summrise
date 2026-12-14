@@ -268,24 +268,6 @@ jobs:
       - name: every ignored test has a runner
         run: cargo test --manifest-path device/Cargo.toml -p summrise-device --test ignored_tests_have_a_runner
 
-  device-macos:
-    name: device (macOS smoke, provisional)
-    runs-on: macos-latest
-    timeout-minutes: 45
-    # **PROVISIONAL UNTIL THERE IS A GREEN RUN.** The code paths are `cfg(unix)` and the unit and
-    # smoke are shared with Linux, but this project has not executed on macOS yet. The job is here to
-    # produce the first evidence, not to claim it; it does not block a merge while that is true.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
-        with:
-          toolchain: 1.98.1
-      - name: build the device for macOS
-        run: cargo build --manifest-path device/Cargo.toml -p summrise-device
-      - name: the core serves on macOS
-        run: ./scripts/device-unix-smoke.sh
-
   console-web:
     name: console web (the React page)
     runs-on: ubuntu-latest
