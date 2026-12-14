@@ -25,28 +25,15 @@ use std::path::Path;
 
 mod acl;
 mod protect;
+mod storage;
 mod verify;
 
 use acl::{build_acl, create_sid, wide};
 use protect::protect;
+use storage::{AclStorage, SidStorage, ACL_STORAGE_BYTES, MAX_SID_SIZE};
 
 pub use verify::verify;
 use verify::verify_against;
-
-/// `SECURITY_MAX_SID_SIZE`: the documented upper bound on a SID that fits in a struct.
-const MAX_SID_SIZE: usize = 68;
-
-/// An ACL built for at most two ACEs fits inside this with room to spare; the Windows ACL functions
-/// require DWORD alignment, which the `align(8)` supplies.
-const ACL_STORAGE_BYTES: usize = 1024;
-
-/// A SID copied into stack storage. The Win32 calls read it; nothing here returns it.
-#[repr(C, align(4))]
-struct SidStorage([u8; MAX_SID_SIZE]);
-
-/// An ACL in stack storage, valid for the duration of one `SetNamedSecurityInfoW`.
-#[repr(C, align(8))]
-struct AclStorage([u8; ACL_STORAGE_BYTES]);
 
 /// Replace `path`'s DACL with a protected one granting full control to SYSTEM and Administrators.
 ///
