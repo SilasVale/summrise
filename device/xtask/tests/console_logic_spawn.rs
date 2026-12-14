@@ -43,17 +43,17 @@ fn passing_tree() -> TempRoot {
     );
     write(
         &root,
-        "device/console/web/src/wasm/console_logic.js",
+        "device/console-page/web/src/wasm/console_logic.js",
         b"throw new Error('pass the wasm bytes to init()');\n",
     );
     write(
         &root,
-        "device/console/web/src/wasm/console_logic_bg.wasm",
+        "device/console-page/web/src/wasm/console_logic_bg.wasm",
         &[0, 1, 2, 3],
     );
     write(
         &root,
-        "device/console/web/src/wasm/console_logic_bg.ts",
+        "device/console-page/web/src/wasm/console_logic_bg.ts",
         b"export const CONSOLE_LOGIC_WASM_BASE64 =\n  'AAECAw==';\n",
     );
     TempRoot(root)

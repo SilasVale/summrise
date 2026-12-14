@@ -31,7 +31,7 @@ echo "── wasm-opt -Oz ($("$WASM_OPT" --version 2>/dev/null | head -1)) ─�
   pkg/console_logic_bg.wasm -o pkg/console_logic_bg.wasm.opt
 mv pkg/console_logic_bg.wasm.opt pkg/console_logic_bg.wasm
 
-DEST=../console/web/src/wasm
+DEST=../console-page/web/src/wasm
 mkdir -p "$DEST"
 cp pkg/console_logic.js "$DEST/console_logic.js"
 cp pkg/console_logic.d.ts "$DEST/console_logic.d.ts"

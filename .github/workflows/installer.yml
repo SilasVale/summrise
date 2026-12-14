@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm ci --prefix device/console/web
+          npm ci --prefix device/console-page/web
           ./scripts/build-web.sh --check
 
       # The signer is the only binary needed before the keys exist; it is cheap to build on its own.

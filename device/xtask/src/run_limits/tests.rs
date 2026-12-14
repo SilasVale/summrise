@@ -201,7 +201,7 @@ fn check_require_parity_ts_message_is_exact() {
     .unwrap();
     assert_eq!(
         check_run_limits(&tree.0, true, None).unwrap_err(),
-        "device/console/web/src/runHonesty.ts: resolved sentence(s) \
+        "device/console-page/web/src/runHonesty.ts: resolved sentence(s) \
          finalRecord missing or diverged byte-for-byte"
     );
 }

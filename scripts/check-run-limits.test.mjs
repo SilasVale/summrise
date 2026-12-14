@@ -20,7 +20,7 @@ const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const REL = {
   contract: "device/run-limits/v1.json",
   rust: "device/core/src/capabilities/runs.rs",
-  ts: "device/console/web/src/runHonesty.ts",
+  ts: "device/console-page/web/src/runHonesty.ts",
   dedupe: "device/device/src/runs_dedupe.rs",
   pending: "device/device/src/runs_pending.rs",
   exit: "device/device/src/runs_exit.rs",

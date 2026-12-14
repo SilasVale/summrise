@@ -371,7 +371,7 @@ const iconPng = Buffer.from(ICON_B64, 'base64');
 
 const indexHtml = await readFile(DIST_INDEX).catch((error) => {
   console.error(`a11y-audit: cannot read ${DIST_INDEX}: ${error.message}`);
-  console.error('a11y-audit: build the page first: cd device/console/web && npm run build');
+  console.error('a11y-audit: build the page first: cd device/console-page/web && npm run build');
   process.exit(2);
 });
 

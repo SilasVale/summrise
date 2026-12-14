@@ -26,8 +26,8 @@ cd "$(dirname "$0")/.."
 
 version=""
 mirror_dir="/tmp/console-linux-staging"
-page_dir="device/console/web/dist"
-icon="device/console/assets/icon.png"
+page_dir="device/console-page/web/dist"
+icon="device/console-page/assets/icon.png"
 binary=""
 host_triple=""
 port=17736
@@ -120,7 +120,7 @@ else
             exit 2
         fi
     fi
-    if [ "$page_dir" = "device/console/web/dist" ]; then
+    if [ "$page_dir" = "device/console-page/web/dist" ]; then
         scripts/build-web.sh --check >/dev/null
     else
         echo "stage-console-linux: a custom --page-dir is not checked against the page sources" >&2

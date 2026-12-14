@@ -14,11 +14,11 @@
 #
 # These paths keep the bytes they were built from, in every checkout, on every platform.
 device/console-logic/** text eol=lf
-device/console/web/** text eol=lf
+device/console-page/web/** text eol=lf
 
 # The wasm artifact itself is binary and is never rewritten; saying so keeps Git from guessing.
 # (This rule comes last: for one path, the last matching pattern wins.)
-device/console/web/src/wasm/console_logic_bg.wasm binary
+device/console-page/web/src/wasm/console_logic_bg.wasm binary
 
 # THE SIGNED TOOLING INVENTORY HASHES THESE CHECKOUT BYTES ON BOTH PLATFORMS.
 # Windows CRLF made all six pins differ from the Linux verifier's LF sources.

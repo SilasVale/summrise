@@ -352,13 +352,13 @@ grep -q "already carries the page deploy steps" "$PAGE_WORK/double.err" ||
 
 # ── 5. THE STAGE SCRIPT: THE NO-PAGE CMD IS BYTE-IDENTICAL, --page-dir IS WIRED ───────────────
 FAKE="$WORK/fake-repo"
-mkdir -p "$FAKE/scripts" "$FAKE/device/console/web/dist" "$FAKE/device/console/assets" "$FAKE/bin" \
+mkdir -p "$FAKE/scripts" "$FAKE/device/console-page/web/dist" "$FAKE/device/console-page/assets" "$FAKE/bin" \
     "$WORK/mirror-a" "$WORK/mirror-b" "$WORK/mirror-c"
 cp "$ROOT/scripts/stage-console-deploy.bash" "$ROOT/scripts/build-web.sh" \
     "$ROOT/scripts/real-device-check.ps1" "$ROOT/scripts/deploy-console.cmd.template" \
     "$ROOT/scripts/stage-console-page-dir.py" "$ROOT/scripts/deploy-console-page.ps1.template" "$FAKE/scripts/"
-cp "$ROOT/device/console/web/dist/index.html" "$FAKE/device/console/web/dist/"
-cp "$ROOT/device/console/assets/icon.png" "$FAKE/device/console/assets/"
+cp "$ROOT/device/console-page/web/dist/index.html" "$FAKE/device/console-page/web/dist/"
+cp "$ROOT/device/console-page/assets/icon.png" "$FAKE/device/console-page/assets/"
 cat >"$FAKE/bin/cargo" <<'SH'
 #!/usr/bin/env bash
 # A stand-in for the two cargo calls this tree makes. `cargo xwin build` writes the console exe the
@@ -382,7 +382,7 @@ if [ "${1:-}" = run ]; then
     esac
     [ "$subcommand" = console-logic ] ||
         { echo "fake cargo run: unsupported xtask subcommand" >&2; exit 1; }
-    page="${manifest%/device/Cargo.toml}/device/console/web/dist/index.html"
+    page="${manifest%/device/Cargo.toml}/device/console-page/web/dist/index.html"
     [ -f "$page" ] || { echo "console-logic: cannot read the committed page" >&2; exit 1; }
     exit 0
 fi
@@ -397,8 +397,8 @@ done
 mkdir -p "device/target/$target/release"
 {
     printf 'MZ fake console %s\n' "${SUMMRISE_BUILD_VERSION:-0.0.0}"
-    if [ "${FAKE_STALE_PAGE:-0}" = 1 ]; then printf 'OLD-PAGE'; else cat device/console/web/dist/index.html; fi
-    cat device/console/assets/icon.png
+    if [ "${FAKE_STALE_PAGE:-0}" = 1 ]; then printf 'OLD-PAGE'; else cat device/console-page/web/dist/index.html; fi
+    cat device/console-page/assets/icon.png
 } > "device/target/$target/release/summrise-console.exe"
 SH
 cat >"$FAKE/bin/cargo-xwin" <<'SH'
@@ -434,7 +434,7 @@ cmp "$WORK/expected-no-page.cmd" "$WORK/mirror-a/deploy-console-2.0.99.cmd" ||
     fail "the no-page deploy cmd is not byte-identical to the template render"
 [ ! -e "$WORK/mirror-a/console-page-2.0.99.zip" ] || fail "the no-page staging published a page bundle"
 
-run_stage "$WORK/mirror-b" --page-dir device/console/web/dist >"$WORK/stage-b.out" 2>&1 ||
+run_stage "$WORK/mirror-b" --page-dir device/console-page/web/dist >"$WORK/stage-b.out" 2>&1 ||
     fail "the page-dir staging failed: $(cat "$WORK/stage-b.out")"
 for artifact in console-page-2.0.99.zip deploy-console-2.0.99.manifest.json \
     deploy-console-page-2.0.99.ps1 planned-deploy-2.0.99.json; do
@@ -451,7 +451,7 @@ PAGE_LINE="$(grep -n 'echo === PAGE DIRECTORY ===' "$WORK/mirror-b/deploy-consol
 
 export FAKE_STALE_PAGE=1
 set +e
-run_stage "$WORK/mirror-c" --page-dir device/console/web/dist >"$WORK/stage-c.out" 2>&1
+run_stage "$WORK/mirror-c" --page-dir device/console-page/web/dist >"$WORK/stage-c.out" 2>&1
 STALE_STATUS=$?
 set -e
 unset FAKE_STALE_PAGE

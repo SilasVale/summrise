@@ -67,8 +67,8 @@ if [ "$WANT" = "all" ] || [ "$WANT" = "--console" ]; then
   say "console ($REPO)"
   run_rust device/Cargo.toml summrise-console "cargo test -p summrise-console"
   run_rust device/Cargo.toml summrise-ui "cargo test -p summrise-ui"
-  run_node device/console/web "npm test (vitest)" "npm test"
-  run_node device/console/web "npm run gate:browser (BUILT page)" "npm run build >/dev/null && npm run gate:browser"
+  run_node device/console-page/web "npm test (vitest)" "npm test"
+  run_node device/console-page/web "npm run gate:browser (BUILT page)" "npm run build >/dev/null && npm run gate:browser"
 fi
 
 if [ "$WANT" = "all" ] || [ "$WANT" = "--panel" ]; then

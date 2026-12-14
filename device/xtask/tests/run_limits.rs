@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const CONTRACT_REL: &str = "device/run-limits/v1.json";
 const RUST_REL: &str = "device/core/src/capabilities/runs.rs";
-const TS_REL: &str = "device/console/web/src/runHonesty.ts";
+const TS_REL: &str = "device/console-page/web/src/runHonesty.ts";
 const SENTINELS: [&str; 3] = [
     "device/device/src/runs_dedupe.rs",
     "device/device/src/runs_pending.rs",

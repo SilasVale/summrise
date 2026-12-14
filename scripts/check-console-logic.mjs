@@ -14,12 +14,12 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOGIC = path.join(ROOT, "device", "console-logic");
-const WEB = path.join(ROOT, "device", "console", "web", "src", "wasm");
+const WEB = path.join(ROOT, "device", "console-page", "web", "src", "wasm");
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function fail(message) {
   console.error(`console-logic: ${message}`);
-  console.error("  fix: ./device/console-logic/build.sh && git add device/console-logic device/console/web/src/wasm");
+  console.error("  fix: ./device/console-logic/build.sh && git add device/console-logic device/console-page/web/src/wasm");
   process.exit(1);
 }
 

@@ -633,8 +633,8 @@ impl PublishFixture {
         for path in [
             "scripts",
             "device/installer",
-            "device/console/web/src",
-            "device/console/web/dist",
+            "device/console-page/web/src",
+            "device/console-page/web/dist",
             "tools",
             "out",
             "mirror",
@@ -660,8 +660,8 @@ impl PublishFixture {
         let (seed, public) = key(&dir);
         fs::write(dir.join("calls"), b"").unwrap();
         for path in [
-            "device/console/web/src/fixture-page.html",
-            "device/console/web/dist/index.html",
+            "device/console-page/web/src/fixture-page.html",
+            "device/console-page/web/dist/index.html",
             "committed-console.html",
         ] {
             fs::write(dir.join(path), b"fresh console page\n").unwrap();
@@ -689,9 +689,9 @@ cp src/fixture-page.html dist/index.html
             &dir.join("tools/git"),
             r#"#!/usr/bin/env bash
 set -euo pipefail
-[[ "$#" == 6 && "$1" == -C && "$2" == "$FIXTURE_ROOT" && "$3" == diff && "$4" == --exit-code && "$5" == -- && "$6" == device/console/web/dist/index.html ]] || exit 95
+[[ "$#" == 6 && "$1" == -C && "$2" == "$FIXTURE_ROOT" && "$3" == diff && "$4" == --exit-code && "$5" == -- && "$6" == device/console-page/web/dist/index.html ]] || exit 95
 printf 'web:diff\n' >> "$FIXTURE_CALLS"
-cmp -- "$FIXTURE_ROOT/device/console/web/dist/index.html" "$FIXTURE_ROOT/committed-console.html"
+cmp -- "$FIXTURE_ROOT/device/console-page/web/dist/index.html" "$FIXTURE_ROOT/committed-console.html"
 "#,
         );
         // Build tools are disposable fixtures; release signing and verification stay real.
@@ -819,7 +819,7 @@ printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
 #[test]
 fn publisher_rejects_stale_console_before_compiling_or_publishing() {
     let fixture = PublishFixture::new(true, false);
-    let source = fixture.dir.join("device/console/web/src/fixture-page.html");
+    let source = fixture.dir.join("device/console-page/web/src/fixture-page.html");
     fs::create_dir_all(source.parent().unwrap()).unwrap();
     fs::write(&source, b"changed console source\n").unwrap();
     let out = fixture.run(false);
@@ -835,7 +835,7 @@ fn publisher_rejects_stale_console_before_compiling_or_publishing() {
         "web:logic\nweb:build\nweb:diff\n"
     );
     assert_eq!(
-        fs::read(fixture.dir.join("device/console/web/dist/index.html")).unwrap(),
+        fs::read(fixture.dir.join("device/console-page/web/dist/index.html")).unwrap(),
         b"changed console source\n"
     );
     assert!(!fixture.dir.join("device/target").exists());
