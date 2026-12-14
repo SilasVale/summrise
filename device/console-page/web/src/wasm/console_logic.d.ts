@@ -9,10 +9,19 @@ export function activity_audit_failed(status: number, ok_false: boolean, detail?
 /**
  * A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
  *
- * `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
- * is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+ * `lines_json` is `JSON.stringify` of the audit lines and `[start_ms, end_ms)` is the day window
+ * (`/audit/day`'s midnight to the read's moment). Text that is not an array counts as no lines:
+ * the page has nothing to count, never a guessed bucket.
  */
-export function activity_counts_json(lines_json: string, start_ms: number): string;
+export function activity_counts_json(lines_json: string, start_ms: number, end_ms: number): string;
+
+/**
+ * Whether a moment is inside the half-open day window `[from_ms, to_ms)`.
+ *
+ * The failure filters and the day's count both narrow to "today"; this is that one narrowing, so
+ * the door's number and the rows it opens on cannot disagree at the boundary.
+ */
+export function activity_in_day_window(ts_ms: number, from_ms: number, to_ms: number): boolean;
 
 /**
  * Whether a tool name is one of the console's channel boundaries (`device.left` / `device.joined`).
@@ -1053,7 +1062,8 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly activity_audit_failed: (a: number, b: number, c: number, d: number) => number;
-    readonly activity_counts_json: (a: number, b: number, c: number) => [number, number];
+    readonly activity_counts_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly activity_in_day_window: (a: number, b: number, c: number) => number;
     readonly activity_is_channel_boundary: (a: number, b: number) => number;
     readonly activity_is_client_call: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly activity_is_console_read: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
