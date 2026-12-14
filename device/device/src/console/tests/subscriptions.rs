@@ -463,22 +463,27 @@ async fn a_console_that_keeps_up_keeps_the_follows_frames_and_order() {
         data == "after\n" || !data.is_empty(),
         "the chunk after the last cursor is the session's next output, not empty: {frame}"
     );
-    if data != "after\n" {
-        // The prompt arrived first. The FOLLOW is still what is being asserted: consume up to a
-        // few more frames and require `after\n` among them, in order.
+    // Frame boundaries do not align with append boundaries: the follow pushes 32KiB chunks of
+    // whatever the ring holds when it reads, so the prompt and `after\n` can share one frame (or
+    // the appended bytes can split across frames). Accumulate the post-cursor text and require
+    // the appended bytes in it, in order, instead of one frame equal to them. The prompt
+    // arriving first is the machine under test, not the follow.
+    let mut seen = data.to_owned();
+    if !seen.contains("after\n") {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             let frame = tokio::time::timeout_at(deadline, next_frame(&mut console))
                 .await
-                .expect("the follow is still live")
-                .clone();
-            if frame["term"]["data"] == "after\n" {
+                .unwrap_or_else(|_| {
+                    panic!("the appended bytes never arrived: the frames stopped at {seen:?}")
+                });
+            let chunk = frame["term"]["data"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a pushed chunk is text: {frame}"));
+            seen.push_str(chunk);
+            if seen.contains("after\n") {
                 break;
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the appended bytes never arrived: the frames stopped at {frame}"
-            );
         }
     }
     let _ = registry.close(&session).await;

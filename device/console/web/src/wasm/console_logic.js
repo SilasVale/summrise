@@ -305,6 +305,116 @@ export function audit_clock_input_json(fields_json) {
 }
 
 /**
+ * The audit table as CSV: the header row, one quoted row per line in the order given, CRLF
+ * between rows and a trailing CRLF — so a field holding a comma, a quote or a newline cannot
+ * shift the columns. The timestamp, device-name and token-name columns are the seam's
+ * per-line spellings; the id columns sit beside the names so a spreadsheet can join.
+ * @param {string} lines_json
+ * @param {string} timestamps_json
+ * @param {string} device_names_json
+ * @param {string} token_names_json
+ * @returns {string}
+ */
+export function audit_csv_json(lines_json, timestamps_json, device_names_json, token_names_json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(timestamps_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(device_names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(token_names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_csv_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * A stable, human-readable filename: the operator can tell two exports apart in a downloads
+ * folder. The year is never padded; every other field is two digits.
+ * @param {string} components_json
+ * @returns {string}
+ */
+export function audit_csv_name_json(components_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(components_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_csv_name_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One audit line per line, oldest first, with no header row: the seam's per-line JSON texts
+ * in stable `ts_ms` order (equal moments keep the given order), joined by newlines with a
+ * trailing newline; an empty window is an empty file. A text the seam could not spell is an
+ * empty line, as `Array.join` spelled `undefined`.
+ * @param {string} lines_json
+ * @param {string} texts_json
+ * @returns {string}
+ */
+export function audit_jsonl_json(lines_json, texts_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(texts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_jsonl_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The window's filename, named by the moments it actually spans: the earliest line's moment
+ * to one millisecond past the latest (a line exactly at `to` is outside the range the file
+ * proves). The seam supplies each line's UTC components for its own moment and for the
+ * moment one millisecond later; this decides which lines those are. An empty window names
+ * the empty file, and a line with no numeric moment contaminates both ends to NaN, as
+ * `Math.min`/`Math.max` did.
+ * @param {string} lines_json
+ * @param {string} from_components_json
+ * @param {string} to_components_json
+ * @returns {string}
+ */
+export function audit_jsonl_name_json(lines_json, from_components_json, to_components_json) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(from_components_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(to_components_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.audit_jsonl_name_json(ptr0, len0, ptr1, len1, ptr2, len2);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
  * Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
  * integers, with the start before the end. The shell extracts the two params; this decides.
  * @param {string} from_json
@@ -424,6 +534,51 @@ export function audit_range_text_json(from_json, to_json) {
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
+}
+
+/**
+ * The one line that says which file the window is read from, how far back it goes, and which
+ * span this page's window covers — or nothing when there is no file to read. A fact that
+ * could not be read is left out rather than replaced by a zero or an invented moment. The
+ * seam spells every finite moment the record carries into `moments_json` (see the seam
+ * note above); a moment it could not spell states no clause, never a guessed time.
+ * @param {string} source_json
+ * @param {string} window_json
+ * @param {string} moments_json
+ * @returns {string | undefined}
+ */
+export function audit_source_sentence_json(source_json, window_json, moments_json) {
+    const ptr0 = passStringToWasm0(source_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(window_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passStringToWasm0(moments_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ret = wasm.audit_source_sentence_json(ptr0, len0, ptr1, len1, ptr2, len2);
+    let v4;
+    if (ret[0] !== 0) {
+        v4 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v4;
+}
+
+/**
+ * The drawn window's own span: the oldest and newest finite line moments, or nothing when
+ * no line carries one. A line without a finite moment is not evidence for either end.
+ * @param {string} lines_json
+ * @returns {string | undefined}
+ */
+export function audit_window_span_json(lines_json) {
+    const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.audit_window_span_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
 }
 
 /**
@@ -877,6 +1032,30 @@ export function fleet_day_note_json(reads_json, plan_json) {
         const ptr1 = passStringToWasm0(plan_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len1 = WASM_VECTOR_LEN;
         const ret = wasm.fleet_day_note_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The fleet's counts: total machines, online among them, offline as the remainder, and the
+ * distinct problem device ids.
+ * @param {string} devices_json
+ * @param {string} problem_ids_json
+ * @returns {string}
+ */
+export function fleet_facts_json(devices_json, problem_ids_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(devices_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(problem_ids_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fleet_facts_json(ptr0, len0, ptr1, len1);
         deferred3_0 = ret[0];
         deferred3_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
@@ -1839,6 +2018,213 @@ export function merge_fleet_rows_json(console_json, rows_json) {
 }
 
 /**
+ * The local clock reading with its zone named, from the components and offset the seam read.
+ * @param {number} hours
+ * @param {number} minutes
+ * @param {number} seconds
+ * @param {number} offset_minutes
+ * @returns {string}
+ */
+export function ops_clock_json(hours, minutes, seconds, offset_minutes) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.ops_clock_json(hours, minutes, seconds, offset_minutes);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The closed seven-key empty-state selection, or nothing when there is content to show.
+ * @param {string} input_json
+ * @returns {string | undefined}
+ */
+export function ops_empty_key_json(input_json) {
+    const ptr0 = passStringToWasm0(input_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.ops_empty_key_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * Lay already-merged events out as session → txn → call → step rows, in the order given:
+ * events with no session fold into one collapsed `Unassigned` group, and each group names
+ * itself by its short id or says what is missing.
+ * @param {string} merged_events_json
+ * @returns {string}
+ */
+export function ops_group_events_json(merged_events_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(merged_events_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_group_events_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * A lease is a duration, not a timestamp: whole seconds read as `30 s`, anything else as
+ * milliseconds, with JS number spelling on both sides.
+ * @param {number} ms
+ * @returns {string}
+ */
+export function ops_lease_text_json(ms) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.ops_lease_text_json(ms);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
+ * the `localeCompare` id tie-break on top). A late half replaces its earlier one in place
+ * when its end-or-seq key reaches the cached copy's — equal keys replace, later arrival wins.
+ * @param {string} events_json
+ * @returns {string}
+ */
+export function ops_merge_events_json(events_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(events_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_merge_events_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * A conservative first-paint row height until the real element height has been measured:
+ * a step card is tall, a session header taller than the rest.
+ * @param {string} row_json
+ * @returns {number}
+ */
+export function ops_row_height_json(row_json) {
+    const ptr0 = passStringToWasm0(row_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.ops_row_height_json(ptr0, len0);
+    return ret;
+}
+
+/**
+ * The ops sheet's short-id spelling, exported for the takeover surfaces that show a wire
+ * target id: the same eight-unit cut the grouping labels use, never a second implementation.
+ * @param {string} id
+ * @returns {string}
+ */
+export function ops_short_id_json(id) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_short_id_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Variable-height windowing: real heights (measured by the caller) replace the estimates,
+ * offsets accumulate from those heights, and the mounted window is the rows the pixel
+ * budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
+ * is absent, zero, negative or NaN reads as no measurement and takes the estimate.
+ * @param {string} rows_json
+ * @param {number} scroll_top
+ * @param {number} viewport_height
+ * @param {string} heights_json
+ * @param {number} overscan_px
+ * @returns {string}
+ */
+export function ops_virtual_window_heights_json(rows_json, scroll_top, viewport_height, heights_json, overscan_px) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(heights_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_virtual_window_heights_json(ptr0, len0, scroll_top, viewport_height, ptr1, len1, overscan_px);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Windowed rendering at a fixed row height: only the visible rows plus overscan are ever
+ * mounted. A non-positive row height falls back to 28 px, as it did.
+ * @param {string} rows_json
+ * @param {number} scroll_top
+ * @param {number} viewport_height
+ * @param {number} row_height
+ * @param {number} overscan
+ * @returns {string}
+ */
+export function ops_virtual_window_json(rows_json, scroll_top, viewport_height, row_height, overscan) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_virtual_window_json(ptr0, len0, scroll_top, viewport_height, row_height, overscan);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Which zone an offset reading names.
+ * @param {number} offset_minutes
+ * @returns {string}
+ */
+export function ops_zone_json(offset_minutes) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.ops_zone_json(offset_minutes);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
  * the assertion must name it, and it must not already be expired.
  * @param {boolean} holder_ready
@@ -2126,6 +2512,95 @@ export function run_is_terminal(state) {
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.run_is_terminal(ptr0, len0);
     return ret !== 0;
+}
+
+/**
+ * The same limitations at full length, in one stable order: the state's own sentence first
+ * (`unknown` alone adds the replay sentence), then dedupe, exit and worker. Observed
+ * results carry no caveat.
+ * @param {string} state
+ * @returns {string}
+ */
+export function run_limit_detail_json(state) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(state, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_limit_detail_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The limitation a state still carries, or "" once an observed result needs no caveat.
+ * @param {string} state
+ * @returns {string}
+ */
+export function run_limitation_json(state) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(state, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_limitation_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The fragment Activity writes when it opens a run, from the seam's encoded spellings.
+ * @param {string} device_id
+ * @param {string} run_id
+ * @param {string | null} [encoded_device]
+ * @param {string | null} [encoded_run]
+ * @returns {string}
+ */
+export function run_link_hash_json(device_id, run_id, encoded_device, encoded_run) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(run_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        var ptr2 = isLikeNone(encoded_device) ? 0 : passStringToWasm0(encoded_device, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len2 = WASM_VECTOR_LEN;
+        var ptr3 = isLikeNone(encoded_run) ? 0 : passStringToWasm0(encoded_run, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len3 = WASM_VECTOR_LEN;
+        const ret = wasm.run_link_hash_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * Read a run link; anything that is not exactly one device and one run is not a link, and
+ * a malformed escape is a malformed link, not a crash on boot.
+ * @param {string} hash
+ * @returns {string | undefined}
+ */
+export function run_parse_link_json(hash) {
+    const ptr0 = passStringToWasm0(hash, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.run_parse_link_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
 }
 
 /**
@@ -2498,6 +2973,69 @@ export function session_activity_write_actor_key_json(line_json) {
 }
 
 /**
+ * The additive request field: `{sinceRev}` once this client has a safe revision to name.
+ * @param {string} cache_json
+ * @returns {string}
+ */
+export function session_list_args_json(cache_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(cache_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.session_list_args_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One list answer interpreted against a cache (or none), as `{cache, refetch}` JSON text.
+ * @param {string} cache_json
+ * @param {string} answer_json
+ * @returns {string}
+ */
+export function session_list_interpret_json(cache_json, answer_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(cache_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(answer_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.session_list_interpret_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Merge one delta answer into a cache, as JSON text, or nothing when it cannot be paired.
+ * @param {string} base_json
+ * @param {string} delta_json
+ * @returns {string | undefined}
+ */
+export function session_merge_delta_json(base_json, delta_json) {
+    const ptr0 = passStringToWasm0(base_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(delta_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.session_merge_delta_json(ptr0, len0, ptr1, len1);
+    let v3;
+    if (ret[0] !== 0) {
+        v3 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v3;
+}
+
+/**
  * Build the session document from the rows JSON text. Answers the `buildSessionSpine`
  * result with rows and groups referenced by index (see `spine_build`).
  * @param {string} rows_json
@@ -2662,6 +3200,96 @@ export function started_story_json(update_json, context_json) {
 }
 
 /**
+ * The fragment for a surface: `#home`, `#activity[?from=&to=]`, `#device/<tab>[/<tool>]`.
+ *
+ * A one-shot request (`newSession`/`openBrowser`) is never written back: the destination is
+ * the whole fragment, exactly as the old writer's branch order spelled it. `encoded_tool`
+ * is the seam's `encodeURIComponent` spelling, present only when the surface names a tool
+ * on the Tools tab; `range_query_text` is the auditTime range spelling, present only for an
+ * Activity surface carrying a range.
+ * @param {string} surface_json
+ * @param {string | null} [encoded_tool]
+ * @param {string | null} [range_query_text]
+ * @returns {string}
+ */
+export function surface_hash_json(surface_json, encoded_tool, range_query_text) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(surface_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        var ptr1 = isLikeNone(encoded_tool) ? 0 : passStringToWasm0(encoded_tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len1 = WASM_VECTOR_LEN;
+        var ptr2 = isLikeNone(range_query_text) ? 0 : passStringToWasm0(range_query_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len2 = WASM_VECTOR_LEN;
+        const ret = wasm.surface_hash_json(ptr0, len0, ptr1, len1, ptr2, len2);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * Read a surface fragment; anything that is not a destination, tab or tool is not a link.
+ *
+ * The grammar is the old regex's, spelled by hand: `#` then `[a-z]+`, then either the end or
+ * `/` and a non-empty rest with no line terminator (JS `.` stops at one). The `#activity?…`
+ * range form never reaches here — the seam reads it with the auditTime parser first.
+ * @param {string} hash
+ * @param {boolean} machine_selected
+ * @param {string} tabs_json
+ * @returns {string | undefined}
+ */
+export function surface_parse_hash_json(hash, machine_selected, tabs_json) {
+    const ptr0 = passStringToWasm0(hash, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(tabs_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.surface_parse_hash_json(ptr0, len0, machine_selected, ptr1, len1);
+    let v3;
+    if (ret[0] !== 0) {
+        v3 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v3;
+}
+
+/**
+ * After a drain completes, kick again exactly when a flush was asked for during the flight
+ * or more text arrived behind it.
+ * @param {boolean} pending
+ * @param {boolean} has_buffered
+ * @returns {boolean}
+ */
+export function terminal_batcher_after_drain_json(pending, has_buffered) {
+    const ret = wasm.terminal_batcher_after_drain_json(pending, has_buffered);
+    return ret !== 0;
+}
+
+/**
+ * The kick ruling from the flags the pump already holds: a write on the wire means this one
+ * is owed (`pending`); nothing buffered means nothing to do (`idle`); otherwise the buffered
+ * text starts now and no further write is owed (`start`).
+ * @param {boolean} has_buffered
+ * @param {boolean} in_flight
+ * @returns {string}
+ */
+export function terminal_batcher_kick_json(has_buffered, in_flight) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.terminal_batcher_kick_json(has_buffered, in_flight);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
  * `"null"` for an empty body) at one HTTP status. Answers one of:
  * `result` (the text to return, or null), `device_error` (the machine's own refusal
@@ -2715,6 +3343,31 @@ export function terminal_default_delivery(from_device, status) {
 }
 
 /**
+ * The start of the retained output when the sentence is the device's too-old refusal, else
+ * null: the first leftmost match of the fixed refusal wording, its number read as JS read it.
+ * @param {string} sentence
+ * @returns {number | undefined}
+ */
+export function terminal_earliest_cursor_json(sentence) {
+    const ptr0 = passStringToWasm0(sentence, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.terminal_earliest_cursor_json(ptr0, len0);
+    return ret[0] === 0 ? undefined : ret[1];
+}
+
+/**
+ * The session's end when the sentence is the device's past-the-end refusal, else null.
+ * @param {string} sentence
+ * @returns {number | undefined}
+ */
+export function terminal_end_cursor_json(sentence) {
+    const ptr0 = passStringToWasm0(sentence, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.terminal_end_cursor_json(ptr0, len0);
+    return ret[0] === 0 ? undefined : ret[1];
+}
+
+/**
  * The sentence for a non-JSON answer: a web page names who answered and the status (the
  * page is never quoted); one short line of text is the proxy's own sentence, kept;
  * anything else is bounded to the status.
@@ -2735,6 +3388,129 @@ export function terminal_not_json(text, status) {
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
+}
+
+/**
+ * Which tabs a rename lands on: per-tab match flags for the key, applied by the seam to its
+ * own tab objects so untouched tabs keep their identity.
+ * @param {string} tabs_json
+ * @param {string} key
+ * @returns {string}
+ */
+export function terminal_rename_decision_json(tabs_json, key) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(tabs_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_rename_decision_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
+ * when it would halve a surrogate pair. A non-positive size hands the text back whole, as
+ * before. Sizes are the write-slice budget (or tests' small integers): the old loop could
+ * not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
+ * would-be slice advances one unit instead of hanging — unreachable under that contract.
+ * @param {string} text
+ * @param {number} size
+ * @returns {string}
+ */
+export function terminal_split_slices_json(text, size) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_split_slices_json(ptr0, len0, size);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The route the console serves, with the session encoded into its two path segments and the
+ * replay offset floored and clamped at zero the way `Math.max`/`Math.floor` spelled it.
+ * @param {string} device_id
+ * @param {string} session_id
+ * @param {string | null | undefined} encoded_device
+ * @param {string | null | undefined} encoded_session
+ * @param {number} from
+ * @returns {string}
+ */
+export function terminal_stream_path_json(device_id, session_id, encoded_device, encoded_session, from) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(session_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        var ptr2 = isLikeNone(encoded_device) ? 0 : passStringToWasm0(encoded_device, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len2 = WASM_VECTOR_LEN;
+        var ptr3 = isLikeNone(encoded_session) ? 0 : passStringToWasm0(encoded_session, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len3 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_stream_path_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, from);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * What a tab says: the operator's name when there is one, otherwise the kind and the
+ * session's age as the seam spelled it, otherwise only the kind — a missing start is not a
+ * licence to invent an age.
+ * @param {string} tab_json
+ * @param {string | null} [age_spelling]
+ * @returns {string}
+ */
+export function terminal_tab_label_json(tab_json, age_spelling) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(tab_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        var ptr1 = isLikeNone(age_spelling) ? 0 : passStringToWasm0(age_spelling, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len1 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_tab_label_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * What the rename field means: trimmed, runs collapsed to one space, empty means no custom
+ * title, at most 60 code points (never a sliced surrogate pair).
+ * @param {string} value
+ * @returns {string | undefined}
+ */
+export function terminal_title_from_input_json(value) {
+    const ptr0 = passStringToWasm0(value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.terminal_title_from_input_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
 }
 
 /**
@@ -2760,6 +3536,109 @@ export function terminal_tool_failure(from_device, delivery, sentence) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The transcript as one file: what was read, from where, and what the ring no longer has.
+ * The export timestamp arrives already spelled by the seam's `Date`; the retained size is
+ * handed over as the MiB figure the shell computed from its own constant.
+ * @param {string} text
+ * @param {string} session
+ * @param {string} exported_iso
+ * @param {number} from
+ * @param {number} to
+ * @param {number} dropped
+ * @param {number} retained_mib
+ * @returns {string}
+ */
+export function terminal_transcript_file_json(text, session, exported_iso, from, to, dropped, retained_mib) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(session, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(exported_iso, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_transcript_file_json(ptr0, len0, ptr1, len1, ptr2, len2, from, to, dropped, retained_mib);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * What a person typed in one `terminal.write`, or null when the write carried no keystroke:
+ * the text left after removing every escape sequence, kept whole (a trailing Enter stays)
+ * when anything in it is outside the C0/C1 control ranges. A space is a keystroke.
+ * @param {string} input
+ * @returns {string | undefined}
+ */
+export function terminal_typed_text_json(input) {
+    const ptr0 = passStringToWasm0(input, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.terminal_typed_text_json(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * The record's Token fact: its named token, else the audience `caller` names, else a dash.
+ * @param {string} line_json
+ * @param {string} names_json
+ * @param {string} short_id
+ * @returns {string}
+ */
+export function token_fact_json(line_json, names_json, short_id) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(line_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(short_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.token_fact_json(ptr0, len0, ptr1, len1, ptr2, len2);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * What to call one token in a cell, a filter or a record.
+ * @param {string} id
+ * @param {string} names_json
+ * @param {string} short_id
+ * @returns {string}
+ */
+export function token_label_json(id, names_json, short_id) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(short_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.token_label_json(ptr0, len0, ptr1, len1, ptr2, len2);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 
@@ -2834,6 +3713,26 @@ export function token_scope_label_json(entry_json, machines_json, current_device
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * The tools read's three states from its count and flags.
+ * @param {number} tool_count
+ * @param {boolean} loading
+ * @param {boolean} error_is_null
+ * @returns {string}
+ */
+export function tools_read_state_json(tool_count, loading, error_is_null) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.tools_read_state_json(tool_count, loading, error_is_null);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
 }
 

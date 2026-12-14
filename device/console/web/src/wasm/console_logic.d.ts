@@ -93,6 +93,38 @@ export function api_query_json(entries_json: string): string;
 export function audit_clock_input_json(fields_json: string): string;
 
 /**
+ * The audit table as CSV: the header row, one quoted row per line in the order given, CRLF
+ * between rows and a trailing CRLF — so a field holding a comma, a quote or a newline cannot
+ * shift the columns. The timestamp, device-name and token-name columns are the seam's
+ * per-line spellings; the id columns sit beside the names so a spreadsheet can join.
+ */
+export function audit_csv_json(lines_json: string, timestamps_json: string, device_names_json: string, token_names_json: string): string;
+
+/**
+ * A stable, human-readable filename: the operator can tell two exports apart in a downloads
+ * folder. The year is never padded; every other field is two digits.
+ */
+export function audit_csv_name_json(components_json: string): string;
+
+/**
+ * One audit line per line, oldest first, with no header row: the seam's per-line JSON texts
+ * in stable `ts_ms` order (equal moments keep the given order), joined by newlines with a
+ * trailing newline; an empty window is an empty file. A text the seam could not spell is an
+ * empty line, as `Array.join` spelled `undefined`.
+ */
+export function audit_jsonl_json(lines_json: string, texts_json: string): string;
+
+/**
+ * The window's filename, named by the moments it actually spans: the earliest line's moment
+ * to one millisecond past the latest (a line exactly at `to` is outside the range the file
+ * proves). The seam supplies each line's UTC components for its own moment and for the
+ * moment one millisecond later; this decides which lines those are. An empty window names
+ * the empty file, and a line with no numeric moment contaminates both ends to NaN, as
+ * `Math.min`/`Math.max` did.
+ */
+export function audit_jsonl_name_json(lines_json: string, from_components_json: string, to_components_json: string): string;
+
+/**
  * Read `from`/`to` as a range, or `null` when they are not one: decimal milliseconds, safe
  * integers, with the start before the end. The shell extracts the two params; this decides.
  */
@@ -120,6 +152,21 @@ export function audit_range_sentence_json(from_json: string, to_json: string, co
  * The range in the sentence's words, from the two ends' local fields.
  */
 export function audit_range_text_json(from_json: string, to_json: string): string;
+
+/**
+ * The one line that says which file the window is read from, how far back it goes, and which
+ * span this page's window covers — or nothing when there is no file to read. A fact that
+ * could not be read is left out rather than replaced by a zero or an invented moment. The
+ * seam spells every finite moment the record carries into `moments_json` (see the seam
+ * note above); a moment it could not spell states no clause, never a guessed time.
+ */
+export function audit_source_sentence_json(source_json: string, window_json: string, moments_json: string): string | undefined;
+
+/**
+ * The drawn window's own span: the oldest and newest finite line moments, or nothing when
+ * no line carries one. A line without a finite moment is not evidence for either end.
+ */
+export function audit_window_span_json(lines_json: string): string | undefined;
 
 /**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
@@ -238,6 +285,12 @@ export function fleet_day_json(reads_json: string, plan_json: string): string;
  * The day's missing-machines note as a JSON string, or `null` when there is nothing to say.
  */
 export function fleet_day_note_json(reads_json: string, plan_json: string): string;
+
+/**
+ * The fleet's counts: total machines, online among them, offline as the remainder, and the
+ * distinct problem device ids.
+ */
+export function fleet_facts_json(devices_json: string, problem_ids_json: string): string;
 
 /**
  * The fleet plan as JSON (`asked`/`beyond`/`offline` device arrays), at most `cap` asked.
@@ -472,6 +525,67 @@ export function merge_activity_window_json(audit_json: string, live_json: string
 export function merge_fleet_rows_json(console_json: string, rows_json: string): string;
 
 /**
+ * The local clock reading with its zone named, from the components and offset the seam read.
+ */
+export function ops_clock_json(hours: number, minutes: number, seconds: number, offset_minutes: number): string;
+
+/**
+ * The closed seven-key empty-state selection, or nothing when there is content to show.
+ */
+export function ops_empty_key_json(input_json: string): string | undefined;
+
+/**
+ * Lay already-merged events out as session → txn → call → step rows, in the order given:
+ * events with no session fold into one collapsed `Unassigned` group, and each group names
+ * itself by its short id or says what is missing.
+ */
+export function ops_group_events_json(merged_events_json: string): string;
+
+/**
+ * A lease is a duration, not a timestamp: whole seconds read as `30 s`, anything else as
+ * milliseconds, with JS number spelling on both sides.
+ */
+export function ops_lease_text_json(ms: number): string;
+
+/**
+ * Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
+ * the `localeCompare` id tie-break on top). A late half replaces its earlier one in place
+ * when its end-or-seq key reaches the cached copy's — equal keys replace, later arrival wins.
+ */
+export function ops_merge_events_json(events_json: string): string;
+
+/**
+ * A conservative first-paint row height until the real element height has been measured:
+ * a step card is tall, a session header taller than the rest.
+ */
+export function ops_row_height_json(row_json: string): number;
+
+/**
+ * The ops sheet's short-id spelling, exported for the takeover surfaces that show a wire
+ * target id: the same eight-unit cut the grouping labels use, never a second implementation.
+ */
+export function ops_short_id_json(id: string): string;
+
+/**
+ * Variable-height windowing: real heights (measured by the caller) replace the estimates,
+ * offsets accumulate from those heights, and the mounted window is the rows the pixel
+ * budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
+ * is absent, zero, negative or NaN reads as no measurement and takes the estimate.
+ */
+export function ops_virtual_window_heights_json(rows_json: string, scroll_top: number, viewport_height: number, heights_json: string, overscan_px: number): string;
+
+/**
+ * Windowed rendering at a fixed row height: only the visible rows plus overscan are ever
+ * mounted. A non-positive row height falls back to 28 px, as it did.
+ */
+export function ops_virtual_window_json(rows_json: string, scroll_top: number, viewport_height: number, row_height: number, overscan: number): string;
+
+/**
+ * Which zone an offset reading names.
+ */
+export function ops_zone_json(offset_minutes: number): string;
+
+/**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
  * the assertion must name it, and it must not already be expired.
  */
@@ -556,6 +670,29 @@ export function run_exit_sentence_json(run_json: string): string;
  * Only an observed result, or the device saying the id does not exist, ends the search.
  */
 export function run_is_terminal(state: string): boolean;
+
+/**
+ * The same limitations at full length, in one stable order: the state's own sentence first
+ * (`unknown` alone adds the replay sentence), then dedupe, exit and worker. Observed
+ * results carry no caveat.
+ */
+export function run_limit_detail_json(state: string): string;
+
+/**
+ * The limitation a state still carries, or "" once an observed result needs no caveat.
+ */
+export function run_limitation_json(state: string): string;
+
+/**
+ * The fragment Activity writes when it opens a run, from the seam's encoded spellings.
+ */
+export function run_link_hash_json(device_id: string, run_id: string, encoded_device?: string | null, encoded_run?: string | null): string;
+
+/**
+ * Read a run link; anything that is not exactly one device and one run is not a link, and
+ * a malformed escape is a malformed link, not a crash on boot.
+ */
+export function run_parse_link_json(hash: string): string | undefined;
 
 /**
  * A row's command, shortened for the table: whitespace runs collapse to one space, the line is
@@ -646,6 +783,21 @@ export function session_activity_tone_json(line_json: string): string;
 export function session_activity_write_actor_key_json(line_json: string): string;
 
 /**
+ * The additive request field: `{sinceRev}` once this client has a safe revision to name.
+ */
+export function session_list_args_json(cache_json: string): string;
+
+/**
+ * One list answer interpreted against a cache (or none), as `{cache, refetch}` JSON text.
+ */
+export function session_list_interpret_json(cache_json: string, answer_json: string): string;
+
+/**
+ * Merge one delta answer into a cache, as JSON text, or nothing when it cannot be paired.
+ */
+export function session_merge_delta_json(base_json: string, delta_json: string): string | undefined;
+
+/**
  * Build the session document from the rows JSON text. Answers the `buildSessionSpine`
  * result with rows and groups referenced by index (see `spine_build`).
  */
@@ -695,6 +847,39 @@ export function short_id(id: string): string;
 export function started_story_json(update_json: string, context_json: string): string;
 
 /**
+ * The fragment for a surface: `#home`, `#activity[?from=&to=]`, `#device/<tab>[/<tool>]`.
+ *
+ * A one-shot request (`newSession`/`openBrowser`) is never written back: the destination is
+ * the whole fragment, exactly as the old writer's branch order spelled it. `encoded_tool`
+ * is the seam's `encodeURIComponent` spelling, present only when the surface names a tool
+ * on the Tools tab; `range_query_text` is the auditTime range spelling, present only for an
+ * Activity surface carrying a range.
+ */
+export function surface_hash_json(surface_json: string, encoded_tool?: string | null, range_query_text?: string | null): string;
+
+/**
+ * Read a surface fragment; anything that is not a destination, tab or tool is not a link.
+ *
+ * The grammar is the old regex's, spelled by hand: `#` then `[a-z]+`, then either the end or
+ * `/` and a non-empty rest with no line terminator (JS `.` stops at one). The `#activity?…`
+ * range form never reaches here — the seam reads it with the auditTime parser first.
+ */
+export function surface_parse_hash_json(hash: string, machine_selected: boolean, tabs_json: string): string | undefined;
+
+/**
+ * After a drain completes, kick again exactly when a flush was asked for during the flight
+ * or more text arrived behind it.
+ */
+export function terminal_batcher_after_drain_json(pending: boolean, has_buffered: boolean): boolean;
+
+/**
+ * The kick ruling from the flags the pump already holds: a write on the wire means this one
+ * is owed (`pending`); nothing buffered means nothing to do (`idle`); otherwise the buffered
+ * text starts now and no further write is owed (`start`).
+ */
+export function terminal_batcher_kick_json(has_buffered: boolean, in_flight: boolean): string;
+
+/**
  * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
  * `"null"` for an empty body) at one HTTP status. Answers one of:
  * `result` (the text to return, or null), `device_error` (the machine's own refusal
@@ -715,6 +900,17 @@ export function terminal_classify_body_json(status: number, status_text: string,
 export function terminal_default_delivery(from_device: boolean, status: number): string;
 
 /**
+ * The start of the retained output when the sentence is the device's too-old refusal, else
+ * null: the first leftmost match of the fixed refusal wording, its number read as JS read it.
+ */
+export function terminal_earliest_cursor_json(sentence: string): number | undefined;
+
+/**
+ * The session's end when the sentence is the device's past-the-end refusal, else null.
+ */
+export function terminal_end_cursor_json(sentence: string): number | undefined;
+
+/**
  * The sentence for a non-JSON answer: a web page names who answered and the status (the
  * page is never quoted); one short line of text is the proxy's own sentence, kept;
  * anything else is bounded to the status.
@@ -722,11 +918,69 @@ export function terminal_default_delivery(from_device: boolean, status: number):
 export function terminal_not_json(text: string, status: number): string;
 
 /**
+ * Which tabs a rename lands on: per-tab match flags for the key, applied by the seam to its
+ * own tab objects so untouched tabs keep their identity.
+ */
+export function terminal_rename_decision_json(tabs_json: string, key: string): string;
+
+/**
+ * Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
+ * when it would halve a surrogate pair. A non-positive size hands the text back whole, as
+ * before. Sizes are the write-slice budget (or tests' small integers): the old loop could
+ * not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
+ * would-be slice advances one unit instead of hanging — unreachable under that contract.
+ */
+export function terminal_split_slices_json(text: string, size: number): string;
+
+/**
+ * The route the console serves, with the session encoded into its two path segments and the
+ * replay offset floored and clamped at zero the way `Math.max`/`Math.floor` spelled it.
+ */
+export function terminal_stream_path_json(device_id: string, session_id: string, encoded_device: string | null | undefined, encoded_session: string | null | undefined, from: number): string;
+
+/**
+ * What a tab says: the operator's name when there is one, otherwise the kind and the
+ * session's age as the seam spelled it, otherwise only the kind — a missing start is not a
+ * licence to invent an age.
+ */
+export function terminal_tab_label_json(tab_json: string, age_spelling?: string | null): string;
+
+/**
+ * What the rename field means: trimmed, runs collapsed to one space, empty means no custom
+ * title, at most 60 code points (never a sliced surrogate pair).
+ */
+export function terminal_title_from_input_json(value: string): string | undefined;
+
+/**
  * The sentence `toolFailure` draws for one classified failure: a proved not-sent call and
  * an unknown-outcome call each get their prefix; a device refusal (or anything already
  * answered) keeps its own sentence. The `instanceof` gate stays in the shell.
  */
 export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
+
+/**
+ * The transcript as one file: what was read, from where, and what the ring no longer has.
+ * The export timestamp arrives already spelled by the seam's `Date`; the retained size is
+ * handed over as the MiB figure the shell computed from its own constant.
+ */
+export function terminal_transcript_file_json(text: string, session: string, exported_iso: string, from: number, to: number, dropped: number, retained_mib: number): string;
+
+/**
+ * What a person typed in one `terminal.write`, or null when the write carried no keystroke:
+ * the text left after removing every escape sequence, kept whole (a trailing Enter stays)
+ * when anything in it is outside the C0/C1 control ranges. A space is a keystroke.
+ */
+export function terminal_typed_text_json(input: string): string | undefined;
+
+/**
+ * The record's Token fact: its named token, else the audience `caller` names, else a dash.
+ */
+export function token_fact_json(line_json: string, names_json: string, short_id: string): string;
+
+/**
+ * What to call one token in a cell, a filter or a record.
+ */
+export function token_label_json(id: string, names_json: string, short_id: string): string;
 
 /**
  * The whole registry merge's primary order: each record once (the first copy a source carries
@@ -747,6 +1001,11 @@ export function token_scope_json(entry_json: string): string;
  * above); `current_device_id` is the sheet's own machine, when there is one.
  */
 export function token_scope_label_json(entry_json: string, machines_json: string, current_device_id: string | null | undefined, short_names_json: string): string;
+
+/**
+ * The tools read's three states from its count and flags.
+ */
+export function tools_read_state_json(tool_count: number, loading: boolean, error_is_null: boolean): string;
 
 /**
  * The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
@@ -808,11 +1067,17 @@ export interface InitOutput {
     readonly api_encode_component: (a: number, b: number) => [number, number];
     readonly api_query_json: (a: number, b: number) => [number, number];
     readonly audit_clock_input_json: (a: number, b: number) => [number, number];
+    readonly audit_csv_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly audit_csv_name_json: (a: number, b: number) => [number, number];
+    readonly audit_jsonl_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly audit_jsonl_name_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly audit_parse_range_query_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly audit_preset_range_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly audit_range_query_json: (a: number, b: number) => [number, number];
     readonly audit_range_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly audit_range_text_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly audit_source_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly audit_window_span_json: (a: number, b: number) => [number, number];
     readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly cap_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly capability_filter_tools_json: (a: number, b: number, c: number, d: number) => [number, number];
@@ -834,6 +1099,7 @@ export interface InitOutput {
     readonly fleet_contribution_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly fleet_day_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly fleet_day_note_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly fleet_facts_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly fleet_plan_json: (a: number, b: number, c: number) => [number, number];
     readonly fleet_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly format_calls_line: (a: number, b: number, c: number, d: number) => [number, number];
@@ -879,6 +1145,16 @@ export interface InitOutput {
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly merge_fleet_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly ops_clock_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly ops_empty_key_json: (a: number, b: number) => [number, number];
+    readonly ops_group_events_json: (a: number, b: number) => [number, number];
+    readonly ops_lease_text_json: (a: number) => [number, number];
+    readonly ops_merge_events_json: (a: number, b: number) => [number, number];
+    readonly ops_row_height_json: (a: number, b: number) => number;
+    readonly ops_short_id_json: (a: number, b: number) => [number, number];
+    readonly ops_virtual_window_heights_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+    readonly ops_virtual_window_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly ops_zone_json: (a: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;
@@ -893,6 +1169,10 @@ export interface InitOutput {
     readonly run_exit_chip_json: (a: number, b: number) => [number, number];
     readonly run_exit_sentence_json: (a: number, b: number) => [number, number];
     readonly run_is_terminal: (a: number, b: number) => number;
+    readonly run_limit_detail_json: (a: number, b: number) => [number, number];
+    readonly run_limitation_json: (a: number, b: number) => [number, number];
+    readonly run_link_hash_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly run_parse_link_json: (a: number, b: number) => [number, number];
     readonly run_short_command: (a: number, b: number) => [number, number];
     readonly run_spell_duration: (a: number) => [number, number];
     readonly run_state_chip: (a: number, b: number) => [number, number];
@@ -910,6 +1190,9 @@ export interface InitOutput {
     readonly session_activity_session_of_json: (a: number, b: number) => [number, number];
     readonly session_activity_tone_json: (a: number, b: number) => [number, number];
     readonly session_activity_write_actor_key_json: (a: number, b: number) => [number, number];
+    readonly session_list_args_json: (a: number, b: number) => [number, number];
+    readonly session_list_interpret_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly session_merge_delta_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_spine_build_json: (a: number, b: number) => [number, number];
     readonly session_spine_drift_json: (a: number, b: number) => [number, number];
     readonly session_spine_group_end_json: (a: number, b: number) => [number, number];
@@ -918,13 +1201,29 @@ export interface InitOutput {
     readonly session_spine_receipt_parts_json: (a: number, b: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
     readonly started_story_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly surface_hash_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly surface_parse_hash_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly terminal_batcher_after_drain_json: (a: number, b: number) => number;
+    readonly terminal_batcher_kick_json: (a: number, b: number) => [number, number];
     readonly terminal_classify_body_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
+    readonly terminal_earliest_cursor_json: (a: number, b: number) => [number, number];
+    readonly terminal_end_cursor_json: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
+    readonly terminal_rename_decision_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly terminal_split_slices_json: (a: number, b: number, c: number) => [number, number];
+    readonly terminal_stream_path_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly terminal_tab_label_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly terminal_title_from_input_json: (a: number, b: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly terminal_transcript_file_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number];
+    readonly terminal_typed_text_json: (a: number, b: number) => [number, number];
+    readonly token_fact_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly token_label_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly token_merge_rows_json: (a: number, b: number) => [number, number];
     readonly token_scope_json: (a: number, b: number) => [number, number];
     readonly token_scope_label_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly tools_read_state_json: (a: number, b: number, c: number) => [number, number];
     readonly update_card_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly update_channel_json: (a: number, b: number) => [number, number];
     readonly versions_below_json: (a: number, b: number, c: number, d: number) => number;
