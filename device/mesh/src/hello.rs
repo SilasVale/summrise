@@ -45,9 +45,9 @@ mod error;
 
 pub use error::*;
 
-mod hello;
+mod signed;
 
-pub use hello::*;
+pub use signed::*;
 
 mod challenge;
 
