@@ -181,25 +181,30 @@ impl RouteSource for FixedRoute {
 }
 
 /// The dial leg a test decides: it records what it was handed and answers a fixed body.
+///
+/// The recorded tuple is `(route target, credential proof target, mcp, call id, route
+/// certificate)`: the certificate is the carriage the dial leg must not drop, appended last
+/// so the earlier indices keep their meaning for every reader.
 #[derive(Default)]
 struct RecordingCall {
-    seen: Mutex<Vec<(String, String, Value, String)>>,
+    seen: Mutex<Vec<(String, String, Value, String, Option<SubkeyCertificate>)>>,
 }
 
 #[axum::async_trait]
 impl CallForwarder for RecordingCall {
     async fn forward(
         &self,
-        route: &RouteGrantEnvelope,
+        route: &BelievedRoute,
         credential: PrincipalCredential,
         mcp: Value,
         call: &str,
     ) -> Result<Value, ForwardRefusal> {
         self.seen.lock().expect("the call record").push((
-            route.route_grant.target.clone(),
+            route.grant.route_grant.target.clone(),
             credential.proof.proof.target.clone(),
             mcp.clone(),
             call.to_owned(),
+            route.certificate.clone(),
         ));
         Ok(json!({ "id": mcp["id"].clone(), "result": { "content": "TARGET-BODY" } }))
     }
@@ -216,7 +221,7 @@ fn entry(
 ) {
     entry_believed(route.map(|grant| BelievedRoute {
         grant,
-        subkey: None,
+        certificate: None,
     }))
 }
 

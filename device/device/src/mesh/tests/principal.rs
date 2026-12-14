@@ -412,3 +412,99 @@ async fn two_serving_devices_dial_each_other_and_each_callee_audits_one_traced_p
         assert_eq!(ingress[0]["peer"], target_peer, "{ingress:?}");
     }
 }
+
+/// A subkey-signed route, dialed through `dial_principal_for_entry` with its derived key and
+/// certificate, reaches the target carrying the certificate beside the envelope - and the
+/// target's own admission pass, fed the recorded wire payload, admits it. One exercise proves
+/// the dial leg's derived-key check, the payload sibling, and the target chain-check.
+#[tokio::test]
+async fn a_subkey_signed_route_dials_and_is_admitted_at_the_target() {
+    let (dialer_device, target, mut dialer, _route, serving, seen) =
+        principal_dial_setup("mesh-principal-subkey").await;
+
+    let subkey = SigningKey::from_bytes(&[0x77; 32]);
+    // `route_with_epoch` carries the one candidate the target's wire reader requires (the
+    // recording setup's empty-candidate route dials fine but is refused whole at the target).
+    let root_route = route_with_epoch(&dialer_device.peer_id(), &target.peer_id(), 1);
+    let signature = hex(&subkey
+        .sign(root_route.canonical_message().as_bytes())
+        .to_bytes());
+    let route = RouteGrantEnvelope {
+        signature,
+        ..root_route
+    };
+    let certificate =
+        summrise_protocol::sign_subkey(&signing(), 1, &subkey.verifying_key(), now_ms());
+    let derived = subkey.verifying_key();
+
+    let request = state_call(405);
+    let principal = principal_for(&target.peer_id(), &request);
+    let dialed = timeout(
+        PATIENCE,
+        dialer.dial_principal_for_entry(
+            &route,
+            &derived,
+            Some(&certificate),
+            request,
+            principal,
+            "call-405",
+        ),
+    )
+    .await
+    .expect("the dial timed out")
+    .expect("a subkey-signed route dials under its derived key");
+    assert_eq!(dialed.answer["result"]["ok"], true, "{}", dialed.answer);
+
+    // The certificate rode the wire as a sibling of the envelope inside the route value.
+    let payload = {
+        let frames = seen.lock().expect("the frame record");
+        assert_eq!(frames.len(), 1, "one frame: {frames:?}");
+        assert_eq!(
+            frames[0]["route"]["subkey"],
+            certificate.to_value(),
+            "the dial re-attaches the certificate beside the envelope"
+        );
+        assert_eq!(frames[0]["route"]["signature"], route.signature);
+        frames[0].clone()
+    };
+
+    // The target admits that exact wire payload: route door and principal door with explicit
+    // pins, as `a_route_and_a_principal_yield_exactly_one_authorize_and_one_audit_pair` drives
+    // it - the chain-check inside `admit_route` reads the sibling from the route value.
+    let device = device("mesh-principal-subkey-target", "http://127.0.0.1:1", None);
+    let pin = crate::node::WorkspacePin::from_credential(&"ab".repeat(16), 1);
+    let route_value = payload["route"].clone();
+    let route_door = crate::remote::RouteDoor {
+        route: &route_value,
+        peer: &dialer_device.peer_id(),
+        pin: Some(pin.clone()),
+    };
+    let replay = crate::principal::ReplayLog::new();
+    let principal_target = format!("mcp:{}", target.peer_id());
+    let principal_door = remote::PrincipalDoor {
+        target: &principal_target,
+        pin: Some(pin),
+        replay: &replay,
+        root_key: Some(signing().verifying_key()),
+    };
+
+    crate::mcp::reset_authorize_calls();
+    let reply = answer(
+        &device.server,
+        &signing().verifying_key(),
+        &target.peer_id(),
+        &dialer_device.peer_id(),
+        &payload,
+        Some(&route_door),
+        Some(&principal_door),
+    )
+    .await
+    .expect("the call is answered");
+    assert_eq!(reply["result"]["id"], 405, "{reply}");
+    assert_eq!(
+        crate::mcp::authorize_calls(),
+        1,
+        "one authorize: the chained route bound, then the one pass decided"
+    );
+    serving.abort();
+}

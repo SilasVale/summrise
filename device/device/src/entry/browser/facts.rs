@@ -100,18 +100,19 @@ pub(crate) fn check_route(
     let signature = hex_decode(&grant.signature).ok_or("bad_route")?;
     let signature = Signature::from_slice(&signature).map_err(|_| "bad_route")?;
     let message = grant.canonical_message();
-    // The root's signature is the ordinary path; an epoch subkey is believed only when the
-    // answer's certificate already chained it to that same root (checked by the route source).
-    if subkey
-        .root_key
-        .verify_strict(message.as_bytes(), &signature)
-        .is_err()
-    {
-        match route.subkey {
-            Some(key) if key.verify_strict(message.as_bytes(), &signature).is_ok() => {}
-            _ => return Err("bad_route"),
-        }
-    }
+    // One derivation, never either-or: no certificate is the root path, exactly as before; a
+    // present certificate selects its chained key only (checked by the route source before the
+    // route was believed, and re-derived here against the same trust) - a root signature
+    // carrying a stray certificate is refused, never fallen back to the root.
+    let key = subkey
+        .assertion_key(
+            route.certificate.as_ref(),
+            grant.route_grant.grant_epoch,
+            now_ms,
+        )
+        .map_err(|_| "bad_route")?;
+    key.verify_strict(message.as_bytes(), &signature)
+        .map_err(|_| "bad_route")?;
     let body = &grant.route_grant;
     if body.caller != own_peer || body.target == own_peer {
         return Err("bad_route");

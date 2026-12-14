@@ -17,6 +17,10 @@ async fn a_signed_principal_assertion_verifies_offline_at_the_entry() {
     assert_eq!(seen[0].1, format!("mcp:{}", target_peer()));
     assert_eq!(seen[0].2, mcp);
     assert_eq!(seen[0].3, "7");
+    assert_eq!(
+        seen[0].4, None,
+        "a root-signed route carries no certificate to the dial"
+    );
 }
 
 #[tokio::test]
@@ -215,12 +219,18 @@ async fn a_call_dials_a_subkey_signed_route_whose_chain_verified() {
     let (grant, certificate) = subkey_route_to(&target_peer(), 2);
     let believed = route_from_answer(200, &subkey_answer(&grant, &certificate), &trust(), now())
         .expect("the chain verifies");
-    let (entry, _, _, _) = entry_believed(Ok(believed));
+    let (entry, _, calls, _) = entry_believed(Ok(believed));
     let mcp = call_request(21);
     let credential = credential_for(&target_peer(), &mcp);
     let (status, answer) = request(entry, &[credential_header(&credential)], mcp).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["result"]["content"], "TARGET-BODY");
+    let seen = calls.seen.lock().expect("the call record");
+    assert_eq!(
+        seen[0].4,
+        Some(certificate),
+        "the certificate is carried to the dial leg, not dropped at the entry"
+    );
 }
 
 #[tokio::test]
@@ -290,7 +300,7 @@ async fn a_broken_assertion_subkey_chain_is_unauthorized() {
         let (entry, _, calls, _dir) = entry_believed_with_trust(
             Ok(BelievedRoute {
                 grant: route_to(&target_peer()),
-                subkey: None,
+                certificate: None,
             }),
             trust,
         );

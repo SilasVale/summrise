@@ -117,7 +117,7 @@ fn a_subkey_signed_route_is_believed_after_its_chain_verifies() {
     let believed = route_from_answer(200, &subkey_answer(&grant, &certificate), &trust(), now())
         .expect("the chain verifies");
     assert_eq!(believed.grant, grant);
-    assert_eq!(believed.subkey, Some(subkey_signing().verifying_key()));
+    assert_eq!(believed.certificate, Some(certificate.clone()));
     assert_eq!(
         check_route(&believed, &trust(), &entry_peer(), now()),
         Ok(()),
@@ -169,7 +169,7 @@ fn a_subkey_signed_grant_without_its_certificate_is_not_believed() {
     let (grant, _) = subkey_route_to(&target_peer(), 2);
     let route = BelievedRoute {
         grant,
-        subkey: None,
+        certificate: None,
     };
     assert_eq!(
         check_route(&route, &trust(), &entry_peer(), now()),
@@ -211,6 +211,10 @@ async fn a_console_answer_with_a_signed_grant_is_consumed_as_a_route() {
         .expect("a signed route");
     assert_eq!(route.grant.route_grant.target, target_peer());
     assert_eq!(route.grant.signature, grant.signature);
+    assert_eq!(
+        route.certificate, None,
+        "a root-signed answer carries no certificate: the root path, unchanged"
+    );
 
     let seen = seen.lock().expect("the request record");
     assert_eq!(seen.len(), 1);

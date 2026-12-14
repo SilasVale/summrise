@@ -60,13 +60,16 @@ pub(crate) trait RouteSource: Send + Sync {
 }
 
 /// One route answer the entry believes: the signed grant and, when the issuer signed with an
-/// epoch subkey, the subkey its certificate chained to the pinned root.
+/// epoch subkey, the certificate that chained the signer to the pinned root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BelievedRoute {
     /// The signed route grant.
     pub grant: RouteGrantEnvelope,
-    /// The verified epoch subkey; `None` when the grant is root-signed.
-    pub subkey: Option<ed25519_dalek::VerifyingKey>,
+    /// The certificate that chained the signer to the pinned root; `None` when the grant is
+    /// root-signed. Only the certificate is stored - never a derived key - so every consumer
+    /// derives the verifying key from it against the one trust
+    /// (`SubkeyTrust::assertion_key`) and there is no key/certificate pair to desync.
+    pub certificate: Option<SubkeyCertificate>,
 }
 
 /// The router leg this process can run: the console's peer door when the console URL and this
@@ -169,19 +172,21 @@ pub(crate) fn route_from_answer(
     }
     let route = body.get("route").ok_or(RouteRefusal::Unavailable)?;
     let grant = RouteGrantEnvelope::from_value(route).map_err(|_| RouteRefusal::Unavailable)?;
-    let subkey = match body.get("subkey") {
+    let certificate = match body.get("subkey") {
         None => None,
         Some(value) => {
             let certificate =
                 SubkeyCertificate::from_value(value).map_err(|_| RouteRefusal::Unavailable)?;
-            Some(
-                subkey
-                    .verify(&certificate, grant.route_grant.grant_epoch, now_ms)
-                    .map_err(|_| RouteRefusal::Unavailable)?,
-            )
+            // The early chain-check stays exactly as it was - a chain that does not verify is
+            // `unavailable`, before the route is believed - but the verified certificate is
+            // kept, not the derived key: consumers re-derive from it (§1.1 of the step-3 plan).
+            subkey
+                .verify(&certificate, grant.route_grant.grant_epoch, now_ms)
+                .map_err(|_| RouteRefusal::Unavailable)?;
+            Some(certificate)
         }
     };
-    Ok(BelievedRoute { grant, subkey })
+    Ok(BelievedRoute { grant, certificate })
 }
 
 /// The console's HTTP origin from the channel URL: `ws` is `http`, `wss` is `https`, no trailing
