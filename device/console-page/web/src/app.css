@@ -1799,19 +1799,6 @@ button.monitor-chip:hover, button.monitor-chip-notify:hover { border-color: tran
 .picker-empty-title { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semi); color: var(--ink); }
 .picker-state { color: var(--ink-muted); white-space: nowrap; font-size: var(--fs-base); }
 .picker-state.ok { color: var(--ink); }
-.monitors-field { display: grid; gap: var(--sp-1); flex: 0 1 7.5rem; min-width: 0; }
-.monitors-field.host { flex: 1 1 13rem; }
-.monitors-field.path { flex: 1 1 9rem; }
-.monitors-field.expect { flex: 1 1 12rem; }
-.monitors-field > label { font-weight: var(--fw-medium); color: var(--ink-muted); font-size: var(--fs-base); }
-.monitors-field input {
-  width: 100%; min-width: 0; padding: var(--sp-1-5) var(--sp-2); border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm2); background: var(--surface); color: var(--ink); font: inherit;
-}
-.monitors-field select {
-  width: 100%; min-width: 0; padding: var(--sp-1-5) var(--sp-2); border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm2); background: var(--surface); color: var(--ink); font: inherit;
-}
 span.files-name { color: var(--ink-muted); }
 .system-page { display: grid; gap: var(--sp-4); }
 .system-section {
@@ -1928,11 +1915,6 @@ span.files-name { color: var(--ink-muted); }
 .forward-name { font-size: var(--fs-base); font-weight: var(--fw-semi); }
 .forward-route { margin: 0; color: var(--ink); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .forward-meta { margin: 0; color: var(--ink-muted); font-size: var(--fs-sm); }
-.forward-actions { display: flex; align-items: flex-start; gap: var(--sp-1); flex: none; }
-.forward-form { display: grid; gap: var(--sp-3); min-width: 0; }
-.forward-auth { display: flex; gap: var(--sp-3); align-items: center; flex-wrap: wrap; margin: 0; padding: 0; border: 0; }
-.forward-auth > legend { padding: 0; color: var(--ink-muted); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
-.forward-auth > label { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-sm); }
 .trust {
   margin: 0; padding: var(--sp-3); border-radius: var(--radius-sm); background: var(--panel-2);
   font-size: var(--fs-base); font-weight: var(--fw-medium);
@@ -2192,7 +2174,6 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .runs-field.timeout { flex: 1 1 100%; }
   .system-toolbar .system-field.filter { flex: 1 1 8rem; }
   .forward-row { flex-direction: column; }
-  .forward-actions { align-self: stretch; justify-content: flex-end; }
   .token-table tr.token-row { grid-template-columns: minmax(0, 1fr); grid-template-areas: "name"
       "scope"
       "actions"; }
