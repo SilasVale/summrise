@@ -107,6 +107,7 @@ impl DirectoryStore {
     }
 
     /// How many registrations the store holds (provisioning observability in tests).
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.inner.lock().expect("the directory lock").by_key.len()
     }

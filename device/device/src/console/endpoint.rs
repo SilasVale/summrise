@@ -261,9 +261,11 @@ fn is_hex_64(text: &str) -> bool {
 /// member beside a v1 envelope is re-validated by the protocol's own reader; a malformed
 /// one is the fieldless `BadSignature` refusal, never a silent return to the root path.
 /// Beside a legacy value there is no credential for it to chain, and it is ignored.
-fn parse_credential(
-    text: &str,
-) -> Option<Result<(Option<EnrollmentEnvelope>, Option<SubkeyCertificate>), EnrollmentError>> {
+/// What a credential text parses to: the optional enrollment envelope, and the optional
+/// certificate that may chain a subkey-signed enrollment.
+type ParsedCredential = (Option<EnrollmentEnvelope>, Option<SubkeyCertificate>);
+
+fn parse_credential(text: &str) -> Option<Result<ParsedCredential, EnrollmentError>> {
     let trimmed = text.trim();
     if !trimmed.starts_with('{') {
         return None;

@@ -4243,14 +4243,6 @@ mod tests {
             .expect("a test HTTP client")
     }
 
-    async fn get_text(client: &reqwest::Client, url: &str) -> (StatusCode, String) {
-        let response = client.get(url).send().await.expect("the device answers");
-        let status = response.status();
-        let text = response.text().await.expect("the answer is text");
-
-        (status, text)
-    }
-
     async fn served_token(client: &reqwest::Client, server: &PanelServer) -> String {
         let response = client
             .get(format!("{}/api/panel/bootstrap", server.base_url))
@@ -4316,30 +4308,6 @@ mod tests {
         request
             .body(Body::from(body.to_string()))
             .expect("the request builds")
-    }
-
-    /// One orphan transaction as the audit writes it: a `txn.begin` row whose end mints the id, then
-    /// a call that rides it. No registry record exists, so `txn_facts` answers `retained: false`.
-    fn orphan_audit() -> Vec<Value> {
-        let at = 1_761_566_400_000u64;
-        vec![
-            json!({
-                "id": 1, "ts_ms": at, "event": "begin", "tool": "txn.begin",
-                "decision": "allow", "transport": "panel", "args": "purpose=fix the parser"
-            }),
-            json!({
-                "id": 1, "ts_ms": at + 5, "event": "end", "ok": true,
-                "outcome": "started", "transport": "panel", "txn": "txn-gone"
-            }),
-            json!({
-                "id": 2, "ts_ms": at + 1_000, "event": "begin", "tool": "files.read",
-                "decision": "allow", "transport": "panel", "txn": "txn-gone"
-            }),
-            json!({
-                "id": 2, "ts_ms": at + 1_100, "event": "end", "ok": true,
-                "transport": "panel", "txn": "txn-gone"
-            }),
-        ]
     }
 
     #[tokio::test]
@@ -5484,132 +5452,6 @@ mod tests {
         );
     }
 
-    /// A real MCP client for the route tests: the streamable transport's handshake, then tool calls.
-    ///
-    /// The activity page reads a session's goal from the live registry, and `terminal.create` /
-    /// `terminal.goal` are the surfaces that write one; a route test that needs a goal must
-    /// therefore be a client of `/mcp`.
-    struct McpClient {
-        http: reqwest::Client,
-        url: String,
-        token: String,
-        session: String,
-        protocol: String,
-        next_id: u64,
-    }
-
-    /// The one JSON-RPC message in an MCP answer, read off the streamable HTTP transport.
-    async fn mcp_message(response: reqwest::Response) -> Value {
-        let body = response.text().await.expect("the MCP answer is text");
-        let data = body
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(str::trim)
-            .rfind(|data| !data.is_empty())
-            .unwrap_or_else(|| panic!("no JSON-RPC message in {body:?}"));
-        serde_json::from_str(data).expect("the JSON-RPC data is JSON")
-    }
-
-    impl McpClient {
-        async fn start(base_url: &str, token: &str) -> McpClient {
-            let http = client();
-            let url = format!("{base_url}/mcp");
-            let response = http
-                .post(&url)
-                .header("authorization", format!("Bearer {token}"))
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .body(
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {
-                            "protocolVersion": "2025-06-18",
-                            "capabilities": {},
-                            "clientInfo": { "name": "activity-route-test", "version": "0.1.0" }
-                        }
-                    })
-                    .to_string(),
-                )
-                .send()
-                .await
-                .expect("the MCP handshake answers");
-            assert_eq!(
-                response.status(),
-                StatusCode::OK,
-                "the handshake is answered"
-            );
-            let session = response
-                .headers()
-                .get("mcp-session-id")
-                .expect("initialize binds a session")
-                .to_str()
-                .expect("the session id is ASCII")
-                .to_owned();
-            let message = mcp_message(response).await;
-            let protocol = message["result"]["protocolVersion"]
-                .as_str()
-                .expect("the handshake names a protocol")
-                .to_owned();
-            let mcp = McpClient {
-                http,
-                url,
-                token: token.to_owned(),
-                session,
-                protocol,
-                next_id: 2,
-            };
-            let initialized = mcp
-                .post(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
-                .await;
-            assert_eq!(
-                initialized.status(),
-                StatusCode::ACCEPTED,
-                "the initialized notification is accepted"
-            );
-            mcp
-        }
-
-        async fn post(&self, body: Value) -> reqwest::Response {
-            self.http
-                .post(&self.url)
-                .header("authorization", format!("Bearer {}", self.token))
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .header("mcp-session-id", &self.session)
-                .header("mcp-protocol-version", &self.protocol)
-                .body(body.to_string())
-                .send()
-                .await
-                .expect("the MCP server answers")
-        }
-
-        /// One tool call; its answer's text is the tool's JSON document.
-        async fn call(&mut self, tool: &str, arguments: Value) -> Value {
-            let id = self.next_id;
-            self.next_id += 1;
-            let response = self
-                .post(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "method": "tools/call",
-                    "params": { "name": tool, "arguments": arguments }
-                }))
-                .await;
-            assert_eq!(response.status(), StatusCode::OK, "{tool} is answered");
-            let message = mcp_message(response).await;
-            assert_eq!(
-                message["result"]["isError"], false,
-                "{tool} succeeded: {message}"
-            );
-            let text = message["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{tool} answers text: {message}"));
-            serde_json::from_str(text).expect("the tool's text is JSON")
-        }
-    }
-
     #[tokio::test]
     async fn the_panel_snapshot_never_carries_the_install_token() {
         let token = token_hex();
@@ -6295,9 +6137,6 @@ mod tests {
             std::env::remove_var("SUMMRISE_OPS_STREAM");
         }
     }
-
-    /// The four keys T1 added; with the gate off they must be absent from every row.
-    const OPS_ROW_KEYS: [&str; 4] = ["run", "call", "txn", "actor"];
 
     #[tokio::test]
     async fn the_ops_frame_route_is_registered_and_dispatches_the_e6_empty_state() {

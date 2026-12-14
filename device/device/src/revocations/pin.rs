@@ -224,6 +224,9 @@ impl RevocationPin {
     /// `verify`) and is persisted beside the snapshot so a restart re-verifies the chain
     /// from the file alone. Present-but-broken refuses and writes nothing: no silent root
     /// fallback. Monotonic replacement is unchanged.
+    // Each argument is a distinct input of the decision (snapshot, anchor, workspace, clock,
+    // gate, carriage, epoch floor); a struct would only relocate the list.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_signed(
         &self,
         snapshot: &PeerRevocationsV1,

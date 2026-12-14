@@ -513,6 +513,9 @@ impl Dialer {
     ///
     /// `ingress` says who writes the caller-side routing row: the dial itself, or a door that
     /// already did (the entry node). It never changes the frame or the checks.
+    // Each parameter is a distinct per-call input (grant, key, carriage, payload, authority,
+    // call name, ingress owner); a struct would only rename the same list.
+    #[allow(clippy::too_many_arguments)]
     async fn dial_with(
         &mut self,
         route: &RouteGrantEnvelope,

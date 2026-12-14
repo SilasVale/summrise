@@ -40,6 +40,9 @@ fn bootstrap_host_allowed(headers: &HeaderMap) -> bool {
 
 /// The bootstrap gate, fail-closed in both halves: loopback peer first (the same refusal the
 /// panel pages use), then the Host allowlist. Either failure is a 403 with no token material.
+// The refusal is an axum `Response`, large by construction; boxing it would allocate on a path
+// that already ends the request.
+#[allow(clippy::result_large_err)]
 fn bootstrap_gate(peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
     if !peer.ip().is_loopback() {
         return Err(error_response(StatusCode::FORBIDDEN, "loopback_only", None));
