@@ -2661,7 +2661,6 @@ try {
   // destination that owns bringing a machine in (the home-first-screen lane). It must still name
   // the file the console holds - its filename, size and short sha, all from `/installer` - and its
   // link must be the same-origin download, not a fetch the page turns into a blob.
-  const installerReadsBefore = state.installerRequests;
   await clickWorkspace('Access');
   await page.getByRole('heading', { name: 'Access', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
   const accessSetup = page.locator('details.access-setup');
@@ -2695,8 +2694,14 @@ try {
   if ((await accessSetup.getByRole('button', { name: 'Copy digest' }).count()) !== 1) {
     throw new Error('the installer strip has no Copy digest control');
   }
-  if (state.installerRequests !== installerReadsBefore + 1) {
-    throw new Error(`Access read /installer ${state.installerRequests - installerReadsBefore} times, not once`);
+  // THE INSTALLER IS AN ACCOUNT FACT, NOT A LIVE NUMBER: one read per visit, never a poll. The
+  // counter can also catch Home's own mount read just before this navigation, so the assertion is
+  // "the count stops moving", not an exact delta.
+  await page.waitForTimeout(800);
+  const installerReads = state.installerRequests;
+  await page.waitForTimeout(1200);
+  if (state.installerRequests !== installerReads) {
+    throw new Error(`the installer read polled: ${installerReads} -> ${state.installerRequests}`);
   }
   // **A SPARE FILE IS NOT THE PAGE'S CALL TO ACTION (the thirty-sixth list).** Measured on the live
   // page: an accent-filled `Download Windows installer` sat directly above the strip's own sentence
@@ -6891,10 +6896,6 @@ try {
   await clickWorkspace('Machines');
   await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
   await page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ }).waitFor({ timeout: 10_000 });
-  // The attention rows and the installer strip are two reads of one page: `/fleet` can answer
-  // before `/installer`, and measuring the block then sees only the offline machine. The strip is
-  // asserted below, so wait for the read that makes the measured 5 rows the settled page's.
-  await page.locator('.installer').waitFor({ timeout: 10_000 });
   const offlineState390 = (
     await page
       .locator('tr.fleet-row', {
@@ -6934,7 +6935,6 @@ try {
     });
     const attention = document.querySelector('.attention');
     const tableBox = table?.getBoundingClientRect();
-    const installer = document.querySelector('.installer');
     return {
       viewport: window.innerWidth,
       scrollWidth: document.documentElement.scrollWidth,
@@ -6952,8 +6952,7 @@ try {
         : [],
       attentionTop: attention ? Math.round(attention.getBoundingClientRect().top) : null,
       tableTop: tableBox ? Math.round(tableBox.top) : null,
-      tableBottom: tableBox ? Math.round(tableBox.bottom) : null,
-      installerTop: installer ? Math.round(installer.getBoundingClientRect().top) : null
+      tableBottom: tableBox ? Math.round(tableBox.bottom) : null
     };
   });
   Object.assign(fleet390, attention390); // Attention and inventory are intentionally different A3 pages.
@@ -7009,13 +7008,6 @@ try {
     );
   }
   if (fleet390.attentionTop === null) throw new Error('Overview has no phone attention context');
-  if (
-    fleet390.installerTop === null ||
-    fleet390.tableBottom === null ||
-    fleet390.installerTop < fleet390.tableBottom
-  ) {
-    throw new Error('the installer is not below the fleet at 390');
-  }
   if (fleet390.scrollWidth > fleet390.viewport) {
     throw new Error(
       `the fleet page scrolls sideways at 390: ${fleet390.scrollWidth} > ${fleet390.viewport}`
@@ -8801,19 +8793,25 @@ try {
     await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
   }
 
-  // **A RELEASE WITH NO INSTALLER SAYS SO, AND DRAWS NO DOOR.** The page reads `/installer` once
-  // when the console boots, so a fresh boot after the stub stops holding the file is the
-  // unavailable state. The stored machine is cleared first so this boot lands on the fleet (the
-  // page remembers the chosen machine across reloads); the session itself is still the gate's.
+  // **A RELEASE WITH NO INSTALLER SAYS SO, AND DRAWS NO DOOR.** The installer's home is Access now,
+  // so the fresh boot after the stub stops holding the file is read there: the disclosure states
+  // the sentence, and no download link exists anywhere on the page.
   state.installerAvailable = false;
   await page.evaluate(() => localStorage.removeItem('summrise.selected.device'));
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await clickWorkspace('Access');
+  await page.getByRole('heading', { name: 'Access', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.locator('details.access-setup > summary').click();
   await page.getByText(INSTALLER_SENTENCE).waitFor({ timeout: 10_000 });
   if ((await page.getByRole('link', { name: 'Download Windows installer' }).count()) !== 0) {
     throw new Error('the unavailable installer still drew a download link');
   }
-  step('with no installer staged the fleet states the sentence and draws no link');
+  step('with no installer staged Access states the sentence and draws no link');
+  // Back to the console returns to the destination that was open, so restore Home for the
+  // sign-in panel leg below (it waits on Home's h1 after Back).
+  await clickWorkspace('Overview');
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
 
   // **THE SIGN-IN PANEL HAS AN ADDRESS.** A cold boot at `#signin` draws the panel even with the
   // gate's session in force — no sign-out gesture first — and Back returns to the console still
