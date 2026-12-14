@@ -33,17 +33,8 @@ mod relay_id;
 mod relay_probe;
 mod serve;
 mod stun;
-
-const PATIENCE: Duration = Duration::from_secs(10);
-const DIRECT_TIMEOUT_MS: u64 = 2_000;
-/// Long enough for a direct attempt to fail, short enough to keep the
-/// fallback test fast.
-const FALLBACK_TIMEOUT_MS: u64 = 300;
-/// The handshake deadline a served session uses in these tests. It is the
-/// production-shaped value, not a tiny test one, because the point of the
-/// stalled-connection test is that the real peer gets through well inside
-/// the window a device would actually use.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+mod timeouts;
+use timeouts::*;
 
 fn loopback() -> SocketAddr {
     "127.0.0.1:0".parse().expect("a loopback address")
