@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use ed25519_dalek::VerifyingKey;
 use summrise_protocol::revocations::PeerRevocationsV1;
+use summrise_protocol::SubkeyCertificate;
 
 use super::store::{read_stored, verify, write_stored, StoredSnapshot};
 use super::{enabled, Applied, StoreError, REVOCATIONS_FILE, STORE_VERSION};
@@ -108,11 +109,35 @@ impl RevocationPin {
     /// returns the same error but does not set unreadable. That is the whole of the
     /// rollback's reach on the load side: it opens an unreadable pin, it never un-installs
     /// a healthy list.
+    ///
+    /// The trust facts are this process's own (the entry subkey floor flag and the wall
+    /// clock), read fresh here; a caller that must name them injects
+    /// [`RevocationPin::load_signed`] instead.
     pub(crate) fn load_with(
         &self,
         key: &VerifyingKey,
         workspace: &str,
         enabled: bool,
+    ) -> Result<Option<u64>, StoreError> {
+        self.load_signed(key, workspace, enabled, process_floor(), process_now())
+    }
+
+    /// [`RevocationPin::load_with`] with the subkey trust facts injected.
+    ///
+    /// `key` is the pinned root. When the stored wrapper carries a certificate, it
+    /// chain-checks against `key` at the `min_epoch` floor (the entry's
+    /// `SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH` deployment floor in production) and the snapshot's
+    /// signature is checked with the chained subkey; `now_ms` is the verifier's clock for
+    /// certificate expiry. A stored wrapper without a certificate is the root path,
+    /// byte-identical to before. Everything else — corrupt is a refusal, never an empty
+    /// set; rollback reaches only the unreadable mark — is [`RevocationPin::load_with`]'s.
+    pub(crate) fn load_signed(
+        &self,
+        key: &VerifyingKey,
+        workspace: &str,
+        enabled: bool,
+        min_epoch: u64,
+        now_ms: u64,
     ) -> Result<Option<u64>, StoreError> {
         let stored = match read_stored(&self.path) {
             Ok(stored) => stored,
@@ -127,7 +152,14 @@ impl RevocationPin {
         let Some(stored) = stored else {
             return Ok(None);
         };
-        if let Err(error) = verify(&stored.revocations, key, workspace) {
+        if let Err(error) = verify(
+            &stored.revocations,
+            key,
+            stored.subkey.as_ref(),
+            min_epoch,
+            workspace,
+            now_ms,
+        ) {
             if enabled {
                 self.unreadable
                     .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -154,6 +186,7 @@ impl RevocationPin {
     ///
     /// The file is written before the in-memory pin moves: a pin that cannot be persisted must not
     /// be enforced until the next restart, or a revoked peer would be admitted again after one.
+    #[allow(dead_code)] // the root-path entry point: production frames carry `apply_signed`
     pub(crate) fn apply(
         &self,
         snapshot: &PeerRevocationsV1,
@@ -169,6 +202,9 @@ impl RevocationPin {
     /// Disabled stays an early return under every ruling: the frame is not verified, not
     /// written and does not clear unreadable. Rollback therefore rescues an unreadable pin
     /// at the read side only; it is never a channel for new snapshots to land.
+    ///
+    /// No certificate: the root path, exactly as before.
+    #[allow(dead_code)] // the tests inject the rollback decision here; production frames call `apply_signed`
     pub(crate) fn apply_with(
         &self,
         snapshot: &PeerRevocationsV1,
@@ -177,10 +213,31 @@ impl RevocationPin {
         now_ms: u64,
         enabled: bool,
     ) -> Result<Applied, StoreError> {
+        self.apply_signed(snapshot, key, workspace, now_ms, enabled, None, 0)
+    }
+
+    /// [`RevocationPin::apply_with`] with the signing certificate injected.
+    ///
+    /// `key` is the pinned root; `certificate` is the frame's subkey member when a subkey
+    /// signed the snapshot. The certificate chain-checks against `key` at the `min_epoch`
+    /// floor (verified against its own epoch — D1 trivial equality, see the store's
+    /// `verify`) and is persisted beside the snapshot so a restart re-verifies the chain
+    /// from the file alone. Present-but-broken refuses and writes nothing: no silent root
+    /// fallback. Monotonic replacement is unchanged.
+    pub(crate) fn apply_signed(
+        &self,
+        snapshot: &PeerRevocationsV1,
+        key: &VerifyingKey,
+        workspace: &str,
+        now_ms: u64,
+        enabled: bool,
+        certificate: Option<&SubkeyCertificate>,
+        min_epoch: u64,
+    ) -> Result<Applied, StoreError> {
         if !enabled {
             return Ok(Applied::Disabled);
         }
-        verify(snapshot, key, workspace)?;
+        verify(snapshot, key, certificate, min_epoch, workspace, now_ms)?;
         let mut pinned = self.lock();
         if let Some(current) = pinned.as_ref() {
             if snapshot.revocation_epoch < current.snapshot.revocation_epoch {
@@ -198,6 +255,7 @@ impl RevocationPin {
             v: STORE_VERSION,
             received_at_ms: now_ms,
             revocations: snapshot.clone(),
+            subkey: certificate.cloned(),
         };
         write_stored(&self.path, &stored)?;
         *pinned = Some(Pinned {
@@ -251,4 +309,22 @@ impl RevocationPin {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
     }
+}
+
+/// This process's revocation subkey floor: the entry door's deployment flag, read fresh.
+///
+/// The same lever every other duty reads (`SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH`): raising it is
+/// how a compromised subkey epoch is retired on this device without a re-pin. A malformed
+/// value revokes nothing, exactly as at the entry door.
+fn process_floor() -> u64 {
+    crate::entry::subkey::min_epoch_from(
+        std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// This process's clock for a stored certificate's expiry check.
+fn process_now() -> u64 {
+    crate::http::now_ms().max(0) as u64
 }

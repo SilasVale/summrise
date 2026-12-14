@@ -278,4 +278,29 @@ mod tests {
         let read: Frame = serde_json::from_value(text).expect("the frame reads");
         assert_eq!(read.entry_stream, frame.entry_stream);
     }
+
+    #[test]
+    fn frame_subkey_is_additive_and_absent_is_the_root_path() {
+        let plain = Frame::call(
+            7,
+            json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1}),
+        );
+        let text = serde_json::to_value(&plain).expect("the frame serializes");
+        assert!(
+            text.get("subkey").is_none(),
+            "a root-signed frame writes no subkey member"
+        );
+        let read: Frame = serde_json::from_value(text).expect("the frame reads");
+        assert_eq!(read.subkey, None);
+
+        let root = ed25519_dalek::SigningKey::from_bytes(&[0x51; 32]);
+        let subkey = ed25519_dalek::SigningKey::from_bytes(&[0x52; 32]);
+        let certificate = crate::sign_subkey(&root, 3, &subkey.verifying_key(), 1_700_000_000_000);
+        let mut signed = plain.clone();
+        signed.subkey = Some(certificate.clone());
+        let text = serde_json::to_value(&signed).expect("the frame serializes");
+        assert_eq!(text["subkey"]["epoch"], 3);
+        let read: Frame = serde_json::from_value(text).expect("the frame reads");
+        assert_eq!(read.subkey, Some(certificate));
+    }
 }

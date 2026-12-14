@@ -135,11 +135,21 @@ pub(super) fn handle_control(
             Some(pin) => pin.workspace().to_owned(),
             None => return true,
         };
-        match revocations.apply(
+        // The frame's subkey member, when present, is the certificate the snapshot chains to:
+        // it chain-checks against the pinned root at this process's entry floor before the
+        // snapshot's signature is believed. Absent is the root path, unchanged. The certifying
+        // epoch binding is trivial (the snapshot names no grant epoch — C5b D1), so the floor,
+        // the expiry and the monotonic counter carry the security.
+        let min_epoch = crate::entry::subkey::SubkeyTrust::from_process(*key).min_epoch;
+        let now_ms = crate::http::now_ms().max(0) as u64;
+        match revocations.apply_signed(
             snapshot,
             key,
             &workspace,
-            crate::http::now_ms().max(0) as u64,
+            now_ms,
+            crate::revocations::enabled(),
+            frame.subkey.as_ref(),
+            min_epoch,
         ) {
             Ok(crate::revocations::Applied::Replaced) => {}
             Ok(crate::revocations::Applied::EqualEpochIgnored) => {

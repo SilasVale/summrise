@@ -490,3 +490,190 @@ fn disabled_apply_writes_nothing() {
     );
     assert_eq!(pin.epoch(), None);
 }
+
+// ---- C5b M1 Step 5: a subkey-signed snapshot chains to the pinned root ----
+
+const CERT_NOW: u64 = 1_700_000_000_000;
+
+fn subkey_signing() -> SigningKey {
+    SigningKey::from_bytes(&[0x52; 32])
+}
+
+fn subkey_certificate(epoch: u64, issued_at_ms: u64) -> summrise_protocol::SubkeyCertificate {
+    summrise_protocol::sign_subkey(
+        &signing(),
+        epoch,
+        &subkey_signing().verifying_key(),
+        issued_at_ms,
+    )
+}
+
+#[test]
+fn a_subkey_signed_snapshot_applies_persists_and_reloads_chained() {
+    let (_dir, pin) = pin("subkey-applies");
+    let root = signing();
+    // Certificate epoch 9, snapshot (revocation) epoch 2: the two counters are unrelated,
+    // which is exactly the D1 trivial-equality binding — the certificate is checked against
+    // its own epoch, and the monotonic counter decides replacement.
+    let certificate = subkey_certificate(9, CERT_NOW);
+    let snapshot = signed(2, &[&peer(0x11)], WORKSPACE, &subkey_signing());
+    assert_eq!(
+        pin.apply_signed(
+            &snapshot,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&certificate),
+            0
+        ),
+        Ok(Applied::Replaced)
+    );
+    assert!(pin.is_revoked(&peer(0x11)));
+
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(pin.path()).expect("reads")).expect("json");
+    assert_eq!(
+        stored["subkey"]["epoch"], 9,
+        "the certificate persisted beside the snapshot"
+    );
+
+    drop(pin);
+    let restarted = RevocationPin::new(&_dir.join("data"));
+    assert_eq!(
+        restarted.load_signed(&root.verifying_key(), WORKSPACE, true, 0, CERT_NOW),
+        Ok(Some(2)),
+        "a restart re-verifies the chain from the file alone"
+    );
+    assert!(restarted.is_revoked(&peer(0x11)));
+}
+
+#[test]
+fn a_broken_certificate_is_refused_and_writes_nothing() {
+    let other_root = SigningKey::from_bytes(&[0x53; 32]);
+    let foreign =
+        summrise_protocol::sign_subkey(&other_root, 9, &subkey_signing().verifying_key(), CERT_NOW);
+    let mut tampered = subkey_certificate(9, CERT_NOW);
+    tampered.signature = "00".repeat(64);
+    let good = subkey_certificate(9, CERT_NOW);
+    let cases: [(&str, summrise_protocol::SubkeyCertificate, u64, u64); 4] = [
+        ("another root's certificate", foreign, 0, CERT_NOW),
+        ("a tampered certificate signature", tampered, 0, CERT_NOW),
+        ("below the floor", good.clone(), 10, CERT_NOW),
+        (
+            "expired certificate",
+            good,
+            0,
+            CERT_NOW + summrise_protocol::MAX_SUBKEY_CERT_AGE_MS + 1,
+        ),
+    ];
+    for (label, certificate, min_epoch, now_ms) in cases {
+        let (_dir, pin) = pin(&format!("subkey-broken-{label}").replace(' ', "-"));
+        let root = signing();
+        let snapshot = signed(2, &[&peer(0x11)], WORKSPACE, &subkey_signing());
+        assert_eq!(
+            pin.apply_signed(
+                &snapshot,
+                &root.verifying_key(),
+                WORKSPACE,
+                now_ms,
+                true,
+                Some(&certificate),
+                min_epoch
+            ),
+            Err(StoreError::BadSignature),
+            "{label}: the existing closed refusal, nothing applied"
+        );
+        assert_eq!(pin.epoch(), None, "{label}: pins nothing");
+        assert!(!pin.path().exists(), "{label}: and writes nothing");
+    }
+}
+
+#[test]
+fn monotonicity_holds_under_a_subkey() {
+    let (_dir, pin) = pin("subkey-monotonic");
+    let root = signing();
+    let certificate = subkey_certificate(9, CERT_NOW);
+    let apply = |pin: &RevocationPin, epoch: u64, peers: &[&str]| {
+        pin.apply_signed(
+            &signed(epoch, peers, WORKSPACE, &subkey_signing()),
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&certificate),
+            0,
+        )
+    };
+    assert_eq!(apply(&pin, 5, &[&peer(0x11)]), Ok(Applied::Replaced));
+    assert_eq!(
+        apply(&pin, 4, &[&peer(0x22)]),
+        Ok(Applied::Stale),
+        "a stale subkey-signed snapshot is refused exactly as a root-signed one"
+    );
+    assert_eq!(
+        apply(&pin, 5, &[&peer(0x22)]),
+        Ok(Applied::EqualEpochIgnored),
+        "an equal epoch with a different set is ignored, never merged"
+    );
+    assert_eq!(pin.epoch(), Some(5));
+    assert!(pin.is_revoked(&peer(0x11)));
+    assert!(!pin.is_revoked(&peer(0x22)));
+}
+
+#[test]
+fn a_tampered_persisted_certificate_is_a_refusal_not_an_empty_set() {
+    let (_dir, pin) = pin("subkey-tampered-file");
+    let root = signing();
+    let certificate = subkey_certificate(9, CERT_NOW);
+    let snapshot = signed(3, &[&peer(0x11)], WORKSPACE, &subkey_signing());
+    pin.apply_signed(
+        &snapshot,
+        &root.verifying_key(),
+        WORKSPACE,
+        CERT_NOW,
+        true,
+        Some(&certificate),
+        0,
+    )
+    .expect("applies");
+    let path = pin.path().to_path_buf();
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("reads")).expect("json");
+    stored["subkey"]["signature"] = serde_json::json!("00".repeat(64));
+    std::fs::write(&path, stored.to_string()).expect("the tampered file");
+
+    let restarted = RevocationPin::new(&_dir.join("data"));
+    assert_eq!(
+        restarted.load_signed(&root.verifying_key(), WORKSPACE, true, 0, CERT_NOW),
+        Err(StoreError::BadSignature),
+        "the certificate is part of what verifies on load"
+    );
+    assert_eq!(restarted.epoch(), None);
+    assert!(
+        restarted.is_revoked(&peer(0x11)),
+        "an unverifiable pin refuses every peer until a verified snapshot replaces it"
+    );
+}
+
+#[test]
+fn a_legacy_root_file_has_no_certificate_and_loads_as_root() {
+    let (_dir, pin) = pin("subkey-legacy-file");
+    let root = signing();
+    let snapshot = signed(3, &[&peer(0x11)], WORKSPACE, &root);
+    pin.apply(&snapshot, &root.verifying_key(), WORKSPACE, 1)
+        .expect("the root path applies unchanged");
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(pin.path()).expect("reads")).expect("json");
+    assert!(
+        stored.get("subkey").is_none(),
+        "a root-signed pin writes no certificate member"
+    );
+    drop(pin);
+    let restarted = RevocationPin::new(&_dir.join("data"));
+    assert_eq!(
+        restarted.load_signed(&root.verifying_key(), WORKSPACE, true, 0, CERT_NOW),
+        Ok(Some(3)),
+        "and a pre-subkey file still loads through the signed entry point"
+    );
+}

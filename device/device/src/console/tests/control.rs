@@ -349,6 +349,55 @@ fn a_lower_revocation_epoch_never_lowers_the_pin() {
         "a lower epoch adds nothing"
     );
 }
+
+#[test]
+fn a_subkey_signed_revocation_frame_chains_to_the_pinned_root() {
+    let _guard = EPOCH_TEST_LOCK.lock().expect("the pin test");
+    let root = signing();
+    let subkey = ed25519_dalek::SigningKey::from_bytes(&[0x52; 32]);
+    // handle_control verifies against the wall clock, so the certificate is issued now.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock")
+        .as_millis() as u64;
+    let certificate = summrise_protocol::sign_subkey(&root, 7, &subkey.verifying_key(), now_ms);
+    node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 5));
+    let dir = TempDir::new("revocations-subkey-frame");
+    let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
+
+    let mut frame = revocation_frame(&"07".repeat(16), 2, &[&"11".repeat(32)], &subkey);
+    frame.subkey = Some(certificate);
+    assert!(handle_control(&frame, Some(&root.verifying_key()), 0, &pin));
+    assert_eq!(
+        pin.epoch(),
+        Some(2),
+        "a chained snapshot applies over the frame"
+    );
+    assert!(pin.is_revoked(&"11".repeat(32)));
+
+    // The same snapshot under a certificate from another root applies nothing.
+    let dir2 = TempDir::new("revocations-subkey-foreign-frame");
+    let pin2 = crate::revocations::RevocationPin::new(&dir2.join("data"));
+    let other_root = ed25519_dalek::SigningKey::from_bytes(&[0x53; 32]);
+    let mut foreign = revocation_frame(&"07".repeat(16), 3, &[&"22".repeat(32)], &subkey);
+    foreign.subkey = Some(summrise_protocol::sign_subkey(
+        &other_root,
+        7,
+        &subkey.verifying_key(),
+        now_ms,
+    ));
+    assert!(handle_control(
+        &foreign,
+        Some(&root.verifying_key()),
+        0,
+        &pin2
+    ));
+    assert_eq!(
+        pin2.epoch(),
+        None,
+        "present-but-broken is refused, never the root path"
+    );
+}
 #[test]
 fn drop_frame_without_key_does_not_clear_unreadable() {
     let dir = TempDir::new("drop-frame-unreadable");
