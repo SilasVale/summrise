@@ -422,7 +422,7 @@ jobs:
           Assert-SummriseShortcuts
 
           # The same installer/root must repair both a deleted link and stale launch properties.
-          Remove-Item -LiteralPath $desktopLink -Force
+          Remove-Item -LiteralPath $shellLink -Force
           $staleLink = $shortcutShell.CreateShortcut($programsLink)
           $staleLink.Arguments = '--obsolete-shortcut'
           $staleLink.Save()
