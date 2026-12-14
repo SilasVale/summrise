@@ -4,13 +4,20 @@ use summrise_protocol::{
     EntryReply, ENTRY_OP_HTTP_REQUEST, MAX_ENTRY_BODY_BYTES, MAX_ENTRY_HTTP_REPLY_BYTES,
 };
 
-use super::link::cell;
+use super::link::{cell, EntryLink};
 
 /// Route one inbound text as an entry reply; `true` when it was one.
 ///
 /// An answer for an id nobody waits for is dropped: a stale or hostile frame must never reach a
 /// different request.
 pub(crate) fn deliver_reply(text: &str) -> bool {
+    let link = cell().clone();
+    deliver_reply_over(link.as_ref(), text)
+}
+
+/// The body of [`deliver_reply`] over a named link (or none), shared with its tests so a test
+/// that owns its link is never thrown by another test installing the process link mid-run.
+pub(super) fn deliver_reply_over(link: Option<&EntryLink>, text: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return false;
     };
@@ -23,7 +30,7 @@ pub(crate) fn deliver_reply(text: &str) -> bool {
     // The waiter this id names carries its operation (registered in `call` under the same id),
     // so the reply cap below is chosen by that op. An id nobody waits for is dropped whole: with
     // no waiter there is no op to identify and nobody to deliver to.
-    let waiter = cell().as_ref().and_then(|link| {
+    let waiter = link.and_then(|link| {
         link.pending
             .lock()
             .expect("the entry tables")
