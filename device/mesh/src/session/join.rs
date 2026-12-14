@@ -15,8 +15,8 @@ use summrise_core::mesh::{Path, PathState};
 
 use super::brokers::{register_everywhere, BrokerSet};
 use super::{
-    MeshConfig, MeshSession, ServeHalf, SessionError, REGISTRATION_REFRESH_MS,
-    REGISTRATION_TTL_MS, STABLE_WINDOW_MS, STUN_TIMEOUT,
+    MeshConfig, MeshSession, ServeHalf, SessionError, REGISTRATION_REFRESH_MS, REGISTRATION_TTL_MS,
+    STABLE_WINDOW_MS, STUN_TIMEOUT,
 };
 use crate::endpoint::{EndpointError, MeshEndpoint};
 use crate::keys::Identity;

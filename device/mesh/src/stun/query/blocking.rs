@@ -76,33 +76,33 @@ pub fn query_blocking(
     }
 }
 
-    /// Build a binding success response for `mapped`, as a reflector would.
-    fn binding_response_for(transaction_id: &TransactionId, mapped: SocketAddr) -> Vec<u8> {
-        let (family, address, port) = match mapped {
-            SocketAddr::V4(address) => (0x01u8, address.ip().octets().to_vec(), address.port()),
-            SocketAddr::V6(address) => (0x02u8, address.ip().octets().to_vec(), address.port()),
-        };
-        let mut value = vec![0u8, family];
-        value.extend_from_slice(&(port ^ (MAGIC_COOKIE >> 16) as u16).to_be_bytes());
-        let mut mask = MAGIC_COOKIE.to_be_bytes().to_vec();
-        if family == 0x02 {
-            // The IPv6 mask is the cookie followed by the transaction id.
-            mask.extend_from_slice(transaction_id);
-        }
-        for (byte, mask) in address.iter().zip(mask.iter()) {
-            value.push(byte ^ mask);
-        }
-
-        let mut response = Vec::with_capacity(HEADER_BYTES + 4 + value.len());
-        response.extend_from_slice(&BINDING_SUCCESS.to_be_bytes());
-        response.extend_from_slice(&((4 + value.len()) as u16).to_be_bytes());
-        response.extend_from_slice(&MAGIC_COOKIE.to_be_bytes());
-        response.extend_from_slice(transaction_id);
-        response.extend_from_slice(&XOR_MAPPED_ADDRESS.to_be_bytes());
-        response.extend_from_slice(&(value.len() as u16).to_be_bytes());
-        response.extend_from_slice(&value);
-        response
+/// Build a binding success response for `mapped`, as a reflector would.
+fn binding_response_for(transaction_id: &TransactionId, mapped: SocketAddr) -> Vec<u8> {
+    let (family, address, port) = match mapped {
+        SocketAddr::V4(address) => (0x01u8, address.ip().octets().to_vec(), address.port()),
+        SocketAddr::V6(address) => (0x02u8, address.ip().octets().to_vec(), address.port()),
+    };
+    let mut value = vec![0u8, family];
+    value.extend_from_slice(&(port ^ (MAGIC_COOKIE >> 16) as u16).to_be_bytes());
+    let mut mask = MAGIC_COOKIE.to_be_bytes().to_vec();
+    if family == 0x02 {
+        // The IPv6 mask is the cookie followed by the transaction id.
+        mask.extend_from_slice(transaction_id);
     }
+    for (byte, mask) in address.iter().zip(mask.iter()) {
+        value.push(byte ^ mask);
+    }
+
+    let mut response = Vec::with_capacity(HEADER_BYTES + 4 + value.len());
+    response.extend_from_slice(&BINDING_SUCCESS.to_be_bytes());
+    response.extend_from_slice(&((4 + value.len()) as u16).to_be_bytes());
+    response.extend_from_slice(&MAGIC_COOKIE.to_be_bytes());
+    response.extend_from_slice(transaction_id);
+    response.extend_from_slice(&XOR_MAPPED_ADDRESS.to_be_bytes());
+    response.extend_from_slice(&(value.len() as u16).to_be_bytes());
+    response.extend_from_slice(&value);
+    response
+}
 
 #[cfg(test)]
 mod tests {

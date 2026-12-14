@@ -31,7 +31,9 @@ use crate::rendezvous::ConnectRequest;
 /// One rule for both paths: the direct accept loop and the relay poller admit a served session through
 /// here. Without the poller's use, the broker inbox was a way around `max_served`: one handler task per
 /// drained request, unbounded by the cap that the direct path enforces.
-pub(super) fn take_session_slot(slots: &Arc<Semaphore>) -> Option<tokio::sync::OwnedSemaphorePermit> {
+pub(super) fn take_session_slot(
+    slots: &Arc<Semaphore>,
+) -> Option<tokio::sync::OwnedSemaphorePermit> {
     slots.clone().try_acquire_owned().ok()
 }
 

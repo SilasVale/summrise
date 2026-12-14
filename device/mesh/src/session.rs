@@ -206,6 +206,5 @@ impl Drop for MeshSession {
     }
 }
 
-
 #[cfg(test)]
 mod tests;
