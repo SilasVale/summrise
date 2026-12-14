@@ -9,6 +9,8 @@ mod stream;
 #[allow(unused_imports)]
 use super::link::*;
 #[allow(unused_imports)]
+use super::reply::*;
+#[allow(unused_imports)]
 use super::stream::*;
 #[allow(unused_imports)]
 use super::*;

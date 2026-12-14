@@ -25,6 +25,10 @@ impl Console {
 pub(crate) struct Inner {
     pub(crate) operator_token: [u8; 32],
     pub(crate) grant_key: SigningKey,
+    /// The configured epoch subkey, when this console mints with one instead of the root.
+    ///
+    /// `None` is the root path, unchanged: the grant key signs and no certificate is carried.
+    pub(crate) subkey: Option<crate::assertion::Subkey>,
     /// The one local workspace every verified credential is minted into. Loaded once at startup
     /// from `<data>/workspace.json` (the same file the registries adopt into); the request body
     /// never selects it. This is the principal source for every server edge.

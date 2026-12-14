@@ -47,7 +47,8 @@ use crate::codes::{
 #[cfg(test)]
 use crate::config::AccessConfig;
 use crate::config::{
-    load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
+    load_grant_key, load_operator_token, load_ops_device_token, load_subkey, Config, OpsPolicy,
+    StartupError,
 };
 use crate::connections;
 use crate::control_plane;

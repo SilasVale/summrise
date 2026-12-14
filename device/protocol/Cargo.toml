@@ -7,11 +7,15 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# The subkey certificate's chain is its meaning: the root signature over an epoch subkey is
+# verified where the type lives. Pure computation, so the crate still opens no socket, reads
+# no file and asks no clock.
+ed25519-dalek = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 summrise-core = { path = "../core" }
 
 [dev-dependencies]
 # The cross-protocol test signs an assertion and offers it to the grant verifier: the same key,
-# the same signature, a different document. Test-only; the wire types themselves stay crypto-free.
-ed25519-dalek = "3"
+# the same signature, a different document. (ed25519-dalek is already a normal dependency for the
+# subkey chain; this note stays so the test's intent is not lost.)

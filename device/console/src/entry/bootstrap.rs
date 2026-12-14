@@ -161,10 +161,17 @@ fn mint(
         audience: "workspace".to_owned(),
         ttl_ms: None,
     };
-    match assertion::mint(&app.grant_key, &caller, &request, &workspace, now) {
+    match assertion::mint_configured(
+        &app.grant_key,
+        app.subkey.as_ref(),
+        &caller,
+        &request,
+        &workspace,
+        now,
+    ) {
         Ok(minted) => {
             let assertion = serde_json::to_string(&minted.envelope.to_value()).unwrap_or_default();
-            EntryReply::ok(json!({
+            let mut answer = json!({
                 "assertion": assertion,
                 "refresh": refresh,
                 "expires_at_ms": minted.envelope.assertion.expires_at_ms,
@@ -172,7 +179,14 @@ fn mint(
                 "workspace": minted.envelope.assertion.workspace,
                 "role": minted.envelope.assertion.role.as_str(),
                 "epoch": minted.envelope.assertion.grant_epoch,
-            }))
+            });
+            if let Some(subkey) = minted.subkey {
+                // The credential document's optional certificate member: the page attaches it
+                // beside the assertion and proof it already sends. Absent is the root path,
+                // byte for byte - no member is written when no subkey signed.
+                answer["subkey"] = subkey.to_value();
+            }
+            EntryReply::ok(answer)
         }
         Err(refusal) => EntryReply::refused(refusal.code()),
     }

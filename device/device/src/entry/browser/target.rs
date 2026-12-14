@@ -46,8 +46,8 @@ pub(crate) async fn handle(
 ) -> Response {
     let headers = request.headers().clone();
     let path = request.uri().path().to_owned();
-    let credential = match principal(&headers) {
-        Ok(credential) => credential,
+    let (credential, certificate) = match principal(&headers) {
+        Ok(parsed) => parsed,
         Err((code, status)) => return refuse(status, code),
     };
     let body = match axum::body::to_bytes(request.into_body(), MAX_CALL_BYTES).await {
@@ -61,7 +61,7 @@ pub(crate) async fn handle(
     if !plain_segment(&device) {
         return refuse(StatusCode::BAD_REQUEST, "malformed");
     }
-    relay(entry, credential, mcp, Some(&device)).await
+    relay(entry, credential, certificate, mcp, Some(&device)).await
 }
 
 /// The device and the MCP exchange one target row carries.

@@ -379,6 +379,7 @@ mod tests {
         let config = Config {
             operator_token_file: token,
             grant_key_file: key,
+            subkey: None,
             data: dir.path().to_path_buf(),
             bind: "127.0.0.1".parse().unwrap(),
             port: 0,

@@ -31,6 +31,25 @@ fn assertion_for(
     expires_at_ms: u64,
     services: Option<Vec<ServiceName>>,
 ) -> AssertionEnvelope {
+    assertion_signed_by(
+        holder,
+        workspace,
+        issued_at_ms,
+        expires_at_ms,
+        services,
+        &root(),
+    )
+}
+
+/// One assertion signed by `signing`, valid over `[issued, expires]`.
+fn assertion_signed_by(
+    holder: &str,
+    workspace: &str,
+    issued_at_ms: u64,
+    expires_at_ms: u64,
+    services: Option<Vec<ServiceName>>,
+    signing: &SigningKey,
+) -> AssertionEnvelope {
     let claims = PrincipalAssertion {
         v: ASSERTION_VERSION,
         workspace: workspace.to_owned(),
@@ -46,7 +65,7 @@ fn assertion_for(
         allow_destructive: false,
         nonce: random_hex(16),
     };
-    let signature = root().sign(claims.canonical_message().as_bytes());
+    let signature = signing.sign(claims.canonical_message().as_bytes());
     AssertionEnvelope {
         assertion: claims,
         signature: hex(&signature.to_bytes()),
@@ -75,6 +94,15 @@ struct Fixture {
 }
 
 fn fixture_with(control: FakeControlPlane, now_ms: u64) -> Fixture {
+    fixture_with_subkey(control, now_ms, None)
+}
+
+/// One entry auth, with an epoch subkey pinned (or none: the root path).
+fn fixture_with_subkey(
+    control: FakeControlPlane,
+    now_ms: u64,
+    subkey: Option<VerifyingKey>,
+) -> Fixture {
     let dir = TempDir::new("entry-auth");
     let sessions = EntrySessions::open(&dir).expect("an empty store");
     let control = Arc::new(control);
@@ -84,6 +112,7 @@ fn fixture_with(control: FakeControlPlane, now_ms: u64) -> Fixture {
         sessions,
         Arc::clone(&control) as Arc<dyn ControlPlane>,
         Some(root().verifying_key()),
+        subkey,
         Some((workspace(), 1)),
         TARGET.to_owned(),
         Arc::new(vec![HOST.to_owned()]),
@@ -762,4 +791,57 @@ async fn an_oversized_assertion_is_refused_rather_than_set_as_a_cookie() {
         serde_json::from_str::<Value>(&body).expect("json")["authenticated"],
         false
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The pinned epoch subkey: a second accepted signer for the cookie path, never a replacement.
+// ---------------------------------------------------------------------------------------------
+
+const SUBKEY_SEED: [u8; 32] = [0x22; 32];
+
+fn subkey() -> SigningKey {
+    SigningKey::from_bytes(&SUBKEY_SEED)
+}
+
+/// The door's offline check of one assertion cookie, as `verify` reads it: the cookie value.
+fn verify_cookie(auth: &EntryAuth, envelope: &AssertionEnvelope) -> Result<Verified, AuthError> {
+    auth.verify(&encode_assertion(envelope), "GET", "/session", None)
+}
+
+#[test]
+fn a_pinned_epoch_subkey_verifies_its_assertion_beside_the_root() {
+    let pinned = fixture_with_subkey(
+        FakeControlPlane::new(),
+        START,
+        Some(subkey().verifying_key()),
+    );
+    let holder = pinned.auth.holder_hex();
+    let subkey_signed = assertion_signed_by(
+        &holder,
+        &workspace(),
+        START,
+        START + 300_000,
+        None,
+        &subkey(),
+    );
+    assert!(
+        verify_cookie(&pinned.auth, &subkey_signed).is_ok(),
+        "the pinned subkey signs for this door"
+    );
+    // The root is not replaced: an assertion it signed still verifies under the same pin.
+    let root_signed = pinned.assertion(START, START + 300_000);
+    assert!(verify_cookie(&pinned.auth, &root_signed).is_ok());
+
+    // Without the pin the subkey's assertion is refused - no silent trust of an unknown key.
+    let plain = fixture();
+    let holder = plain.auth.holder_hex();
+    let subkey_signed = assertion_signed_by(
+        &holder,
+        &workspace(),
+        START,
+        START + 300_000,
+        None,
+        &subkey(),
+    );
+    assert!(verify_cookie(&plain.auth, &subkey_signed).is_err());
 }

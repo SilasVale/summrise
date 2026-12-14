@@ -13,7 +13,8 @@ import {
   rotateHolder,
   type AssertionEnvelope,
   type HolderRefusal,
-  type PrincipalState
+  type PrincipalState,
+  type SubkeyCertificate
 } from "./principal";
 import {
   apiAuditDayGuard,
@@ -704,6 +705,14 @@ class HttpError extends Error {
 }
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await callResponse<T>(path, init)).value;
+}
+
+/// [`call`], with the response headers: the mint's epoch subkey certificate rides one.
+async function callResponse<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<{ value: T; headers: Headers }> {
   // NO AUTHORIZATION HEADER. The session is the console's HttpOnly cookie, which the browser
   // attaches on its own; a bearer held in a JavaScript variable was lost on every reload and cost
   // the operator the 64-character token again.
@@ -745,11 +754,37 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
       (decision.message ?? undefined) as string | undefined
     );
   }
-  return (text ? (JSON.parse(text) as T) : null) as T;
+  // A fetch double in a test may omit them; a real Response always carries headers.
+  const responseHeaders = response.headers ?? new Headers();
+  return { value: (text ? (JSON.parse(text) as T) : null) as T, headers: responseHeaders };
 }
 
 /// The route the console mints a principal assertion on (mounted only under its flag).
 const MINT_PATH = "/principal/assertion";
+
+/// The response header carrying the mint's epoch subkey certificate, when one signed.
+const SUBKEY_HEADER = "x-summrise-subkey";
+
+/// The certificate a mint response reported, or null when there is none or it is not the JSON
+/// shape: a malformed header is dropped, and the entry then refuses the unverifiable credential
+/// rather than the page crashing on it.
+function subkeyFromHeader(raw: string | null): SubkeyCertificate | null {
+  if (raw === null) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<SubkeyCertificate>;
+    if (
+      typeof value.epoch !== "number" ||
+      typeof value.public_key !== "string" ||
+      typeof value.issued_at_ms !== "number" ||
+      typeof value.signature !== "string"
+    ) {
+      return null;
+    }
+    return value as SubkeyCertificate;
+  } catch {
+    return null;
+  }
+}
 
 /// The body of a request as the canonical-JSON hash sees it: the parsed JSON the server reads,
 /// `undefined` for no body, and the raw string when it is not JSON (the server refuses it anyway).
@@ -784,11 +819,14 @@ async function prepareAssertion(
         audience: options.audience ?? "workspace"
       };
       if (options.ttlMs !== undefined) body.ttl_ms = options.ttlMs;
-      const envelope = await call<AssertionEnvelope>(MINT_PATH, {
+      const { value: envelope, headers } = await callResponse<AssertionEnvelope>(MINT_PATH, {
         method: "POST",
         body: JSON.stringify(body)
       });
-      return (await acceptAssertion(envelope)) ?? principalState();
+      return (
+        (await acceptAssertion(envelope, subkeyFromHeader(headers.get(SUBKEY_HEADER)))) ??
+        principalState()
+      );
     } catch (error) {
       return {
         kind: "refused",

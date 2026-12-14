@@ -6,8 +6,10 @@
 //! row, dials the target and relays the answer. The target's one admission pass still runs the one
 //! `authorize` and writes the one audit begin/end pair.
 //!
-//! The door is flag-gated (`SUMMRISE_P5_ENTRY=1`) and the entry's router answer is injected: the
-//! console issues the signed `RouteGrant` (P5-2's `issue_route`), and this module only reads it.
+//! The door is on by default (`SUMMRISE_P5_ENTRY=0` disables) when its facts exist, and the
+//! entry's router answer is injected: the console issues the signed `RouteGrant` (P5-2's
+//! `issue_route`), and this module only reads it. Without a console router leg the entry
+//! directory (`super::directory`) still answers who offers a service — it never mints a route.
 
 mod call;
 mod dial;

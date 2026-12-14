@@ -144,6 +144,8 @@ mod brokers;
 
 use brokers::BrokerSet;
 
+mod candidates;
+
 mod channel;
 
 pub use channel::{Channel, DialHandle, ServeHalf};
@@ -154,7 +156,9 @@ mod join;
 mod relay;
 mod serve;
 
-use serve::{
+mod serve_support;
+
+use serve_support::{
     meet_at_relay, refuse_logged, servable_requester, split_relay_session, take_session_slot,
     target_relay, AbortOnDrop,
 };

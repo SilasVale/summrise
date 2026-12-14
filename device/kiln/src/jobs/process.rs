@@ -1,5 +1,6 @@
 //! Reading one process's start time, so a lock can tell a live holder from a reused pid.
 
+#[cfg(unix)]
 use std::fs;
 
 #[cfg(unix)]

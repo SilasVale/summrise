@@ -19,7 +19,10 @@ use serde_json::Value;
 use summrise_protocol::route::RouteGrantEnvelope;
 use summrise_protocol::PrincipalCredential;
 use summrise_protocol::ServiceName;
+use summrise_protocol::SubkeyCertificate;
 
+use crate::entry::directory::DirectoryStore;
+use crate::entry::subkey::SubkeyTrust;
 use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
 
 use super::*;
@@ -67,6 +70,15 @@ fn call_request(id: u64) -> Value {
 
 /// A root-signed credential for `target`'s MCP door, bound to `request`.
 fn credential_for(target: &str, request: &Value) -> PrincipalCredential {
+    credential_signed_by(target, request, &root())
+}
+
+/// A credential for `target`'s MCP door, bound to `request`, signed by `signing`.
+fn credential_signed_by(
+    target: &str,
+    request: &Value,
+    signing: &SigningKey,
+) -> PrincipalCredential {
     use summrise_protocol::{
         AssertionEnvelope, Audience, HolderProof, Policy, PrincipalAssertion, ProofEnvelope, Role,
         ASSERTION_VERSION, PROOF_VERSION,
@@ -87,7 +99,7 @@ fn credential_for(target: &str, request: &Value) -> PrincipalCredential {
         allow_destructive: false,
         nonce: "aa".repeat(16),
     };
-    let root_sig = hex(&root()
+    let root_sig = hex(&signing
         .sign(claims.canonical_message().as_bytes())
         .to_bytes());
     let mut proof = HolderProof {
@@ -143,12 +155,12 @@ fn route_to(target: &str) -> RouteGrantEnvelope {
 
 /// The router leg a test decides: one fixed answer, and the requests it saw.
 struct FixedRoute {
-    answer: Result<RouteGrantEnvelope, RouteRefusal>,
+    answer: Result<BelievedRoute, RouteRefusal>,
     seen: Mutex<Vec<String>>,
 }
 
 impl FixedRoute {
-    fn new(answer: Result<RouteGrantEnvelope, RouteRefusal>) -> Arc<FixedRoute> {
+    fn new(answer: Result<BelievedRoute, RouteRefusal>) -> Arc<FixedRoute> {
         Arc::new(FixedRoute {
             answer,
             seen: Mutex::new(Vec::new()),
@@ -158,7 +170,7 @@ impl FixedRoute {
 
 #[axum::async_trait]
 impl RouteSource for FixedRoute {
-    async fn route(&self, request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal> {
+    async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal> {
         self.seen.lock().expect("the route record").push(format!(
             "{}:{}",
             request.workspace,
@@ -202,19 +214,83 @@ fn entry(
     Arc<RecordingCall>,
     crate::test_support::TempDir,
 ) {
+    entry_believed(route.map(|grant| BelievedRoute {
+        grant,
+        subkey: None,
+    }))
+}
+
+/// A browser entry whose router leg answers one already-believed route.
+fn entry_believed(
+    route: Result<BelievedRoute, RouteRefusal>,
+) -> (
+    Arc<BrowserEntry>,
+    Arc<FixedRoute>,
+    Arc<RecordingCall>,
+    crate::test_support::TempDir,
+) {
+    entry_believed_with_trust(route, trust())
+}
+
+/// A browser entry over a temporary data directory, with the subkey trust a test decides.
+fn entry_believed_with_trust(
+    route: Result<BelievedRoute, RouteRefusal>,
+    subkey: SubkeyTrust,
+) -> (
+    Arc<BrowserEntry>,
+    Arc<FixedRoute>,
+    Arc<RecordingCall>,
+    crate::test_support::TempDir,
+) {
     let dir = crate::test_support::TempDir::new("entry-browser");
     let routes = FixedRoute::new(route);
     let calls = Arc::new(RecordingCall::default());
     let entry = Arc::new(BrowserEntry {
-        root_key: root().verifying_key(),
+        subkey,
         pin: Some(pin()),
         peer_id: entry_peer(),
         routes: routes.clone(),
         calls: calls.clone(),
         data: dir.join("data"),
         replay: crate::principal::ReplayLog::new(),
+        directory: Arc::new(DirectoryStore::new()),
     });
     (entry, routes, calls, dir)
+}
+
+/// The trust the door pins in tests: the root above, nothing revoked.
+fn trust() -> SubkeyTrust {
+    SubkeyTrust {
+        root_key: root().verifying_key(),
+        min_epoch: 0,
+    }
+}
+
+const SUBKEY_SEED: [u8; 32] = [0x77; 32];
+
+fn subkey_signing() -> SigningKey {
+    SigningKey::from_bytes(&SUBKEY_SEED)
+}
+
+/// A `200` answer carrying one route and one certificate.
+fn subkey_answer(grant: &RouteGrantEnvelope, certificate: &SubkeyCertificate) -> Value {
+    json!({
+        "route": serde_json::to_value(grant).expect("a wire shape"),
+        "subkey": certificate.to_value(),
+    })
+}
+
+/// A route signed by `epoch`'s subkey for this entry calling `target`, and the root-signed
+/// certificate that chains that subkey to the pinned root.
+fn subkey_route_to(target: &str, epoch: u64) -> (RouteGrantEnvelope, SubkeyCertificate) {
+    let mut grant = route_to(target);
+    grant.route_grant.grant_epoch = epoch;
+    let signature = hex(&subkey_signing()
+        .sign(grant.canonical_message().as_bytes())
+        .to_bytes());
+    let certificate =
+        summrise_protocol::sign_subkey(&root(), epoch, &subkey_signing().verifying_key(), now());
+    (RouteGrantEnvelope { signature, ..grant }, certificate)
 }
 
 /// One request through the browser router, with the headers a page would send.
@@ -254,6 +330,17 @@ fn credential_header(credential: &PrincipalCredential) -> (&'static str, String)
         PRINCIPAL_CREDENTIAL_HEADER,
         serde_json::to_string(credential).expect("the credential serializes"),
     )
+}
+
+/// The credential header a page sends when its assertion was signed by an epoch subkey:
+/// the credential document plus the certificate as a sibling member.
+fn credential_header_with_subkey(
+    credential: &PrincipalCredential,
+    certificate: &SubkeyCertificate,
+) -> (&'static str, String) {
+    let mut value = credential.to_value();
+    value["subkey"] = certificate.to_value();
+    (PRINCIPAL_CREDENTIAL_HEADER, value.to_string())
 }
 
 mod call;

@@ -270,6 +270,78 @@ describe("holder key lifecycle", () => {
     expect(credential.proof.proof.assertion_hash).toBe(await assertionHashHex(minted));
   });
 
+  it("a_mint_reports_its_subkey_certificate_into_the_credential", async () => {
+    const key = await ensureHolder();
+    if (key.kind !== "ready") throw new Error("no holder");
+    const minted = assertion(key.publicHex, Date.now() + 10 * 60 * 1000);
+    const certificate = {
+      epoch: 1,
+      public_key: "55".repeat(32),
+      issued_at_ms: Date.now(),
+      signature: "66".repeat(64)
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: new Headers({ "x-summrise-subkey": JSON.stringify(certificate) }),
+        text: async () => JSON.stringify(minted)
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: new Headers(),
+        text: async () => JSON.stringify({ authenticated: true })
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const prepared = await api.principal.prepare();
+    expect(prepared).toMatchObject({ assertion: { present: true }, subkey: certificate });
+
+    await api.session();
+    const sessionCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    const credential = JSON.parse(
+      (sessionCall[1].headers as Record<string, string>)["x-summrise-principal-credential"]
+    ) as PrincipalCredential;
+    expect(credential.subkey).toEqual(certificate);
+  });
+
+  it("no_certificate_header_leaves_the_credential_unchanged", async () => {
+    const key = await ensureHolder();
+    if (key.kind !== "ready") throw new Error("no holder");
+    const minted = assertion(key.publicHex, Date.now() + 10 * 60 * 1000);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: new Headers(),
+        text: async () => JSON.stringify(minted)
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: new Headers(),
+        text: async () => JSON.stringify({ authenticated: true })
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const prepared = await api.principal.prepare();
+    expect(prepared).toMatchObject({ subkey: null });
+
+    await api.session();
+    const sessionCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    const credential = JSON.parse(
+      (sessionCall[1].headers as Record<string, string>)["x-summrise-principal-credential"]
+    ) as PrincipalCredential;
+    expect("subkey" in credential).toBe(false);
+  });
+
   it("a_stale_assertion_is_re_minted_before_the_request", async () => {
     const key = await ensureHolder();
     if (key.kind !== "ready") throw new Error("no holder");
