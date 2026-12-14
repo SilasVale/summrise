@@ -819,7 +819,9 @@ printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
 #[test]
 fn publisher_rejects_stale_console_before_compiling_or_publishing() {
     let fixture = PublishFixture::new(true, false);
-    let source = fixture.dir.join("device/console-page/web/src/fixture-page.html");
+    let source = fixture
+        .dir
+        .join("device/console-page/web/src/fixture-page.html");
     fs::create_dir_all(source.parent().unwrap()).unwrap();
     fs::write(&source, b"changed console source\n").unwrap();
     let out = fixture.run(false);
