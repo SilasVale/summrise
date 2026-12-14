@@ -6,6 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { callTool, ToolError, type Grant } from "./terminal";
 import { createTerminalWriteBatcher, type TerminalWriteBatcher } from "./terminalWriteBatcher";
 import { openTerminalStream, type TerminalStream } from "./terminalStream";
+import { fetchWithTimeout, STREAM_RECONNECT_FIRST_MS, STREAM_RECONNECT_MS } from "./net/timeouts";
 import { createOutputPump, type OutputPump } from "./terminalOutput";
 import { typedText, WRITE_BURST_MS } from "./terminalInput";
 import { renameTab, tabLabel, titleFromInput, type Tab } from "./terminalTabs";
@@ -417,10 +418,10 @@ function SessionEndRecord({ sessionId }: { sessionId: string }) {
     setEnding(true);
     setRefusal(null);
     try {
-      const answer = await fetch(`/api/panel/session/${encodeURIComponent(sessionId)}/end`, {
+      const answer = await fetchWithTimeout(`/api/panel/session/${encodeURIComponent(sessionId)}/end`, {
         method: "POST",
         headers: { accept: "application/json", "x-summrise-panel": token }
-      });
+      }, "write");
       if (answer.ok) {
         setEnded(true);
         return;
@@ -1350,7 +1351,7 @@ export function TerminalWorkspace({
         );
         if (retry !== null) window.clearTimeout(retry);
         recovering = true;
-        retry = window.setTimeout(connect, moves === 1 ? 400 : 1_500);
+        retry = window.setTimeout(connect, moves === 1 ? STREAM_RECONNECT_FIRST_MS : STREAM_RECONNECT_MS);
       };
 
       /**
@@ -1613,7 +1614,7 @@ export function TerminalWorkspace({
                 startPolling();
                 return;
               }
-              retry = window.setTimeout(connect, attempt === 1 ? 400 : 1_500);
+              retry = window.setTimeout(connect, attempt === 1 ? STREAM_RECONNECT_FIRST_MS : STREAM_RECONNECT_MS);
             }
           }
         );
