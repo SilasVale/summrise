@@ -25,6 +25,7 @@ use crate::rendezvous::{
 
 mod broker_failover;
 mod broker_freshness;
+mod config_builders;
 mod endpoint_sets;
 mod handshake;
 mod punch;
@@ -35,28 +36,9 @@ mod serve;
 mod servers;
 mod stun;
 mod timeouts;
+use config_builders::*;
 use servers::*;
 use timeouts::*;
-
-fn config(broker: &str, relay: Option<SocketAddr>, punch_timeout_ms: u64) -> MeshConfig {
-    MeshConfig {
-        brokers: vec![BrokerEndpoint::parse(broker).expect("a broker endpoint")],
-        relays: relay.into_iter().collect(),
-        bind: loopback(),
-        stun_server: None,
-        punch_timeout_ms,
-        lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
-        broker_trust: BrokerTrust::default(),
-    }
-}
-
-/// The same config with an explicit relay set, in preference order.
-fn config_with_relays(broker: &str, relays: Vec<SocketAddr>, punch_timeout_ms: u64) -> MeshConfig {
-    MeshConfig {
-        relays,
-        ..config(broker, None, punch_timeout_ms)
-    }
-}
 
 /// Two identities with the direct roles decided: the higher key dials, the
 /// lower key accepts.
