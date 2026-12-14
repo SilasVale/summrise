@@ -754,10 +754,7 @@ tr:last-child td { border-bottom: 0; }
 .token-record dd { margin: 0; font-size: var(--fs-sm); color: var(--ink); overflow-wrap: anywhere; }
 .token-record dd .mini { margin-left: var(--sp-2); }
 .token-record dd code { font-family: var(--font-mono); font-size: var(--fs-sm); }
-.token-scope-reach { display: block; margin-top: var(--sp-0-5); font-size: var(--fs-sm); }
 .token-expires { white-space: nowrap; }
-.token-created { white-space: nowrap; }
-.token-meta-label { display: none; }
 .token-actions { display: flex; justify-content: flex-end; gap: var(--sp-1); white-space: nowrap; }
 .token-table tr.is-managed td { background: var(--accent-soft); }
 .token-table tr.is-managed .token-facts { color: var(--ink-faint); }
@@ -1108,7 +1105,6 @@ tr:last-child td { border-bottom: 0; }
 .timeline { display: grid; gap: var(--sp-6); }
 .timeline-capped { margin: 0 0 var(--sp-3); }
 .audit-source { margin: 0 0 var(--sp-3); }
-.timeline-loading { margin: var(--sp-3) 0; }
 .audit-loading { margin: var(--sp-3) 0; }
 .timeline-day-head { display: flex; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap; padding: 0 0 var(--sp-2-5); }
 .timeline-day-label {
@@ -1529,7 +1525,6 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
   border-radius: var(--radius-sm2); background: var(--surface); color: var(--ink); font: inherit;
 }
 .browser-shot { max-width: 100%; cursor: crosshair; }
-.memory-page { display: grid; gap: var(--sp-4); }
 .memory-entry { min-width: 0; padding: var(--sp-3) 0; border-top: 1px solid var(--line); }
 .memory-entry header .mono { flex: 1 1 auto; min-width: 0; }
 .memory-entry header .actions { flex: none; }
@@ -1540,20 +1535,6 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
 }
 .memory-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .memory-tags { align-items: center; display: flex; gap: var(--sp-1-5); flex-wrap: wrap; margin: var(--sp-2) 0 0; }
-.memory-add-tag { display: flex; align-items: center; gap: var(--sp-1-5); }
-.memory-add-tag input { flex: 1 1 auto; min-width: 0; }
-.memory-edit { display: grid; gap: var(--sp-1-5); }
-.memory-edit label { font-size: var(--fs-sm); font-weight: var(--fw-medium); }
-.memory-edit input {
-  width: 100%; padding: var(--sp-2) var(--sp-2-5); border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm2); background: var(--surface); color: var(--ink); font: inherit;
-}
-.memory-edit textarea {
-  width: 100%; padding: var(--sp-2) var(--sp-2-5); border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm2); background: var(--surface); color: var(--ink); font: inherit;
-  min-height: 4.5rem; resize: vertical;
-}
-.memory-edit .actions { margin-left: 0; justify-content: flex-end; }
 .runs-exec { display: grid; gap: var(--sp-2); }
 .runs-page { display: grid; gap: var(--sp-4); }
 /* At a 200% zoom the heading actions must wrap inside their panel, not escape its rounded edge. */
@@ -1707,7 +1688,6 @@ button.files-name:hover { background: transparent; color: var(--accent); text-de
 .memory-count { margin: 0 0 var(--sp-3); font-size: var(--fs-sm); color: var(--ink-muted); }
 .memory-list { list-style: none; margin: 0; padding: 0; }
 .memory-entry:first-child { border-top: 0; padding-top: 0; }
-.memory-head { display: flex; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap; }
 .memory-title { margin: 0; font-weight: var(--fw-semi); font-size: var(--fs-md); }
 .memory-meta { font-size: var(--fs-sm); color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 .memory-body {
