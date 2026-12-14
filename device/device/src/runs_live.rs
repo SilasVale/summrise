@@ -19,21 +19,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::runs_dedupe::DedupeLog;
 
+mod page;
 mod store;
+
+pub(crate) use page::{StatusPage, LIVE_MAX_OUTPUT_BYTES, LIVE_MAX_STATUS_PAGE};
 
 /// The most live runs retained per boot. Beyond this the oldest accepted run is evicted first.
 pub(crate) const LIVE_MAX_RUNS: usize = 64;
 
-/// The most output bytes retained for one live run. Bytes beyond this window are cut and the run
-/// is flagged `output_truncated`; nothing is ever spilled to disk.
-pub(crate) const LIVE_MAX_OUTPUT_BYTES: usize = 64 * 1024;
-
 /// The most bytes an idempotency key may have. A longer key is refused whole — never truncated,
 /// never stored. Measured in bytes, not characters.
 pub(crate) const LIVE_MAX_KEY_BYTES: usize = 128;
-
-/// The most bytes one status page returns to a caller.
-pub(crate) const LIVE_MAX_STATUS_PAGE: usize = 64 * 1024;
 
 /// The executor-confirmed state of a live run.
 ///
@@ -116,18 +112,6 @@ pub(crate) enum AcceptOutcome {
     StoreUnavailable,
 }
 
-/// A bounded view of one live run.
-///
-/// No `Debug` derive: `output` holds captured bytes that must not reach an error sentence.
-pub(crate) struct StatusPage {
-    pub state: RunState,
-    pub output: Vec<u8>,
-    pub cursor: u64,
-    pub next_cursor: Option<u64>,
-    pub truncated: bool,
-    pub pruned: bool,
-}
-
 /// Everything one critical section protects. Holding the live runs and the private ledger behind
 /// a single `Mutex` makes an accept (or a remove) one atomic step: a live reservation and its
 /// durable row can never disagree when two callers race.
@@ -155,31 +139,4 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(0)
-}
-
-/// Build one bounded page from a retained run. Kept as a pure function so the cursor and
-/// `next_cursor` rules are testable independently of the fixed 64 KiB page constant.
-fn build_page(run: &LiveRun, cursor: u64, page_cap: usize) -> StatusPage {
-    let base = run.output_base;
-    let retained = run.output.len();
-    // A cursor older than the retained window is pruned, not an empty page. The bytes still
-    // present are returned from the window's start so the caller can resume from next_cursor.
-    let pruned = cursor < base;
-    let offset = (cursor.saturating_sub(base)) as usize;
-    let offset = offset.min(retained);
-    let stop = offset.saturating_add(page_cap).min(retained);
-    let output = run.output[offset..stop].to_vec();
-    let next_cursor = if stop < retained {
-        Some(base.saturating_add(stop as u64))
-    } else {
-        None
-    };
-    StatusPage {
-        state: run.state,
-        output,
-        cursor,
-        next_cursor,
-        truncated: run.output_truncated,
-        pruned,
-    }
 }
