@@ -28,11 +28,18 @@
 //! construction. The launcher re-verifies the sidecar before it installs, so signing the channel into
 //! the message means a canary artifact cannot be replayed as a stable one.
 
+// The tests submodules reach these through `use super::*`; production code imports what it needs
+// where it lives, so the glob-only ones are gated to the test build.
+#[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::io::{self, Write};
+#[cfg(test)]
 use std::path::Path;
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use summrise_core::manifest::Manifest;
 
 mod release;

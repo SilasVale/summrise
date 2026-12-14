@@ -80,10 +80,11 @@ use journal_read::journal_read_api;
 pub(crate) use loopback::LOOPBACK_ROUTES;
 use ops::{ops_frame, ops_frames_ws};
 use ops_api::ops_wire_json;
+use ops_stream::{device_console_page_enabled, ops_frames_enabled, ops_stream_enabled};
+#[cfg(test)]
 use ops_stream::{
-    device_console_page_enabled, ops_frames_enabled, ops_stream_enabled, OpsStreamMode,
+    device_console_page_enabled_for, ops_frames_enabled_for, ops_stream_from, OpsStreamMode,
 };
-use ops_stream::{device_console_page_enabled_for, ops_frames_enabled_for, ops_stream_from};
 use page_api::{authorize_page_api, page_api_binding, page_api_binding_body};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
@@ -98,7 +99,9 @@ use status_wire::{
     error_response, sentence_response, unauthorized, AuthorizeRequest, DecisionDto, DegradedHealth,
     Health, HelperRegistration, Status,
 };
-use token_file::{bearer_token, constant_time_eq, decode_hex_32, load_token, parse_token_file};
+#[cfg(test)]
+use token_file::parse_token_file;
+use token_file::{bearer_token, constant_time_eq, decode_hex_32, load_token};
 use txn_facts::txn_facts;
 pub(crate) mod router;
 

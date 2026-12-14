@@ -32,6 +32,12 @@ struct CallAudit<'a> {
     trace: &'a str,
 }
 
+/// A gate's refusal answer: the tool answer and the audit sequence it was written at.
+///
+/// Boxed because [`CallToolResult`] is large: a gate returns this as its error variant, and an
+/// unboxed pair puts that size on every success path's frame too (`clippy::result_large_err`).
+type GateAnswer = (Result<CallToolResult, CallFailure>, Option<u64>);
+
 impl DeviceServer {
     pub(super) async fn execute_call(
         &self,
@@ -86,7 +92,7 @@ impl DeviceServer {
             .await
         {
             Ok(gated) => gated,
-            Err(answer) => return answer,
+            Err(answer) => return *answer,
         };
         // §4.2: every call is a pair, and the started half is written before anything can have a
         // side effect. A crash between the halves leaves a started event with no outcome, which is
@@ -172,7 +178,7 @@ impl DeviceServer {
             .await
         {
             Ok(gated) => gated,
-            Err(answer) => return answer,
+            Err(answer) => return *answer,
         };
         // The gate's argument is not the tool's: the capability's parser never sees it. Required
         // calls carry it for the gate; exempt journal reads also strip an old console's stray tag.
@@ -266,8 +272,7 @@ impl DeviceServer {
         holder: &Holder,
         action: Option<&str>,
         subject: Option<Value>,
-    ) -> Result<(TxnResolution, Option<Value>), (Result<CallToolResult, CallFailure>, Option<u64>)>
-    {
+    ) -> Result<(TxnResolution, Option<Value>), Box<GateAnswer>> {
         let CallAudit {
             name,
             arrival,
@@ -289,7 +294,7 @@ impl DeviceServer {
                     }),
                 );
                 let seq = self.deny(audit, "deny", kind, None, None, subject).await;
-                Err((Err(CallFailure::Refused(message)), seq))
+                Err(Box::new((Err(CallFailure::Refused(message)), seq)))
             }
         }
     }
@@ -302,8 +307,7 @@ impl DeviceServer {
         resolution: &TxnResolution,
         holder: &Holder,
         subject: Option<Value>,
-    ) -> Result<(Option<TxnId>, Option<Value>), (Result<CallToolResult, CallFailure>, Option<u64>)>
-    {
+    ) -> Result<(Option<TxnId>, Option<Value>), Box<GateAnswer>> {
         let CallAudit { name, .. } = *audit;
         match self.admit_txn(name, resolution, holder) {
             Ok(admitted) => Ok((admitted, subject)),
@@ -318,7 +322,7 @@ impl DeviceServer {
                         subject,
                     )
                     .await;
-                Err((Err(CallFailure::Refused(message)), seq))
+                Err(Box::new((Err(CallFailure::Refused(message)), seq)))
             }
         }
     }
