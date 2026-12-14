@@ -283,7 +283,7 @@ async fn a_page_dir_override_is_served_and_an_unreadable_dir_is_an_error() {
     std::fs::write(dir.join("index.html"), "CUSTOM-PAGE").expect("the custom page");
     let trust = signed_page_fixture(&dir);
     let page = Arc::new(
-        StaticPage::new("", "")
+        StaticPage::new("")
             .with_page_dir(Some(dir.clone()))
             .with_page_trust(Some(trust.clone())),
     );
@@ -306,7 +306,7 @@ async fn a_page_dir_override_is_served_and_an_unreadable_dir_is_an_error() {
     // embedded page and never the tampered bytes.
     std::fs::write(dir.join("index.html"), "TAMPERED").expect("tamper");
     let page = Arc::new(
-        StaticPage::new("", "")
+        StaticPage::new("")
             .with_page_dir(Some(dir.clone()))
             .with_page_trust(Some(trust)),
     );
@@ -325,7 +325,7 @@ async fn a_page_dir_override_is_served_and_an_unreadable_dir_is_an_error() {
         "a tampered directory page is an error, not a fallback"
     );
 
-    let missing = Arc::new(StaticPage::new("", "").with_page_dir(Some(dir.join("does-not-exist"))));
+    let missing = Arc::new(StaticPage::new("").with_page_dir(Some(dir.join("does-not-exist"))));
     let answer = static_router(missing)
         .oneshot(
             Request::builder()

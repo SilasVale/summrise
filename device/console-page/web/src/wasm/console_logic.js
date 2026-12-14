@@ -1395,74 +1395,6 @@ export function format_span_text(span_ms) {
 }
 
 /**
- * `{"control":"target","applied":true,...}` -> a typed control ack, or nothing.
- * @param {string} raw_json
- * @returns {string | undefined}
- */
-export function frame_parse_control_json(raw_json) {
-    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.frame_parse_control_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    }
-    return v2;
-}
-
-/**
- * The envelope as the stream reads it, or nothing when the message is not an object at all.
- * @param {string} raw_json
- * @returns {string | undefined}
- */
-export function frame_parse_envelope_json(raw_json) {
-    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.frame_parse_envelope_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    }
-    return v2;
-}
-
-/**
- * `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal, or nothing.
- * @param {string} raw_json
- * @returns {string | undefined}
- */
-export function frame_parse_error_json(raw_json) {
-    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.frame_parse_error_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    }
-    return v2;
-}
-
-/**
- * A target list: a redacted viewer's entries keep their id and gain no fabricated title or url.
- * @param {string} raw_json
- * @returns {string | undefined}
- */
-export function frame_parse_targets_json(raw_json) {
-    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.frame_parse_targets_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    }
-    return v2;
-}
-
-/**
  * The hub's one window sentence from its bucket counts.
  * @param {string} counts_json
  * @returns {string}
@@ -2018,66 +1950,6 @@ export function merge_fleet_rows_json(console_json, rows_json) {
 }
 
 /**
- * The local clock reading with its zone named, from the components and offset the seam read.
- * @param {number} hours
- * @param {number} minutes
- * @param {number} seconds
- * @param {number} offset_minutes
- * @returns {string}
- */
-export function ops_clock_json(hours, minutes, seconds, offset_minutes) {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-        const ret = wasm.ops_clock_json(hours, minutes, seconds, offset_minutes);
-        deferred1_0 = ret[0];
-        deferred1_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-}
-
-/**
- * The closed seven-key empty-state selection, or nothing when there is content to show.
- * @param {string} input_json
- * @returns {string | undefined}
- */
-export function ops_empty_key_json(input_json) {
-    const ptr0 = passStringToWasm0(input_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.ops_empty_key_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    }
-    return v2;
-}
-
-/**
- * Lay already-merged events out as session → txn → call → step rows, in the order given:
- * events with no session fold into one collapsed `Unassigned` group, and each group names
- * itself by its short id or says what is missing.
- * @param {string} merged_events_json
- * @returns {string}
- */
-export function ops_group_events_json(merged_events_json) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const ptr0 = passStringToWasm0(merged_events_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.ops_group_events_json(ptr0, len0);
-        deferred2_0 = ret[0];
-        deferred2_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
  * A lease is a duration, not a timestamp: whole seconds read as `30 s`, anything else as
  * milliseconds, with JS number spelling on both sides.
  * @param {number} ms
@@ -2094,41 +1966,6 @@ export function ops_lease_text_json(ms) {
     } finally {
         wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
-}
-
-/**
- * Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
- * the `localeCompare` id tie-break on top). A late half replaces its earlier one in place
- * when its end-or-seq key reaches the cached copy's — equal keys replace, later arrival wins.
- * @param {string} events_json
- * @returns {string}
- */
-export function ops_merge_events_json(events_json) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const ptr0 = passStringToWasm0(events_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.ops_merge_events_json(ptr0, len0);
-        deferred2_0 = ret[0];
-        deferred2_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * A conservative first-paint row height until the real element height has been measured:
- * a step card is tall, a session header taller than the rest.
- * @param {string} row_json
- * @returns {number}
- */
-export function ops_row_height_json(row_json) {
-    const ptr0 = passStringToWasm0(row_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.ops_row_height_json(ptr0, len0);
-    return ret;
 }
 
 /**
@@ -2149,78 +1986,6 @@ export function ops_short_id_json(id) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * Variable-height windowing: real heights (measured by the caller) replace the estimates,
- * offsets accumulate from those heights, and the mounted window is the rows the pixel
- * budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
- * is absent, zero, negative or NaN reads as no measurement and takes the estimate.
- * @param {string} rows_json
- * @param {number} scroll_top
- * @param {number} viewport_height
- * @param {string} heights_json
- * @param {number} overscan_px
- * @returns {string}
- */
-export function ops_virtual_window_heights_json(rows_json, scroll_top, viewport_height, heights_json, overscan_px) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(heights_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ret = wasm.ops_virtual_window_heights_json(ptr0, len0, scroll_top, viewport_height, ptr1, len1, overscan_px);
-        deferred3_0 = ret[0];
-        deferred3_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
- * Windowed rendering at a fixed row height: only the visible rows plus overscan are ever
- * mounted. A non-positive row height falls back to 28 px, as it did.
- * @param {string} rows_json
- * @param {number} scroll_top
- * @param {number} viewport_height
- * @param {number} row_height
- * @param {number} overscan
- * @returns {string}
- */
-export function ops_virtual_window_json(rows_json, scroll_top, viewport_height, row_height, overscan) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const ptr0 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.ops_virtual_window_json(ptr0, len0, scroll_top, viewport_height, row_height, overscan);
-        deferred2_0 = ret[0];
-        deferred2_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * Which zone an offset reading names.
- * @param {number} offset_minutes
- * @returns {string}
- */
-export function ops_zone_json(offset_minutes) {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-        const ret = wasm.ops_zone_json(offset_minutes);
-        deferred1_0 = ret[0];
-        deferred1_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
 }
 

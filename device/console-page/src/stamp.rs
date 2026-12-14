@@ -12,19 +12,13 @@ const REACT_PAGE: &str = include_str!("../web/dist/index.html");
 /// an older page — measured: `monitor.add`, `memory.list` and `monitor.status` refusals in the audit, all `caller: console`, all from a
 /// bundle that had already been fixed. The page is stamped at start with this build's version, so it can compare itself with `/health`
 /// and offer a Reload rather than keep asking in an older language.
-///
-/// The same one-time stamp carries the ops rollout mode: the page cannot read the console's
-/// environment, so the flag it renders behind is injected here, and an unbuilt placeholder is
-/// replaced with the empty string (off) exactly like the version.
 pub(super) fn stamped_page() -> &'static str {
     static STAMPED: OnceLock<String> = OnceLock::new();
     STAMPED.get_or_init(|| {
         let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
-        // No ops mode configured is `off`: the page keeps its legacy tree.
-        let ops_mode = PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
         // A console built without a version (a test binary) serves the page with an empty
         // `<meta>`: a placeholder there is not a claim.
-        stamp_page(REACT_PAGE, version, ops_mode)
+        stamp_page(REACT_PAGE, version)
     })
 }
 
@@ -32,12 +26,10 @@ pub(super) fn stamped_page() -> &'static str {
 ///
 /// The page's JS also compares the meta content with the placeholder literal to tell "no claim"
 /// from a real value. A replace over the whole document rewrites that guard as well, so the value
-/// the console delivers looks unclaimed and the ops page refuses to mount (measured in
-/// `round18/o1-witness-local-2.md`). Only the `content` attribute of the matching `<meta>` is a
-/// claim; every other occurrence of the placeholder stays as it is.
-pub(super) fn stamp_page(page: &str, version: &str, ops_mode: &str) -> String {
-    let page = stamp_meta(page, "console-version", "__CONSOLE_VERSION__", version);
-    stamp_meta(&page, "ops-stream", "__OPS_STREAM__", ops_mode)
+/// the console delivers looks unclaimed. Only the `content` attribute of the matching `<meta>` is
+/// a claim; every other occurrence of the placeholder stays as it is.
+pub(super) fn stamp_page(page: &str, version: &str) -> String {
+    stamp_meta(page, "console-version", "__CONSOLE_VERSION__", version)
 }
 
 /// Replace `placeholder` with `value` in the content attribute of the `<meta name="{name}">`
@@ -45,7 +37,7 @@ pub(super) fn stamp_page(page: &str, version: &str, ops_mode: &str) -> String {
 ///
 /// The attribute is matched by its exact value, not by its spelling: `name='x'`, `name = "x"` and
 /// `name=x` are the same attribute, and a `content` that merely contains the placeholder
-/// (`prefix__OPS_STREAM__`) is not the placeholder. The document's quoting style is preserved.
+/// (`prefix__CONSOLE_VERSION__`) is not the placeholder. The document's quoting style is preserved.
 fn stamp_meta(page: &str, name: &str, placeholder: &str, value: &str) -> String {
     let mut stamped = String::with_capacity(page.len());
     let mut rest = page;
@@ -170,9 +162,6 @@ fn stamp_tag(tag: &str, name: &str, placeholder: &str, value: &str) -> String {
 /// The build this process serves; set once, when the page is constructed.
 pub(super) static PAGE_VERSION: OnceLock<String> = OnceLock::new();
 
-/// The ops rollout mode this process serves; set once with the version.
-pub(super) static PAGE_OPS_MODE: OnceLock<String> = OnceLock::new();
-
 /// Stamp the page with the build the console is serving.
 ///
 /// Called at load: the page's copy of the version is fixed before the first request, and a later
@@ -181,89 +170,56 @@ pub(super) fn stamp_version(version: &str) {
     let _ = PAGE_VERSION.set(version.to_owned());
 }
 
-/// Stamp the page with the ops rollout mode the console is running.
-///
-/// Same rule as the version: fixed before the first request, and a later call is a no-op.
-pub(super) fn stamp_ops_mode(mode: &str) {
-    let _ = PAGE_OPS_MODE.set(mode.to_owned());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The document the page build produces: the two meta tags carry the placeholders, and the
-    /// page's own JS compares the meta content with the same placeholder literals.
+    /// The document the page build produces: the meta tag carries the placeholder, and the
+    /// page's own JS compares the meta content with the same placeholder literal.
     const DOCUMENT_WITH_GUARDS: &str = concat!(
         "<meta name=\"console-version\" content=\"__CONSOLE_VERSION__\" />",
-        "<meta name=\"ops-stream\" content=\"__OPS_STREAM__\" />",
-        "<script>const v = content === \"__CONSOLE_VERSION__\";",
-        "const o = content === \"__OPS_STREAM__\";</script>",
+        "<script>const v = content === \"__CONSOLE_VERSION__\";</script>",
     );
 
     /// **THE STAMP IS NOT A REWRITE.** The page's JS treats the placeholder literal as "no
     /// claim"; a document-wide replace rewrites that guard too, so the delivered value looks
-    /// unclaimed and the ops page refuses to mount.
+    /// unclaimed.
     #[test]
     fn stamping_fills_the_meta_and_leaves_the_pages_own_guard_literals() {
-        let stamped = stamp_page(DOCUMENT_WITH_GUARDS, "2.0.50", "local");
+        let stamped = stamp_page(DOCUMENT_WITH_GUARDS, "2.0.50");
         assert!(
             stamped.contains("<meta name=\"console-version\" content=\"2.0.50\" />"),
-            "{stamped}"
-        );
-        assert!(
-            stamped.contains("<meta name=\"ops-stream\" content=\"local\" />"),
             "{stamped}"
         );
         assert!(
             stamped.contains("content === \"__CONSOLE_VERSION__\""),
             "the version guard literal is not a stamp target: {stamped}"
         );
-        assert!(
-            stamped.contains("content === \"__OPS_STREAM__\""),
-            "the ops guard literal is not a stamp target: {stamped}"
-        );
     }
 
     /// The same proof against the committed page the console actually serves, not a fixture.
     #[test]
     fn the_embedded_page_stamps_its_meta_and_keeps_its_guards() {
-        let stamped = stamp_page(REACT_PAGE, "2.0.50", "local");
+        let stamped = stamp_page(REACT_PAGE, "2.0.50");
         assert!(
             stamped.contains("<meta name=\"console-version\" content=\"2.0.50\" />"),
             "the version meta is stamped"
         );
         assert!(
-            stamped.contains("<meta name=\"ops-stream\" content=\"local\" />"),
-            "the ops meta is stamped"
-        );
-        assert!(
             stamped.contains("===\"__CONSOLE_VERSION__\""),
             "the version guard literal survives"
-        );
-        assert!(
-            stamped.contains("===\"__OPS_STREAM__\""),
-            "the ops guard literal survives"
         );
     }
 
     #[test]
     fn an_unconfigured_stamp_empties_the_meta_and_still_leaves_the_guards() {
-        let stamped = stamp_page(DOCUMENT_WITH_GUARDS, "", "");
+        let stamped = stamp_page(DOCUMENT_WITH_GUARDS, "");
         assert!(
             stamped.contains("<meta name=\"console-version\" content=\"\" />"),
             "{stamped}"
         );
         assert!(
-            stamped.contains("<meta name=\"ops-stream\" content=\"\" />"),
-            "{stamped}"
-        );
-        assert!(
             stamped.contains("content === \"__CONSOLE_VERSION__\""),
-            "{stamped}"
-        );
-        assert!(
-            stamped.contains("content === \"__OPS_STREAM__\""),
             "{stamped}"
         );
     }
@@ -272,18 +228,11 @@ mod tests {
     /// built with single quotes, spaces around `=` or attributes in another order is the same page.
     #[test]
     fn stamping_matches_the_attribute_whatever_its_quoting() {
-        let page = concat!(
-            "<meta content='__CONSOLE_VERSION__' name = 'console-version' />",
-            "<meta name='ops-stream' content = '__OPS_STREAM__'>",
-        );
-        let stamped = stamp_page(page, "2.0.50", "local");
+        let page = "<meta content='__CONSOLE_VERSION__' name = 'console-version' />";
+        let stamped = stamp_page(page, "2.0.50");
         assert!(
             stamped.contains("<meta content='2.0.50' name = 'console-version' />"),
             "the single-quoted version meta is stamped: {stamped}"
-        );
-        assert!(
-            stamped.contains("<meta name='ops-stream' content = 'local'>"),
-            "the single-quoted ops meta is stamped: {stamped}"
         );
     }
 
@@ -292,9 +241,9 @@ mod tests {
     #[test]
     fn stamping_leaves_other_metas_and_partial_placeholders() {
         let page = concat!(
-            "<meta name=\"other\" content=\"__OPS_STREAM__\">",
-            "<meta name=\"ops-stream\" content=\"prefix-__OPS_STREAM__\">",
+            "<meta name=\"other\" content=\"__CONSOLE_VERSION__\">",
+            "<meta name=\"console-version\" content=\"prefix-__CONSOLE_VERSION__\">",
         );
-        assert_eq!(stamp_page(page, "", "local"), page);
+        assert_eq!(stamp_page(page, "local"), page);
     }
 }

@@ -83,7 +83,6 @@ impl PageSource for PageReads {
 /// directory configured fails startup closed.
 pub(super) fn build_page(
     version: &str,
-    ops_mode: &str,
     audit: Audit,
     running: Arc<Running>,
     now: Now,
@@ -114,7 +113,6 @@ pub(super) fn build_page(
                 workspace,
             }),
             version,
-            ops_mode,
         )
         .with_page_dir(page_dir)
         .with_page_trust(page_trust),
@@ -252,7 +250,7 @@ mod tests {
         let trust = page_trust(&Some(dir.clone()), Some(root), 0)
             .expect("pin constructs")
             .expect("trust present");
-        let page = summrise_console_page::StaticPage::new("", "")
+        let page = summrise_console_page::StaticPage::new("")
             .with_page_dir(Some(dir.clone()))
             .with_page_trust(Some(trust));
         assert_eq!(page.page_html().expect("signed page serves"), "CUSTOM-PAGE");
@@ -273,7 +271,7 @@ mod tests {
             root_public_key: root,
             min_epoch: 2, // fixture chain is epoch 1
         };
-        let page = summrise_console_page::StaticPage::new("", "")
+        let page = summrise_console_page::StaticPage::new("")
             .with_page_dir(Some(dir.clone()))
             .with_page_trust(Some(trust));
         assert!(page.page_html().is_err(), "revoked epoch must not serve");

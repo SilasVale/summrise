@@ -31,14 +31,8 @@ import init, {
   fleet_facts_json,
   surface_hash_json,
   surface_parse_hash_json,
-  ops_empty_key_json,
-  ops_group_events_json,
-  ops_merge_events_json,
-  ops_row_height_json,
   ops_short_id_json,
-  ops_clock_json,
   ops_lease_text_json,
-  ops_zone_json,
   run_link_hash_json,
   run_parse_link_json,
   run_limitation_json,
@@ -57,8 +51,6 @@ import init, {
   terminal_split_slices_json,
   terminal_stream_path_json,
   terminal_transcript_file_json,
-  ops_virtual_window_heights_json,
-  ops_virtual_window_json,
   audit_parse_range_query_json,
   audit_preset_range_json,
   audit_range_query_json,
@@ -133,10 +125,6 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
-  frame_parse_control_json,
-  frame_parse_envelope_json,
-  frame_parse_error_json,
-  frame_parse_targets_json,
   principal_accept_assertion_json,
   principal_assertion_message_json,
   principal_assertion_stale,
@@ -869,36 +857,6 @@ export function surfaceParseHashDecision(
   return text === undefined ? null : json<SurfaceData>(text);
 }
 
-// ── Ops merge decisions (first cut) ────────────────────────────────────────────────────────
-//
-// The Rust side (`ops_*` in device/console-logic) dedups events by id (a late half replacing
-// its earlier one in place), orders them by rank, seq and moment, lays merged events out as
-// session → txn → call → step rows, selects the one closed empty-state key, and estimates
-// first-paint row heights. The merge's final `localeCompare` id tie-break stays at the seam:
-// ICU collation is a platform service, so `opsMerge.ts` stable-re-sorts the Rust output with
-// the full old comparator, then groups over that end order. Virtualized windowing is the
-// second cut and stays in `opsMerge.ts` for now. Events cross the seam as JSON values.
-
-/** Events deduped and primary-ordered (rank, seq, moment); the seam applies the id tie-break. */
-export function opsMergeEventsDecision(events: readonly unknown[]): unknown[] {
-  return json(ops_merge_events_json(JSON.stringify(events)));
-}
-
-/** Already-merged events laid out as rows, in the order given. */
-export function opsGroupEventsDecision(mergedEvents: readonly unknown[]): unknown[] {
-  return json(ops_group_events_json(JSON.stringify(mergedEvents)));
-}
-
-/** The one closed empty-state key for an input, or `null` when there is content to show. */
-export function opsEmptyKeyDecision(input: unknown): string | null {
-  return ops_empty_key_json(JSON.stringify(input)) ?? null;
-}
-
-/** A conservative first-paint row height (step cards tall, session headers taller). */
-export function opsRowHeightDecision(row: unknown): number {
-  return ops_row_height_json(JSON.stringify(row));
-}
-
 /** The ops sheet's short-id spelling: eight UTF-16 units, ellipsised past twelve. */
 export function opsShortIdDecision(id: string): string {
   return ops_short_id_json(id);
@@ -997,22 +955,6 @@ export function runLimitDetailDecision(state: string): string {
   return run_limit_detail_json(state);
 }
 
-// ── Ops clock decisions (opsTime.ts) ─────────────────────────────────────────────────────────
-//
-// Rust decides the zone label, the padded clock spelling and the lease duration words. The
-// seam hands over only the platform facts: the local components and the getTimezoneOffset()
-// reading (DST edges included), which only the page's Date can give.
-
-/** Which zone an offset reading names: UTC only at exactly zero. */
-export function opsZoneDecision(offsetMinutes: number): string {
-  return ops_zone_json(offsetMinutes);
-}
-
-/** The local clock reading with its zone named, from components and offset the seam read. */
-export function opsClockDecision(hours: number, minutes: number, seconds: number, offsetMinutes: number): string {
-  return ops_clock_json(hours, minutes, seconds, offsetMinutes);
-}
-
 /** A lease as a duration: whole seconds read as seconds, everything else as milliseconds. */
 export function opsLeaseTextDecision(ms: number): string {
   return ops_lease_text_json(ms);
@@ -1079,53 +1021,6 @@ export function terminalTranscriptFileDecision(
   retainedMib: number,
 ): string {
   return terminal_transcript_file_json(text, session, exportedIso, from, to, dropped, retainedMib);
-}
-
-/** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
-export interface OpsVirtualWindowData {
-  start: number;
-  end: number;
-  total: number;
-  topPx?: number;
-  bottomPx?: number;
-}
-
-/** The fixed-height window bounds for a scroll position; the shell slices its own rows. */
-export function opsVirtualWindowDecision(
-  rows: readonly unknown[],
-  scrollTop: number,
-  viewportHeight: number,
-  rowHeight: number,
-  overscan: number,
-): OpsVirtualWindowData {
-  return json<OpsVirtualWindowData>(
-    ops_virtual_window_json(
-      JSON.stringify(rows),
-      scrollTop,
-      viewportHeight,
-      rowHeight,
-      overscan,
-    ),
-  );
-}
-
-/** The variable-height window bounds, with spacers above and below the mounted rows. */
-export function opsVirtualWindowHeightsDecision(
-  rows: readonly unknown[],
-  scrollTop: number,
-  viewportHeight: number,
-  heights: Readonly<Record<string, number | undefined>>,
-  overscanPx: number,
-): OpsVirtualWindowData {
-  return json<OpsVirtualWindowData>(
-    ops_virtual_window_heights_json(
-      JSON.stringify(rows),
-      scrollTop,
-      viewportHeight,
-      JSON.stringify(heights),
-      overscanPx,
-    ),
-  );
 }
 
 /** The one sentence a capped or full list shows. */
@@ -2423,71 +2318,6 @@ export function machineSentenceDecision(counts: unknown): string | null {
 /** What the opened record says about a machine-only row, or null for any other row. */
 export function machineRecordSentenceDecision(row: unknown): string | null {
   return json<string | null>(machine_record_sentence_json(frameJson(row)));
-}
-// ── Frame parsing ───────────────────────────────────────────────────────────────────────────
-//
-// The Rust side (`frame_parse_*` in device/console-logic) recognises the `/ops/frames` wire
-// shapes and copies only the fields the viewport reads. The shell keeps the socket, the object
-// URL and the DOM. The shapes below are structural copies of frame.ts's types on purpose:
-// logic.ts must not import from a module that imports it.
-
-/** The wasm's JSON answer as a value, or null when it recognised nothing. */
-function wasmJsonOrNull(text: string | undefined): unknown {
-  return text === undefined ? null : JSON.parse(text);
-}
-
-/** The envelope as the stream reads it, or null when the message is not an object. */
-export function frameParseEnvelope(raw: unknown): Record<string, unknown> | null {
-  return wasmJsonOrNull(frame_parse_envelope_json(JSON.stringify(raw) ?? "null")) as Record<
-    string,
-    unknown
-  > | null;
-}
-
-/** One selectable target: a redacted viewer gets the id only. */
-export interface FrameTargetData {
-  id: string;
-  title?: string;
-  url?: string;
-}
-
-/** A target list; `error` names a failed device list fetch, never an empty success. */
-export interface FrameTargetsData {
-  available: FrameTargetData[];
-  current?: string;
-  error?: string;
-}
-
-/** A server refusal or transport failure, with the code a user can act on. */
-export interface FrameStreamErrorData {
-  code: string;
-  required?: string;
-}
-
-/** The answer to an in-band `{target}` bind/switch. */
-export interface FrameTargetControlData {
-  applied: boolean;
-  target?: string;
-  gen?: number;
-  reason?: string;
-}
-
-export function frameParseTargets(raw: unknown): FrameTargetsData | null {
-  return wasmJsonOrNull(frame_parse_targets_json(JSON.stringify(raw) ?? "null")) as
-    | FrameTargetsData
-    | null;
-}
-
-export function frameParseError(raw: unknown): FrameStreamErrorData | null {
-  return wasmJsonOrNull(frame_parse_error_json(JSON.stringify(raw) ?? "null")) as
-    | FrameStreamErrorData
-    | null;
-}
-
-export function frameParseControl(raw: unknown): FrameTargetControlData | null {
-  return wasmJsonOrNull(frame_parse_control_json(JSON.stringify(raw) ?? "null")) as
-    | FrameTargetControlData
-    | null;
 }
 
 // ── Tool catalogue decisions ────────────────────────────────────────────────────────────────
