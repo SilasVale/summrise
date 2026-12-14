@@ -109,21 +109,11 @@ mod tests {
         PanelFacts {
             version: "test".to_owned(),
             channel: "test".to_owned(),
-            sha256: "test".to_owned(),
-            pid: 1,
-            data_dir: "/tmp/summrise-test".to_owned(),
-            mcp_endpoint: "http://127.0.0.1:18080/mcp".to_owned(),
-            token_file: "/tmp/summrise-test/panel-token".to_owned(),
-            token_command: "cat /tmp/summrise-test/panel-token".to_owned(),
-            state: None,
-            events: Vec::new(),
             audit: Some(Vec::new()),
             audit_truncated: false,
-            console_attempt: None,
             console_url: None,
             sessions: Vec::new(),
             txns: Vec::new(),
-            panel_token: "test-panel-token".to_owned(),
         }
     }
 

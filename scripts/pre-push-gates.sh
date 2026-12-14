@@ -20,16 +20,12 @@ cd "$(dirname "$0")/.." || exit 1
 # The tools CI installs are not on every developer's PATH. Match CI's versions.
 export PATH="$HOME/.cargo/bin:$PATH"
 CHROME="${CHROME:-$(node scripts/chrome-path.mjs 2>/dev/null || true)}"
-FINAL_VIEW_FILTER="${FINAL_VIEW_FILTER:-final_view_tests}"
 HTTP_TESTS_FILTER="${HTTP_TESTS_FILTER:-http::tests}"
 BASE="${BASE:-origin/main}"
 LOG_DIR="${PRE_PUSH_LOG_DIR:-/tmp/pre-push-gates-$(date +%Y%m%d-%H%M%S)-$$}"
 
 JS_TESTS=(
   scripts/device-ui-a11y.test.mjs
-  scripts/device-terminal.test.mjs
-  scripts/device-activity.test.mjs
-  scripts/device-ui-browser.test.mjs
 )
 # Exactly the 16 crates named by ci.yml's clippy step.
 CRATES=(
@@ -37,7 +33,7 @@ CRATES=(
   summrise-console-page summrise-device summrise-launch summrise-mesh summrise-release
   summrise-console summrise-ui summrise-winsec summrise-winsys summrise-shell summrise-xtask
 )
-GATE_IDS=(js-syntax js-behavior fmt clippy final-view http-tests console-npm landing-check landing-layout landing-fingerprint)
+GATE_IDS=(js-syntax js-behavior fmt clippy http-tests console-npm landing-check landing-layout landing-fingerprint)
 
 FAST=0
 CHANGED=0
@@ -53,7 +49,7 @@ usage() {
 Usage: bash scripts/pre-push-gates.sh [options]
 
 Options:
-  --fast      Skip the cargo-heavy gates (clippy, final_view_tests, http::tests).
+  --fast      Skip the cargo-heavy gates (clippy, http::tests).
   --changed [FILE ...]
               Select gates from files changed vs BASE (default: origin/main, then HEAD),
               or from FILE arguments listed after --changed (no git state needed).
@@ -67,7 +63,6 @@ Options:
   --list      Print the gates and their exact commands; run nothing.
   --help      Print this help.
 Environment:
-  FINAL_VIEW_FILTER   cargo test filter (default: final_view_tests)
   HTTP_TESTS_FILTER   cargo test filter (default: http::tests)
   BASE                base ref for --changed (default: origin/main, fallback HEAD)
   CHROME              Chromium for the step 8 tests (default: resolved by scripts/chrome-path.mjs)
@@ -122,9 +117,6 @@ cmd_for() {
       for crate in "${CRATES[@]}"; do out="$out -p $crate"; done
       printf '%s --all-targets -- -D warnings' "$out"
       ;;
-    final-view)
-      printf 'cargo test --offline --manifest-path device/Cargo.toml -p summrise-device %q' "$FINAL_VIEW_FILTER"
-      ;;
     http-tests)
       printf 'cargo test --offline --manifest-path device/Cargo.toml -p summrise-device %q' "$HTTP_TESTS_FILTER"
       ;;
@@ -147,11 +139,10 @@ cmd_for() {
 
 desc_for() {
   case "$1" in
-    js-syntax) printf 'node --check on the four CI gate scripts + chromium-rev literal guard' ;;
-    js-behavior) printf 'CI step 8: device UI behavior regressions' ;;
+    js-syntax) printf 'node --check on the CI gate scripts + chromium-rev literal guard' ;;
+    js-behavior) printf 'CI: the extended device UI a11y gate' ;;
     fmt) printf 'CI step: device workspace formats' ;;
     clippy) printf 'CI step: 15-crate clippy -D warnings (offline)' ;;
-    final-view) printf 'cargo test filter: %s' "$FINAL_VIEW_FILTER" ;;
     http-tests) printf 'cargo test filter: %s' "$HTTP_TESTS_FILTER" ;;
     console-npm) printf 'optional console suite (npm test, single worker)' ;;
     landing-check) printf 'CI landing job: page, i18n, contrast, social card' ;;
@@ -204,7 +195,7 @@ if [ "$CHANGED" -eq 1 ]; then
     printf '%s\n' "$changed" | grep -qE '^landing/' && { add landing-check; add landing-layout; add landing-fingerprint; }
     # Rust sources, device/workspace manifests and the toolchain file.
     printf '%s\n' "$changed" | grep -qE '^device/.*\.rs$|^device/Cargo\.(toml|lock)$|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$' && {
-      add fmt; add clippy; add final-view; add http-tests
+      add fmt; add clippy; add http-tests
     }
     # The release-CI device crates: their JS/TS surfaces get the JS gates, their
     # Rust/Cargo files are covered by the rule above.
@@ -225,9 +216,9 @@ if [ "$CHANGED" -eq 1 ]; then
         scripts/*|device/device/src/*|device/console/*)
           is_selected js-syntax || is_selected js-behavior || is_selected console-npm || ungated+=("$f") ;;
         device/bus/*|device/record/*|device/launch/*|device/shell/*|device/installer/*|device/desktop-electron/*)
-          is_selected fmt || is_selected clippy || is_selected final-view || is_selected http-tests || is_selected js-syntax || is_selected js-behavior || ungated+=("$f") ;;
+          is_selected fmt || is_selected clippy || is_selected http-tests || is_selected js-syntax || is_selected js-behavior || ungated+=("$f") ;;
         Cargo.toml|Cargo.lock|rust-toolchain.toml)
-          is_selected fmt || is_selected clippy || is_selected final-view || is_selected http-tests || ungated+=("$f") ;;
+          is_selected fmt || is_selected clippy || is_selected http-tests || ungated+=("$f") ;;
         docs/*)
           printf '  note: %s (docs: no CI gate exists, not a false green)\n' "$f" ;;
       esac
@@ -246,7 +237,6 @@ fi
 
 if [ "$FAST" -eq 1 ]; then
   drop clippy
-  drop final-view
   drop http-tests
 fi
 if [ "$CONSOLE" -eq 1 ]; then
@@ -263,8 +253,8 @@ if [ "$LIST" -eq 1 ]; then
     printf '%-14s %-22s %s\n' "$id" "$mode" "$(cmd_for "$id")"
     printf '%-14s %-22s %s\n' '' '' "  # $(desc_for "$id")"
   done
-  printf '\nFilters: FINAL_VIEW_FILTER=%s HTTP_TESTS_FILTER=%s BASE=%s CHROME=%s\n' \
-    "$FINAL_VIEW_FILTER" "$HTTP_TESTS_FILTER" "$BASE" "$CHROME"
+  printf '\nFilters: HTTP_TESTS_FILTER=%s BASE=%s CHROME=%s\n' \
+    "$HTTP_TESTS_FILTER" "$BASE" "$CHROME"
   exit 0
 fi
 
@@ -278,7 +268,7 @@ run_gate() {
   if ! is_selected "$id"; then
     if [ "$id" = console-npm ] && [ ! -x device/console/web/node_modules/.bin/vitest ]; then
       detail='skipped (no vitest; npm install in device/console/web)'
-    elif [ "$FAST" -eq 1 ] && { [ "$id" = clippy ] || [ "$id" = final-view ] || [ "$id" = http-tests ]; }; then
+    elif [ "$FAST" -eq 1 ] && { [ "$id" = clippy ] || [ "$id" = http-tests ]; }; then
       detail='skipped (--fast)'
     elif [ "$id" = console-npm ]; then
       detail='optional (use --console, or change device/console/web with --changed)'
@@ -301,12 +291,12 @@ run_gate() {
   fi
   end=$(date +%s)
 
-  if [ "$st" = PASS ] && { [ "$id" = final-view ] || [ "$id" = http-tests ]; }; then
+  if [ "$st" = PASS ] && [ "$id" = http-tests ]; then
     passed="$(grep -oE 'test result: ok\. [0-9]+ passed' "$log" | awk '{s += $4} END {print s + 0}')"
     if [ "${passed:-0}" -eq 0 ]; then
       st=FAIL
       FAILED=1
-      detail='filter matched 0 tests (set FINAL_VIEW_FILTER / HTTP_TESTS_FILTER)'
+      detail='filter matched 0 tests (set HTTP_TESTS_FILTER)'
     fi
   fi
 

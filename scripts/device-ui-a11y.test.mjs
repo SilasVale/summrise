@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as audit from './device-ui-a11y.mjs';
-import { browserProfileRoot, browserSharedMemoryArgs, browserCandidates } from './device-ui-browser.mjs';
+import { browserProfileRoot, browserSharedMemoryArgs, browserCandidates } from './browser/chrome.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';

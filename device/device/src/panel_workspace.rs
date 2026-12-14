@@ -28,9 +28,6 @@ pub(crate) use hero::*;
 mod activity;
 pub(crate) use activity::*;
 
-mod timeline;
-pub(crate) use timeline::*;
-
 mod live;
 pub(crate) use live::*;
 

@@ -94,21 +94,3 @@ pub(crate) fn update_error_page(reason: &str) -> Markup {
 }
 
 // Legacy Activity ledger fixtures: kept only for the gated renderer tests.
-/// The shared Owner recovery form for the Activity ledger. A transaction is a
-/// record, not an atomic operation: the button ends the record; it does not roll work back.
-///
-/// The form is one native POST and works without JavaScript: the endpoint answers a confirmation
-/// page first, and only its explicit yes ends the record. Its destructive weight is carried by the
-/// surface's `.txn-abort` styling, and the consequence sentence is bound to the button so a screen
-/// reader announces what the action ends before it is pressed.
-#[cfg(test)]
-pub(crate) fn txn_abort_form(id: &str, panel_token: &str) -> Markup {
-    let hint_id = format!("txn-abort-hint-{id}");
-    html! {
-        form method="post" action=(format!("/api/panel/txns/{id}/abort")) class="txn-abort" {
-            input type="hidden" name="panel_token" value=(panel_token);
-            p class="hint" id=(hint_id.clone()) { "Ends this working transaction record. It does not undo work already done." }
-            button type="submit" aria-describedby=(hint_id) { "Abort transaction" }
-        }
-    }
-}

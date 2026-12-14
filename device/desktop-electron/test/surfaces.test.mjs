@@ -30,7 +30,6 @@ test("one_palette_is_declared_once", () => {
   assert.doesNotMatch(panel, /Toggle light\/dark/, "the device panel offers no theme label");
   assert.doesNotMatch(panel, /localStorage/, "the device panel stores no theme choice");
   assert.doesNotMatch(panel, /dataset\.theme/, "the device panel applies no theme");
-  assert.match(panel, /chip ok/, "the panel's status rows are chips");
 });
 
 /// THE SHELL'S FIRST FRAME IS THE PAGE'S CANVAS, IN BOTH SOURCES. `main.js` is what Electron runs and

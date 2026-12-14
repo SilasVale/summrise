@@ -208,18 +208,10 @@ pub(super) fn router_with_browser(
         ));
 
     let app = Router::new()
-        // The device's own panel page routes. The root flip (panel-retirement S3) is applied
-        // after `with_state` below: with the console page enabled (the default) `/` serves the
-        // React local page via the merged static router; only the kill-switch values keep
-        // `local_panel` at `/`. `/panel` keeps serving this document until the retirement
-        // slice (S4) removes it.
-        .route("/panel", get(panel_page))
-        // The operations transcript, the old Electron page moved onto the device: the first paint is
-        // server-rendered from the panel's bounded audit tail, and `/api/activity` streams the rows
-        // after a cursor for the page's one-second poll. Both are loopback-only; the page carries the
-        // panel token in its meta tag and the streaming route requires that token in a header.
-        .route("/activity", get(activity_page))
-        .route("/api/activity", get(activity_api))
+        // The device's own panel page retired (panel-retirement S4): the React local page mounted
+        // after `with_state` below is the local surface at `/`. The retired `/panel` and
+        // `/activity` addresses are gone with their document, and the legacy `/api/activity`
+        // stream goes with the page that polled it.
         // M0's device-side read seam. `/journal/read` is the loopback-local bounded view of this
         // boot's journal (the console's own relay route stays M0-T4's); `/ops/frame` is a thin
         // delegate that reports the E6 empty state until M1 fills the frame channel. Both use the
@@ -316,53 +308,6 @@ pub(super) fn router_with_browser(
         .route("/api/terminal/:id/read", get(panel_terminal_read))
         .route("/api/terminal/:id/close", post(panel_terminal_close))
         .route("/api/terminal/:id/resize", post(panel_terminal_resize))
-        // The terminal emulator, embedded: the panel's terminal is the same xterm the console uses.
-        .route(
-            "/panel/xterm.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    PANEL_XTERM_JS,
-                )
-            }),
-        )
-        .route(
-            "/panel/addon-fit.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    PANEL_XTERM_FIT,
-                )
-            }),
-        )
-        .route(
-            "/panel/xterm.css",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    PANEL_XTERM_CSS,
-                )
-            }),
-        )
-        // The panel's own terminal glue: create/read/write/resize/close, and nothing else.
-        .route(
-            "/panel/panel-terminal.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    PANEL_TERMINAL_JS,
-                )
-            }),
-        )
-        .route(
-            "/panel/panel-workspace.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    PANEL_WORKSPACE_JS,
-                )
-            }),
-        )
         // The panel's enrollment: the page a person is looking at posts the code here. The handler
         // demands a loopback peer and this boot's panel token, and the token exists only in that
         // page, so a request from another origin cannot be made to look like the user's.
@@ -375,23 +320,18 @@ pub(super) fn router_with_browser(
         // `ProgramData`. It is the only route the helper may call, and it only says where to find it.
         .route("/helper", post(register_helper))
         .merge(mcp);
-    // The root route is decided here, before `with_state`: kill-switch values keep the panel
-    // document at `/` (registered in this chain's state type); the default merges the React
-    // static router at the root below.
-    let app = if device_console_page_enabled() {
-        app
-    } else {
-        app.route("/", get(local_panel))
-    }
-    .with_state(state);
+    // The root route is decided after `with_state`: the React local page is the device's own page
+    // and merges at the root below. The panel document it replaced retired (panel-retirement S4),
+    // so the one-release kill-switch no longer has a page to restore; the flag and the
+    // `/console-app` alias leave in the next release slice (S5).
+    let app = app.with_state(state);
 
     // C1 (L3033), inverted by panel-retirement S1 and root-flipped by S3: the device-hosted
-    // console page is on by default; `SUMMRISE_DEVICE_CONSOLE_PAGE=0` (or `off`) is the
-    // one-release kill-switch. On: the static router merges at the root (so `/` serves the
+    // console page is on by default. On: the static router merges at the root (so `/` serves the
     // React local page) and also nests at `/console-app` as the transition alias — the nest's
-    // inner `/` answers the bare prefix, so the trailing slash redirects to it. Off: nothing
-    // here is constructed, `/` serves `local_panel` again, and the route table above plus that
-    // one route is the whole surface, byte for byte.
+    // inner `/` answers the bare prefix, so the trailing slash redirects to it. Off: nothing here
+    // is constructed; the kill-switch still turns the local page off, but the page it used to
+    // restore retired in S4, so the root is 404 until S5 removes the flag.
     let app = if device_console_page_enabled() {
         let page = Arc::new(summrise_console_page::StaticPage::new(
             &config.release().version,

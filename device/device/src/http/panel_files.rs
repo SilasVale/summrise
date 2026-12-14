@@ -25,7 +25,7 @@ mod test_support {
     use axum::Router;
     use serde_json::Value;
 
-    use crate::http::tests::{fixture, get, panel_meta, send, send_raw, Fixture};
+    use crate::http::tests::{boot_token, fixture, get, send, send_raw, Fixture};
     use crate::http::PANEL_TOKEN_HEADER;
 
     pub(crate) struct FilesApiFixture {
@@ -46,9 +46,7 @@ mod test_support {
             fs::write(root.join("sub").join("inner.txt"), b"inner")
                 .expect("the nested file fixture");
             let app = fixture.app();
-            let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
-            assert_eq!(status, StatusCode::OK, "{html}");
-            let token = panel_meta(&html).expect("the panel supplies its boot token");
+            let token = boot_token(app.clone()).await;
             Self {
                 app,
                 token,

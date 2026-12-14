@@ -142,9 +142,8 @@ pub(super) async fn enroll_from_panel_form(
             }
             response
         }
-        Err(error) => {
-            Redirect::to(&format!("/console-app?error={}", enroll_error_code(&error))).into_response()
-        }
+        Err(error) => Redirect::to(&format!("/console-app?error={}", enroll_error_code(&error)))
+            .into_response(),
     }
 }
 
