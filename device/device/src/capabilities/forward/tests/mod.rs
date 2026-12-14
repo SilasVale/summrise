@@ -933,9 +933,13 @@ async fn b1_hand_edited_row_without_health_target_is_validated_and_dialed() {
 /// Old code awaited two independent timeouts sequentially, so a stuck far host could hold a poll
 /// for 2× the budget. Here BOTH gates are held without an answer — the stuck-host shape — and a
 /// single poll must still come back inside one budget with two observed timeout verdicts.
-#[tokio::test]
+///
+/// The clock is Tokio's VIRTUAL one: the budget is a timer, so a wall-clock stopwatch measures the
+/// machine's scheduling latency as much as the code's budget (a full parallel run once pushed one
+/// 150 ms budget to 304 ms without any second timeout). Virtual time is exact and still
+/// discriminating: one budget advances 150 ms, two sequential ones would advance 300 ms.
+#[tokio::test(start_paused = true)]
 async fn b1_one_timeout_bounds_both_probe_halves() {
-    use std::time::Instant;
     use tokio::sync::{mpsc, oneshot};
 
     let fixture = Fixture::new("b1-one-timeout");
@@ -958,7 +962,7 @@ async fn b1_one_timeout_bounds_both_probe_halves() {
         .unwrap_or_else(|poison| poison.into_inner())
         .insert(listen.clone(), target_tx);
 
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let (carried, target) = probe_both(
         &config,
         &rule,
@@ -981,6 +985,10 @@ async fn b1_one_timeout_bounds_both_probe_halves() {
     assert_eq!(
         target.expect("the divergent target was dialed").reason,
         ReasonKind::Timeout
+    );
+    assert!(
+        elapsed >= Duration::from_millis(150),
+        "the one 150 ms budget was actually awaited: {elapsed:?}"
     );
     assert!(
         elapsed < Duration::from_millis(240),
