@@ -32,6 +32,11 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [probing, setProbing] = useState<string | null>(null);
+  // **THE EMPTY LIST'S ACTION OPENS THE FORM IT NAMES.** The add form lives behind a closed
+  // disclosure, so a sentence pointing at it would be a door the operator has to find; the
+  // empty state's button opens that disclosure and puts the caret in its first field.
+  const addForm = useRef<HTMLDetailsElement>(null);
+  const hostField = useRef<HTMLInputElement>(null);
 
   const probe = async (id: string) => {
     const mine = epoch.current;
@@ -151,12 +156,12 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
       <div className="service-workspace">
         <aside className="service-compose" aria-label="Add a service watch">
       {props.online !== false && (
-        <details className="card-details service-add">
+        <details className="card-details service-add" ref={addForm}>
           <summary>Watch a host and port</summary>
           <form className="service-form" onSubmit={add}>
             <label>
               Host to watch
-              <input value={host} onChange={(event) => setHost(event.target.value)} placeholder="127.0.0.1" />
+              <input ref={hostField} value={host} onChange={(event) => setHost(event.target.value)} placeholder="127.0.0.1" />
             </label>
             <label>
               Port to watch
@@ -212,7 +217,19 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
         <p className="hint">The machine is offline, so its watch list cannot be read.</p>
       )}
       {targets !== null && targets.length === 0 && (
-        <p className="hint">This machine watches no services.</p>
+        <p className="hint">
+          This machine watches no services.{" "}
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              if (addForm.current) addForm.current.open = true;
+              hostField.current?.focus();
+            }}
+          >
+            Watch a host and port
+          </button>
+        </p>
       )}
       {targets !== null && targets.length > 0 && (
         <>
