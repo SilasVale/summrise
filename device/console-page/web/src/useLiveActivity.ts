@@ -6,6 +6,7 @@ import {
   type LiveLine,
   type StartedCall
 } from "./liveActivity";
+import { sameJson } from "./sameJson";
 
 /** How many lines the page keeps: the hub reads five, Activity filters a few hundred. */
 export const LIVE_LIMIT = 200;
@@ -145,7 +146,10 @@ export function useLiveActivity(
       // the console's registry, so it replaces this page's copy rather than adding to it.
       snapshot: (list, inFlight) => {
         if (!current()) return;
-        setLines(list.slice(-LIVE_LIMIT).reverse());
+        // A reconnect's snapshot can be the list already in hand; the identity is what the page's
+        // merge memo reads, so an unchanged snapshot keeps it.
+        const next = list.slice(-LIVE_LIMIT).reverse();
+        setLines((held) => (sameJson(held, next) ? held : next));
         setRunning(inFlight ?? []);
         setState("live");
       },

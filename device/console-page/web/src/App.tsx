@@ -28,6 +28,7 @@ import { AUDIT_WINDOW, AuditTable, type AuditScope } from "./AuditTable";
 import { type AuditRange, type RangeFacts } from "./auditTime";
 import { auditFailed, type AuditFilter } from "./auditFilter";
 import { mergeActivityWindow, type WindowCounts } from "./activityMerge";
+import { sameJson } from "./sameJson";
 import { activityDaySentence } from "./activitySummary";
 import { ActivityTimeline } from "./ActivityTimeline";
 import { SegmentedTabs } from "./SegmentedTabs";
@@ -261,7 +262,10 @@ export function App() {
       if (owner === activitySession.current && generation > auditReadApplied.current) {
         auditReadApplied.current = generation;
         auditAnsweredDevice.current = device;
-        setAudit(lines);
+        // A reread answers with fresh objects even when the file has not moved; keeping
+        // the old array keeps every memo downstream warm. `sameJson` exits at the first difference,
+        // so a changed window is as cheap as it was and an unchanged one costs one scan.
+        setAudit((current) => (sameJson(current, lines) ? current : lines));
         setAuditDevice(device);
         // The companions land only when this read is also the newest ask for them: a burst's day
         // read may answer first, and the window's slower answer must not reopen it.
@@ -383,7 +387,12 @@ export function App() {
   // The moment the freeze was taken, so the count is "lines newer than this" rather than a length
   // difference: the fetched window slides, and a difference under-reports once it does.
   const [pausedAt, setPausedAt] = useState<number | null>(null);
-  const activityWindow = mergeActivityWindow(audit, live.lines);
+  // The merge crosses the wasm JSON boundary with the whole window, so it runs only when one of its
+  // two inputs is a different list. It reads nothing else: the limit is the module default.
+  const activityWindow = useMemo(
+    () => mergeActivityWindow(audit, live.lines),
+    [audit, live.lines]
+  );
   const activityLines = activityWindow.lines;
   const shownActivity = activityPaused && frozenActivity ? frozenActivity : activityLines;
   const shownCapped =
@@ -1080,7 +1089,9 @@ export function App() {
     const fleetAnswer = api.devices().then(
       (list) => {
         if (owner !== activitySession.current) return;
-        setDevices(list);
+        // Same reason as the audit window: `/fleet` is a fresh list each poll, and an unchanged
+        // fleet should not invalidate the pages that memoise on it.
+        setDevices((current) => (sameJson(current, list) ? current : list));
         setFleetRead({ state: "ready", at: Date.now() });
         // The poll is the only sampler; the stored last timestamp enforces the 30 s cadence.
         // Sampling after a successful fleet fetch is what keeps an offline device from adding a
