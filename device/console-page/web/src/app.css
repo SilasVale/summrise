@@ -2389,10 +2389,11 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   }
   .workspace-frame[data-nav-open="true"] .workspace-sidebar { transform: none; }
   .workspace-sidebar.is-open { transform: none; }
-  /* Four S5 tabs, safe-area aware. The bar occupies its own shell row; nothing scrolls under it. */
+  /* Five S5 tabs (four destinations + the machine door), safe-area aware. The bar occupies its own
+     shell row; nothing scrolls under it. */
   .mobile-tabbar {
     grid-area: tabbar; width: 100%;
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
     position: static; z-index: auto;
     padding: var(--sp-1) var(--sp-2) calc(var(--sp-2) + env(safe-area-inset-bottom, 0px));
     background: var(--bg); border-top: 1px solid var(--line);

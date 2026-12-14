@@ -12,7 +12,8 @@ import ts from "typescript";
 import { PageHeading } from "./PageHeading";
 import { DevicePageShell } from "./DevicePageShell";
 import { DevicePicker } from "./DevicePicker";
-import { Rail, MobileTabBar, PAGE_LABELS, DEVICE_TABS } from "./Rail";
+import { Rail, MobileTabBar, PAGE_LABELS, DEVICE_TAB_LABELS, DEVICE_TABS, GLOBAL_PAGES, PRIMARY_PAGES, type DeviceTab } from "./Rail";
+import { parseSurfaceHash, surfaceHash } from "./surface-link";
 import type { Device } from "./api";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -32,7 +33,12 @@ type Contract = {
   page: { max: number; pad: number; phonePad: number; gap: number; boxSizing: string; workspace: string };
   header: { height: number; background: string; borderBottom: number };
   rail: { console: number; icon: number; compactMin: number; compactMax: number; phoneMax: number; phoneMode: string; deviceSections: number };
-  navigation: { global: string[]; contextual: string; overviewLabel: string; deviceSections: string[] };
+  navigation: {
+    questionMaxChars: number;
+    phonePrimary: string[];
+    deviceTabs: { max: number; grandfathered: string[] };
+    destinations: Destination[];
+  };
   title: { size: number; line: number; weight: number };
   section: { h2: { size: number; line: number; weight: number }; detail: { size: number; line: number; weight: number }; label: { size: number; line: number; weight: number } };
   metric: { size: number; line: number; weight: number };
@@ -52,6 +58,27 @@ type Contract = {
   theme: { decides: string; override: boolean };
 };
 const contract = JSON.parse(readFileSync(contractPath, "utf8")) as Contract;
+
+/** One entry of `navigation.destinations`: a global page, the Device container, or a Device tab. */
+type Destination = {
+  id: string;
+  label: string;
+  kind: "page" | "container" | "tab";
+  parent: string | null;
+  route: string;
+  canonical?: string;
+  surface: string;
+  question: string;
+  heading: { h1: "self" | "parent" | "machine"; h2: string | null };
+  nav: { rail: boolean; phone: boolean; deviceTab: boolean };
+  primaryAction: string | null;
+};
+const destinations = (): Destination[] => contract.navigation.destinations;
+const destination = (id: string): Destination => {
+  const found = destinations().find((entry) => entry.id === id);
+  if (!found) throw new Error(`Missing destination ${id}`);
+  return found;
+};
 
 const PHONE = ["@media (max-width: 639px)"];
 const COMPACT = ["@media (min-width: 640px) and (max-width: 1100px)"];
@@ -338,12 +365,13 @@ function dom(node: ReactNode): HTMLElement {
   return container;
 }
 const machine: Device = { id: "layout-fixture", name: "Fixture machine", online: true, version: "1", last_seen_ms: null };
-function deviceDom(hidden = false): HTMLElement {
+function deviceDom(hidden = false, tab: DeviceTab = "terminal"): HTMLElement {
+  const toolHeading = destination(`device/${tab}`).heading.h2 ?? tab;
   return dom(createElement(DevicePageShell, {
-    tab: "terminal", onTab: () => {}, devices: [machine], chosen: machine,
+    tab, onTab: () => {}, devices: [machine], chosen: machine,
     onChoose: () => {}, onConnect: () => {}, hidden,
     children: () => createElement(Fragment, null,
-      createElement(PageHeading, { title: "Terminal", level: 2 }),
+      createElement(PageHeading, { title: toolHeading, level: 2 }),
       createElement("section", { className: "terminal-page", hidden: true }, "Mounted terminal fixture"))
   }));
 }
@@ -503,24 +531,28 @@ describe("S5 light layout contract", () => {
     expect(valueFor(css(), ".workspace-nav-backdrop", "position", PHONE)).toBe("fixed");
   });
 
-  it("renders four global destinations and a separate selected-device context", () => {
-    expect(Object.keys(PAGE_LABELS).sort()).toEqual([...contract.navigation.global, contract.navigation.contextual].sort());
-    expect(PAGE_LABELS.home).toBe(contract.navigation.overviewLabel);
-    expect([...DEVICE_TABS]).toEqual(contract.navigation.deviceSections);
+  it("renders the contract's destinations and a separate selected-device context", () => {
+    expect(Object.keys(PAGE_LABELS)).toEqual([...GLOBAL_PAGES, "device"]);
+    expect(PAGE_LABELS.home).toBe(destination("home").label);
+    expect([...DEVICE_TABS]).toEqual(destinations().filter((entry) => entry.nav.deviceTab).map((entry) => entry.id.replace("device/", "")));
     const container = dom(createElement(Rail, { page: "activity", onPage: () => {}, machineName: machine.name! }));
     const nav = within(container).getByRole("navigation", { name: "Destinations" });
     expect(within(nav).getByRole("button", { name: "Activity" }).getAttribute("aria-current")).toBe("page");
     for (const name of ["Overview", "Machines", "Activity", "Access", "Machine"]) expect(within(nav).getByRole("button", { name })).toBeTruthy();
   });
 
-  it("leaves the one device-page aria-current to the machine tab, not the phone bottom bar", () => {
+  it("puts the five primary destinations in the phone bar and marks the current one", () => {
     const container = dom(createElement(MobileTabBar, { page: "device", onPage: () => {} }));
     const nav = within(container).getByRole("navigation", { name: "Primary tabs" });
-    const current = within(nav).getAllByRole("button").filter((button) => button.hasAttribute("aria-current"));
-    // The bar still offers Machines as a door; the machine's own tab in DevicePageShell is the
-    // single current location, so a device page must not carry a second visible marker here.
-    expect(current).toHaveLength(0);
-    expect(within(nav).getAllByRole("button")).toHaveLength(4);
+    const buttons = within(nav).getAllByRole("button");
+    // Device is one step away at 390: it is in the bar on every page, and only the current
+    // destination is marked (one marker in this landmark).
+    expect(buttons.map((button) => button.getAttribute("data-destination"))).toEqual([...PRIMARY_PAGES]);
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual(PRIMARY_PAGES.map((entry) => PAGE_LABELS[entry]));
+    for (const entry of PRIMARY_PAGES) {
+      const bar = dom(createElement(MobileTabBar, { page: entry, onPage: () => {} }));
+      expect([...bar.querySelectorAll('.mobile-tab[aria-current="page"]')].map((node) => node.getAttribute("data-destination")), entry).toEqual([entry]);
+    }
   });
 
   it("renders page and tool headings as native semantic levels", () => {
@@ -803,5 +835,135 @@ describe("M0 Ops workspace layout additions", () => {
     expect(valueFor(opsCss, ".ops-playhead-line", "flex")).toBe("1 1 calc(2 * var(--sp-1))");
     expect(valueFor(opsCss, ".ops-playhead-line", "min-width")).toBe("calc(2 * var(--sp-1))");
     expect(valueFor(opsCss, ".ops-frame-link", "min-height")).toBe("calc(2 * var(--sp-1))");
+  });
+});
+
+// The destination contract: `navigation` in docs/superpowers/specs/layout-contract.json is the one
+// inventory, and A1-A6 keep the code, the document and the rendered navigation from drifting apart.
+// "One current marker" is per navigation landmark (rail, phone bar, Device tab strip, breadcrumb),
+// not per document: the rail and the Device tab strip both name a location, each its own.
+describe("destination contract", () => {
+  /** The visible navigation landmarks of a rendered tree, each with its own current markers. */
+  const landmarks = (container: HTMLElement) =>
+    [...container.querySelectorAll("nav")].map((nav) => ({
+      label: nav.getAttribute("aria-label") ?? "",
+      current: [...nav.querySelectorAll('[aria-current="page"]')].map((node) => node.getAttribute("data-destination")),
+      destinations: [...nav.querySelectorAll("[data-destination]")].map((node) => node.getAttribute("data-destination"))
+    }));
+  const landmark = (container: HTMLElement, label: string) => {
+    const found = landmarks(container).find((nav) => nav.label === label);
+    if (!found) throw new Error(`Missing navigation landmark ${label}`);
+    return found;
+  };
+
+  it("A1: the destination inventory is the code's, in both directions", () => {
+    const inventory = destinations();
+    expect(new Set(inventory.map((entry) => entry.id)).size).toBe(inventory.length);
+    expect(inventory.map((entry) => entry.id)).toEqual([
+      ...GLOBAL_PAGES, "device", ...DEVICE_TABS.map((tab) => `device/${tab}`)
+    ]);
+    expect(Object.keys(PAGE_LABELS)).toEqual([...GLOBAL_PAGES, "device"]);
+    expect(Object.keys(DEVICE_TAB_LABELS)).toEqual([...DEVICE_TABS]);
+    expect(contract.navigation.phonePrimary).toEqual([...PRIMARY_PAGES]);
+    expect(inventory.filter((entry) => entry.nav.rail).map((entry) => entry.id)).toEqual([...GLOBAL_PAGES, "device"]);
+    expect(inventory.filter((entry) => entry.nav.phone).map((entry) => entry.id)).toEqual([...PRIMARY_PAGES]);
+    expect(inventory.filter((entry) => entry.nav.deviceTab).map((entry) => entry.id)).toEqual(DEVICE_TABS.map((tab) => `device/${tab}`));
+  });
+
+  it("A2: every destination renders exactly one page h1", () => {
+    for (const tab of DEVICE_TABS) {
+      const container = deviceDom(false, tab);
+      const h1 = within(container).getAllByRole("heading", { level: 1 });
+      expect(h1, tab).toHaveLength(1);
+      expect(h1[0].textContent, tab).toBe(machine.name);
+      expect(within(container).getAllByRole("heading", { level: 2 }).map((node) => node.textContent), tab)
+        .toEqual([destination(`device/${tab}`).heading.h2]);
+    }
+    // The navs never own the page heading; the page does.
+    for (const entry of GLOBAL_PAGES) {
+      for (const container of [
+        dom(createElement(Rail, { page: entry, onPage: () => {} })),
+        dom(createElement(MobileTabBar, { page: entry, onPage: () => {} }))
+      ]) expect(within(container).queryAllByRole("heading"), entry).toHaveLength(0);
+    }
+    const picker = dom(createElement(DevicePageShell, {
+      tab: "terminal", onTab: () => {}, devices: [machine], chosen: null, onChoose: () => {}, onConnect: () => {},
+      children: () => null
+    }));
+    const pickerH1 = within(picker).getAllByRole("heading", { level: 1 });
+    expect(pickerH1).toHaveLength(1);
+    expect(pickerH1[0].textContent).toBe("Choose a machine");
+  });
+
+  it("A3: every destination asks one non-empty, single-sentence question", () => {
+    const { questionMaxChars } = contract.navigation;
+    const questions = destinations().map((entry) => entry.question);
+    for (const entry of destinations()) {
+      expect(entry.question.trim(), entry.id).toBe(entry.question);
+      expect(entry.question.length, entry.id).toBeGreaterThan(0);
+      expect(entry.question.length, entry.id).toBeLessThanOrEqual(questionMaxChars);
+      // Exactly one terminal `?` and no other terminal punctuation: one sentence, a question.
+      expect(entry.question, entry.id).toMatch(/^[^.!?]+\?$/);
+    }
+    const normalized = questions.map((question) => question.toLowerCase().replace(/\s+/g, " "));
+    expect(new Set(normalized).size).toBe(normalized.length);
+  });
+
+  it("A4: the Device tab cap is a ratchet, not a permanent exemption", () => {
+    const { max, grandfathered } = contract.navigation.deviceTabs;
+    expect(DEVICE_TABS.length).toBeLessThanOrEqual(max + grandfathered.length);
+    // The equality is the ratchet: one more tab, or one more grandfather entry, breaks it.
+    expect(grandfathered.length).toBe(DEVICE_TABS.length - max);
+    for (const tab of grandfathered) expect(DEVICE_TABS).toContain(tab);
+  });
+
+  it.fails("A4 tripwire: the Device tab grandfather list is empty", () => {
+    expect(contract.navigation.deviceTabs.grandfathered).toEqual([]);
+  });
+
+  it("A5: every route round-trips to its destination and back", () => {
+    for (const entry of destinations().filter((item) => item.kind !== "container")) {
+      const parsed = parseSurfaceHash(entry.route, { machineSelected: true });
+      expect(parsed, entry.id).not.toBeNull();
+      expect(parsed!.page, entry.id).toBe(entry.id.split("/")[0]);
+      if (entry.kind === "tab") expect(parsed!.tab, entry.id).toBe(entry.id.split("/")[1]);
+      expect(surfaceHash(parsed!), entry.id).toBe(entry.route);
+    }
+    const container = destination("device");
+    expect(container.canonical).toBe("#device/terminal");
+    const canonical = parseSurfaceHash(container.canonical!, { machineSelected: true });
+    expect(canonical?.page).toBe("device");
+    expect(surfaceHash(canonical!)).toBe(container.canonical);
+    // No orphan destination: each names its own surface, and only tabs hang off Device.
+    const surfaces = destinations().map((entry) => entry.surface);
+    expect(new Set(surfaces).size).toBe(surfaces.length);
+    for (const entry of destinations()) expect(entry.parent, entry.id).toBe(entry.kind === "tab" ? "device" : null);
+  });
+
+  it("A6: each navigation landmark has at most one current marker, and the picker still has one", () => {
+    const trees: [string, HTMLElement][] = [];
+    for (const entry of GLOBAL_PAGES) trees.push([`rail/${entry}`, dom(createElement(Rail, { page: entry, onPage: () => {} }))]);
+    trees.push(["rail/device-with-machine", dom(createElement(Rail, { page: "device", onPage: () => {}, machineName: machine.name! }))]);
+    trees.push(["rail/device-picker", dom(createElement(Rail, { page: "device", onPage: () => {} }))]);
+    for (const entry of PRIMARY_PAGES) trees.push([`phone/${entry}`, dom(createElement(MobileTabBar, { page: entry, onPage: () => {} }))]);
+    for (const tab of DEVICE_TABS) trees.push([`tabs/${tab}`, deviceDom(false, tab)]);
+    for (const [label, container] of trees) {
+      // A marker outside a nav landmark belongs to no group and cannot be counted per group.
+      expect([...container.querySelectorAll('[aria-current="page"]')].filter((node) => !node.closest("nav")), label).toHaveLength(0);
+      for (const nav of landmarks(container)) expect(nav.current.length, `${label}/${nav.label}`).toBeLessThanOrEqual(1);
+    }
+    // Every destination is a nav control, and every group names its own current item.
+    for (const entry of GLOBAL_PAGES) expect(landmark(trees.find(([label]) => label === `rail/${entry}`)![1], "Destinations").current).toEqual([entry]);
+    for (const machineName of [machine.name ?? "Fixture machine", undefined]) {
+      // F5: the picker (`#device`, no machine) has no tab strip, so the rail must be the marker.
+      const rail = dom(createElement(Rail, { page: "device", onPage: () => {}, machineName }));
+      expect(landmark(rail, "Destinations").current, String(machineName)).toEqual(["device"]);
+    }
+    expect(landmark(trees.find(([label]) => label === "phone/device")![1], "Primary tabs").current).toEqual(["device"]);
+    for (const tab of DEVICE_TABS) {
+      const sections = landmark(trees.find(([label]) => label === `tabs/${tab}`)![1], "Machine sections");
+      expect(sections.current, tab).toEqual([`device/${tab}`]);
+      expect(sections.destinations, tab).toEqual(DEVICE_TABS.map((entry) => `device/${entry}`));
+    }
   });
 });
