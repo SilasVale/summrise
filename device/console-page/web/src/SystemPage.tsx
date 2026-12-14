@@ -35,6 +35,11 @@ import { fleetNewestVersion, releaseTarget, versionBelow } from "./versions";
 import type { VitalsSample } from "./vitals";
 
 /**
+ * One failure line: the page's own sentence, with the route's answer kept as the line's title.
+ */
+type Failure = { text: string; detail?: string };
+
+/**
  * One running process, as `system.process_list` returns it.
  *
  * `memory_kb` is the resident set size the device could read: 0 is what the platform reports for a
@@ -577,7 +582,7 @@ export function SystemPage({
   const offline = deviceOnline === false;
   const [processes, setProcesses] = useState<DeviceProcess[]>([]);
   const [note, setNote] = useState(READING_PROCESSES);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listError, setListError] = useState<Failure | null>(null);
   const [loading, setLoading] = useState(false);
 
   const [filter, setFilter] = useState("");
@@ -586,7 +591,7 @@ export function SystemPage({
   const [applied, setApplied] = useState("");
 
   const [killTarget, setKillTarget] = useState<DeviceProcess | null>(null);
-  const [killError, setKillError] = useState<string | null>(null);
+  const [killError, setKillError] = useState<Failure | null>(null);
   const [killing, setKilling] = useState(false);
   const [outcome, setOutcome] = useState<KillOutcome | null>(null);
 
@@ -596,7 +601,7 @@ export function SystemPage({
   const [testing, setTesting] = useState(false);
   const [testingFor, setTestingFor] = useState<string | null>(null);
   const [netResult, setNetResult] = useState<NetResult | null>(null);
-  const [netError, setNetError] = useState<string | null>(null);
+  const [netError, setNetError] = useState<Failure | null>(null);
 
   const [restartOpen, setRestartOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -605,7 +610,7 @@ export function SystemPage({
   // while the connection carrying its answer disappears. Keeping the button disabled here is what
   // stops a reflex second click from spending another of the launcher's three restarts.
   const [restartUnknown, setRestartUnknown] = useState(false);
-  const [restartError, setRestartError] = useState<string | null>(null);
+  const [restartError, setRestartError] = useState<Failure | null>(null);
 
   // **THE DEEP LINK WAITS FOR THE CARD, AND SPENDS ITSELF ONCE.** `#updates` names the Machine tab,
   // but the card is drawn from the fleet read and this page mounts before that read lands: scrolling
@@ -672,7 +677,10 @@ export function SystemPage({
         // The rows stay as they were: a refresh that fails should not blank a list the operator can
         // still read, and the sentence says what the device refused.
         if (!listed.current) setNote("The machine's process list could not be read.");
-        setListError("Could not read the process list: " + message(cause));
+        setListError({
+          text: "The process list could not be read. Refresh the list, or check that the machine is online.",
+          detail: message(cause)
+        });
       } finally {
         if (!listGate.stale(ticket)) setLoading(false);
       }
@@ -757,9 +765,10 @@ export function SystemPage({
       if (killGate.stale(ticket)) return;
       // The modal stays open: the device's sentence belongs next to the process it was about, and
       // the operator can cancel or try again after reading it.
-      setKillError(
-        "The machine did not end PID " + target.pid + " (" + target.name + "): " + message(cause)
-      );
+      setKillError({
+        text: `The machine did not end PID ${target.pid} (${target.name}). Try again, or cancel and check the process.`,
+        detail: message(cause)
+      });
     } finally {
       if (!killGate.stale(ticket)) {
         killingRef.current = false;
@@ -802,7 +811,10 @@ export function SystemPage({
       // A refusal here is the device declining the question (a name that does not resolve, a host
       // that is not a name); a connection that failed is a report and never reaches this branch.
       // The last result stays where it is, labelled as the previous one.
-      setNetError("Could not test " + target + ": " + message(cause));
+      setNetError({
+        text: `The machine could not test ${target}. Check the host and port, then try again.`,
+        detail: message(cause)
+      });
     } finally {
       if (!netGate.stale(ticket)) {
         testingRef.current = false;
@@ -846,13 +858,17 @@ export function SystemPage({
       // request may already have restarted the app, so the page stops offering a second one.
       if (cause instanceof ToolError && [0, 502, 503, 504].includes(cause.status)) {
         setRestartUnknown(true);
-        setRestartError(
-          "The connection ended before the machine confirmed the restart. It may be restarting; " +
+        setRestartError({
+          text:
+            "The connection ended before the machine confirmed the restart. It may be restarting; " +
             "reload the page once it reconnects instead of asking again."
-        );
+        });
       } else {
         restartingRef.current = false;
-        setRestartError("The app did not restart: " + message(cause));
+        setRestartError({
+          text: "The app did not restart. Reload the page once the machine reconnects, or try again.",
+          detail: message(cause)
+        });
       }
     } finally {
       if (!restartGate.stale(ticket)) {
@@ -961,7 +977,7 @@ export function SystemPage({
           </button>
         </div>
         {restarting && <p className="hint">Asking the app to restart…</p>}
-        {restartError && <p className="error" role="alert">{restartError}</p>}
+        {restartError && <p className="error" role="alert" title={restartError.detail}>{restartError.text}</p>}
         {restarted && (
           <>
             <p>{RESTARTED_SENTENCE}</p>
@@ -1013,7 +1029,7 @@ export function SystemPage({
             (or Enter) to ask it for this one.
           </p>
         )}
-        {listError && <p className="error" role="alert">{listError}</p>}
+        {listError && <p className="error" role="alert" title={listError.detail}>{listError.text}</p>}
 
         {outcome && (
           <section className="card system-kill">
@@ -1188,7 +1204,7 @@ export function SystemPage({
             {netResult ? " The result below is from the previous test." : ""}
           </p>
         )}
-        {netError && <p className="error" role="alert">{netError}</p>}
+        {netError && <p className="error" role="alert" title={netError.detail}>{netError.text}</p>}
         {netError && netResult && (
           <p className="hint">
             The result below is from the last test that finished; this attempt did not replace it.
@@ -1353,7 +1369,7 @@ export function SystemPage({
             The machine audits the call. A process the platform will not let the machine signal is
             reported with its reason instead of ending.
           </p>
-          {killError && <p className="error" role="alert">{killError}</p>}
+          {killError && <p className="error" role="alert" title={killError.detail}>{killError.text}</p>}
           <div className="modal-actions">
             <button
               type="button"

@@ -220,7 +220,11 @@ describe("SystemPage", () => {
     view.rerender(<SystemPage grant={GRANT} deviceOnline={false} />);
     view.rerender(<SystemPage grant={GRANT} deviceOnline />);
     await act(async () => { pending.reject(new ToolError("launcher refused this restart", 200, null, true)); });
-    expect(screen.getByText("The app did not restart: launcher refused this restart")).toBeInTheDocument();
+    const refusalLine = screen.getByText(
+      "The app did not restart. Reload the page once the machine reconnects, or try again."
+    );
+    // The launcher's words are the line's title, not its sentence.
+    expect(refusalLine).toHaveAttribute("title", "launcher refused this restart");
     expect(screen.getByRole("button", { name: "Restart app" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Restart app" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Restart app" }));
@@ -1687,13 +1691,14 @@ describe("SystemPage", () => {
     const dialog = await screen.findByRole("dialog", { name: "Kill PID 4242 (nginx)?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Kill PID 4242" }));
 
-    // The device's own sentence sits beside the process it refused to end.
-    expect(
-      await within(dialog).findByText(
-        "The machine did not end PID 4242 (nginx): the machine refused: " +
-          "system.process_kill is not in this grant"
-      )
-    ).toBeInTheDocument();
+    // The page names the process it could not end; the device's own sentence is the title.
+    const refusalLine = await within(dialog).findByText(
+      "The machine did not end PID 4242 (nginx). Try again, or cancel and check the process."
+    );
+    expect(refusalLine).toHaveAttribute(
+      "title",
+      "the machine refused: system.process_kill is not in this grant"
+    );
     // The modal stays open so the operator can read it, cancel, or try again.
     expect(screen.getByRole("dialog", { name: "Kill PID 4242 (nginx)?" })).toBeInTheDocument();
 
@@ -1821,10 +1826,11 @@ describe("SystemPage", () => {
     const dialog = await screen.findByRole("dialog", { name: "Restart the device app?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Restart app" }));
 
-    // The refusal is the device's, shown verbatim: a standalone app has no launcher to bring it back.
-    expect(
-      await screen.findByText("The app did not restart: " + refusal)
-    ).toBeInTheDocument();
+    // The page says what happened; the device's refusal is the line's title.
+    const refusalLine = await screen.findByText(
+      "The app did not restart. Reload the page once the machine reconnects, or try again."
+    );
+    expect(refusalLine).toHaveAttribute("title", refusal);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     // A refused restart did not restart anything, so the operator may try after fixing the grant.
     expect(screen.getByRole("button", { name: "Restart app" })).toBeEnabled();
@@ -1912,11 +1918,10 @@ describe("SystemPage", () => {
     fireEvent.change(screen.getByLabelText("Host"), { target: { value: "missing.invalid" } });
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
 
-    expect(
-      await screen.findByText(
-        "Could not test missing.invalid:443: the machine refused: the name did not resolve"
-      )
-    ).toBeInTheDocument();
+    const refusalLine = await screen.findByText(
+      "The machine could not test missing.invalid:443. Check the host and port, then try again."
+    );
+    expect(refusalLine).toHaveAttribute("title", "the machine refused: the name did not resolve");
     expect(
       screen.getByText(
         "The result below is from the last test that finished; this attempt did not replace it."
