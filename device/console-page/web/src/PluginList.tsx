@@ -15,6 +15,7 @@ import {
 } from "./pluginApi";
 import { Sheet } from "./Sheet";
 import { toolsReadState } from "./toolsRead";
+import { EmptyState } from "./ui/EmptyState";
 import { Notice } from "./ui/Notice";
 import type { LiveToolsState } from "./useLiveTools";
 
@@ -225,13 +226,8 @@ export function PluginList({
         // in a second sentence (audit-43 F9).
         <p className="hint">Plugins need the tool list; Retry above.</p>
       ) : known && !supported ? (
-        <section className="empty-state">
-          <h3>Older build</h3>
-          <p className="hint">This machine needs a newer Summrise to host plugins.</p>
-          <button type="button" onClick={onMachine}>
-            Open Machine
-          </button>
-        </section>
+        <EmptyState title="Older build" sentence="This machine needs a newer Summrise to host plugins."
+          action={<button type="button" onClick={onMachine}>Open Machine</button>} />
       ) : remote.loading && remote.plugins.length === 0 ? (
         <div className="skeleton-list" aria-label="Reading the plugin list" role="status">
           {[0, 1, 2].map((row) => (
@@ -249,12 +245,8 @@ export function PluginList({
           </button>
         </div>
       ) : remote.plugins.length === 0 ? (
-        <section className="empty-state">
-          <p className="hint">No plugins yet. Add one when a built-in cannot do the job.</p>
-          <button type="button" className="primary" onClick={() => setAdding(true)}>
-            Add plugin
-          </button>
-        </section>
+        <EmptyState sentence="No plugins yet. Add one when a built-in cannot do the job."
+          action={<button type="button" className="primary" onClick={() => setAdding(true)}>Add plugin</button>} />
       ) : (
         <div className="plugin-list">
           {remote.plugins.map((plugin) => (

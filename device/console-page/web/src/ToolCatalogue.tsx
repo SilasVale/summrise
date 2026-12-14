@@ -100,16 +100,9 @@ export function ToolCatalogue({
           </button>
         </div>
       ) : live.tools.length === 0 ? (
-        <section className="empty-state">
-          <h3>No tools</h3>
-          <p className="hint">
-            This machine is running a build that advertises no tools. Open Machine to see what it is
-            running.
-          </p>
-          <button type="button" onClick={onMachine}>
-            Open Machine
-          </button>
-        </section>
+        <EmptyState title="No tools"
+          sentence="This machine is running a build that advertises no tools. Open Machine to see what it is running."
+          action={<button type="button" onClick={onMachine}>Open Machine</button>} />
       ) : (
         <>
           {live.stale && (
@@ -128,12 +121,9 @@ export function ToolCatalogue({
             </Notice>
           )}
           {groups.length === 0 ? (
-            <section className="empty-state">
+            <EmptyState action={<button type="button" onClick={() => setQuery("")}>Clear the search</button>}>
               <p>No tool matches "{query}".</p>
-              <button type="button" onClick={() => setQuery("")}>
-                Clear the search
-              </button>
-            </section>
+            </EmptyState>
           ) : (
             <div className="cap-groups">
               {groups.map((group) => (

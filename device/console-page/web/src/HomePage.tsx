@@ -12,6 +12,7 @@ import { bytes } from "./runFormat";
 import { useInstaller } from "./useInstaller";
 import { useLiveTools } from "./useLiveTools";
 import { fleetNewestVersion, releaseTarget, versionBelow, type Release } from "./versions";
+import { EmptyState } from "./ui/EmptyState";
 import "./styles/fleet-overview.css";
 
 /** A one-time enrollment code and the command that redeems it. */
@@ -597,10 +598,8 @@ function FleetInventory({ props, problems, ready }: {
       {/* The no-match sentence stays a real heading; its live region is the independent wrapper.
           A role=status span inside the h2 swallowed the heading's accessible name. */}
       {filtered.length === 0 && props.devices.length > 0 && (
-        <div className="empty-state in-card" role="status">
-          <h2>No machines match these filters.</h2>
-          <button type="button" onClick={() => { setQuery(""); setStatus("All"); }}>Clear filters</button>
-        </div>
+        <EmptyState as="div" inCard role="status" headingLevel={2} title="No machines match these filters."
+          action={<button type="button" onClick={() => { setQuery(""); setStatus("All"); }}>Clear filters</button>} />
       )}
     </section>
   );
