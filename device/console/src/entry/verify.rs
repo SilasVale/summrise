@@ -1,23 +1,11 @@
-//! The shared assertion verifier of the entry door: the one root-signature /
-//! workspace / window pass every entry verifier shares.
+//! The entry door's assertion verifier: the one root-signature / workspace / window pass the
+//! route arm and the identity-mapping http path share.
 //!
-//! `verify_assertion` is the identity-mapping read the http and stream halves run
-//! (root signature, workspace, validity window; the holder proof is not checked
-//! there - the entry already checked it offline before forwarding).
-//! `check_assertion` is the same pass with the route door's current-epoch term,
-//! which `route_grant`'s credential check opts into. The dispatch in [`super`]
-//! re-exports `verify_assertion` at its original path; the three halves import it
-//! from there.
+//! Split from `entry.rs` (third cut). `verify_assertion` checks an assertion envelope only;
+//! `verify_credential` adds the hash-bound holder proof. `check_assertion` is the common pass,
+//! with the route door's current-epoch term as its one switch.
 
-use ed25519_dalek::Signature;
-use serde_json::Value;
-use summrise_protocol::principal::{AssertionEnvelope, Role};
-
-use crate::hex;
-use crate::http::AppState;
-use crate::workspace::{PrincipalId, Role as ConsoleRole};
-
-use super::EntryPrincipal;
+use super::*;
 
 /// Verify one assertion envelope against this console's own workspace root key.
 ///
@@ -43,7 +31,7 @@ pub(crate) fn verify_assertion(
 /// grant epoch is not the workspace's current epoch refused whole (a lower epoch is stale, a
 /// higher one is a signed fact this console has not adopted - neither mints a route). The
 /// identity-mapping caller keeps its existing byte-for-byte answer without the epoch term.
-pub(super) fn check_assertion(
+fn check_assertion(
     app: &AppState,
     envelope: &AssertionEnvelope,
     now_ms: u64,
@@ -85,5 +73,62 @@ pub(super) fn check_assertion(
         email: None,
         role,
         principal,
+    })
+}
+
+/// One credential the route door verified: both envelopes, kept so the gates below read the
+/// signed facts, never a re-parse.
+pub(crate) struct VerifiedCredential {
+    /// The root-signed assertion envelope (D1/D2 passed).
+    pub(crate) assertion: AssertionEnvelope,
+    /// The holder proof envelope (D3/D4 passed).
+    pub(crate) proof: ProofEnvelope,
+}
+
+/// Verify a presented credential for the route door: the root half through
+/// [`check_assertion`] (with the current-epoch term), then the holder half.
+///
+/// Order inside the holder half matters: the proof's `assertion_hash` is compared to the
+/// hash of this assertion's canonical message and root signature hex first - so a proof made
+/// for another assertion of the same holder dies here - and only then is the holder's
+/// signature over the proof checked against the holder key the assertion names. A proof
+/// older than one clock skew from now is refused with the same code. The proof's nonce is
+/// not stored (no replay ledger on this door yet) and its `request_hash` is not compared:
+/// there is no MCP request at this door to bind it to.
+pub(crate) fn verify_credential(
+    app: &AppState,
+    assertion: &AssertionEnvelope,
+    proof: &ProofEnvelope,
+    now_ms: u64,
+) -> Result<VerifiedCredential, &'static str> {
+    let _principal = check_assertion(app, assertion, now_ms, true)?;
+    let claims = &assertion.assertion;
+    let signed = &proof.proof;
+
+    let mut hasher = Sha256::new();
+    hasher.update(claims.canonical_message().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(assertion.signature.as_bytes());
+    if signed.assertion_hash != hex::encode(&hasher.finalize()) {
+        return Err("bad_proof");
+    }
+    let holder_bytes = hex::decode_32(&claims.holder).ok_or("bad_proof")?;
+    let holder_key = VerifyingKey::from_bytes(&holder_bytes).map_err(|_| "bad_proof")?;
+    let proof_signature = hex::decode_64(&proof.signature).ok_or("bad_proof")?;
+    holder_key
+        .verify_strict(
+            signed.canonical_message().as_bytes(),
+            &Signature::from_bytes(&proof_signature),
+        )
+        .map_err(|_| "bad_proof")?;
+
+    let skew = summrise_core::grant::CLOCK_SKEW_MS as u64;
+    if signed.issued_at_ms.abs_diff(now_ms) > skew {
+        return Err("bad_proof");
+    }
+
+    Ok(VerifiedCredential {
+        assertion: assertion.clone(),
+        proof: proof.clone(),
     })
 }

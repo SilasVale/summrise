@@ -8,6 +8,7 @@
  * so no caller can turn a recovery hint into a second output channel or a blind-retry instruction.
  */
 import type { RunState } from "./runFormat";
+import { runLimitDetailDecision, runLimitationDecision } from "./logic";
 
 export const RUN_LIMITATIONS = {
   accepted:
@@ -32,16 +33,7 @@ export const RUN_LIMITATIONS = {
  * while `succeeded`/`failed` carry an observed exit and therefore no limitation.
  */
 export function runLimitation(s: RunState): string {
-  switch (s) {
-    case "accepted":
-      return RUN_LIMITATIONS.accepted;
-    case "unknown":
-      return RUN_LIMITATIONS.unknown;
-    case "no_such_run":
-      return RUN_LIMITATIONS.finalRecord;
-    default:
-      return "";
-  }
+  return runLimitationDecision(s);
 }
 
 /**
@@ -79,12 +71,5 @@ export const RUN_LIMIT_DETAILS = {
  * first sentence. Pure: no clock, network, DOM or interpolation.
  */
 export function runLimitDetail(s: RunState): string {
-  if (s === "succeeded" || s === "failed") return "";
-  const parts: string[] = [];
-  if (s === "accepted") parts.push(RUN_LIMIT_DETAILS.accepted);
-  else if (s === "unknown") parts.push(RUN_LIMIT_DETAILS.unknown);
-  else if (s === "no_such_run") parts.push(RUN_LIMIT_DETAILS.finalRecord);
-  if (s === "unknown") parts.push(RUN_LIMIT_DETAILS.replayed);
-  parts.push(RUN_LIMIT_DETAILS.dedupe, RUN_LIMIT_DETAILS.exit, RUN_LIMIT_DETAILS.worker);
-  return parts.join(" ");
+  return runLimitDetailDecision(s);
 }

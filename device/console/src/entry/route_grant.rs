@@ -1,30 +1,11 @@
-//! The `route.grant` half of the entry door (C3-5): verify the caller's credential,
-//! resolve exactly one holder of the asked service, and sign one route to it through
-//! the router's only signer.
+//! The signed-route arm of the entry door: `route.grant`.
 //!
-//! The gate order is the security argument and does not move: the assertion is verified
-//! (root signature first, then workspace/window/current-epoch, then the hash-bound
-//! holder proof and its freshness) before any field of it is believed; resolution
-//! settles the one target; only then is the proof bound to that target, the signed
-//! audience matched against it, and the asked service narrowed by the assertion's own
-//! service list. The dispatch in [`super`] routes the calls.
+//! Split from `entry.rs` (second cut). The assertion is verified against this console's root
+//! key, exactly one holder of the asked service is resolved, and one route is signed to it - the
+//! gate order in the docs below is the security argument. `check_proof_binding` is the pure
+//! binding check the named and the null-target asks share.
 
-use ed25519_dalek::{Signature, VerifyingKey};
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use summrise_protocol::principal::{AssertionEnvelope, Audience, Policy, ProofEnvelope};
-use summrise_protocol::{
-    EntryReply, ResolveRequest, ResolveRequestV1, ServiceName, ServiceRef, UriScheme,
-};
-
-use crate::http::AppState;
-use crate::router::{
-    issue_route_for, route, GrantRefusal, ResolveDevice, ResolveScope, RouteDecision, RouteInput,
-    TargetGrantInput, PEER_ROUTE_TTL_MS,
-};
-use crate::{auth, hex};
-
-use super::verify::check_assertion;
+use super::*;
 
 /// Whether a holder proof is bound to the device resolution settled on: the proof's signed
 /// target must be exactly `mcp:<resolved>`. One function for the named and the null-target
@@ -252,76 +233,15 @@ pub(super) async fn route_grant(app: &AppState, caller: &str, body: &Value) -> E
     }
 }
 
-/// One credential the route door verified: both envelopes, kept so the gates below read the
-/// signed facts, never a re-parse.
-pub(crate) struct VerifiedCredential {
-    /// The root-signed assertion envelope (D1/D2 passed).
-    pub(crate) assertion: AssertionEnvelope,
-    /// The holder proof envelope (D3/D4 passed).
-    pub(crate) proof: ProofEnvelope,
-}
-
-/// Verify a presented credential for the route door: the root half through
-/// [`check_assertion`] (with the current-epoch term), then the holder half.
-///
-/// Order inside the holder half matters: the proof's `assertion_hash` is compared to the
-/// hash of this assertion's canonical message and root signature hex first - so a proof made
-/// for another assertion of the same holder dies here - and only then is the holder's
-/// signature over the proof checked against the holder key the assertion names. A proof
-/// older than one clock skew from now is refused with the same code. The proof's nonce is
-/// not stored (no replay ledger on this door yet) and its `request_hash` is not compared:
-/// there is no MCP request at this door to bind it to.
-fn verify_credential(
-    app: &AppState,
-    assertion: &AssertionEnvelope,
-    proof: &ProofEnvelope,
-    now_ms: u64,
-) -> Result<VerifiedCredential, &'static str> {
-    let _principal = check_assertion(app, assertion, now_ms, true)?;
-    let claims = &assertion.assertion;
-    let signed = &proof.proof;
-
-    let mut hasher = Sha256::new();
-    hasher.update(claims.canonical_message().as_bytes());
-    hasher.update(b"\n");
-    hasher.update(assertion.signature.as_bytes());
-    if signed.assertion_hash != hex::encode(&hasher.finalize()) {
-        return Err("bad_proof");
-    }
-    let holder_bytes = hex::decode_32(&claims.holder).ok_or("bad_proof")?;
-    let holder_key = VerifyingKey::from_bytes(&holder_bytes).map_err(|_| "bad_proof")?;
-    let proof_signature = hex::decode_64(&proof.signature).ok_or("bad_proof")?;
-    holder_key
-        .verify_strict(
-            signed.canonical_message().as_bytes(),
-            &Signature::from_bytes(&proof_signature),
-        )
-        .map_err(|_| "bad_proof")?;
-
-    let skew = summrise_core::grant::CLOCK_SKEW_MS as u64;
-    if signed.issued_at_ms.abs_diff(now_ms) > skew {
-        return Err("bad_proof");
-    }
-
-    Ok(VerifiedCredential {
-        assertion: assertion.clone(),
-        proof: proof.clone(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::{json, Value};
-    use sha2::{Digest, Sha256};
-    use summrise_protocol::principal::{AssertionEnvelope, Audience, Policy, ProofEnvelope, Role};
-    use summrise_protocol::{EntryCall, EntryReply, ServiceName, ENTRY_OP_ROUTE_GRANT};
-
-    use crate::http::{AppState, Console};
-    use crate::workspace::PrincipalId;
-
     use super::super::tests::{caller_id, console, console_with_broker, holder, TempDir, NOW};
-    use super::super::{handler_with_route_flag, EntryHandler};
-    use super::check_proof_binding;
+    use super::super::EntryHandler;
+    use super::*;
+
+    use crate::http::Console;
+
+    // ---- `route.grant` (C3-5 S1b): the four gates -------------------------------------------
 
     use ed25519_dalek::{Signer as _, SigningKey};
     use summrise_protocol::principal::{

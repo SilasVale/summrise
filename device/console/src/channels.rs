@@ -31,34 +31,43 @@
 //! retry rather than lose the call.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
 
-use crate::audit::{Audit, DeviceGapClaim};
+use crate::audit::Audit;
 use crate::directory::ServiceDirectory;
 use crate::grants::GrantEnvelope;
 use crate::workspace::WorkspaceId;
-use summrise_protocol::{EntryStreamUp, PrincipalCredential, ServiceName};
+use summrise_protocol::{EntryStreamUp, PrincipalCredential};
 
 mod control;
 mod guards;
 mod inbound;
 mod lifecycle;
 mod reads;
+mod registry;
 mod request;
 mod serve;
+mod state;
 mod status;
 mod subscribe;
+mod trace;
 mod types;
 
 use control::{ControlDelivery, RevocationDelivery};
 use inbound::query_target;
+pub use state::RetryNote;
+use state::{Announced, ChannelState};
 use types::{Answer, OpenChannel, Outbound, Pending};
 pub(crate) use types::{Answered, PumpItem, Reply, RequestError};
+pub(crate) use types::{
+    EntryIngress, StreamDenied, StreamRegistration, CHANNEL_CAPACITY, MAX_IN_FLIGHT_PER_DEVICE,
+    RECONNECT_WAIT, REPLY_TIMEOUT, SEND_TIMEOUT,
+};
 
 /// What authorizes one request on the wire: the legacy signed grant, the console's permanent token
 /// scope, or the C1 portable principal credential. The device accepts all three
@@ -116,166 +125,6 @@ pub(crate) use presence::{PresenceRow, MAX_PRESENCE_ROWS, PRESENCE_WINDOW};
 // only readers in this module; nothing in the lib build reads it directly.
 #[allow(unused_imports)]
 pub(crate) use presence::DEVICE_REPORT_INTERVAL;
-
-/// How long a request waits for a channel to exist before it is refused as retryable.
-pub(crate) const RECONNECT_WAIT: Duration = Duration::from_secs(2);
-
-/// How many outbound frames may wait for one device's socket.
-pub(crate) const CHANNEL_CAPACITY: usize = 64;
-
-/// What one inbound text frame was: intercepted by the entry door, or left to the answer parser.
-pub(crate) enum EntryIngress {
-    Handled,
-    PassThrough,
-}
-
-/// One open stream's registration on this channel: the feed its upstream frames ask, and the
-/// cursor it opened at.
-///
-/// This map is the N3 same-shape table's passthrough half (ruling C2): this slice only inserts
-/// what the request already validated; the table's implementation and lookups are N3's.
-pub(crate) struct StreamRegistration {
-    pub(crate) feed_key: Option<crate::entry::FeedKey>,
-    /// Read by the N3 registry slice, not here: N2 registers the validated value unchanged.
-    #[allow(dead_code)]
-    pub(crate) cursor: Option<u64>,
-}
-
-/// How many requests may be in flight for one device, counting the wait for a channel.
-pub(crate) const MAX_IN_FLIGHT_PER_DEVICE: usize = 32;
-
-/// How long one socket has to accept a frame before the channel is treated as wedged.
-pub(crate) const SEND_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long a device has to answer a frame the socket accepted.
-///
-/// The console is the operator's proxy, not the device's execution host: a device busy with a PTY or
-/// a slow disk must not hang the operator's request for ever. Thirty seconds is the design's bound on
-/// the proxied call; the answer is a 504 that says the device may still be working.
-pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Why a follow on a device's channel was refused before it could reach the device.
-///
-/// `Copy + Eq` so Task 8 can match it in a handler and map only the workspace arm to
-/// `WS_STREAM_DENIED`; neither arm ever carries an owner id or a frame body.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum StreamDenied {
-    /// The calling workspace does not own the device. The code is the wire code, nothing else.
-    WorkspaceDenied(&'static str),
-    /// The channel could not serve the follow for an existing transport reason.
-    Request(RequestError),
-}
-
-/// One live channel, as the registry sees it.
-struct Live {
-    generation: u64,
-    /// The console clock at the join this socket opened: the return half of a device-reported gap.
-    joined_at_ms: u64,
-    outbound: mpsc::Sender<Outbound>,
-    pending: Pending,
-    /// When a frame last arrived on THIS socket, or `None` until one does.
-    ///
-    /// The clock belongs to the channel, not the device: a replacement starts empty, because the
-    /// old socket's last frame is not evidence that the new one is alive.
-    last_frame_ms: Option<u64>,
-}
-
-/// Milliseconds since the Unix epoch, for a registry with no console clock of its own.
-fn system_now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// This process's prefix for the `trace.call` values it mints: eight random bytes as hex.
-///
-/// Randomness, not a pid or a clock: a console that restarts must not mint a trace an earlier
-/// process already used, or the device journal would show two different calls under one id.
-fn mint_trace_prefix() -> String {
-    use rand_core::{OsRng, RngCore};
-
-    let mut bytes = [0u8; 8];
-    OsRng.fill_bytes(&mut bytes);
-    let mut text = String::with_capacity(20);
-    for byte in bytes {
-        text.push_str(&format!("{byte:02x}"));
-    }
-    format!("console-{text}")
-}
-
-/// How the attempt before a device's current one ended, as that device reported it on connecting.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RetryNote {
-    /// How many attempts had failed before the one that carried this note.
-    pub attempts: u8,
-    /// The failure in a sentence, or empty when the device sent none.
-    pub reason: String,
-}
-
-/// What each device announced on its channel, one map per section of the frame.
-///
-/// Grouped so the registry's own state stays the channels and their ledgers, and these per-device
-/// facts are read and written as one block. A map outlives its channel: "last known" is what an
-/// operator reads for a device that is down.
-struct Announced {
-    /// The version each device announced when it opened its channel, for the operator's device list.
-    versions: Mutex<HashMap<String, String>>,
-    /// The machine name each device announced, for an operator list that reads like a list of machines.
-    names: Mutex<HashMap<String, String>>,
-    /// The last host facts each device sent over its channel: the machine, its sessions, and where
-    /// the per-user helper landed. Kept after a channel closes, because "last known" is what an
-    /// operator needs to read a device that is down.
-    hosts: Mutex<HashMap<String, serde_json::Value>>,
-    /// The last update story each device sent, as the device wrote it: the version it runs, its last
-    /// start's verdict and the updater's last answer. A separate map from `hosts` because it is a
-    /// separate section of the frame, and the console carries it through unchanged; a device that
-    /// has never sent one has no entry, which is what lets the page draw nothing new for it.
-    updates: Mutex<HashMap<String, serde_json::Value>>,
-    /// How the attempt before the current channel ended, per device. It arrives ON the next connect:
-    /// a device cannot report a failure over the connection that failed, so the story is one attempt
-    /// behind, and the label in the page says so.
-    retries: Mutex<HashMap<String, RetryNote>>,
-    /// The capability list each device announced. The console offers a terminal stream only to a
-    /// device that names `terminal.stream`; an older build would fail to parse the frame and say
-    /// nothing, which is a hung stream rather than a fallback.
-    caps: Mutex<HashMap<String, Vec<String>>>,
-    /// The control-state version each device advertised in its status frame. A device that never
-    /// advertised it gets no control frame: an old build must never see an unknown frame.
-    control_features: Mutex<HashMap<String, u32>>,
-    /// The revocation version each device advertised; absent is an old device.
-    revocation_features: Mutex<HashMap<String, u32>>,
-}
-
-/// The per-device channel state: who is live, what was last seen, and what each channel holds.
-///
-/// Grouped so the registry's own fields are its clock, its bounds and its doors, while everything
-/// that lives and dies with a device's socket is one block. Every map is keyed by device id except
-/// `streams`, keyed by the frame id that opened the subscription.
-struct ChannelState {
-    live: Mutex<HashMap<String, Live>>,
-    /// The moment the console last saw any frame from each device, since it started.
-    ///
-    /// This outlives a channel: closing the socket must not erase when the device was last heard.
-    /// It is a record, not a presence claim — [`online`](Self::online) asks the live channel, so a
-    /// reopened channel that has sent nothing still reads offline even while this moment is recent.
-    last_frames: Mutex<HashMap<String, u64>>,
-    /// Which workspace owns each device's channel. A follow is served only to that workspace.
-    /// Owners are in-process facts, never put on a frame, in an error, or on disk.
-    owners: Mutex<HashMap<String, WorkspaceId>>,
-    /// The live terminal subscriptions, by the frame id that opened each one. A `term` frame on the
-    /// channel is delivered here and never mistaken for an answer.
-    streams: Mutex<HashMap<u64, mpsc::Sender<Value>>>,
-    /// The last device journal sequence seen per device, so a reconnect asks for the row after it
-    /// rather than starting live-only. This outlives a channel: the socket closing is not the
-    /// device's journal ending.
-    event_seqs: Mutex<HashMap<String, u64>>,
-    /// Device-reported gaps claimed on this process's current join generation, per device.
-    ///
-    /// Process-local and derived at read time: a claim is not an audit row, so a console restart
-    /// withholds the duration rather than inventing one from another clock.
-    device_gaps: Mutex<HashMap<String, DeviceGapClaim>>,
-}
 
 pub(crate) struct ChannelRegistry {
     next_request: AtomicU64,
@@ -338,66 +187,7 @@ pub(crate) struct ChannelRegistry {
     state: ChannelState,
 }
 
-/// How many of this process's traces the relay remembers.
-///
-/// The window only has to outlive the device's relay of a call's own pair, which happens within the
-/// call itself; a thousand is many minutes of the busiest fleet measured, and keeps the set small.
-const MINTED_TRACES: usize = 1024;
-
 impl ChannelRegistry {
-    pub(crate) fn new() -> Self {
-        Self::with_send_timeout(SEND_TIMEOUT)
-    }
-
-    /// The registry with an injected send bound, so a test can observe a wedged socket without
-    /// waiting five seconds.
-    pub(crate) fn with_send_timeout(send_timeout: Duration) -> Self {
-        Self::with_timeouts(send_timeout, REPLY_TIMEOUT)
-    }
-
-    /// The registry with both bounds injected: the socket's accept and the device's answer.
-    pub(crate) fn with_timeouts(send_timeout: Duration, reply_timeout: Duration) -> Self {
-        Self {
-            next_request: AtomicU64::new(0),
-            next_generation: AtomicU64::new(0),
-            state: ChannelState {
-                live: Mutex::new(HashMap::new()),
-                last_frames: Mutex::new(HashMap::new()),
-                owners: Mutex::new(HashMap::new()),
-                streams: Mutex::new(HashMap::new()),
-                event_seqs: Mutex::new(HashMap::new()),
-                device_gaps: Mutex::new(HashMap::new()),
-            },
-            in_flight: Mutex::new(HashMap::new()),
-            peak_queued: AtomicUsize::new(0),
-            announced: Announced {
-                versions: Mutex::new(HashMap::new()),
-                names: Mutex::new(HashMap::new()),
-                hosts: Mutex::new(HashMap::new()),
-                updates: Mutex::new(HashMap::new()),
-                retries: Mutex::new(HashMap::new()),
-                caps: Mutex::new(HashMap::new()),
-                control_features: Mutex::new(HashMap::new()),
-                revocation_features: Mutex::new(HashMap::new()),
-            },
-            control: Mutex::new(ControlDelivery::default()),
-            revocation: Mutex::new(RevocationDelivery::default()),
-            audit: None,
-            now: std::sync::Arc::new(system_now_ms),
-            changed: Notify::new(),
-            send_timeout,
-            reply_timeout,
-            trace_prefix: mint_trace_prefix(),
-            next_trace: AtomicU64::new(0),
-            minted_traces: Mutex::new(VecDeque::new()),
-            directory: Mutex::new(ServiceDirectory::new()),
-            local: WorkspaceId::mint(),
-            entry: Mutex::new(None),
-            entry_stream: Mutex::new(None),
-            entry_stream_up: Mutex::new(None),
-        }
-    }
-
     /// Install the entry dispatch (the router owns it; a later install replaces an earlier one).
     pub(crate) fn set_entry(&self, handler: crate::entry::EntryHandler) {
         *lock(&self.entry) = Some(handler);
@@ -505,201 +295,6 @@ impl ChannelRegistry {
         }));
         EntryIngress::Handled
     }
-
-    /// The `trace.call` for one proxied exchange: this process's prefix, a counter, and nothing that
-    /// can repeat after a restart.
-    ///
-    /// The console mints it, sends it on the frame, and writes it on the audit line; the device puts
-    /// it on both halves of its journal pair. That one value is the only join the two records have —
-    /// two clocks are not the same fact — and it is also how the relay recognises a call it already
-    /// shows (see [`Self::relays_call`]).
-    pub(crate) fn mint_trace(&self) -> String {
-        let n = self.next_trace.fetch_add(1, Ordering::Relaxed);
-        let trace = format!("{}-{n}", self.trace_prefix);
-        let mut minted = lock(&self.minted_traces);
-        minted.push_back(trace.clone());
-        while minted.len() > MINTED_TRACES {
-            minted.pop_front();
-        }
-        trace
-    }
-
-    /// Whether `trace.call` on a relayed journal event is one this console minted.
-    ///
-    /// True means the console's own audit line is already the operator's record of that call, so the
-    /// device's half must not be relayed as well. False — including a trace this console did not
-    /// mint — means the call came from the panel, a mesh peer or a loopback client, and the relay is
-    /// the only way the page ever sees it.
-    fn relays_call(&self, event: &Value) -> bool {
-        let call = event
-            .pointer("/event/trace/call")
-            .or_else(|| event.pointer("/trace/call"))
-            .and_then(Value::as_str);
-        match call {
-            Some(call) => !lock(&self.minted_traces).iter().any(|trace| trace == call),
-            None => true,
-        }
-    }
-
-    /// The registry that records each channel's two boundaries in `audit`, on the console's clock.
-    ///
-    /// Without one (every unit test that only drives requests) a boundary is not written anywhere:
-    /// the registry still works, it just leaves no record a restart can read.
-    pub(crate) fn recording(
-        audit: Audit,
-        now: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
-    ) -> Self {
-        Self {
-            audit: Some(audit),
-            now,
-            ..Self::new()
-        }
-    }
-
-    /// Record which workspace owns a device's channel before any follow is served.
-    ///
-    /// Task 8 calls this with the owner resolved from `DeviceRegistry::get_for` at connect time;
-    /// until then the legacy open path records this store's local sentinel instead. The map is
-    /// small, in-process, and never serialized.
-    // Task 8 wires the only production caller; until then the ownership tests exercise it.
-    pub(crate) fn admit_for(&self, device_id: &str, workspace: &WorkspaceId) {
-        lock(&self.state.owners).insert(device_id.to_owned(), *workspace);
-    }
-
-    /// Record the version a device announced on its channel URL.
-    ///
-    /// The version is metadata the device volunteers; a device that sends none simply has none, which
-    /// the operator's list shows as unknown rather than guessing from the install.
-    pub(crate) fn announce_version(&self, device_id: &str, version: &str) {
-        lock(&self.announced.versions).insert(device_id.to_owned(), version.to_owned());
-    }
-
-    /// Record how the attempt before this channel ended.
-    pub(crate) fn announce_retry(&self, device_id: &str, note: RetryNote) {
-        lock(&self.announced.retries).insert(device_id.to_owned(), note);
-    }
-
-    /// Record the name the device announced on its channel URL, when the registry has none.
-    pub(crate) fn announce_name(&self, device_id: &str, name: &str) {
-        lock(&self.announced.names).insert(device_id.to_owned(), name.to_owned());
-    }
-
-    /// Record the capabilities a device announced in its host frame.
-    pub(crate) fn announce_caps(&self, device_id: &str, caps: Vec<String>) {
-        lock(&self.announced.caps).insert(device_id.to_owned(), caps);
-    }
-
-    /// The service names the device's live channel registered in `workspace`, sorted.
-    ///
-    /// Empty when the channel is not online: a socket silent past [`PRESENCE_WINDOW`] is not
-    /// evidence that its services are still served, so the claim expires with the presence and the
-    /// stale row is dropped here rather than kept until the socket finally closes. A device that
-    /// comes back registers again.
-    pub(crate) fn services(&self, workspace: &WorkspaceId, device_id: &str) -> Vec<ServiceName> {
-        let online = self.online_for(workspace, device_id);
-        let mut directory = lock(&self.directory);
-        if !online {
-            directory.remove(workspace, device_id);
-            return Vec::new();
-        }
-        directory
-            .list(workspace, device_id)
-            .into_iter()
-            .cloned()
-            .collect()
-    }
-
-    /// The online devices in `workspace` that registered `name`, sorted.
-    ///
-    /// This is A4's routing answer: a service name resolves to device ids inside one workspace and
-    /// nowhere else. A row whose channel is not online is dropped first - presence is the evidence
-    /// the service is still served - so a stale row can never route a call. The caller still decides
-    /// which of the devices its credential may reach, and refuses an ambiguous name rather than
-    /// picking one.
-    pub(crate) fn route_service(&self, workspace: &WorkspaceId, name: &ServiceName) -> Vec<String> {
-        let holders: Vec<String> = lock(&self.directory)
-            .holders(workspace, name)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let mut routed = Vec::new();
-        for device_id in holders {
-            if self.online_for(workspace, &device_id) {
-                routed.push(device_id);
-            } else {
-                // A half-open socket is not serving its names: forget the row, never route to it.
-                lock(&self.directory).remove(workspace, &device_id);
-            }
-        }
-        routed
-    }
-
-    /// The peer door's one lookup: `name`'s online holders in `workspace`, kept only when
-    /// `admits` says this caller may reach that device.
-    ///
-    /// Presence is read first through [`Self::route_service`], so a half-open socket is never a
-    /// candidate; the admission rule is then applied under the directory's own lock. The
-    /// workspace key is the caller's console workspace, so another workspace's row is never a
-    /// candidate. An unadmitted holder is `Unknown`, exactly like a name nobody serves: the door
-    /// answers one bare refusal for both and never names what it did not admit.
-    pub(crate) fn resolve_peer<F>(
-        &self,
-        workspace: &WorkspaceId,
-        name: &ServiceName,
-        admits: F,
-    ) -> crate::directory::D2dResolution
-    where
-        F: Fn(&str) -> bool,
-    {
-        let holders = self.route_service(workspace, name);
-        let online: std::collections::BTreeSet<&str> = holders.iter().map(String::as_str).collect();
-        lock(&self.directory).resolve_admitted(workspace, name, |device_id| {
-            online.contains(device_id) && admits(device_id)
-        })
-    }
-
-    /// Note that a frame arrived on the channel `generation` opened.
-    ///
-    /// Any frame counts — a host report, an answer, a ping — because presence is transport-level:
-    /// the device spoke, whatever it said. The generation is the guard: a replaced socket can still
-    /// deliver a frame while it closes, and that frame must not prove the replacement alive.
-    fn record_frame(&self, device_id: &str, generation: u64) {
-        let at = (self.now)();
-        let mut live = lock(&self.state.live);
-        let Some(channel) = live.get_mut(device_id) else {
-            return;
-        };
-        if channel.generation != generation {
-            return;
-        }
-        channel.last_frame_ms = Some(at);
-        lock(&self.state.last_frames).insert(device_id.to_owned(), at);
-    }
-
-    /// Open a terminal subscription on a device's channel for the local workspace.
-    ///
-    /// The legacy wrapper supplies this store's own namespace on both open and subscribe, so its
-    /// path is byte-for-byte the old one until Task 8 serves foreign callers through
-    /// [`Self::subscribe_for`].
-    #[allow(dead_code)] // legacy local-namespace stream wrapper
-    pub(crate) async fn subscribe(
-        &self,
-        device_id: &str,
-        session_id: &str,
-        from: u64,
-        mcp: Value,
-        auth: &RequestAuth<'_>,
-        trace: &str,
-    ) -> Result<(u64, mpsc::Receiver<Value>, Reply), RequestError> {
-        self.subscribe_for(device_id, session_id, from, mcp, auth, trace, &self.local)
-            .await
-            .map_err(|denied| match denied {
-                // Unreachable: the legacy open path records this store's local owner, so the guard
-                // cannot deny the local wrapper. Task 8 maps the workspace arm to WS_STREAM_DENIED.
-                StreamDenied::WorkspaceDenied(_) => RequestError::Offline,
-                StreamDenied::Request(error) => error,
-            })
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -708,125 +303,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The console's side of a channel with no socket behind it, for tests that drive a real route.
-///
-/// The frames are what the console actually wrote (after the same serialization the socket gets),
-/// and the answer goes into the same pending map the serve loop fills, so a test reads the wire
-/// rather than a mock of it.
-#[cfg(test)]
-pub(crate) struct TestChannel {
-    /// The live generation this console side belongs to: a test records frames for it.
-    generation: u64,
-    commands: mpsc::Receiver<Outbound>,
-    pending: Pending,
-}
-
-#[cfg(test)]
-impl TestChannel {
-    /// The next text frame the console wrote, accepted as a live socket would accept it.
-    pub(crate) async fn next_frame(&mut self) -> Value {
-        loop {
-            match self.commands.recv().await.expect("the channel stays open") {
-                Outbound::Text {
-                    frame, accepted, ..
-                } => {
-                    let _ = accepted.send(Ok(()));
-                    return serde_json::from_str(&frame).expect("the console writes JSON frames");
-                }
-                Outbound::Control { .. } => continue,
-                Outbound::Close(reason) => panic!("the channel closed before a frame: {reason}"),
-            }
-        }
-    }
-
-    /// The next control-only frame the console wrote, skipping call traffic.
-    pub(crate) async fn next_control_frame(&mut self) -> Value {
-        loop {
-            match self.commands.recv().await.expect("the channel stays open") {
-                Outbound::Control { frame } => {
-                    return serde_json::from_str(&frame).expect("the console writes JSON frames");
-                }
-                Outbound::Text { accepted, .. } => {
-                    let _ = accepted.send(Ok(()));
-                }
-                Outbound::Close(reason) => {
-                    panic!("the channel closed before a control frame: {reason}")
-                }
-            }
-        }
-    }
-
-    /// The next control-only frame if one is already queued, without waiting.
-    pub(crate) fn try_control_frame(&mut self) -> Option<Value> {
-        loop {
-            match self.commands.try_recv() {
-                Ok(Outbound::Control { frame }) => {
-                    return Some(serde_json::from_str(&frame).expect("the console writes JSON"));
-                }
-                Ok(Outbound::Text { accepted, .. }) => {
-                    let _ = accepted.send(Ok(()));
-                }
-                Ok(Outbound::Close(reason)) => {
-                    panic!("the channel closed before a control frame: {reason}")
-                }
-                Err(_) => return None,
-            }
-        }
-    }
-
-    /// Answer request `id` the way a device would: a result or an error envelope.
-    pub(crate) fn answer(&self, id: u64, reply: Result<Value, Value>) {
-        let sender = lock(&self.pending)
-            .remove(&id)
-            .unwrap_or_else(|| panic!("request {id} is waiting"));
-        let _ = sender.send(Ok(Answered {
-            reply: match reply {
-                Ok(value) => Reply::Result(value),
-                Err(value) => Reply::Error(value),
-            },
-            journal_seq: None,
-        }));
-    }
-}
-
-#[cfg(test)]
-impl ChannelRegistry {
-    /// Open a channel with no socket: the test reads what the console wrote and answers it.
-    pub(crate) async fn open_for_test(&self, device_id: &str) -> TestChannel {
-        let open = self.open(device_id).await;
-        TestChannel {
-            generation: open.generation,
-            commands: open.commands,
-            pending: open.pending,
-        }
-    }
-
-    /// A registry whose clock a test moves by hand, for tests in sibling modules (the router's).
-    pub(crate) fn test_with_clock(start_ms: u64) -> (Self, Arc<AtomicU64>) {
-        let clock = Arc::new(AtomicU64::new(start_ms));
-        let reader = clock.clone();
-        let mut registry = Self::new();
-        registry.now = Arc::new(move || reader.load(Ordering::Relaxed));
-        (registry, clock)
-    }
-
-    /// Bring `device_id` online in `workspace` with `services`, for tests in sibling modules.
-    pub(crate) async fn test_bring_online(
-        &self,
-        workspace: &WorkspaceId,
-        device_id: &str,
-        services: &[&str],
-    ) {
-        self.admit_for(device_id, workspace);
-        let open = self.open(device_id).await;
-        self.record_frame(device_id, open.generation);
-        let names: Vec<ServiceName> = services
-            .iter()
-            .map(|name| ServiceName::parse(name).expect("a test service name"))
-            .collect();
-        self.register_services(device_id, open.generation, &names);
-    }
-}
-
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::support::TestChannel;

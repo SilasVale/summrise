@@ -23,38 +23,54 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
-use serde_json::Value;
+use ed25519_dalek::{Signature, VerifyingKey};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use summrise_protocol::principal::{AssertionEnvelope, Audience, Policy, ProofEnvelope, Role};
 use summrise_protocol::{
-    EntryCall, EntryCallError, EntryReply, EntryStreamFrame, EntryStreamUp, ENTRY_OP_EXCHANGE,
-    ENTRY_OP_HTTP_REQUEST, ENTRY_OP_REFRESH, ENTRY_OP_ROUTE_GRANT,
+    EntryCall, EntryCallError, EntryReply, EntryStreamFrame, EntryStreamUp, ResolveRequest,
+    ResolveRequestV1, ServiceName, ServiceRef, UriScheme, ENTRY_OP_EXCHANGE, ENTRY_OP_HTTP_REQUEST,
+    ENTRY_OP_REFRESH, ENTRY_OP_ROUTE_GRANT,
 };
+use tower::ServiceExt as _;
 
 use crate::http::AppState;
+use crate::router::{
+    issue_route_for, route, GrantRefusal, ResolveDevice, ResolveScope, RouteDecision, RouteInput,
+    TargetGrantInput, PEER_ROUTE_TTL_MS,
+};
 use crate::workspace::{PrincipalId, Role as ConsoleRole};
+use crate::{auth, hex};
+
+mod bootstrap;
+
+use bootstrap::{exchange, refresh};
 
 mod http_dispatch;
 
 use http_dispatch::{audit_http_dispatch, http_request};
 
-mod stream;
-
-mod browser;
-
 mod route_grant;
 
+use route_grant::route_grant;
+
 mod verify;
+
+pub(crate) use verify::{verify_assertion, verify_credential};
+
+mod stream;
+
+use stream::stream_request;
+pub(crate) use stream::{stream_cursor, stream_up_receive};
 
 #[cfg(test)]
 mod tests_http;
 
 #[cfg(test)]
 mod tests_stream;
-
-use browser::{exchange, refresh};
-use stream::stream_request;
-pub(crate) use stream::{stream_cursor, stream_up_receive};
-pub(crate) use verify::verify_assertion;
 
 /// The future one entry call answers with.
 pub(crate) type EntryFuture = Pin<Box<dyn Future<Output = EntryReply> + Send>>;
@@ -254,25 +270,67 @@ async fn handle(
         ENTRY_OP_EXCHANGE => exchange(&router, &app, &call.body).await,
         ENTRY_OP_REFRESH => refresh(&router, &app, &call.body).await,
         ENTRY_OP_HTTP_REQUEST => http_request(&router, &app, &call.body).await,
-        ENTRY_OP_ROUTE_GRANT => route_grant::route_grant(&app, &caller, &call.body).await,
+        ENTRY_OP_ROUTE_GRANT => route_grant(&app, &caller, &call.body).await,
         // `validate` closed the set; this arm is the compiler's exhaustive answer, not a policy.
         _ => EntryReply::refused("unknown_op"),
     }
 }
 
+/// What one oneshot request answered.
+struct Answer {
+    status: StatusCode,
+    body: String,
+}
+
+/// Run one request through the real router with an entry identity in its extensions.
+async fn run(
+    router: &Router,
+    method: Method,
+    path: &str,
+    entry: Option<EntryPrincipal>,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> Answer {
+    let mut builder = Request::builder().method(method).uri(path);
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(bearer) = bearer {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+    }
+    let text = body.map(|body| body.to_string()).unwrap_or_default();
+    let mut request = builder.body(Body::from(text)).expect("a request");
+    if let Some(entry) = entry {
+        request.extensions_mut().insert(entry);
+    }
+    let response = match router.clone().oneshot(request).await {
+        Ok(response) => response,
+        Err(infallible) => match infallible {},
+    };
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    Answer { status, body }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::http_dispatch::{entry_reply_body, http_dispatch, reply_headers};
     use super::stream::frames_stream;
     use super::*;
     use crate::config::{Config, OpsPolicy};
+    use crate::entry::http_dispatch::{base64_encode, http_header_forwarded};
+    use crate::entry::stream::StreamUpOutcome;
     use crate::http::Console;
-    use serde_json::json;
-    use summrise_protocol::StreamKind;
+    use axum::http::HeaderMap;
+    use summrise_protocol::{StreamKind, MAX_ENTRY_HTTP_REPLY_BYTES};
 
-    pub(super) const NOW: u64 = 1_700_000_000_000;
+    pub(crate) const NOW: u64 = 1_700_000_000_000;
 
     /// A unique directory under the system temp directory, removed on drop.
-    pub(super) struct TempDir(std::path::PathBuf);
+    pub(crate) struct TempDir(std::path::PathBuf);
 
     impl TempDir {
         fn new(label: &str) -> Self {
@@ -300,12 +358,12 @@ mod tests {
     }
 
     /// A real console over a fresh data directory, with the entry listener on.
-    pub(super) fn console() -> (Console, TempDir) {
+    pub(crate) fn console() -> (Console, TempDir) {
         console_inner(None)
     }
 
     /// [`console`] with a mesh broker configured, for the route arm's candidate lookup.
-    pub(super) fn console_with_broker(broker: &str) -> (Console, TempDir) {
+    pub(crate) fn console_with_broker(broker: &str) -> (Console, TempDir) {
         console_inner(Some(broker.to_owned()))
     }
 
@@ -347,7 +405,7 @@ mod tests {
     }
 
     /// A real Ed25519 point: an arbitrary hex string is not one, and the mint says so.
-    pub(super) fn holder() -> String {
+    pub(crate) fn holder() -> String {
         crate::hex::encode(
             ed25519_dalek::SigningKey::from_bytes(&[0x33; 32])
                 .verifying_key()
@@ -357,12 +415,36 @@ mod tests {
 
     /// The channel caller every entry test presents: a fixed 64-hex device id. The exchange
     /// arm never reads it; the route arm signs it as `caller`, byte for byte.
-    pub(super) fn caller_id() -> String {
+    pub(crate) fn caller_id() -> String {
         "55".repeat(32)
     }
 
-    pub(super) fn exchange_body(holder: &str, token: &str) -> Value {
+    pub(crate) fn exchange_body(holder: &str, token: &str) -> Value {
         json!({ "holder": holder, "credential": { "token": token } })
+    }
+
+    #[tokio::test]
+    async fn an_entry_call_is_refused_when_the_listener_is_off() {
+        let (console, _dir) = console();
+        let handler = handler(console.router(), console.app(), false);
+        let reply = handler(
+            caller_id(),
+            EntryCall::new(ENTRY_OP_EXCHANGE, exchange_body(&holder(), "x")),
+        )
+        .await;
+        assert_eq!(reply, EntryReply::refused("entry_not_enabled"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_entry_op_is_refused_before_its_body_is_read() {
+        let (console, _dir) = console();
+        let handler = handler(console.router(), console.app(), true);
+        let mut call = EntryCall::new(ENTRY_OP_EXCHANGE, json!({}));
+        call.op = "auth.logout".to_owned();
+        assert_eq!(
+            handler(caller_id(), call).await,
+            EntryReply::refused("unknown_op")
+        );
     }
 
     #[tokio::test]
@@ -392,8 +474,14 @@ mod tests {
         );
     }
 
+    /// A member's verified session mints a member assertion for that member - never an
+    /// owner's. The role and principal in the assertion come from the session the refresh
+    /// token named, so no session can be widened by passing through the entry.
+
+    /// The exchange is the only bootstrap: a session it created can be revoked by refresh.
+
     /// One inner `entry.request.v1` body with the request line spelled out.
-    pub(super) fn http_call(
+    pub(crate) fn http_call(
         assertion: &str,
         method: &str,
         route: &str,
@@ -416,7 +504,7 @@ mod tests {
     }
 
     /// A real assertion minted the way the entry mints one: by exchange.
-    pub(super) async fn minted_assertion(handler: &EntryHandler) -> String {
+    pub(crate) async fn minted_assertion(handler: &EntryHandler) -> String {
         let reply = handler(
             caller_id(),
             EntryCall::new(
@@ -432,11 +520,11 @@ mod tests {
             .to_owned()
     }
 
-    pub(super) fn stream_body(assertion: &str, route: &str, path: &str, request_id: &str) -> Value {
+    pub(crate) fn stream_body(assertion: &str, route: &str, path: &str, request_id: &str) -> Value {
         http_call(assertion, "GET", route, path, None, request_id)
     }
 
-    pub(super) fn collecting_sink() -> (
+    pub(crate) fn collecting_sink() -> (
         EntryStreamSink,
         Arc<std::sync::Mutex<Vec<EntryStreamFrame>>>,
     ) {
@@ -454,7 +542,7 @@ mod tests {
         )
     }
 
-    pub(super) fn stream_handlers(
+    pub(crate) fn stream_handlers(
         router: Router,
         app: &AppState,
     ) -> (EntryStreamHandler, EntryStreamUpHandler) {
@@ -466,7 +554,7 @@ mod tests {
     /// frame is one the protocol's own `validate()` accepts, `seq` is dense from 0, and exactly
     /// one terminal frame (`end` or `error`) closes the stream as its last frame - an `error`
     /// terminal is never followed by an `end`.
-    pub(super) fn assert_stream_frame_discipline(frames: &[EntryStreamFrame]) {
+    pub(crate) fn assert_stream_frame_discipline(frames: &[EntryStreamFrame]) {
         assert!(!frames.is_empty(), "a stream sends at least one frame");
         for (index, frame) in frames.iter().enumerate() {
             assert!(
