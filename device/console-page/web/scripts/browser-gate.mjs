@@ -4191,9 +4191,8 @@ try {
   await page.locator('.terminal-page:not([hidden]) .terminal-workspace').waitFor({ state: 'visible', timeout: 10_000 });
   step('opened Device → Terminal with a session-scoped grant');
 
+  // New session is the default shell now; the connect dialog is for SSH/serial and deep links.
   await page.getByRole('button', { name: 'New session' }).click();
-  const dialog = page.getByRole('dialog', { name: 'New terminal session' });
-  await dialog.getByRole('button', { name: 'Open' }).click();
   await page.locator('.term-host .xterm').waitFor({ state: 'visible', timeout: 10_000 });
   const firstSession = `gate-pty-${state.created}`;
   step('opened one pty; xterm mounted');
@@ -4588,10 +4587,6 @@ try {
   // The page must draw that page, then open the stream at the cursor the page reached — not at the
   // refused cursor, and not at the retained start with a whole-ring subscribe frame.
   await page.getByRole('button', { name: 'New session' }).click();
-  await page
-    .getByRole('dialog', { name: 'New terminal session' })
-    .getByRole('button', { name: 'Open' })
-    .click();
   await page.locator('.term-host:not([hidden]) .xterm').waitFor({ state: 'visible', timeout: 10_000 });
   await page.waitForFunction(
     (text) => {
@@ -8313,7 +8308,6 @@ try {
     await page.getByRole('button', { name: /^Open DESKTOP-9VH92BJ/ }).click();
     await page.getByRole('button', { name: 'Terminal', exact: true }).click();
     await page.getByRole('button', { name: 'New session', exact: true }).click();
-    await page.getByRole('dialog', { name: 'New terminal session' }).getByRole('button', { name: 'Open', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.term-host:not([hidden]) .xterm-rows')?.textContent.includes('Fixture terminal / 终端夹具'), null, { timeout: 10_000 });
     for (const width of [390, 1280, 1440]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
@@ -8615,7 +8609,9 @@ try {
     if (!retainedXterm) throw new Error('No active xterm before the hidden-dialog roundtrip');
     const beforeDraft = { created: state.created, ...(await page.evaluate(() => ({ hash: location.hash, bodyOverflow: document.body.style.overflow }))) };
     try {
-      await page.getByRole('button', { name: 'New session', exact: true }).click();
+      // The draft dialog's entry: New session would open a shell instead of a form to keep.
+      await page.getByLabel('Session tools').click();
+      await page.getByRole('button', { name: 'Connect…', exact: true }).click();
       const draftDialog = page.getByRole('dialog', { name: 'New terminal session', exact: true });
       await draftDialog.getByLabel('Kind', { exact: true }).selectOption('ssh');
       await draftDialog.getByLabel('Host', { exact: true }).fill('retained-draft.example.test');
@@ -8665,6 +8661,9 @@ try {
       await retainedXterm.dispose();
     }
     await page.getByRole('button', { name: 'New session', exact: true }).click();
+    // The kind chooser lives in the connect form; New session itself is the default pty.
+    await page.locator('.session-menu > summary').click();
+    await page.locator('.session-menu').getByRole('button', { name: 'Connect…', exact: true }).click();
     for (const kind of ['pty', 'ssh', 'serial']) {
       await page.getByLabel('Kind', { exact: true }).selectOption(kind);
       await collectRenderedAcceptance(`terminal-new-${kind}-1280`, 'terminal', 'workspace', { overlay: true });

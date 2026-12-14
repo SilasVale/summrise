@@ -211,7 +211,8 @@ try {
     return selector;
   };
   await go("#device/terminal");
-  await page.getByRole("button", { name: "New session", exact: true }).click();
+  // The connect form is the dialog's entry now; New session opens the default shell without one.
+  await page.getByRole("button", { name: "Connect…", exact: true }).click();
   await measure("terminal-new", '[role="dialog"] #connect-kind', "terminal", true);
   for (const kind of ["ssh", "serial", "pty"]) {
     await page.getByLabel("Kind", { exact: true }).selectOption(kind);
