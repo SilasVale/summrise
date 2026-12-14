@@ -1,0 +1,1784 @@
+//! The token store: the in-memory registry and the `tokens.json` file it is persisted to.
+//!
+//! Split from `tokens.rs` (second cut). It owns loading and normalizing the file, minting,
+//! rotating, revoking and marking use, and the atomic write every one of those ends with.
+//! The record shape is in [`super::record`]; the parent keeps the module surface
+//! (`pub(crate) use store::Tokens`) and the remaining helpers.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use crate::config::{self, StartupError};
+use crate::workspace::{Workspace, WorkspaceId, WS_TOKEN_DENIED};
+
+use super::{
+    index, issue, owned_by, quarantine_and_start_empty, same_hash, Draft, Scope, Token, TokenError,
+    TokenMeta, TokenScope, LAST_USED_SAVE_MS, MAX_NAME_CHARS, MAX_TOKENS, MAX_TOKEN_EXPIRY_S,
+    MIN_TOKEN_EXPIRY_S, TOKENS_FILE,
+};
+
+/// The in-memory token registry and the file it is persisted to.
+pub(crate) struct Tokens {
+    path: PathBuf,
+    tokens: BTreeMap<String, Token>,
+    /// The local workspace resolved at load. The old signatures are wrappers onto this id; callers
+    /// with a different principal use the `*_for` methods instead.
+    #[allow(dead_code)] // legacy local-workspace wrappers
+    local: WorkspaceId,
+}
+
+impl Tokens {
+    /// Load `<data>/tokens.json`, creating the data directory if it is absent.
+    pub(crate) fn load(data: &Path) -> Result<Tokens, StartupError> {
+        crate::store::create_data_dir(data).map_err(|source| StartupError::DataDirectory {
+            path: data.to_path_buf(),
+            source,
+        })?;
+
+        // Resolve the id at load, never cache one across loads: a damaged workspace file is
+        // quarantined and reminted, and an ownerless token file adopts the id that is live now.
+        let local = Workspace::local(data)?.id;
+        let path = data.join(TOKENS_FILE);
+        config::check_private_file("API tokens", &path)?;
+        // A token file never uses the registry's backup path: a backup is the previous complete
+        // list, so the save after a revocation would keep the withdrawn hash alive on disk, and a
+        // lost `tokens.json` would then resurrect the token. Remove one left by an older build.
+        let _ = std::fs::remove_file(crate::store::backup_path(&path));
+        let list: Vec<Token> = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(list) => list,
+                Err(reason) => {
+                    quarantine_and_start_empty(&path, &format!("not a tokens file: {reason}"));
+                    Vec::new()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => {
+                quarantine_and_start_empty(&path, &error.to_string());
+                Vec::new()
+            }
+        };
+
+        let (tokens, dropped, adopted) = match index(list, &local) {
+            Ok(indexed) => indexed,
+            Err(reason) => {
+                quarantine_and_start_empty(&path, &reason);
+                (BTreeMap::new(), 0, false)
+            }
+        };
+        if dropped > 0 {
+            // A tool leaving the registry does not make the file untrustworthy: the records that
+            // name it are dropped and the operator's fixed configs keep working where they can.
+            eprintln!(
+                "summrise-console: {}: {dropped} API token record(s) named tools outside this \
+                 build's registry and were ignored",
+                path.display()
+            );
+        }
+        if adopted {
+            // One atomic, private, backup-free rewrite. An ownerless copy must not survive to be
+            // re-adopted into a different id after a workspace quarantine and re-mint.
+            let list: Vec<&Token> = tokens.values().collect();
+            crate::store::write_json_atomic_without_backup(&path, &list).map_err(|source| {
+                StartupError::Registry {
+                    path: path.clone(),
+                    reason: format!("cannot write token owners: {source}"),
+                }
+            })?;
+        }
+
+        Ok(Tokens {
+            path,
+            tokens,
+            local,
+        })
+    }
+
+    /// Every token's public facts, newest first, for the local workspace. Never the hash and never
+    /// the secret.
+    #[allow(dead_code)] // legacy local-workspace wrapper
+    pub(crate) fn list(&self) -> Vec<TokenMeta> {
+        self.list_for(&self.local)
+    }
+
+    /// Every token owned by `workspace`, newest first. A foreign row is absent, not shown with a
+    /// redacted body: the owner hex is the one fact every read and mutation compares.
+    pub(crate) fn list_for(&self, workspace: &WorkspaceId) -> Vec<TokenMeta> {
+        let mut list: Vec<TokenMeta> = self
+            .tokens
+            .values()
+            .filter(|token| owned_by(token, workspace))
+            .map(|token| {
+                let mut meta = token.meta();
+                // The typed view follows the caller, not the placeholder filled at load.
+                meta.owner = *workspace;
+                meta
+            })
+            .collect();
+        // Newest first; equal timestamps order by id so a list is stable rather than file order.
+        list.sort_by(|a, b| {
+            b.created_at_ms
+                .cmp(&a.created_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    /// Mint one token and return its public facts with the plaintext, which is the only time it is
+    /// ever visible.
+    ///
+    /// `known_devices` is the registry's answer about every id in the draft's scope; this store does
+    /// not keep a second copy of the device list, so the caller passes the fact in.
+    #[allow(dead_code)] // legacy local-workspace wrapper
+    pub(crate) fn create(
+        &mut self,
+        draft: Draft,
+        known_devices: impl Fn(&str) -> bool,
+        now_ms: u64,
+    ) -> Result<(TokenMeta, String), TokenError> {
+        let workspace = self.local;
+        self.create_for(draft, known_devices, now_ms, &workspace)
+    }
+
+    /// Mint one token for `workspace`. The owner is the caller's principal, never a field from the
+    /// request body, so a client cannot ask to be issued a bearer for another workspace.
+    pub(crate) fn create_for(
+        &mut self,
+        draft: Draft,
+        known_devices: impl Fn(&str) -> bool,
+        now_ms: u64,
+        workspace: &WorkspaceId,
+    ) -> Result<(TokenMeta, String), TokenError> {
+        let name = draft.name.trim();
+        if name.is_empty() {
+            return Err(TokenError::NameEmpty);
+        }
+        if name.chars().count() > MAX_NAME_CHARS {
+            return Err(TokenError::NameTooLong);
+        }
+        if draft.tools.is_empty() {
+            return Err(TokenError::EmptyTools);
+        }
+        if draft.tools.iter().any(|tool| {
+            summrise_core::registry::tool(tool).is_none() && !draft.advertised_tools.contains(tool)
+        }) {
+            return Err(TokenError::UnknownTool);
+        }
+        let (device_id, device_ids) = match draft.scope {
+            TokenScope::Device(id) => {
+                if !known_devices(&id) {
+                    return Err(TokenError::UnknownDevice);
+                }
+                (id, None)
+            }
+            TokenScope::Devices(ids) => {
+                if ids.is_empty() {
+                    return Err(TokenError::EmptyDevices);
+                }
+                let mut seen = BTreeSet::new();
+                for id in &ids {
+                    if !seen.insert(id.clone()) {
+                        return Err(TokenError::DuplicateDevice);
+                    }
+                    if !known_devices(id) {
+                        return Err(TokenError::UnknownDevice);
+                    }
+                }
+                (String::new(), Some(ids))
+            }
+        };
+        // The cap belongs to the workspace, not to the file: a full local namespace does not stop
+        // another workspace from minting its own first token.
+        if self
+            .tokens
+            .values()
+            .filter(|token| owned_by(token, workspace))
+            .count()
+            >= MAX_TOKENS
+        {
+            return Err(TokenError::TooManyTokens);
+        }
+        if let Some(seconds) = draft.expires_in_s {
+            if seconds < MIN_TOKEN_EXPIRY_S {
+                return Err(TokenError::ExpiryTooShort);
+            }
+            if seconds > MAX_TOKEN_EXPIRY_S {
+                return Err(TokenError::ExpiryTooLong);
+            }
+        }
+        // An absent lifetime stays absent: permanence is the default, not a sentinel value.
+        let expires_at_ms = draft
+            .expires_in_s
+            .map(|seconds| now_ms.saturating_add(seconds.saturating_mul(1_000)));
+
+        let scope = Scope {
+            name: name.to_owned(),
+            device_id,
+            device_ids,
+            tools: draft.tools,
+            allow_destructive: draft.allow_destructive,
+            grant_epoch: draft.grant_epoch,
+            role: draft.role,
+        };
+        let (token, plaintext) = issue(scope, expires_at_ms, now_ms, workspace);
+        let meta = token.meta();
+
+        let mut next = self.tokens.clone();
+        next.insert(token.id.clone(), token);
+        self.save_and_adopt(next)?;
+
+        Ok((meta, plaintext))
+    }
+
+    /// Replace one token's identity in one save, keeping its scope and lifetime policy.
+    ///
+    /// The next map is built first — the old record removed, the replacement inserted with the old
+    /// name, device, tools and destructive consent, a new id, secret and creation time, and a new
+    /// expiry of the same duration as the old one (or none, if the old was permanent) — then
+    /// written once. Memory adopts it only after the write succeeds, so a failed save is [`Storage`]
+    /// with the old token still valid in memory and in the file: there is no moment with both
+    /// secrets or neither.
+    ///
+    /// The count does not change, so [`MAX_TOKENS`] is not checked: a rotation at the cap is the
+    /// operator replacing a token, not minting an extra one.
+    ///
+    /// [`Storage`]: TokenError::Storage
+    #[allow(dead_code)] // legacy local-workspace wrapper
+    pub(crate) fn rotate(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+    ) -> Result<Option<(TokenMeta, String)>, TokenError> {
+        let workspace = self.local;
+        self.rotate_for(id, now_ms, &workspace)
+    }
+
+    /// Replace one of `workspace`'s tokens. A foreign id is refused before any clone or save, so
+    /// the other workspace's secret stays valid and its file is not rewritten.
+    pub(crate) fn rotate_for(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+        workspace: &WorkspaceId,
+    ) -> Result<Option<(TokenMeta, String)>, TokenError> {
+        let Some(old) = self.tokens.get(id) else {
+            return Ok(None);
+        };
+        if !owned_by(old, workspace) {
+            return Err(TokenError::WorkspaceDenied(WS_TOKEN_DENIED));
+        }
+
+        // The old record's lifetime is the policy — expiry minus creation — so the replacement gets
+        // a fresh period of the same length, never the old absolute date.
+        let lifetime = old
+            .expires_at_ms
+            .map(|expires_at_ms| expires_at_ms.saturating_sub(old.created_at_ms));
+
+        let scope = Scope {
+            name: old.name.clone(),
+            device_id: old.device_id.clone(),
+            device_ids: old.device_ids.clone(),
+            tools: old.tools.clone(),
+            allow_destructive: old.allow_destructive,
+            // A rotation replaces the secret, not the authority: a stale record stays stale until
+            // the operator mints a new token at the current epoch.
+            grant_epoch: old.grant_epoch,
+            // A rotation replaces the secret, not the authority: the role claim travels with
+            // the scope, exactly as the tools and destructive consent do.
+            role: old.role,
+        };
+        let expires_at_ms = lifetime.map(|duration| now_ms.saturating_add(duration));
+        let (token, plaintext) = issue(scope, expires_at_ms, now_ms, workspace);
+        let meta = token.meta();
+
+        let mut next = self.tokens.clone();
+        next.remove(id);
+        next.insert(token.id.clone(), token);
+        self.save_and_adopt(next)?;
+
+        Ok(Some((meta, plaintext)))
+    }
+
+    /// Remove a token, returning the record so the audit can name its device.
+    #[allow(dead_code)] // legacy local-workspace wrapper
+    pub(crate) fn revoke(&mut self, id: &str) -> Result<Option<Token>, TokenError> {
+        let workspace = self.local;
+        self.revoke_for_owner(id, &workspace)
+    }
+
+    /// Remove one of `workspace`'s tokens. A foreign id returns the denial code alone: no record,
+    /// no hash and no device is named, and nothing is written.
+    pub(crate) fn revoke_for_owner(
+        &mut self,
+        id: &str,
+        workspace: &WorkspaceId,
+    ) -> Result<Option<Token>, TokenError> {
+        let Some(record) = self.tokens.get(id) else {
+            return Ok(None);
+        };
+        if !owned_by(record, workspace) {
+            return Err(TokenError::WorkspaceDenied(WS_TOKEN_DENIED));
+        }
+        let mut next = self.tokens.clone();
+        let mut removed = next.remove(id);
+        if let Some(token) = &mut removed {
+            token.owner = *workspace;
+        }
+        self.save_and_adopt(next)?;
+        Ok(removed)
+    }
+
+    /// Remove every token scoped to `device_id`, returning the records. Device removal calls this so
+    /// a retired machine's tokens do not outlive it and consume the cap with no page to revoke them.
+    #[allow(dead_code)] // legacy local-workspace wrapper
+    pub(crate) fn revoke_for_device(&mut self, device_id: &str) -> Result<Vec<Token>, TokenError> {
+        let workspace = self.local;
+        self.revoke_for_device_for(device_id, &workspace)
+    }
+
+    /// Retire `workspace`'s tokens that could reach `device_id`. Device removal is the caller's
+    /// owning workspace's act; another workspace's token naming the same id is not its to revoke.
+    pub(crate) fn revoke_for_device_for(
+        &mut self,
+        device_id: &str,
+        workspace: &WorkspaceId,
+    ) -> Result<Vec<Token>, TokenError> {
+        let removed: Vec<Token> = self
+            .tokens
+            .values()
+            .filter(|token| owned_by(token, workspace))
+            // An aggregate token names its devices in `device_ids`; one that lists the retired
+            // device must not survive it, or re-registering the same id (same key, new code) would
+            // make an old bearer reach it again — and its page only lists `device_id` tokens, so
+            // nobody would see it to revoke.
+            .filter(|token| {
+                token.device_id == device_id
+                    || token
+                        .device_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.iter().any(|id| id == device_id))
+            })
+            .cloned()
+            .map(|mut token| {
+                token.owner = *workspace;
+                token
+            })
+            .collect();
+        if removed.is_empty() {
+            return Ok(removed);
+        }
+        let mut next = self.tokens.clone();
+        for token in &removed {
+            next.remove(&token.id);
+        }
+        self.save_and_adopt(next)?;
+        Ok(removed)
+    }
+
+    /// The token whose hash is `hash`, if any, for the local workspace.
+    #[allow(dead_code)] // legacy local-workspace wrapper
+    pub(crate) fn find_by_hash(&self, hash: &str) -> Option<Token> {
+        self.find_by_hash_for(hash, &self.local)
+    }
+
+    /// The token whose hash is `hash` among `workspace`'s tokens. A valid bearer minted by another
+    /// workspace is not a credential here: the answer is none, with no content from that row.
+    pub(crate) fn find_by_hash_for(&self, hash: &str, workspace: &WorkspaceId) -> Option<Token> {
+        // The comparison walks the whole hash, as every credential comparison in this service does.
+        let mut found = self
+            .tokens
+            .values()
+            .find(|token| owned_by(token, workspace) && same_hash(token, hash))
+            .cloned()?;
+        found.owner = *workspace;
+        Some(found)
+    }
+
+    /// Record that the token whose hash is `hash` authenticated a call at `now_ms`.
+    ///
+    /// Every use moves the in-memory fact; the file is written only when the value it holds is absent
+    /// or at least [`LAST_USED_SAVE_MS`] old. A failed write is not a failed call: the memory fact
+    /// stays, the previous persisted value is kept, and the next due use tries again. Returns whether
+    /// a record matched at all.
+    #[allow(dead_code)] // legacy local-workspace wrapper
+    pub(crate) fn mark_used(&mut self, hash: &str, now_ms: u64) -> bool {
+        let workspace = self.local;
+        self.mark_used_for(hash, now_ms, &workspace)
+    }
+
+    /// Record a use only when `hash` belongs to `workspace`. A foreign bearer changes no record and
+    /// writes no file, so another workspace cannot move the operator's last-use fact either.
+    pub(crate) fn mark_used_for(
+        &mut self,
+        hash: &str,
+        now_ms: u64,
+        workspace: &WorkspaceId,
+    ) -> bool {
+        let Some(token) = self
+            .tokens
+            .values_mut()
+            .find(|token| owned_by(token, workspace) && same_hash(token, hash))
+        else {
+            return false;
+        };
+        let previous = token.saved_last_used_ms;
+        token.last_used_ms = Some(now_ms);
+        let due =
+            previous.is_none_or(|previous| now_ms.saturating_sub(previous) >= LAST_USED_SAVE_MS);
+        if !due {
+            return true;
+        }
+
+        // The write is the whole list, as every mutation of this store is. On success the file holds
+        // exactly the current memory values, so those are the values now persisted.
+        let next = self.tokens.clone();
+        if self.save(&next).is_ok() {
+            self.tokens = next;
+            for token in self.tokens.values_mut() {
+                token.saved_last_used_ms = token.last_used_ms;
+            }
+        }
+        true
+    }
+
+    /// Write `next` and adopt it only after the write succeeded: a failed save leaves memory and
+    /// file on the previous map, so a mutation is all-or-nothing.
+    fn save_and_adopt(&mut self, next: BTreeMap<String, Token>) -> Result<(), TokenError> {
+        self.save(&next).map_err(|_| TokenError::Storage)?;
+        self.tokens = next;
+        Ok(())
+    }
+
+    /// Replace the file with `tokens`, atomically.
+    fn save(&self, tokens: &BTreeMap<String, Token>) -> std::io::Result<()> {
+        let list: Vec<&Token> = tokens.values().collect();
+        crate::store::write_json_atomic_without_backup(&self.path, &list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{aggregate, device_id, draft, is_token, other_device, tempdir};
+    use super::super::{hash_token, TOKEN_LEN};
+    use super::*;
+
+    use crate::workspace::Role;
+
+    /// The secret is shown once and stored as its hash: the file is not a credential, and the list
+    /// carries neither the hash nor the secret.
+    #[test]
+    fn a_minted_token_is_srm_plus_sixty_four_hex_and_only_its_hash_reaches_the_file() {
+        let data = tempdir("mint");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+
+        let (meta, plaintext) = tokens
+            .create(
+                draft(
+                    "  laptop-dsh  ",
+                    &device_id(),
+                    &["files.read", "memory.search"],
+                ),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+
+        assert!(
+            is_token(&plaintext),
+            "the token is 'srm_' plus 64 lowercase hex, got {plaintext}"
+        );
+        assert_eq!(plaintext.len(), TOKEN_LEN);
+        assert_eq!(meta.name, "laptop-dsh", "the name is stored trimmed");
+        assert_eq!(meta.device_id, device_id());
+        assert_eq!(
+            meta.tools,
+            vec!["files.read".to_owned(), "memory.search".to_owned()]
+        );
+        assert!(!meta.allow_destructive);
+        assert_eq!(meta.created_at_ms, 1_000);
+
+        let hash = hash_token(&plaintext);
+        let stored = tokens
+            .find_by_hash(&hash)
+            .expect("the hash finds the token");
+        assert_eq!(stored.id, meta.id);
+        assert_eq!(stored.hash, hash);
+        assert_eq!(stored.tools, meta.tools);
+
+        let text = std::fs::read_to_string(data.join(TOKENS_FILE)).expect("the file is readable");
+        assert!(text.contains(&hash), "the file keeps the hash");
+        assert!(
+            !text.contains(&plaintext),
+            "the file must never hold the token"
+        );
+
+        let listed = tokens.list();
+        assert_eq!(listed, vec![meta.clone()]);
+        let json = serde_json::to_value(&listed[0]).expect("a meta serializes");
+        assert!(
+            json.get("hash").is_none(),
+            "the list carries no hash: {json}"
+        );
+        assert!(
+            json.get("token").is_none(),
+            "the list carries no secret: {json}"
+        );
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert_eq!(
+            reloaded.find_by_hash(&hash).map(|token| token.id),
+            Some(meta.id),
+            "a restart still finds the token"
+        );
+        assert!(
+            tokens.find_by_hash(&"00".repeat(32)).is_none(),
+            "another hash finds nothing"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(data.join(TOKENS_FILE))
+                .expect("the file exists")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "the token file is private");
+        }
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Revocation is a fact on disk: a restart must not admit a token the operator withdrew.
+    #[test]
+    fn revoking_a_token_removes_it_from_memory_and_from_the_file() {
+        let data = tempdir("revoke");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, plaintext) = tokens
+            .create(draft("ci", &device_id(), &["files.read"]), |_| true, 1_000)
+            .expect("a valid token");
+        let hash = hash_token(&plaintext);
+
+        assert!(
+            tokens
+                .revoke(&meta.id)
+                .expect("the write succeeds")
+                .is_some(),
+            "the token was there"
+        );
+        assert!(tokens.find_by_hash(&hash).is_none());
+        assert!(tokens.list().is_empty());
+        assert!(
+            tokens
+                .revoke(&meta.id)
+                .expect("a second revocation is a no-op")
+                .is_none(),
+            "revoking a gone token reports that it was gone"
+        );
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert!(reloaded.find_by_hash(&hash).is_none());
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Rotation keeps the scope and replaces the identity: a new id and secret, a fresh creation
+    /// time and no last use, with the old hash gone from the one record left behind.
+    #[test]
+    fn rotating_a_token_keeps_its_scope_and_replaces_its_identity() {
+        let data = tempdir("rotate");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let mut scope = draft("laptop-dsh", &device_id(), &["files.read", "memory.search"]);
+        scope.allow_destructive = true;
+        let (old_meta, old_plaintext) = tokens
+            .create(scope, |_| true, 1_000)
+            .expect("a valid token");
+        assert!(
+            tokens.mark_used(&hash_token(&old_plaintext), 1_500),
+            "the old record has a use to lose"
+        );
+
+        let (meta, plaintext) = tokens
+            .rotate(&old_meta.id, 2_000)
+            .expect("the rotation writes")
+            .expect("the id was there");
+
+        assert!(
+            is_token(&plaintext),
+            "the replacement is 'srm_' plus 64 lowercase hex, got {plaintext}"
+        );
+        assert_ne!(plaintext, old_plaintext, "a rotation mints a new secret");
+        assert_ne!(meta.id, old_meta.id, "a rotation mints a new id");
+        assert_eq!(meta.name, old_meta.name, "the name is kept");
+        assert_eq!(meta.device_id, old_meta.device_id, "the device is kept");
+        assert_eq!(meta.tools, old_meta.tools, "the tools are kept");
+        assert!(meta.allow_destructive, "the destructive consent is kept");
+        assert_eq!(meta.created_at_ms, 2_000, "the new record is new");
+        assert_eq!(
+            meta.last_used_ms, None,
+            "the new record has never been used"
+        );
+
+        let old_hash = hash_token(&old_plaintext);
+        let new_hash = hash_token(&plaintext);
+        assert!(
+            tokens.find_by_hash(&old_hash).is_none(),
+            "the old hash is gone from memory"
+        );
+        assert_eq!(
+            tokens.find_by_hash(&new_hash).map(|token| token.id),
+            Some(meta.id.clone()),
+            "the new hash finds the replacement"
+        );
+        assert_eq!(tokens.list(), vec![meta.clone()], "one record, the new one");
+
+        let text = std::fs::read_to_string(data.join(TOKENS_FILE)).expect("the file is readable");
+        assert!(!text.contains(&old_hash), "the old hash is gone from disk");
+        assert!(text.contains(&new_hash), "the new hash is on disk");
+        assert!(
+            !text.contains(&plaintext),
+            "the file must never hold the token"
+        );
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert!(
+            reloaded.find_by_hash(&old_hash).is_none(),
+            "a reload does not resurrect the old hash"
+        );
+        assert_eq!(
+            reloaded.find_by_hash(&new_hash).map(|token| token.id),
+            Some(meta.id.clone()),
+            "a reload finds the replacement by its hash"
+        );
+        assert_eq!(
+            reloaded.list(),
+            vec![meta],
+            "a reload holds exactly the new record"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Rotation replaces a record rather than adding one, so it is allowed at the cap: the operator
+    /// does not have to revoke a token to make room for its replacement.
+    #[test]
+    fn rotating_at_the_cap_keeps_the_count() {
+        let data = tempdir("rotate-at-cap");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let mut ids = Vec::new();
+        for index in 0..MAX_TOKENS {
+            let (meta, _) = tokens
+                .create(
+                    draft(&format!("client-{index}"), &device_id(), &["files.read"]),
+                    |_| true,
+                    1_000 + index as u64,
+                )
+                .expect("a token under the cap");
+            ids.push(meta.id);
+        }
+
+        let (rotated, _) = tokens
+            .rotate(&ids[0], 2_000)
+            .expect("a rotation at the cap writes")
+            .expect("the id was there");
+
+        assert_ne!(rotated.id, ids[0], "the record was replaced");
+        assert_eq!(
+            tokens.list().len(),
+            MAX_TOKENS,
+            "rotation replaces one record instead of adding one"
+        );
+        assert_eq!(
+            Tokens::load(&data).expect("the store reloads").list().len(),
+            MAX_TOKENS,
+            "the file still holds exactly the cap"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// An unknown id is a plain `None`, and nothing is written: a rotation of something that is not
+    /// there is not a way to rewrite the list.
+    #[test]
+    fn rotating_an_unknown_id_writes_nothing() {
+        let data = tempdir("rotate-unknown");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, _) = tokens
+            .create(
+                draft("laptop", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+        let before = std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable");
+        let list_before = tokens.list();
+
+        let rotated = tokens
+            .rotate(&"ff".repeat(32), 2_000)
+            .expect("an unknown id is not an error");
+
+        assert!(rotated.is_none(), "there is no such token to replace");
+        assert_eq!(tokens.list(), list_before, "the list is unchanged");
+        assert_eq!(tokens.list()[0].id, meta.id, "the token is still there");
+        assert_eq!(
+            std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable"),
+            before,
+            "nothing was written"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A failed save is not a half rotation: `Storage` is returned, memory keeps the old record and
+    /// the file is untouched, so the old secret is still the one that works.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_rotation_write_leaves_the_old_token_valid() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempdir("rotate-write-failure");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, plaintext) = tokens
+            .create(
+                draft("laptop", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+        let hash = hash_token(&plaintext);
+        let before = std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable");
+        let list_before = tokens.list();
+
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500))
+            .expect("the directory is made read-only");
+        let rotated = tokens.rotate(&meta.id, 2_000);
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))
+            .expect("the directory is writable again");
+
+        assert_eq!(rotated.err(), Some(TokenError::Storage));
+        assert_eq!(
+            tokens.find_by_hash(&hash).map(|token| token.id),
+            Some(meta.id.clone()),
+            "the old token still authenticates from memory"
+        );
+        assert_eq!(tokens.list(), list_before, "the list is unchanged");
+        assert_eq!(
+            std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable"),
+            before,
+            "the file still holds exactly the old record"
+        );
+        assert_eq!(
+            Tokens::load(&data)
+                .expect("the file still loads")
+                .find_by_hash(&hash)
+                .map(|token| token.id),
+            Some(meta.id),
+            "a reload still finds the old token"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A cap, not an unbounded credential list.
+    #[test]
+    fn the_registry_refuses_the_sixty_fifth_token() {
+        let data = tempdir("cap");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        for index in 0..MAX_TOKENS {
+            tokens
+                .create(
+                    draft(&format!("client-{index}"), &device_id(), &["files.read"]),
+                    |_| true,
+                    1_000 + index as u64,
+                )
+                .expect("a token under the cap");
+        }
+
+        let refused = tokens.create(
+            draft("one-too-many", &device_id(), &["files.read"]),
+            |_| true,
+            2_000,
+        );
+
+        assert_eq!(refused.err(), Some(TokenError::TooManyTokens));
+        assert_eq!(tokens.list().len(), MAX_TOKENS);
+        assert_eq!(
+            Tokens::load(&data).expect("the store reloads").list().len(),
+            MAX_TOKENS,
+            "the refusal was not written"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A damaged file denies API clients but does not take the console down; the bytes are kept.
+
+    /// A record whose hash is not one the console could have written makes the whole file
+    /// untrustworthy: a credential file with a broken hash is not partly served.
+
+    /// A record with a tool name the wire could never carry is dropped alone, not every token:
+    /// fixed configurations for other tools keep working. A name outside this build's registry is
+    /// NOT such a record: it may be a plugin tool, and the device, not this file, decides it.
+
+    /// A revocation is durable: the store keeps no backup of the pre-revocation list, so losing
+    /// `tokens.json` cannot resurrect a withdrawn token.
+    #[test]
+    fn a_revocation_leaves_no_backup_to_restore() {
+        let data = tempdir("revoke-durable");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, plaintext) = tokens
+            .create(draft("laptop", &device_id(), &["files.read"]), |_| true, 0)
+            .expect("a valid token");
+        tokens.revoke(&meta.id).expect("the revocation writes");
+
+        assert!(
+            !data.join("tokens.json.bak").exists(),
+            "a credential file keeps no previous list"
+        );
+        std::fs::remove_file(data.join(TOKENS_FILE)).expect("the operator loses the file");
+        let reloaded = Tokens::load(&data).expect("the console still starts");
+        assert!(reloaded.list().is_empty(), "no token is resurrected");
+        assert!(reloaded.find_by_hash(&hash_token(&plaintext)).is_none());
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The cap is a property of the file too: a hand-edited list larger than the console can mint
+    /// is quarantined, not served.
+
+    /// Removing a device removes its tokens, not another device's.
+    #[test]
+    fn revoking_for_a_device_removes_only_that_devices_tokens() {
+        let data = tempdir("revoke-device");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (_a1, _) = tokens
+            .create(draft("one", &device_id(), &["files.read"]), |_| true, 0)
+            .expect("a token");
+        let (_a2, _) = tokens
+            .create(draft("two", &device_id(), &["files.read"]), |_| true, 0)
+            .expect("a token");
+        let (_b, _) = tokens
+            .create(
+                draft("other", &other_device(), &["files.read"]),
+                |_| true,
+                0,
+            )
+            .expect("a token");
+
+        let removed = tokens
+            .revoke_for_device(&device_id())
+            .expect("the revocation writes");
+
+        assert_eq!(removed.len(), 2);
+        assert_eq!(tokens.list().len(), 1);
+        assert_eq!(tokens.list()[0].name, "other");
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert_eq!(reloaded.list().len(), 1);
+        assert_eq!(reloaded.list()[0].name, "other");
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A leftover temporary file is not the store; the complete file is what loads.
+
+    /// A token that has never authenticated a call says so by saying nothing.
+    #[test]
+    fn a_new_token_has_no_last_use() {
+        let data = tempdir("last-used-none");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, _) = tokens
+            .create(
+                draft("laptop", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+
+        assert_eq!(meta.last_used_ms, None, "a new token has never been used");
+        let json = serde_json::to_value(&tokens.list()[0]).expect("a meta serializes");
+        assert!(
+            json.get("last_used_ms").is_none(),
+            "an unused token carries no last_used_ms: {json}"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Every use updates memory; the file is rewritten only once the persisted value is a minute
+    /// old, so a busy client does not rewrite the credential file on every request.
+    #[test]
+    fn a_use_is_remembered_every_time_and_written_once_a_minute() {
+        let data = tempdir("last-used-throttle");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, plaintext) = tokens
+            .create(
+                draft("laptop", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+        let hash = hash_token(&plaintext);
+
+        assert!(tokens.mark_used(&hash, 10_000), "a known token is marked");
+        assert_eq!(
+            tokens.list()[0].last_used_ms,
+            Some(10_000),
+            "the first use is remembered"
+        );
+        assert_eq!(
+            Tokens::load(&data).expect("the file loads").list()[0].last_used_ms,
+            Some(10_000),
+            "the first use is written: there was no previous value"
+        );
+
+        // Inside the minute the memory fact moves and the file still holds the first write.
+        assert!(tokens.mark_used(&hash, 40_000));
+        assert_eq!(tokens.list()[0].last_used_ms, Some(40_000));
+        assert_eq!(
+            Tokens::load(&data).expect("the file loads").list()[0].last_used_ms,
+            Some(10_000),
+            "a use inside the window does not rewrite the file"
+        );
+
+        // The window is measured from what was persisted, not from the last in-memory use.
+        assert!(tokens.mark_used(&hash, 70_000));
+        assert_eq!(tokens.list()[0].last_used_ms, Some(70_000));
+        let reloaded = Tokens::load(&data).expect("the file loads");
+        assert_eq!(
+            reloaded.list()[0].last_used_ms,
+            Some(70_000),
+            "the use after the window writes the newest value"
+        );
+        assert_eq!(reloaded.list()[0].id, meta.id, "the record is the same one");
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A use of a hash this store does not hold changes no record and writes nothing.
+    #[test]
+    fn marking_an_unknown_hash_returns_false_and_touches_nothing() {
+        let data = tempdir("last-used-unknown");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (_meta, plaintext) = tokens
+            .create(
+                draft("laptop", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+        let before = std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable");
+        let list_before = tokens.list();
+
+        let marked = tokens.mark_used(&"00".repeat(32), 50_000);
+
+        assert!(!marked, "an unknown hash marks nothing");
+        assert_eq!(tokens.list(), list_before, "no record changed");
+        assert_eq!(
+            std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable"),
+            before,
+            "nothing was written"
+        );
+        assert!(
+            tokens
+                .find_by_hash(&hash_token(&plaintext))
+                .expect("the token is there")
+                .last_used_ms
+                .is_none(),
+            "the known token was not marked by someone else's hash"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A file this build wrote before the field existed loads: an absent value is `None`, and the
+    /// first use after the upgrade writes it.
+    #[test]
+    fn an_old_file_without_last_used_loads_with_none() {
+        let data = tempdir("last-used-old-file");
+        let path = data.join(TOKENS_FILE);
+        let hash = "11".repeat(32);
+        let old = serde_json::json!([{
+            "id": "aa".repeat(32),
+            "name": "laptop",
+            "device_id": device_id(),
+            "tools": ["files.read"],
+            "allow_destructive": false,
+            "created_at_ms": 1_000,
+            "hash": hash,
+        }]);
+        std::fs::write(&path, old.to_string()).expect("the fixture is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("the fixture is private");
+        }
+
+        let mut tokens = Tokens::load(&data).expect("an old file still loads");
+
+        assert_eq!(tokens.list().len(), 1);
+        assert_eq!(
+            tokens.list()[0].last_used_ms,
+            None,
+            "the absent field reads as never used"
+        );
+        assert!(tokens.mark_used(&hash, 20_000));
+        assert_eq!(
+            Tokens::load(&data).expect("the file reloads").list()[0].last_used_ms,
+            Some(20_000),
+            "the first post-upgrade use is persisted, because there was nothing to throttle"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A failed write is not a failed call: memory keeps the fact, the file keeps the old value, and
+    /// the next due use tries again.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_last_use_write_keeps_the_memory_fact() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempdir("last-used-write-failure");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (_meta, plaintext) = tokens
+            .create(
+                draft("laptop", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+        let hash = hash_token(&plaintext);
+
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500))
+            .expect("the directory is made read-only");
+        let marked = tokens.mark_used(&hash, 30_000);
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))
+            .expect("the directory is writable again");
+
+        assert!(marked, "a save failure does not fail the use");
+        assert_eq!(
+            tokens.list()[0].last_used_ms,
+            Some(30_000),
+            "the in-memory fact stays"
+        );
+        assert_eq!(
+            Tokens::load(&data).expect("the file loads").list()[0].last_used_ms,
+            None,
+            "the file was not written"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A write that fails leaves memory exactly as the file still is.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_the_previous_list_serving() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempdir("write-failure");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, _) = tokens
+            .create(
+                draft("first", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500))
+            .expect("the directory is made read-only");
+        let refused = tokens.create(
+            draft("second", &device_id(), &["files.read"]),
+            |_| true,
+            2_000,
+        );
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))
+            .expect("the directory is writable again");
+
+        assert_eq!(refused.err(), Some(TokenError::Storage));
+        assert_eq!(tokens.list(), vec![meta.clone()], "memory is unchanged");
+        assert_eq!(
+            Tokens::load(&data).expect("the file still loads").list(),
+            vec![meta],
+            "and the file still holds the first token"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// No lifetime is the default and stays permanent: the record, the list and the file all say
+    /// nothing rather than invent an expiry.
+    #[test]
+    fn a_create_without_an_expiry_is_permanent() {
+        let data = tempdir("expiry-none");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+
+        let (meta, _) = tokens
+            .create(
+                draft("laptop", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+
+        assert_eq!(meta.expires_at_ms, None, "an absent lifetime is permanent");
+        let listed = serde_json::to_value(&tokens.list()[0]).expect("a meta serializes");
+        assert!(
+            listed.get("expires_at_ms").is_none(),
+            "the list omits the absent fact: {listed}"
+        );
+        let text = std::fs::read_to_string(data.join(TOKENS_FILE)).expect("the file is readable");
+        assert!(
+            !text.contains("expires_at_ms"),
+            "the file omits the absent fact: {text}"
+        );
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert_eq!(
+            reloaded.list()[0].expires_at_ms,
+            None,
+            "a permanent token is still permanent after a restart"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A file this build wrote before the field existed loads as permanent: no migration turns the
+    /// operator's existing tokens into expiring ones.
+    #[test]
+    fn an_old_file_without_an_expiry_loads_permanent() {
+        let data = tempdir("expiry-old-file");
+        let path = data.join(TOKENS_FILE);
+        let old = serde_json::json!([{
+            "id": "aa".repeat(32),
+            "name": "laptop",
+            "device_id": device_id(),
+            "tools": ["files.read"],
+            "allow_destructive": false,
+            "created_at_ms": 1_000,
+            "hash": "11".repeat(32),
+        }]);
+        std::fs::write(&path, old.to_string()).expect("the fixture is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("the fixture is private");
+        }
+
+        let tokens = Tokens::load(&data).expect("an old file still loads");
+
+        assert_eq!(tokens.list().len(), 1, "the record is served");
+        assert_eq!(
+            tokens.list()[0].expires_at_ms,
+            None,
+            "the absent field reads as no expiry"
+        );
+        assert!(
+            path.exists(),
+            "an old file is not quarantined for lacking the field"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Rotation carries the lifetime policy, not the old absolute date: a thirty-day-old token
+    /// created with ninety days rotates to now + ninety days, and a permanent token stays permanent.
+    #[test]
+    fn rotation_keeps_the_lifetime_policy() {
+        let data = tempdir("rotate-expiry");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        const DAY_MS: u64 = 86_400_000;
+        const DAY_S: u64 = 86_400;
+
+        let mut thirty = draft("thirty", &device_id(), &["files.read"]);
+        thirty.expires_in_s = Some(30 * DAY_S);
+        let (thirty_meta, _) = tokens
+            .create(thirty, |_| true, 1_000)
+            .expect("a valid token");
+        assert_eq!(thirty_meta.expires_at_ms, Some(1_000 + 30 * DAY_MS));
+
+        let mut ninety = draft("ninety", &device_id(), &["files.read"]);
+        ninety.expires_in_s = Some(90 * DAY_S);
+        let (ninety_meta, _) = tokens
+            .create(ninety, |_| true, 1_000)
+            .expect("a valid token");
+        assert_eq!(ninety_meta.expires_at_ms, Some(1_000 + 90 * DAY_MS));
+
+        let (permanent_meta, _) = tokens
+            .create(
+                draft("permanent", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+            )
+            .expect("a valid token");
+        assert_eq!(permanent_meta.expires_at_ms, None);
+
+        // Thirty days later the old expiry is irrelevant: the policy is the duration it was given.
+        let rotated_at = 1_000 + 30 * DAY_MS;
+        let (rotated_thirty, _) = tokens
+            .rotate(&thirty_meta.id, rotated_at)
+            .expect("the write succeeds")
+            .expect("the id exists");
+        assert_eq!(rotated_thirty.created_at_ms, rotated_at);
+        assert_eq!(
+            rotated_thirty.expires_at_ms,
+            Some(rotated_at + 30 * DAY_MS),
+            "a thirty-day policy stays thirty days from the rotation"
+        );
+
+        let (rotated_ninety, _) = tokens
+            .rotate(&ninety_meta.id, rotated_at)
+            .expect("the write succeeds")
+            .expect("the id exists");
+        assert_eq!(
+            rotated_ninety.expires_at_ms,
+            Some(rotated_at + 90 * DAY_MS),
+            "a ninety-day policy stays ninety days, not the old absolute date"
+        );
+
+        let (rotated_permanent, _) = tokens
+            .rotate(&permanent_meta.id, rotated_at)
+            .expect("the write succeeds")
+            .expect("the id exists");
+        assert_eq!(
+            rotated_permanent.expires_at_ms, None,
+            "a permanent token stays permanent"
+        );
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert_eq!(reloaded.list().len(), 3);
+        let disk = std::fs::read_to_string(data.join(TOKENS_FILE)).expect("the file is readable");
+        let records: Vec<serde_json::Value> =
+            serde_json::from_str(&disk).expect("the file is a JSON list");
+        let ninety_record = records
+            .iter()
+            .find(|record| record["id"] == serde_json::json!(rotated_ninety.id))
+            .expect("the rotated ninety-day record is on disk");
+        assert_eq!(
+            ninety_record["expires_at_ms"],
+            serde_json::json!(rotated_at + 90 * DAY_MS),
+            "the policy reaches the file: {ninety_record}"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn an_aggregate_token_records_every_device_and_never_a_single_device() {
+        let data = tempdir("aggregate-scope");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, secret) = tokens
+            .create(aggregate(&["a", "b", "c"]), |_| true, 1_000)
+            .expect("an aggregate token is mintable");
+        assert!(is_token(&secret));
+        assert_eq!(meta.device_id, "");
+        assert_eq!(
+            meta.device_ids,
+            Some(vec!["a".into(), "b".into(), "c".into()])
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn an_aggregate_token_needs_one_known_unique_device() {
+        let data = tempdir("aggregate-validate");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        assert!(matches!(
+            tokens.create(aggregate(&[]), |_| true, 0),
+            Err(TokenError::EmptyDevices)
+        ));
+        assert!(matches!(
+            tokens.create(aggregate(&["a", "a"]), |_| true, 0),
+            Err(TokenError::DuplicateDevice)
+        ));
+        assert!(matches!(
+            tokens.create(aggregate(&["a", "z"]), |id| id == "a", 0),
+            Err(TokenError::UnknownDevice)
+        ));
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn rotating_an_aggregate_token_keeps_its_scope() {
+        let data = tempdir("aggregate-rotate");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, _) = tokens
+            .create(aggregate(&["a", "b"]), |_| true, 0)
+            .expect("an aggregate token is mintable");
+        let (rotated, _) = tokens
+            .rotate(&meta.id, 1)
+            .expect("rotation writes")
+            .expect("the id was there");
+        assert_eq!(rotated.device_ids, Some(vec!["a".into(), "b".into()]));
+        assert_eq!(rotated.device_id, "");
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn an_aggregate_token_round_trips_through_the_file() {
+        let data = tempdir("aggregate-reload");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let (meta, _) = tokens
+            .create(aggregate(&[&device_id(), &other_device()]), |_| true, 0)
+            .expect("an aggregate token is mintable");
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        let listed = reloaded.list();
+        let record = listed
+            .iter()
+            .find(|entry| entry.id == meta.id)
+            .expect("the record reloads");
+        assert_eq!(record.device_ids, Some(vec![device_id(), other_device()]));
+        assert_eq!(record.device_id, "");
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn an_a_token_cannot_call_b_mcp() {
+        let data = tempdir("cross-mcp");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        let (meta_a, plaintext_a) = tokens
+            .create_for(
+                draft("a-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &a.id,
+            )
+            .expect("A mints its own bearer");
+        let (meta_b, plaintext_b) = tokens
+            .create_for(
+                draft("b-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &b.id,
+            )
+            .expect("B mints its own bearer");
+        let hash_a = hash_token(&plaintext_a);
+        let hash_b = hash_token(&plaintext_b);
+
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &a.id)
+                .map(|token| token.id),
+            None,
+            "A cannot look up B's bearer at its MCP door"
+        );
+        assert!(
+            !tokens.mark_used_for(&hash_b, 2_000, &a.id),
+            "A cannot record a use of B's bearer"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_a, &a.id)
+                .map(|token| token.id),
+            Some(meta_a.id.clone()),
+            "A's own flow is unchanged"
+        );
+        assert!(
+            tokens.mark_used_for(&hash_a, 2_000, &a.id),
+            "A can still use its own bearer"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id.clone()),
+            "B's own bearer still works after A's refusal"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &b.id)
+                .and_then(|token| token.last_used_ms),
+            None,
+            "A's failed use wrote nothing onto B's token"
+        );
+        assert!(tokens.mark_used_for(&hash_b, 3_000, &b.id));
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert!(
+            reloaded.find_by_hash_for(&hash_b, &a.id).is_none(),
+            "the refusal survives a reload"
+        );
+        assert_eq!(
+            reloaded
+                .find_by_hash_for(&hash_b, &b.id)
+                .and_then(|token| token.last_used_ms),
+            Some(3_000),
+            "only B's own use reached the file"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn rotating_at_the_cap_keeps_the_count_for_each_workspace() {
+        let data = tempdir("rotate-cap-per-workspace");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        let mut a_ids = Vec::new();
+        for index in 0..MAX_TOKENS {
+            let (meta, _) = tokens
+                .create_for(
+                    draft(&format!("a-client-{index}"), &device_id(), &["files.read"]),
+                    |_| true,
+                    1_000 + index as u64,
+                    &a.id,
+                )
+                .expect("A can fill its own cap");
+            a_ids.push(meta.id);
+        }
+        let (b_meta, b_secret) = tokens
+            .create_for(
+                draft("b-client", &other_device(), &["files.read"]),
+                |_| true,
+                2_000,
+                &b.id,
+            )
+            .expect("B has a separate cap");
+
+        let (rotated_a, _) = tokens
+            .rotate_for(&a_ids[0], 3_000, &a.id)
+            .expect("A's rotation writes")
+            .expect("A's id is there");
+        let (rotated_b, rotated_b_secret) = tokens
+            .rotate_for(&b_meta.id, 3_000, &b.id)
+            .expect("B's rotation writes")
+            .expect("B's id is there");
+
+        assert_ne!(rotated_a.id, a_ids[0], "A's record was replaced");
+        assert_ne!(rotated_b.id, b_meta.id, "B's record was replaced");
+        assert_eq!(tokens.list_for(&a.id).len(), MAX_TOKENS);
+        assert_eq!(tokens.list_for(&b.id).len(), 1);
+        assert!(
+            tokens.list().is_empty(),
+            "the local wrapper sees only the persisted local workspace, not fixture A"
+        );
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert_eq!(reloaded.list_for(&a.id).len(), MAX_TOKENS);
+        assert_eq!(reloaded.list_for(&b.id).len(), 1);
+        assert_eq!(
+            reloaded
+                .find_by_hash_for(&hash_token(&rotated_b_secret), &b.id)
+                .map(|token| token.id),
+            Some(rotated_b.id),
+            "B's replacement is the one bearer that works"
+        );
+        let _ = b_secret;
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_revocation_by_a_leaves_bs_token_valid() {
+        let data = tempdir("revoke-cross");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        let (meta_a, secret_a) = tokens
+            .create_for(
+                draft("a-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &a.id,
+            )
+            .expect("A mints its own token");
+        let (meta_b, secret_b) = tokens
+            .create_for(
+                draft("b-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &b.id,
+            )
+            .expect("B mints its own token");
+        let hash_a = hash_token(&secret_a);
+        let hash_b = hash_token(&secret_b);
+        let before = std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable");
+
+        assert_eq!(
+            tokens.revoke_for_owner(&meta_b.id, &a.id),
+            Err(TokenError::WorkspaceDenied(WS_TOKEN_DENIED)),
+            "A cannot revoke B's token"
+        );
+        assert_eq!(
+            tokens.rotate_for(&meta_b.id, 2_000, &a.id).err(),
+            Some(TokenError::WorkspaceDenied(WS_TOKEN_DENIED)),
+            "A cannot rotate B's token either"
+        );
+        assert_eq!(
+            std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable"),
+            before,
+            "a foreign refusal does not write the other workspace's state"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id.clone()),
+            "B's token is still live after A's refusal"
+        );
+
+        let removed = tokens
+            .revoke_for_owner(&meta_a.id, &a.id)
+            .expect("A's revocation writes")
+            .expect("A's id is there");
+        assert_eq!(removed.id, meta_a.id);
+        assert!(tokens.find_by_hash_for(&hash_a, &a.id).is_none());
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id.clone()),
+            "revoking A's token does not reach B's"
+        );
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert!(reloaded.find_by_hash_for(&hash_a, &a.id).is_none());
+        assert_eq!(
+            reloaded
+                .find_by_hash_for(&hash_b, &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id),
+            "B's token survives the restart"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_device_revocation_in_a_does_not_touch_bs_tokens() {
+        let data = tempdir("revoke-device-cross");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        tokens
+            .create_for(
+                draft("a-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &a.id,
+            )
+            .expect("A's token is minted");
+        let (meta_b, secret_b) = tokens
+            .create_for(
+                draft("b-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &b.id,
+            )
+            .expect("B's token names the same device id");
+
+        let removed = tokens
+            .revoke_for_device_for(&device_id(), &a.id)
+            .expect("the revocation writes");
+        assert_eq!(removed.len(), 1, "only A's token is removed");
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_token(&secret_b), &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id),
+            "B's token for the same device id is untouched"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn the_sixty_fifth_token_is_still_refused() {
+        let data = tempdir("cap-65-per-workspace");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        for index in 0..MAX_TOKENS {
+            tokens
+                .create_for(
+                    draft(&format!("a-client-{index}"), &device_id(), &["files.read"]),
+                    |_| true,
+                    1_000 + index as u64,
+                    &a.id,
+                )
+                .expect("A is under its cap");
+        }
+
+        let refused = tokens.create_for(
+            draft("one-too-many", &device_id(), &["files.read"]),
+            |_| true,
+            2_000,
+            &a.id,
+        );
+        assert_eq!(refused.err(), Some(TokenError::TooManyTokens));
+        assert_eq!(tokens.list_for(&a.id).len(), MAX_TOKENS);
+        tokens
+            .create_for(
+                draft("b-client", &device_id(), &["files.read"]),
+                |_| true,
+                2_000,
+                &b.id,
+            )
+            .expect("B's first token is not A's sixty-fifth");
+        assert_eq!(tokens.list_for(&b.id).len(), 1);
+
+        let mut reloaded = Tokens::load(&data).expect("the store reloads");
+        assert_eq!(reloaded.list_for(&a.id).len(), MAX_TOKENS);
+        assert_eq!(reloaded.list_for(&b.id).len(), 1);
+        assert_eq!(
+            reloaded
+                .create_for(
+                    draft("still-too-many", &device_id(), &["files.read"]),
+                    |_| true,
+                    3_000,
+                    &a.id,
+                )
+                .err(),
+            Some(TokenError::TooManyTokens),
+            "the cap is a property of the reloaded workspace, not of one process"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_token_list_never_carries_an_owner_id() {
+        let data = tempdir("owner-not-in-response");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        tokens
+            .create_for(
+                draft("machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &a.id,
+            )
+            .expect("a token is minted");
+
+        let listed = tokens.list_for(&a.id);
+        let json = serde_json::to_value(&listed).expect("a list serializes");
+        let encoded = json.to_string();
+        assert!(
+            json.as_array()
+                .is_some_and(|rows| rows.iter().all(|row| row.get("owner").is_none())),
+            "the page never sees an owner field: {encoded}"
+        );
+        assert!(
+            !encoded.contains(&a.id.as_hex()),
+            "the page never sees the workspace id: {encoded}"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The epoch is the token's mint-time claim: a new record carries it, and a file written
+    /// before the field existed still loads its rows as credentials (the rolling-upgrade read).
+    #[test]
+    fn a_token_carries_the_epoch_it_was_minted_at_and_a_legacy_row_still_loads() {
+        let data = tempdir("epoch");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let mut stamped = draft("epoch-token", &device_id(), &["files.read"]);
+        stamped.grant_epoch = Some(a.grant_epoch);
+        let (_, plaintext) = tokens
+            .create_for(stamped, |_| true, 1_000, &a.id)
+            .expect("a token is minted");
+        let hash = hash_token(&plaintext);
+
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash, &a.id)
+                .expect("the token is stored")
+                .grant_epoch,
+            Some(1),
+            "the record carries the epoch it was minted at"
+        );
+        let path = data.join("tokens.json");
+        let saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).expect("the file")).expect("JSON");
+        assert_eq!(saved[0]["grant_epoch"], serde_json::json!(1));
+
+        // The same row as a console released before the epoch wrote it: no field at all.
+        let mut legacy = saved[0].clone();
+        legacy
+            .as_object_mut()
+            .expect("an object")
+            .remove("grant_epoch");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&vec![legacy]).expect("legacy JSON"),
+        )
+        .expect("the legacy file is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("the fixture is private");
+        }
+        let tokens = Tokens::load(&data).expect("the legacy file loads");
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash, &a.id)
+                .expect("the legacy row is still a credential")
+                .grant_epoch,
+            None,
+            "an absent epoch is read as legacy, never as stale"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A role claim is stored with the record and survives rotation; a row written before roles
+    /// existed has no claim and keeps today's behavior (it is admitted, not read as a downgrade).
+    #[test]
+    fn a_token_carries_its_role_claim_and_a_legacy_row_still_loads() {
+        let data = tempdir("role");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let mut drafted = draft("operator-token", &device_id(), &["files.read"]);
+        drafted.role = Some(Role::Operator);
+        let (meta, plaintext) = tokens
+            .create_for(drafted, |_| true, 1_000, &a.id)
+            .expect("a token is minted");
+        let hash = hash_token(&plaintext);
+
+        assert_eq!(
+            meta.role,
+            Some(Role::Operator),
+            "the public facts carry the claim"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash, &a.id)
+                .expect("the token is stored")
+                .role,
+            Some(Role::Operator)
+        );
+        let path = data.join("tokens.json");
+        let saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).expect("the file")).expect("JSON");
+        assert_eq!(
+            saved[0]["role"],
+            serde_json::json!("operator"),
+            "the claim is stored by its wire name"
+        );
+
+        // Rotation replaces the secret, not the authority: the claim travels with the scope.
+        let (rotated_meta, rotated_secret) = tokens
+            .rotate_for(&meta.id, 2_000, &a.id)
+            .expect("rotation")
+            .expect("a record");
+        assert_eq!(rotated_meta.role, Some(Role::Operator));
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_token(&rotated_secret), &a.id)
+                .expect("the replacement is stored")
+                .role,
+            Some(Role::Operator)
+        );
+
+        // The same row as a console released before roles wrote it: no field at all.
+        let mut rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).expect("the file")).expect("JSON");
+        rows[0].as_object_mut().expect("an object").remove("role");
+        std::fs::write(&path, serde_json::to_vec(&rows).expect("legacy JSON"))
+            .expect("the legacy file is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("the fixture is private");
+        }
+        let tokens = Tokens::load(&data).expect("the legacy file loads");
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_token(&rotated_secret), &a.id)
+                .expect("the legacy row is still a credential")
+                .role,
+            None,
+            "an absent claim is read as legacy, never as a downgrade"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+}
