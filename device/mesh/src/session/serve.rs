@@ -16,10 +16,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use super::channel::Transport;
-use super::{
-    Channel, MeshSession, PeerFilter, SessionError, MAX_SERVED_SESSIONS, RELAY_PATIENCE,
-    REQUEST_POLL_INTERVAL,
-};
+use super::{Channel, MeshSession, PeerFilter, SessionError, MAX_SERVED_SESSIONS, RELAY_PATIENCE};
 use crate::hello::PublicKey;
 use crate::keys::Identity;
 use crate::relay::RelayClient;
@@ -170,7 +167,7 @@ impl MeshSession {
     /// them is closed and does not end the loop.
     ///
     /// If the session has a relay, a second task polls the broker's
-    /// connect-request inbox every [`REQUEST_POLL_INTERVAL`]. Each request that
+    /// connect-request inbox every [`super::REQUEST_POLL_INTERVAL`]. Each request that
     /// names this peer is paired on the relay under its `session_id` and
     /// authenticated by [`RelayTlsSession::for_peer`] in its own task, so one
     /// slow pairing does not stop the accept loop or the next poll. A request
