@@ -862,7 +862,7 @@ describe("App", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(shown);
     expect(screen.queryByText(/^that token was not accepted/)).toBeNull();
-    expect(screen.queryByText("The console could not sign you in.")).toBeNull();
+    expect(screen.queryByText(/The console could not sign you in/)).toBeNull();
     // The cause stays in the title, where the banner's own rule puts evidence.
     expect(screen.getByTitle("401 unauthorized")).toBeInTheDocument();
   });
@@ -876,7 +876,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The console could not sign you in."
+      "The console could not sign you in. Check the token and try again."
     );
     expect(screen.queryByText("unauthorized")).toBeNull();
   });

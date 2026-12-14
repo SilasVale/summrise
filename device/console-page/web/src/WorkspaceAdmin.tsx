@@ -40,7 +40,12 @@ export function workspaceFailure(cause: unknown): { code: string; sentence: stri
   if (cause instanceof HttpError) {
     return {
       code: cause.code,
-      sentence: cause.message === cause.code ? "The console refused this request." : cause.message
+      sentence:
+        cause.code === "invalid_device_id"
+          ? "That id is not a machine in this workspace. Paste the 64-character id from the Machines page."
+          : cause.message === cause.code
+            ? "The console refused this request."
+            : cause.message
     };
   }
   if (cause instanceof NoAnswer) return { code: "no_answer", sentence: cause.message };

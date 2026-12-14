@@ -136,7 +136,11 @@ function InstallerBlock(props: {
           className="mini installer-digest"
           onClick={() =>
             void copyText(installer.sha256).then((ok) =>
-              props.onNotice(ok ? "Digest copied." : "Could not copy the digest.")
+              props.onNotice(
+                ok
+                  ? "Digest copied."
+                  : "Could not copy the digest: the browser blocked the clipboard. Allow clipboard access, then try again."
+              )
             )
           }
         >
@@ -185,7 +189,11 @@ function InstallerBlock(props: {
         className="mini installer-digest"
         onClick={() =>
           void copyText(installer.sha256).then((ok) =>
-            props.onNotice(ok ? "Digest copied." : "Could not copy the digest.")
+            props.onNotice(
+              ok
+                ? "Digest copied."
+                : "Could not copy the digest: the browser blocked the clipboard. Allow clipboard access, then try again."
+            )
           )
         }
       >
@@ -1018,7 +1026,11 @@ function FleetHome(props: HomePageProps) {
               className="primary"
               onClick={() =>
                 void copyText(props.enrollCommand).then((ok) =>
-                  props.onNotice(ok ? "Enrollment command copied." : "Could not copy the command.")
+                  props.onNotice(
+                    ok
+                      ? "Enrollment command copied."
+                      : "Could not copy the command: the browser blocked the clipboard. Select the code and copy it manually, or allow clipboard access."
+                  )
                 )
               }
             >

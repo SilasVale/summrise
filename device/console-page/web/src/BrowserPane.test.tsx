@@ -552,7 +552,7 @@ describe("BrowserPane", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Refresh view" }));
 
-    expect(await screen.findByText("Screenshot failed: the tab is gone")).toBeInTheDocument();
+    expect(await screen.findByText("The screenshot could not be taken. Try Refresh view again.")).toBeInTheDocument();
     expect(container.querySelector(".browser-shot")).toBeNull();
   });
 
@@ -773,7 +773,7 @@ describe("BrowserPane", () => {
       await startLive();
       await tick();
 
-      expect(screen.getByText("Screenshot failed: the grant expired")).toBeInTheDocument();
+      expect(screen.getByText("The screenshot could not be taken. Try Refresh view again.")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Start live view" })).toBeInTheDocument();
       await tick(6_000);
       expect(shotCalls()).toHaveLength(1);
@@ -793,7 +793,7 @@ describe("BrowserPane", () => {
       await startLive();
       await tick();
 
-      expect(screen.getByText("Screenshot failed: the tab is gone")).toBeInTheDocument();
+      expect(screen.getByText("The screenshot could not be taken. Try Refresh view again.")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Start live view" })).toBeInTheDocument();
       await tick(6_000);
       expect(shotCalls()).toHaveLength(1);

@@ -83,7 +83,11 @@ export function AccountMenu({
           type="button"
           onClick={() =>
             void copyText(location.origin).then((ok) =>
-              onNotice(ok ? "Console URL copied." : "Could not copy the console URL.")
+              onNotice(
+                ok
+                  ? "Console URL copied."
+                  : "Could not copy the console URL: the browser blocked the clipboard. Allow clipboard access, then try again."
+              )
             )
           }
         >

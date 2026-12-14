@@ -1412,7 +1412,7 @@ export function App() {
           : null;
       reportFailure({
         key: "sign-in",
-        sentence: refusal ?? "The console could not sign you in.",
+        sentence: refusal ?? "The console could not sign you in. Check the token and try again.",
         detail: describe(cause)
       });
     } finally {
@@ -1492,7 +1492,9 @@ export function App() {
     }
     const text = lines.join("\n");
     if (!(await copyText(text))) {
-      setNotice("Could not copy the diagnostics: the browser refused the clipboard.");
+      setNotice(
+        "Could not copy the diagnostics: the browser blocked the clipboard. Allow clipboard access, then try again."
+      );
       return;
     }
     setNotice("Diagnostics copied for " + (device.name ?? shortId(device.id)) + ".");

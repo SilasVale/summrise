@@ -190,7 +190,9 @@ export function ConnectSheet({
       setNotice(null);
       window.setTimeout(() => setCopied((current) => (current === what ? null : current)), 2000);
     } else {
-      setNotice("Could not copy: the browser refused the clipboard.");
+      setNotice(
+        "Could not copy: the browser blocked the clipboard. Select the text and copy it manually, or allow clipboard access."
+      );
     }
   };
 
@@ -199,7 +201,9 @@ export function ConnectSheet({
       setCopiedClient(id);
       setNotice(null);
     } else {
-      setNotice("Could not copy: the browser refused the clipboard.");
+      setNotice(
+        "Could not copy: the browser blocked the clipboard. Select the text and copy it manually, or allow clipboard access."
+      );
     }
   };
 
