@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-use super::Viewer;
+use super::super::Viewer;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Denial {
