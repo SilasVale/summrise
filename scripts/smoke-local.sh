@@ -47,12 +47,14 @@ pass() {
     printf 'PASS %s\n' "$*"
 }
 
-# A failure body must not become a credential leak: the panel page carries this boot's token, and a
-# malformed token file is still a secret-shaped value. Redact both before any body or log is printed.
+# A failure body must not become a credential leak: the bootstrap answer carries this boot's panel
+# token, and a malformed token file is still a secret-shaped value. Redact both before any body or
+# log is printed.
 redact() {
     local text
     text="$(cat)"
-    # The panel token is read from the page, so a failure before that read still has to hide it.
+    # The panel token is read from the bootstrap answer, so a failure before that read still has to
+    # hide it.
     text="$(printf '%s' "$text" | LC_ALL=C sed -E 's/[0-9a-f]{64}/***REDACTED***/g')"
     if [ -n "${TOKEN:-}" ]; then
         text="${text//$TOKEN/***REDACTED***}"
@@ -315,41 +317,63 @@ PY
 fi
 pass "device /api/health reports status ok ($DEVICE_HEALTH)"
 
-# --- the device panel -------------------------------------------------------------------------
-request device-panel GET "$DEVICE_BASE/panel" ""
-assert_status 200 "device GET /panel"
-PANEL_HTML="$LAST_BODY"
-if ! grep -q 'name="summrise-panel"' "$PANEL_HTML"; then
-    fail "device /panel does not carry the stable <meta name=\"summrise-panel\"> marker"
+# --- the device's local page and its panel token ----------------------------------------------
+# The panel document retired (panel-retirement S4): `/` now serves the React local page, which is
+# public bytes and cannot carry this boot's secret. The token comes from the one-time bootstrap
+# exchange: a loopback caller mints a ticket and redeems it, once, for this boot's panel token.
+request device-local-page GET "$DEVICE_BASE/" ""
+assert_status 200 "device GET /"
+LOCAL_PAGE="$LAST_BODY"
+if ! grep -qF '<div id="root"></div>' "$LOCAL_PAGE"; then
+    fail "device / does not carry the React local page's <div id=\"root\"></div> mount point"
 fi
-pass "device GET /panel carries the summrise-panel meta marker"
+pass "device GET / serves the React local page"
 
-if ! PANEL_TOKEN="$(python3 - "$PANEL_HTML" <<'PY'
-import re
+request panel-bootstrap GET "$DEVICE_BASE/api/panel/bootstrap" ""
+assert_status 200 "device GET /api/panel/bootstrap"
+if ! PANEL_TICKET="$(python3 - "$LAST_BODY" <<'PY'
+import json
 import sys
 
-html = open(sys.argv[1], encoding="utf-8").read()
-for tag in re.findall(r"<meta\b[^>]*>", html, re.IGNORECASE):
-    if re.search(r'name="summrise-panel"', tag, re.IGNORECASE):
-        match = re.search(r'content="([^"]+)"', tag)
-        if match:
-            print(match.group(1))
-            raise SystemExit(0)
-print("no summrise-panel meta tag with a content attribute", file=sys.stderr)
-raise SystemExit(2)
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+ticket = document.get("ticket") if isinstance(document, dict) else None
+if not isinstance(ticket, str) or not ticket:
+    raise SystemExit(f"the bootstrap answer has no ticket: {document}")
+print(ticket)
 PY
 )"; then
-    fail "device /panel did not serve a readable panel token"
+    fail "device /api/panel/bootstrap did not mint a ticket"
+fi
+pass "device GET /api/panel/bootstrap mints a ticket"
+
+BOOTSTRAP_REDEEM_BODY="$(python3 -c \
+    'import json, sys; print(json.dumps({"ticket": sys.argv[1]}))' "$PANEL_TICKET")" \
+    || fail "could not encode the bootstrap ticket as JSON"
+request panel-bootstrap-redeem POST "$DEVICE_BASE/api/panel/bootstrap/redeem" \
+    "$BOOTSTRAP_REDEEM_BODY" -H 'content-type: application/json'
+assert_status 200 "device POST /api/panel/bootstrap/redeem"
+if ! PANEL_TOKEN="$(python3 - "$LAST_BODY" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+token = document.get("panel_token") if isinstance(document, dict) else None
+if not isinstance(token, str) or not token:
+    raise SystemExit(f"the redeem answer has no panel_token: {document}")
+print(token)
+PY
+)"; then
+    fail "device /api/panel/bootstrap/redeem did not return this boot's panel token"
 fi
 case "$PANEL_TOKEN" in
     *[!0-9a-f]*) fail "the panel token is not lowercase hex" ;;
 esac
 [ "${#PANEL_TOKEN}" -eq 64 ] || fail "the panel token is ${#PANEL_TOKEN} characters, not 64"
-pass "device /panel meta carries a 64-hex panel token"
+pass "device /api/panel/bootstrap/redeem returns a 64-hex panel token"
 
 # `/api/panel` is a loopback read gated by this boot's panel token, like the other panel routes
-# (`/api/panel/update`, `/api/enroll`, `/api/terminal/*`). The header is the credential the page
-# carries; a read without it answers 403.
+# (`/api/panel/update`, `/api/enroll`, `/api/terminal/*`). The header is the credential the
+# bootstrap exchange delivers; a read without it answers 403.
 request device-api-panel GET "$DEVICE_BASE/api/panel" "" -H "x-summrise-panel: $PANEL_TOKEN"
 assert_status 200 "device GET /api/panel with the panel token"
 if ! PANEL_SUMMARY="$(python3 - "$LAST_BODY" <<'PY'
