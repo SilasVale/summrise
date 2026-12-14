@@ -200,7 +200,7 @@ mod tests {
             .flat_map(|section| section.rows.iter())
             .map(|row| row.action)
             .collect();
-        assert_eq!(actions.len(), 11, "eleven model rows, one action each");
+        assert_eq!(actions.len(), 10, "ten model rows, one action each");
         for action in actions {
             let label = match action {
                 menu::Action::NewTerminal => "new terminal",
