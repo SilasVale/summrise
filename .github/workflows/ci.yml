@@ -318,6 +318,16 @@ jobs:
       - name: sign in, open a pty, read the marker back, and count the token rows
         working-directory: device/console-page/web
         run: npm run gate:browser
+      # THE THREE-STEP RULE IS WALKED, NOT ARGUED (docs/PRODUCT.md rule 13). Seven common tasks,
+      # each from its own start destination, counting only trusted human actions: typing is not a
+      # step, submitting is, a sheet is the step that opened it, and a jump is a step. Report-only
+      # while the two audited failures wait for their redesign; deleting `continue-on-error` (and
+      # `--report-only`) is the one change that makes it blocking. The JSON sequence is printed on
+      # failure, so a red run is its own evidence.
+      - name: walk the common tasks and count their steps
+        working-directory: device/console-page/web
+        continue-on-error: true
+        run: npm run gate:flow -- --report-only
 
   device-windows:
     name: device (the Windows lifecycle)
