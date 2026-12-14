@@ -47,6 +47,7 @@ import { useMachineRows } from "./useMachineRows";
 import { DEVICE_TAB_LABELS, MobileTabBar, PAGE_LABELS, Rail, type DeviceTab, type Page } from "./Rail";
 import { Modal } from "./Modal";
 import { ConnectSheet, type ConnectSection } from "./ConnectSheet";
+import { AccessPage } from "./AccessPage";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import type { Grant } from "./terminal";
 import { FilesPage } from "./FilesPage";
@@ -56,8 +57,6 @@ import { machineFromHash, parseSurfaceHash, surfaceHash } from "./surface-link";
 import { navigate, noteAddressChange, useAddressEpoch } from "./navigation";
 import { pageVersion } from "./consoleVersion";
 import { ScreenPage } from "./ScreenPage";
-import { WorkspaceAdmin } from "./WorkspaceAdmin";
-import { AccessSetupCard } from "./AccessSetup";
 import { SystemPage } from "./SystemPage";
 import { HomePage, type FleetRead } from "./HomePage";
 import { useLiveActivity } from "./useLiveActivity";
@@ -67,7 +66,6 @@ import { AccountMenu } from "./AccountMenu";
 import { MachineMenu } from "./MachineMenu";
 import { MonitorChip } from "./MonitorChip";
 import { useMediaQuery } from "./useMediaQuery";
-import { PageHeading } from "./PageHeading";
 import { getSequentialFocusable, useDialogIsolation } from "./Modal";
 import { useTopDialog } from "./dialogStack";
 
@@ -572,9 +570,16 @@ export function App() {
   const [connect, setConnect] = useState<{
     section: ConnectSection;
     device: Device | null;
-    /** Scroll the Tokens section to this record, when a row's Manage asked for it. */
-    tokenId?: string | null;
   } | null>(null);
+  /** The token a record named, handed to Access for one open of its row. */
+  const [accessFocusTokenId, setAccessFocusTokenId] = useState<string | null>(null);
+  /** Bumped when the Connect sheet closes: a mint there changes the registry Access owns. */
+  const [accessRevision, setAccessRevision] = useState(0);
+  // The token focus is one visit's context: leaving Access forgets it, so a later visit does not
+  // keep a row marked as the one a record sent the operator to.
+  useEffect(() => {
+    if (page !== "access") setAccessFocusTokenId(null);
+  }, [page]);
   const [draftName, setDraftName] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [code, setCode] = useState<{ code: string; expires_at_ms: number } | null>(null);
@@ -1947,8 +1952,11 @@ export function App() {
       session={session}
       consoleVersion={consoleVersion}
       onSignOut={signOut}
-      onConnect={() => setConnect({ section: "endpoint", device: chosen })}
-      onTokens={() => setConnect({ section: "tokens", device: chosen })}
+      onConnect={() => setConnect({ section: "clients", device: chosen })}
+      onTokens={() => {
+        setAccessFocusTokenId(null);
+        go("access");
+      }}
       onNotice={setNotice}
     />
   );
@@ -2140,33 +2148,30 @@ export function App() {
             onRemove={setRemoving}
             onDiagnostics={(device) => void copyDiagnostics(device)}
             onAddMachine={addMachine}
-            onTokens={() => setConnect({ section: "tokens", device: chosen })}
+            onTokens={() => {
+              setAccessFocusTokenId(null);
+              go("access");
+            }}
             onDismissCode={() => setCode(null)}
             onNotice={setNotice}
             // Home's door is about a client and its credential: it opens the Clients and tokens
-            // half, so revoking or minting a token is one click away instead of two. The endpoint
-            // half is the sheet's first tab whenever the operator asks for it from there.
+            // half, so creating a token is one click away instead of two. The endpoint half is
+            // the sheet's first tab whenever the operator asks for it from there. Managing the
+            // tokens that exist is Access's; the sheet mints one and hands over.
             onConnect={() => setConnect({ section: "clients", device: chosen })}
           />
         )}
 
         {page === "access" && (
-          <div className="page access-page">
-            <PageHeading title="Access" description="Connect your clients and manage the credentials they use." kicker="Workspace" />
-            <WorkspaceAdmin devices={devices} />
-            <ConnectSheet
-              key={chosen?.id ?? "fleet"}
-              presentation="page"
-              device={chosen}
-              devices={devices}
-              onTokensChanged={() => void readTokens()}
-              onClose={() => go("home")}
-            />
-            {/* The installer moved here from Home's first screen: this destination already owns
-                connecting clients and bringing machines into the workspace. It is a disclosure,
-                so the common Access screen is still its two panels. */}
-            <AccessSetupCard devices={devices} onNotice={setNotice} />
-          </div>
+          <AccessPage
+            device={chosen}
+            devices={devices}
+            focusTokenId={accessFocusTokenId}
+            onConnect={() => setConnect({ section: "clients", device: chosen })}
+            revision={accessRevision}
+            onTokensChanged={() => void readTokens()}
+            onNotice={setNotice}
+          />
         )}
 
         {page === "activity" && (
@@ -2387,10 +2392,11 @@ export function App() {
                   }}
                   nowMs={activityPaused && pausedAt !== null ? pausedAt : undefined}
                   onWatch={(deviceId) => enterDevice(choose(deviceId), "terminal")}
-                  onManageToken={(tokenId) =>
-                    setConnect({ section: "tokens", device: chosen, tokenId })
-                  }
-                  onConnect={() => setConnect({ section: "endpoint", device: chosen })}
+                  onManageToken={(tokenId) => {
+                    setAccessFocusTokenId(tokenId);
+                    go("access");
+                  }}
+                  onConnect={() => setConnect({ section: "clients", device: chosen })}
                 />
               ) : (
                 <AuditTable
@@ -2413,10 +2419,11 @@ export function App() {
                   tokens={tokens}
                   selectedDeviceId={activeDevice}
                   onOpenRun={openRun}
-                  onManageToken={(tokenId) =>
-                    setConnect({ section: "tokens", device: chosen, tokenId })
-                  }
-                  onConnect={() => setConnect({ section: "endpoint", device: chosen })}
+                  onManageToken={(tokenId) => {
+                    setAccessFocusTokenId(tokenId);
+                    go("access");
+                  }}
+                  onConnect={() => setConnect({ section: "clients", device: chosen })}
                   filter={activityFilter}
                   onFilter={setActivityFilter}
                   range={activityRange}
@@ -2443,7 +2450,7 @@ export function App() {
             devices={devices}
             chosen={chosen}
             onChoose={(id) => choose(id)}
-            onConnect={() => setConnect({ section: "endpoint", device: chosen })}
+            onConnect={() => setConnect({ section: "clients", device: chosen })}
             onAddMachine={addMachine}
             fleetRead={fleetRead}
             onRetryFleet={() => void load().catch(() => {})}
@@ -2572,12 +2579,21 @@ export function App() {
 
       {connect && (
         <ConnectSheet
+          key={connect.device?.id ?? "fleet"}
           device={connect.device}
           devices={devices}
           initialSection={connect.section}
-          focusTokenId={connect.tokenId ?? null}
           onTokensChanged={() => void readTokens()}
-          onClose={() => setConnect(null)}
+          onClose={() => {
+            setConnect(null);
+            setAccessRevision((current) => current + 1);
+          }}
+          onManageTokens={() => {
+            setConnect(null);
+            setAccessFocusTokenId(null);
+            setAccessRevision((current) => current + 1);
+            go("access");
+          }}
         />
       )}
 

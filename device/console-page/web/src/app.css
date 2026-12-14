@@ -2105,6 +2105,10 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .token-id { flex-wrap: wrap; white-space: normal; }
   .token-table tr.is-managed { background: var(--accent-soft); border-radius: var(--radius-xs); }
   .token-table tr.is-managed td { background: transparent; }
+  /* The facts line is a sentence, not an unbreakable token: at card width a nowrap line ran
+     past the scroller and its text was clipped away. It wraps like the name and the scope do,
+     and it may not size itself to max-content inside the card's start-aligned grid. */
+  .token-facts { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
 }
 @container fleet-table (max-width: 639px) {
   .fleet-table-wrap { background: transparent; border: 0; border-radius: 0; overflow: visible; }
@@ -2325,6 +2329,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   main button.link,
   main .connect-config > summary,
   main button.mini,
+  main .token-disclosure,
   main .service-add > summary { min-height: 40px; }
   main input:not([type="checkbox"]):not([type="radio"]) { min-height: 40px; }
   main select { min-height: 40px; }
