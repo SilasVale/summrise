@@ -56,6 +56,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
     why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
   },
+  {
+    sha: "1c43de1de3ea832fe04eeba5205e35b0250e0087a5ad1bc185bd0bba8724d9dc",
+    why: "history navigation: one address writer (doors push, switchers replace), the machine rides the fragment, the skip link focuses without an entry, overlays close on a position change - a04e7d93",
+  },
 ];
 
 describe("flag-off legacy page", () => {

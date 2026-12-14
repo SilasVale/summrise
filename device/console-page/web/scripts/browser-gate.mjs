@@ -3378,13 +3378,36 @@ try {
   // the machine and left #home, so the one action the block exists for did nothing where the
   // operator was looking. It now selects and opens Device → Machine, where an absent machine's
   // last facts live.
+  const entries = () => page.evaluate(() => history.length);
+  const beforeAttention = await entries();
   await page.getByRole('button', { name: 'Open machine for DESKTOP-CPH4KB2' }).click();
   await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const attentionHash = await page.evaluate(() => window.location.hash);
-  if (attentionHash !== '#device/machine') {
+  // The machine rides the fragment as `?machine=`; the door's position is the part before it.
+  if (attentionHash.split('?')[0] !== '#device/machine') {
     throw new Error(`the attention door landed on ${JSON.stringify(attentionHash)}`);
   }
   step('the attention door opened DESKTOP-CPH4KB2 on Device → Machine');
+  // **A DOOR PUSHES ONCE; A TAB REPLACES; BACK RETURNS TO THE DOOR'S ORIGIN.** The attention door
+  // is the cheapest real door on this page, and the tab strip the cheapest switcher.
+  if ((await entries()) !== beforeAttention + 1) {
+    throw new Error('a machine door did not add exactly one history entry');
+  }
+  await page
+    .getByRole('navigation', { name: 'Machine sections' })
+    .getByRole('button', { name: 'Files', exact: true })
+    .click();
+  await page.waitForFunction(() => location.hash.startsWith('#device/files'), null, { timeout: 10_000 });
+  if ((await entries()) !== beforeAttention + 1) {
+    throw new Error('a Device tab added a history entry');
+  }
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => location.hash === '#home', null, { timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  if ((await entries()) !== beforeAttention + 1) {
+    throw new Error('Back wrote a new history entry');
+  }
+  step('a machine door pushed one entry, a tab replaced it, and Back returned to Home');
 
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
@@ -3564,7 +3587,7 @@ try {
     .click();
   await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const summaryHash = await page.evaluate(() => window.location.hash);
-  if (summaryHash !== '#device/overview') {
+  if (summaryHash.split('?')[0] !== '#device/overview') {
     throw new Error(`the summary's Open door landed on ${JSON.stringify(summaryHash)}`);
   }
   step('the summary door opened DESKTOP-CPH4KB2 on Device → Overview');
@@ -3917,7 +3940,7 @@ try {
   await page.getByRole('button', { name: /^Open DESKTOP-9VH92BJ/ }).click();
   await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const rowHash = await page.evaluate(() => window.location.hash);
-  if (rowHash !== '#device/overview') {
+  if (rowHash.split('?')[0] !== '#device/overview') {
     throw new Error(`the fleet row's door landed on ${JSON.stringify(rowHash)}`);
   }
   step('the fleet row opened DESKTOP-9VH92BJ on Device → Overview; the machine\'s own live page');
@@ -4446,7 +4469,7 @@ try {
   if (state.created !== createdBeforeLink) {
     throw new Error('the terminal deep link created a session; it may only open the dialog');
   }
-  await page.waitForFunction(() => window.location.hash === '#device/terminal', null, {
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, {
     timeout: 10_000
   });
   // The dialog's entrance and the tab strip's segment wash are transitions, and the screenshot is
@@ -4484,7 +4507,7 @@ try {
   if (state.browserOpens !== browserOpensBeforeLink) {
     throw new Error('the browser deep link called browser.open; it may only prefill the address');
   }
-  await page.waitForFunction(() => window.location.hash === '#device/screen/browser', null, {
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/screen/browser', null, {
     timeout: 10_000
   });
   // The tab strip's segment wash and the Screen view's segment are transitions; settle before the
@@ -4498,7 +4521,7 @@ try {
   // The page keeps the Screen view in state across fragment changes; the later Screen legs measure
   // the desktop view, so this leg gives it back before moving on.
   await page.getByRole('button', { name: 'Machine screen' }).click();
-  await page.waitForFunction(() => window.location.hash === '#device/screen', null, {
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/screen', null, {
     timeout: 10_000
   });
 
@@ -7629,7 +7652,7 @@ try {
   await page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ }).click();
   await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const offlineHash = await page.evaluate(() => window.location.hash);
-  if (offlineHash !== '#device/overview') {
+  if (offlineHash.split('?')[0] !== '#device/overview') {
     throw new Error(`the offline row's door landed on ${JSON.stringify(offlineHash)}`);
   }
   const reason390 = await page.evaluate(() => {
@@ -7878,7 +7901,7 @@ try {
   }
   await page.mouse.click(currentDoor.bodyPoint.x, currentDoor.bodyPoint.y);
   await page.getByRole('heading', { name: currentDoor.name, exact: true, level: 1 }).waitFor({ timeout: 10_000 });
-  await page.waitForFunction(() => window.location.hash === '#device/overview', null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/overview', null, { timeout: 10_000 });
   await clickWorkspace('Machines');
   await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
   await page.getByRole('button', { name: currentDoor.label, exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor({ timeout: 10_000 });
@@ -7980,7 +8003,7 @@ try {
   await page.getByRole('button', { name: /^Open DESKTOP-7QK3MN2/ }).click();
   await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const bigHash = await page.evaluate(() => window.location.hash);
-  if (bigHash !== '#device/overview') {
+  if (bigHash.split('?')[0] !== '#device/overview') {
     throw new Error(`the measured row's door landed on ${JSON.stringify(bigHash)}`);
   }
   const bigToday = (await page.locator('.home-today').textContent())?.trim() ?? '';
