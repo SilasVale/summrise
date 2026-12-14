@@ -57,7 +57,7 @@ pub(super) fn refuse_logged(cap: usize) {
 /// A `serve` future can be aborted by its caller, and dropping it must stop the
 /// relay poller that it started: the poller holds the handler and would
 /// otherwise keep asking the broker for work for the life of the runtime.
-pub(super) struct AbortOnDrop(JoinHandle<()>);
+pub(super) struct AbortOnDrop(pub(super) JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

@@ -77,7 +77,8 @@ pub fn query_blocking(
 }
 
 /// Build a binding success response for `mapped`, as a reflector would.
-fn binding_response_for(transaction_id: &TransactionId, mapped: SocketAddr) -> Vec<u8> {
+#[cfg(test)]
+pub(super) fn binding_response_for(transaction_id: &TransactionId, mapped: SocketAddr) -> Vec<u8> {
     let (family, address, port) = match mapped {
         SocketAddr::V4(address) => (0x01u8, address.ip().octets().to_vec(), address.port()),
         SocketAddr::V6(address) => (0x02u8, address.ip().octets().to_vec(), address.port()),
