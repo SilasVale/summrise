@@ -69,9 +69,9 @@ mod wire;
 pub use client::RelayClient;
 pub use control::RelayError;
 use control::{PairReply, PairRequest, REASON_BAD_SESSION, REASON_BUSY, REASON_TIMEOUT};
-use wire::{copy_frames, read_control, validate_session_id, write_reply};
+use wire::{copy_frames, read_control, validate_session_id, write_control, write_reply};
 #[cfg(test)]
-use wire::{read_frame_body, write_control, write_frame_body};
+use wire::{read_frame_body, write_frame_body};
 
 pub use server::{RelayServer, HANDSHAKE_TIMEOUT, MAX_CONCURRENT_PAIRS};
 
