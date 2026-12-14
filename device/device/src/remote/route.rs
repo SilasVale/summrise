@@ -7,6 +7,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::Value;
 
 use summrise_protocol::route::{RouteError, RouteGrantEnvelope};
+use summrise_protocol::SubkeyCertificate;
 
 use summrise_mesh::keys::hex_decode;
 
@@ -88,7 +89,28 @@ fn admit_route(
     // A build that pins no key cannot tell a route from a forgery, so it admits none: the grant
     // path's transport trust is not a substitute for the route's signature.
     let key = key.ok_or(GrantRefusal::Route(RouteError::BadSignature))?;
-    key.verify_strict(envelope.canonical_message().as_bytes(), &signature)
+    // The certificate, when one rides beside the envelope in the route value, is read before
+    // anything in the envelope is believed: present-but-malformed is a bad signature, never
+    // treated as absent. Absent is the root path, unchanged. Reading `grant_epoch` from the
+    // parsed envelope to select the key is safe - nothing is believed until the signature
+    // verifies under the derived key, and an epoch mismatch inside the chain refuses first.
+    let certificate = match door.route.get("subkey") {
+        None => None,
+        Some(value) => Some(
+            SubkeyCertificate::from_value(value)
+                .map_err(|_| GrantRefusal::Route(RouteError::BadSignature))?,
+        ),
+    };
+    let trust = crate::entry::subkey::SubkeyTrust::from_process(*key);
+    let verify_key = trust
+        .assertion_key(
+            certificate.as_ref(),
+            envelope.route_grant.grant_epoch,
+            now_ms.max(0) as u64,
+        )
+        .map_err(|_| GrantRefusal::Route(RouteError::BadSignature))?;
+    verify_key
+        .verify_strict(envelope.canonical_message().as_bytes(), &signature)
         .map_err(|_| GrantRefusal::Route(RouteError::BadSignature))?;
 
     let route = &envelope.route_grant;
@@ -116,7 +138,7 @@ mod tests {
     use super::super::tests::{call, device_id, grant_for, hex, now_ms, remote_frame, signing};
     use super::*;
 
-    use ed25519_dalek::Signer;
+    use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
 
     use summrise_protocol::ServiceName;
@@ -197,6 +219,170 @@ mod tests {
             door.as_ref(),
             None,
         )
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The epoch subkey at the target: the certificate rides as a sibling member of the route
+    // value, and the target chain-checks it against its pinned root before believing the
+    // route's signature - never a root fallback once a certificate is present.
+    // (The epoch *floor* case is not exercised here: `admit_route` reads the floor from the
+    // process deployment flag, so a floor test would need environment manipulation. The floor
+    // is covered at the entry level (`tests/route.rs` revoked-epoch case, `entry/subkey.rs`
+    // unit tests) and at the protocol level (`protocol/subkey.rs` tests).)
+    // ---------------------------------------------------------------------------------------
+
+    fn subkey_signing() -> SigningKey {
+        SigningKey::from_bytes(&[0x77; 32])
+    }
+
+    /// The root-signed fixture route re-signed by the epoch subkey.
+    fn subkey_signed(envelope: RouteGrantEnvelope) -> RouteGrantEnvelope {
+        let signature = subkey_signing().sign(envelope.canonical_message().as_bytes());
+        RouteGrantEnvelope {
+            signature: hex(&signature.to_bytes()),
+            ..envelope
+        }
+    }
+
+    /// The certificate chaining the fixture subkey to the pinned root for `epoch`.
+    fn subkey_certificate(epoch: u64, issued_at_ms: u64) -> summrise_protocol::SubkeyCertificate {
+        summrise_protocol::sign_subkey(
+            &signing(),
+            epoch,
+            &subkey_signing().verifying_key(),
+            issued_at_ms,
+        )
+    }
+
+    /// The route value as it rides the mesh payload: the envelope plus the `subkey` sibling.
+    fn route_value_with_certificate(
+        envelope: &RouteGrantEnvelope,
+        certificate: &summrise_protocol::SubkeyCertificate,
+    ) -> Value {
+        let mut value = serde_json::to_value(envelope).expect("the route serializes");
+        value["subkey"] = certificate.to_value();
+        value
+    }
+
+    /// Admit one mesh frame under one raw route value, exactly as the mesh transport does.
+    fn admit_mesh_route_value<'a>(
+        frame: &'a RemoteFrame,
+        device: &str,
+        peer: &str,
+        route: &'a Value,
+        pin: Option<WorkspacePin>,
+    ) -> Result<Admitted<'a>, GrantRefusal> {
+        let door = RouteDoor { route, peer, pin };
+        admit_mesh(
+            frame,
+            device,
+            Some(&signing().verifying_key()),
+            now_ms(),
+            &NonceLog::new(),
+            None,
+            Some(&door),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_subkey_signed_route_with_its_certificate_is_admitted_at_the_target() {
+        let device = device_id();
+        let caller = caller_peer();
+        let grant = grant_for(&device, &["state.get"], now_ms() as u64 + 60_000);
+        let frame = remote_frame(call("state.get"), Some(grant));
+        let envelope = subkey_signed(route_for(&caller, &device));
+        let certificate = subkey_certificate(1, now_ms().max(0) as u64);
+        let value = route_value_with_certificate(&envelope, &certificate);
+
+        assert!(
+            admit_mesh_route_value(&frame, &device, &caller, &value, None).is_ok(),
+            "the chained subkey's signature is the route's, at the target too"
+        );
+    }
+
+    #[test]
+    fn a_broken_subkey_chain_at_the_target_is_a_bad_signature() {
+        let device = device_id();
+        let caller = caller_peer();
+        let grant = grant_for(&device, &["state.get"], now_ms() as u64 + 60_000);
+        let frame = remote_frame(call("state.get"), Some(grant));
+        let envelope = subkey_signed(route_for(&caller, &device));
+        let other_root = SigningKey::from_bytes(&[0x99; 32]);
+        let cases = [
+            (
+                "certificate signed by another root",
+                summrise_protocol::sign_subkey(
+                    &other_root,
+                    1,
+                    &subkey_signing().verifying_key(),
+                    now_ms().max(0) as u64,
+                ),
+            ),
+            (
+                "certificate epoch is not the grant epoch",
+                subkey_certificate(2, now_ms().max(0) as u64),
+            ),
+            ("expired certificate", subkey_certificate(1, 0)),
+        ];
+        for (label, certificate) in cases {
+            let value = route_value_with_certificate(&envelope, &certificate);
+            assert_eq!(
+                admit_mesh_route_value(&frame, &device, &caller, &value, None),
+                Err(GrantRefusal::Route(RouteError::BadSignature)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_root_signed_route_with_a_stray_certificate_is_refused_at_the_target() {
+        let device = device_id();
+        let caller = caller_peer();
+        let grant = grant_for(&device, &["state.get"], now_ms() as u64 + 60_000);
+        let frame = remote_frame(call("state.get"), Some(grant));
+        // Root-signed, but a valid unrelated certificate rides beside it: present selects the
+        // chained key only, so the root signature fails under it - no root fallback.
+        let envelope = route_for(&caller, &device);
+        let certificate = subkey_certificate(1, now_ms().max(0) as u64);
+        let value = route_value_with_certificate(&envelope, &certificate);
+
+        assert_eq!(
+            admit_mesh_route_value(&frame, &device, &caller, &value, None),
+            Err(GrantRefusal::Route(RouteError::BadSignature))
+        );
+    }
+
+    #[test]
+    fn a_subkey_signed_route_without_its_certificate_is_a_bad_signature_at_the_target() {
+        let device = device_id();
+        let caller = caller_peer();
+        let grant = grant_for(&device, &["state.get"], now_ms() as u64 + 60_000);
+        let frame = remote_frame(call("state.get"), Some(grant));
+        let envelope = subkey_signed(route_for(&caller, &device));
+
+        assert_eq!(
+            admit_mesh_frame(&frame, &device, &caller, Some(&envelope), None),
+            Err(GrantRefusal::Route(RouteError::BadSignature)),
+            "no certificate: the root-only verify cannot believe a subkey signature"
+        );
+    }
+
+    #[test]
+    fn a_malformed_route_subkey_sibling_is_a_bad_signature_not_an_absence() {
+        let device = device_id();
+        let caller = caller_peer();
+        let grant = grant_for(&device, &["state.get"], now_ms() as u64 + 60_000);
+        let frame = remote_frame(call("state.get"), Some(grant));
+        let mut value =
+            serde_json::to_value(route_for(&caller, &device)).expect("the route serializes");
+        value["subkey"] = json!({ "epoch": "x" });
+
+        assert_eq!(
+            admit_mesh_route_value(&frame, &device, &caller, &value, None),
+            Err(GrantRefusal::Route(RouteError::BadSignature)),
+            "present-but-malformed is refused, never silently treated as the root path"
+        );
     }
 
     #[test]

@@ -39,8 +39,8 @@ use tower::ServiceExt as _;
 
 use crate::http::AppState;
 use crate::router::{
-    issue_route_for, route, GrantRefusal, ResolveDevice, ResolveScope, RouteDecision, RouteInput,
-    TargetGrantInput, PEER_ROUTE_TTL_MS,
+    issue_route_for_configured, route, GrantRefusal, ResolveDevice, ResolveScope, RouteDecision,
+    RouteInput, TargetGrantInput, PEER_ROUTE_TTL_MS,
 };
 use crate::workspace::{PrincipalId, Role as ConsoleRole};
 use crate::{auth, hex};
@@ -355,20 +355,59 @@ mod tests {
 
     /// A real console over a fresh data directory, with the entry listener on.
     pub(crate) fn console() -> (Console, TempDir) {
-        console_inner(None)
+        console_inner(None, false)
     }
 
     /// [`console`] with a mesh broker configured, for the route arm's candidate lookup.
     pub(crate) fn console_with_broker(broker: &str) -> (Console, TempDir) {
-        console_inner(Some(broker.to_owned()))
+        console_inner(Some(broker.to_owned()), false)
     }
 
-    fn console_inner(mesh_broker: Option<String>) -> (Console, TempDir) {
+    /// [`console_with_broker`] with an epoch subkey configured: the route arm mints with it.
+    pub(crate) fn console_with_subkey_and_broker(broker: &str) -> (Console, TempDir) {
+        console_inner(Some(broker.to_owned()), true)
+    }
+
+    /// The epoch subkey `console_with_subkey` configures: its private seed.
+    pub(crate) const SUBKEY_SEED: [u8; 32] = [0x45; 32];
+
+    fn console_inner(mesh_broker: Option<String>, with_subkey: bool) -> (Console, TempDir) {
         let dir = TempDir::new("entry");
         let token = dir.path().join("operator.token");
         let key = dir.path().join("grant.key");
         std::fs::write(&token, "11".repeat(32)).unwrap();
         std::fs::write(&key, "22".repeat(32)).unwrap();
+        // A new workspace opens at epoch 1, so the configured certificate names epoch 1: the
+        // console chain-checks it here, at load, exactly as a deployment would.
+        let subkey = if with_subkey {
+            let key_file = dir.path().join("subkey.key");
+            let certificate_file = dir.path().join("subkey.json");
+            std::fs::write(&key_file, "45".repeat(32)).unwrap();
+            let certificate = summrise_protocol::sign_subkey(
+                &ed25519_dalek::SigningKey::from_bytes(&[0x22; 32]),
+                1,
+                &ed25519_dalek::SigningKey::from_bytes(&SUBKEY_SEED).verifying_key(),
+                NOW,
+            );
+            std::fs::write(
+                &certificate_file,
+                serde_json::to_vec(&certificate).expect("the certificate is JSON"),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
+            Some(crate::SubkeyConfig {
+                key_file,
+                certificate_file,
+                min_epoch: 0,
+            })
+        } else {
+            None
+        };
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -379,7 +418,7 @@ mod tests {
         let config = Config {
             operator_token_file: token,
             grant_key_file: key,
-            subkey: None,
+            subkey,
             data: dir.path().to_path_buf(),
             bind: "127.0.0.1".parse().unwrap(),
             port: 0,

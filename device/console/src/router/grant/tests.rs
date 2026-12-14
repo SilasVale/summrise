@@ -10,8 +10,8 @@ use summrise_protocol::{ResolveRequest, ServiceName, ServiceRef, UriScheme};
 
 use super::route_tests::{device, id, panel, route_revoked, route_v1, scope, v1};
 use super::{
-    issue_route, issue_route_for, GrantInput, GrantRefusal, RouteDecision, TargetGrantInput,
-    PEER_ROUTE_TTL_MS,
+    issue_route, issue_route_for, issue_route_for_configured, GrantInput, GrantRefusal,
+    IssuedRoute, RouteDecision, TargetGrantInput, PEER_ROUTE_TTL_MS,
 };
 use crate::hex;
 
@@ -337,5 +337,140 @@ fn a_named_target_still_refuses_a_bad_lifetime_and_a_panel_service() {
             &signing(),
         ),
         Err(GrantRefusal::WrongDoor)
+    );
+}
+
+// ---- the configured epoch subkey (Step 3 Commit 2) -------------------------------------------
+
+use ed25519_dalek::SigningKey;
+use summrise_protocol::SubkeyCertificate;
+
+/// The epoch subkey a configured mint signs with, distinct from the root.
+fn subkey_signing() -> SigningKey {
+    SigningKey::from_bytes(&[0x61; 32])
+}
+
+/// The configured-subkey state the console loads: the key, its certificate and the floor.
+fn configured(key: SigningKey, certificate: SubkeyCertificate) -> crate::assertion::Subkey {
+    crate::assertion::Subkey {
+        key,
+        certificate,
+        min_epoch: 0,
+    }
+}
+
+/// One named-target input at `epoch`/`now_ms`, through the configured mint.
+fn issued_with(
+    epoch: u64,
+    now_ms: u64,
+    subkey: Option<&crate::assertion::Subkey>,
+) -> Result<IssuedRoute, GrantRefusal> {
+    let target = id(0xa1);
+    let (_, request) = resolved(&target);
+    let candidates = [candidate("10.0.0.2:51820")];
+    let caller = caller();
+    issue_route_for_configured(
+        TargetGrantInput {
+            target: &target,
+            service: service(&request),
+            workspace: WORKSPACE,
+            caller: &caller,
+            grant_epoch: epoch,
+            id: ROUTE_ID,
+            candidates: &candidates,
+            now_ms,
+            ttl_ms: PEER_ROUTE_TTL_MS,
+        },
+        &signing(),
+        subkey,
+    )
+}
+
+#[test]
+fn a_configured_subkey_signs_the_route_after_its_chain_verifies() {
+    let certificate =
+        summrise_protocol::sign_subkey(&signing(), 7, &subkey_signing().verifying_key(), NOW);
+    let subkey = configured(subkey_signing(), certificate.clone());
+
+    let issued = issued_with(7, NOW, Some(&subkey)).expect("the chain verifies for the epoch");
+    assert_eq!(issued.subkey, Some(certificate.clone()));
+    let signature =
+        Signature::from_bytes(&hex::decode_64(&issued.envelope.signature).expect("signature hex"));
+    subkey_signing()
+        .verifying_key()
+        .verify_strict(issued.envelope.canonical_message().as_bytes(), &signature)
+        .expect("the configured subkey signed the route");
+    assert!(
+        signing()
+            .verifying_key()
+            .verify_strict(issued.envelope.canonical_message().as_bytes(), &signature)
+            .is_err(),
+        "a subkey mint never carries the root's signature"
+    );
+}
+
+#[test]
+fn a_configured_subkey_that_does_not_chain_refuses_the_route_not_the_root_path() {
+    let other_root = SigningKey::from_bytes(&[0x62; 32]);
+    let other_key = SigningKey::from_bytes(&[0x63; 32]);
+    let cases: [(&str, SubkeyCertificate, SigningKey); 4] = [
+        (
+            "certificate signed by another root",
+            summrise_protocol::sign_subkey(&other_root, 7, &subkey_signing().verifying_key(), NOW),
+            subkey_signing(),
+        ),
+        (
+            "certificate epoch is not the route's epoch",
+            summrise_protocol::sign_subkey(&signing(), 8, &subkey_signing().verifying_key(), NOW),
+            subkey_signing(),
+        ),
+        (
+            "the certificate does not name the configured key",
+            summrise_protocol::sign_subkey(&signing(), 7, &subkey_signing().verifying_key(), NOW),
+            other_key,
+        ),
+        (
+            "expired certificate",
+            summrise_protocol::sign_subkey(
+                &signing(),
+                7,
+                &subkey_signing().verifying_key(),
+                NOW - 8 * 24 * 60 * 60 * 1000,
+            ),
+            subkey_signing(),
+        ),
+    ];
+    for (label, certificate, key) in cases {
+        let subkey = configured(key, certificate);
+        assert_eq!(
+            issued_with(7, NOW, Some(&subkey)).map(|issued| issued.envelope),
+            Err(GrantRefusal::SubkeyInvalid),
+            "{label}: no root-signed fallback"
+        );
+    }
+}
+
+#[test]
+fn no_configured_subkey_is_the_exact_root_signed_grant() {
+    let configured = issued_with(7, NOW, None).expect("the root path always issues");
+    let root = issue_route_for(
+        TargetGrantInput {
+            target: &id(0xa1),
+            service: service(&resolved(&id(0xa1)).1),
+            workspace: WORKSPACE,
+            caller: &caller(),
+            grant_epoch: 7,
+            id: ROUTE_ID,
+            candidates: &[candidate("10.0.0.2:51820")],
+            now_ms: NOW,
+            ttl_ms: PEER_ROUTE_TTL_MS,
+        },
+        &signing(),
+    )
+    .expect("the root path issues");
+    assert_eq!(configured.subkey, None);
+    assert_eq!(
+        configured.envelope, root,
+        "no subkey configured is the exact old call, signature included"
     );
 }

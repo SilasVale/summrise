@@ -110,7 +110,7 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
                 link,
                 crate::revocations::shared(&config.data),
             )),
-            key: root_key,
+            subkey,
         }),
         data: config.data.clone(),
         replay: crate::principal::ReplayLog::new(),

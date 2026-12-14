@@ -453,7 +453,8 @@ impl Dialer {
         call: &str,
     ) -> Result<Dialed, DialError> {
         let authority = grant.map(CallAuthority::Grant);
-        self.dial_with(route, key, mcp, authority, call, true).await
+        self.dial_with(route, key, None, mcp, authority, call, true)
+            .await
     }
 
     /// Dial with the portable principal credential a browser entry forwards.
@@ -472,6 +473,7 @@ impl Dialer {
         self.dial_with(
             route,
             key,
+            None,
             mcp,
             Some(CallAuthority::Principal(Box::new(principal))),
             call,
@@ -490,6 +492,7 @@ impl Dialer {
         &mut self,
         route: &RouteGrantEnvelope,
         key: &VerifyingKey,
+        certificate: Option<&summrise_protocol::SubkeyCertificate>,
         mcp: Value,
         principal: summrise_protocol::PrincipalCredential,
         call: &str,
@@ -497,6 +500,7 @@ impl Dialer {
         self.dial_with(
             route,
             key,
+            certificate,
             mcp,
             Some(CallAuthority::Principal(Box::new(principal))),
             call,
@@ -513,6 +517,7 @@ impl Dialer {
         &mut self,
         route: &RouteGrantEnvelope,
         key: &VerifyingKey,
+        certificate: Option<&summrise_protocol::SubkeyCertificate>,
         mcp: Value,
         authority: Option<CallAuthority>,
         call: &str,
@@ -607,7 +612,16 @@ impl Dialer {
             let (member, value) = authority.member()?;
             payload.insert(member.to_owned(), value);
         }
-        let route = serde_json::to_value(route).map_err(|_| DialError::UnexpectedAnswer)?;
+        let mut route = serde_json::to_value(route).map_err(|_| DialError::UnexpectedAnswer)?;
+        // The certificate that chained this route's signer rides as a sibling member of the
+        // route value, beside `route_grant` and `signature` - the one re-serialization point
+        // for the wire. Absent, the payload is byte-identical to the root path; the envelope's
+        // own readers ignore the unknown member either way.
+        if let Some(certificate) = certificate {
+            if let Some(member) = route.as_object_mut() {
+                member.insert("subkey".to_owned(), certificate.to_value());
+            }
+        }
         payload.insert("route".to_owned(), route);
         let request = Frame {
             kind: Kind::Req,

@@ -19,6 +19,7 @@ pub use flags::{enabled, route_grant_on, PEER_ROUTE_TTL_MS, ROUTER_FLAG, ROUTE_G
 #[cfg(test)]
 use flags::{route_grant_enabled, router_enabled};
 pub use grant::{issue_route, issue_route_for, GrantInput, GrantRefusal, TargetGrantInput};
+pub(crate) use grant::{issue_route_for_configured, IssuedRoute};
 pub use resolve::{resolve, ResolveDevice, ResolveRefusal, ResolveScope};
 pub use route::{route, RouteDecision, RouteInput};
 
