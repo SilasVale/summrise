@@ -10,7 +10,7 @@ async fn a_socket_that_never_accepts_a_frame_is_a_send_timeout() {
         .request(
             &device_id(),
             json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            &RequestAuth::Grant(&grant()),
+            &RequestAuth::Grant(&grant(), None),
             "test-trace",
         )
         .await;
@@ -46,7 +46,7 @@ async fn a_device_that_accepts_and_never_answers_is_a_reply_timeout() {
         .request(
             &device_id(),
             json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            &RequestAuth::Grant(&grant()),
+            &RequestAuth::Grant(&grant(), None),
             "test-trace",
         )
         .await;
@@ -96,7 +96,7 @@ async fn a_run_waits_past_the_general_reply_bound() {
         .request(
             &device_id(),
             json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            &RequestAuth::Grant(&grant()),
+            &RequestAuth::Grant(&grant(), None),
             "test-trace",
         )
         .await;
@@ -107,7 +107,7 @@ async fn a_run_waits_past_the_general_reply_bound() {
         .request_within_acknowledged(
             &device_id(),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call" }),
-            &RequestAuth::Grant(&grant()),
+            &RequestAuth::Grant(&grant(), None),
             "test-trace",
             Duration::from_millis(500),
         )
@@ -135,7 +135,7 @@ async fn the_in_flight_cap_refuses_rather_than_grows() {
                 .request(
                     &device_id(),
                     json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-                    &RequestAuth::Grant(&grant()),
+                    &RequestAuth::Grant(&grant(), None),
                     "test-trace",
                 )
                 .await
@@ -160,7 +160,7 @@ async fn the_in_flight_cap_refuses_rather_than_grows() {
         .request(
             &device_id(),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
-            &RequestAuth::Grant(&grant()),
+            &RequestAuth::Grant(&grant(), None),
             "test-trace",
         )
         .await;

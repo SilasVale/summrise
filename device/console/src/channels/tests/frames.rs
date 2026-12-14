@@ -187,7 +187,7 @@ async fn a_request_carries_the_callers_trace_on_the_wire() {
                 .request(
                     &device_id(),
                     json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call" }),
-                    &RequestAuth::Grant(&grant()),
+                    &RequestAuth::Grant(&grant(), None),
                     "console-abc-7",
                 )
                 .await;
@@ -198,6 +198,42 @@ async fn a_request_carries_the_callers_trace_on_the_wire() {
         .expect("the frame is JSON");
     assert_eq!(written["trace"], json!("console-abc-7"), "{written}");
     assert_eq!(written["mcp"]["method"], json!("tools/call"), "{written}");
+}
+
+/// The certificate a subkey-signed grant verified under rides beside the grant on the frame; the
+/// root path attaches no member, so the frame is byte-identical to today's wire.
+#[test]
+fn a_subkey_signed_grant_carries_its_certificate_on_the_frame() {
+    let certificate = summrise_protocol::sign_subkey(
+        &ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]),
+        2,
+        &ed25519_dalek::SigningKey::from_bytes(&[0x43; 32]).verifying_key(),
+        1_000,
+    );
+    let grant = grant();
+
+    let mut subkey_frame = summrise_protocol::Frame::call(1, json!({}));
+    RequestAuth::Grant(&grant, Some(&certificate)).attach(&mut subkey_frame);
+    assert_eq!(subkey_frame.subkey, Some(certificate.clone()));
+    assert_eq!(
+        subkey_frame
+            .grant
+            .as_ref()
+            .map(|envelope| &envelope.grant.tools),
+        Some(&grant.grant.tools),
+        "the grant travels unchanged beside its certificate"
+    );
+
+    let mut root_frame = summrise_protocol::Frame::call(1, json!({}));
+    RequestAuth::Grant(&grant, None).attach(&mut root_frame);
+    assert_eq!(root_frame.subkey, None, "the root path carries no member");
+    assert!(
+        serde_json::to_value(&root_frame)
+            .expect("the frame serializes")
+            .get("subkey")
+            .is_none(),
+        "an absent certificate is an absent member, not a null one"
+    );
 }
 
 /// A call this console proxied is already a row from its own audit; the device's half of the

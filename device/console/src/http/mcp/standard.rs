@@ -85,28 +85,38 @@ pub(crate) async fn standard_mcp(
     // pre-authentication refusal, so it goes to the denial log, never to the audit. Only a token
     // gives the forwarded lines a token id; a grant has no permanent record to name.
     enum BearerAuth {
-        Grant(GrantEnvelope),
+        /// The grant, and the certificate the device must chain-check beside it when the
+        /// deployment's subkey signed it (`None` is the root path and no sibling).
+        Grant(GrantEnvelope, Option<summrise_protocol::SubkeyCertificate>),
         Token(crate::channels::TokenScope),
         Principal(summrise_protocol::PrincipalCredential),
     }
     let (bearer_auth, token_id) = match bearer {
         crate::mcp::BearerKind::Principal(credential) => (BearerAuth::Principal(*credential), None),
         crate::mcp::BearerKind::Grant(grant) => {
-            if let Err(error) = verify_presented(&app, &device_id, &grant) {
-                let detail = error.code;
-                return app
-                    .refuse_attributed(
-                        &headers,
-                        "/mcp/:id",
-                        peer,
-                        audit_id.as_deref(),
-                        error,
-                        detail,
-                    )
-                    .await
-                    .into_response();
-            }
-            (BearerAuth::Grant(grant), None)
+            let authority = match verify_presented(&app, &device_id, &grant) {
+                Ok(authority) => authority,
+                Err(error) => {
+                    let detail = error.code;
+                    return app
+                        .refuse_attributed(
+                            &headers,
+                            "/mcp/:id",
+                            peer,
+                            audit_id.as_deref(),
+                            error,
+                            detail,
+                        )
+                        .await
+                        .into_response();
+                }
+            };
+            // The verified grant travels with the certificate of the key that signed it, so the
+            // device chain-checks the same authority this console did; the root path carries none.
+            (
+                BearerAuth::Grant(grant, carried_certificate(&app, authority)),
+                None,
+            )
         }
         crate::mcp::BearerKind::Token(token) => {
             // The credential is looked up before the registry, and the door it opens is decided
@@ -236,7 +246,7 @@ pub(crate) async fn standard_mcp(
         }
     };
     let auth = match &bearer_auth {
-        BearerAuth::Grant(grant) => RequestAuth::Grant(grant),
+        BearerAuth::Grant(grant, subkey) => RequestAuth::Grant(grant, subkey.as_ref()),
         BearerAuth::Token(scope) => RequestAuth::Token(scope),
         BearerAuth::Principal(credential) => RequestAuth::Principal(credential),
     };
@@ -249,7 +259,7 @@ pub(crate) async fn standard_mcp(
     // A presented grant is a bearer for one device: resolve its own device against the principal
     // before the envelope is trusted. This runs after the registry's "no such machine" answer so a
     // removed device still gets its unchanged 404, and a foreign one gets only the wire code.
-    if let BearerAuth::Grant(_) = &bearer_auth {
+    if let BearerAuth::Grant(..) = &bearer_auth {
         let grant_denied = {
             let devices = lock(&app.devices);
             crate::mcp::grant_from_headers_for(&devices, &headers, &app.principal().workspace).err()

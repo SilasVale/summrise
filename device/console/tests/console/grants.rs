@@ -1,8 +1,9 @@
 //! device grants: signing, expiry and refusals.
 
 use crate::common::{
-    decode_signature, pinned_device, post_json, post_json_bearer, register_fixture_device, send,
-    signing_key, Fixture, TestServer, GRANT_SEED, START_MS,
+    answer_tool, connected_device, decode_signature, frame_tool, next_json, pinned_device,
+    post_json, post_json_bearer, post_standard, register_fixture_device, send, signing_key,
+    Fixture, TestServer, GRANT_SEED, START_MS, SUBKEY_SEED,
 };
 use axum::http::StatusCode;
 use ed25519_dalek::SigningKey;
@@ -313,4 +314,152 @@ async fn a_grant_shorter_than_a_minute_is_400_and_a_minute_is_fine() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["grant"]["expires_at_ms"], json!(START_MS + 60_000));
+}
+
+// -------------------------------------------------------------------------------------------
+// C5b M1 Step 2: the configured epoch subkey (mint, and the certificate the wire carries).
+// -------------------------------------------------------------------------------------------
+
+/// A deployment with the subkey configured signs epoch-bearing grants with it and returns the
+/// root-signed certificate beside the envelope; legacy epoch-0 grants stay root-signed with no
+/// certificate, exactly the old wire.
+#[tokio::test]
+async fn a_grant_minted_with_a_configured_subkey_carries_its_certificate() {
+    let fixture = Fixture::with_subkey("grant-subkey-mint");
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, _device) = pinned_device(&fixture, &server, &signing_key(0x78)).await;
+    let session = fixture.authenticate().await;
+
+    let body = fixture.create_grant(&session, &device_id, 60).await;
+    let epoch = body["grant"]["grant_epoch"]
+        .as_u64()
+        .expect("a pinned device gets the workspace epoch");
+    assert!(epoch > 0, "the epoch-bearing form, not the legacy one");
+    let certificate = summrise_protocol::SubkeyCertificate::from_value(
+        body.get("subkey")
+            .expect("the certificate rides beside the envelope"),
+    )
+    .expect("the sibling is a certificate");
+    assert_eq!(
+        certificate.epoch, epoch,
+        "the certificate names the grant's own epoch"
+    );
+    let subkey = certificate
+        .verify_chain(
+            &SigningKey::from_bytes(&GRANT_SEED).verifying_key(),
+            0,
+            epoch,
+            START_MS,
+        )
+        .expect("the chain verifies against the console's root");
+    assert_eq!(
+        subkey,
+        SigningKey::from_bytes(&SUBKEY_SEED).verifying_key(),
+        "the certificate names the configured subkey"
+    );
+
+    // The signature is the subkey's, not the root's: the certificate is the only way to read it.
+    let canonical = summrise_console::canonical_message(&summrise_console::Grant {
+        device_id,
+        tools: vec!["files.read".to_owned()],
+        expires_at_ms: START_MS + 60_000,
+        allow_destructive: false,
+        nonce: body["grant"]["nonce"]
+            .as_str()
+            .expect("the grant carries a nonce")
+            .to_owned(),
+        grant_epoch: epoch,
+    });
+    let signature = decode_signature(body["signature"].as_str().expect("a hex signature"));
+    subkey
+        .verify_strict(canonical.as_bytes(), &signature)
+        .expect("the subkey signed the epoch grant");
+    SigningKey::from_bytes(&GRANT_SEED)
+        .verifying_key()
+        .verify_strict(canonical.as_bytes(), &signature)
+        .expect_err("the root did not sign this one");
+
+    // A device that never advertised the pin still gets the legacy five-line grant, root-signed,
+    // with no certificate beside it: the subkey never touches epoch 0.
+    let (legacy_id, _token, _legacy_device) =
+        connected_device(&fixture, &server, &signing_key(0x79)).await;
+    let legacy = fixture.create_grant(&session, &legacy_id, 60).await;
+    assert!(
+        legacy["grant"].get("grant_epoch").is_none(),
+        "the legacy five-line grant carries no epoch member: {legacy}"
+    );
+    assert!(
+        legacy.get("subkey").is_none(),
+        "the legacy grant is root-signed and carries no certificate: {legacy}"
+    );
+    let legacy_canonical = summrise_console::canonical_message(&summrise_console::Grant {
+        device_id: legacy_id,
+        tools: vec!["files.read".to_owned()],
+        expires_at_ms: START_MS + 60_000,
+        allow_destructive: false,
+        nonce: legacy["grant"]["nonce"]
+            .as_str()
+            .expect("the legacy grant carries a nonce")
+            .to_owned(),
+        grant_epoch: 0,
+    });
+    SigningKey::from_bytes(&GRANT_SEED)
+        .verifying_key()
+        .verify_strict(
+            legacy_canonical.as_bytes(),
+            &decode_signature(legacy["signature"].as_str().expect("a hex signature")),
+        )
+        .expect("a 2.0.47 device still verifies the legacy grant under the root");
+}
+
+/// The certificate the mint returned is also what the console puts on the forwarded frame: the
+/// device chain-checks the same authority the console verified, and the grant travels unchanged.
+#[tokio::test]
+async fn a_subkey_signed_grant_is_forwarded_with_its_certificate() {
+    let fixture = Fixture::with_subkey("grant-subkey-forward");
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, mut device) =
+        pinned_device(&fixture, &server, &signing_key(0x7a)).await;
+    let session = fixture.authenticate().await;
+    let grant = fixture.create_grant(&session, &device_id, 60).await;
+    let certificate = summrise_protocol::SubkeyCertificate::from_value(
+        grant
+            .get("subkey")
+            .expect("the mint returned the certificate"),
+    )
+    .expect("the sibling is a certificate");
+
+    let app = fixture.app();
+    let target = device_id.clone();
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 41,
+        "method": "tools/call",
+        "params": { "name": "files.read", "arguments": {} },
+    });
+    let response =
+        tokio::spawn(async move { send(app, post_standard(&target, &grant, call)).await });
+
+    // A channel open also delivers the console's signed control fact; only the call frame is the
+    // grant's carriage.
+    let forwarded = loop {
+        let frame = next_json(&mut device).await;
+        if frame.get("mcp").is_some() {
+            break frame;
+        }
+    };
+    assert_eq!(frame_tool(&forwarded), Some("files.read"), "{forwarded}");
+    assert_eq!(
+        forwarded["subkey"],
+        serde_json::to_value(&certificate).expect("the certificate serializes"),
+        "the device receives the certificate of the key that signed the grant: {forwarded}"
+    );
+    assert!(
+        forwarded["grant"].get("grant").is_some(),
+        "the signed envelope travels unchanged: {forwarded}"
+    );
+    answer_tool(&mut device, &forwarded, json!("read")).await;
+
+    let (status, body) = response.await.expect("the request task joins");
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
