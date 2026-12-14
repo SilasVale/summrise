@@ -6,15 +6,30 @@
 # second, TLS listener (`--entry-*` flags). The console leg of `smoke-local.sh` (`--setup`,
 # `/health`, `GET /` from `summrise-console`) is replaced by the entry door's own answers: the
 # embedded React page at `GET /`, `GET /health` with `"entry": true`, the signed identity
-# document at `GET /entry/identity`, the signed-out `GET /session` shape, the 421 host gate, and
-# the refusal to serve loopback routes. When the console binary retires (C5d/C5e), deleting its
-# legs from `smoke-local.sh` loses none of this proof. It touches no product code.
+# document at `GET /entry/identity`, the signed-out `GET /session` shape, the unauthenticated
+# `/entry/mcp` refusal pinned for this fixture configuration (see the boundary below), the 421
+# host gate, and the refusal to serve loopback routes. When the console binary retires
+# (C5d/C5e), deleting its legs from `smoke-local.sh` loses none of this proof. It touches no
+# product code.
 #
 # Boundary, stated precisely: the full browser assertion exchange (`POST /entry/mcp` with a
 # portable principal assertion) needs a control plane and a mesh link, which a one-process smoke
 # must not invent. This door is configured without `--entry-control-plane`, so it serves the page
-# and the signed identity document and answers `/session` signed-out. If the entry door does not
-# come up, or a fixture is missing, this script FAILs by name — it never skips the entry leg.
+# and the signed identity document and answers `/session` signed-out. The unauthenticated
+# `/entry/mcp` shape pinned below is for THIS configuration only, and it is a statement about the
+# door's arming, not about MCP: the browser call door (`browser/door.rs::from_config`) is built
+# only when a pinned console grant key exists AND a mesh broker is configured, and neither fact
+# holds here (the smoke build carries the placeholder grant key, and no broker flag is passed —
+# either missing fact alone leaves the door unmounted). `/entry/mcp` is therefore not a mounted
+# route and has no row in the route matrix, so the door's fallback demultiplexer classifies it
+# `Unknown` and answers the closed 404 `{"error":"entry_route_unknown","status":404}` (POST and
+# GET alike). An armed door — a real grant key at build time plus a mesh link — mounts
+# `POST /entry/mcp` instead and refuses the same unauthenticated call with 401
+# `{"error":"unauthorized"}` from the browser call handler; a valid assertion exchange would
+# answer 200 with a JSON-RPC result. The pin below FAILs on either of those shapes by design: it
+# proves this fixture door routes nothing at `/entry/mcp`, and it must be re-pinned, not widened,
+# if the smoke ever arms the browser door. If the entry door does not come up, or a fixture is
+# missing, this script FAILs by name — it never skips the entry leg.
 #
 # Usage:
 #   bash scripts/smoke-entry-door.sh
@@ -749,6 +764,50 @@ then
     fail "entry /session did not answer the signed-out entry shape"
 fi
 pass "entry GET /session reports the signed-out entry shape"
+
+# The unauthenticated `/entry/mcp` refusal, pinned for THIS fixture configuration only (see the
+# header): no `--entry-control-plane`, no mesh broker and a placeholder-key build leave the
+# browser call door unmounted, `/entry/mcp` has no matrix row, and the fallback demultiplexer
+# answers the closed 404 below. The probe is the loopback leg's own `initialize` body with the
+# MCP headers but deliberately NO credential (no `Authorization`, no principal header). This pin
+# FAILs if the door instead routes the call — a mounted browser handler would refuse 401
+# `unauthorized` unauthenticated, and a routed assertion exchange would answer 200 with a
+# JSON-RPC `result` — because both the status and the body fields below would differ.
+entry_request entry-mcp-unauthenticated POST "$ENTRY_BASE/entry/mcp" "$INIT_REQUEST" "${MCP_HEADERS[@]}"
+assert_status 404 "entry POST /entry/mcp unauthenticated"
+if ! ENTRY_MCP_REFUSAL="$(python3 - "$LAST_BODY" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(document, dict):
+    raise SystemExit(f"the refusal is not a JSON object: {document!r}")
+if document.get("error") != "entry_route_unknown":
+    raise SystemExit(f"the refusal carries another error code: {document}")
+if document.get("status") != 404 or not isinstance(document.get("status"), int):
+    raise SystemExit(f"the refusal does not carry its integer status: {document}")
+for field in ("route", "result"):
+    if field in document:
+        raise SystemExit(f"the refusal carries a routed {field!r} field: {document}")
+print(f"error {document['error']}, status {document['status']}")
+PY
+)"; then
+    fail "entry POST /entry/mcp did not answer the closed entry_route_unknown refusal"
+fi
+pass "entry POST /entry/mcp carries the closed entry_route_unknown refusal ($ENTRY_MCP_REFUSAL)"
+if ! grep -qi '^content-type:[[:space:]]*application/json' "$LAST_HDR" \
+    || ! grep -qi '^cache-control:[[:space:]]*no-store' "$LAST_HDR"; then
+    fail "entry POST /entry/mcp refusal does not carry content-type application/json with cache-control no-store"
+fi
+pass "entry POST /entry/mcp refusal is application/json with cache-control no-store"
+
+# The mounted browser route is POST-only, and unmounted it shares the fallback's `Unknown`
+# classification, so GET is refused with the same closed 404 — never a JSON-RPC answer.
+entry_request entry-mcp-get GET "$ENTRY_BASE/entry/mcp" ""
+if [ "$LAST_STATUS" != "404" ] || ! grep -qF '"error":"entry_route_unknown"' "$LAST_BODY"; then
+    fail "entry GET /entry/mcp: expected HTTP 404 entry_route_unknown, got HTTP ${LAST_STATUS:-<none>}"
+fi
+pass "entry GET /entry/mcp -> HTTP 404 (entry_route_unknown)"
 
 # The host gate: a foreign Host never reaches a handler (the DNS-rebinding guard). `--resolve`
 # still connects to loopback; only the claimed name is foreign.
