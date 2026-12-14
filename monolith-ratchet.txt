@@ -41,7 +41,7 @@
 device/console-logic/src/lib.rs 8630
 device/device/src/http.rs 4860
 device/device/src/capabilities/terminal.rs 200 minus-test-mods
-device/plugin-host/src/host.rs 2580
+device/plugin-host/src/host.rs 56
 device/console/src/ops/frames.rs 1930
 device/device/src/capabilities/runs.rs 1870
 device/device/src/main.rs 1600
