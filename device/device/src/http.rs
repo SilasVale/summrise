@@ -63,6 +63,7 @@ mod panel_facts;
 mod panel_files;
 mod panel_reads;
 mod panel_run;
+mod panel_session;
 mod panel_terminal;
 mod panel_txn;
 mod reads;
@@ -91,6 +92,7 @@ use panel_call_error::PanelCallError;
 use panel_facts::panel_facts;
 use panel_reads::{panel_ops_api, panel_workspace_api};
 use panel_run::{panel_run, panel_session_end, panel_txns};
+use panel_session::{panel_session_known, work_session_id, PANEL_TXN_ABORT_REASON};
 pub use serve::serve;
 use status_wire::{
     error_response, sentence_response, unauthorized, AuthorizeRequest, DecisionDto, DegradedHealth,
@@ -591,45 +593,6 @@ impl Drop for PanelCall<'_> {
         }
     }
 }
-
-fn work_session_id(id: &str) -> Option<WorkSessionId> {
-    id.starts_with("work-").then(|| WorkSessionId::new(id))
-}
-
-fn panel_session_known(app: &AppState, session: &str) -> bool {
-    if let Some(work) = work_session_id(session) {
-        if app.txns.working_on_work(&work).is_some() {
-            return true;
-        }
-        return read_audit_tail(&app.data.join("events.jsonl"), panel::TIMELINE_LINES)
-            .ok()
-            .map(|tail| {
-                let txns = txn_facts(app, Some(&tail.lines), now_ms().max(0) as u64);
-                txns.iter()
-                    .any(|txn| txn.work_session.as_deref() == Some(session))
-            })
-            .unwrap_or(false);
-    }
-    app.terminal
-        .list()
-        .iter()
-        .any(|entry| entry.id.as_str() == session)
-        || app
-            .txns
-            .working()
-            .iter()
-            .any(|txn| txn.session().is_some_and(|entry| entry.as_str() == session))
-        || read_audit_tail(&app.data.join("events.jsonl"), panel::TIMELINE_LINES)
-            .ok()
-            .map(|tail| {
-                let txns = txn_facts(app, Some(&tail.lines), now_ms().max(0) as u64);
-                txns.iter()
-                    .any(|txn| txn.session.as_deref() == Some(session))
-            })
-            .unwrap_or(false)
-}
-
-const PANEL_TXN_ABORT_REASON: &str = "ended from the device panel";
 
 async fn current_state(State(app): State<AppState>, headers: HeaderMap) -> Response {
     if !app.authorized(&headers) {
