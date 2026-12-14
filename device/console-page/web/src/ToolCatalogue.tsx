@@ -135,7 +135,7 @@ export function ToolCatalogue({
           )}
           {groups.length === 0 ? (
             <section className="empty-state">
-              <p>No tool matches "{query}".</p>
+              <p>No tool matches “{query}”.</p>
               <button type="button" onClick={() => setQuery("")}>
                 Clear the search
               </button>

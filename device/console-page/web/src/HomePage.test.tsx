@@ -872,7 +872,7 @@ describe("Home — the fleet's Tokens door", () => {
   it("opens the Connect sheet's Tokens section from the fleet header", async () => {
     const { onTokens } = drawFleet({ devices: [workshop] });
 
-    const door = screen.getByRole("button", { name: "Tokens" });
+    const door = screen.getByRole("button", { name: "Manage tokens" });
     // The accent belongs to Add a machine; the credential is the secondary control beside it.
     expect(door).not.toHaveClass("primary");
     fireEvent.click(door);
@@ -883,7 +883,7 @@ describe("Home — the fleet's Tokens door", () => {
     drawFleet();
 
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Tokens" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Manage tokens" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
   });
 
@@ -898,7 +898,7 @@ describe("Home — the fleet's Tokens door", () => {
     expect(
       within(panel).getByRole("heading", { name: "Enrollment command" })
     ).toBeInTheDocument();
-    fireEvent.click(within(panel).getByRole("button", { name: "Tokens" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Manage tokens" }));
     expect(onTokens).toHaveBeenCalledTimes(1);
   });
 });
@@ -936,7 +936,7 @@ describe("Home — the fleet's read", () => {
       screen.getByRole("heading", { name: "Install the Summrise app on a Windows machine" })
     ).toBeInTheDocument();
     // The credential door is not the setup action; it stays too.
-    expect(screen.getByRole("button", { name: "Tokens" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Manage tokens" })).toBeInTheDocument();
   });
 
   it("names a failed read with its reason and offers a retry", async () => {

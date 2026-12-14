@@ -642,7 +642,7 @@ describe("A3 global navigation", () => {
     fireEvent.change(pageName, { target: { value: "page draft" } });
     fireEvent.change(pageExpiry, { target: { value: String(30 * 86400) } });
     openAccount();
-    fireEvent.click(within(screen.getByLabelText("Account menu").closest("details")!).getByRole("button", { name: "Tokens" }));
+    fireEvent.click(within(screen.getByLabelText("Account menu").closest("details")!).getByRole("button", { name: "Manage tokens" }));
     const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
     const sheetRecordDoor = await within(dialog).findByRole("button", { name: /laptop-dsh/ });
     fireEvent.click(sheetRecordDoor);
@@ -1482,7 +1482,7 @@ describe("App", () => {
     // Activity is the audit: every caller is drawn by default, and the hub's console-reads fold is
     // not offered here — its Clients only control is the way to narrow, and only when chosen.
     await waitFor(() => expect(document.querySelectorAll(".timeline-row")).toHaveLength(6));
-    expect(screen.queryByRole("button", { name: /^Console reads ·/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Show console reads ·/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Clients only" })).toHaveAttribute(
       "aria-pressed",
       "false"
@@ -3037,7 +3037,7 @@ describe("App", () => {
     openAccount();
     // The fleet header carries its own Tokens door now, so the account menu's is named by its menu.
     const accountMenu = screen.getByLabelText("Account menu").closest("details") as HTMLElement;
-    fireEvent.click(within(accountMenu).getByRole("button", { name: "Tokens" }));
+    fireEvent.click(within(accountMenu).getByRole("button", { name: "Manage tokens" }));
 
     const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
     // The account menu opens the fleet scope: no machine is chosen, so the form can mint only a

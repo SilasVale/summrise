@@ -30,14 +30,14 @@ describe("AccountMenu dismissal", () => {
 
   it("closes with Escape and returns focus to its summary", () => {
     const { details, summary } = draw();
-    const tokens = within(details).getByRole("button", { name: "Tokens" });
+    const tokens = within(details).getByRole("button", { name: "Manage tokens" });
     tokens.focus();
     fireEvent.keyDown(tokens, { key: "Escape" });
     expect(details.open).toBe(false);
     expect(summary).toHaveFocus();
   });
 
-  it.each(["Connect a client", "Tokens", "Sign out"])("closes after choosing %s", (name) => {
+  it.each(["Connect a client", "Manage tokens", "Sign out"])("closes after choosing %s", (name) => {
     const { details } = draw();
     fireEvent.click(within(details).getByRole("button", { name }));
     expect(details.open).toBe(false);

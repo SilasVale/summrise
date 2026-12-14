@@ -1131,7 +1131,7 @@ export function ActivityTimeline(props: {
             title="Add the console's own reads to this list; they are not an AI client's calls"
             onClick={props.consoleReads.onToggle}
           >
-            Console reads · {props.consoleReads.count}
+            Show console reads · {props.consoleReads.count}
           </button>
         </div>
       )}
@@ -1148,7 +1148,7 @@ export function ActivityTimeline(props: {
             title="Add the lines whose caller was never recorded; they are neither the AI's calls nor the console's reads"
             onClick={props.unattributed.onToggle}
           >
-            Unattributed · {props.unattributed.count}
+            No caller recorded · {props.unattributed.count}
           </button>
         </div>
       )}

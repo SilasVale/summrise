@@ -41,7 +41,7 @@ export function TxnAbort({ txnId, enabled, fetchFn = fetch, getToken = deviceLoc
   const post = async (confirm: boolean): Promise<Response | null> => {
     const token = getToken();
     if (token === null || token === "") {
-      setError("The device-local panel token is not available yet; reload the page to mint one.");
+      setError("The panel token is not available yet; reload the page to create one.");
       setStage("refused");
       return null;
     }

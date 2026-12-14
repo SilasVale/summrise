@@ -262,7 +262,7 @@ describe("ConnectSheet keyboard tabs", () => {
     expect(selected.tabIndex).toBe(0);
     expect(start.tabIndex).toBe(-1);
     expect(screen.getByRole("tabpanel", { name: to })).toBeInTheDocument();
-    if (to === "Clients and tokens") await screen.findByText(/none has been minted yet/);
+    if (to === "Clients and tokens") await screen.findByText(/none has been created yet/);
   });
 
   it("moves through client tabs with arrows, Home and End and labels the configuration", () => {
@@ -334,7 +334,7 @@ describe("ConnectSheet", () => {
     expect(
       screen.getByText(`http://localhost:3000/mcp/${WORKSHOP.id}`)
     ).toBeInTheDocument();
-    expect(screen.getByText(/A bearer token is the credential/)).toBeInTheDocument();
+    expect(screen.getByText(/A token is the credential/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     const config = screen.getByText(/deepseek-ai\/dsh-mcp-client/);
@@ -516,7 +516,7 @@ describe("ConnectSheet", () => {
     const dialog = await screen.findByRole("dialog", { name: 'Rotate "laptop"?' });
     expect(within(dialog).getByText(/stops working/)).toBeInTheDocument();
     expect(within(dialog).getByText(/shown once/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/its fixed machine scope/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/keeps this token's name, machine scope/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Rotate token" }));
 
     await waitFor(() => expect(mocks.rotateToken).toHaveBeenCalledWith("tok-1"));
@@ -962,7 +962,7 @@ describe("ConnectSheet's one credential list", () => {
     expect(row).toHaveTextContent("attic");
     expect(row).not.toHaveTextContent("this machine");
     // The registry is not empty, so the "none has been minted" sentence would be a lie.
-    expect(screen.queryByText(/none has been minted yet/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/none has been created yet/)).not.toBeInTheDocument();
   });
 
   it("lists every registry token when no machine is selected", async () => {
@@ -981,7 +981,7 @@ describe("ConnectSheet's one credential list", () => {
     expect(await screen.findByRole("row", { name: /workshop-token/ })).toBeInTheDocument();
     expect(screen.getByRole("row", { name: /attic-token/ })).toBeInTheDocument();
     expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(3);
-    expect(screen.queryByText(/none has been minted yet/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/none has been created yet/)).not.toBeInTheDocument();
   });
 
   it("mints against all machines with the fleet payload and shows the new row with that scope", async () => {
@@ -1040,7 +1040,7 @@ describe("ConnectSheet's one credential list", () => {
   it("says what a token is for only when the registry truly has none, and keeps the mint form visible", async () => {
     draw({ initialSection: "tokens" });
 
-    expect(await screen.findByText(/none has been minted yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/none has been created yet/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Create a token" })).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });

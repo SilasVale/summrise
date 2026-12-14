@@ -538,7 +538,7 @@ function MachineWorkCard({ device, selected, onOpen, onFacts }: {
         <button type="button" className="primary" aria-label={`Open ${label}`} aria-pressed={selected} onClick={onOpen}>
           Open workspace <span aria-hidden="true">→</span>
         </button>
-        <button type="button" className="link" onClick={onFacts}>Machine details</button>
+        <button type="button" className="link" onClick={onFacts}>View machine details</button>
       </footer>
     </article>
   );
@@ -785,7 +785,7 @@ function FleetHome(props: HomePageProps) {
         kicker="Workspace"
         description={machinesView ? "Find a machine and open its workspace, or manage its enrollment." : "Your machines, current work and the next thing to do."}
         actions={<>
-          <button type="button" onClick={props.onTokens}>Tokens</button>
+          <button type="button" onClick={props.onTokens}>Manage tokens</button>
           <button type="button" className="primary" disabled={props.busy} onClick={props.onAddMachine}>Add a machine</button>
         </>} />
 
@@ -1037,7 +1037,7 @@ function FleetHome(props: HomePageProps) {
               Copy command
             </button>
             <button type="button" onClick={props.onTokens}>
-              Tokens
+              Manage tokens
             </button>
             <button type="button" onClick={props.onDismissCode}>
               Dismiss

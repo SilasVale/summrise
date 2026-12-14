@@ -64,6 +64,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "a7b2d364d21270a272d38a542de8f00a1fec199b13b9a3ea53261ddf5574bf43",
     why: "copy-clarity batch 2: the empty states name an action, and the device shell passes Add a machine through",
   },
+  {
+    sha: "477f8ca4dd1695064b155d91f59f915dcd0dc60424c13a3b48c647817cb105f5",
+    why: "copy-clarity batch 5: one noun for the machine and the token, the sign-in sentence in Activity, and verb-first chips",
+  },
 ];
 
 describe("flag-off legacy page", () => {

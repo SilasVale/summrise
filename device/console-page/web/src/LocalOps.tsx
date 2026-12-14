@@ -65,7 +65,7 @@ export function LocalOps({ enabled, fetchFn = fetch, getToken = deviceLocalPanel
           token = getToken();
         }
         if (token === null || token === "") {
-          setError("The device-local panel token is not available yet; reload the page to mint one.");
+          setError("The panel token is not available yet; reload the page to create one.");
           setView(null);
           return;
         }

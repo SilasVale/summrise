@@ -2214,10 +2214,10 @@ export function App() {
               <>
                 {page === "device" && grantStale && chosen && (
                   <section className="panel empty">
-                    <h2>The console refused this session</h2>
+                    <h2>This sign-in is no longer accepted</h2>
                     <p className="hint">
-                      The console no longer accepts this session's calls. Reconnect to start a fresh
-                      one; the open tabs keep their place.
+                      The console no longer accepts this sign-in's calls. Reconnect to sign in
+                      again; the open tabs keep their place.
                     </p>
                     <button
                       type="button"

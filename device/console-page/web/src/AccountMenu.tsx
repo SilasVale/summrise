@@ -77,7 +77,7 @@ export function AccountMenu({
           Connect a client
         </button>
         <button type="button" onClick={() => pick(onTokens)}>
-          Tokens
+          Manage tokens
         </button>
         <button
           type="button"

@@ -233,7 +233,7 @@ export function ConnectSheet({
           <div className="connect" role="tabpanel" id={`${tabsId}-panel-endpoint`} aria-labelledby={`${tabsId}-section-endpoint`}>
             <Heading>MCP endpoint</Heading>
             <p className="lede">
-              Point an MCP client at this URL with a bearer token created in Clients and tokens.
+              Point an MCP client at this URL with a token created in Clients and tokens.
             </p>
             <p className="summary connect-door">{doorSentence}</p>
             <div className="endpoint-row">
@@ -248,22 +248,22 @@ export function ConnectSheet({
               </button>
             </div>
             <p className="hint">
-              A bearer token is the credential the client sends with every request. It names the
+              A token is the credential the client sends with every request. It names the
               tools it may call, and revoking it stops the next call.
             </p>
             {!device && (
               <p className="hint">
                 This endpoint spans the fleet: every tool takes a required <code>device</code>{" "}
-                argument — a device id, or a name unique in the token's scope.
+                argument — a machine id, or a name unique in the token's scope.
               </p>
             )}
             <details className="connect-config">
               <summary>Local loopback or through the console?</summary>
               <p className="hint">
                 The local panel needs no sign-in. The machine's loopback MCP endpoint requires its
-                install token, which only the machine's owner should retrieve. A console device
-                endpoint accepts a console-issued MCP token or signed grant; the fleet endpoint
-                requires a fleet token. Both connection paths reach the same runtime, tools and record.
+                install token, which only the machine's owner should retrieve. A machine endpoint
+                accepts a console-issued MCP token; the fleet endpoint requires a fleet token. Both
+                connection paths reach the same runtime, tools and record.
               </p>
             </details>
           </div>
@@ -660,7 +660,7 @@ function TokensSection({
 
       {!device && (
         <p className="hint">
-          The endpoint <code className="mono">{endpoint}</code> spans the fleet. A token minted for
+          The endpoint <code className="mono">{endpoint}</code> spans the fleet. A token created for
           all machines is accepted there; every tool takes a required <code>device</code> argument.
         </p>
       )}
@@ -683,7 +683,7 @@ function TokensSection({
         {tokens === null && !tokensError && <p className="hint">Loading…</p>}
         {tokens !== null && tokens.length === 0 && (
           <p className="hint">
-            A token is the credential a client keeps in its configuration, and none has been minted
+            A token is the credential a client keeps in its configuration, and none has been created
             yet; create one above.
           </p>
         )}
@@ -1081,12 +1081,9 @@ function TokensSection({
           }}
         >
           <p className="hint">
-            The old token stops working the moment this succeeds: every client still using it is
-            refused on its next request, and the old value cannot be recovered.
-          </p>
-          <p className="hint">
-            The new token keeps this one's name, its fixed machine scope, tools and destructive
-            consent. Its value is shown once, right after — the console keeps only its hash.
+            The old token stops working immediately: every client still using it is refused on its
+            next request. The new one keeps this token's name, machine scope, tools and destructive
+            consent, and its value is shown once, right after — the console keeps only its hash.
           </p>
           <p className="hint">
             The new token's expiry is a fresh period of the same length, counted from this rotation

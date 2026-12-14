@@ -99,7 +99,7 @@ describe("ToolCatalogue", () => {
     expect(screen.queryByRole("button", { name: /files\.list/ })).not.toBeInTheDocument();
 
     fireEvent.change(search, { target: { value: "nothing-like-this" } });
-    expect(screen.getByText('No tool matches "nothing-like-this".')).toBeInTheDocument();
+    expect(screen.getByText('No tool matches “nothing-like-this”.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear the search" }));
     expect(screen.getByRole("button", { name: /files\.list/ })).toBeInTheDocument();
   });
