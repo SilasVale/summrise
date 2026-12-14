@@ -172,14 +172,15 @@ running the verbatim pre-migration logic as an oracle.
 ./build.sh          # wasm-pack, wasm-opt -Oz, glue + bytes into the page, freshness stamp
 ```
 
-The artifact is **committed**: `device/console/web/src/wasm/console_logic.js`, `.d.ts`, the `.wasm`,
-and `console_logic_bg.ts` (the same bytes base64-encoded into the single HTML the console embeds).
+The artifact is **committed**: `device/console-page/web/src/wasm/console_logic.js`, `.d.ts`, the
+`.wasm`, and `console_logic_bg.ts` (the same bytes gzipped and base64-encoded into the single HTML
+the console embeds; the page inflates them with `DecompressionStream("gzip")` at startup).
 `build.sh` requires `wasm-opt`; an unoptimized module is far larger than the optimized one, and
 nothing downstream re-derives these bytes.
 
 ## The gate
 
 `scripts/check-console-logic.mjs` needs only Node and runs in CI's page job via
-`scripts/build-web.sh --check`. It re-derives the source stamp and decodes the inlined base64 back to
+`scripts/build-web.sh --check`. It re-derives the source stamp and gunzips the inlined base64 back to
 the committed wasm; a source edit with no rebuild, or a hand-edited base64, fails. The Rust tests
 (`cargo test --manifest-path device/console-logic/Cargo.toml`) pin the JS-parity cases.
