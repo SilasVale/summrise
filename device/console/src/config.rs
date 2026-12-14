@@ -5,6 +5,7 @@
 //! flag that named it, because a console that starts without a usable credential fails open in a way
 //! nobody notices until the first request.
 
+#[cfg(test)]
 use std::path::PathBuf;
 
 mod flags;
