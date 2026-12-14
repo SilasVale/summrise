@@ -683,6 +683,83 @@ describe("PluginList", () => {
         vi.useRealTimers();
       }
     });
+
+    it.each(["debounce first", "blur first"] as const)(
+      "reads one path once when both triggers ask, without disabling Add and run (%s)",
+      async (order) => {
+        const inspected = deferred<PluginRecord>();
+        mocks.inspect.mockReturnValue(inspected.promise);
+        mocks.add.mockResolvedValue({ plugin: workshopPlugin, tools: 2 });
+        draw();
+        await screen.findByText("No plugins yet. Add one when a built-in cannot do the job.");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          fireEvent.click(screen.getByRole("button", { name: "Add plugin" }));
+          const dialog = screen.getByRole("dialog", { name: "Add plugin" });
+          const field = within(dialog).getByLabelText("Plugin directory");
+          const add = within(dialog).getByRole("button", { name: "Add and run" }) as HTMLButtonElement;
+          fireEvent.change(field, { target: { value: "C:\\plugins\\workshop" } });
+          if (order === "debounce first") {
+            await act(async () => {
+              vi.advanceTimersByTime(300);
+            });
+            fireEvent.blur(field);
+          } else {
+            fireEvent.blur(field);
+            await act(async () => {
+              vi.advanceTimersByTime(300);
+            });
+          }
+
+          // The second trigger asked for the manifest already being read: no second read.
+          expect(mocks.inspect.mock.calls).toEqual([["dev-workshop", "C:\\plugins\\workshop"]]);
+
+          await act(async () => inspected.resolve(workshopPlugin));
+          expect(
+            within(dialog).getByText("workshop · v0.1.0 · runs with this machine's privileges")
+          ).toBeInTheDocument();
+          expect(add).toBeEnabled();
+          await act(async () => {
+            fireEvent.click(add);
+          });
+          expect(mocks.add.mock.calls).toEqual([["dev-workshop", "C:\\plugins\\workshop"]]);
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+    );
+
+    it("does not re-read a settled valid path on blur, so a click lands on the enabled button", async () => {
+      mocks.inspect.mockResolvedValue(workshopPlugin);
+      mocks.add.mockResolvedValue({ plugin: workshopPlugin, tools: 2 });
+      draw();
+      await screen.findByText("No plugins yet. Add one when a built-in cannot do the job.");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Add plugin" }));
+        const dialog = screen.getByRole("dialog", { name: "Add plugin" });
+        const field = within(dialog).getByLabelText("Plugin directory");
+        const add = within(dialog).getByRole("button", { name: "Add and run" }) as HTMLButtonElement;
+        fireEvent.change(field, { target: { value: "C:\\plugins\\workshop" } });
+        await act(async () => {
+          vi.advanceTimersByTime(300);
+        });
+        expect(add).toBeEnabled();
+
+        // Blurring the same path used to start a second read, which disabled the button under
+        // the operator's click. The valid answer stands.
+        fireEvent.blur(field);
+
+        expect(mocks.inspect.mock.calls).toEqual([["dev-workshop", "C:\\plugins\\workshop"]]);
+        expect(add).toBeEnabled();
+        await act(async () => {
+          fireEvent.click(add);
+        });
+        expect(mocks.add.mock.calls).toEqual([["dev-workshop", "C:\\plugins\\workshop"]]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe("device row admission before passive effects", () => {
