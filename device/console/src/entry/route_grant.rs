@@ -202,7 +202,10 @@ pub(super) async fn route_grant(app: &AppState, caller: &str, body: &Value) -> E
     // the proof's nonce, which keys replay on the holder side, not route identity.
     let id = hex::encode(&auth::random_32()[..8]);
     let workspace_hex = workspace_id.as_hex();
-    let issued = issue_route_for(
+    // The deployment's configured epoch subkey signs when one chains for this epoch; otherwise
+    // the root path is the exact old call. A configured subkey that does not chain refuses the
+    // route - never a root-signed fallback (the same rule assertion minting already states).
+    let issued = issue_route_for_configured(
         TargetGrantInput {
             target: &resolved,
             service: ServiceRef::new(UriScheme::Mcp, svc),
@@ -217,10 +220,20 @@ pub(super) async fn route_grant(app: &AppState, caller: &str, body: &Value) -> E
             ttl_ms: PEER_ROUTE_TTL_MS,
         },
         &app.grant_key,
+        app.subkey.as_ref(),
     );
     match issued {
-        Ok(envelope) => match serde_json::to_value(&envelope) {
-            Ok(route) => EntryReply::ok(json!({ "route": route })),
+        // The certificate rides beside the envelope when a subkey signed, under the same member
+        // name the peer answer and the entry's own verifier already use. Absent, the body is
+        // exactly `{"route": ...}` as before.
+        Ok(issued) => match serde_json::to_value(&issued.envelope) {
+            Ok(route) => {
+                let mut body = json!({ "route": route });
+                if let Some(certificate) = &issued.subkey {
+                    body["subkey"] = certificate.to_value();
+                }
+                EntryReply::ok(body)
+            }
             Err(_) => EntryReply::refused("wire"),
         },
         Err(refusal) => EntryReply::refused(match refusal {
@@ -229,13 +242,19 @@ pub(super) async fn route_grant(app: &AppState, caller: &str, body: &Value) -> E
             GrantRefusal::TooManyCandidates => "too_many_candidates",
             GrantRefusal::BadTtl => "bad_ttl",
             GrantRefusal::Wire(_) => "wire",
+            // The device-side closed code for the same failure: a broken route chain is
+            // "unavailable" at the entry, never a root-signed route (Lead ruling, plan Q2).
+            GrantRefusal::SubkeyInvalid => "unavailable",
         }),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{caller_id, console, console_with_broker, holder, TempDir, NOW};
+    use super::super::tests::{
+        caller_id, console, console_with_broker, console_with_subkey_and_broker, holder, TempDir,
+        NOW, SUBKEY_SEED,
+    };
     use super::super::EntryHandler;
     use super::*;
 
@@ -376,6 +395,16 @@ mod tests {
         RouteGrantEnvelope::from_value(&reply.body["route"]).expect("a v1 route envelope")
     }
 
+    /// The epoch subkey the subkey fixture configures (the seed its key file holds).
+    fn subkey_key() -> SigningKey {
+        SigningKey::from_bytes(&SUBKEY_SEED)
+    }
+
+    /// The certificate the subkey fixture writes: the root signs the 0x45 subkey for epoch 1.
+    fn subkey_certificate() -> summrise_protocol::SubkeyCertificate {
+        summrise_protocol::sign_subkey(&root_key(), 1, &subkey_key().verifying_key(), NOW)
+    }
+
     /// The route-flag-on dispatch over `console`, with caller presented per call.
     fn route_handler(console: &Console, route_on: bool) -> EntryHandler {
         handler_with_route_flag(console.router(), console.app(), true, route_on)
@@ -436,6 +465,15 @@ mod tests {
         (console, dir, target)
     }
 
+    /// [`route_online(true)`] with the epoch subkey configured: the route arm mints with it.
+    async fn route_online_with_subkey() -> (Console, TempDir, String) {
+        let url = broker_url_with_target_candidate().await;
+        let (console, dir) = console_with_subkey_and_broker(&url);
+        let target =
+            register_and_online(&console.app(), 0x44, &["terminal.read", "terminal.create"]).await;
+        (console, dir, target)
+    }
+
     #[tokio::test]
     async fn route_grant_flag_off_refuses_before_any_parsing() {
         let (console, _dir) = console();
@@ -460,6 +498,10 @@ mod tests {
         )
         .await;
         let route = assert_route_signed(&reply);
+        assert!(
+            reply.body.get("subkey").is_none(),
+            "no subkey configured: the reply is exactly the route, no sibling: {reply:?}"
+        );
         let grant = &route.route_grant;
         // The caller is the channel's device id and nothing the body claimed.
         assert_eq!(grant.caller, caller_id());
@@ -488,6 +530,70 @@ mod tests {
         )
         .await;
         assert_eq!(assert_route_signed(&reply).route_grant.caller, other_caller);
+    }
+
+    #[tokio::test]
+    async fn route_grant_with_a_configured_subkey_signs_and_emits_the_certificate() {
+        let (console, _dir, target) = route_online_with_subkey().await;
+        let app = console.app();
+        let body = valid_route_body(&app, Some(&target), &format!("mcp:{target}"));
+        let reply =
+            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
+                .await;
+        let route = assert_route_signed(&reply);
+        let certificate = summrise_protocol::SubkeyCertificate::from_value(&reply.body["subkey"])
+            .expect("the certificate sibling is a wire certificate");
+        assert_eq!(
+            certificate,
+            subkey_certificate(),
+            "the configured certificate rides beside the envelope"
+        );
+        // The signature is the subkey's, not the root's: the device chain-checks it against the
+        // certificate it was just handed.
+        let signature = crate::hex::decode_64(&route.signature).expect("signature hex");
+        subkey_key()
+            .verifying_key()
+            .verify_strict(
+                route.canonical_message().as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&signature),
+            )
+            .expect("the configured subkey signed the route");
+        assert!(
+            root_key()
+                .verifying_key()
+                .verify_strict(
+                    route.canonical_message().as_bytes(),
+                    &ed25519_dalek::Signature::from_bytes(&signature),
+                )
+                .is_err(),
+            "a subkey mint never carries the root's signature"
+        );
+    }
+
+    #[tokio::test]
+    async fn route_grant_refuses_unavailable_when_the_configured_subkey_does_not_chain() {
+        let (console, _dir, target) = route_online_with_subkey().await;
+        let app = console.app();
+        // A workspace epoch bump in force before its renewal lands the epoch-2 certificate: the
+        // assertion (and the route) name the new epoch, the configured certificate names epoch 1,
+        // so the mint refuses closed - never a root-signed fallback route.
+        let mut claims = base_claims(&app);
+        claims.grant_epoch = 2;
+        let envelope = sign_claims(&claims);
+        let proof = proof_for(
+            &claims,
+            &envelope,
+            &format!("mcp:{target}"),
+            NOW,
+            &holder_key(),
+        );
+        let body = route_body("terminal.read", Some(&target), &envelope, &proof);
+        app.workspace.lock().unwrap().grant_epoch = 2;
+
+        let reply =
+            route_handler(&console, true)(caller_id(), EntryCall::new(ENTRY_OP_ROUTE_GRANT, body))
+                .await;
+        assert_route_refused(&reply, "unavailable");
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use summrise_protocol::{ServiceName, ServiceRef, UriScheme};
 
 use crate::audit::Caller;
@@ -176,12 +176,7 @@ pub(crate) async fn resolve_peer(
                 None
             };
             let mut answer = json!({ "resolution": "resolved", "device": device_id });
-            if let Some(route) = route {
-                match serde_json::to_value(&route) {
-                    Ok(value) => answer["route"] = value,
-                    Err(_) => eprintln!("summrise-console: the peer route did not serialize"),
-                }
-            }
+            attach_route(&mut answer, route);
             Json(answer).into_response()
         }
         Err((code, detail)) => {
@@ -214,17 +209,20 @@ pub(crate) async fn resolve_peer(
 /// the target still runs its one admission pass. `None` - no node identity, no broker view, no
 /// candidate, or a value the wire reader refuses - leaves the door's existing answer exactly as it
 /// was, so no new refusal code and no name is ever invented here.
+///
+/// A configured epoch subkey that does not chain for this route's epoch yields no route at all -
+/// never a root-signed one: the answer keeps its existing no-route degradation.
 async fn peer_route(
     app: &AppState,
     caller: &PeerCaller,
     service: &ServiceName,
     target: &str,
-) -> Option<summrise_protocol::route::RouteGrantEnvelope> {
+) -> Option<crate::router::IssuedRoute> {
     use summrise_protocol::route::{
         CandidateKind as RouteCandidateKind, RouteCandidate, MAX_ROUTE_CANDIDATES,
     };
 
-    use crate::router::{issue_route_for, TargetGrantInput, PEER_ROUTE_TTL_MS};
+    use crate::router::{issue_route_for_configured, TargetGrantInput, PEER_ROUTE_TTL_MS};
 
     // An operator session is not a node: a route names the peer id the mesh authenticates, and
     // only a device token carries one.
@@ -266,7 +264,7 @@ async fn peer_route(
     // but a second use of the same id must still be refusable.
     let id = hex::encode(&random_32()[..8]);
     let workspace = caller.workspace.as_hex();
-    issue_route_for(
+    issue_route_for_configured(
         TargetGrantInput {
             target,
             service: ServiceRef::new(UriScheme::Mcp, service.clone()),
@@ -279,6 +277,226 @@ async fn peer_route(
             ttl_ms: PEER_ROUTE_TTL_MS,
         },
         &app.grant_key,
+        app.subkey.as_ref(),
     )
     .ok()
+}
+
+/// Attach one issued route to a resolution answer.
+///
+/// The envelope is the `route` member; when a subkey signed, its certificate rides beside it under
+/// the same member name the entry's route verifier reads. No route leaves the answer exactly as the
+/// door always answered it; a value that cannot serialize keeps the same no-route degradation.
+fn attach_route(answer: &mut Value, issued: Option<crate::router::IssuedRoute>) {
+    let Some(issued) = issued else {
+        return;
+    };
+    match serde_json::to_value(&issued.envelope) {
+        Ok(value) => {
+            answer["route"] = value;
+            if let Some(certificate) = &issued.subkey {
+                answer["subkey"] = certificate.to_value();
+            }
+        }
+        Err(_) => eprintln!("summrise-console: the peer route did not serialize"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use ed25519_dalek::{Signature, SigningKey};
+    use summrise_protocol::route::{CandidateKind, RouteCandidate};
+
+    use crate::http::workspace_test_support::{Fixture, GRANT_SEED, START_MS, SUBKEY_SEED};
+    use crate::workspace::Role;
+
+    /// The peer id the test route names as target: the 0x44 identity's Ed25519 public key, the
+    /// same id the broker candidate below is registered under.
+    fn target() -> String {
+        hex::encode(
+            SigningKey::from_bytes(&[0x44; 32])
+                .verifying_key()
+                .as_bytes(),
+        )
+    }
+
+    /// The caller node every test presents: a fixed 64-hex device id.
+    fn caller_id() -> String {
+        "55".repeat(32)
+    }
+
+    /// The certificate the subkey fixture configures: the root signs the 0x33 subkey for the
+    /// new workspace's epoch 1.
+    fn certificate() -> summrise_protocol::SubkeyCertificate {
+        summrise_protocol::sign_subkey(
+            &SigningKey::from_bytes(&GRANT_SEED),
+            1,
+            &SigningKey::from_bytes(&SUBKEY_SEED).verifying_key(),
+            START_MS,
+        )
+    }
+
+    fn service() -> ServiceName {
+        ServiceName::parse("terminal.read").expect("a service name")
+    }
+
+    /// The one route envelope the attach test feeds the answer assembly.
+    fn envelope() -> summrise_protocol::route::RouteGrantEnvelope {
+        let candidate =
+            RouteCandidate::new(CandidateKind::Tcp, "127.0.0.1:51820").expect("a candidate");
+        crate::router::issue_route_for(
+            crate::router::TargetGrantInput {
+                target: &target(),
+                service: ServiceRef::new(UriScheme::Mcp, service()),
+                workspace: &"ab".repeat(16),
+                caller: &caller_id(),
+                grant_epoch: 1,
+                id: &"ef".repeat(8),
+                candidates: &[candidate],
+                now_ms: START_MS,
+                ttl_ms: crate::router::PEER_ROUTE_TTL_MS,
+            },
+            &SigningKey::from_bytes(&GRANT_SEED),
+        )
+        .expect("a root-signed route")
+    }
+
+    #[test]
+    fn the_route_answer_carries_the_certificate_sibling_only_when_a_subkey_signed() {
+        let signed = envelope();
+        let route_value = serde_json::to_value(&signed).expect("the route is JSON");
+        let certificate = certificate();
+
+        let mut with_subkey = json!({ "resolution": "resolved", "device": target() });
+        attach_route(
+            &mut with_subkey,
+            Some(crate::router::IssuedRoute {
+                envelope: signed,
+                subkey: Some(certificate.clone()),
+            }),
+        );
+        assert_eq!(with_subkey["route"], route_value);
+        assert_eq!(with_subkey["subkey"], certificate.to_value());
+
+        // No subkey configured: the answer is exactly the old one, with the route only.
+        let mut root = json!({ "resolution": "resolved", "device": target() });
+        attach_route(
+            &mut root,
+            Some(crate::router::IssuedRoute {
+                envelope: envelope(),
+                subkey: None,
+            }),
+        );
+        assert!(root.get("route").is_some());
+        assert!(root.get("subkey").is_none(), "the root path adds no member");
+
+        // No route at all: the door's existing answer, byte for byte.
+        let mut none = json!({ "resolution": "resolved", "device": target() });
+        attach_route(&mut none, None);
+        assert_eq!(
+            none,
+            json!({ "resolution": "resolved", "device": target() })
+        );
+    }
+
+    /// Register one candidate for the 0x44 target at a real loopback broker, as the entry route
+    /// tests do: the peer route reads exactly this view.
+    async fn broker_with_target_candidate() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a broker listener");
+        let addr = listener.local_addr().expect("the broker's address");
+        tokio::spawn(async move {
+            axum::serve(listener, summrise_mesh::Broker::new().router())
+                .await
+                .expect("the test broker serves");
+        });
+        let url = format!("http://{addr}");
+        let peer = summrise_mesh::Identity::from_private_bytes([0x44; 32]);
+        let candidate = summrise_mesh::rendezvous::Candidate::new(
+            summrise_mesh::rendezvous::CandidateKind::Udp,
+            "127.0.0.1:51820",
+            START_MS,
+        );
+        summrise_mesh::Rendezvous::with_clock(peer, vec![candidate], 30_000, || START_MS)
+            .register(&url)
+            .await
+            .expect("the target registers at the broker");
+        url
+    }
+
+    fn caller_for(app: &AppState) -> PeerCaller {
+        PeerCaller {
+            workspace: app.workspace_id(),
+            role: Role::Operator,
+            node: Some(caller_id()),
+            token_id: None,
+            tools: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_peer_route_mints_with_the_configured_subkey_and_never_falls_back_after_a_bump() {
+        let mut fixture = Fixture::new("peer-route-subkey-mint");
+        fixture.config.mesh_broker = Some(broker_with_target_candidate().await);
+        fixture.reload();
+        fixture.with_subkey();
+
+        let app = fixture.console.app();
+        assert!(app.subkey.is_some(), "the fixture configured one");
+        let caller = caller_for(&app);
+        let issued = peer_route(&app, &caller, &service(), &target())
+            .await
+            .expect("a broker candidate signs one route");
+        assert_eq!(
+            issued.subkey,
+            Some(certificate()),
+            "the configured certificate rides with the route"
+        );
+        let signature =
+            Signature::from_bytes(&crate::hex::decode_64(&issued.envelope.signature).expect("hex"));
+        SigningKey::from_bytes(&SUBKEY_SEED)
+            .verifying_key()
+            .verify_strict(issued.envelope.canonical_message().as_bytes(), &signature)
+            .expect("the configured subkey signed the route");
+        assert!(
+            SigningKey::from_bytes(&GRANT_SEED)
+                .verifying_key()
+                .verify_strict(issued.envelope.canonical_message().as_bytes(), &signature,)
+                .is_err(),
+            "never the root"
+        );
+
+        // A workspace epoch bump in force before its renewal lands the epoch-2 certificate: the
+        // mint refuses closed, so the door emits no route at all - never a root-signed one.
+        app.workspace.lock().unwrap().grant_epoch = 2;
+        assert!(
+            peer_route(&app, &caller, &service(), &target())
+                .await
+                .is_none(),
+            "no root-signed fallback route after the certificate's epoch is stale"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_peer_route_without_a_subkey_is_the_root_signed_route() {
+        let mut fixture = Fixture::new("peer-route-root");
+        fixture.config.mesh_broker = Some(broker_with_target_candidate().await);
+        fixture.reload();
+
+        let app = fixture.console.app();
+        assert!(app.subkey.is_none(), "no subkey configured");
+        let issued = peer_route(&app, &caller_for(&app), &service(), &target())
+            .await
+            .expect("a broker candidate signs one route");
+        assert_eq!(issued.subkey, None, "the root path carries no certificate");
+        let signature =
+            Signature::from_bytes(&crate::hex::decode_64(&issued.envelope.signature).expect("hex"));
+        SigningKey::from_bytes(&GRANT_SEED)
+            .verifying_key()
+            .verify_strict(issued.envelope.canonical_message().as_bytes(), &signature)
+            .expect("the grant key signed the root path");
+    }
 }

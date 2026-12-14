@@ -9,7 +9,7 @@ use summrise_protocol::route::{
     RouteCandidate, RouteError, RouteGrantEnvelope, RouteGrantV1, MAX_ROUTE_CANDIDATES,
     MAX_ROUTE_TTL_MS, ROUTE_VERSION,
 };
-use summrise_protocol::{ServiceRef, UriScheme};
+use summrise_protocol::{ServiceRef, SubkeyCertificate, UriScheme};
 
 use crate::hex;
 
@@ -54,6 +54,11 @@ pub enum GrantRefusal {
     BadTtl,
     /// The assembled grant is not a valid v1 value: an id, epoch, expiry or address rule failed.
     Wire(RouteError),
+    /// The configured epoch subkey does not chain to the workspace root for this route's epoch
+    /// (bad signature, revoked epoch, epoch mismatch or expiry), or the configured key is not the
+    /// certificate's. A deployment fault, never something a request chose; it names no key
+    /// material and never falls back to the root.
+    SubkeyInvalid,
 }
 
 impl std::fmt::Display for GrantRefusal {
@@ -64,6 +69,7 @@ impl std::fmt::Display for GrantRefusal {
             Self::TooManyCandidates => f.write_str("the route names too many candidates"),
             Self::BadTtl => f.write_str("the route's lifetime is not a route's"),
             Self::Wire(error) => write!(f, "the route grant is not valid: {error}"),
+            Self::SubkeyInvalid => f.write_str("the route subkey chain did not verify"),
         }
     }
 }
@@ -169,5 +175,50 @@ pub fn issue_route_for(
     Ok(RouteGrantEnvelope {
         route_grant,
         signature: hex::encode(&signature.to_bytes()),
+    })
+}
+
+/// The signed route a door emits, and the certificate it chains to when a subkey signed it.
+pub(crate) struct IssuedRoute {
+    /// The signed `RouteGrant v1` envelope.
+    pub(crate) envelope: RouteGrantEnvelope,
+    /// The epoch subkey certificate the signature chains to. `None` is the root path: the wire
+    /// value is exactly the envelope JSON this console has always sent.
+    pub(crate) subkey: Option<SubkeyCertificate>,
+}
+
+/// Sign one route with the deployment's configured subkey when one is set, else the root path.
+///
+/// The `None` arm calls [`issue_route_for`] itself, so "no subkey configured" is the exact old
+/// call and not a re-derivation of it (the same shape as `assertion::mint_configured`). A
+/// configured subkey signs only when its certificate chain-checks against the workspace's root
+/// for the route's own epoch and names the configured key; any failure is
+/// [`GrantRefusal::SubkeyInvalid`], never a root-signed fallback.
+pub(crate) fn issue_route_for_configured(
+    input: TargetGrantInput<'_>,
+    grant_key: &SigningKey,
+    subkey: Option<&crate::assertion::Subkey>,
+) -> Result<IssuedRoute, GrantRefusal> {
+    let Some(subkey) = subkey else {
+        return Ok(IssuedRoute {
+            envelope: issue_route_for(input, grant_key)?,
+            subkey: None,
+        });
+    };
+    let chained = subkey
+        .certificate
+        .verify_chain(
+            &grant_key.verifying_key(),
+            subkey.min_epoch,
+            input.grant_epoch,
+            input.now_ms,
+        )
+        .map_err(|_| GrantRefusal::SubkeyInvalid)?;
+    if chained != subkey.key.verifying_key() {
+        return Err(GrantRefusal::SubkeyInvalid);
+    }
+    Ok(IssuedRoute {
+        envelope: issue_route_for(input, &subkey.key)?,
+        subkey: Some(subkey.certificate.clone()),
     })
 }
