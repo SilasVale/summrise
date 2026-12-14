@@ -340,7 +340,7 @@ fn run_pinned(context: RoleContext, shell: Arc<PinnedShell>) -> i32 {
     // same mutex here would only race the tray for it (and lose eight seconds doing so). The
     // fixture keeps the acquire: its per-run lease is the harness-held conflict surface the
     // lifecycle cases exercise.
-    let _lease = match &context.registration {
+    let _lease: Option<RoleLease> = match &context.registration {
         RegistrationSource::Production => None,
         #[cfg(test)]
         RegistrationSource::Fixture(_) => Some(
