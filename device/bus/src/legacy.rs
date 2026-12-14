@@ -11,13 +11,13 @@ use summrise_record::{Record, Row};
 
 use super::Envelope;
 
-fn moment_ms(ts: &str) -> i64 {
+pub(super) fn moment_ms(ts: &str) -> i64 {
     DateTime::parse_from_rfc3339(ts)
         .map(|moment| moment.timestamp_millis())
         .unwrap_or(0)
 }
 
-fn envelope_of(row: &Row) -> io::Result<Envelope> {
+pub(super) fn envelope_of(row: &Row) -> io::Result<Envelope> {
     serde_json::from_str(&row.json)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
@@ -28,7 +28,7 @@ fn envelope_of(row: &Row) -> io::Result<Envelope> {
 /// mid-import retries from scratch and a second open does nothing. A record that already has rows
 /// is authoritative: the marker says `skipped:record-not-empty` and the segments stay on disk. A
 /// torn last line is skipped, not fatal.
-fn import_legacy(dir: &Path, record: &Record) -> io::Result<()> {
+pub(super) fn import_legacy(dir: &Path, record: &Record) -> io::Result<()> {
     if record.meta("journal_import")?.is_some() {
         return Ok(());
     }

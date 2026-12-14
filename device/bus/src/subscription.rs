@@ -10,9 +10,9 @@ use tokio::sync::broadcast;
 use super::Envelope;
 
 pub struct Subscription {
-    replay: std::collections::VecDeque<Envelope>,
-    rx: broadcast::Receiver<Arc<Envelope>>,
-    last: u64,
+    pub(super) replay: std::collections::VecDeque<Envelope>,
+    pub(super) rx: broadcast::Receiver<Arc<Envelope>>,
+    pub(super) last: u64,
 }
 
 impl Subscription {

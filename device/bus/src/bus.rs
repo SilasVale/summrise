@@ -12,8 +12,8 @@ use summrise_record::{Record, Row};
 use tokio::sync::broadcast;
 
 use super::{
-    Envelope, Plane, RecordFacts, Reset, Subscription, DEFAULT_MAX_BYTES, RECORD_FILE,
-    SCHEMA_VERSION,
+    envelope_of, import_legacy, moment_ms, Envelope, Plane, RecordFacts, Reset, Subscription,
+    DEFAULT_MAX_BYTES, DEFAULT_SEGMENT_BYTES, DEFAULT_SNAPSHOT_EVERY, RECORD_FILE, SCHEMA_VERSION,
 };
 
 /// The record and its live fan-out. One writer, one sequence.
@@ -124,7 +124,7 @@ impl Bus {
     }
 
     /// Give the envelope its sequence, store it, and fan it out after the commit.
-    fn append(&self, mut envelope: Envelope) -> io::Result<Envelope> {
+    pub(super) fn append(&self, mut envelope: Envelope) -> io::Result<Envelope> {
         let _sequence = self
             .publish
             .lock()

@@ -6,16 +6,6 @@
 //! read is one query. The segmented journal of earlier versions is imported once by [`Bus::open`],
 //! keeping each row's sequence and moment.
 
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-
-use chrono::DateTime;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use summrise_record::{Record, Row};
-use tokio::sync::broadcast;
-
 mod bus;
 pub use self::bus::Bus;
 
