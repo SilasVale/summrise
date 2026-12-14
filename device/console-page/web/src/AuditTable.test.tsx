@@ -316,6 +316,7 @@ it("counts the rows a filter kept, not only the window it kept them from", () =>
       lines={lines}
       devices={devices}
       tokens={[]}
+      dayStartMs={Date.UTC(2026, 9, 26, 0, 0, 0)}
       capped
       windowCounts={{ fetched: 1000, drawn: 3, boundaries: 0, repeats: 47 }}
     />
@@ -1163,7 +1164,8 @@ describe("AuditTable", () => {
 
   it("marks a device error that arrived as HTTP 200", () => {
     const refused: AuditLine = {
-      ts_ms: 5,
+      // The Status filter is the day's outcome filter, so the row must be inside the day to be drawn.
+      ts_ms: Date.now(),
       kind: "mcp",
       device_id: alpha,
       tool: "terminal.create",
@@ -1578,9 +1580,9 @@ describe("AuditTable's join marks", () => {
  * promises the day's failures, so a row from yesterday must not survive it.
  */
 describe("AuditTable's Status filter and the day it promises", () => {
-  // it.fails: the Status select has no date scope; the Time control is the only date request.
-  // Expected: only the rows `/audit/day` counted, once the filter is opened from that count.
-  it.fails("keeps exactly the day's failed rows, not every failed row in the window", () => {
+  // The Status select is the day's outcome filter (a chosen Time range is the explicit date
+  // scope). Expected: only the rows `/audit/day` counted.
+  it("keeps exactly the day's failed rows, not every failed row in the window", () => {
     // The day is the browser's local day here, so the clock is pinned instead of racing midnight.
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

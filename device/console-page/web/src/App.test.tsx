@@ -4337,9 +4337,9 @@ describe("App", () => {
  * window's failures, which span more than a day and count console reads the day count leaves out.
  */
 describe("the hub's day-failure door", () => {
-  // it.fails: the door sets `status: "failed"` and nothing else - no range, no caller bucket -
-  // so Activity opens on the window's failures. Expected: exactly the rows the count counted.
-  it.fails("opens Activity on exactly the rows the day count counted", async () => {
+  // The door sets the day's failure filter: the day's range, the client caller scope the
+  // count used, and no leftover device/token/tool. Expected: exactly the rows the count counted.
+  it("opens Activity on exactly the rows the day count counted", async () => {
     pinDayClock();
     const start = todayStart();
     // Newest first. Two client calls today (one failed), one failed console read today, and two

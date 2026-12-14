@@ -1603,7 +1603,11 @@ describe("ActivityTimeline's day door", () => {
       line({ ts_ms: Date.UTC(2026, 10, 5, 9, 2, 0), device_id: alpha, sentence: "A call that worked", tool: "files.read" }),
       line({ ts_ms: Date.UTC(2026, 10, 5, 9, 1, 0), device_id: alpha, sentence: "A call that failed", tool: "runs.exec", status: 500 })
     ];
-    render(<ActivityTimeline lines={lines} devices={devices} />);
+    // The chip is the day's failure filter: name the day these rows belong to, or the browser's
+    // own "today" (the runner's) would rightly drop them.
+    render(
+      <ActivityTimeline lines={lines} devices={devices} dayStartMs={Date.UTC(2026, 10, 5, 0, 0, 0)} />
+    );
     const control = screen.getByRole("button", { name: "Failures only" });
     expect(control).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(control);
@@ -1654,9 +1658,9 @@ describe("ActivityTimeline's Failures only and the day it promises", () => {
     line({ ts_ms: midnight - 60 * 60_000, device_id: alpha, sentence: "YESTERDAY FAILED", tool: "runs.exec", status: 500 }),
     line({ ts_ms: midnight - 2 * 60 * 60_000, device_id: alpha, sentence: "YESTERDAY SUCCEEDED", tool: "files.read", status: 200, ok: true })
   ];
-  // it.fails: the filter is the status predicate only, so this keeps failing until the day is a
-  // scope (or the chip says it is not one). Expected: only the rows `/audit/day` counted.
-  it.fails("keeps exactly the day's failed rows, not every failed row in the window", () => {
+  // The chip is the day's failure filter, not the status predicate alone. Expected: only the
+  // rows `/audit/day` counted.
+  it("keeps exactly the day's failed rows, not every failed row in the window", () => {
     render(
       <ActivityTimeline lines={crossDay} devices={devices} nowMs={noon} dayStartMs={midnight} />
     );
