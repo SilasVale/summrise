@@ -56,6 +56,7 @@ import { parseSurfaceHash, surfaceHash } from "./surface-link";
 import { pageVersion } from "./consoleVersion";
 import { ScreenPage } from "./ScreenPage";
 import { WorkspaceAdmin } from "./WorkspaceAdmin";
+import { AccessSetupCard } from "./AccessSetup";
 import { SystemPage } from "./SystemPage";
 import { HomePage, type FleetRead } from "./HomePage";
 import { useLiveActivity } from "./useLiveActivity";
@@ -1835,7 +1836,6 @@ export function App() {
         {(page === "home" || page === "machines") && (
           <HomePage
             view={page === "machines" ? "machines" : "overview"}
-            device={chosen}
             devices={devices}
             fleetRead={fleetRead}
             onRetryFleet={() => void load().catch(() => {})}
@@ -1902,14 +1902,6 @@ export function App() {
             // half, so revoking or minting a token is one click away instead of two. The endpoint
             // half is the sheet's first tab whenever the operator asks for it from there.
             onConnect={() => setConnect({ section: "clients", device: chosen })}
-            onDevice={() => {
-              setPage("device");
-              setTab("terminal");
-            }}
-            onTools={() => {
-              setPage("device");
-              setTab("tools");
-            }}
           />
         )}
 
@@ -1918,6 +1910,10 @@ export function App() {
             <PageHeading title="Access" description="Connect your clients and manage the credentials they use." kicker="Workspace" />
             <WorkspaceAdmin devices={devices} />
             <ConnectSheet key={chosen?.id ?? "fleet"} presentation="page" device={chosen} devices={devices} onClose={() => go("home")} />
+            {/* The installer moved here from Home's first screen: this destination already owns
+                connecting clients and bringing machines into the workspace. It is a disclosure,
+                so the common Access screen is still its two panels. */}
+            <AccessSetupCard devices={devices} onNotice={setNotice} />
           </div>
         )}
 

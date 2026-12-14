@@ -75,6 +75,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "f6ebe348935c6015612038bd357e8c06bb4b4ad8e92749eda16068b92f207130",
     why: "page-slots on the integration after device-shell: the Device h1 names the destination and the machine is the status line, plus the slot markers - integration/stage1",
   },
+  {
+    sha: "2aab2051df1b83dff2564af7529e603576e732f20779ee0e6b6d6e20d3730170",
+    why: "home first screen: the installer card moves to Access and Home's selected-machine summary is deleted - 25c96f73",
+  },
 ];
 
 describe("flag-off legacy page", () => {

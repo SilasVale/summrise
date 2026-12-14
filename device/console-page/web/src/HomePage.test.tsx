@@ -138,12 +138,12 @@ function machine(overrides: Partial<Device> = {}): Device {
  * that one computed result feeds every visible count (no second, stale sentence).
  */
 async function fleetTotals(online: number, total: number, needing: number): Promise<void> {
-  const metrics = await screen.findByRole("region", { name: "Fleet summary" });
+  const summary = await screen.findByRole("region", { name: "Fleet summary" });
   await waitFor(() => {
-    expect(within(metrics).getByText("Online").nextElementSibling).toHaveTextContent(String(online));
-    expect(within(metrics).getByText("Offline").nextElementSibling).toHaveTextContent(String(total - online));
-    expect(within(metrics).getByText("Needs attention").nextElementSibling).toHaveTextContent(String(needing));
-    expect(within(metrics).getByText("Machines").nextElementSibling).toHaveTextContent(String(total));
+    expect(summary.querySelector(".home-verdict-online")).toHaveTextContent(`${online} online`);
+    expect(summary.querySelector(".home-verdict-offline")).toHaveTextContent(`${total - online} offline`);
+    expect(summary.querySelector(".home-verdict-attention")).toHaveTextContent(`${needing} needing attention`);
+    expect(summary.querySelector(".home-verdict-total")).toHaveTextContent(`${total} machines`);
   });
 }
 
@@ -215,31 +215,6 @@ describe("Home — the fleet's installer", () => {
     expect(screen.queryByText("behind 0.3.9")).toBeNull();
   });
 
-  it("stops inviting an install when the fleet has outrun the file", async () => {
-    // **THE LIVE STATE (the thirty-sixth list).** On `0.3.273-ux137` the strip read
-    // `Install the device runtime` over an accent `Download Windows installer`, directly above its
-    // own sentence `The fleet is already past this file: the newest build any machine reports is
-    // 0.3.292.` — the page's loudest control inviting a press whose answer it had given. The strip
-    // now says what the file is FOR when the fleet has outrun it, and its download is neutral.
-    installerApi.installer.mockResolvedValue({ ...installerFacts, version: "0.3.291" });
-    drawFleet({
-      devices: [
-        { ...workshop, id: "a", name: "DESKTOP-9VH92BJ", version: "0.3.292" },
-        { ...workshop, id: "b", name: "DESKTOP-84T3LIN", version: "0.3.291" }
-      ]
-    });
-
-    const strip = await screen.findByRole("region", { name: "Install the device runtime" });
-    expect(within(strip).getByRole("heading")).toHaveTextContent(
-      "Installer for a new or returning machine"
-    );
-    const link = within(strip).getByRole("link", { name: "Download Windows installer" });
-    expect(link).toHaveClass("installer-spare");
-    expect(link).not.toHaveClass("primary");
-    // And it still says what it is for, in the page's own numbers.
-    expect(within(strip).getByText(/installs a machine that is not in the fleet yet/)).toBeInTheDocument();
-  });
-
   it("names the fleet's own newest build when the machines have outrun the installer", async () => {
     // **THE LIVE PAGE ON 0.3.273-ux129 (the thirty-third list).** The fleet ran
     // `0.3.292 / 0.3.275 / 0.3.292 / 0.3.291` while the staged installer was `0.3.291`, and Home said
@@ -269,16 +244,6 @@ describe("Home — the fleet's installer", () => {
     // described the ones that were ahead).
     expect(attention.querySelectorAll(".attention-row")).toHaveLength(2);
     expect(within(attention).getByText("On v0.3.275 · behind 0.3.292.")).toBeInTheDocument();
-    // And the installer's own line says the file is behind the fleet.
-    expect(screen.getByText(/The fleet is already past this file/)).toBeInTheDocument();
-  });
-
-  it("draws no fleet cue when the console staged no installer", async () => {
-    installerApi.installer.mockResolvedValue({ available: false });
-    drawFleet({ devices: [{ ...workshop, version: "0.3.8" }] });
-
-    await screen.findByText(/No installer is published/);
-    expect(screen.queryByText(/behind/)).not.toBeInTheDocument();
   });
 
   it("says plainly when the release carries no installer, and draws no door", async () => {
@@ -582,7 +547,7 @@ describe("Home — the verdict and what needs attention", () => {
     expect(document.querySelector(".fleet-work")).toBeNull();
   });
 
-  it("draws the compact Machine / Status / Version / Started table, installer below it", async () => {
+  it("draws the compact Machine / Status / Version / Started table", async () => {
     const booted = Date.now() - 3 * 3_600_000;
     drawFleet({
       view: "machines",
@@ -618,298 +583,11 @@ describe("Home — the verdict and what needs attention", () => {
     expect(alphaRow?.querySelector(".fleet-status .dot.dot-ok")).not.toBeNull();
     expect(alphaRow?.querySelector(".fleet-status .fleet-state")).toHaveTextContent("online");
 
-    const installerHeading = await screen.findByRole("heading", {
-      name: "Install the device runtime"
-    });
-    // The installer is the last surface, not the first card: the fleet comes before it.
-    expect(
-      table.compareDocumentPosition(installerHeading) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-    expect(installerHeading.closest(".installer")).toHaveClass("installer-strip");
+    // The installer is not the inventory's footnote any more: it moved to Access.
+    expect(document.querySelector(".installer")).toBeNull();
   });
 });
 
-/**
- * THE SELECTION IS THE FLEET'S, NOT THE PAGE'S. Choosing a machine must not turn Home into that
- * machine's page: the verdict, the attention rows and the table are claims about the whole fleet
- * whichever machine is in context, and the machine itself is one section beside them — never a
- * second Activity. The machine's own page is Device.
- */
-describe("Home — the selected machine", () => {
-  beforeEach(() => {
-    installerApi.installer.mockResolvedValue(installerFacts);
-  });
-
-  function twoMachines() {
-    return [
-      machine({ id: "w", name: "workshop", version: workshop.version }),
-      machine({
-        id: "r14",
-        name: "DESKTOP-14RJCR8",
-        online: false,
-        last_frame_ms: Date.now() - (2 * 24 + 5) * 3_600_000
-      })
-    ];
-  }
-
-  it("keeps the fleet's counts, attention and machine workspaces while a machine is selected", async () => {
-    drawFleet({
-      device: workshop,
-      selectedId: workshop.id,
-      devices: twoMachines(),
-      fleetRead: { state: "ready", at: Date.now() }
-    });
-
-    await fleetTotals(1, 2, 1);
-    // 59d6b377's grouped block: one row per machine, the name as its heading and the problem as a
-    // line under it. The selection must not remove it.
-    const attention = screen.getByRole("region", { name: "Needs attention" });
-    expect(
-      within(attention).getByRole("heading", { name: "DESKTOP-14RJCR8", level: 3 })
-    ).toBeInTheDocument();
-    expect(attention).toHaveTextContent("offline · last seen 2d 5h ago");
-    expect(screen.getByRole("region", { name: "Your machines" })).toBeInTheDocument();
-    // One destination, one heading: the selected state does not become a second page.
-    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
-    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeInTheDocument();
-  });
-
-  it("summarises the selected machine's capabilities in one section of Home", async () => {
-    const { onDevice, onConnect, onTools } = drawFleet({
-      device: workshop,
-      selectedId: workshop.id,
-      devices: twoMachines(),
-      fleetRead: { state: "ready", at: Date.now() }
-    });
-
-    const summary = await screen.findByRole("region", { name: "Selected machine" });
-    // **THE HEADING IS THE SUBJECT (the thirty-fifth list).** The card used to carry a generic
-    // `Selected machine` label AND a line repeating the name, the presence word and the build —
-    // three facts the topbar picker and the highlighted row below already stated, on a card that
-    // exists for the catalogue counts and the two doors. The machine's own name is the heading now.
-    expect(
-      within(summary).getByRole("heading", { name: "workshop", level: 2 })
-    ).toBeInTheDocument();
-    // **AN ONLINE MACHINE SAYS NOTHING ELSE ABOUT ITSELF.** Its presence is the row's dot and the
-    // row's `online · seen Ns ago`; the card does not repeat it. An OFFLINE machine keeps one line,
-    // because its last-seen age is why the counts below are absent (asserted in its own test).
-    expect(within(summary).queryByText("online")).toBeNull();
-    // The version is stated once on the page (the topbar chip and the table's column), never here.
-    expect(within(summary).queryByText(/^v\d/)).toBeNull();
-    expect(within(summary).queryByText(/last seen|seen \d/)).toBeNull();
-    // THE VERSION IS NOT SAID THREE TIMES. The topbar's chip states what runs and the table's
-    // Version column repeats it for the fleet; the summary adds no third copy (task 79's rule for
-    // the Machine tab's started line).
-    expect(within(summary).queryByText(/^v\d/)).toBeNull();
-
-    // What it can do is the hub's counts line, shortened: tools and capabilities, from the live
-    // catalogue. The line is still a door to the machine's Tools tab.
-    const counts = await within(summary).findByRole(
-      "button",
-      { name: "6 tools · 4 capabilities" },
-      { timeout: 3_000 }
-    );
-    fireEvent.click(counts);
-    expect(onTools).toHaveBeenCalledTimes(1);
-
-    // The machine's own page is Device; the summary hands off instead of becoming it. **ONE
-    // VERB, ONE NAME (audit-44 F9):** the button was `Open Device`, now `Open` with the machine as
-    // its accessible subject, the same verb as the fleet row and the picker.
-    const open = within(summary).getByRole("button", { name: "Open workshop" });
-    expect(open).toHaveTextContent(/^Open$/);
-    fireEvent.click(open);
-    expect(onDevice).toHaveBeenCalledTimes(1);
-    fireEvent.click(within(summary).getByRole("button", { name: "Connect a client" }));
-    expect(onConnect).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the selected machine identifiable in its work card and resume context", async () => {
-    const { container } = drawFleet({
-      device: workshop,
-      selectedId: workshop.id,
-      devices: [
-        machine({ id: workshop.id, name: "workshop", version: workshop.version }),
-        machine({ id: "a", name: "attic" })
-      ],
-      fleetRead: { state: "ready", at: Date.now() }
-    });
-
-    const summary = await screen.findByRole("region", { name: "Selected machine" });
-    // The name is the row's AND the summary's, because the summary is the section that names its
-    // subject (audit-45 F1); "once" now means the table does not repeat the selection a third time.
-    expect(within(summary).getByText("workshop")).toHaveClass("machine-summary-name");
-    expect(screen.getAllByText("workshop")).toHaveLength(2);
-    const workspaces = screen.getByRole("region", { name: "Your machines" });
-    expect(within(workspaces).getAllByRole("article")).toHaveLength(2);
-    const card = within(workspaces).getByRole("article", { name: "workshop" });
-    expect(card).toHaveClass("is-current");
-    expect(within(card).getByRole("button", { name: "Open workshop" })).toHaveAttribute("aria-pressed", "true");
-    // ux-interaction-a11y.md F3: no second current marker from the fleet card (the shell's rail
-    // supplies the document's single one; this isolated render has no rail).
-    expect(document.querySelectorAll('[aria-current="page"],[aria-current="true"]').length).toBeLessThanOrEqual(1);
-    expect(screen.queryByText("Running")).toBeNull();
-    expect(container.querySelector(".machine-summary-head")).toBeNull();
-  });
-
-  it("sends the work card to Overview and the attention door to the machine tab", async () => {
-    const { onOpen, onOpenMachine } = drawFleet({
-      device: workshop,
-      selectedId: workshop.id,
-      devices: [
-        machine({ id: "w", name: "workshop", version: workshop.version }),
-        machine({
-          id: "r14",
-          name: "DESKTOP-14RJCR8",
-          online: false,
-          last_frame_ms: Date.now() - 3 * 3_600_000
-        })
-      ],
-      fleetRead: { state: "ready", at: Date.now() }
-    });
-
-    const workspaces = screen.getByRole("region", { name: "Your machines" });
-    fireEvent.click(within(workspaces).getByRole("button", { name: "Open workshop" }));
-    expect(onOpen).toHaveBeenCalledWith("w");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open machine for DESKTOP-14RJCR8" })
-    );
-    expect(onOpenMachine).toHaveBeenCalledWith("r14");
-    // The two doors are different verbs: the row opens the machine's Overview, the attention row
-    // its Machine tab. Neither is a selection-only press (audit-43 F1).
-    expect(onOpen).not.toHaveBeenCalledWith("r14");
-    expect(onOpenMachine).not.toHaveBeenCalledWith("w");
-  });
-
-  it("draws no second Activity on Home when a machine is selected", async () => {
-    drawFleet({
-      device: workshop,
-      selectedId: workshop.id,
-      devices: [machine({ id: "w", name: "workshop", version: workshop.version })],
-      fleetRead: { state: "ready", at: Date.now() }
-    });
-
-    await screen.findByRole("region", { name: "Selected machine" });
-    // The old selected Home was Activity in another place: a Now band over a day timeline. The
-    // selection adds a summary, not the record.
-    expect(screen.queryByRole("region", { name: "This machine's activity" })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Now" })).toBeNull();
-    expect(document.querySelectorAll(".timeline-row")).toHaveLength(0);
-    expect(screen.queryByText(/client calls?/)).toBeNull();
-    expect(screen.queryByText(/Today no client calls/)).toBeNull();
-  });
-
-  it("says the selected machine is offline and draws no fake counts", async () => {
-    const offline = { ...workshop, online: false };
-    live.value = {
-      tools: [],
-      stale: false,
-      error: "this machine is not connected; connect it, then try again",
-      offline: true,
-      loading: false,
-      retry: vi.fn()
-    };
-    drawFleet({
-      device: offline,
-      selectedId: offline.id,
-      devices: [offline],
-      fleetRead: { state: "ready", at: Date.now() }
-    });
-
-    const summary = await screen.findByRole("region", { name: "Selected machine" });
-    // **AN OFFLINE MACHINE KEEPS ITS FULL PHRASE (audit-45 F1).** The card's next sentence is about
-    // counts it cannot read, so the why belongs here: the fleet row's own `offline · last seen …`
-    // phrasing, not a second spelling. An online machine states `online` alone and leaves the age to
-    // the row below it.
-    expect(within(summary).getByText(/^offline · last seen/)).toHaveClass(
-      "machine-summary-presence"
-    );
-    expect(
-      within(summary).getByText("Tool counts are unavailable while the machine is offline.")
-    ).toBeInTheDocument();
-    expect(within(summary).queryByText(/^0 tools/)).toBeNull();
-  });
-});
-
-/**
- * The enrollment command names only `summrise-device.exe`, and the console cannot know a machine's
- * install root, so the sentence must carry what the command cannot: the folder chosen on the
- * installer's directory page (its default is C:\Program Files\Summrise). An elevated prompt opened
- * anywhere else fails with "not recognized".
- */
-describe("Home — the enrollment sentence", () => {
-  beforeEach(() => {
-    installerApi.installer.mockResolvedValue(installerFacts);
-  });
-
-  it("sends the elevated prompt to the folder where Summrise was installed", () => {
-    drawFleet({
-      code: { code: "code-1", expires_at_ms: Date.now() + 15 * 60_000 },
-      enrollCommand:
-        "summrise-device.exe --enroll https://console.test code-1 --data C:\\ProgramData\\Summrise"
-    });
-
-    const panel = screen.getByRole("region", { name: "Enrollment command" });
-    expect(panel).toHaveTextContent(
-      "On the Windows machine, open an elevated Command Prompt in the folder you chose on the installer's directory page (the default is C:\\Program Files\\Summrise), run this command, then restart the SummriseLaunch service."
-    );
-    // The old sentence sent the person to a prompt whose cwd was not the install folder.
-    expect(panel).not.toHaveTextContent("run this in an elevated Command Prompt");
-    expect(within(panel).getByText("SummriseLaunch").tagName).toBe("CODE");
-    expect(within(panel).getByText("C:\\Program Files\\Summrise").tagName).toBe("CODE");
-  });
-});
-
-/**
- * The credential's door. Tokens used to live only under Account → Tokens, so a person adding a
- * machine never met the thing a client needs; the fleet header and the Add-a-machine panel each
- * open the same Connect sheet on its Tokens section. There is no second token surface to test.
- */
-describe("Home — the fleet's Tokens door", () => {
-  beforeEach(() => {
-    installerApi.installer.mockResolvedValue(installerFacts);
-  });
-
-  it("opens the Connect sheet's Tokens section from the fleet header", async () => {
-    const { onTokens } = drawFleet({ devices: [workshop] });
-
-    const door = screen.getByRole("button", { name: "Tokens" });
-    // The accent belongs to Add a machine; the credential is the secondary control beside it.
-    expect(door).not.toHaveClass("primary");
-    fireEvent.click(door);
-    expect(onTokens).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the door in the fleet's zero state", () => {
-    drawFleet();
-
-    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Tokens" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
-  });
-
-  it("puts a Tokens control in the Add-a-machine panel", () => {
-    const { onTokens } = drawFleet({
-      code: { code: "code-1", expires_at_ms: Date.now() + 15 * 60_000 },
-      enrollCommand:
-        "summrise-device.exe --enroll https://console.test code-1 --data C:\\ProgramData\\Summrise"
-    });
-
-    const panel = screen.getByRole("region", { name: "Enrollment command" });
-    expect(
-      within(panel).getByRole("heading", { name: "Enrollment command" })
-    ).toBeInTheDocument();
-    fireEvent.click(within(panel).getByRole("button", { name: "Tokens" }));
-    expect(onTokens).toHaveBeenCalledTimes(1);
-  });
-});
-
-/**
- * THE FLEET IS A READ BEFORE IT IS A LIST. A pending `/fleet` said `0 machines · 0 online` and
- * `No machines yet`, and a failed one said the same under a dismissable banner. These fixtures are
- * the whole state machine — reading, failed, and the successful empty answer that is the only zero
- * state. The setup doors do not wait for the read: adding a machine mints a code and the installer
- * is a file the console serves, so the read's state never takes them away (task 72).
- */
 describe("Home — the fleet's read", () => {
   beforeEach(() => {
     // The installer answer lands while the fleet is pending too, so its absence below is the page's
@@ -920,9 +598,8 @@ describe("Home — the fleet's read", () => {
   it("says it is reading the machine list instead of claiming the fleet is empty", async () => {
     drawFleet({ fleetRead: { state: "reading" } });
 
-    // The pending fleet's one claim is now the summary card's own note; the old verdict under
-    // "Your machines" used to say the same thing a second time.
-    expect(screen.getAllByText("Reading the fleet…")).toHaveLength(4);
+    // The pending fleet's one claim is the verdict line, stated once.
+    expect(screen.getAllByText("Reading the fleet…")).toHaveLength(1);
     expect(
       screen.getByRole("status", { name: "Reading the machine list" })
     ).toBeInTheDocument();
@@ -931,10 +608,6 @@ describe("Home — the fleet's read", () => {
     // The reading sentence is the page's claim about the fleet; the setup doors are the account's
     // and do not wait for that claim. A person on a slow link may be adding the machine now.
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
-    await waitFor(() => expect(installerApi.installer).toHaveBeenCalledTimes(1));
-    expect(
-      screen.getByRole("heading", { name: "Install the device runtime" })
-    ).toBeInTheDocument();
     // The credential door is not the setup action; it stays too.
     expect(screen.getByRole("button", { name: "Tokens" })).toBeInTheDocument();
   });
@@ -959,10 +632,6 @@ describe("Home — the fleet's read", () => {
     expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     // The failed read states its own failure; it does not take away the next step.
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
-    await waitFor(() => expect(installerApi.installer).toHaveBeenCalledTimes(1));
-    expect(
-      screen.getByRole("heading", { name: "Install the device runtime" })
-    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetryFleet).toHaveBeenCalledTimes(1);
@@ -988,32 +657,24 @@ describe("Home — the fleet's read", () => {
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
   });
 
-  it("keeps Add a machine and the installer doors while the machine list is pending", async () => {
+  it("keeps Add a machine while the machine list is pending", async () => {
     const { onAddMachine } = drawFleet({ fleetRead: { state: "reading" } });
 
     // The read's own sentence stays: the doors are drawn beside it, not instead of it.
-    // The pending fleet's one claim is now the summary card's own note; the old verdict under
-    // "Your machines" used to say the same thing a second time.
-    expect(screen.getAllByText("Reading the fleet…")).toHaveLength(4);
-    // Neither door reads `/fleet`: adding a machine mints a code with a POST, and the installer is
-    // a file this console serves. A slow list is when a person may need them most.
+    // The pending fleet's one claim is the verdict line, stated once.
+    expect(screen.getAllByText("Reading the fleet…")).toHaveLength(1);
+    // The door reads no `/fleet`: adding a machine mints a code with a POST. A slow list is when a
+    // person may need it most.
     const add = screen.getByRole("button", { name: "Add a machine" });
     expect(add).toBeEnabled();
     fireEvent.click(add);
     expect(onAddMachine).toHaveBeenCalledTimes(1);
-    expect(
-      await screen.findByRole("heading", { name: "Install the device runtime" })
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Download Windows installer" })).toHaveAttribute(
-      "href",
-      "/installer/download"
-    );
     // A door is not a fleet: the page still does not claim the list is empty.
     expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     expect(screen.queryByText("0 machines · 0 online")).toBeNull();
   });
 
-  it("keeps Add a machine and the installer doors while the machine list failed", async () => {
+  it("keeps Add a machine while the machine list failed", async () => {
     const { onAddMachine, onRetryFleet } = drawFleet({
       fleetRead: { state: "failed", reason: "Failed to fetch" }
     });
@@ -1027,13 +688,6 @@ describe("Home — the fleet's read", () => {
     expect(onRetryFleet).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Add a machine" }));
     expect(onAddMachine).toHaveBeenCalledTimes(1);
-    expect(
-      await screen.findByRole("heading", { name: "Install the device runtime" })
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Download Windows installer" })).toHaveAttribute(
-      "href",
-      "/installer/download"
-    );
     expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
   });
 
@@ -1252,21 +906,53 @@ describe("A3 fleet navigation", () => {
     expect(within(inventory).getByText("0 of 1 machines · last known list")).toBeInTheDocument();
   });
 
-  it("reports four fleet metrics without counting a machine twice", () => {
+  it("reports four fleet totals once, without counting a machine twice", async () => {
     drawFleet({ devices: [machine({ id: "a", name: "Alpha" }), machine({ id: "b", name: "Beta", online: false, version: "0.3.8" })] });
-    const metrics = screen.getByRole("region", { name: "Fleet summary" });
-    expect(within(metrics).getByText("Online").nextElementSibling).toHaveTextContent("1");
-    expect(within(metrics).getByText("Offline").nextElementSibling).toHaveTextContent("1");
-    expect(within(metrics).getByText("Needs attention").nextElementSibling).toHaveTextContent("1");
-    expect(within(metrics).getByText("Machines").nextElementSibling).toHaveTextContent("2");
+    await fleetTotals(1, 2, 1);
+    expect(document.querySelectorAll(".home-verdict-line")).toHaveLength(1);
   });
 
-  it("keeps unavailable fleet metrics unknown while retaining the last inventory", () => {
+  it("claims no totals from a failed read while retaining the last inventory", () => {
     drawFleet({ devices: [machine({ id: "a", name: "Alpha" })], fleetRead: { state: "failed", reason: "unavailable" } });
-    const metrics = screen.getByRole("region", { name: "Fleet summary" });
-    for (const label of ["Online", "Offline", "Needs attention", "Machines"]) {
-      expect(within(metrics).getByText(label).nextElementSibling).toHaveTextContent("—");
-    }
+    const summary = screen.getByRole("region", { name: "Fleet summary" });
+    expect(within(summary).getByText("The machine list could not be read.")).toBeInTheDocument();
+    expect(summary.querySelector(".home-verdict-online")).toBeNull();
     expect(screen.getByRole("button", { name: "Open Alpha" })).toBeInTheDocument();
+  });
+});
+
+/**
+ * THE PAGE SKELETON IS THE STANDARD ONE (the page-anatomy contract): the named segments appear in
+ * the same order on every destination, the status is a visible line rather than a hover card, and
+ * a page draws exactly one primary action. Home is measured in its error state, where every
+ * optional segment (the error notice) is present at once.
+ */
+describe("Home — the page skeleton", () => {
+  it("orders header, status, primary, error and content, and draws one primary action", () => {
+    drawFleet({
+      devices: [machine({ id: "a", name: "Alpha" })],
+      fleetRead: { state: "failed", reason: "unavailable" }
+    });
+
+    const slots = [...document.querySelectorAll("[data-slot]")].map((element) =>
+      element.getAttribute("data-slot")
+    );
+    const standard = ["header", "status", "primary", "error", "content"];
+    let cursor = 0;
+    for (const slot of slots) {
+      if (slot === standard[cursor]) cursor += 1;
+    }
+    expect(cursor).toBe(standard.length);
+
+    // The status is the page's own visible line, not a tooltip or a hover state.
+    const status = document.querySelector('[data-slot="status"]');
+    expect(status).toHaveTextContent("The machine list could not be read.");
+    expect(status).toBeVisible();
+
+    // One primary action: Connect a client. Add a machine is a secondary action beside it.
+    const primaries = [...document.querySelectorAll(".page .primary")];
+    expect(primaries).toHaveLength(1);
+    expect(primaries[0]).toHaveTextContent("Connect a client");
+    expect(screen.getByRole("button", { name: "Add a machine" })).not.toHaveClass("primary");
   });
 });

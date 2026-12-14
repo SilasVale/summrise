@@ -12,22 +12,11 @@
 .home-dashboard .machine-work-presence { margin: 0; overflow-wrap: anywhere; }
 .home-dashboard .machine-work-facts > div { gap: var(--sp-1) var(--sp-3); }
 .home-dashboard .machine-work-card footer { gap: var(--sp-2); justify-content: space-between; }
-.home-dashboard .machine-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3); }
-.home-dashboard .machine-summary-identity { display: grid; gap: var(--sp-1); min-width: 0; }
-.home-dashboard .machine-summary-name { overflow-wrap: anywhere; }
-.home-dashboard .machine-summary-counts { max-width: 100%; white-space: normal; }
-.home-dashboard .machine-summary-actions { justify-content: flex-end; grid-column: 2; grid-row: 1 / span 3; }
-.home-dashboard .machine-summary-who { grid-column: 1; }
 .home-dashboard .attention-body { min-width: 0; flex: 1 1 10rem; }
 .home-dashboard .attention-row { align-items: flex-start; padding-inline: 0; gap: var(--sp-2); }
 .home-dashboard .attention-list { max-height: 28rem; overflow: auto; }
 .home-dashboard .attention-clear-line { flex-wrap: wrap; align-items: flex-start; }
 .home-dashboard .attention-clear-line .hint { flex-basis: 100%; }
-.home-page .home-setup { min-width: 0; }
-.home-page .home-setup > .hint { margin: 0; }
-.home-page .home-setup .installer.installer-strip { display: grid; gap: var(--sp-3); min-width: 0; }
-.home-page .home-setup .installer-strip .hint { margin: 0; overflow-wrap: anywhere; }
-.home-page .home-setup .installer-strip .btn { width: 100%; white-space: normal; }
 .home-page .home-pulse { display: grid; gap: var(--sp-3); min-width: 0; }
 .home-page .home-pulse:empty { display: none; }
 .home-page .home-pulse > * { margin: 0; min-width: 0; max-width: var(--measure); }
@@ -89,8 +78,6 @@
   .overview-page .overview-quick-work .overview-doors { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 }
 @media (max-width: 639px) {
-  .home-dashboard .machine-summary { grid-template-columns: minmax(0, 1fr); }
-  .home-dashboard .machine-summary-actions { grid-column: auto; grid-row: auto; justify-content: flex-start; }
   .home-page .fleet-status-filters { width: 100%; }
   .overview-page .live-now { grid-template-columns: minmax(0, 1fr); }
 }
