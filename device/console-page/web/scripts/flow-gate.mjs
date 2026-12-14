@@ -868,7 +868,6 @@ const TASKS = [
         start: { hash: '#home', storage: { 'summrise.selected.device': DEVICE.id }, tokens: [EXISTING_TOKEN], ready: [heading('Overview')] },
         steps: [
           { do: 'click', role: 'button', name: 'Connect a client' },
-          { do: 'click', role: 'tab', name: 'Clients and tokens' },
           { do: 'click', role: 'button', name: 'Revoke', exact: true },
           { do: 'click', role: 'button', name: 'Revoke token', scope: '[role="dialog"]' }
         ],
