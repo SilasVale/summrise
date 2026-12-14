@@ -5,6 +5,7 @@ import type { LiveLine } from "./liveActivity";
 import { DEVICE_TABS, DEVICE_TAB_LABELS, type DeviceTab } from "./Rail";
 import { DevicePicker } from "./DevicePicker";
 import { OfflineNotice } from "./OfflineNotice";
+import { PageHeading } from "./PageHeading";
 import type { Grant } from "./terminal";
 
 /** A persistent machine context with independent section navigation and working area. */
@@ -43,32 +44,26 @@ export function DevicePageShell({
   const journal = chosen ? deviceJournal(journalLines ?? [], chosen.id) : [];
   return (
     <div className="page device-page" hidden={hidden}>
-      <header className="page-head device-heading" data-heading-level={1} data-slot="header">
-        <div className="page-heading-copy">
-          <p className="page-kicker">Machine workspace</p>
-          {/* The h1 names the DESTINATION; the machine it opened is the status below it. The
-              picker state keeps its question as the title (audit-40 F7): with no machine there
-              is no destination page to name, only the choice to make. */}
-          <h1 className="page-title">{chosen ? "Machine" : "Choose a machine"}</h1>
-          <p className="page-description">
-            {chosen
-              ? "Run work on this machine and read what it has done."
-              : "Pick the machine this workspace should open."}
+      <PageHeading
+        kicker="Machine workspace"
+        title={chosen ? "Machine" : "Choose a machine"}
+        description={chosen
+          ? "Run work on this machine and read what it has done."
+          : "Pick the machine this workspace should open."}
+        actions={chosen && <button type="button" onClick={onConnect}>Connect a client</button>}
+        className="device-heading"
+        actionsClassName="device-connect"
+        slot="header"
+        status={chosen && (
+          <p className="page-sub device-status" data-slot="status">
+            <span className={"chip " + (chosen.online ? "chip-ok" : "chip-off")}>
+              {chosen.online ? "Online" : "Offline"}
+            </span>{" "}
+            <strong className="device-status-name">{chosen.name ?? shortId(chosen.id)}</strong>{" "}
+            <span className="mono">{shortId(chosen.id)}</span>
           </p>
-          {chosen && (
-            <p className="page-sub device-status" data-slot="status">
-              <span className={"chip " + (chosen.online ? "chip-ok" : "chip-off")}>
-                {chosen.online ? "Online" : "Offline"}
-              </span>{" "}
-              <strong className="device-status-name">{chosen.name ?? shortId(chosen.id)}</strong>{" "}
-              <span className="mono">{shortId(chosen.id)}</span>
-            </p>
-          )}
-        </div>
-        {chosen && <div className="page-actions device-connect" data-slot="primary">
-          <button type="button" onClick={onConnect}>Connect a client</button>
-        </div>}
-      </header>
+        )}
+      />
       {chosen && grant ? (
         <div className="device-layout">
           <div className="device-tabs-wrap">
