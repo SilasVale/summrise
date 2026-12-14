@@ -24,9 +24,15 @@ pub(crate) fn chrome_or_skip() -> Option<PathBuf> {
             }
             static ANNOUNCED: std::sync::Once = std::sync::Once::new();
             ANNOUNCED.call_once(|| {
+                use std::io::Write as _;
+
                 let line = "SKIP browser.cdp: no Chrome/Chromium/Edge was found (set \
                             SUMMRISE_CHROME); the browser tests did not run\n";
-                if fs::write("/dev/stderr", line).is_err() {
+                // Write the process's own stderr descriptor, never `fs::write`: that opens with
+                // O_TRUNC, so a stderr redirected to a log file loses every earlier line and leaves
+                // a sparse NUL hole. `std::io::stderr()` writes fd 2 without truncating and without
+                // libtest's capture, which covers `eprintln!` from a passing test.
+                if std::io::stderr().write_all(line.as_bytes()).is_err() {
                     eprintln!("{line}");
                 }
             });

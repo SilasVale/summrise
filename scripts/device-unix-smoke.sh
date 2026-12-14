@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# The Phase 2 floor: the device core, not a GUI, serves its health document, its panel and its MCP
-# registry on Linux and macOS.
+# The Phase 2 floor: the device core, not a GUI, serves its health document, its local page and its
+# MCP registry on Linux and macOS.
 #
 # This is a run, not another unit test. It starts the same `summrise-device` binary the Windows
-# service runs, with a throwaway install/data pair and a loopback port, then asks health, the panel
-# and the MCP tool list. The Windows lifecycle suite owns the service, installer and swap; this owns
-# "the portable half actually boots" on the Unix targets.
+# service runs, with a throwaway install/data pair and a loopback port, then asks health, the local
+# page and the MCP tool list. The Windows lifecycle suite owns the service, installer and swap;
+# this owns "the portable half actually boots" on the Unix targets.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -68,9 +68,9 @@ if ! grep -q '"status":"ok"' "$HEALTH"; then
     exit 1
 fi
 
-curl -fsS -m 5 "http://127.0.0.1:$PORT/" >"$WORK/panel.html"
-if [ ! -s "$WORK/panel.html" ]; then
-    echo "device-linux-smoke: the device panel was empty" >&2
+curl -fsS -m 5 "http://127.0.0.1:$PORT/" >"$WORK/local-page.html"
+if [ ! -s "$WORK/local-page.html" ]; then
+    echo "device-linux-smoke: the device local page was empty" >&2
     exit 1
 fi
 
@@ -103,4 +103,4 @@ if ! grep -q 'terminal.create' "$WORK/tools.json"; then
     exit 1
 fi
 
-echo "DEVICE_UNIX_SMOKE_OK port=$PORT panel_bytes=$(wc -c <"$WORK/panel.html") health=$(cat "$HEALTH") mcp_tools=terminal.create"
+echo "DEVICE_UNIX_SMOKE_OK port=$PORT local_page_bytes=$(wc -c <"$WORK/local-page.html") health=$(cat "$HEALTH") mcp_tools=terminal.create"
