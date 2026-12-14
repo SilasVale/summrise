@@ -81,7 +81,7 @@ describe("DevicePicker", () => {
     // the second implicit.
     expect(screen.getByRole("heading", { name: "No machines are enrolled yet" })).toBeInTheDocument();
     expect(
-      screen.getByText("Add one from Home, and it appears here with its own address and version."),
+      screen.getByText("Add one from Overview, and it appears here with its own address and version."),
     ).toBeInTheDocument();
     // **AND IT IS NOT A CARD INSIDE A CARD**: the page's `.card` already paints the atom's box, so this
     // branch brings the atom's CONTENT and no second surface (the thirty-eighth list's rule).

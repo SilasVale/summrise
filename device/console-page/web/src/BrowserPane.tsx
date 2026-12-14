@@ -578,7 +578,7 @@ export function BrowserPane({
               <p className="hint">
                 {target
                   ? "Refresh view takes a screenshot of the selected page."
-                  : "No page view yet."}
+                  : "No page view yet. Choose Refresh view to take one."}
               </p>
             </div>
           )}

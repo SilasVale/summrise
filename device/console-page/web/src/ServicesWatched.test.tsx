@@ -55,7 +55,7 @@ describe("ServicesWatched — what the device probes", () => {
     mocked.mockResolvedValue("[]");
     render(<ServicesWatched grant={GRANT} />);
     await waitFor(() =>
-      expect(screen.getByText("This machine watches no services.")).toBeInTheDocument()
+      expect(screen.getByText(/This machine watches no services\./)).toBeInTheDocument()
     );
   });
 
@@ -63,7 +63,7 @@ describe("ServicesWatched — what the device probes", () => {
     mocked.mockResolvedValue(answer([]));
     render(<ServicesWatched grant={GRANT} />);
     await waitFor(() =>
-      expect(screen.getByText("This machine watches no services.")).toBeInTheDocument()
+      expect(screen.getByText(/This machine watches no services\./)).toBeInTheDocument()
     );
   });
 
@@ -99,7 +99,7 @@ describe("ServicesWatched — what the device probes", () => {
     mocked.mockResolvedValue(answer([UP]));
     render(<ServicesWatched grant={GRANT} />);
     await waitFor(() =>
-      expect(screen.getByText("This machine watches no services.")).toBeInTheDocument()
+      expect(screen.getByText(/This machine watches no services\./)).toBeInTheDocument()
     );
     fireEvent.change(screen.getByLabelText("Host to watch"), { target: { value: "127.0.0.1" } });
     fireEvent.change(screen.getByLabelText("Port to watch"), { target: { value: "19000" } });

@@ -48,7 +48,8 @@ export function DevicePicker({
   devices,
   onChoose,
   fleetRead,
-  onRetry
+  onRetry,
+  onAddMachine
 }: {
   devices: Device[];
   onChoose: (id: string) => void;
@@ -56,6 +57,8 @@ export function DevicePicker({
   fleetRead?: FleetRead;
   /** Read `/fleet` again after a failed read: the page's Retry, not the shell's poll. */
   onRetry?: () => void;
+  /** Open the enrollment panel on Overview: the act an empty machine list is waiting for. */
+  onAddMachine?: () => void;
 }) {
   // The row whose full service list is open, and the last ambiguous service an operator pressed.
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -125,7 +128,12 @@ export function DevicePicker({
     return (
       <div className="picker-empty">
         <h2 className="picker-empty-title">No machines are enrolled yet</h2>
-        <p className="hint">Add one from Home, and it appears here with its own address and version.</p>
+        <p className="hint">Add one from Overview, and it appears here with its own address and version.</p>
+        {onAddMachine && (
+          <button type="button" onClick={onAddMachine}>
+            Add a machine
+          </button>
+        )}
       </div>
     );
   }

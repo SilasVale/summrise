@@ -3258,7 +3258,7 @@ describe("App", () => {
     expect(screen.getAllByText(/This machine is offline/)).toHaveLength(1);
     expect(screen.queryByText(/not connected/)).toBeNull();
     // Nor does the empty section pretend the machine is an older build with no tools.
-    expect(screen.getByText("The console has no tool list from this machine yet.")).toBeInTheDocument();
+    expect(screen.getByText(/The console has no tool list from this machine yet\./)).toBeInTheDocument();
     expect(screen.getByText("The console has no plugin list from this machine yet.")).toBeInTheDocument();
   });
 

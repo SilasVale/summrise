@@ -60,6 +60,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "d320cbe878c1dc38ad59495ce46acd19acd8f9e553534f3063cb1845b546e822",
     why: "copy-clarity batch 1: Access in plain words, machine/device nouns, and the Activity table's empty record offers Connect a client",
   },
+  {
+    sha: "a7b2d364d21270a272d38a542de8f00a1fec199b13b9a3ea53261ddf5574bf43",
+    why: "copy-clarity batch 2: the empty states name an action, and the device shell passes Add a machine through",
+  },
 ];
 
 describe("flag-off legacy page", () => {

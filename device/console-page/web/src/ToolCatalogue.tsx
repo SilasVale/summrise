@@ -88,7 +88,10 @@ export function ToolCatalogue({
         // the machine is away and dates it; a press here could not read anything until it returns,
         // and the next read after it does is the page's own mount or the operator's next visit.
         <section className="empty-state">
-          <p className="hint">The console has no tool list from this machine yet.</p>
+          <p className="hint">
+            The console has no tool list from this machine yet. It reads one when the machine is
+            online.
+          </p>
         </section>
       ) : read === "failed" ? (
         <div className="notice" role="status" title={live.error ?? undefined}>

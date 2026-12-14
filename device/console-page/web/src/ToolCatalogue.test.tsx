@@ -150,7 +150,7 @@ describe("ToolCatalogue", () => {
     // ONE SENTENCE, AND NO SUBTITLE REPEATING IT (audit-43 F9). The shell above already states
     // the machine is offline and dates it; the catalogue states only what it has, once.
     expect(
-      screen.getByText("The console has no tool list from this machine yet.")
+      screen.getByText(/The console has no tool list from this machine yet\./)
     ).toBeInTheDocument();
     expect(screen.queryByText("No tool list from this machine; it is offline.")).toBeNull();
   });
@@ -167,7 +167,7 @@ describe("ToolCatalogue", () => {
       offline: true
     });
 
-    expect(screen.getByText("The console has no tool list from this machine yet.")).toBeInTheDocument();
+    expect(screen.getByText(/The console has no tool list from this machine yet\./)).toBeInTheDocument();
     expect(screen.queryByText(/not connected/)).toBeNull();
     expect(screen.queryByText("No tools")).not.toBeInTheDocument();
     // The shell's offline notice is the one statement, and a press here could not read anything.

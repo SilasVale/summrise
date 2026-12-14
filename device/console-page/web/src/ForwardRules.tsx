@@ -224,6 +224,9 @@ export function ForwardRules({
             A rule is written on the machine itself — <code>forwards.json</code> in its data
             directory — and appears here once the machine carries it.
           </p>
+          <button type="button" disabled={reading} onClick={() => void read()}>
+            {reading ? "Checking…" : "Check again"}
+          </button>
         </section>
       ) : (
         <div className="forward-list">

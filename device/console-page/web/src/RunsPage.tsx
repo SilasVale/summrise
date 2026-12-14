@@ -534,12 +534,15 @@ export function RunsPage({
             <div className="runs-retention">
               <h3>No retained output</h3>
               <p className="hint">
-                
+
                 This is the record the history kept. The machine stores each stream's size, not its
                 bytes, so a past run has no stdout or stderr to fetch: output is shown only for a run
                 that has just finished under Tools → Run a command, and every earlier run's output is
                 gone.
               </p>
+              <a className="btn" href="#device/tools">
+                Run a command
+              </a>
             </div>
           </section>
         )}

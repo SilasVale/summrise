@@ -2203,6 +2203,7 @@ export function App() {
             chosen={chosen}
             onChoose={(id) => choose(id)}
             onConnect={() => setConnect({ section: "endpoint", device: chosen })}
+            onAddMachine={addMachine}
             fleetRead={fleetRead}
             onRetryFleet={() => void load().catch(() => {})}
             journalLines={deviceJournal(live.lines, chosen?.id)}

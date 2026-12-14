@@ -32,6 +32,9 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [probing, setProbing] = useState<string | null>(null);
+  // The add form is a closed disclosure; the empty list's action opens it rather than
+  // describing a control somewhere above.
+  const addDetails = useRef<HTMLDetailsElement | null>(null);
 
   const probe = async (id: string) => {
     const mine = epoch.current;
@@ -151,7 +154,7 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
       <div className="service-workspace">
         <aside className="service-compose" aria-label="Add a service watch">
       {props.online !== false && (
-        <details className="card-details service-add">
+        <details className="card-details service-add" ref={addDetails}>
           <summary>Watch a host and port</summary>
           <form className="service-form" onSubmit={add}>
             <label>
@@ -212,7 +215,23 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
         <p className="hint">The machine is offline, so its watch list cannot be read.</p>
       )}
       {targets !== null && targets.length === 0 && (
-        <p className="hint">This machine watches no services.</p>
+        <p className="hint">
+          This machine watches no services.
+          {props.online !== false && (
+            <>
+              {" "}
+              <button
+                type="button"
+                onClick={() => {
+                  const details = addDetails.current;
+                  if (details) details.open = true;
+                }}
+              >
+                Watch a host and port
+              </button>
+            </>
+          )}
+        </p>
       )}
       {targets !== null && targets.length > 0 && (
         <>
