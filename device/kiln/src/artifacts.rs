@@ -12,6 +12,14 @@ use std::fs;
 #[cfg(test)]
 use std::path::PathBuf;
 
+mod base;
+#[allow(unused_imports)] // the children name the bounds and helpers through the parent
+use self::base::{
+    hex_lower, valid_job_id, MAX_DEPTH, MAX_FILE_BYTES, MAX_MANIFEST_BYTES, MAX_MATCHES,
+    MAX_RELATIVE_BYTES, MAX_VISITED,
+};
+pub use self::base::{ARTIFACTS_DIRECTORY, MANIFEST_FILE};
+
 mod collect;
 #[allow(unused_imports)] // manifest.rs names the bounded read through the parent
 use self::collect::read_bounded;
@@ -28,39 +36,6 @@ pub use self::manifest::{
     artifacts_dir, read_manifest, set_store_root, verify_entry_bytes, ArtifactEntry, ArtifactError,
     ArtifactManifest,
 };
-
-/// The directory, inside a job, that owns the immutable artifact copies.
-pub const ARTIFACTS_DIRECTORY: &str = "artifacts";
-/// The manifest file written after all copies are durable.
-pub const MANIFEST_FILE: &str = "manifest.json";
-
-/// Hard cap on matched artifacts. Crossing it refuses the whole collection.
-const MAX_MATCHES: usize = 1000;
-/// Bounds for the read_dir walker. Both refuse rather than truncate.
-const MAX_DEPTH: usize = 64;
-const MAX_VISITED: usize = 100_000;
-const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_RELATIVE_BYTES: usize = 512;
-/// Hard bound on a manifest read-back, independent of the per-file cap.
-const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        text.push(HEX[(byte >> 4) as usize] as char);
-        text.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    text
-}
-
-fn valid_job_id(job_id: &str) -> bool {
-    job_id.len() == 33
-        && job_id.starts_with('j')
-        && job_id[1..]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
 
 #[cfg(test)]
 mod tests {
