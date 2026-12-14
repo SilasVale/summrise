@@ -19,13 +19,14 @@ mod error;
 mod files;
 mod flags;
 mod parse;
+mod release;
 mod types;
 
 pub use consts::*;
 pub use dial::{p5_dial, p5_dial_enabled};
 pub use error::ConfigError;
 pub(crate) use files::{merge_mesh_delivery, MeshDelivery};
-pub use parse::Release;
+pub use release::Release;
 pub use types::Config;
 
 #[cfg(test)]
