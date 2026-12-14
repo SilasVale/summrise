@@ -15,6 +15,10 @@ use super::super::AppState;
 use super::capability::authorize_action;
 use super::{OpsMode, Viewer};
 
+mod denial;
+
+use denial::{refusal, Denial};
+
 /// A bounded device id, a bounded lease and an **explicit** confirmation. Nothing defaults to
 /// "confirmed": a client cannot take ownership by omitting the field.
 #[derive(Debug, Default, Deserialize)]
@@ -32,83 +36,6 @@ pub(crate) fn parse_body(bytes: &[u8]) -> Option<TakeoverParams> {
 
 const MAX_TARGET_LEN: usize = 128;
 const MAX_LEASE_MS: u64 = 600_000;
-
-#[derive(Clone, Copy, Debug)]
-enum Denial {
-    Disabled,
-    NoGrant,
-    NoConfirm,
-    Invalid(&'static str),
-    InvalidBody,
-    AuditFailed,
-}
-
-impl Denial {
-    fn status(self) -> StatusCode {
-        match self {
-            Self::Disabled => StatusCode::SERVICE_UNAVAILABLE,
-            Self::AuditFailed => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::InvalidBody => StatusCode::BAD_REQUEST,
-            Self::NoGrant | Self::NoConfirm | Self::Invalid(_) => StatusCode::FORBIDDEN,
-        }
-    }
-
-    fn code(self) -> &'static str {
-        match self {
-            Self::Disabled => "ops_disabled",
-            Self::NoGrant => "capability_refused",
-            Self::NoConfirm => "confirmation_required",
-            Self::Invalid(_) => "invalid_takeover",
-            Self::InvalidBody => "invalid_body",
-            Self::AuditFailed => "audit_unavailable",
-        }
-    }
-
-    fn detail(self) -> Option<&'static str> {
-        match self {
-            Self::Invalid(detail) => Some(detail),
-            _ => Some(self.code()),
-        }
-    }
-
-    fn required(self) -> Option<&'static str> {
-        match self {
-            Self::NoGrant => Some(Viewer::TAKEOVER),
-            _ => None,
-        }
-    }
-}
-
-/// Every refusal is audited, but never carries a body, a target or a lease: those are request
-/// fields, and the audit line is a fact about the decision.
-async fn refusal(
-    audit: &crate::audit::Audit,
-    now_ms: u64,
-    denial: Denial,
-    actor: Option<&str>,
-) -> Response {
-    let mut body = json!({ "error": denial.code() });
-    if let Some(grant) = denial.required() {
-        body["required"] = json!(grant);
-    }
-    let _ = audit
-        .append(&crate::audit::Entry {
-            ts_ms: now_ms,
-            kind: "ops_takeover_denied",
-            device_id: None,
-            status: denial.status().as_u16(),
-            detail: denial.detail(),
-            tool: None,
-            txn: None,
-            token_id: None,
-            caller: Some(crate::audit::Caller::Client),
-            machine_seq: None,
-            trace: None,
-            actor,
-        })
-        .await;
-    (denial.status(), Json(body)).into_response()
-}
 
 /// Pure apart from the audit file: everything the receipt says is either a validated parameter or
 /// a line that was actually read back from `audit.jsonl`.
