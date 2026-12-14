@@ -60,7 +60,7 @@ async fn an_oversized_content_length_is_refused_without_reading_the_body() {
     let device = start("mcp-content-length").await;
     // Ten gigabytes declared, zero bytes sent: the refusal must come from the header alone.
     let declared = 10_u64 * 1024 * 1024 * 1024;
-    let app = crate::http::router(
+    let app = crate::http::router::router(
         &device.config,
         Store::new(
             &device.config.install,
