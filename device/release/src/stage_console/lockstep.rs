@@ -1,9 +1,10 @@
 //! The G1 lockstep: prove the staged page bytes are embedded in the binary.
 
 use super::bundle::page_bytes;
+use super::types::{read_file, refusal, write_file};
 use super::{
-    gzip_bytes, manifest_json, py_path_display, py_path_name, read_file, refusal, tar_bytes,
-    write_file, LockstepRequest, StageConsoleError,
+    gzip_bytes, manifest_json, py_path_display, py_path_name, tar_bytes, LockstepRequest,
+    StageConsoleError,
 };
 
 /// The Python `re.fullmatch(r'[0-9]+(?:\.[0-9]+)+', version)` predicate.

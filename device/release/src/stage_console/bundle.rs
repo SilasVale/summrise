@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::sign::sha256_hex;
 
-use super::{py_path_display, read_file, refusal, StageConsoleError};
+use super::types::{read_file, refusal};
+use super::{py_path_display, StageConsoleError};
 
 /// The page files to stage (Python `page_bytes`).
 pub(crate) fn page_bytes(
