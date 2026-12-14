@@ -11,6 +11,7 @@ import { useFieldError } from "./useFieldError";
 import { useLiveTools } from "./useLiveTools";
 import { useToolCatalogue, type CatalogueTool } from "./useToolCatalogue";
 import { mergeTokenRows, scopeLabel, tokenScope, type TokenScope } from "./tokenScopes";
+import { ErrorLine } from "./ui/ErrorLine";
 
 export type ConnectSection = "endpoint" | "clients" | "tokens";
 
@@ -223,7 +224,7 @@ export function ConnectSheet({
           }))}
         />
 
-        {notice && <p className="error" role="alert">{notice}</p>}
+        {notice && <ErrorLine>{notice}</ErrorLine>}
 
         {section === "endpoint" && (
           <div className="connect" role="tabpanel" id={`${tabsId}-panel-endpoint`} aria-labelledby={`${tabsId}-section-endpoint`}>

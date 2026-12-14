@@ -16,6 +16,7 @@ import {
 import { Sheet } from "./Sheet";
 import { toolsReadState } from "./toolsRead";
 import { EmptyState } from "./ui/EmptyState";
+import { ErrorLine } from "./ui/ErrorLine";
 import { Notice } from "./ui/Notice";
 import type { LiveToolsState } from "./useLiveTools";
 
@@ -497,7 +498,7 @@ function AddPluginSheet({
             ) : null}
           </div>
         )}
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && <ErrorLine>{error}</ErrorLine>}
 
         <details className="plugin-about">
           <summary>What is a plugin?</summary>

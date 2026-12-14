@@ -46,6 +46,7 @@ import { message } from "./format";
 import { OfflineNotice } from "./OfflineNotice";
 import { Modal } from "./Modal";
 import { PageHeading } from "./PageHeading";
+import { ErrorLine } from "./ui/ErrorLine";
 import {
   connectArguments,
   documentIsVisible,
@@ -2753,7 +2754,7 @@ export function TerminalWorkspace({
             <p className="hint">A shell runs on the machine as its own user. Nothing else is needed.</p>
           )}
 
-          {connect.error && <p className="error" role="alert">{connect.error}</p>}
+          {connect.error && <ErrorLine>{connect.error}</ErrorLine>}
           <div className="modal-actions">
             <button type="button" onClick={() => setConnect(null)}>Cancel</button>
             <button type="button" className="primary" disabled={connect.busy} onClick={() => void submitConnect()}>
