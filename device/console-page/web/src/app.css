@@ -582,6 +582,14 @@ input[aria-invalid="true"]:focus, select[aria-invalid="true"]:focus, textarea[ar
 table { width: 100%; border-collapse: collapse; }
 .table-scroll { max-width: 100%; overflow-x: auto; }
 .table-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-xs); box-shadow: none; }
+/* The five focusable scroll regions are tab stops of their own (they scroll with the arrow keys),
+   so they carry the design system's 2px ring like .table-scroll instead of the UA default. A
+   scroll region is not a button: no radius change, just the ring. */
+.runs-history:focus-visible,
+.ops-timeline-scroll:focus-visible,
+.activity-inspector-body:focus-visible,
+.files-diff-text:focus-visible,
+.terminal-screens:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
 th {
   text-align: left; padding: var(--sp-1-5) var(--sp-2); border-bottom: 1px solid var(--line); position: sticky;
   top: 0; background: var(--surface); z-index: 1; font-size: var(--fs-sm); font-weight: var(--fw-medium);

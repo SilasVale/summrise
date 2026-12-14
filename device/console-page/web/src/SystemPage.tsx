@@ -1060,6 +1060,7 @@ export function SystemPage({
         {processes.length > 0 && (
           <div className="scroll system-table">
             <table>
+              <caption className="sr-only">Processes on this machine</caption>
               <thead>
                 <tr>
                   <th scope="col">PID</th>

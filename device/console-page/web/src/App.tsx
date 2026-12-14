@@ -2344,7 +2344,7 @@ export function App() {
           </DevicePageShell>
         )}
       </main>
-      {phone && <MobileTabBar page={page} onPage={go} />}
+      {phone && <MobileTabBar page={page} onPage={go} navigationOpen={navigationOpen} />}
 
       {connect && (
         <ConnectSheet

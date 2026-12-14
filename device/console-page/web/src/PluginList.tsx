@@ -271,7 +271,10 @@ export function PluginList({
                 </p>
                 {plugin.description && <p className="hint">{plugin.description}</p>}
                 {plugin.state === "failed" && plugin.last_error && (
-                  <p className="plugin-error">{plugin.last_error}</p>
+                  // Data-borne, persistent per-row state: polite, so a list of failed plugins
+                  // does not interrupt the page as it loads. The restart action's own error is
+                  // the assertive one below.
+                  <p className="plugin-error" role="status">{plugin.last_error}</p>
                 )}
               </div>
               <aside className="plugin-inspection" aria-label={`${plugin.name} configuration and actions`}>

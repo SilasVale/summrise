@@ -192,7 +192,11 @@ export function TypedCard({
       {isExpanded && (
         <div className="ops-card-body" id={bodyId}>
           <p className="ops-card-result">{event.result_summary || "No result recorded"}</p>
-          {event.error_kind && <p className="ops-card-error" data-error-kind={event.error_kind}>{event.error_kind}</p>}
+          {event.error_kind && (
+            // The body mounts when the operator expands the card, so this is announced once,
+            // politely: the card's error is a fact to read, not an interruption.
+            <p className="ops-card-error" data-error-kind={event.error_kind} role="status">{event.error_kind}</p>
+          )}
           {variantFields(event)}
           {event.ui_card === "browser" && (m1Mounted ? (
             <TakeoverActions

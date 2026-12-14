@@ -5,16 +5,15 @@ import { makeOpsEvent, TEN_CARDS } from "./opsFixture";
 import type { OpsReceipt } from "./opsTypes";
 
 describe("OpsWorkspace — one workspace, one source of truth", () => {
-  it("renders typed cards with exactly one aria-current and the active filter pressed", () => {
+  it("renders typed cards with the active filter pressed and no duplicated current marker", () => {
     const { container } = render(<OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} wired />);
     // The timeline windows rows by measured height; the exhaustive 10-variant switch is
     // covered by TypedCard.test.tsx. Here we assert the real workspace mounts typed cards.
     expect(container.querySelectorAll("article[data-ui-card]").length).toBeGreaterThan(4);
     expect(container.querySelector('article[data-ui-card="browser"]')).not.toBeNull();
-    // O17 keeps aria-pressed for the filter state; C-04/PG-7 keep one current-page marker.
-    const current = document.querySelectorAll('[aria-current="page"]');
-    expect(current).toHaveLength(1);
-    expect(current[0]).toHaveAttribute("data-ops-nav", "ops");
+    // O17: the rail entries are filters, so they say pressed and never current. A button that
+    // says both made a screen reader announce one state twice.
+    expect(document.querySelectorAll('[data-ops-nav][aria-current]')).toHaveLength(0);
     expect(container.querySelector('[data-ops-nav="ops"]')).toHaveAttribute("aria-pressed", "true");
     expect(container.querySelector('[data-ops-nav="steps"]')).toHaveAttribute("aria-pressed", "false");
   });
@@ -231,7 +230,10 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(labels).toEqual(["Activity", "Steps", "Terminal", "Machine details"]);
     fireEvent.click(container.querySelector('[data-appbar="machine-details"]') as HTMLElement);
     expect(document.querySelectorAll("#ops-machine-details")).toHaveLength(1);
-    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+    // At most one current marker per navigation landmark: the drawer must not add a second.
+    for (const nav of document.querySelectorAll("nav")) {
+      expect(nav.querySelectorAll("[aria-current]").length).toBeLessThanOrEqual(1);
+    }
   });
 
   it("escapes the sheet after opening a card frame", () => {

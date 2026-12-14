@@ -493,6 +493,10 @@ export function FilesPage({
                   </span>
                 )}
                 {current ? (
+                  // `aria-current` is scoped to one navigation set: this breadcrumb marks the
+                  // location inside the "Files" navigation, while DevicePageShell's machine tab
+                  // marks the page inside the machine tab list. ARIA allows one current item per
+                  // set, so both may exist at once; they never compete for the same marker.
                   <span className="files-crumb-current" aria-current="location">
                     {crumb.name}
                   </span>
