@@ -406,6 +406,33 @@ pub(crate) fn post_json(uri: &str, body: Value) -> Request<Body> {
         .expect("a request")
 }
 
+/// A `DELETE` carrying the operator session, for the routes that retire a row.
+pub(crate) fn delete_bearer(uri: &str, session: &str) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .method("DELETE")
+        .header(header::AUTHORIZATION, format!("Bearer {session}"))
+        .body(Body::empty())
+        .expect("a request")
+}
+
+/// The next live event whose top-level key is `name`, skipping the activity lines in between.
+///
+/// The live stream carries both the activity rows and the list invalidations, so a test that
+/// wants the invalidation reads past the rows rather than assuming it is first.
+pub(crate) fn next_named(live: &mut tokio::sync::broadcast::Receiver<Value>, name: &str) -> Value {
+    loop {
+        match live.try_recv() {
+            Ok(value) if value.get(name).is_some() => return value,
+            Ok(_) => continue,
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
+                panic!("no {name} event arrived")
+            }
+            Err(error) => panic!("the live stream ended: {error}"),
+        }
+    }
+}
+
 pub(crate) async fn authenticate_on(console: &Console) -> String {
     let body = json!({ "token": hex(&OPERATOR_TOKEN) });
     let request = Request::builder()

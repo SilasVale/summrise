@@ -171,5 +171,8 @@ impl ChannelRegistry {
                 actor: None,
             })
             .await;
+        // The boundary changed the fleet the page holds: publish it beside the line, so a page
+        // that is watching does not wait for its fallback read.
+        audit.publish_fleet_changed();
     }
 }

@@ -296,6 +296,8 @@ pub(super) async fn create_token(
         Some(consent_detail(meta.allow_destructive)),
     )
     .await;
+    // The token list the page holds changed with this write.
+    app.audit.publish_tokens_changed();
 
     Ok((StatusCode::CREATED, Json(CreatedToken { meta, token })))
 }
@@ -338,6 +340,8 @@ pub(super) async fn rotate_token(
         Some("rotated"),
     )
     .await;
+    // One invalidation for the replacement: the page rereads the whole list either way.
+    app.audit.publish_tokens_changed();
 
     Ok((StatusCode::CREATED, Json(CreatedToken { meta, token })))
 }
@@ -365,5 +369,60 @@ pub(super) async fn revoke_token(
         None,
     )
     .await;
+    app.audit.publish_tokens_changed();
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::workspace_test_support::*;
+
+    /// Every write to the token store invalidates the names the page holds: a creation, a rotation
+    /// (a creation and a revocation in one action) and a revocation.
+    #[tokio::test]
+    async fn every_token_write_publishes_a_token_event() {
+        let fixture = Fixture::new("token-events");
+        let session = fixture.authenticate().await;
+        let (device_id, _channel) = fixture.register(&signing_key(0xa1)).await;
+        let mut live = fixture.console.inner.audit.follow();
+
+        let (id, _secret) = fixture
+            .create_device_token_with_id(&session, &device_id)
+            .await;
+        assert_eq!(
+            next_named(&mut live, "token"),
+            serde_json::json!({ "token": true })
+        );
+
+        let (status, rotated) = send(
+            fixture.app(),
+            post_json_bearer(
+                &format!("/tokens/{id}/rotate"),
+                &session,
+                serde_json::json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rotated}");
+        assert_eq!(
+            next_named(&mut live, "token"),
+            serde_json::json!({ "token": true })
+        );
+        let rotated_id = rotated["id"]
+            .as_str()
+            .expect("the rotated record id")
+            .to_owned();
+
+        let (status, _) = send(
+            fixture.app(),
+            delete_bearer(&format!("/tokens/{rotated_id}"), &session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            next_named(&mut live, "token"),
+            serde_json::json!({ "token": true })
+        );
+    }
 }

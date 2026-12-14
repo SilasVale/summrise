@@ -229,3 +229,37 @@ async fn the_registry_reports_online_and_what_the_device_announced() {
         "the frame is what makes it online"
     );
 }
+
+/// A channel boundary is a fleet change: the machine list the page holds is invalidated at both
+/// edges, so an operator watching it does not wait for the fallback read.
+#[tokio::test]
+async fn a_join_and_a_leave_each_publish_a_fleet_event() {
+    use crate::audit::Audit;
+    use serde_json::json;
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("summrise-fleet-event-{unique}"));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let audit = Audit::new(&dir, crate::audit::AUDIT_MAX_BYTES);
+    let mut live = audit.follow();
+    let registry = ChannelRegistry::recording(audit, Arc::new(|| 1_000_000));
+    let id = device_id();
+    registry.admit_for(&id, &registry.local);
+
+    let open = registry.open(&id).await;
+    assert_eq!(
+        live.try_recv().expect("the join publishes"),
+        json!({ "fleet": true })
+    );
+
+    registry.close(&id, open.generation, &open.pending).await;
+    assert_eq!(
+        live.try_recv().expect("the leave publishes"),
+        json!({ "fleet": true })
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

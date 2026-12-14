@@ -92,6 +92,9 @@ pub(super) async fn rename_device(
         return Err(ApiError::not_found("no_such_device"));
     };
 
+    // The page holds this row: the registry changed, so publish the invalidation now.
+    app.audit.publish_fleet_changed();
+
     // Not a device action: the label lives in this console's registry, so it is not written to the
     // device audit. `session` is what proves the caller is the operator.
     let _ = session;
@@ -164,6 +167,8 @@ pub(super) async fn remove_device(
     if !removed {
         return Err(ApiError::not_found("no_such_device"));
     }
+    // The row is gone from the registry: the page's fleet is stale from here on.
+    app.audit.publish_fleet_changed();
     // The device's permanent tokens are scoped to it; a removed machine leaves no token that only a
     // hand-edit could clear. A failed write is logged rather than failing the removal: the tokens can
     // no longer reach a registered device either way.
@@ -184,6 +189,9 @@ pub(super) async fn remove_device(
             "summrise-console: the tokens of removed device {device_id} could not be revoked"
         ),
     }
+    // The removed machine's tokens are revoked (or could not be read): either way the names the
+    // page holds may have changed.
+    app.audit.publish_tokens_changed();
 
     // A removal is a revocation event: the workspace's grant epoch moves, so every token and
     // signed grant minted before it is stale even inside its own expiry. The device is already
@@ -266,4 +274,73 @@ fn is_canonical_peer_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::workspace_test_support::*;
+
+    /// A registration adds a row to the fleet the page holds, so it is published at the write.
+    #[tokio::test]
+    async fn a_registration_publishes_a_fleet_event() {
+        let fixture = Fixture::new("fleet-register-event");
+        let mut live = fixture.console.inner.audit.follow();
+
+        let _ = fixture.register(&signing_key(0xa1)).await;
+
+        assert_eq!(
+            next_named(&mut live, "fleet"),
+            serde_json::json!({ "fleet": true })
+        );
+    }
+
+    /// A rename changes a row the page already holds: the same invalidation, no fallback wait.
+    #[tokio::test]
+    async fn a_rename_publishes_a_fleet_event() {
+        let fixture = Fixture::new("fleet-rename-event");
+        let session = fixture.authenticate().await;
+        let (device_id, _channel) = fixture.register(&signing_key(0xa1)).await;
+        let mut live = fixture.console.inner.audit.follow();
+
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                &format!("/fleet/{device_id}/name"),
+                &session,
+                serde_json::json!({ "name": "the renamed machine" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            next_named(&mut live, "fleet"),
+            serde_json::json!({ "fleet": true })
+        );
+    }
+
+    /// A removal drops the row and revokes its tokens: two lists change, each gets its event.
+    #[tokio::test]
+    async fn a_removal_publishes_the_fleet_and_the_token_invalidations() {
+        let fixture = Fixture::new("fleet-remove-event");
+        let session = fixture.authenticate().await;
+        let (device_id, _channel) = fixture.register(&signing_key(0xa1)).await;
+        let _ = fixture.create_device_token(&session, &device_id).await;
+        let mut live = fixture.console.inner.audit.follow();
+
+        let (status, _) = send(
+            fixture.app(),
+            delete_bearer(&format!("/fleet/{device_id}"), &session),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            next_named(&mut live, "fleet"),
+            serde_json::json!({ "fleet": true })
+        );
+        assert_eq!(
+            next_named(&mut live, "token"),
+            serde_json::json!({ "token": true })
+        );
+    }
 }

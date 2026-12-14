@@ -102,8 +102,10 @@ pub fn router(page: Arc<Page>) -> Router {
 /// `GET /events`: the audit as a stream of server-sent events.
 ///
 /// A `snapshot` carries the newest lines so the page opens with context, then each appended line is
-/// an `activity` event. A slow client is told it `lagged` rather than given a growing backlog: it
-/// refetches `/audit`, which is the same index from the same file.
+/// an `activity` event. A `fleet` or `token` invalidation is its own event with a `{"changed":true}`
+/// body: the lists stay owned by their routes, and the page rereads them instead of being handed a
+/// second shape. A slow client is told it `lagged` rather than given a growing backlog: it refetches
+/// `/audit`, which is the same index from the same file.
 async fn event_stream(State(page): State<Arc<Page>>, headers: HeaderMap) -> Response {
     // Subscribe BEFORE reading the newest lines: a line written between the two would otherwise be in
     // neither the snapshot nor the stream.
@@ -167,60 +169,71 @@ async fn event_stream(State(page): State<Arc<Page>>, headers: HeaderMap) -> Resp
                 // activity lines: the page listens for their own names and keeps them out of the
                 // record. A retention reset is likewise its own event, not a device row. Everything
                 // else is an activity line.
-                let (name, id, data) = if let Some(reset) = value.get("device_reset") {
-                    let device = reset
-                        .get("device")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let snapshot_seq = reset
-                        .pointer("/reset/snapshot_seq")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let body = json!({
-                        "device": device,
-                        "snapshot_seq": snapshot_seq,
-                        "lost": reset.pointer("/reset/lost").cloned().unwrap_or(Value::Null),
-                    });
-                    // The id names the reset itself: the same reset replayed to a reconnecting
-                    // page is not a new row, and anything else is an ordinary stream id.
-                    (
-                        "reset",
-                        format!("reset:{device}:{snapshot_seq}"),
-                        body.to_string(),
-                    )
-                } else if let Some(device_event) = value.get("device_event") {
-                    let device = device_event
-                        .get("device")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let seq = device_event
-                        .get("event")
-                        .and_then(|event| event.get("seq"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    (
-                        "device",
-                        format!("device:{device}:{seq}"),
-                        value.to_string(),
-                    )
-                } else {
-                    let name = if value.get("started").is_some() {
-                        "started"
-                    } else if value.get("finished").is_some() {
-                        "finished"
+                let (name, id, data): (&str, Option<String>, String) =
+                    if let Some(reset) = value.get("device_reset") {
+                        let device = reset
+                            .get("device")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let snapshot_seq = reset
+                            .pointer("/reset/snapshot_seq")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let body = json!({
+                            "device": device,
+                            "snapshot_seq": snapshot_seq,
+                            "lost": reset.pointer("/reset/lost").cloned().unwrap_or(Value::Null),
+                        });
+                        // The id names the reset itself: the same reset replayed to a reconnecting
+                        // page is not a new row, and anything else is an ordinary stream id.
+                        (
+                            "reset",
+                            Some(format!("reset:{device}:{snapshot_seq}")),
+                            body.to_string(),
+                        )
+                    } else if let Some(device_event) = value.get("device_event") {
+                        let device = device_event
+                            .get("device")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let seq = device_event
+                            .get("event")
+                            .and_then(|event| event.get("seq"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            "device",
+                            Some(format!("device:{device}:{seq}")),
+                            value.to_string(),
+                        )
+                    } else if value.get("fleet").is_some() {
+                        // A list invalidation is not a row: it says a list the page holds is stale,
+                        // and the page rereads that list instead of drawing a line for it. The body
+                        // is only the fact, so `/fleet` stays the one shape of the list.
+                        ("fleet", None, json!({ "changed": true }).to_string())
+                    } else if value.get("token").is_some() {
+                        ("token", None, json!({ "changed": true }).to_string())
                     } else {
-                        "activity"
+                        let name = if value.get("started").is_some() {
+                            "started"
+                        } else if value.get("finished").is_some() {
+                            "finished"
+                        } else {
+                            "activity"
+                        };
+                        (
+                            name,
+                            Some(format!("{}:{}", boot_epoch(), next_event_id())),
+                            value.to_string(),
+                        )
                     };
-                    (
-                        name,
-                        format!("{}:{}", boot_epoch(), next_event_id()),
-                        value.to_string(),
-                    )
-                };
-                Some((
-                    Ok::<Event, Infallible>(Event::default().event(name).id(id).data(data)),
-                    live,
-                ))
+                // An invalidation carries no id: it is not part of the replayable record, and
+                // leaving the last id alone keeps a reconnect's device cursor intact.
+                let mut frame = Event::default().event(name).data(data);
+                if let Some(id) = id {
+                    frame = frame.id(id);
+                }
+                Some((Ok::<Event, Infallible>(frame), live))
             }
             Err(tokio::sync::broadcast::error::RecvError::Lagged(dropped)) => {
                 let body = json!({ "dropped": dropped });
@@ -357,5 +370,47 @@ mod tests {
             .expect("the stream is subscribed");
         let activity = read_frame(&mut stream).await;
         assert!(activity.contains("event: activity"), "{activity}");
+    }
+
+    /// A fleet change is its own frame, never an activity line: the page rereads `/fleet` on it.
+    /// The payload carries no rows, so `/fleet` stays the one shape of the machine list.
+    #[tokio::test]
+    async fn a_fleet_change_arrives_as_its_own_event() {
+        let source = TestSource::empty();
+        let sender = source.live.clone();
+        let page = test_page(source);
+
+        let response = event_stream(State(page), HeaderMap::new()).await;
+        let mut stream: FrameStream = Box::pin(response.into_body().into_data_stream());
+        let snapshot = read_frame(&mut stream).await;
+        assert!(snapshot.contains("event: snapshot"), "{snapshot}");
+
+        sender
+            .send(json!({ "fleet": true }))
+            .expect("the stream is subscribed");
+        let fleet = read_frame(&mut stream).await;
+        assert!(fleet.contains("event: fleet"), "{fleet}");
+        assert!(fleet.contains("data: {\"changed\":true}"), "{fleet}");
+    }
+
+    /// The token names are a second list with its own invalidation, so a token write is `token`,
+    /// not `fleet`: a page that reread both on either would undo the split this stream exists for.
+    #[tokio::test]
+    async fn a_token_change_arrives_as_its_own_event() {
+        let source = TestSource::empty();
+        let sender = source.live.clone();
+        let page = test_page(source);
+
+        let response = event_stream(State(page), HeaderMap::new()).await;
+        let mut stream: FrameStream = Box::pin(response.into_body().into_data_stream());
+        let snapshot = read_frame(&mut stream).await;
+        assert!(snapshot.contains("event: snapshot"), "{snapshot}");
+
+        sender
+            .send(json!({ "token": true }))
+            .expect("the stream is subscribed");
+        let token = read_frame(&mut stream).await;
+        assert!(token.contains("event: token"), "{token}");
+        assert!(token.contains("data: {\"changed\":true}"), "{token}");
     }
 }
