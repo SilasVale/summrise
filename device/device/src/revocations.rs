@@ -14,8 +14,6 @@
 //! **A control frame is not a call.** Applying a snapshot writes no audit row and no journal row;
 //! the refusals it causes are audited by the one admission pass that reads it, not here.
 
-use std::fs;
-
 use summrise_protocol::revocations::{PeerRevocationsV1, RevocationsError};
 
 mod applied;
