@@ -995,6 +995,52 @@ export function fleet_contribution_json(console_json, rows_json) {
 }
 
 /**
+ * The fleet's day as JSON, or `null` when no machine answered.
+ * @param {string} reads_json
+ * @param {string} plan_json
+ * @returns {string}
+ */
+export function fleet_day_json(reads_json, plan_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(reads_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(plan_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fleet_day_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The day's missing-machines note as a JSON string, or `null` when there is nothing to say.
+ * @param {string} reads_json
+ * @param {string} plan_json
+ * @returns {string}
+ */
+export function fleet_day_note_json(reads_json, plan_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(reads_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(plan_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fleet_day_note_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The fleet's counts: total machines, online among them, offline as the remainder, and the
  * distinct problem device ids.
  * @param {string} devices_json
@@ -1010,6 +1056,52 @@ export function fleet_facts_json(devices_json, problem_ids_json) {
         const ptr1 = passStringToWasm0(problem_ids_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len1 = WASM_VECTOR_LEN;
         const ret = wasm.fleet_facts_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The fleet plan as JSON (`asked`/`beyond`/`offline` device arrays), at most `cap` asked.
+ * @param {string} devices_json
+ * @param {number} cap
+ * @returns {string}
+ */
+export function fleet_plan_json(devices_json, cap) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(devices_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fleet_plan_json(ptr0, len0, cap);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The footer's fleet sentence as a JSON string, or `null` when there is nothing to say.
+ * @param {string} reads_json
+ * @param {string} plan_json
+ * @param {number} contributed
+ * @param {number} cap
+ * @returns {string}
+ */
+export function fleet_sentence_json(reads_json, plan_json, contributed, cap) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(reads_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(plan_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fleet_sentence_json(ptr0, len0, ptr1, len1, contributed, cap);
         deferred3_0 = ret[0];
         deferred3_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);

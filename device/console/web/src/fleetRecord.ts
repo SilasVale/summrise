@@ -5,7 +5,14 @@ import type {
   MachineReadAnswer
 } from "./api";
 import { shortId } from "./format";
-import { fleetContributionDecision, mergeFleetRowsDecision } from "./logic";
+import {
+  fleetContributionDecision,
+  fleetDayDecision,
+  fleetDayNoteDecision,
+  fleetPlanDecision,
+  fleetSentenceDecision,
+  mergeFleetRowsDecision
+} from "./logic";
 import { machineCallRows } from "./machineRows";
 
 /**
@@ -58,12 +65,7 @@ export type FleetPlan = {
  * other was not asked.
  */
 export function fleetPlan(devices: readonly Device[]): FleetPlan {
-  const online = devices.filter((device) => device.online);
-  return {
-    asked: online.slice(0, FLEET_MACHINES),
-    beyond: online.slice(FLEET_MACHINES),
-    offline: devices.filter((device) => !device.online)
-  };
+  return fleetPlanDecision(devices, FLEET_MACHINES);
 }
 
 /**
@@ -105,39 +107,6 @@ function pageAnswered(read: FleetMachineRead): boolean {
   return answer !== null && !answer.unknown && answer.journal;
 }
 
-/** Whether this machine answered for its day with counts the page can add. */
-function dayAnswered(read: FleetMachineRead): boolean {
-  const answer = read.day.answer;
-  return answer !== null && !answer.unknown && answer.journal;
-}
-
-/**
- * Whether this machine says it keeps no journal at all: a fact, and a complete day.
- *
- * **EITHER ANSWER CAN SAY IT.** A machine without a journal answers `journal: false` to both
- * tools; a day read that failed while the page answered `journal: false` is still a machine whose
- * calls are all in the console's audit, not one whose direct calls are missing.
- */
-function journalLess(read: FleetMachineRead): boolean {
-  const saysNo = (answer: MachineReadAnswer | MachineDayAnswer | null) =>
-    answer !== null && !answer.unknown && !answer.journal;
-  return saysNo(read.page.answer) || saysNo(read.day.answer);
-}
-
-/**
- * Why a machine's direct calls are missing from the fleet's day, or `null` when they are counted.
- *
- * The two outcomes a *finished* read can have are named differently: a failed read is the console's
- * reason, an answer that is not a count (`unknown`) is the machine not offering the tool. A machine
- * whose read is still out is not described here — the note is silent while counting.
- */
-function dayMissing(read: FleetMachineRead): string | null {
-  if (dayAnswered(read) || journalLess(read)) return null;
-  if (read.day.state === "failed") return "did not answer";
-  if (read.day.state === "read") return "does not offer its journal";
-  return null;
-}
-
 /**
  * The calls the machines' own journals hold, as rows of the timeline.
  *
@@ -171,31 +140,7 @@ export type FleetDay = {
 };
 
 export function fleetDay(reads: readonly FleetMachineRead[], plan: FleetPlan): FleetDay | null {
-  const answered = reads.filter(dayAnswered);
-  if (answered.length === 0) return null;
-  let calls = 0;
-  let failed = 0;
-  let more = false;
-  for (const read of answered) {
-    const answer = read.day.answer as MachineDayAnswer;
-    calls += answer.calls.loopback.calls;
-    failed += answer.calls.loopback.failed;
-    more = more || answer.more;
-  }
-  return { calls, failed, more, unread: notCounted(reads, plan) };
-}
-
-/** How many machines' direct calls the fleet's day does not hold. */
-function notCounted(reads: readonly FleetMachineRead[], plan: FleetPlan): number {
-  const missing = plan.asked.filter((device) => {
-    const read = reads.find((entry) => entry.device.id === device.id);
-    if (read === undefined) return true;
-    if (dayAnswered(read) || journalLess(read)) return false;
-    // A day still being read has no answer yet, so the number in hand is a floor; the note is silent
-    // about it while the read is out (see `fleetDayNote`), but the sentence still says "at least".
-    return true;
-  });
-  return missing.length + plan.beyond.length + plan.offline.length;
+  return fleetDayDecision(reads, plan);
 }
 
 /**
@@ -212,34 +157,12 @@ export function fleetDayNote(
   reads: readonly FleetMachineRead[],
   plan: FleetPlan
 ): string | null {
-  if (reads.some((read) => read.day.state === "reading" || read.page.state === "reading")) {
-    return null;
-  }
-  const missing: string[] = [];
-  for (const device of plan.asked) {
-    const read = reads.find((entry) => entry.device.id === device.id);
-    const why = read === undefined ? "did not answer" : dayMissing(read);
-    if (why !== null) missing.push(`${label(device)} (${why})`);
-  }
-  for (const device of plan.offline) missing.push(`${label(device)} (offline)`);
-  for (const device of plan.beyond) missing.push(`${label(device)} (not asked)`);
-  if (missing.length === 0) return null;
-  if (plan.asked.length === 0 && plan.offline.length > 0) {
-    return "The direct calls were not counted: no machine in this fleet is online.";
-  }
-  const machines = missing.length === 1 ? "1 machine" : `${missing.length} machines`;
-  return `The direct calls of ${machines} were not counted: ${listNames(missing)}.`;
+  return fleetDayNoteDecision(reads, plan);
 }
 
 /** Whether any asked machine answered for a journal at all: the empty state's grammar. */
 export function fleetJournal(reads: readonly FleetMachineRead[]): boolean {
   return reads.some(pageAnswered);
-}
-
-/** Up to three names, then a count: a footer line must stay one line. */
-function listNames(names: readonly string[]): string {
-  if (names.length <= 3) return names.join(", ");
-  return `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
 }
 
 /**
@@ -254,30 +177,7 @@ export function fleetSentence(
   plan: FleetPlan,
   contributed: number
 ): string | null {
-  const parts: string[] = [];
-  if (contributed > 0) {
-    const verb = contributed === 1 ? "is" : "are";
-    parts.push(`${contributed} of these calls ${verb} on the machines' records, not this console's.`);
-  }
-  const unread: string[] = [];
-  for (const read of reads) {
-    if (read.page.state === "reading" || read.page.state === "idle") continue;
-    if (pageAnswered(read) || journalLess(read)) continue;
-    const reason =
-      read.page.state === "failed" ? "did not answer" : "does not offer its journal";
-    unread.push(`${label(read.device)} (${reason})`);
-  }
-  for (const device of plan.offline) unread.push(`${label(device)} (offline)`);
-  if (unread.length > 0) {
-    const machines = unread.length === 1 ? "1 machine" : `${unread.length} machines`;
-    parts.push(`The journal of ${machines} was not read: ${listNames(unread)}.`);
-  }
-  if (plan.beyond.length > 0) {
-    const machines =
-      plan.beyond.length === 1 ? "1 more machine was" : `${plan.beyond.length} more machines were`;
-    parts.push(`${machines} not asked (the page reads at most ${FLEET_MACHINES}).`);
-  }
-  return parts.length === 0 ? null : parts.join(" ");
+  return fleetSentenceDecision(reads, plan, contributed, FLEET_MACHINES);
 }
 
 /**

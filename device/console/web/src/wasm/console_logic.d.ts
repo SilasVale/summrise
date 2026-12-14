@@ -277,10 +277,30 @@ export function epoch_number(epoch?: number | null): number | undefined;
 export function fleet_contribution_json(console_json: string, rows_json: string): string;
 
 /**
+ * The fleet's day as JSON, or `null` when no machine answered.
+ */
+export function fleet_day_json(reads_json: string, plan_json: string): string;
+
+/**
+ * The day's missing-machines note as a JSON string, or `null` when there is nothing to say.
+ */
+export function fleet_day_note_json(reads_json: string, plan_json: string): string;
+
+/**
  * The fleet's counts: total machines, online among them, offline as the remainder, and the
  * distinct problem device ids.
  */
 export function fleet_facts_json(devices_json: string, problem_ids_json: string): string;
+
+/**
+ * The fleet plan as JSON (`asked`/`beyond`/`offline` device arrays), at most `cap` asked.
+ */
+export function fleet_plan_json(devices_json: string, cap: number): string;
+
+/**
+ * The footer's fleet sentence as a JSON string, or `null` when there is nothing to say.
+ */
+export function fleet_sentence_json(reads_json: string, plan_json: string, contributed: number, cap: number): string;
 
 /**
  * The fleet's day sentence for a present day record, coverage clause already spelled.
@@ -1077,7 +1097,11 @@ export interface InitOutput {
     readonly epoch_line: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly epoch_number: (a: number, b: number) => [number, number];
     readonly fleet_contribution_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly fleet_day_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly fleet_day_note_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly fleet_facts_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly fleet_plan_json: (a: number, b: number, c: number) => [number, number];
+    readonly fleet_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly format_calls_line: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_clock_time: (a: number, b: number) => [number, number];
     readonly format_clock_time_seconds: (a: number, b: number, c: number) => [number, number];

@@ -34,6 +34,7 @@
 use serde_json::{json, Map, Number, Value};
 use wasm_bindgen::prelude::*;
 
+mod fleet_record;
 mod ops_time;
 mod run_link;
 mod terminal_tabs;
