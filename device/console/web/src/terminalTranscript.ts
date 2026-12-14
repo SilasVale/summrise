@@ -6,12 +6,17 @@
  * output starts; the export reads from 0 and, only on that refusal, retries from there — saying in the
  * file how many bytes are gone instead of calling the transcript the whole session.
  */
+import {
+  terminalEarliestCursorDecision,
+  terminalEndCursorDecision,
+  terminalTranscriptFileDecision
+} from "./logic";
+
 export const RETAINED_BYTES = 1024 * 1024;
 
 /** The start of the retained output when the sentence is the device's too-old refusal, else null. */
 export function earliestCursor(sentence: string): number | null {
-  const match = /the cursor \d+ is older than the retained output, which starts at (\d+)/.exec(sentence);
-  return match ? Number(match[1]) : null;
+  return terminalEarliestCursorDecision(sentence);
 }
 
 /**
@@ -22,8 +27,7 @@ export function earliestCursor(sentence: string): number | null {
  * end is many bytes inside the retained window and answers with the tail in one round trip.
  */
 export function endCursor(sentence: string): number | null {
-  const match = /past the session's end \((\d+)\)/.exec(sentence);
-  return match ? Number(match[1]) : null;
+  return terminalEndCursorDecision(sentence);
 }
 
 export type TranscriptRead = (cursor: number) => Promise<{ data: string; cursor: number }>;
@@ -50,18 +54,13 @@ export async function readTranscript(read: TranscriptRead): Promise<Transcript> 
 
 /** The transcript as one file: what was read, from where, and what the ring no longer has. */
 export function transcriptFile(transcript: Transcript, meta: { session: string; at: Date }): string {
-  const dropped =
-    transcript.dropped === 0
-      ? "dropped: none — the whole session is retained"
-      : `dropped: ${transcript.dropped} bytes — older output is no longer retained and cannot be recovered`;
-  return [
-    "Summrise terminal transcript",
-    `session: ${meta.session}`,
-    `exported: ${meta.at.toISOString()}`,
-    `range: bytes ${transcript.from}..${transcript.to} of this session's output`,
-    `retained: the machine keeps the newest ${RETAINED_BYTES / (1024 * 1024)} MiB of a session's output`,
-    dropped,
-    "---",
-    transcript.text
-  ].join("\n");
+  return terminalTranscriptFileDecision(
+    transcript.text,
+    meta.session,
+    meta.at.toISOString(),
+    transcript.from,
+    transcript.to,
+    transcript.dropped,
+    RETAINED_BYTES / (1024 * 1024)
+  );
 }

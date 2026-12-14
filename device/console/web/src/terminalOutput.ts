@@ -9,6 +9,8 @@
  * the display and not about the terminal's protocol.
  */
 
+import { terminalSplitSlicesDecision } from "./logic";
+
 /** The largest string handed to xterm in one frame. */
 export const WRITE_SLICE_CHARS = 64 * 1024;
 
@@ -29,24 +31,7 @@ export const IMMEDIATE_CHARS = 4096;
  * moves back one unit so the pair stays together.
  */
 export function splitWriteSlices(text: string, size: number = WRITE_SLICE_CHARS): string[] {
-  if (size <= 0) {
-    return [text];
-  }
-  const slices: string[] = [];
-  let start = 0;
-  while (start < text.length) {
-    let end = Math.min(start + size, text.length);
-    if (end < text.length && end > start) {
-      const code = text.charCodeAt(end);
-      // A low surrogate here means `end - 1` is a high surrogate: keep the pair together.
-      if (code >= 0xdc00 && code <= 0xdfff) {
-        end -= 1;
-      }
-    }
-    slices.push(text.slice(start, end));
-    start = end;
-  }
-  return slices;
+  return terminalSplitSlicesDecision(text, size);
 }
 
 /** What a terminal's output queue accepts. */
