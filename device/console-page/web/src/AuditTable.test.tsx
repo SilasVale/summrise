@@ -1571,3 +1571,41 @@ describe("AuditTable's join marks", () => {
     }
   });
 });
+
+/**
+ * **THE STATUS FILTER'S DATE SCOPE.** The table's date scope is the Time control, a separate
+ * request; this pins what the Status select alone keeps. Opened from the hub's day count, "Failed"
+ * promises the day's failures, so a row from yesterday must not survive it.
+ */
+describe("AuditTable's Status filter and the day it promises", () => {
+  // it.fails: the Status select has no date scope; the Time control is the only date request.
+  // Expected: only the rows `/audit/day` counted, once the filter is opened from that count.
+  it.fails("keeps exactly the day's failed rows, not every failed row in the window", () => {
+    // The day is the browser's local day here, so the clock is pinned instead of racing midnight.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const noon = new Date(2026, 10, 5, 12, 0, 0, 0).getTime();
+      const midnight = new Date(2026, 10, 5, 0, 0, 0, 0).getTime();
+      vi.setSystemTime(noon);
+      render(
+        <AuditTable
+          lines={[
+            line({ ts_ms: noon - 60_000, device_id: alpha, sentence: "TODAY FAILED", tool: "runs.exec", status: 500 }),
+            line({ ts_ms: noon - 120_000, device_id: alpha, sentence: "TODAY SUCCEEDED", tool: "files.read", status: 200 }),
+            line({ ts_ms: midnight - 60 * 60_000, device_id: alpha, sentence: "YESTERDAY FAILED", tool: "runs.exec", status: 500 }),
+            line({ ts_ms: midnight - 2 * 60 * 60_000, device_id: alpha, sentence: "YESTERDAY SUCCEEDED", tool: "files.read", status: 200 })
+          ]}
+          devices={devices}
+          tokens={[]}
+        />
+      );
+      fireEvent.change(screen.getByLabelText("Status"), { target: { value: "failed" } });
+      expect(screen.getByText("TODAY FAILED")).toBeInTheDocument();
+      expect(screen.queryByText("TODAY SUCCEEDED")).toBeNull();
+      // Fails here today: the Status select has no date, so yesterday's failure survives it.
+      expect(screen.queryByText("YESTERDAY FAILED")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

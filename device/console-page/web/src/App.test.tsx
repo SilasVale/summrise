@@ -4329,3 +4329,39 @@ describe("App", () => {
   });
 
 });
+
+/**
+ * **THE DAY'S FAILURES, ONE CLICK (the two-hundredth list).** The hub's button says `Today N of M
+ * calls failed` and opens Activity with the failures filter on. The count is `/audit/day`'s client
+ * bucket of the local day; the rows behind the click must be that same set - not the whole fetched
+ * window's failures, which span more than a day and count console reads the day count leaves out.
+ */
+describe("the hub's day-failure door", () => {
+  // it.fails: the door sets `status: "failed"` and nothing else - no range, no caller bucket -
+  // so Activity opens on the window's failures. Expected: exactly the rows the count counted.
+  it.fails("opens Activity on exactly the rows the day count counted", async () => {
+    pinDayClock();
+    const start = todayStart();
+    // Newest first. Two client calls today (one failed), one failed console read today, and two
+    // rows from yesterday (one failed) that the sliding window also holds.
+    mocks.audit.mockResolvedValue([
+      { ...tokenCall, ts_ms: start + 3 * 3_600_000, tool: "system.process_list", status: 500, caller: "console", sentence: "TODAY CONSOLE FAILED" },
+      { ...tokenCall, ts_ms: start + 2 * 3_600_000, tool: "runs.exec", status: 500, caller: "client", sentence: "TODAY FAILED" },
+      { ...tokenCall, ts_ms: start + 3_600_000, tool: "files.read", status: 200, caller: "client", sentence: "TODAY SUCCEEDED" },
+      { ...tokenCall, ts_ms: start - 3_600_000, tool: "runs.exec", status: 500, caller: "client", sentence: "YESTERDAY FAILED" },
+      { ...tokenCall, ts_ms: start - 2 * 3_600_000, tool: "files.read", status: 200, caller: "client", sentence: "YESTERDAY SUCCEEDED" }
+    ]);
+    await bootAndSignIn();
+    // The count is the client bucket of the day: the console's failed read is not in it.
+    const door = await screen.findByRole("button", { name: /Today 1 of 2 calls failed/ });
+    fireEvent.click(door);
+    await screen.findByRole("heading", { name: "Activity", level: 1 });
+    expect(await screen.findByText("TODAY FAILED")).toBeInTheDocument();
+    expect(screen.queryByText("TODAY SUCCEEDED")).toBeNull();
+    expect(screen.queryByText("YESTERDAY SUCCEEDED")).toBeNull();
+    // Both fail today: the filter is status-only (the window's other failures survive it) and it
+    // counts every caller (the console's failed read, which the day count left out, is drawn).
+    expect.soft(screen.queryByText("YESTERDAY FAILED")).toBeNull();
+    expect.soft(screen.queryByText("TODAY CONSOLE FAILED")).toBeNull();
+  });
+});

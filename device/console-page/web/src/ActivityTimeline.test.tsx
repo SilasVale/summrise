@@ -1639,6 +1639,39 @@ describe("ActivityTimeline's day door", () => {
 });
 
 /**
+ * **THE FAILURE FILTER'S DATE SCOPE.** The control's own test proves it turns `aria-pressed` on;
+ * this proves WHAT it keeps. The hub's door promises "today's failed calls" and the number beside
+ * it is `/audit/day`'s local day, so the rows it opens on must be the day's failures - not every
+ * failed row the fetched window happens to hold.
+ */
+describe("ActivityTimeline's Failures only and the day it promises", () => {
+  const midnight = Date.UTC(2026, 10, 5, 0, 0, 0);
+  const noon = midnight + 12 * 60 * 60_000;
+  // Newest first, as the window arrives: one failed and one succeeded row on each side of the cut.
+  const crossDay = [
+    line({ ts_ms: noon - 60_000, device_id: alpha, sentence: "TODAY FAILED", tool: "runs.exec", status: 500 }),
+    line({ ts_ms: noon - 120_000, device_id: alpha, sentence: "TODAY SUCCEEDED", tool: "files.read", status: 200, ok: true }),
+    line({ ts_ms: midnight - 60 * 60_000, device_id: alpha, sentence: "YESTERDAY FAILED", tool: "runs.exec", status: 500 }),
+    line({ ts_ms: midnight - 2 * 60 * 60_000, device_id: alpha, sentence: "YESTERDAY SUCCEEDED", tool: "files.read", status: 200, ok: true })
+  ];
+  // it.fails: the filter is the status predicate only, so this keeps failing until the day is a
+  // scope (or the chip says it is not one). Expected: only the rows `/audit/day` counted.
+  it.fails("keeps exactly the day's failed rows, not every failed row in the window", () => {
+    render(
+      <ActivityTimeline lines={crossDay} devices={devices} nowMs={noon} dayStartMs={midnight} />
+    );
+    // Before the filter both days are drawn: the day is a label, not a scope.
+    expect(screen.getByText("TODAY FAILED")).toBeInTheDocument();
+    expect(screen.getByText("YESTERDAY FAILED")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Failures only" }));
+    expect(screen.getByText("TODAY FAILED")).toBeInTheDocument();
+    expect(screen.queryByText("TODAY SUCCEEDED")).toBeNull();
+    // The day count this control is opened from never counted yesterday; the filter must not either.
+    expect(screen.queryByText("YESTERDAY FAILED")).toBeNull();
+  });
+});
+
+/**
  * **THE JOIN, DRAWN ON THE TIMELINE (the ledger's third item).** The record is where a reader looks
  * a call up; a call whose machine-side half has rotated away must be marked here and explained when
  * the row is opened, and an unchecked one must be marked with nothing at all.
