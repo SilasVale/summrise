@@ -7,6 +7,7 @@ import { shouldPollSessions, TerminalWorkspace } from "./TerminalWorkspace";
 import { api } from "./api";
 import type { LiveLine, StartedCall } from "./liveActivity";
 import { callTool, ToolError, type Grant } from "./terminal";
+import { fetchBootstrapPanelToken, resetDeviceLocalBootstrapForTest } from "./deviceLocal";
 import { DEFAULT_FONT_SIZE, FONT_SIZE_KEY, MAX_FONT_SIZE, MIN_FONT_SIZE } from "./terminalFont";
 import { restoreGlobal } from "./test/dom";
 
@@ -2569,6 +2570,76 @@ describe("TerminalWorkspace session goal", () => {
     expect(card.textContent).not.toMatch(/instruction/i);
     // A goal the device answered is not "not recorded".
     expect(within(card).queryByText("not recorded")).not.toBeInTheDocument();
+  });
+
+  // G4 (panel retirement): End record — two presses, device-local only, distinct from the
+  // tab menu's End session (which stops the shell).
+  async function seedLocalPanelToken(): Promise<void> {
+    const answer = (ok: boolean, body: unknown) =>
+      Promise.resolve({ ok, json: async () => body } as Response);
+    const fetchFn = vi.fn(async (input: string) =>
+      input === "/api/panel/bootstrap"
+        ? answer(true, { ticket: "t-1", expires_at_ms: 1, local: true })
+        : answer(true, { panel_token: "panel-secret", local: true })
+    );
+    await fetchBootstrapPanelToken("/console-app", fetchFn);
+  }
+
+  function leaveDeviceLocal(): void {
+    resetDeviceLocalBootstrapForTest();
+    vi.unstubAllGlobals();
+    window.history.pushState({}, "", "/");
+  }
+
+  it("ends the record on the second press in device-local context, terminal untouched", async () => {
+    listOne({ id: "t1", kind: "pty", started_at_ms: 1_000 });
+    window.history.pushState({}, "", "/console-app/");
+    await seedLocalPanelToken();
+    const endFetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response);
+    vi.stubGlobal("fetch", endFetch);
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    await screen.findByRole("tab", { name: /^pty/ });
+    const card = document.querySelector(".session-card") as HTMLElement;
+    const button = within(card).getByRole("button", { name: "End record" });
+    // First press only arms: no call leaves, and the armed copy separates the two verbs.
+    fireEvent.click(button);
+    expect(endFetch).not.toHaveBeenCalled();
+    expect(within(card).getByText(/Press again to end this record/)).toBeInTheDocument();
+    expect(card.textContent).toContain("ending the shell is the tab menu's End session");
+
+    fireEvent.click(within(card).getByRole("button", { name: "Press again to end this record" }));
+    expect(await within(card).findByText("Record ended. The terminal session stays live.")).toBeInTheDocument();
+    expect(endFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = endFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/panel/session/t1/end");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)["x-summrise-panel"]).toBe("panel-secret");
+    // The tab's own End session verb is not this action and is not offered by the card.
+    expect(within(card).queryByRole("button", { name: "End session" })).toBeNull();
+    leaveDeviceLocal();
+  });
+
+  it("states the refusal and disarms when the device has no working record", async () => {
+    listOne({ id: "t1", kind: "pty", started_at_ms: 1_000 });
+    window.history.pushState({}, "", "/console-app/");
+    await seedLocalPanelToken();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        ({ ok: false, status: 409, json: async () => ({ error: "no_working_session" }) }) as Response)
+    );
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    await screen.findByRole("tab", { name: /^pty/ });
+    const card = document.querySelector(".session-card") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "End record" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Press again to end this record" }));
+    const alert = await within(card).findByRole("alert");
+    expect(alert).toHaveTextContent("This session has no working record to end.");
+    // Disarmed after a refusal: the next press is a fresh first press, not a commit.
+    expect(within(card).getByRole("button", { name: "End record" })).not.toBeDisabled();
+    leaveDeviceLocal();
   });
 
   it("says no goal is set when the device answers an explicit null", async () => {

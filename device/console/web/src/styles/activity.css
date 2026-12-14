@@ -289,3 +289,14 @@
   .activity-inspector .evidence-side,
   .audit-view .activity-inspector .audit-record { padding-inline: var(--sp-4); }
 }
+
+.txn-abort { display: grid; gap: var(--sp-2); margin: var(--sp-4) 0 0; padding: var(--sp-3); border: 1px solid var(--line); border-left: 2px solid var(--danger); border-radius: var(--radius-xs); }
+.txn-abort .hint { margin: 0; }
+.txn-abort button { justify-self: start; }
+.txn-abort-done { margin: var(--sp-4) 0 0; }
+.local-ops { margin-top: var(--sp-5); }
+.local-ops-filter { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-3); margin: 0 0 var(--sp-3); }
+.local-ops-rows { display: grid; gap: var(--sp-1); margin: 0; padding: 0; list-style: none; }
+.local-ops-row { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); align-items: baseline; }
+.local-ops-time { color: var(--muted); font-size: var(--fs-base); }
+.local-ops-status { color: var(--muted); font-size: var(--fs-base); }

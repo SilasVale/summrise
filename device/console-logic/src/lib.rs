@@ -7770,6 +7770,9 @@ fn surface_legacy(name: &str) -> Option<Value> {
         "files" => json!({ "page": "device", "tab": "files" }),
         "runs" => json!({ "page": "device", "tab": "runs" }),
         "system" => json!({ "page": "device", "tab": "machine" }),
+        // The shell tray's "View updates" (panel-retirement S3): the Machine tab, and a one-shot
+        // request to bring the update card (`#updates`) into view. The writer never emits `anchor`.
+        "updates" => json!({ "page": "device", "tab": "machine", "anchor": "updates" }),
         "audit" => json!({ "page": "activity" }),
         _ => return None,
     })
@@ -13688,6 +13691,14 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             ),
             "#device/screen/browser"
         );
+        assert_eq!(
+            hash(
+                r#"{"page":"device","tab":"machine","anchor":"updates"}"#,
+                None,
+                None,
+            ),
+            "#device/machine"
+        );
     }
 
     #[test]
@@ -13716,6 +13727,10 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
             ("#files", json!({ "page": "device", "tab": "files" })),
             ("#runs", json!({ "page": "device", "tab": "runs" })),
             ("#system", json!({ "page": "device", "tab": "machine" })),
+            (
+                "#updates",
+                json!({ "page": "device", "tab": "machine", "anchor": "updates" }),
+            ),
             ("#audit", json!({ "page": "activity" })),
         ] {
             assert_eq!(surface_parse(hash, false), Some(expected), "{hash}");

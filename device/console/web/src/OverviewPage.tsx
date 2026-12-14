@@ -15,6 +15,7 @@ import { isClientCall } from "./activitySummary";
 import { auditFailed } from "./auditFilter";
 import { spanText } from "./age";
 import { RecoveryLine } from "./RecoveryLine";
+import { LocalOps } from "./LocalOps";
 import { StartedLine } from "./StartedLine";
 import { gib, platformLine } from "./HostFacts";
 import "./styles/fleet-overview.css";
@@ -500,6 +501,7 @@ export function OverviewPage(props: OverviewPageProps) {
               {dayLine}
             </section>
           )}
+          <LocalOps />
         </div>
         {props.onTab !== undefined && (
           <aside className="card overview-quick-work" aria-label="Do something with this machine">
