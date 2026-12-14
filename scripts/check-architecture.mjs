@@ -139,8 +139,12 @@ const RULES = {
   },
 
   // The page role: the built assets, the icon and the live stream, handed only the reads its
-  // handler needs. It names no other workspace crate; that is the boundary the split exists for.
-  "summrise-console-page": { mayUse: [] },
+  // handler needs. At runtime it names no other workspace crate; that is the boundary the split
+  // exists for. The token contract test (`tests/tokens.rs`) is the one exception, and it is
+  // test-only: the first test compares the page's generated sheet byte for byte against
+  // `summrise_ui::TOKENS`, so the test crate dev-depends on the leaf `summrise-ui` without linking
+  // it into the page.
+  "summrise-console-page": { mayUse: [{ name: "summrise-ui", kinds: ["dev"] }] },
 
   // The Electron shell's wasm policies: leaf crates over the browser APIs only, and the shell
   // policy deliberately does not link the url policy.
@@ -448,6 +452,7 @@ function runSelfTest(rules) {
     ["summrise-console", "summrise-console-page"],
     ["summrise-console", "summrise-mesh"],
     ["summrise-console", "summrise-ui"],
+    ["summrise-console-page", "summrise-ui", "dev"],
     ["summrise-shell", "summrise-winsys"]
   ].map(([from, to, kind = "normal"]) => ({ from, to, kind, target: null, manifestPath: null }));
 
