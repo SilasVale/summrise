@@ -14,6 +14,7 @@ mod dial;
 mod door;
 mod facts;
 mod route;
+mod target;
 
 #[cfg(test)]
 mod tests;
@@ -25,3 +26,4 @@ pub(crate) use door::*;
 pub(crate) use facts::*;
 #[cfg(test)]
 pub(crate) use route::*;
+pub(crate) use target::handle as target_handle;
