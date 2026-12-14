@@ -160,10 +160,7 @@ export function App() {
    * the last list on screen but marks it stale; only a successful answer sets `ready`.
    */
   const [fleetRead, setFleetRead] = useState<FleetRead>({ state: "reading" });
-  // The hub rereads its machine's day on this page's clock. Each poll is one tick; the hub turns a
-  // new tick into one read of its own window, so the day below the band is never a mount-time memory.
-  const [pollTick, setPollTick] = useState(0);
-  // The browser-local history sampled from the same fleet the page polls, one entry per device id.
+  // The browser-local history sampled from the fleet reads, one entry per device id.
   // It lives in localStorage; this state is the copy the pages draw.
   const [vitals, setVitals] = useState<Record<string, VitalsSample[]>>({});
   const [audit, setAudit] = useState<AuditLine[]>([]);
@@ -207,9 +204,9 @@ export function App() {
   /**
    * Read the audit window again into the page.
    *
-   * One function for every reader: the five-second poll, the stream's catch-up after a dropped
-   * frame, and the scope change. They ask for the same `AUDIT_WINDOW` and the same device scope, so
-   * a line the page reads back is the line the poll would have read; neither can quietly narrow the
+   * One function for every reader: the stream's catch-up after a dropped frame or a reconnect, and
+   * the scope change. They ask for the same `AUDIT_WINDOW` and the same device scope, so a line the
+   * page reads back is the line the stream would have carried; neither can quietly narrow the
    * window while the other widens it.
    *
    * Both reads can overlap. The file only gains lines and both ask for its newest window, so a
@@ -219,6 +216,11 @@ export function App() {
    */
   const auditReadStarted = useRef(0);
   const auditReadApplied = useRef(0);
+  // The day and the source are read beside the window, but they are not the window: a stream event
+  // can refresh them without paying for a thousand rows. Both readers share these generations, so a
+  // slower window read cannot land its older day answer over a newer one.
+  const dayReadStarted = useRef(0);
+  const dayReadApplied = useRef(0);
   // The scope's device as of the latest render; the readers use the ref so none of them can fetch a
   // window the page is not showing.
   const auditWindowDevice = useRef<string | null>(null);
@@ -226,9 +228,10 @@ export function App() {
     const owner = activitySession.current;
     const device = auditWindowDevice.current;
     const generation = ++auditReadStarted.current;
+    const dayGeneration = ++dayReadStarted.current;
     setAuditReadDevice(device);
-    // A scope with no answer yet is being read, and the page says so. A poll over a window already
-    // in hand keeps saying it is following: a healthy five-second read must not blank the sentence.
+    // A scope with no answer yet is being read, and the page says so. A catch-up over a window
+    // already in hand keeps saying it is following: a healthy reread must not blank the sentence.
     if (auditAnsweredDevice.current !== device) setAuditRead({ state: "reading" });
     // One snapshot, three reads: the rows the page draws from the window, the day those rows
     // belong to, and the file both were read from. Asking together keeps the header, the list and
@@ -252,8 +255,13 @@ export function App() {
         auditAnsweredDevice.current = device;
         setAudit(lines);
         setAuditDevice(device);
-        setDaySummary(day === null ? null : { device, day });
-        setAuditSource(source);
+        // The companions land only when this read is also the newest ask for them: a burst's day
+        // read may answer first, and the window's slower answer must not reopen it.
+        if (dayGeneration > dayReadApplied.current) {
+          dayReadApplied.current = dayGeneration;
+          setDaySummary(day === null ? null : { device, day });
+          setAuditSource(source);
+        }
         setAuditRead({ state: "ready" });
       }
     } catch (cause) {
@@ -265,9 +273,50 @@ export function App() {
       throw cause;
     }
   }, []);
+  /**
+   * The audit's companion facts alone: the day's counts and the file the window is read from.
+   *
+   * The stream is their clock now, not a timer: every activity event can move the day's count, so
+   * the newest event is an invalidation and this is the one read that follows a burst (debounced by
+   * its caller). It never touches the thousand-line window - that is `rereadAudit`, for a hole or a
+   * reconnect - and it keeps the last good answer when one companion read fails, rather than
+   * blanking a count the page already had.
+   */
+  const rereadDay = useCallback(async () => {
+    const owner = activitySession.current;
+    const device = auditWindowDevice.current;
+    const generation = ++dayReadStarted.current;
+    const [day, source] = await Promise.all([
+      api.auditDay(device ?? undefined).catch(() => null),
+      api.auditSource().catch(() => null)
+    ]);
+    if (owner !== activitySession.current || generation <= dayReadApplied.current) return;
+    dayReadApplied.current = generation;
+    if (day !== null) setDaySummary({ device, day });
+    if (source !== null) setAuditSource(source);
+  }, []);
   // The same index, streamed: what the AI is doing now, not what it did before the last read.
   // `rereadAudit` is how the hook fills the hole a `lagged` frame says the stream left.
   const live = useLiveActivity(Boolean(session?.authenticated), rereadAudit, liveSession);
+  // A reconnect's snapshot replaces the live list, but the lines written while the stream was down
+  // are not in it. `recoveries` counts those snapshots, and each one owes exactly one catch-up read
+  // of the audit window - the day and the source are its companions.
+  const seenRecovery = useRef(0);
+  useEffect(() => {
+    if (live.recoveries === seenRecovery.current) return;
+    seenRecovery.current = live.recoveries;
+    void rereadAudit().catch(() => {});
+  }, [live.recoveries, rereadAudit]);
+  // The day's count moves with every activity event, so the stream is its clock instead of a
+  // timer: one debounced companion read follows a burst, and a quiet page reads nothing. The
+  // window itself is not reread here - a thousand rows per event would be the poll again, faster.
+  useEffect(() => {
+    if (!session?.authenticated || live.lines.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void rereadDay();
+    }, 750);
+    return () => window.clearTimeout(timer);
+  }, [live.lines, session?.authenticated, rereadDay]);
   // A linked range is read before the sign-in: the fragment is the page's address, and only the
   // Table can show a range, so such a link opens the Table rather than the live timeline.
   const linkedRange = parseSurfaceHash(window.location.hash)?.range ?? null;
@@ -290,8 +339,8 @@ export function App() {
     status: "all"
   });
   const [activityRange, setActivityRange] = useState<AuditRange | null>(linkedRange);
-  // The range's answer, and whether its read failed. A range is its own request: the page's
-  // five-second poll still reads the newest window for the timeline and the day header.
+  // The range's answer, and whether its read failed. A range is its own request: the stream's
+  // newest window still feeds the timeline and the day header.
   const [rangeAnswer, setRangeAnswer] = useState<{
     range: AuditRange;
     device: string | null;
@@ -636,7 +685,7 @@ export function App() {
     selectedGone || selectionAmbiguous || selectionRefused
       ? null
       : chosenId ?? (selectionRead === null ? selected : null);
-  // Selection and authority reach every workspace in the same render. Fleet polls keep the
+  // Selection and authority reach every workspace in the same render. Fleet reads keep the
   // same grant object; only a machine change or an explicit Reconnect renews its identity.
   // A service selection reaches `/mcp` as its one holder's id: the operator route resolves machine
   // ids only, so the page resolves the service itself rather than sending a name the route would
@@ -672,9 +721,9 @@ export function App() {
     rangeAnswer.range.from === activityRange.from &&
     rangeAnswer.range.to === activityRange.to &&
     rangeAnswer.device === auditScopeDevice;
-  // The range is a read of its own: it is the Table's window, not the live window the poll keeps
+  // The range is a read of its own: it is the Table's window, not the live window the stream keeps
   // fresh. A change of range or of machine scope is a new request; the same one is not repeated on
-  // every poll, because its two moments are fixed and the file behind it only grows at the end.
+  // every read, because its two moments are fixed and the file behind it only grows at the end.
   const readRange = useCallback(async (range: AuditRange) => {
     const owner = activitySession.current;
     const device = auditWindowDevice.current;
@@ -1004,7 +1053,14 @@ export function App() {
   // Ask who we are first, then ask for data. Fetching the device list before knowing whether there is
   // a session earns two 401s on every cold load — visible in the browser console as failures that are
   // not failures, and exactly the noise that hides a real one later.
-  const refreshData = useCallback(async () => {
+  /**
+   * The fleet list and the token names, each answering for itself.
+   *
+   * This is what a sampler may still ask for, and only these two: neither has a stream event yet
+   * (see the fleet/token effect below), while `/audit` is owned by `/events` and is deliberately
+   * absent - a timer over it was the duplicate read this page removed.
+   */
+  const readFleet = useCallback(async () => {
     const owner = activitySession.current;
     // EACH STREAM ANSWERS FOR ITSELF, AND LANDS WHEN IT ANSWERS. A failed /audit must not turn the
     // fleet into "0 devices" or Activity into "no calls": the last known values stay, and each failed
@@ -1030,20 +1086,29 @@ export function App() {
         setFleetRead({ state: "failed", reason: describe(reason) });
       }
     );
+    await fleetAnswer;
+  }, []);
+  const readTokens = useCallback(async () => {
+    const owner = activitySession.current;
     const tokensAnswer = tokensOrEmpty().then((list) => {
       if (owner === activitySession.current) setTokens(list);
     });
-    // `rereadAudit` owns the audit read state; Activity derives its one statement and Retry from it.
-    // Its rejection is already the page's fact, so this copy is answered and dropped.
-    const auditAnswer = rereadAudit().catch(() => {});
-    // The page's callers still await every read, so a boot or a poll settles only when all three
-    // have answered; what changed is WHEN each answer reaches the page.
-    await Promise.all([fleetAnswer, tokensAnswer, auditAnswer]);
-  }, [rereadAudit]);
+    await tokensAnswer;
+  }, []);
+  const refreshFleetAndTokens = useCallback(async () => {
+    await Promise.all([readFleet(), readTokens()]);
+  }, [readFleet, readTokens]);
+
+  // A boot, the notice's Retry and a write's follow-up read: every read the page owns, once.
+  // `rereadAudit` owns the audit read state; Activity derives its one statement and Retry from it.
+  // Its rejection is already the page's fact, so this copy is answered and dropped.
+  const refreshData = useCallback(async () => {
+    await Promise.all([refreshFleetAndTokens(), rereadAudit().catch(() => {})]);
+  }, [refreshFleetAndTokens, rereadAudit]);
 
   /**
-   * A scope change is a new window, so it is a new read — through the same reader the five-second
-   * poll and the lag catch-up use, with the scope's device. `auditReadDevice` is the read already in
+   * A scope change is a new window, so it is a new read — through the same reader the lag catch-up
+   * uses, with the scope's device. `auditReadDevice` is the read already in
    * hand or in flight; when it already names this scope there is nothing to fetch.
    *
    * It is declared after `refreshData` because the notice's Retry is that reader: a retry answers
@@ -1143,19 +1208,18 @@ export function App() {
     });
   }, [probe, reportProbeFailure]);
 
-  // A signed-in session polls; a signed-out one does not. The device list is the thing an operator
-  // watches, and this poll is the page's only read: a manual button would repeat it and still could
-  // not show its answer under a pause (C10).
+  // A signed-in session samples the fleet and the token names; a signed-out one does not. The audit
+  // window is not sampled: the stream owns it, with one catch-up read per reconnect (above). The
+  // fleet list and the token names have no stream event yet, which is why this timer still exists.
   useEffect(() => {
     if (!session?.authenticated) return;
     const timer = window.setInterval(() => {
-      setPollTick((current) => current + 1);
-      load().catch(() => {
+      refreshFleetAndTokens().catch(() => {
         /* a poll that fails is retried by the next one; the sign-in state decides the rest */
       });
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [session?.authenticated, load]);
+  }, [session?.authenticated, refreshFleetAndTokens]);
 
   const signOut = () => {
     // Best effort, and deliberately not awaited: the request goes out with the token still in hand,
@@ -1926,7 +1990,13 @@ export function App() {
           <div className="page access-page">
             <PageHeading title="Access" description="Connect your clients and manage the credentials they use." kicker="Workspace" />
             <WorkspaceAdmin devices={devices} />
-            <ConnectSheet key={chosen?.id ?? "fleet"} presentation="page" device={chosen} devices={devices} onClose={() => go("home")} />
+            <ConnectSheet
+              key={chosen?.id ?? "fleet"}
+              presentation="page"
+              device={chosen}
+              devices={devices}
+              onClose={() => go("home")}
+            />
           </div>
         )}
 
@@ -2236,7 +2306,6 @@ export function App() {
                     liveLines={live.lines}
                     liveRunning={live.running}
                     liveState={live.state}
-                    tick={pollTick}
                     liveRecoveries={live.recoveries}
                     consoleStartedAt={consoleStartedAt}
                   />

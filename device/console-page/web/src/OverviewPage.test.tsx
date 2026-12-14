@@ -138,7 +138,7 @@ function draw(overrides: Record<string, unknown> = {}) {
   const view = render(page());
   return {
     ...view,
-    /** Redraw the same page with new props: a tick, a recovery, or another snapshot. */
+    /** Redraw the same page with new props: a recovery or another snapshot. */
     rerenderHub: (extra: Record<string, unknown>) => view.rerender(page(extra)),
     onTools,
     onActivity,
@@ -404,11 +404,11 @@ describe("Machine overview — the machine's live page", () => {
 
       const reread = deferred<AuditLine[]>();
       auditApi.audit.mockReturnValueOnce(reread.promise);
-      // The snapshot and a tick land in the same moment: the recovery's reread is the request, and
-      // the tick must not stack another one on top of it.
-      rerenderHub({ liveState: "live", liveRecoveries: 1, tick: 1 });
+      // The reconnect's snapshot is the reread's trigger.
+      rerenderHub({ liveState: "live", liveRecoveries: 1 });
       await waitFor(() => expect(auditApi.audit).toHaveBeenCalledTimes(2));
-      rerenderHub({ liveState: "live", liveRecoveries: 1, tick: 2 });
+      // The same recovery rendered again is not a second request.
+      rerenderHub({ liveState: "live", liveRecoveries: 1 });
       await act(async () => {});
       expect(auditApi.audit).toHaveBeenCalledTimes(2);
 
@@ -421,35 +421,6 @@ describe("Machine overview — the machine's live page", () => {
     } finally {
       clock.mockRestore();
     }
-  });
-
-  it("rereads once per tick, never twice for the same tick or while a read is open", async () => {
-    const { rerenderHub } = draw({ liveState: "live" });
-    await waitFor(() => expect(auditApi.audit).toHaveBeenCalledTimes(1));
-
-    rerenderHub({ tick: 1 });
-    await waitFor(() => expect(auditApi.audit).toHaveBeenCalledTimes(2));
-
-    // The same tick rendered again is not a second request.
-    rerenderHub({ tick: 1 });
-    await act(async () => {});
-    expect(auditApi.audit).toHaveBeenCalledTimes(2);
-
-    // A tick that lands while the previous read is still open is a tick with no request; the next
-    // tick after the answer reads again.
-    const answer = deferred<AuditLine[]>();
-    auditApi.audit.mockReturnValueOnce(answer.promise);
-    rerenderHub({ tick: 2 });
-    await waitFor(() => expect(auditApi.audit).toHaveBeenCalledTimes(3));
-    rerenderHub({ tick: 3 });
-    await act(async () => {});
-    expect(auditApi.audit).toHaveBeenCalledTimes(3);
-
-    await act(async () => {
-      answer.resolve([call({ caller: "client" })]);
-    });
-    rerenderHub({ tick: 4 });
-    await waitFor(() => expect(auditApi.audit).toHaveBeenCalledTimes(4));
   });
 
   it("counts a call whose caller was never recorded but whose token proves it", async () => {
@@ -800,7 +771,7 @@ describe("Machine overview — the machine's live page", () => {
     expect(within(notice).getByRole("button", { name: "Retry" })).toBeEnabled();
   });
 
-  it("keeps the retry note silent when only the poll has read", () => {
+  it("keeps the retry note silent when only a reconnect has read", () => {
     live.value = {
       tools: [],
       stale: false,
@@ -812,11 +783,11 @@ describe("Machine overview — the machine's live page", () => {
       retry: vi.fn()
     };
     const offline = { ...workshop, online: false };
-    const { rerenderHub } = draw({ device: offline, tick: 1 });
+    const { rerenderHub } = draw({ device: offline });
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
 
-    // The five-second tick rereads the page; it must not announce a press nobody made.
-    rerenderHub({ device: offline, tick: 2 });
+    // A reconnect's reread refreshes the page; it must not announce a press nobody made.
+    rerenderHub({ device: offline, liveRecoveries: 1 });
     expect(screen.queryByText(/last checked/)).toBeNull();
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
   });

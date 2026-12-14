@@ -1084,6 +1084,62 @@ describe("App", () => {
     expect(screen.getByText("3 records were dropped while this tab was behind; rereading")).toBeInTheDocument();
   });
 
+  it("moves the day from a stream event without rereading the thousand-line window", async () => {
+    // The window holds one row and the day counts it.
+    mocks.audit.mockResolvedValue([
+      { ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "The window's row" }
+    ]);
+    mocks.auditDay.mockResolvedValue({
+      day_start_ms: todayStart(), client_calls: 1, failed: 0, console: 0, console_failed: 0,
+      poll: 0, poll_failed: 0, unattributed: 0, unattributed_failed: 0
+    });
+    await bootAndSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    expect(await screen.findByText("The window's row")).toBeInTheDocument();
+    expect(document.querySelector(".activity-today")).toHaveTextContent("1 client call.");
+    const windowReads = mocks.audit.mock.calls.length;
+    const dayReads = mocks.auditDay.mock.calls.length;
+
+    // One pushed line: the day's count moves, and the stream - not a timer - is what asked for it.
+    mocks.auditDay.mockResolvedValue({
+      day_start_ms: todayStart(), client_calls: 2, failed: 0, console: 0, console_failed: 0,
+      poll: 0, poll_failed: 0, unattributed: 0, unattributed_failed: 0
+    });
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "Pushed live"
+    }));
+    expect(await screen.findByText("Pushed live")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.auditDay.mock.calls.length).toBe(dayReads + 1), { timeout: 3000 });
+    // The window was not read again: a poll disguised as an event would show up here.
+    expect(mocks.audit.mock.calls.length).toBe(windowReads);
+    await waitFor(() =>
+      expect(document.querySelector(".activity-today")).toHaveTextContent("2 client calls.")
+    );
+  });
+
+  it("catches up once after a reconnect, and a later snapshot is not a recovery", async () => {
+    mocks.audit.mockResolvedValue([
+      { ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "Before the drop" }
+    ]);
+    await bootAndSignIn();
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    const windowReads = mocks.audit.mock.calls.length;
+
+    // The connection drops; the next snapshot is a re-description of history, so the lines
+    // written while it was down are a hole the page rereads once.
+    act(() => {
+      source.onerror?.(new Event("error"));
+      source.emit("snapshot", { lines: [] });
+    });
+    await waitFor(() => expect(mocks.audit.mock.calls.length).toBe(windowReads + 1));
+
+    // An ordinary snapshot on the open stream is not a recovery and asks for nothing.
+    act(() => source.emit("snapshot", { lines: [] }));
+    await act(async () => {});
+    expect(mocks.audit.mock.calls.length).toBe(windowReads + 1);
+  });
+
   it("forgets the paused window and day when another session signs in to the same App", async () => {
     mocks.audit.mockResolvedValue([
       { ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "Read the previous session's notes" }
@@ -3294,8 +3350,8 @@ describe("App", () => {
     const clearInterval = vi.spyOn(window, "clearInterval");
     const { unmount } = await bootAndSignIn();
 
-    // Testing Library's `waitFor` polls on a short interval too; only the page's own 5-second timer is
-    // the poll this test is about.
+    // Testing Library's `waitFor` polls on a short interval too; only the page's own fallback
+    // sampler is the timer this test is about.
     const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
     expect(poll).toBeGreaterThanOrEqual(0);
     const timer = startPoll.mock.results[poll].value;
@@ -3619,31 +3675,30 @@ describe("App", () => {
     expect(mocks.audit).toHaveBeenCalledTimes(reads);
   });
 
-  it("counts a line the fetched window slid in, not the list's length", async () => {
-    // The window that fills the list is `/audit`, and it slides: one old line leaves while one new
-    // line arrives, so the list's length does not move even though a call is new.
+  it("counts a paused page's new lines by their time, not by the list's length", async () => {
+    // A paused page counts what arrived after the pause from the stream, not by comparing list
+    // lengths: an older line can arrive late (a reconnect's snapshot, a device catching up) and is
+    // not "new", while a newer one is counted even though the list's length barely moves.
     mocks.audit.mockResolvedValue([{ ...tokenCall, ts_ms: 1 }]);
     await bootAndSignIn();
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
     await screen.findByRole("heading", { name: "Activity", level: 1 });
 
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-    mocks.audit.mockResolvedValue([
-      {
-        ...tokenCall,
-        ts_ms: Date.now() + 5_000,
-        tool: "files.read",
-        detail: null,
-        status: 200
-      }
-    ]);
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: 1, tool: "files.read", detail: null, status: 200,
+      sentence: "An older line arrives late"
+    }));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
 
-    // The five-second poll is the page's only read now (C10): while paused it keeps fetching, and
-    // Resume is how the operator sees what arrived.
-    expect(
-      await screen.findByRole("button", { name: "Resume (1 new)" }, { timeout: 6_000 })
-    ).toBeInTheDocument();
-  }, 10_000);
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: Date.now() + 5_000, tool: "files.read", detail: null, status: 200,
+      sentence: "A newer line"
+    }));
+    expect(await screen.findByRole("button", { name: "Resume (1 new)" })).toBeInTheDocument();
+  });
 
   it("says the audit read failed, with its reason and a retry, instead of following it", async () => {
     // audit-38 F6: the audit was unread, but Activity still said it was following the record; the

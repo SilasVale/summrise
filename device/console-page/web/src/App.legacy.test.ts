@@ -56,6 +56,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
     why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
   },
+  {
+    sha: "e69643a9e0936c338b54c4fc82b73ebdb68598cf1f6905e830724b0cce453ce2",
+    why: "the realtime push lane, first commit (refactor/realtime-push): the audit window is owned by /events and the duplicate Overview read is gone; the fleet sampler is unchanged",
+  },
 ];
 
 describe("flag-off legacy page", () => {

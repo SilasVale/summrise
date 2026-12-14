@@ -45,8 +45,6 @@ export type OverviewPageProps = {
   /** The calls the proxy has announced and not cleared, for this machine or another. */
   liveRunning?: StartedCall[];
   liveState?: "connecting" | "live" | "offline";
-  /** The app's poll count: each new value is one tick, one chance to reread this machine's day. */
-  tick?: number;
   /** How many snapshots have arrived after the stream dropped; each is one reread. */
   liveRecoveries?: number;
   /**
@@ -230,10 +228,10 @@ function OfflineAdvice() {
 /**
  * The operator's press, in words, once its read settled.
  *
- * The five-second poll keeps reading the same routes; it is deliberately silent, because a sentence
- * that appeared on every tick would be noise. A person who pressed Retry is owed the opposite: the
+ * A background reread keeps reading the same routes; it is deliberately silent, because a sentence
+ * that appeared on every read would be noise. A person who pressed Retry is owed the opposite: the
  * moment their attempt finished and what it found, even when the answer is the same one already on
- * screen. Without it the press and the poll were the same 4,208-character page (audit-38 F3).
+ * screen. Without it the press and the reread were the same 4,208-character page (audit-38 F3).
  */
 function retryOutcome(retried: LiveToolsRetry | null, offline: boolean): string | null {
   if (retried === null) return null;
@@ -322,16 +320,6 @@ export function OverviewPage(props: OverviewPageProps) {
     void readMachine();
   }, [readMachine]);
 
-  // The app's five-second poll is this page's clock: each tick rereads the day rather than letting
-  // the one mount-time window stand for it after a hiccup.
-  const tick = props.tick;
-  const seenTick = useRef(tick);
-  useEffect(() => {
-    if (tick === undefined || tick === seenTick.current) return;
-    seenTick.current = tick;
-    void readMachine();
-  }, [tick, readMachine]);
-
   // A snapshot after a dropped connection replaced the live list. Whatever was written while the
   // stream was down is a hole between this fetched window and the snapshot's oldest line; reread
   // the window once, so the day is whole again.
@@ -394,7 +382,7 @@ export function OverviewPage(props: OverviewPageProps) {
   // newest evidence the console has, the same moment `lastHeardMs` gives every other surface.
   const heard = lastHeardMs(device);
   const lastSeen = heard === null ? "" : ` Last seen ${seenAgo(heard)}.`;
-  // The last operator press, not the poll: null until Retry has settled once on this machine.
+  // The last operator press, not a reread: null until Retry has settled once on this machine.
   const retryNote = retryOutcome(live.retried ?? null, offline);
   // **ONE PLACE FOR EACH BUILD.** The subtitle used to be "Running · console v0.3.273-ux43", while
   // the Account menu already prints "Console 0.3.273-ux43"; at 390 the header chip drops the
