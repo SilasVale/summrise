@@ -242,7 +242,11 @@ export function PluginList({
         </div>
       ) : remote.error ? (
         <div className="notice" role="status">
-          <span>{remote.error}</span>
+          {/* THE RAW ANSWER IS EVIDENCE, NOT THE PAGE'S SENTENCE: it stays the span's title, where
+              a curious operator can read it, and the line says what failed and what to do. */}
+          <span title={remote.error}>
+            The plugin list could not be read. Retry, or check that the machine is online.
+          </span>
           <button type="button" onClick={() => void remote.reload()}>
             Retry
           </button>
@@ -322,7 +326,9 @@ export function PluginList({
 
       {actionError && (
         <div className="notice" role="status">
-          <span>{actionError}</span>
+          <span title={actionError}>
+            The plugin action did not finish. Read the plugin's log, then try again.
+          </span>
           <button type="button" onClick={() => setActionError(null)}>
             Dismiss
           </button>
@@ -513,7 +519,11 @@ function AddPluginSheet({
             ) : null}
           </div>
         )}
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && (
+          <p className="error" role="alert" title={error}>
+            The plugin could not be added. Check the path and its manifest, then try again.
+          </p>
+        )}
 
         <details className="plugin-about">
           <summary>What is a plugin?</summary>
@@ -590,7 +600,11 @@ function RemovePluginSheet({
           registration; the source directory stays where it is.
         </p>
         {plugin.path && <p className="mono plugin-path">{plugin.path}</p>}
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && (
+          <p className="error" role="alert" title={error}>
+            The plugin could not be removed. Try Remove again, or close this sheet and read its log.
+          </p>
+        )}
       </div>
     </Sheet>
   );
@@ -669,7 +683,11 @@ function LogsSheet({
       }
     >
       <div className="plugin-logs">
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && (
+          <p className="error" role="alert" title={error}>
+            The log could not be read. Close this sheet and open it again.
+          </p>
+        )}
         <pre className="logs mono" ref={body}>
           {lines === null ? "Reading the log…" : lines.length === 0 ? "" : text}
         </pre>

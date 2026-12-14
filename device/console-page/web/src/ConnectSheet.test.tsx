@@ -488,7 +488,7 @@ describe("ConnectSheet", () => {
     fireEvent.change(within(tokenForm()).getByLabelText("Name"), { target: { value: "plugin" } });
     fireEvent.click(screen.getByRole("button", { name: "Create token" }));
 
-    const refusal = await screen.findByText(
+    const refusal = await screen.findByTitle(
       "the device does not advertise hello.greet; connect it and try again"
     );
     expect(refusal).toBeInTheDocument();

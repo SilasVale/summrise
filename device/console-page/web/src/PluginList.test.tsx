@@ -385,7 +385,7 @@ describe("PluginList", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Add and run" }));
 
     expect(
-      await within(dialog).findByText("namespace hello is taken by a built-in capability.")
+      await within(dialog).findByTitle("namespace hello is taken by a built-in capability.")
     ).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Add plugin" })).toBeInTheDocument();
   });
@@ -478,7 +478,7 @@ describe("PluginList", () => {
       expect(restartButton("Workshop plugin")).toBeEnabled();
       await act(async () => second.reject(new Error("Studio restart refused")));
       expect(restartButton("Studio plugin")).toBeEnabled();
-      expect(screen.getByText("Studio restart refused")).toBeInTheDocument();
+      expect(screen.getByTitle("Studio restart refused")).toBeInTheDocument();
       expect(mocks.restart.mock.calls).toEqual([["dev-workshop", "workshop"], ["dev-workshop", "studio"]]);
     });
 
@@ -595,7 +595,7 @@ describe("PluginList", () => {
     render(<CommitObserver device={studio} observe={observe} />);
     await act(async () => first.reject(new Error("Studio list refused")));
 
-    expect(screen.getByText("Studio list refused")).toBeInTheDocument();
+    expect(screen.getByTitle("Studio list refused")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
     expect(screen.queryByText("0 plugins")).not.toBeInTheDocument();
     expect(screen.queryByText("No plugins yet. Add one when a built-in cannot do the job.")).not.toBeInTheDocument();
@@ -606,7 +606,7 @@ describe("PluginList", () => {
     await act(async () => retry.resolve([]));
     expect(screen.getByText("0 plugins")).toBeInTheDocument();
     expect(screen.getByText("No plugins yet. Add one when a built-in cannot do the job.")).toBeInTheDocument();
-    expect(screen.queryByText("Studio list refused")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Studio list refused")).not.toBeInTheDocument();
     expect(mocks.list.mock.calls).toEqual([["dev-studio"], ["dev-studio"]]);
   });
 
@@ -755,18 +755,18 @@ describe("PluginList", () => {
       const commits: { reading: boolean; oldError: boolean; retry: boolean }[] = [];
       const observe = (host: HTMLDivElement) => commits.push({
         reading: within(host).queryByRole("status", { name: "Reading the plugin list" }) !== null,
-        oldError: within(host).queryByText("Workshop list refused") !== null,
+        oldError: within(host).queryByTitle("Workshop list refused") !== null,
         retry: within(host).queryByRole("button", { name: "Retry" }) !== null
       });
       const view = render(<CommitObserver device={workshop} observe={observe} />);
-      await screen.findByText("Workshop list refused");
+      await screen.findByTitle("Workshop list refused");
 
       view.rerender(<CommitObserver device={studio} observe={observe} />);
 
       expect(commits).toEqual([{ reading: true, oldError: false, retry: false }]);
       await act(async () => answer.reject(new Error("Studio list refused")));
-      expect(await screen.findByText("Studio list refused")).toBeInTheDocument();
-      expect(screen.queryByText("Workshop list refused")).not.toBeInTheDocument();
+      expect(await screen.findByTitle("Studio list refused")).toBeInTheDocument();
+      expect(screen.queryByTitle("Workshop list refused")).not.toBeInTheDocument();
       expect(screen.queryByText("No plugins yet. Add one when a built-in cannot do the job.")).not.toBeInTheDocument();
       mocks.list.mockResolvedValue([studioPlugin]);
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -828,7 +828,7 @@ describe("PluginList", () => {
 
       await act(async () => pending.reject(new Error("Workshop restart refused")));
 
-      expect(screen.queryByText("Workshop restart refused")).not.toBeInTheDocument();
+      expect(screen.queryByTitle("Workshop restart refused")).not.toBeInTheDocument();
       expect(screen.getByText("Studio plugin")).toBeInTheDocument();
       expect(mocks.list.mock.calls).toEqual([["dev-workshop"], ["dev-studio"]]);
     });
@@ -877,7 +877,7 @@ describe("PluginList", () => {
 
         const row = screen.getByText("Studio plugin").closest("article") as HTMLElement;
         expect(within(row).getByRole("button", { name: /^Restart/ })).toBeDisabled();
-        expect(screen.queryByText("Workshop restart refused")).not.toBeInTheDocument();
+        expect(screen.queryByTitle("Workshop restart refused")).not.toBeInTheDocument();
         expect(mocks.list.mock.calls).toEqual([["dev-workshop"], ["dev-studio"]]);
         await act(async () => second.resolve(plugin()));
         expect(await within(row).findByRole("button", { name: "Restart" })).toBeEnabled();
@@ -923,12 +923,12 @@ describe("PluginList", () => {
       const view = draw();
       await screen.findByText("Workshop plugin");
       restartRow("Workshop plugin");
-      await screen.findByText("Workshop restart refused");
+      await screen.findByTitle("Workshop restart refused");
 
       selectMachine(view, studio);
       await screen.findByText("Studio plugin");
 
-      expect(screen.queryByText("Workshop restart refused")).not.toBeInTheDocument();
+      expect(screen.queryByTitle("Workshop restart refused")).not.toBeInTheDocument();
     });
 
     it("drops A's removal confirmation before B can use its namespace", async () => {
@@ -1029,7 +1029,7 @@ describe("PluginList", () => {
         const next = screen.getByRole("dialog", { name: "Add plugin" });
         expect(within(next).getByLabelText("Plugin directory")).toHaveValue("");
         expect(within(next).getByRole("button", { name: "Add and run" })).toBeDisabled();
-        expect(screen.queryByText("Workshop add refused")).not.toBeInTheDocument();
+        expect(screen.queryByTitle("Workshop add refused")).not.toBeInTheDocument();
         expect(screen.queryByText("Workshop plugin added with 2 tools.")).not.toBeInTheDocument();
       }
     );
@@ -1058,7 +1058,7 @@ describe("PluginList", () => {
         expect(mocks.list.mock.calls).toEqual([["dev-workshop"], ["dev-studio"]]);
         const next = screen.getByRole("dialog", { name: "Remove Studio plugin?" });
         expect(within(next).getByRole("button", { name: "Remove" })).toBeEnabled();
-        expect(screen.queryByText("Workshop remove refused")).not.toBeInTheDocument();
+        expect(screen.queryByTitle("Workshop remove refused")).not.toBeInTheDocument();
         expect(screen.queryByText("Workshop plugin removed. Its tools are gone from this machine.")).not.toBeInTheDocument();
       }
     );
