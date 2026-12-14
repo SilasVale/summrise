@@ -404,5 +404,5 @@ fn t_v3_real_production_source_passes_import_guard() {
     let source =
         std::fs::read_to_string(repo_root().join("device/device/src/activity_contract.rs"))
             .unwrap();
-    assert_eq!(check_imports(&source, "activity_contract.rs").unwrap(), 2);
+    assert_eq!(check_imports(&source, "activity_contract.rs").unwrap(), 6);
 }
