@@ -20,19 +20,21 @@
  * Rendering goes through the real App shell against the mocked HTTP surface (the same harness
  * App.test.tsx uses), so the measured DOM is the page the operator gets, not one component.
  *
- * Current anatomy (baseline 2.0.50, 718fe1a2, 2026-12-14; measured through this file's harness,
- * Device on `#device/overview` with a machine selected, the one Device tab this harness renders
- * for real):
+ * Current anatomy after the page-slots lane (baseline 2.0.50, 718fe1a2 plus the skeleton markers;
+ * measured through this file's harness, Device on `#device/overview` with a machine selected, the
+ * one Device tab this harness renders for real):
  *
  * | destination | h1       | purpose sentence  | .primary | interactives | blocks | A1 | A2 | A3 | A4 | A5 | A6 | A7 |
- * | home        | Overview | yes               | 3        | 9            | 10     | ok | ok | gap| gap| ok | ok | gap|
- * | machines    | Machines | yes               | 1        | 12           | 3      | ok | ok | ok | gap| ok | ok | ok |
- * | activity    | Activity | no                | 0        | 11           | 4      | ok | gap| gap| gap| ok | ok | ok |
- * | access      | Access   | yes               | 1        | 7            | 3      | ok | ok | ok | gap| gap| ok | ok |
- * | device      | workshop | no (status chip)  | 0        | 15           | 5      | gap| gap| gap| gap| gap| ok | gap|
+ * | home        | Overview | yes               | 3        | 9            | 10     | ok | ok | gap| ok | ok | ok | gap|
+ * | machines    | Machines | yes               | 1        | 12           | 3      | ok | ok | ok | ok | ok | ok | ok |
+ * | activity    | Activity | yes               | 1        | 11           | 4      | ok | ok | ok | ok | ok | ok | ok |
+ * | access      | Access   | yes               | 1        | 8            | 3      | ok | ok | ok | ok | ok | ok | ok |
+ * | device      | Machine  | yes               | 0        | 15           | 5      | ok | ok | gap| ok | gap| ok | gap|
  *
  * "gap" rows are the `it.fails` tests below; A6 is measured with each destination's error fixture,
  * A5 with its empty fixture (Access: the granted-devices region; Device: no machine, empty fleet).
+ * Home's three `.primary` and its first-screen block count are another lane's scope; Device's
+ * Overview still has no primary action and still exceeds the first-screen budget.
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -551,8 +553,9 @@ function anatomyTest(expected: "pass" | "gap", title: string, body: () => Promis
 describe("A1 -- exactly one h1, and it names the destination", () => {
   for (const dest of DESTINATIONS) {
     // TARGET: the h1 is the destination's name (Overview/Machines/Activity/Access/Machine).
-    // TODAY: Device's h1 is the selected machine's name ("workshop") -- or "Choose a machine".
-    anatomyTest(dest === "device" ? "gap" : "pass", `${dest}: h1 is the destination's name`, async () => {
+    // CLOSED: Device's h1 is `Machine`; the opened machine is the status line under it. The
+    // no-machine picker keeps `Choose a machine` as its title (audit-40 F7).
+    anatomyTest("pass", `${dest}: h1 is the destination's name`, async () => {
       await openDestination(dest);
       const anatomy = measure(dest);
       expect(anatomy.h1).toHaveLength(1);
@@ -564,8 +567,9 @@ describe("A1 -- exactly one h1, and it names the destination", () => {
 describe("A2 -- a purpose sentence follows the h1", () => {
   for (const dest of DESTINATIONS) {
     // TARGET: one sentence saying what the destination is for, in the header, after the h1.
-    // TODAY: Activity has none; Device fills `.page-description` with the status chip + id (S2).
-    anatomyTest(dest === "activity" || dest === "device" ? "gap" : "pass", `${dest}: the header carries a purpose sentence`, async () => {
+    // CLOSED: Activity and Device now carry a purpose sentence; Device's status chip and id moved
+    // to the status slot.
+    anatomyTest("pass", `${dest}: the header carries a purpose sentence`, async () => {
       await openDestination(dest);
       const anatomy = measure(dest);
       expect(anatomy.subtitle).not.toBeNull();
@@ -577,8 +581,9 @@ describe("A2 -- a purpose sentence follows the h1", () => {
 describe("A3 -- exactly one primary action", () => {
   for (const dest of DESTINATIONS) {
     // TARGET: one `.primary` per state (read: disabled is allowed; empty: its action is the primary).
-    // TODAY: Home draws 3 (Add a machine + two Open workspace), Activity 0, Device 0 on Overview.
-    anatomyTest(dest === "machines" || dest === "access" ? "pass" : "gap", `${dest}: exactly one .primary`, async () => {
+    // OPEN: Home draws 3 (Add a machine + two Open workspace) and Device 0 on Overview; Activity's
+    // empty timeline now offers its one primary.
+    anatomyTest(dest === "machines" || dest === "access" || dest === "activity" ? "pass" : "gap", `${dest}: exactly one .primary`, async () => {
       await openDestination(dest);
       expect(measure(dest).primaries).toHaveLength(1);
     });
@@ -588,9 +593,9 @@ describe("A3 -- exactly one primary action", () => {
 describe("A4 -- the skeleton's slots appear in skeleton order", () => {
   for (const dest of DESTINATIONS) {
     // TARGET: [data-slot=header|status|primary|error|content|secondary], in that order; optional
-    // slots are skipped when absent. TODAY: no element in the page carries a data-slot at all, so
-    // even the required header and content slots are missing.
-    anatomyTest("gap", `${dest}: header and content slots, in skeleton order`, async () => {
+    // slots are skipped when absent. CLOSED: each destination marks its header and content, and
+    // the slots that exist are in skeleton order.
+    anatomyTest("pass", `${dest}: header and content slots, in skeleton order`, async () => {
       await openDestination(dest);
       const anatomy = measure(dest);
       expect(anatomy.slots).toContain("header");
@@ -626,8 +631,8 @@ describe("A5 -- an empty state offers an executable action", () => {
   });
 
   // TARGET: an empty region says what is missing AND what to do (C10).
-  // TODAY: "No devices granted." is a hint with no action; the grant form is a separate section.
-  anatomyTest("gap", "access: the empty granted-devices region offers a next step", async () => {
+  // CLOSED: the empty granted region offers `Allow a machine`, which focuses the grant form.
+  anatomyTest("pass", "access: the empty granted-devices region offers a next step", async () => {
     await openDestination("access");
     const granted = screen.getByRole("main").querySelector("section.workspace-granted");
     expect(granted).not.toBeNull();

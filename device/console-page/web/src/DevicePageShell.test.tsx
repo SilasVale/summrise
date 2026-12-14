@@ -368,8 +368,10 @@ describe("DevicePageShell's one Connect door", () => {
     renderShell("overview", MACHINE);
 
     // The page inside owns the machine's name and status, and its offline notice: the notice's
-    // Retry is the live read's, not the shell's tab notice.
-    expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+    // Retry is the live read's, not the shell's tab notice. The h1 is the destination; the
+    // machine it opened is the status line under it.
+    expect(screen.getByRole("heading", { name: "Machine", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText("workshop", { selector: ".device-status-name" })).toBeInTheDocument();
     expect(within(screen.getByRole("navigation", { name: "Machine sections" })).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("status")).toBeNull();
   });

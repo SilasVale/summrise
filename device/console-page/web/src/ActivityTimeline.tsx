@@ -1389,7 +1389,7 @@ export function ActivityTimeline(props: {
             </div>
           </div>
         ) : (
-          <div className="empty-state timeline-empty">
+          <div className="empty-state timeline-empty" data-state="empty">
             <EmptyIcon />
             {/*
              * S5 §6.5 — one icon, ONE sentence (at most two lines), one action. The old copy had
@@ -1403,7 +1403,7 @@ export function ActivityTimeline(props: {
                   : "No activity yet — connect a client to route the first call here.")}
             </p>
             <div className="timeline-empty-actions">
-              <button type="button" onClick={() => props.onConnect?.()}>
+              <button type="button" className="primary" onClick={() => props.onConnect?.()}>
                 Connect a client
               </button>
             </div>

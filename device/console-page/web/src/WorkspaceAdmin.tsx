@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, HttpError, NoAnswer, type Device, type WorkspaceView } from "./api";
 import { shortId } from "./format";
 import { useRequestGate } from "./requests";
@@ -88,6 +88,7 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
   const grantHintId = useId();
   const policyHeadingId = useId();
   const grantedHeadingId = useId();
+  const grantInput = useRef<HTMLInputElement>(null);
   const gate = useRequestGate();
 
   const read = useCallback(async () => {
@@ -154,7 +155,7 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
   const words = view ? policyWords(view.policy) : null;
 
   return (
-    <section className="panel workspace-admin" aria-labelledby={policyHeadingId}>
+    <section className="panel workspace-admin" aria-labelledby={policyHeadingId} data-slot="content">
       <header className="workspace-admin-head">
         <h2 id={policyHeadingId}>Workspace access</h2>
         {view && <span className={view.policy === "open" ? "chip" : "chip chip-warn"}>{words?.label}</span>}
@@ -237,9 +238,14 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
           <section className="workspace-granted" aria-labelledby={grantedHeadingId}>
             <h3 id={grantedHeadingId}>Granted devices</h3>
             {view.granted.length === 0 ? (
-              <p className="hint">
-                No devices granted. Under Strict, no device is reachable until one is granted.
-              </p>
+              <>
+                <p className="hint" data-state="empty">
+                  No devices granted. Under Strict, no device is reachable until one is granted.
+                </p>
+                <button type="button" onClick={() => grantInput.current?.focus()}>
+                  Allow a machine
+                </button>
+              </>
             ) : (
               <ul>
                 {view.granted.map((id) => {
@@ -261,6 +267,7 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
               <label htmlFor={grantInputId}>Grant a device</label>
               <input
                 id={grantInputId}
+                ref={grantInput}
                 value={deviceId}
                 // Bounded by the id's own length: the console refuses anything longer, and the
                 // server only ever accepts a canonical 32-byte hex id.

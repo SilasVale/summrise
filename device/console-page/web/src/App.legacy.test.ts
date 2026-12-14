@@ -56,6 +56,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
     why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
   },
+  {
+    sha: "d71416deea10b8f26ff99ed2e5c0725dcdc97e462dd903c4a8386e08dc8a6bf1",
+    why: "page-slots: Activity marks its header, status, error and content slots and adds the destination's purpose sentence (refactor/page-slots)",
+  },
 ];
 
 describe("flag-off legacy page", () => {
