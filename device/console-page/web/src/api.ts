@@ -24,6 +24,12 @@ import {
   apiEncodeComponent,
   apiQuery
 } from "./logic";
+import {
+  ExportCancelled,
+  readExport,
+  type ExportRead,
+  type ExportReadOptions
+} from "./exportStream";
 
 export type Session = {
   authenticated: boolean;
@@ -364,8 +370,8 @@ export type AuditDay = {
   scan_limit?: number | null;
 };
 
-/** A range's download: the JSON Lines body and the filename the console chose for it. */
-export type AuditExport = { body: string; filename: string };
+/** A range's download: the JSON Lines body, the filename the console chose, and what was read. */
+export type AuditExport = ExportRead & { filename: string };
 
 /**
  * One chosen time range, as `/audit?from=&to=` serves it: `[from, to)`, newest first.
@@ -909,19 +915,36 @@ export const api = {
     ),
   // A chosen range as a file: the same lines `/audit?from=&to=` serves, oldest first, with the
   // console's filename in `Content-Disposition`. This is the one read that is not JSON, so it does
-  // not go through `call`: the body is saved as bytes, and a 413's JSON sentence names the bound.
+  // not go through `call`: the body is read as it arrives (`readExport`), and a 413's JSON sentence
+  // names the bound. `options.onProgress` is how the page counts what it has, `options.signal` is
+  // how the operator stops it, and a stopped read is `ExportCancelled`, not a failure.
   auditExport: async (
     range: { from: number; to: number },
-    device?: string
+    device?: string,
+    options: ExportReadOptions = {}
   ): Promise<AuditExport> => {
     const path = `/audit/export${apiQuery([
       ["from", range.from],
       ["to", range.to],
       ["device", device ?? null]
     ])}`;
-    const response = await fetch(path);
-    const body = await response.text();
+    let response: Response;
+    try {
+      response = options.signal
+        ? await fetch(path, { signal: options.signal })
+        : await fetch(path);
+    } catch (cause) {
+      if (options.signal?.aborted) throw new ExportCancelled({ cause });
+      throw cause;
+    }
     if (!response.ok) {
+      let body: string;
+      try {
+        body = await response.text();
+      } catch (cause) {
+        if (options.signal?.aborted) throw new ExportCancelled({ cause });
+        throw cause;
+      }
       const failure = apiAuditExportError(response.statusText, body);
       throw new HttpError(
         response.status,
@@ -931,7 +954,14 @@ export const api = {
     }
     const disposition = response.headers.get("content-disposition") ?? "";
     const filename = apiAuditExportFilename(disposition);
-    return { body, filename };
+    if (response.body == null) {
+      // An environment without a streaming body reads the same answer in one piece; the totals
+      // are still the file's own, so a caller's progress ends where a streamed read's would.
+      const body = new Blob([await response.text()], { type: "application/x-ndjson" });
+      const text = await body.text();
+      return { body, filename, lines: countLines(text), bytes: body.size };
+    }
+    return { filename, ...(await readExport(response.body, options)) };
   },
   // The local calendar day, counted from the file rather than from the newest window. `device`
   // narrows it during the scan, like `/audit?device=`. The hub's `today` and this route are one
@@ -1080,5 +1110,12 @@ export const api = {
       body: JSON.stringify({ device_id })
     })
 };
+
+/** How many NDJSON lines `text` holds: a final unterminated line is still a line. */
+function countLines(text: string): number {
+  if (text === "") return 0;
+  const newlines = text.split("\n").length - 1;
+  return text.endsWith("\n") ? newlines : newlines + 1;
+}
 
 export { HttpError };
