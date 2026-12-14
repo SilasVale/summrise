@@ -698,7 +698,6 @@ tr:last-child td { border-bottom: 0; }
   display: flex; align-items: center; gap: var(--sp-1-5);
 }
 .tools .mini { padding: 0.1rem var(--sp-2); font-size: var(--fs-sm); }
-.grant-consent { display: grid; gap: var(--sp-1); align-content: start; }
 .connect-sheet { min-width: 0; }
 .connect-sheet > * { min-width: 0; }
 .connect-sheet .connect-door { overflow-wrap: anywhere; }
@@ -1226,17 +1225,6 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
 .terminal-page { display: flex; flex-direction: column; min-height: 0; height: 100%; padding-top: 0; }
 .terminal-page[hidden] { display: none; }
 .terminal-page .terminal-panel { flex: 1; min-height: 0; }
-.terminal-pane { display: grid; gap: var(--sp-2); min-width: 0; }
-.terminal-pane .actions { flex-wrap: wrap; }
-.terminal-pane .actions select {
-  max-width: 100%; padding: var(--sp-1-5) var(--sp-2); border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm2); background: var(--surface); color: var(--ink); font: inherit;
-  font-size: var(--fs-sm);
-}
-.terminal-pane > select {
-  padding: var(--sp-1-5) var(--sp-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm2);
-  background: var(--surface); color: var(--ink); font: inherit; font-size: var(--fs-sm);
-}
 .term-host {
   flex: 1; min-height: 18rem; height: auto; background: var(--term-canvas);
   border: 1px solid var(--line-strong); border-radius: var(--radius); padding: var(--sp-2) var(--sp-2-5);
@@ -1660,9 +1648,6 @@ button.files-name:hover { background: transparent; color: var(--accent); text-de
 .runs-history tr:last-child td { border-bottom: 0; }
 .runs-started { white-space: nowrap; }
 .runs-started .timeline-time { padding-top: 0; }
-.runs-history-head { display: flex; align-items: center; gap: var(--sp-2); }
-.runs-history-head .hint { margin: 0; }
-.runs-history-head button { margin-left: auto; }
 .runs-form > button.primary { align-self: flex-start; margin-top: var(--sp-4); }
 .runs-fact-label { display: none; }
 .browser-pane h2 { font-size: var(--fs-md); font-weight: var(--fw-semi); }
