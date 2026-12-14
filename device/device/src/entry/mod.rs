@@ -227,7 +227,7 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
         None
     };
     let page = std::sync::Arc::new(
-        summrise_console_page::StaticPage::new(&release.version, "")
+        summrise_console_page::StaticPage::new(&release.version)
             .with_page_dir(config.entry.page_dir.clone())
             .with_page_trust(page_trust),
     );

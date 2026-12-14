@@ -113,7 +113,7 @@ mod tests {
     }
 
     pub(crate) fn test_page(source: TestSource) -> Arc<Page> {
-        Arc::new(Page::new(Arc::new(source), "", ""))
+        Arc::new(Page::new(Arc::new(source), ""))
     }
 
     /// One request through the page router, exactly as the console mounts it (without the
