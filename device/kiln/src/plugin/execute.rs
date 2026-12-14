@@ -8,11 +8,10 @@ use summrise_kiln::envelope::KIND_ERROR;
 use summrise_plugin_sdk::{SdkError, SshExecRequest};
 
 use super::artifacts::artifact_payload;
+use super::constants::{MAX_OUTPUT_BYTES, MAX_RESULT_BYTES, TIMEOUT_MS};
 use super::envelope::{argv_request_id, known_state, validate_envelope};
-use super::{
-    argv_for, redact, safe_message, Executor, ToolOutcome, ToolSpec, MAX_OUTPUT_BYTES,
-    MAX_RESULT_BYTES, PROFILE, TIMEOUT_MS,
-};
+use super::outcome::safe_message;
+use super::{argv_for, redact, Executor, ToolOutcome, ToolSpec, PROFILE};
 
 /// Executes one validated call. The token comes from the host-injected MCP
 /// metadata; the broker validates its destructive consent independently.

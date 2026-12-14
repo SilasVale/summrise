@@ -4,8 +4,9 @@
 use serde_json::{Map, Value};
 use summrise_kiln::envelope::{MAX_JOB_LOGS_CURSOR, MCP_JOB_LOGS_PAGE_BYTES};
 
+use super::request_id::request_id;
 use super::tools::{number, string};
-use super::{request_id, ToolSpec};
+use super::ToolSpec;
 
 /// The remote executable prefix, fixed by the broker's profile grant.
 const REMOTE_KILN: &str = "/home/zhengsaisi/.local/bin/kiln";
