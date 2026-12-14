@@ -363,12 +363,10 @@ impl FrameFeedSettings {
         };
         let credential = match (token, device) {
             (Some(token), None) => Credential::PanelToken(token.to_owned()),
-            (None, Some(device)) => {
-                Credential::ConsoleGrant(Box::new(GrantSigner::new(
-                    device.to_owned(),
-                    signing.clone(),
-                )))
-            }
+            (None, Some(device)) => Credential::ConsoleGrant(Box::new(GrantSigner::new(
+                device.to_owned(),
+                signing.clone(),
+            ))),
             (None, None) => return Err(FeedError::TokenRequired),
             // Startup refuses both credentials; resolve stays total rather than silently choosing.
             (Some(_), Some(_)) => return Err(FeedError::CredentialAmbiguous),
