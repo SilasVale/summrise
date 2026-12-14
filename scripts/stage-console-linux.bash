@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Build the console for Linux and stage the P6-D2 console-staging bundle on the mirror.
 #
-#   scripts/stage-console-linux.bash 2.0.49 --mirror-dir /tmp/console-linux-staging
-#   scripts/stage-console-linux.bash 2.0.49 --check          # validate and print the plan, write nothing
-#   scripts/stage-console-linux.bash 2.0.49 --binary /tmp/summrise-console
+#   scripts/stage-console-linux.bash 2.0.50 --mirror-dir /tmp/console-linux-staging
+#   scripts/stage-console-linux.bash 2.0.50 --check          # validate and print the plan, write nothing
+#   scripts/stage-console-linux.bash 2.0.50 --binary /tmp/summrise-console
 #
 # STAGING ONLY. This stages a second console instance for the passive mirror proof: a spare loopback
 # port, a separate data directory, a systemd unit named summrise-console-staging.service. It does
