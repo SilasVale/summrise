@@ -932,6 +932,10 @@ mod tests {
                 .clone(),
         )
         .expect("the credential is the v1 envelope");
+        assert!(
+            body.get("subkey").is_none(),
+            "no subkey configured, no certificate member: {body}"
+        );
 
         let id = public_hex(&key);
         assert_eq!(envelope.enrollment.v, 1);
@@ -951,6 +955,58 @@ mod tests {
             &id,
         )
         .expect("the device key verifies the signed triple");
+    }
+
+    #[tokio::test]
+    async fn a_subkey_configured_console_answers_with_the_certificate_beside_the_credential() {
+        let _env = claims_env(Some("1"));
+        let mut fixture = Fixture::new("p3-2-mint-subkey");
+        fixture.with_subkey();
+        let key = signing_key(DEVICE_A_KEY);
+
+        let body = register_body(&fixture, &key).await;
+        let envelope: EnrollmentEnvelope = serde_json::from_value(
+            body.get("enrollment")
+                .expect("the credential member")
+                .clone(),
+        )
+        .expect("the credential is the v1 envelope");
+        let certificate = summrise_protocol::SubkeyCertificate::from_value(
+            body.get("subkey")
+                .expect("the certificate rides beside the credential"),
+        )
+        .expect("a certificate");
+        let root = SigningKey::from_bytes(&GRANT_SEED);
+        let chained = certificate
+            .verify_chain(
+                &root.verifying_key(),
+                0,
+                envelope.enrollment.grant_epoch,
+                START_MS,
+            )
+            .expect("the chain verifies against the pinned root");
+        assert_eq!(
+            chained,
+            SigningKey::from_bytes(&SUBKEY_SEED).verifying_key()
+        );
+
+        // The credential is signed by the chained subkey, not by the root.
+        let signature =
+            ed25519_dalek::Signature::from_slice(&unhex(&envelope.signature)).expect("a signature");
+        let message = envelope.canonical_message();
+        chained
+            .verify_strict(message.as_bytes(), &signature)
+            .expect("the subkey signed");
+        assert!(
+            root.verifying_key()
+                .verify_strict(message.as_bytes(), &signature)
+                .is_err(),
+            "the root did not sign this one"
+        );
+        assert!(
+            !body["subkey"].to_string().contains(&hex(&SUBKEY_SEED)),
+            "the seed never leaves its file"
+        );
     }
 
     #[tokio::test]

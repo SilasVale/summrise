@@ -5,6 +5,8 @@
 //! resolution). The parent re-exports these items, so every existing path is unchanged; the
 //! parent's own items and imports come in through the glob, keeping the moved block verbatim.
 
+use summrise_protocol::SubkeyCertificate;
+
 use super::*;
 
 /// A device id as the audit records it: canonical lowercase hex, or absent when the caller named
@@ -142,6 +144,11 @@ pub(crate) struct RegisterResponse {
     /// `SUMMRISE_P3_CLAIMS=1`; absent is today's response, byte for byte.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) enrollment: Option<EnrollmentEnvelope>,
+    /// The epoch subkey certificate the credential above chains to, when a subkey signed
+    /// it: an envelope sibling, exactly as assertions carry theirs. Absent is the root
+    /// path and the unchanged wire; a reader that does not know it ignores it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) subkey: Option<SubkeyCertificate>,
     /// T4: the workspace's mesh broker record, so a device enrolled into a TLS workspace needs no
     /// per-device pin flag. Absent when the workspace has no record - never null.
     #[serde(skip_serializing_if = "Option::is_none")]

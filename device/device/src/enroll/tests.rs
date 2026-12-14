@@ -23,6 +23,8 @@ struct CredentialSpec {
     epoch: u64,
     node: Option<String>,
     peer_key: Option<String>,
+    /// When set, the answer also carries this certificate beside the credential.
+    subkey: Option<summrise_protocol::SubkeyCertificate>,
 }
 
 /// What one fake console answers.
@@ -73,6 +75,30 @@ impl FakeConsole {
                 epoch,
                 node,
                 peer_key,
+                subkey: None,
+            }),
+            None,
+        )
+        .await
+    }
+
+    /// A fake console whose credential `key` signs and whose answer also carries
+    /// `subkey` beside it, the shape a subkey-configured console answers with.
+    async fn start_with_subkey_credential(
+        key: SigningKey,
+        workspace: String,
+        epoch: u64,
+        subkey: summrise_protocol::SubkeyCertificate,
+    ) -> FakeConsole {
+        Self::start_inner(
+            None,
+            Some(CredentialSpec {
+                key,
+                workspace,
+                epoch,
+                node: None,
+                peer_key: None,
+                subkey: Some(subkey),
             }),
             None,
         )
@@ -251,6 +277,13 @@ async fn register(State(state): State<Arc<FakeState>>, Json(body): Json<Value>) 
     });
     if let Some(credential) = credential {
         answer["enrollment"] = credential;
+    }
+    if let Some(certificate) = state
+        .credential
+        .as_ref()
+        .and_then(|spec| spec.subkey.as_ref())
+    {
+        answer["subkey"] = serde_json::to_value(certificate).expect("a certificate value");
     }
     if let Some(mesh) = &state.mesh {
         answer["mesh"] = mesh.clone();
@@ -936,6 +969,11 @@ async fn enrollment_persists_a_verified_credential() {
     assert_eq!(envelope.enrollment.workspace, "ab".repeat(16));
     assert_eq!(envelope.enrollment.node, envelope.enrollment.peer_key);
     assert_eq!(envelope.enrollment.grant_epoch, 3);
+    assert_eq!(
+        stored.get("subkey"),
+        None,
+        "a root-signed credential persists no certificate member"
+    );
     assert_eq!(stored["token"], console.token(0));
     #[cfg(unix)]
     assert_eq!(
@@ -1024,4 +1062,113 @@ async fn a_legacy_registration_still_enrolls_with_the_flag_off() {
     )
     .expect("the token file is JSON");
     assert!(stored.get("enrollment").is_none(), "no credential member");
+}
+
+// ---- C5b M1 Step 1: an epoch-subkey-signed credential, chain-checked at enrolment ----
+
+fn subkey_key() -> SigningKey {
+    SigningKey::from_bytes(&[0x54; 32])
+}
+
+fn real_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_millis() as u64
+}
+
+#[tokio::test]
+async fn a_subkey_signed_credential_verifies_and_persists_its_certificate() {
+    let root = console_key();
+    let certificate =
+        summrise_protocol::sign_subkey(&root, 3, &subkey_key().verifying_key(), real_now_ms());
+    let console = FakeConsole::start_with_subkey_credential(
+        subkey_key(),
+        "ab".repeat(16),
+        3,
+        certificate.clone(),
+    )
+    .await;
+    let dir = TempDir::new("enroll-credential-subkey-ok");
+    let data = dir.join("data");
+
+    // The device pins only the root; the certificate beside the credential is what
+    // admits the subkey's signature.
+    enroll_with_key(
+        &invocation(&console.base_url, &data),
+        Some(root.verifying_key()),
+    )
+    .await
+    .expect("a chained subkey credential enrols the device");
+
+    let stored: Value = serde_json::from_slice(
+        &fs::read(data.join("console-token.json")).expect("the registration response is written"),
+    )
+    .expect("the token file is JSON");
+    let envelope: summrise_protocol::enrollment::EnrollmentEnvelope =
+        serde_json::from_value(stored["enrollment"].clone()).expect("the credential is stored");
+    assert_eq!(envelope.enrollment.grant_epoch, 3);
+    // The certificate persisted beside it, so the boot re-verify can chain-check.
+    assert_eq!(stored["subkey"], certificate.to_value());
+    let persisted = summrise_protocol::SubkeyCertificate::from_value(&stored["subkey"])
+        .expect("the persisted certificate reads back");
+    let chained = persisted
+        .verify_chain(
+            &root.verifying_key(),
+            0,
+            envelope.enrollment.grant_epoch,
+            real_now_ms(),
+        )
+        .expect("the persisted chain verifies");
+    assert_eq!(chained, subkey_key().verifying_key());
+}
+
+#[tokio::test]
+async fn a_broken_subkey_chain_is_refused_before_writing() {
+    let root = console_key();
+    let other_root = SigningKey::from_bytes(&[0x99; 32]);
+    let now = real_now_ms();
+    let cases = [
+        (
+            "certificate signed by another root",
+            summrise_protocol::sign_subkey(&other_root, 3, &subkey_key().verifying_key(), now),
+        ),
+        (
+            "certificate epoch does not match the credential",
+            summrise_protocol::sign_subkey(&root, 2, &subkey_key().verifying_key(), now),
+        ),
+        (
+            "expired certificate",
+            summrise_protocol::sign_subkey(&root, 3, &subkey_key().verifying_key(), 0),
+        ),
+    ];
+    for (label, certificate) in cases {
+        let console = FakeConsole::start_with_subkey_credential(
+            subkey_key(),
+            "ab".repeat(16),
+            3,
+            certificate,
+        )
+        .await;
+        let dir = TempDir::new("enroll-credential-subkey-broken");
+        let data = dir.join("data");
+
+        let error = enroll_with_key(
+            &invocation(&console.base_url, &data),
+            Some(root.verifying_key()),
+        )
+        .await
+        .expect_err("a broken chain admits nothing, least of all a root fallback");
+        assert!(
+            matches!(
+                error,
+                EnrollError::Credential(
+                    summrise_protocol::enrollment::EnrollmentError::BadSignature
+                )
+            ),
+            "{label}: the refusal is typed: {error}"
+        );
+        assert!(!data.join("console-token.json").exists(), "{label}");
+        assert!(!data.join("console.json").exists(), "{label}");
+    }
 }

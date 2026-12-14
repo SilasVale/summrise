@@ -44,7 +44,7 @@ pub(crate) use flow::enroll;
 #[cfg(test)]
 use flow::enroll_with_key;
 
-pub(crate) use credential::verify_credential;
+pub(crate) use credential::verify_credential_chained;
 
 use credential::TokenFile;
 

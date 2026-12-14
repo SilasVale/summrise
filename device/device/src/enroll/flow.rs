@@ -8,10 +8,14 @@ use ed25519_dalek::VerifyingKey;
 use crate::config::CONSOLE_FILE;
 use crate::identity;
 
+use summrise_protocol::enrollment::EnrollmentError;
+use summrise_protocol::SubkeyCertificate;
+
 use super::{
     devices_url, is_hex_64, merge_console_link, parse_console_url, read_body, read_console_link,
-    request, verify_credential, write_private, ConsoleRefusal, EnrollError, EnrollInvocation,
-    Enrollment, ErrorBody, RegisterBody, RegisterResponse, TokenFile, WireEnrollment, TOKEN_FILE,
+    request, verify_credential_chained, write_private, ConsoleRefusal, EnrollError,
+    EnrollInvocation, Enrollment, ErrorBody, RegisterBody, RegisterResponse, TokenFile,
+    WireEnrollment, TOKEN_FILE,
 };
 
 /// Enrol this device with the console at `invocation.console_url`.
@@ -133,19 +137,43 @@ pub(super) async fn enroll_with_key(
             WireEnrollment::Legacy(_) => None,
         },
     };
-    let credential = match credential {
+    // The certificate is an envelope sibling: it is read only beside a v1 credential,
+    // and a present-but-malformed one is the duty's fieldless refusal, never a silent
+    // fall back to the root path. A legacy answer carries no certificate to read.
+    let (credential, subkey) = match credential {
         Some(envelope) => {
             let key = console_key.ok_or(EnrollError::NoConsoleKey)?;
-            verify_credential(&envelope, &response.id, &key).map_err(EnrollError::Credential)?;
-            Some(envelope)
+            let certificate = match response.subkey.as_ref() {
+                None => None,
+                Some(value) => Some(
+                    SubkeyCertificate::from_value(value)
+                        .map_err(|_| EnrollError::Credential(EnrollmentError::BadSignature))?,
+                ),
+            };
+            let min_epoch = crate::entry::subkey::min_epoch_from(
+                std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
+                    .ok()
+                    .as_deref(),
+            );
+            verify_credential_chained(
+                &envelope,
+                certificate.as_ref(),
+                &response.id,
+                &key,
+                min_epoch,
+                ts_ms,
+            )
+            .map_err(EnrollError::Credential)?;
+            (Some(envelope), certificate)
         }
-        None => None,
+        None => (None, None),
     };
 
     let token_bytes = serde_json::to_vec(&TokenFile {
         id: &response.id,
         token: &response.token,
         enrollment: credential.as_ref(),
+        subkey: subkey.as_ref(),
     })
     .map_err(|error| EnrollError::BadResponse {
         detail: format!("cannot encode the registration response: {error}"),

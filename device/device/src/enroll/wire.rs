@@ -24,6 +24,11 @@ pub(super) struct RegisterResponse {
     /// type applies all its validation rules (including whole-value refusal of an unknown `v`).
     #[serde(default)]
     pub(super) enrollment: Option<Value>,
+    /// The epoch subkey certificate beside the credential, absent on the root path.
+    /// Kept as a value for the same reason: the protocol's own reader applies every
+    /// shape rule before the chain is checked here.
+    #[serde(default)]
+    pub(super) subkey: Option<Value>,
     /// The workspace's mesh broker record, absent when the workspace has none.
     #[serde(default)]
     pub(super) mesh: Option<MeshDelivery>,

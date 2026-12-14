@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use summrise_protocol::enrollment::{Enrollment, EnrollmentEnvelope, EnrollmentError};
+use summrise_protocol::SubkeyCertificate;
 
 use super::attempt::{truncate_reason, RetryNote};
 use super::{host_name, node_check_enabled, ConsoleError, KeyError, CONSOLE_GRANT_KEY_HEX};
@@ -79,9 +80,11 @@ impl ConsoleEndpoint {
                 expected: "the registration response ({\"id\",\"token\"}) or `<id> <token>`",
             })?;
         // Dual read: a token file without a credential is today's file. A present one is read
-        // whole — an unknown version is refused here, never partially decoded.
-        let credential = match parse_credential(&text) {
-            None => None,
+        // whole — an unknown version is refused here, never partially decoded. The subkey
+        // sibling persisted beside it is read here too, so the boot re-verify below
+        // chain-checks from the file exactly as enrolment did from the answer.
+        let (credential, subkey_certificate) = match parse_credential(&text) {
+            None => (None, None),
             Some(Ok(value)) => value,
             Some(Err(reason)) => {
                 return Err(ConsoleError::Credential {
@@ -111,25 +114,40 @@ impl ConsoleEndpoint {
             }
             // With the node check on, a credential is verified against the pinned console key
             // and the node's own identity before it can pin a workspace. Absence stays legacy.
+            // A certificate persisted beside it chain-checks against the same pin; the
+            // boot clock is the credential's own issue time (see `verify_credential_chained`:
+            // this file was admitted at enrolment under the wall clock, and its seven-day
+            // certificate must not expire an identity that has no renewal path).
             if let Some(envelope) = credential {
                 let key = console_key.ok_or_else(|| ConsoleError::CredentialKey {
                     path: token_file.clone(),
                 })?;
-                crate::enroll::verify_credential(&envelope, node.id().as_str(), &key).map_err(
-                    |reason| match reason {
-                        EnrollmentError::NodeMismatch | EnrollmentError::KeyMismatch => {
-                            ConsoleError::CredentialMismatch {
-                                node_id: node.id().to_string(),
-                                credential_id: envelope.enrollment.node.clone(),
-                                channel_file: token_file.clone(),
-                            }
+                let min_epoch = crate::entry::subkey::min_epoch_from(
+                    std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
+                        .ok()
+                        .as_deref(),
+                );
+                crate::enroll::verify_credential_chained(
+                    &envelope,
+                    subkey_certificate.as_ref(),
+                    node.id().as_str(),
+                    &key,
+                    min_epoch,
+                    envelope.enrollment.issued_at_ms,
+                )
+                .map_err(|reason| match reason {
+                    EnrollmentError::NodeMismatch | EnrollmentError::KeyMismatch => {
+                        ConsoleError::CredentialMismatch {
+                            node_id: node.id().to_string(),
+                            credential_id: envelope.enrollment.node.clone(),
+                            channel_file: token_file.clone(),
                         }
-                        _ => ConsoleError::Credential {
-                            path: token_file.clone(),
-                            reason,
-                        },
+                    }
+                    _ => ConsoleError::Credential {
+                        path: token_file.clone(),
+                        reason,
                     },
-                )?;
+                })?;
                 pin = Some(WorkspacePin::from_credential(
                     &envelope.enrollment.workspace,
                     envelope.enrollment.grant_epoch,
@@ -234,21 +252,36 @@ fn is_hex_64(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Read the optional `enrollment` member of a token file using the P3-1 dual-read type.
+/// Read the optional `enrollment` member of a token file using the P3-1 dual-read type,
+/// together with the `subkey` sibling enrolment persisted beside it.
 ///
 /// `None` means there is no member (or the file is not JSON — in that case [`parse_enrollment`]
 /// already refused it). `Some` is either a legacy value or a validated v1 envelope; an unknown
-/// version is an error and refuses the whole file before the channel opens.
-fn parse_credential(text: &str) -> Option<Result<Option<EnrollmentEnvelope>, EnrollmentError>> {
+/// version is an error and refuses the whole file before the channel opens. A `subkey`
+/// member beside a v1 envelope is re-validated by the protocol's own reader; a malformed
+/// one is the fieldless `BadSignature` refusal, never a silent return to the root path.
+/// Beside a legacy value there is no credential for it to chain, and it is ignored.
+fn parse_credential(
+    text: &str,
+) -> Option<Result<(Option<EnrollmentEnvelope>, Option<SubkeyCertificate>), EnrollmentError>> {
     let trimmed = text.trim();
     if !trimmed.starts_with('{') {
         return None;
     }
     let value: Value = serde_json::from_str(trimmed).ok()?;
     let member = value.get("enrollment")?;
-    Some(Enrollment::from_value(member).map(|read| match read {
-        Enrollment::V1(envelope) => Some(envelope),
-        Enrollment::Legacy(_) => None,
+    Some(Enrollment::from_value(member).and_then(|read| match read {
+        Enrollment::V1(envelope) => {
+            let certificate = match value.get("subkey") {
+                None => None,
+                Some(member) => Some(
+                    SubkeyCertificate::from_value(member)
+                        .map_err(|_| EnrollmentError::BadSignature)?,
+                ),
+            };
+            Ok((Some(envelope), certificate))
+        }
+        Enrollment::Legacy(_) => Ok((None, None)),
     }))
 }
 
