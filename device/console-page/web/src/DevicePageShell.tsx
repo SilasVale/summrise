@@ -177,7 +177,7 @@ export function DevicePageShell({
               {edges.left && <button type="button" className="device-tabs-nudge left" aria-label="Show earlier machine views" title="Earlier tabs" onClick={() => nudge(-1)}><span aria-hidden="true">‹</span></button>}
               <nav className="device-tabs device-nav" aria-label="Machine sections" ref={tabStrip}>
                 {DEVICE_TABS.map((entry) => (
-                  <button key={entry} type="button" className="device-tab" aria-current={entry === tab ? "page" : undefined}
+                  <button key={entry} type="button" className="device-tab" data-destination={`device/${entry}`} aria-current={entry === tab ? "page" : undefined}
                     ref={entry === tab ? activeTab : undefined} onClick={() => onTab(entry)}>
                     {DEVICE_TAB_LABELS[entry]}
                   </button>

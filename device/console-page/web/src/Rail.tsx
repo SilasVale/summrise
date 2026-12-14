@@ -21,7 +21,14 @@ export const DEVICE_TAB_LABELS: Record<DeviceTab, string> = {
 
 export const DEVICE_TABS: readonly DeviceTab[] = ["overview", "terminal", "screen", "files", "runs", "tools", "memory", "machine"];
 
-const GLOBAL_PAGES: readonly Page[] = ["home", "machines", "activity", "access"];
+/** The workspace destinations every navigation group shares (the contract's `nav.rail` pages). */
+export const GLOBAL_PAGES: readonly Page[] = ["home", "machines", "activity", "access"];
+/**
+ * The phone bar's five: the four workspace destinations plus the machine door. Device was the
+ * drawer's job; putting it here makes the machine one step away at 390 instead of two or three.
+ * The drawer stays for the machine picker until the deletion lane removes its global group.
+ */
+export const PRIMARY_PAGES: readonly Page[] = [...GLOBAL_PAGES, "device"];
 const ICONS: Record<Page, string> = {
   home: "M4 10.5 12 4l8 6.5V20H4v-9.5ZM9.5 20v-5.5h5V20",
   machines: "M3 4.5h13v10H3zM7 19h5M9.5 14.5V19M19 8h2v12h-6v-2",
@@ -31,19 +38,18 @@ const ICONS: Record<Page, string> = {
 };
 
 /**
- * S5 §7 phone navigation: the four global destinations as a bottom tab bar. The sidebar/drawer
- * stays the overflow door for the selected-machine section; this bar carries the primary IA.
+ * S5 §7 phone navigation: the five primary destinations as a bottom tab bar. The sidebar/drawer
+ * stays the machine picker; this bar carries the primary IA.
  * It is rendered only under 640px and is named separately from the rail so tests and the browser
  * gate can still address the drawer's `Destinations` navigation unambiguously.
  */
 export function MobileTabBar({ page, onPage }: { page: Page; onPage: (page: Page) => void }) {
   return (
     <nav className="mobile-tabbar" aria-label="Primary tabs">
-      {GLOBAL_PAGES.map((entry) => (
-        <button key={entry} type="button" className="mobile-tab"
-          // Exactly one visible `aria-current` per document: on a device page the machine's own tab
-          // in DevicePageShell is the current location, so the bottom bar carries no second marker.
-          // The bar still offers Machines as a door; it just does not claim to BE the current page.
+      {PRIMARY_PAGES.map((entry) => (
+        <button key={entry} type="button" className="mobile-tab" data-destination={entry}
+          // `aria-current` is per navigation landmark, not per document: this bar marks the
+          // destination it is showing, and the rail marks its own (at most one marker in each).
           aria-current={entry === page ? "page" : undefined}
           onClick={() => onPage(entry)}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -64,8 +70,9 @@ export function Rail({ page, onPage, machineName, footer }: {
   footer?: ReactNode;
 }) {
   const destination = (entry: Page) => (
-    // A device page's single marker belongs to its machine tab, not to the global rail too.
-    <button key={entry} type="button" className="rail-btn" aria-current={page !== "device" && entry === page ? "page" : undefined}
+    // Each landmark marks its own current item: the rail marks the destination, the Device tab
+    // strip marks the tab. The picker (`#device`, no machine) still has a current destination.
+    <button key={entry} type="button" className="rail-btn" data-destination={entry} aria-current={entry === page ? "page" : undefined}
       title={entry === "device" && machineName ? machineName : PAGE_LABELS[entry]} onClick={() => onPage(entry)}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d={ICONS[entry]} />

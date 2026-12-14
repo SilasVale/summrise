@@ -33,6 +33,18 @@ import { AX_ENABLED, createAxClient, axFind, axFocused, axDescendants } from './
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, '..');
 const DIST_INDEX = path.join(WEB, 'dist', 'index.html');
+// THE DESTINATION CONTRACT IS THE ONE INVENTORY. The A3 scene list, each scene's page h1 and each
+// Device tab's tool h2 are derived from docs/superpowers/specs/layout-contract.json instead of a
+// second hand-written map in this file. Read once, at startup, so a drift fails before a browser
+// starts.
+const LAYOUT_CONTRACT = JSON.parse(readFileSync(path.resolve(WEB, '../../../docs/superpowers/specs/layout-contract.json'), 'utf8'));
+const CONTRACT_DESTINATIONS = LAYOUT_CONTRACT.navigation.destinations;
+const DESTINATION_BY_SURFACE = Object.fromEntries(CONTRACT_DESTINATIONS.map((entry) => [entry.surface, entry]));
+const RAIL_LABELS = CONTRACT_DESTINATIONS.filter((entry) => entry.nav.rail).map((entry) => entry.label);
+const PHONE_LABELS = LAYOUT_CONTRACT.navigation.phonePrimary.map(
+  (id) => CONTRACT_DESTINATIONS.find((entry) => entry.id === id)?.label
+);
+const DEVICE_TAB_COUNT = CONTRACT_DESTINATIONS.filter((entry) => entry.nav.deviceTab).length;
 
 // THE PROFILE BELONGS WHERE THE DISK IS NOT THE BOTTLENECK. Chrome writes thousands of small cache
 // files while it starts; on an IO-starved host that is minutes of wall time per launch. So an
@@ -1460,7 +1472,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
   await page.keyboard.press('Tab');
   await first.focus();
   await first.scrollIntoViewIfNeeded();
-  const { value: facts, evidence: textPaintScope } = await withAuthorPaintScope(page, (authorPaintScope) => page.evaluate(async ({ surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope }) => {
+  const { value: facts, evidence: textPaintScope } = await withAuthorPaintScope(page, (authorPaintScope) => page.evaluate(async ({ surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope, destinationBySurface, railLabels, phoneLabels, deviceTabCount }) => {
     const visible = (el) => el.getClientRects().length > 0 &&
       el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
       !el.closest('[hidden], [aria-hidden="true"]');
@@ -1998,9 +2010,29 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     });
     const headings = [...main.querySelectorAll('h1')].filter(visible).map((el) => ({ text: el.textContent.trim(), size: style(el).fontSize, line: style(el).lineHeight, weight: style(el).fontWeight }));
     const toolHeadings = [...main.querySelectorAll('.device-content .page-head[data-heading-level="2"] h2')].filter(visible).map((el) => ({ text: el.textContent.trim(), size: style(el).fontSize, line: style(el).lineHeight, weight: style(el).fontWeight }));
-    const names = { home: 'Overview', machines: 'Machines', activity: 'Activity', access: 'Access' };
-    const expectedHeading = names[surface] ?? expectedMachine;
+    // The contract names each destination's page heading: `self` is its own label, `machine` and
+    // `parent` inherit the selected machine's name (a Device tab's h1 is the machine).
+    const destination = destinationBySurface[surface] ?? null;
+    const expectedHeading = destination && destination.heading.h1 === 'self' ? destination.label : expectedMachine;
     const navigation = [...document.querySelectorAll('nav.rail button.rail-btn')].map((el) => el.textContent.trim());
+    // THE CURRENT MARKER IS COUNTED PER NAV LANDMARK, not per document: the rail, the phone bar,
+    // the Device tab strip and a page's breadcrumb each name a location in their own group. The
+    // drawer may sit off canvas with its own marker while the phone bar carries another.
+    const navs = [...document.querySelectorAll('nav')].filter(visible).map((nav) => {
+      const r = nav.getBoundingClientRect();
+      return {
+        label: nav.getAttribute('aria-label') || '',
+        onScreen: r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight,
+        current: [...nav.querySelectorAll('[aria-current="page"]')].filter(visible)
+          .map((el) => el.getAttribute('data-destination') || (el.textContent || '').trim()),
+        destinations: [...nav.querySelectorAll('[data-destination]')].filter(visible)
+          .map((el) => el.getAttribute('data-destination'))
+      };
+    });
+    const phoneBar = [...document.querySelectorAll('nav.mobile-tabbar .mobile-tab')].map((el) => ({
+      id: el.getAttribute('data-destination'),
+      label: (el.textContent || '').trim()
+    }));
     const toggle = document.querySelector('.workspace-nav-toggle');
     if (!overlay && !selector && surface !== 'signin' && frames.length === 0) throw new Error('No visible page frame');
     const requiredRole = (selector, role, property, want) => {
@@ -2053,10 +2085,12 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       cssZoom: zoom, viewport: innerWidth, documentWidth: document.documentElement.scrollWidth,
       rail: railRect ? { width: railRect.width / zoom, left: railRect.left / zoom, right: railRect.right / zoom, top: railRect.top / zoom } : null,
       main: { width: main.clientWidth, height: main.clientHeight, left: mainRect.left / zoom, bottom: mainRect.bottom / zoom }, frames, bodyFont: style(document.body).fontFamily, bodySize: style(document.body).fontSize,
-      headings, toolHeadings, browserMode: !!main.querySelector('.browser-pane')?.checkVisibility({ checkVisibilityCSS: true }), expectedHeading, navigation, navigationToggle: toggle && visible(toggle), minimumControl,
+      headings, toolHeadings, browserMode: !!main.querySelector('.browser-pane')?.checkVisibility({ checkVisibilityCSS: true }), expectedHeading, navigation, navs, phoneBar,
+      destination: destination ? { id: destination.id, h2: destination.heading.h2 } : null,
+      navigationToggle: toggle && visible(toggle), minimumControl,
       textNodes: text.length, controls: controls.length, paintedTextNodes, paintedControls, short, small, serif, status, meta, roles, lowContrast, nonTextContrast,
       ...(requiredText ? { requiredTextPaint } : {}) };
-  }, { surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope }));
+  }, { surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope, destinationBySurface: DESTINATION_BY_SURFACE, railLabels: RAIL_LABELS, phoneLabels: PHONE_LABELS, deviceTabCount: DEVICE_TAB_COUNT }));
   if (requiredText && facts.requiredTextPaint.length !== requiredText.count) {
     throw new Error(`${label}: expected ${requiredText.count} painted text nodes matching ${requiredText.selector}, got ${JSON.stringify(facts.requiredTextPaint)}`);
   }
@@ -2084,13 +2118,44 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     if (facts.headings.length !== 1 || facts.headings[0].text !== facts.expectedHeading) throw new Error(`${label}: wrong sole page/context h1 ${JSON.stringify(facts.headings)}`);
     const title = facts.headings[0];
     if (title.size !== '28px' || title.line !== '36px' || title.weight !== '650') throw new Error(`${label}: page title is not A3 28/36/650 ${JSON.stringify(title)}`);
-    if (['overview', 'terminal', 'screen', 'files', 'runs', 'tools', 'memory', 'machine'].includes(surface)) {
-      // ux-audit-console.md:24 (P1): the machine page's section h2 is "At a glance", not a third
-      // "Overview"; typography (18/26/600) and the single-h2 requirement stay unchanged.
-      const names = { overview: 'At a glance', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
-      if (facts.toolHeadings.length !== 1 || facts.toolHeadings[0].text !== names[surface] || facts.toolHeadings[0].size !== '18px' || facts.toolHeadings[0].line !== '26px' || facts.toolHeadings[0].weight !== '600') throw new Error(`${label}: wrong active tool h2 ${JSON.stringify(facts.toolHeadings)}`);
+    if (facts.destination && facts.destination.h2 !== null) {
+      // The contract owns each tab's tool heading; Screen's second view is the one exception, named
+      // Browser rather than the tab's default view. Typography (18/26/600) and the single h2 stay.
+      const expectedTool = facts.browserMode ? 'Browser' : facts.destination.h2;
+      if (facts.toolHeadings.length !== 1 || facts.toolHeadings[0].text !== expectedTool || facts.toolHeadings[0].size !== '18px' || facts.toolHeadings[0].line !== '26px' || facts.toolHeadings[0].weight !== '600') throw new Error(`${label}: wrong active tool h2 ${JSON.stringify(facts.toolHeadings)}`);
     }
-    if (JSON.stringify(facts.navigation) !== JSON.stringify(['Overview', 'Machines', 'Activity', 'Access', 'Machine'])) throw new Error(`${label}: A3 global/context navigation differs ${JSON.stringify(facts.navigation)}`);
+    if (JSON.stringify(facts.navigation) !== JSON.stringify(RAIL_LABELS)) throw new Error(`${label}: A3 global/context navigation differs ${JSON.stringify(facts.navigation)}`);
+    // AT MOST ONE CURRENT MARKER PER NAV LANDMARK. The rail and the Device tab strip each name a
+    // location in their own group, and at a phone width an off-canvas drawer keeps its marker while
+    // the bottom bar carries another. A landmark with two is the failure; a document with two is not.
+    for (const nav of facts.navs) {
+      if (nav.current.length > 1) throw new Error(`${label}: nav ${JSON.stringify(nav.label)} carries ${nav.current.length} aria-current markers`);
+    }
+    if (!facts.navs.some((nav) => nav.current.length === 1)) throw new Error(`${label}: no nav landmark carries aria-current="page"`);
+    if (cssZoom === 1 && !forcedColors) {
+      const phone = facts.viewport < 640;
+      const railNav = facts.navs.find((nav) => nav.label === 'Destinations');
+      const phoneNav = facts.navs.find((nav) => nav.label === 'Primary tabs');
+      const deviceNav = facts.navs.find((nav) => nav.label === 'Machine sections');
+      if (phone) {
+        // The rail is an off-canvas drawer here; the five-item bottom bar is the destination nav.
+        if (railNav?.onScreen) throw new Error(`${label}: the rail is on screen beside the phone tab bar`);
+        if (!phoneNav || phoneNav.destinations.length !== PHONE_LABELS.length) throw new Error(`${label}: phone bar is not the contract's ${PHONE_LABELS.length} primary destinations ${JSON.stringify(phoneNav)}`);
+        if (JSON.stringify(facts.phoneBar.map((entry) => entry.label)) !== JSON.stringify(PHONE_LABELS)) throw new Error(`${label}: phone bar labels differ ${JSON.stringify(facts.phoneBar)}`);
+      } else {
+        if (!railNav || !railNav.onScreen || railNav.destinations.length !== RAIL_LABELS.length) throw new Error(`${label}: rail is not the contract's ${RAIL_LABELS.length} destinations ${JSON.stringify(railNav)}`);
+        if (phoneNav) throw new Error(`${label}: phone tab bar is rendered above 640`);
+      }
+      const isDeviceTab = !!facts.destination?.id.startsWith('device/');
+      if (isDeviceTab && (!deviceNav || deviceNav.destinations.length !== DEVICE_TAB_COUNT || deviceNav.current.length !== 1)) throw new Error(`${label}: Device tab strip differs ${JSON.stringify(deviceNav)}`);
+      if (!isDeviceTab && deviceNav?.onScreen) throw new Error(`${label}: Device tab strip is on screen outside Device ${JSON.stringify(deviceNav)}`);
+      // One destination control per visible group. When the phone drawer is open the rail repeats
+      // the bottom bar's five on purpose (the deletion lane removes that group); skip the check then.
+      if (!phone || !railNav?.onScreen) {
+        const ids = facts.navs.filter((nav) => nav.onScreen).flatMap((nav) => nav.destinations);
+        if (new Set(ids).size !== ids.length) throw new Error(`${label}: a destination is rendered in two visible nav groups ${JSON.stringify(ids)}`);
+      }
+    }
     if (cssZoom === 1) {
       const phone = facts.viewport < 640;
       if (phone ? facts.rail !== null || !facts.navigationToggle : !facts.rail || facts.navigationToggle || facts.main.left < facts.rail.right - 1 || Math.abs(facts.rail.width - (facts.viewport <= 1100 ? 72 : 232)) > 1) throw new Error(`${label}: wrong sidebar/drawer geometry ${JSON.stringify({ rail: facts.rail, main: facts.main, toggle: facts.navigationToggle })}`);
@@ -8127,6 +8192,14 @@ try {
     { name: 'memory', hash: '#device/memory', surface: 'memory', density: 'overview', ready: '.memory-entry' },
     { name: 'machine', hash: '#device/machine', surface: 'machine', density: 'overview', ready: '.forward-row' }
   ];
+  // NO ORPHAN DESTINATION: every contract route has an A3 scene. The Device container is a pattern
+  // (`#device/<tab>`) and Screen's Browser second view shares the screen route, so a scene covers a
+  // destination when its hash is the route or starts with it.
+  for (const entry of CONTRACT_DESTINATIONS.filter((item) => item.kind !== 'container')) {
+    if (!surfaces.some((sceneEntry) => sceneEntry.hash === entry.route || sceneEntry.hash.startsWith(entry.route + '/'))) {
+      throw new Error(`browser-gate: no A3 scene covers contract destination ${entry.id} (${entry.route})`);
+    }
+  }
   const scene = (name) => {
     const entry = surfaces.find((entry) => entry.name === name);
     if (!entry) throw new Error(`Unknown A3 scene ${name}`);
