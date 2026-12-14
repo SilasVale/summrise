@@ -32,8 +32,6 @@
 //! without the other peer's key and cannot answer a challenge it did not
 //! receive.
 
-use std::collections::HashMap;
-
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 

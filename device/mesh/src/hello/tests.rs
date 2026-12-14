@@ -4,6 +4,8 @@
 //! Split from `hello.rs` (sixth cut, the last). It is the same module, `hello::tests`, moved
 //! to a file; its `use super::*;` still reaches the parent.
 
+use std::collections::HashMap;
+
 use super::*;
 
 /// A fixed binding for tests that do not care which connection the hello was made on.
