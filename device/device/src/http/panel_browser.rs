@@ -60,7 +60,6 @@ fn panel_browser_value(value: Option<&str>) -> Option<&str> {
 /// A work id names a recorded device-scope transaction, never a terminal session. The spelling check
 /// is only a namespace split — the id must still resolve through the registry or the audit to be
 /// "known"; a plausible but unrecorded `work-<boot>-<n>` stays unknown.
-
 fn panel_browser_scope<'a>(
     app: &AppState,
     value: Option<&'a str>,
