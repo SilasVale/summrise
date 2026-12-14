@@ -3,7 +3,7 @@
 //!
 //! Split from `http.rs` as the identity half of one `impl Inner`: the operator and session
 //! lookups, the Access report `/session` renders, and the device-token check the registration
-//! route makes. `http/recording.rs` is the audit half of the same impl.
+//! route makes. `http/writers.rs` is the audit half of the same impl.
 
 use std::net::IpAddr;
 
