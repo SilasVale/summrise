@@ -147,6 +147,7 @@ main[data-ui-density="workspace"] .page { max-width: none; }
 .page-heading-copy { display: grid; gap: var(--sp-2); min-width: 0; }
 .page-head[data-heading-level="2"] .page-title { font-size: var(--fs-lg); line-height: var(--lh-section); font-weight: var(--fw-semi); }
 .page-description { margin: 0; max-width: var(--measure); font-size: var(--fs-md); line-height: var(--lh-body); color: var(--muted); }
+.page-status { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
 .page-kicker {
   margin: 0; font-size: var(--fs-sm); line-height: var(--lh-body); font-weight: var(--fw-semi);
   letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--accent);

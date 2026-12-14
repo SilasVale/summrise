@@ -627,6 +627,14 @@ export function App() {
   /** When this console process began, from `/health`'s uptime; null until the answer lands. */
   const [consoleStartedAt, setConsoleStartedAt] = useState<number | null>(null);
   const [accessNote, setAccessNote] = useState<string | null>(null);
+  /**
+   * The Access page's status slot: the workspace policy in force, reported by the workspace read
+   * inside WorkspaceAdmin (the page draws the chip; the section owns the answer). Null while the
+   * read is in flight or after it failed, so the page never shows a policy it was not told.
+   */
+  const [accessPolicy, setAccessPolicy] = useState<"open" | "strict" | null>(null);
+  /** Bumped by Access's one primary action; WorkspaceAdmin opens its grant form on a new ask. */
+  const [grantAsk, setGrantAsk] = useState(0);
   const phone = useMediaQuery("(max-width: 639px)");
   /**
    * The selection as the page reads it: a machine id or bare service name, or a v1 namespace
@@ -2152,8 +2160,34 @@ export function App() {
 
         {page === "access" && (
           <div className="page access-page">
-            <PageHeading title="Access" description="Connect your clients and manage the credentials they use." kicker="Workspace" />
-            <WorkspaceAdmin devices={devices} />
+            {/* THE SKELETON IS THE PAGE'S OWN: header, then the policy in force as the status,
+                then the one action this page offers. The workspace read that answers the status
+                lives in WorkspaceAdmin below; it reports up rather than drawing a second header. */}
+            <PageHeading
+              title="Access"
+              description="Connect your clients and manage the credentials they use."
+              kicker="Workspace"
+              status={
+                accessPolicy !== null ? (
+                  <p className="page-status" data-slot="status">
+                    <span className={accessPolicy === "open" ? "chip" : "chip chip-warn"}>
+                      {accessPolicy === "open" ? "Open" : "Strict"}
+                    </span>
+                  </p>
+                ) : undefined
+              }
+              actions={
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={accessPolicy === null}
+                  onClick={() => setGrantAsk((ask) => ask + 1)}
+                >
+                  Allow a machine
+                </button>
+              }
+            />
+            <WorkspaceAdmin devices={devices} onPolicy={setAccessPolicy} grantAsk={grantAsk} />
             <ConnectSheet
               key={chosen?.id ?? "fleet"}
               presentation="page"
