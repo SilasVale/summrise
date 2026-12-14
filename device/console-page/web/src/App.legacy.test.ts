@@ -56,6 +56,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
     why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
   },
+  {
+    sha: "b44c673fbca096594752bd7ab1fa8893862dc1f6c4802b37e76c6e9f545f88dd",
+    why: "the failure filters keep the day their count counted: the hub's day-failure door opens the exact scope it counted, and the table is handed the day's cut - c0c6a025",
+  },
 ];
 
 describe("flag-off legacy page", () => {
