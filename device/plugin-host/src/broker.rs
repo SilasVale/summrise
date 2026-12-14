@@ -1,11 +1,4 @@
-use std::io;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-use crate::ssh_exec::ExecLimits;
-use crate::ssh_profiles::SshProfileStore;
 
 pub use crate::ssh_exec::SshExecutor;
 
@@ -44,10 +37,9 @@ mod tests {
 
     use super::{
         AuditCommandClass, AuditOutcome, AuditSink, BrokerAudit, BrokerRequest, BrokerResponse,
-        BrokerServer, CallTokenRegistry, ExecLimits, SafeBrokerError, SshExecRequest, SshExecutor,
-        MAX_REQUEST_BYTES,
+        BrokerServer, CallTokenRegistry, SshExecRequest, SshExecutor, MAX_REQUEST_BYTES,
     };
-    use crate::ssh_exec::{ExecError, ExecOutcome};
+    use crate::ssh_exec::{ExecError, ExecLimits, ExecOutcome};
     use crate::ssh_profiles::{SshProfile, SshProfileStore};
     use crate::test_support::TempDir;
 

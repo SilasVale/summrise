@@ -16,8 +16,8 @@ use crate::ssh_profiles::{SshCommandClass, SshProfileStore};
 use super::{
     constant_time_eq, refused, serve_stream, AuditCommandClass, AuditGuard, AuditOutcome,
     AuditSink, BrokerAudit, BrokerBindError, BrokerHandle, BrokerRequest, BrokerResponse,
-    CallTokenRegistry, SafeBrokerError, SshExecRequest, SshExecResponse, SshExecutor,
-    FRAME_TIMEOUT, MAX_CONNECTIONS, MAX_OUTPUT_BYTES, MAX_TIMEOUT_MS,
+    CallTokenRegistry, SshExecResponse, SshExecutor, FRAME_TIMEOUT, MAX_CONNECTIONS,
+    MAX_OUTPUT_BYTES, MAX_TIMEOUT_MS,
 };
 
 pub struct BrokerServer {
