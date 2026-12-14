@@ -4,8 +4,6 @@
 //! the file trustworthy are both here: an absent file is a fresh document rather than an error, and
 //! a write is a random `.tmp` + fsync + rename that a reader can never catch half-done.
 
-use std::time::Duration;
-
 mod audit;
 mod construct;
 mod document;
@@ -24,17 +22,9 @@ pub use model::{
     Store, StoreError, BASELINE_EXE, CURRENT_POINTER, PREVIOUS_POINTER, REPAIR_LOG_FILE,
     STATE_FILE, SWAP_REQUEST_FILE, SWAP_RESULT_FILE, VERSIONS_DIR, VERSION_SIDECAR,
 };
-pub use tail::{EVENT_TAIL, MAX_TAIL_EVENTS};
+pub use tail::EVENT_TAIL;
 pub(crate) use time::format_utc;
 use time::{now_ms, now_rfc3339};
-
-/// How often the running app folds a swap request and a swap result into the state document.
-///
-/// One second, not thirty: the request is transient. The supervisor polls for it every two seconds
-/// (`summrise-launch`'s `SWAP_POLL_INTERVAL`), consumes it and removes it, so a slower app poll
-/// would usually never see the stage at all and the document would jump straight to the outcome. A
-/// request that is missed anyway is not lost: the result still carries the version and the outcome.
-pub const SWAP_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Whether `value` is exactly 64 hex characters (either case).
 fn is_sha256_hex(value: &str) -> bool {

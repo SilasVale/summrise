@@ -5,6 +5,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 use summrise_core::{
@@ -15,9 +16,16 @@ use crate::update::ReasonKind;
 
 use super::{
     append_update_event, format_utc, is_sha256_hex, now_rfc3339, Store, UpdateEvent,
-    UpdateEventName, UpdateEventOutcome, REPAIR_LOG_FILE, SWAP_POLL_INTERVAL, SWAP_REQUEST_FILE,
-    SWAP_RESULT_FILE,
+    UpdateEventName, UpdateEventOutcome, REPAIR_LOG_FILE, SWAP_REQUEST_FILE, SWAP_RESULT_FILE,
 };
+
+/// How often the running app folds a swap request and a swap result into the state document.
+///
+/// One second, not thirty: the request is transient. The supervisor polls for it every two seconds
+/// (`summrise-launch`'s `SWAP_POLL_INTERVAL`), consumes it and removes it, so a slower app poll
+/// would usually never see the stage at all and the document would jump straight to the outcome. A
+/// request that is missed anyway is not lost: the result still carries the version and the outcome.
+pub const SWAP_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 impl Store {
     /// `<install>/swap.result.json` — the supervisor's answer to a swap request.
