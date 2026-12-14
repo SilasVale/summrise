@@ -38,7 +38,7 @@ pub(super) use self::core::{
 /// The workspace profile, mesh record and the shared guards and views: `http/workspace/core.rs`.
 mod core;
 
-pub(super) use self::grants::grant_workspace_device;
+pub(super) use self::grants::{grant_workspace_device, revoke_workspace_device};
 
 /// Device grants and their wire shape: `http/workspace/grants.rs`.
 mod grants;
@@ -530,6 +530,338 @@ mod tests {
         }
         assert!(stored_workspace(&fixture).get("granted").is_none());
     }
+
+    /// The revoke route mirrors the grant: the answer is the changed view, the file is the
+    /// truth, and one real removal is one audit row - a repeat removes nothing and writes none.
+    #[tokio::test]
+    async fn a_grant_revoke_is_recorded_persisted_and_audited_once() {
+        let fixture = Fixture::new("policy-grant-revoke");
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+
+        for _ in 0..2 {
+            let (status, body) = send(
+                fixture.app(),
+                post_json_bearer(
+                    "/workspace/grants/revoke",
+                    &session,
+                    json!({ "device_id": device_id }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "the admin revokes: {body}");
+            assert_eq!(body["granted"], json!([]), "the view no longer lists it");
+        }
+        assert!(
+            stored_workspace(&fixture).get("granted").is_none(),
+            "an empty list is omitted from the file"
+        );
+
+        // One row, not one per repeat: the second revoke found nothing to remove.
+        let rows: Vec<Value> = audit_lines(&fixture)
+            .await
+            .into_iter()
+            .filter(|row| row["kind"] == json!("workspace.grant_revoke"))
+            .collect();
+        assert_eq!(rows.len(), 1, "the repeat wrote no second row");
+        assert_eq!(rows[0]["device_id"], json!(device_id));
+        assert_eq!(rows[0]["actor"], json!("session"));
+        assert_eq!(
+            rows[0]["detail"],
+            json!("workspace_grant removed; grants=0")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_grant_revoke_by_a_non_admin_is_refused_and_audited() {
+        let mut fixture = Fixture::new("policy-grant-revoke-role");
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+
+        for role in ["member", "operator"] {
+            fixture.set_session_role(role);
+            let (status, refusal) = send(
+                fixture.app(),
+                post_json_bearer(
+                    "/workspace/grants/revoke",
+                    &session,
+                    json!({ "device_id": device_id }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {refusal}");
+            assert_eq!(
+                refusal["error"],
+                json!("workspace_policy_denied"),
+                "{role}: only an admin revokes"
+            );
+            assert_eq!(
+                stored_workspace(&fixture)["granted"],
+                json!([device_id]),
+                "{role}: the list is unchanged"
+            );
+        }
+
+        // The guard's `denied` row is what a refusal writes; no revoke row exists.
+        let rows = audit_lines(&fixture).await;
+        assert!(rows.iter().any(|row| row["kind"] == json!("denied")
+            && row["detail"] == json!("workspace_policy_denied")));
+        assert!(!rows
+            .iter()
+            .any(|row| row["kind"] == json!("workspace.grant_revoke")));
+    }
+
+    #[tokio::test]
+    async fn a_grant_revoke_of_a_malformed_id_is_refused() {
+        let fixture = Fixture::new("policy-grant-revoke-bad");
+        let session = fixture.authenticate().await;
+        for bad in ["not-hex", "", &"zz".repeat(32)] {
+            let (status, body) = send(
+                fixture.app(),
+                post_json_bearer(
+                    "/workspace/grants/revoke",
+                    &session,
+                    json!({ "device_id": bad }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
+            assert_eq!(body["error"], json!("invalid_device_id"), "{bad:?}");
+        }
+        assert!(
+            !audit_lines(&fixture)
+                .await
+                .iter()
+                .any(|row| row["kind"] == json!("workspace.grant_revoke")),
+            "a malformed id removes nothing and is not a revoke row"
+        );
+    }
+
+    /// A grant can outlive its machine (`DELETE /fleet/:id` does not touch the list), so the
+    /// revoke route is the cleanup path: it never consults the registry and never answers 404.
+    #[tokio::test]
+    async fn a_grant_revoke_cleans_a_stale_row_for_a_machine_no_longer_registered() {
+        let mut fixture = Fixture::new("policy-grant-revoke-stale");
+        let stale = "ab".repeat(32);
+        let path = fixture._dir.join("data").join("workspace.json");
+        let mut stored: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("the workspace file"))
+                .expect("JSON");
+        stored["granted"] = json!([stale]);
+        write_private(&path, serde_json::to_string(&stored).expect("JSON"));
+        fixture.reload();
+
+        let session = fixture.authenticate().await;
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants/revoke",
+                &session,
+                json!({ "device_id": stale }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a stale row is removed, not a 404: {body}"
+        );
+        assert_eq!(body["granted"], json!([]));
+    }
+
+    /// The executable form of the epoch argument: removing one ACL row rotates nothing.
+    #[tokio::test]
+    async fn a_grant_revoke_does_not_bump_the_grant_epoch() {
+        let fixture = Fixture::new("policy-grant-revoke-epoch");
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+        let epoch = stored_workspace(&fixture)["grant_epoch"].clone();
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants/revoke",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin revokes: {body}");
+        assert_eq!(
+            stored_workspace(&fixture)["grant_epoch"],
+            epoch,
+            "removing one ACL row does not rotate the workspace epoch"
+        );
+    }
+
+    /// Revoking a grant withdraws reachability, not credentials: the same device token is
+    /// refused under strict after the revoke and admitted again by a re-grant.
+    #[tokio::test]
+    async fn a_grant_revoke_is_refused_at_the_door_and_a_regrant_readmits_the_same_token() {
+        let fixture = Fixture::new("grant-revoke-door");
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+        let token = fixture.create_device_token(&session, &device_id).await;
+        let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+        let door = format!("/mcp/{device_id}");
+
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin sets strict: {body}");
+        let (status, body) =
+            send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "strict refuses: {body}");
+        assert_eq!(body["error"], json!("workspace_policy_denied"));
+
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+        let (status, body) =
+            send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+        assert_eq!(status, StatusCode::OK, "the grant admits it: {body}");
+
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants/revoke",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin revokes: {body}");
+        let (status, body) =
+            send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "the revoked grant refuses the same token: {body}"
+        );
+        assert_eq!(body["error"], json!("workspace_policy_denied"));
+
+        // The token itself was not revoked: granting again readmits it.
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin re-grants: {body}");
+        let (status, body) = send(fixture.app(), post_json_bearer(&door, &token, ping)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the same token is readmitted: {body}"
+        );
+    }
+
+    /// A write that cannot reach the disk is a 500, and the in-memory workspace keeps the grant.
+    #[tokio::test]
+    async fn a_grant_revoke_that_cannot_persist_is_a_500_and_rolls_back_in_memory() {
+        let fixture = Fixture::new("policy-grant-revoke-persist");
+        let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+        let session = fixture.authenticate().await;
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+
+        // Sabotage exactly the file the setter persists: a directory in its place makes the
+        // final rename fail, and no other console read touches it during the call.
+        let path = fixture._dir.join("data").join("workspace.json");
+        let saved = fixture._dir.join("data").join("workspace.saved.json");
+        fs::rename(&path, &saved).expect("the workspace file moves aside");
+        fs::create_dir(&path).expect("a directory takes its place");
+
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants/revoke",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the failed write is a 500: {body}"
+        );
+        assert_eq!(body["error"], json!("workspace_persist_failed"));
+
+        // The in-memory workspace is rolled back: the grant is still in force.
+        let (status, view) = send(fixture.app(), get_bearer("/workspace", &session)).await;
+        assert_eq!(status, StatusCode::OK, "the workspace reads: {view}");
+        assert_eq!(
+            view["granted"],
+            json!([device_id]),
+            "the failed revoke is not in force"
+        );
+        assert!(
+            !audit_lines(&fixture)
+                .await
+                .iter()
+                .any(|row| row["kind"] == json!("workspace.grant_revoke")),
+            "a change that did not persist is not audited"
+        );
+
+        // Restore whatever the failed write left in place, then the real file, for the fixture.
+        if path.is_dir() {
+            fs::remove_dir_all(&path).expect("the stand-in directory goes");
+        } else if path.exists() {
+            fs::remove_file(&path).expect("the stand-in file goes");
+        }
+        fs::rename(&saved, &path).expect("the workspace file returns");
+    }
+
     static P3_PRINCIPALS_ONCE: std::sync::Once = std::sync::Once::new();
 
     /// The flag is read at console load, so set it before a fixture loads one.

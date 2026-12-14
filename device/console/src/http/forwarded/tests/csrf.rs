@@ -139,20 +139,21 @@ enum CsrfCred {
     Bearer,
 }
 
-/// The 32 write endpoints of the pack's D-COUNT enumeration (15 A + 8 B +
+/// The 33 write endpoints of the pack's D-COUNT enumeration (16 A + 8 B +
 /// 6 C + 3 D), as (method, path, credential shape).
 fn csrf_endpoints() -> Vec<(&'static str, String, CsrfCred)> {
     let id = "ab".repeat(32);
     let mid = "cd".repeat(32);
     let cookie = CsrfCred::Cookie;
     let mut table: Vec<(&'static str, String, CsrfCred)> = vec![
-        // A: cookie-ambient with a JSON body (15)
+        // A: cookie-ambient with a JSON body (16)
         ("POST", format!("/fleet/{id}/name"), cookie),
         ("POST", format!("/fleet/{id}/connections"), cookie),
         ("POST", "/grants".to_owned(), cookie),
         ("POST", "/tokens".to_owned(), cookie),
         ("POST", "/workspace/policy".to_owned(), cookie),
         ("POST", "/workspace/grants".to_owned(), cookie),
+        ("POST", "/workspace/grants/revoke".to_owned(), cookie),
         ("POST", "/workspace/services".to_owned(), cookie),
         ("POST", "/workspace/services/revoke".to_owned(), cookie),
         ("POST", "/workspace/shares".to_owned(), cookie),
@@ -219,7 +220,7 @@ async fn csrf_status_error(response: Response) -> (StatusCode, Value) {
 }
 
 /// G-A1: a foreign Origin on an ambient-credential write is refused by the
-/// gate on every one of the 32 endpoints (the no-cookie and Bearer rows
+/// gate on every one of the 33 endpoints (the no-cookie and Bearer rows
 /// reach their handlers instead, proving the refusal is the gate's).
 #[tokio::test]
 async fn csrf_gate_refuses_foreign_origin_on_every_write_endpoint() {
@@ -229,7 +230,7 @@ async fn csrf_gate_refuses_foreign_origin_on_every_write_endpoint() {
     )
     .await;
     let endpoints = csrf_endpoints();
-    assert_eq!(endpoints.len(), 32, "D-COUNT: the route enumeration is 32");
+    assert_eq!(endpoints.len(), 33, "D-COUNT: the route enumeration is 33");
     for (method, path, cred) in &endpoints {
         let request = csrf_request(method, path, *cred, &cookie, Some(CSRF_EVIL_ORIGIN), "{}");
         let response = console
@@ -327,7 +328,7 @@ async fn csrf_gate_refuses_missing_origin_on_cookie_writes() {
         );
         assert!(!cors, "the gate never writes a CORS grant");
     }
-    assert_eq!(checked, 29, "every cookie-cred row of the 32 was exercised");
+    assert_eq!(checked, 30, "every cookie-cred row of the 33 was exercised");
 }
 
 /// The four side-effect proofs: a refused write executes no handler.

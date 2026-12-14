@@ -36,9 +36,10 @@ pub(crate) struct Inner {
     /// Behind a lock because the profile and its grants are the one part of the workspace an
     /// admin can change while the console runs; the id is never rewritten.
     pub(crate) workspace: Mutex<Workspace>,
-    /// Serialises the two admin writes (`/workspace/policy`, `/workspace/grants`). The read state
-    /// above is a std lock taken briefly; this one is held across the persist + audit await, so two
-    /// changes cannot interleave their read-modify-write.
+    /// Serialises the three admin writes (`/workspace/policy`, `/workspace/grants`,
+    /// `/workspace/grants/revoke`). The read state above is a std lock taken briefly; this one is
+    /// held across the persist + audit await, so two changes cannot interleave their
+    /// read-modify-write.
     pub(crate) workspace_write: tokio::sync::Mutex<()>,
     pub(crate) sessions: Mutex<Vec<Session>>,
     pub(crate) devices: Mutex<DeviceRegistry>,

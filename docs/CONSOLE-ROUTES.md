@@ -1,8 +1,8 @@
 # Console HTTP routes
 
-The console's complete HTTP surface, one row per method and path: **72 pairs** — 65 registered
+The console's complete HTTP surface, one row per method and path: **73 pairs** — 66 registered
 by the control role in `device/console/src/http.rs` (`router()`) and 7 by the page role in
-`device/console-page/src/lib.rs` (`router()`). One of the 72 is flag-gated: the C1 mint row is
+`device/console-page/src/lib.rs` (`router()`). One of the 73 is flag-gated: the C1 mint row is
 mounted only when `SUMMRISE_C1_ASSERTIONS=1` (it is not a route at all when its flag is off).
 The server-rendered Rust shell rows were removed; the React page is the only operator surface.
 
@@ -102,7 +102,7 @@ holder key.
 | DELETE | `/tokens/:id` | `OperatorSession + admin` | Revoke a token. | Status (no body) |
 | POST | `/tokens/:id/rotate` | `OperatorSession + admin` | Replace a token's secret; the new one is shown once. | JSON `CreatedToken` |
 
-### Fleet, tools and workspace (21)
+### Fleet, tools and workspace (22)
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
@@ -119,6 +119,7 @@ holder key.
 | GET | `/workspace` | `OperatorSession` | The workspace trust profile. | JSON `WorkspaceView` |
 | POST | `/workspace/policy` | `OperatorSession + admin` | Set the workspace policy explicitly. | JSON `WorkspaceView` |
 | POST | `/workspace/grants` | `OperatorSession + admin` | Grant one device to the workspace. | JSON `WorkspaceView` |
+| POST | `/workspace/grants/revoke` | `OperatorSession + admin` | Revoke one device's grant from the workspace. | JSON `WorkspaceView` |
 | GET | `/workspace/mesh` | `OperatorSession` | The workspace's mesh broker record: the provisioning source for enrolled devices. | JSON `{configured, broker, pins}` |
 | POST | `/workspace/mesh` | `OperatorSession + admin` | Set it: a broker origin and 0-2 pins, validated by the mesh broker policy. | JSON `{configured, broker, pins}` |
 | DELETE | `/workspace/mesh` | `OperatorSession + admin` | Clear it; devices keep their last file. | JSON `{configured, broker, pins}` |
