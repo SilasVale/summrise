@@ -23,6 +23,7 @@ use crate::browser;
 use crate::console;
 use crate::health::{self, State};
 
+mod about;
 mod clipboard;
 mod menu;
 mod session;
@@ -31,6 +32,7 @@ mod window;
 pub use session::browser_session;
 pub use tray::signal_wake;
 
+use about::{console_label, show_about};
 use clipboard::{copy_diagnostics, copy_panel_address, open_log_folder};
 use menu::{menu_items, model_menu_items, perform};
 use session::{current_session_id, first_run_pending, mark_first_run, profile_dir};
@@ -557,41 +559,6 @@ fn show_error_box(title: &str, text: &str) {
         MessageBoxW(0, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
     }
 }
-
-/// The console this process is configured to use, in words, without probing. A machine with no
-/// console is a supported deployment (the panel is the whole surface), so it says that rather than
-/// showing an empty field.
-fn console_label() -> String {
-    console::configured().unwrap_or_else(|| "Not configured; opens the local panel".to_owned())
-}
-
-/// A small, native About box: the product, the build, and the two addresses this shell opens.
-#[cfg(windows)]
-fn show_about() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
-
-    let text = format!(
-        "Summrise {VERSION}\n\nConsole: {}\nLocal panel on this device: {}\nShell log: %LOCALAPPDATA%\\Summrise\\shell.log\n\nQuitting closes this tray and window. The device service runs separately; this process holds no credential.",
-        console_label(),
-        panel()
-    );
-    let wide = |value: &str| -> Vec<u16> {
-        use std::os::windows::ffi::OsStrExt;
-        std::ffi::OsStr::new(value)
-            .encode_wide()
-            .chain(Some(0))
-            .collect()
-    };
-    let text = wide(&text);
-    let title = wide("About Summrise");
-    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window is needed.
-    unsafe {
-        MessageBoxW(0, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION);
-    }
-}
-
-#[cfg(not(windows))]
-fn show_about() {}
 
 #[cfg(test)]
 mod tests {
