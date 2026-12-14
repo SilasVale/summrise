@@ -88,6 +88,13 @@
 #   named tests/*_tests (test_support, shared_table, fixtures) counts as
 #   production under the default cut, matching the plan's measurement.
 # - audit.rs cap 1590 is the exact measured count (already a multiple of 10).
+# Down move (2026-12-14, the device main-split merge): the branch lane split the
+# startup assembly, the stage mode, the check-update mode, the check-record mode
+# and the update-source modes out of main.rs into top-level modules, and main
+# independently split the same modes into serve/startup.rs and serve/stage.rs
+# (check-record into check_record.rs). The merge keeps main's serve/ destinations
+# (the branch copies were pure moves of the same code); the merged main.rs
+# measures 186 production lines; cap 1600 -> 190 (ceil10).
 #
 # Cap history (downward moves after the baseline):
 # - 2026-12-13 broker.rs: 1580 -> 90. The broker split chain (task-159) moved the
@@ -102,7 +109,7 @@ device/device/src/capabilities/terminal.rs 200 minus-test-mods
 device/plugin-host/src/host.rs 56
 device/console/src/ops/frames.rs 1930
 device/device/src/capabilities/runs.rs 471
-device/device/src/main.rs 1600
+device/device/src/main.rs 190
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 90
 device/device/src/update.rs 60
