@@ -31,12 +31,22 @@ describe("surface links", () => {
       page: "device",
       tab: "terminal"
     });
-    for (const tab of ["overview", "terminal", "screen", "files", "runs", "tools", "machine"] as const) {
+    for (const tab of ["terminal", "screen", "files", "runs", "tools", "machine"] as const) {
       expect(parseSurfaceHash(surfaceHash({ page: "device", tab }))).toEqual({
         page: "device",
         tab
       });
     }
+  });
+
+  it("lands a retired Device tab's bookmark on the destination that answers it now", () => {
+    // Overview's question is answered by Machine; the address still resolves, and the writer
+    // normalizes it, so the bar shows the real destination after one navigation.
+    expect(parseSurfaceHash("#device/overview")).toEqual({ page: "device", tab: "machine" });
+    expect(surfaceHash(parseSurfaceHash("#device/overview")!)).toBe("#device/machine");
+    // Memory is the memory capability's browser, and Tools is the capability plane.
+    expect(parseSurfaceHash("#device/memory")).toEqual({ page: "device", tab: "tools" });
+    expect(surfaceHash(parseSurfaceHash("#device/memory")!)).toBe("#device/tools");
   });
 
   it("round-trips a tool sheet on the Tools tab, including a namespaced plugin tool", () => {

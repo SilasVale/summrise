@@ -51,7 +51,7 @@
     "global": ["home", "machines", "activity", "access"],
     "contextual": "device",
     "overviewLabel": "Overview",
-    "deviceSections": ["overview", "terminal", "screen", "files", "runs", "tools", "memory", "machine"]
+    "deviceSections": ["terminal", "screen", "files", "runs", "tools", "machine"]
   },
   "title": { "size": 28, "line": 36, "weight": 650 },
   "section": {

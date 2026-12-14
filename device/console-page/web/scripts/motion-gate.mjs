@@ -220,14 +220,12 @@ try {
   await page.getByRole("dialog", { name: "New terminal session" }).getByRole("button", { name: "Open", exact: true }).click();
   await measure("terminal", ".term-host:not([hidden]) .xterm", "terminal");
   for (const [name, hash, ready, surface] of [
-    ["overview", "#device/overview", ".home-today", "overview"],
     ["machines", "#machines", ".fleet-inventory .fleet-row", "machines"],
     ["access", "#access", ".access-page .connect", "access"],
     ["activity", "#activity", ".timeline-row", "activity"],
     ["files", "#device/files", ".files-list", "files"],
     ["runs", "#device/runs", ".runs-row", "runs"],
     ["tools", "#device/tools", ".plugin-row", "tools"],
-    ["memory", "#device/memory", ".memory-entry", "memory"],
     ["machine", "#device/machine", ".forward-row", "machine"]
   ]) {
     await go(hash);

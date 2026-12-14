@@ -3,6 +3,25 @@ import { parseRangeQuery, rangeQuery, type AuditRange } from "./auditTime";
 import { apiEncodeComponent, surfaceHashDecision, surfaceParseHashDecision } from "./logic";
 
 /**
+ * Device tab names that are no longer drawn but are still addresses.
+ *
+ * A bookmark is a place somebody meant, so a fragment that named a retired tab resolves to
+ * the destination that now answers its question instead of becoming a dead link. These names
+ * are read-only: the strip draws `DEVICE_TABS`, and [`surfaceHash`] never writes one back, so
+ * the address bar settles on the real destination after one navigation.
+ */
+const RETIRED_DEVICE_TABS: Record<string, { tab: DeviceTab }> = {
+  overview: { tab: "machine" },
+  memory: { tab: "tools" }
+};
+
+/**
+ * The tab names the wasm grammar must accept: the drawn tabs plus the retired addresses.
+ * Handing the grammar the drawn list alone would make every old bookmark unparseable.
+ */
+const ROUTABLE_DEVICE_TABS: readonly string[] = [...DEVICE_TABS, ...Object.keys(RETIRED_DEVICE_TABS)];
+
+/**
  * What the fragment names: a destination, the Device tab inside it, or the tool whose sheet is open
  * on the Tools tab. A run link (`#run/...`) is not a surface and is read by run-link.ts.
  */
@@ -70,7 +89,8 @@ export function surfaceHash(surface: Surface): string {
  * The grammar is Rust's (`surface_parse_hash` in device/console-logic); this shell keeps the
  * `#activity?…` dispatch, read by the auditTime range parser before the grammar runs, because
  * the range query is not a path segment. The tab list handed to the decision is the rail's own
- * (`DEVICE_TABS`): one list, one route table — a tab added to the rail is routable here.
+ * (`DEVICE_TABS`) plus the retired names above: one list, one route table — a tab added to the
+ * rail is routable here, and a removed one still answers its bookmarks.
  */
 export function parseSurfaceHash(
   hash: string,
@@ -80,5 +100,10 @@ export function parseSurfaceHash(
     const range = parseRangeQuery(hash.slice("#activity?".length));
     return range ? { page: "activity", range } : null;
   }
-  return surfaceParseHashDecision(hash, machineSelected, DEVICE_TABS) as Surface | null;
+  const parsed = surfaceParseHashDecision(hash, machineSelected, ROUTABLE_DEVICE_TABS) as Surface | null;
+  if (parsed?.page === "device" && parsed.tab) {
+    const retired = RETIRED_DEVICE_TABS[parsed.tab];
+    if (retired) return { ...parsed, tab: retired.tab };
+  }
+  return parsed;
 }

@@ -18,7 +18,7 @@ import "./styles/records.css";
  * recorded in the backlog as the next door rather than half-built: a page that could delete but not restore would be
  * worse than a page that cannot delete.
  */
-export function MemoryPage(props: { grant: Grant; deviceOnline?: boolean }) {
+export function MemoryPanel(props: { grant: Grant; deviceOnline?: boolean }) {
   const [entries, setEntries] = useState<MemoryEntry[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -115,7 +115,7 @@ export function MemoryPage(props: { grant: Grant; deviceOnline?: boolean }) {
   return (
     <section className="memory-panel records-workspace" aria-label="This machine's memory">
       <PageHeading
-        level={2}
+        level={3}
         title="Memory"
         description="Read what this machine has remembered. Search its text and tags."
         actions={<span className="chip">Read only</span>}

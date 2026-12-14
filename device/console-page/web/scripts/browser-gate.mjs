@@ -2084,10 +2084,10 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     if (facts.headings.length !== 1 || facts.headings[0].text !== facts.expectedHeading) throw new Error(`${label}: wrong sole page/context h1 ${JSON.stringify(facts.headings)}`);
     const title = facts.headings[0];
     if (title.size !== '28px' || title.line !== '36px' || title.weight !== '650') throw new Error(`${label}: page title is not A3 28/36/650 ${JSON.stringify(title)}`);
-    if (['overview', 'terminal', 'screen', 'files', 'runs', 'tools', 'memory', 'machine'].includes(surface)) {
-      // ux-audit-console.md:24 (P1): the machine page's section h2 is "At a glance", not a third
+    if (['terminal', 'screen', 'files', 'runs', 'tools', 'machine'].includes(surface)) {
+      // ux-audit-console.md:24 (P1): each machine section has one h2 of its own, not a third
       // "Overview"; typography (18/26/600) and the single-h2 requirement stay unchanged.
-      const names = { overview: 'At a glance', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
+      const names = { terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', machine: 'Machine operations' };
       if (facts.toolHeadings.length !== 1 || facts.toolHeadings[0].text !== names[surface] || facts.toolHeadings[0].size !== '18px' || facts.toolHeadings[0].line !== '26px' || facts.toolHeadings[0].weight !== '600') throw new Error(`${label}: wrong active tool h2 ${JSON.stringify(facts.toolHeadings)}`);
     }
     if (JSON.stringify(facts.navigation) !== JSON.stringify(['Overview', 'Machines', 'Activity', 'Access', 'Machine'])) throw new Error(`${label}: A3 global/context navigation differs ${JSON.stringify(facts.navigation)}`);
@@ -3555,19 +3555,18 @@ try {
       `("${selectedHome.heading}"), with no second identity line; the topbar says "online"`
   );
 
-  // ux-audit-console.md:24 (P1) required the Device crumb, tab and section heading to stop being
-  // three homonyms; the migration keeps "Overview" as the tab label and renames the section to
-  // "At a glance" at level 2. Assert the exact new label AND its heading level.
+  // The summary's Open door lands on the Device's landing tab. There is no separate
+  // "at a glance" page to land on any more: the machine's page IS its tab.
   await page
     .locator('.machine-summary')
     .getByRole('button', { name: 'Open DESKTOP-CPH4KB2' })
     .click();
-  await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Terminal', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const summaryHash = await page.evaluate(() => window.location.hash);
-  if (summaryHash !== '#device/overview') {
+  if (summaryHash !== '#device/terminal') {
     throw new Error(`the summary's Open door landed on ${JSON.stringify(summaryHash)}`);
   }
-  step('the summary door opened DESKTOP-CPH4KB2 on Device → Overview');
+  step('the summary door opened DESKTOP-CPH4KB2 on Device → Terminal');
 
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
@@ -3913,115 +3912,18 @@ try {
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
 
   // **THE ROW'S NAME IS A DOOR (audit-43 F1).** It used to call `choose` and leave the page on
-  // #home; the press now opens the machine's own Overview.
+  // #home; the press now opens the machine's own page on its landing tab, Terminal.
   await page.getByRole('button', { name: /^Open DESKTOP-9VH92BJ/ }).click();
-  await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Terminal', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const rowHash = await page.evaluate(() => window.location.hash);
-  if (rowHash !== '#device/overview') {
+  if (rowHash !== '#device/terminal') {
     throw new Error(`the fleet row's door landed on ${JSON.stringify(rowHash)}`);
   }
-  step('the fleet row opened DESKTOP-9VH92BJ on Device → Overview; the machine\'s own live page');
+  step('the fleet row opened DESKTOP-9VH92BJ on Device → Terminal; the machine\'s own live page');
 
-  // **THE DAY IS ONE LINE; THE ROWS ARE ACTIVITY'S.** The measured page ended in a 29-row copy of
-  // Activity's Today card, with the same timestamps and the same `2 calls · 17 s` clusters
-  // (audit-42 F1). The machine's page keeps the day's count and span and one door; the record's
-  // rows are drawn in Activity only, so this page draws none of them at either width.
-  await page.locator('.home-day .home-today').waitFor({ state: 'visible', timeout: 10_000 });
-  const overviewRows = await page.locator('.timeline-row').count();
-  if (overviewRows !== 0) {
-    throw new Error(`Overview drew ${overviewRows} of Activity's rows`);
-  }
-  if ((await page.locator('.timeline-day-label').count()) !== 0) {
-    throw new Error("Overview still draws Activity's day heading");
-  }
-  if ((await page.locator('.live-now .timeline-row, .live-now .live-entry').count()) !== 0) {
-    throw new Error('the Now band drew call rows');
-  }
-  // **WAIT FOR THE WINDOW, NOT JUST THE DAY COUNT (CI CfT149).** `/fleet` paints the count at once;
-  // the span is withheld until `/audit?...&device=` lands (`!loaded || windowCut` in OverviewPage).
-  // Reading the first paint raced that answer: a slower runner failed with
-  // `the day line had no span: "Today 4 client calls"` while the same commit passed where the
-  // window arrived first. Poll the line to its settled state, then assert the SAME facts. A page
-  // that never states the span still fails on the assertion below — nothing is skipped or weakened.
-  const clientToday = TODAY_LINES.filter((line) => line.caller === 'client');
-  const fixtureSpan =
-    Math.max(...clientToday.map((line) => line.ts_ms)) -
-    Math.min(...clientToday.map((line) => line.ts_ms));
-  const hasSpan = (text) => / · spanning \d/.test(text);
-  const readDayLine = () =>
-    page.locator('.home-today').textContent().then((text) => (text ?? '').trim());
-  let dayLine = await readDayLine();
-  if (fixtureSpan > 0) {
-    const deadline = Date.now() + 10_000;
-    while (!hasSpan(dayLine) && Date.now() < deadline) {
-      await page.waitForTimeout(100);
-      dayLine = await readDayLine();
-    }
-  }
-  const todayCalls = `Today ${TODAY_CLIENT} client ${TODAY_CLIENT === 1 ? 'call' : 'calls'}`;
-  if (!dayLine.startsWith(todayCalls)) {
-    throw new Error(`Overview's day line read "${dayLine}", expected "${todayCalls}"`);
-  }
-  // The line's third fact is the span its calls cover. The fixture's whole day is in the window,
-  // so the span must be stated; only a fixture whose client calls all share one instant has none.
-  if (fixtureSpan > 0 && !hasSpan(dayLine)) {
-    throw new Error(`the day line had no span: "${dayLine}"`);
-  }
-  const allActivity = page.locator('.home-day').getByRole('button', { name: /All activity/ });
-  if ((await allActivity.count()) !== 1) {
-    throw new Error('the day line has no single All activity door');
-  }
-  const overviewAt = () =>
-    page.evaluate(() => {
-      const main = document.querySelector('main');
-      const day = document.querySelector('.home-day');
-      const line = document.querySelector('.home-today');
-      return {
-        rows: document.querySelectorAll('.timeline-row').length,
-        dayHeight: day ? Math.round(day.getBoundingClientRect().height) : 0,
-        lineHeight: line ? Math.round(line.getBoundingClientRect().height) : 0,
-        height: main ? main.scrollHeight : 0,
-        overflow:
-          document.documentElement.scrollWidth - document.documentElement.clientWidth
-      };
-    });
-  await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(500);
-  const overview1440 = await overviewAt();
-  console.log(
-    `browser-gate: Overview at 1440: ${overview1440.rows} rows, day line ` +
-      `${overview1440.dayHeight} px, main ${overview1440.height} px`
-  );
-  if (overview1440.rows !== 0) {
-    throw new Error(`Overview drew ${overview1440.rows} rows at 1440`);
-  }
-  if (overview1440.overflow > 0) {
-    throw new Error(`Overview scrolls sideways at 1440 by ${overview1440.overflow} px`);
-  }
-  await page.screenshot({ path: path.join(OUT, 'device-overview-1440.png') });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(500);
-  const overview390 = await overviewAt();
-  console.log(
-    `browser-gate: Overview at 390: ${overview390.rows} rows, day line ` +
-      `${overview390.dayHeight} px, document ${390 + overview390.overflow}/390`
-  );
-  if (overview390.rows !== 0) {
-    throw new Error(`Overview drew ${overview390.rows} rows at 390`);
-  }
-  if (overview390.overflow > 0) {
-    throw new Error(`Overview scrolls sideways at 390 by ${overview390.overflow} px`);
-  }
-  await page.screenshot({ path: path.join(OUT, 'device-overview-390.png') });
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(200);
-  step(
-    `Overview is one day line ("${dayLine}") and one All activity door; it draws none of ` +
-      `Activity's rows at 1440 or 390`
-  );
 
-  // A CALL IN FLIGHT IS NOT AN AUDIT ROW. The proxy announces it before the device answers; the
-  // band must name it while the timeline still has nothing, and the finished frame must clear it.
+  // The Now band lived on Overview. The frames are still pushed for the pages that watch the
+  // live feed, but nothing here waits for a band that no longer exists.
   pushEvent('started', {
     started: {
       device_id: DEVICE.id,
@@ -4031,19 +3933,9 @@ try {
     },
     caller: 'client'
   });
-  await page.getByText(/running runs\.exec · \d+m \d+s/).waitFor({ timeout: 10_000 });
-  step('the Now band names the call that is running before any audit row exists');
   pushEvent('finished', { finished: { id: 'gate-call-in-flight' } });
-  await page
-    .locator('.live-running-entry')
-    .waitFor({ state: 'detached', timeout: 10_000 });
-  step('the finished frame clears the running line');
-
-  // RECOVERY CASE (Task 9). The runs.exec in flight above lost its answer. The device eventually
-  // answered with `state:"unknown"` — the exchange itself was ok/200, but the device's verdict is
-  // `unknown_result` ("not confirmed"), not a success and not an exit. A lost answer must never be
-  // promoted to a green row or a fabricated exit code: the operator's only next action is the
-  // bounded "Check status", which the Runs leg below presses once against the fixture above.
+  // RECOVERY CASE (Task 9): the runs.exec above lost its answer. The device eventually answered
+  // with `state:"unknown"`. The Runs leg below presses the bounded "Check status" once.
   pushEvent('finished', {
     finished: {
       id: 'gate-uncertain-run',
@@ -4054,13 +3946,6 @@ try {
       outcome: 'not confirmed'
     }
   });
-  if (await page.locator('.live-running-entry').count()) {
-    throw new Error('an uncertain runs.exec answer still drew a running line');
-  }
-  step(
-    'the lost runs.exec answer closed as an honest unknown verdict; the Now band shows no ' +
-      'success or exit wording and the only next action is a status check on Runs'
-  );
 
   await page.getByRole('button', { name: 'Terminal', exact: true }).click();
   await page.getByRole('heading', { name: 'Terminal', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
@@ -6285,10 +6170,18 @@ try {
     // ux-audit-console.md:21 (P0): Tools/Memory/Machine were hidden behind a hidden scrollbar at
     // 390. The approved fix wraps ALL eight destinations into rows, so the strict check is that
     // every tab is labelled, boxed, unclipped, wrapped and reachable — not that the strip scrolls.
-    const wanted = ['Overview', 'Terminal', 'Screen', 'Files', 'Runs', 'Tools', 'Memory', 'Machine'];
+    const wanted = ['Terminal', 'Screen', 'Files', 'Runs', 'Tools', 'Machine'];
     const labels = facts.tabs.map((entry) => entry.label);
     if (labels.join('|') !== wanted.join('|')) {
       phoneProblems.push(`${where} the strip's tabs read ${JSON.stringify(labels)}`);
+    }
+    if (facts.tabs.length > 6) {
+      phoneProblems.push(`${where} the Device strip has ${facts.tabs.length} tabs (max 6)`);
+    }
+    if (facts.tabs.some((entry) => ['Overview', 'Memory'].includes(entry.label))) {
+      phoneProblems.push(
+        `${where} a retired destination is still a tab: ${JSON.stringify(labels)}`
+      );
     }
     for (const entry of facts.tabs) {
       if (entry.width <= 0 || entry.height <= 0) {
@@ -6308,7 +6201,7 @@ try {
       }
     }
     if (facts.rows < 2) {
-      phoneProblems.push(`${where} the eight tabs did not wrap into rows (${facts.rows} row(s))`);
+      phoneProblems.push(`${where} the tabs did not wrap into rows (${facts.rows} row(s))`);
     }
     if (
       facts.scrollWidth > facts.clientWidth + 1 ||
@@ -6403,6 +6296,32 @@ try {
     `the update card keeps its ${machine390.rows} labelled rows at 390 with no sideways scroll ` +
       `(${machine390.viewport}/${machine390.scrollWidth})`
   );
+
+  // **A RETIRED TAB NAME IS A BOOKMARK, NOT A DEAD LINK.** Overview and Memory are no longer
+  // destinations: their questions belong to Machine and to the memory section inside Tools. The
+  // addresses still resolve, and the writer normalizes them, so the bar settles on the real one.
+  // The writer normalizes the address in an effect, so wait for the canonical fragment instead
+  // of racing the paint that showed the page.
+  const settlesOn = async (wanted) => {
+    try {
+      await page.waitForFunction((expected) => location.hash === expected, wanted, { timeout: 10_000 });
+    } catch {
+      const hash = await page.evaluate(() => location.hash);
+      throw new Error(`the retired address did not normalize to ${wanted}: ${JSON.stringify(hash)}`);
+    }
+  };
+  // Arrive from another destination: a fragment that changes no state cannot be rewritten by
+  // the writer effect (it only runs when the surface changed), so the bookmark is opened from
+  // Home, the way a person who is elsewhere clicks it.
+  await page.goto(base + '/#home', { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await page.goto(base + '/#device/overview', { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await settlesOn('#device/machine');
+  await page.goto(base + '/#device/memory', { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await page.getByRole('heading', { name: 'Tools', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.locator('#tools-memory').waitFor({ state: 'visible', timeout: 10_000 });
+  await settlesOn('#device/tools');
+  step("retired Device addresses still land: overview -> Machine, memory -> Tools' memory section");
 
   // **THE SCREEN PAGE NAMES THE HELPER'S SESSION BEFORE THE PRESS (audit 37 F3).** The fleet's
   // helper fact is session 2 and session 2 is disconnected; the measured live page offered the
@@ -7618,131 +7537,16 @@ try {
   state.refuseExport = false;
   step('a refused export draws an alert, and Clear ends it with its range');
 
-  // **THE OFFLINE REASON WRAPS INSTEAD OF LOSING ITS LAST WORD.** The measured notice cut
-  // "…and then dropped it" to "…and then dro…": 283 px of text in a 265 px line, with the rest only
-  // in a title a phone cannot hover. The reason must be whole on screen and flow onto a second line.
+  // The offline machine's tools read is the measured 503; the console error listener above
+  // knows that refusal belongs to this leg, and the token form below still needs it. The fleet
+  // row's door opens the machine on the Device's landing tab.
   await clickWorkspace('Overview');
-  // From here the offline machine's tools read is the measured 503; the console error listener
-  // above knows that refusal belongs to this leg.
   state.offlineToolsFails = true;
-  // The row's name is the door now; it lands on the machine's own Overview (audit-43 F1).
   await page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ }).click();
-  await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
-  const offlineHash = await page.evaluate(() => window.location.hash);
-  if (offlineHash !== '#device/overview') {
-    throw new Error(`the offline row's door landed on ${JSON.stringify(offlineHash)}`);
-  }
-  const reason390 = await page.evaluate(() => {
-    const element = document.querySelector('.attempt-reason');
-    if (!element) return null;
-    const style = getComputedStyle(element);
-    const box = element.getBoundingClientRect();
-    return {
-      text: element.textContent?.trim() ?? '',
-      title: element.getAttribute('title'),
-      whiteSpace: style.whiteSpace,
-      textOverflow: style.textOverflow,
-      overflow: style.overflow,
-      lines: element.getClientRects().length,
-      width: Math.round(box.width),
-      right: Math.round(box.right),
-      viewport: document.documentElement.clientWidth
-    };
-  });
-  console.log(`browser-gate: offline reason at 390: ${JSON.stringify(reason390)}`);
-  if (!reason390) throw new Error('the offline hub drew no reason at 390');
-  const reasonText = 'the console accepted the channel and then dropped it';
-  if (reason390.text !== reasonText) {
-    throw new Error(`the offline reason read ${JSON.stringify(reason390.text)}`);
-  }
-  if (reason390.textOverflow === 'ellipsis' || reason390.whiteSpace === 'nowrap') {
-    throw new Error(
-      `the offline reason is still cut to one line: ${JSON.stringify({
-        whiteSpace: reason390.whiteSpace,
-        textOverflow: reason390.textOverflow
-      })}`
-    );
-  }
-  if (reason390.lines < 2) {
-    throw new Error(`the offline reason drew ${reason390.lines} line; the 283 px sentence must wrap`);
-  }
-  if (reason390.right > reason390.viewport) {
-    throw new Error(`the offline reason extends past the viewport at 390: ${reason390.right}`);
-  }
-  await page.screenshot({ path: path.join(OUT, '07b-offline-390.png') });
-  step(
-    `at 390 the offline reason is whole across ${reason390.lines} lines ` +
-      `(${reason390.width} px), not one clipped line`
-  );
-
-  // **THE OFFLINE ADVICE NAMES THE DOOR THAT WORKS FROM HERE (audit 37 F6).** The sentence used to
-  // send the operator to a loopback panel the console cannot open and did not address. It now links
-  // the console's own Device → Machine view and names the machine's panel as local text, not a link.
-  const advice = page.locator('.notice');
-  const machineDoor = advice.getByRole('link', { name: 'Machine' });
-  if ((await machineDoor.count()) !== 1) {
-    throw new Error('the offline hub offers no Device → Machine link');
-  }
-  const doorHref = await machineDoor.getAttribute('href');
-  if (doorHref !== '#device/machine') {
-    throw new Error(`the offline door links ${JSON.stringify(doorHref)}`);
-  }
-  const doorBox = await machineDoor.boundingBox();
-  if (!doorBox || doorBox.x < 0 || doorBox.x + doorBox.width > 390) {
-    throw new Error(`the Device → Machine link is outside the 390 viewport: ${JSON.stringify(doorBox)}`);
-  }
-  const adviceText = await advice.innerText();
-  if (
-    !adviceText.includes('http://127.0.0.1:18090/') ||
-    !adviceText.includes('opens only at the machine')
-  ) {
-    throw new Error(
-      `the offline advice does not name the local panel as local: ${JSON.stringify(adviceText)}`
-    );
-  }
-  if ((await advice.locator('a[href*="127.0.0.1"], a[href*="18090"]').count()) !== 0) {
-    throw new Error('the offline advice draws the machine-local panel as a link');
-  }
-
-  // **A PRESS IS NOT THE POLL (audit-38 F3).** The measured Retry refetched `/fleet/<id>/tools`
-  // and left a byte-identical 4,208-character page: no spinner, no outcome, no timestamp, so the
-  // operator could not tell their press from the five-second poll. Hold the 503 so the working
-  // button can be seen, then require the same offline result to be said again with the moment the
-  // press settled. The held answer also proves the press made one read of its own.
-  await page.waitForTimeout(500); // the hub's mount read has landed; the press is the next read
-  const retryToolsBefore = state.offlineToolsRequests;
-  const retryBefore = (await advice.innerText()).trim();
-  state.offlineToolsDelayMs = 1200;
-  await advice.getByRole('button', { name: 'Retry', exact: true }).click();
-  const retryPending = advice.getByRole('button', { name: 'Retrying…', exact: true });
-  await retryPending.waitFor({ state: 'visible', timeout: 2_000 });
-  if (!(await retryPending.isDisabled())) {
-    throw new Error('the offline Retry stayed enabled while its read was in flight');
-  }
-  const retryPendingText = (await advice.innerText()).trim();
-  await page.screenshot({ path: path.join(OUT, '07c-offline-retry-pending-390.png') });
-  const retryOutcome = advice.locator('.retry-outcome');
-  await retryOutcome.waitFor({ state: 'visible', timeout: 10_000 });
-  const retryOutcomeText = (await retryOutcome.innerText()).trim();
-  if (!/^Still offline · last checked \d{2}:\d{2}\.$/.test(retryOutcomeText)) {
-    throw new Error(`the retry outcome read ${JSON.stringify(retryOutcomeText)}`);
-  }
-  if (await advice.getByRole('button', { name: 'Retry', exact: true }).isDisabled()) {
-    throw new Error('the offline Retry stayed disabled after its read settled');
-  }
-  if (state.offlineToolsRequests !== retryToolsBefore + 1) {
-    throw new Error(
-      `the offline Retry made ${state.offlineToolsRequests - retryToolsBefore} tools reads, not one`
-    );
-  }
-  const retryAfter = (await advice.innerText()).trim();
-  await page.screenshot({ path: path.join(OUT, '07d-offline-retry-390.png') });
-  state.offlineToolsDelayMs = 0;
-  console.log(
-    `browser-gate: offline Retry ${JSON.stringify({ before: retryBefore, pending: retryPendingText, after: retryAfter })}`
-  );
-  step(`the offline Retry is disabled as "Retrying…", then says "${retryOutcomeText}"`);
-  await machineDoor.click();
+  await page.getByRole('heading', { name: 'Terminal', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  // The legs below measure the Machine tab's controls (the phone minimum, the machine menu), the
+  // page the retired offline advice used to leave open.
+  await page.locator('nav.device-tabs').getByRole('button', { name: 'Machine', exact: true }).click();
   await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   // **A THUMB IS NOT A CURSOR (the twenty-ninth list, items 1 and 3).** Measured on the operator's
   // phone: every one of Home's 25 controls in `main` was under the A3 40 px phone minimum — `Tokens` and `Add a machine`
@@ -7878,7 +7682,7 @@ try {
   }
   await page.mouse.click(currentDoor.bodyPoint.x, currentDoor.bodyPoint.y);
   await page.getByRole('heading', { name: currentDoor.name, exact: true, level: 1 }).waitFor({ timeout: 10_000 });
-  await page.waitForFunction(() => window.location.hash === '#device/overview', null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.location.hash === '#device/terminal', null, { timeout: 10_000 });
   await clickWorkspace('Machines');
   await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
   await page.getByRole('button', { name: currentDoor.label, exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor({ timeout: 10_000 });
@@ -7888,7 +7692,6 @@ try {
       `the current card's body opened ${currentDoor.name} and returned to Machines with selection preserved`
   );
 
-  step('at 390 the offline advice links Device → Machine and names the machine-local panel as local');
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
 
@@ -7972,64 +7775,29 @@ try {
 
   // **THE RECORD'S ROWS LIVE IN ACTIVITY, NOT ON THE MACHINE'S PAGE.** The end leg opens the
   // machine whose 1000-line window holds the measured 974-row day: 283 client calls, 580 console
-  // reads and 111 rows no caller was recorded for, with 9 channel boundaries and 17 repeated keys
-  // withheld. Overview keeps one day line and one door; the 974 rows are Activity's, drawn once
-  // when the door is taken. Nothing on the machine's page folds or counts that window any more.
+  // reads and 111 rows no caller was recorded for. The machine's page draws none of the record;
+  // Activity draws it once when the destination is taken.
   await page.locator('details.machine-menu > summary').click();
   await page.getByRole('button', { name: 'All machines' }).click();
   await page.getByRole('button', { name: /^Open DESKTOP-7QK3MN2/ }).click();
-  await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Terminal', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const bigHash = await page.evaluate(() => window.location.hash);
-  if (bigHash !== '#device/overview') {
+  if (bigHash !== '#device/terminal') {
     throw new Error(`the measured row's door landed on ${JSON.stringify(bigHash)}`);
-  }
-  const bigToday = (await page.locator('.home-today').textContent())?.trim() ?? '';
-  if (!bigToday.startsWith(`Today ${BIG_CLIENT} client calls`)) {
-    throw new Error(`the measured hub's day line read ${JSON.stringify(bigToday)}`);
-  }
-  // The window is full of today's lines, so its oldest is not the day's first call: no span.
-  if (bigToday.includes('spanning')) {
-    throw new Error(`a cut window stated a day span: ${JSON.stringify(bigToday)}`);
   }
   const bigOffenders = await page.evaluate(() => ({
     rows: document.querySelectorAll('.timeline-row').length,
-    capped: document.querySelectorAll('.timeline-capped').length,
-    folds: document.querySelectorAll('.home-more').length,
-    chips: document.querySelectorAll(
-      '.timeline-console-reads, .timeline-unattributed'
-    ).length,
     headings: document.querySelectorAll('.timeline-day-label').length
   }));
-  if (
-    bigOffenders.rows !== 0 ||
-    bigOffenders.capped !== 0 ||
-    bigOffenders.folds !== 0 ||
-    bigOffenders.chips !== 0 ||
-    bigOffenders.headings !== 0
-  ) {
-    throw new Error(
-      `the measured hub still draws the record: ${JSON.stringify(bigOffenders)}`
-    );
+  if (bigOffenders.rows !== 0 || bigOffenders.headings !== 0) {
+    throw new Error(`the machine page still draws the record: ${JSON.stringify(bigOffenders)}`);
   }
-  const bigAll = page.locator('.home-day').getByRole('button', { name: /All activity/ });
-  if ((await bigAll.count()) !== 1) {
-    throw new Error('the measured hub has no single All activity door');
-  }
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(400);
-  if ((await page.locator('.timeline-row').count()) !== 0) {
-    throw new Error('the measured hub drew Activity rows at 390');
-  }
-  await page.screenshot({ path: path.join(OUT, '07c-measured-hub-390.png') });
+  await page.screenshot({ path: path.join(OUT, '07c-measured-machine.png') });
+  await clickWorkspace('Activity');
+  await page.getByRole('heading', { name: 'Activity', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  // The machine chips are part of the wide record header; the phone keeps a narrower row.
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: path.join(OUT, '07d-measured-hub-1440.png') });
-  // THE ONE DOOR OPENS THE RECORD. The same 1000-line window draws its 974 rows in Activity, so
-  // the machine's page did not drop them, it moved them to the page that owns them.
-  await bigAll.click();
-  await page.getByRole('heading', { name: 'Activity', exact: true, level: 1 }).waitFor({
-    timeout: 10_000
-  });
+  await page.waitForTimeout(300);
   // The Activity page opens on the fleet's window; the machine's chip is the scope that reads its
   // own 1000-line window, which is where the measured 974 rows are drawn. The view may have been
   // left on the Table by an earlier leg, so the timeline is chosen first.
@@ -8068,8 +7836,8 @@ try {
     throw new Error(`the record's last row was ${JSON.stringify(lastBigRow)}`);
   }
   step(
-    `the measured hub is one day line (${BIG_CLIENT} client calls, no span on a cut window) ` +
-      `with no rows, chips or fold; its one door opens Activity with all ${BIG_DRAWABLE} rows`
+    `the measured machine opens on Terminal with none of the record; Activity draws all ` +
+      `${BIG_DRAWABLE} rows of its window`
   );
 
   // The Connect sheet at 390: the same measured promise for the token row.
@@ -8117,14 +7885,12 @@ try {
     { name: 'machines', hash: '#machines', surface: 'machines', density: 'overview', ready: '.fleet-inventory .fleet-row' },
     { name: 'access', hash: '#access', surface: 'access', density: 'overview', ready: '.access-page .endpoint' },
     { name: 'activity', hash: '#activity', surface: 'activity', density: 'workspace', ready: '.timeline-row' },
-    { name: 'overview', hash: '#device/overview', surface: 'overview', density: 'overview', ready: '.home-today' },
     { name: 'terminal', hash: '#device/terminal', surface: 'terminal', density: 'workspace', ready: '.terminal-page:not([hidden]) .xterm' },
     { name: 'screen', hash: '#device/screen', surface: 'screen', density: 'workspace', ready: '.screen-shot' },
     { name: 'browser', hash: '#device/screen/browser', surface: 'screen', density: 'workspace', ready: '.browser-shot' },
     { name: 'files', hash: '#device/files', surface: 'files', density: 'workspace', ready: '#files-editor' },
     { name: 'runs', hash: '#device/runs', surface: 'runs', density: 'workspace', ready: '.runs-row' },
     { name: 'tools', hash: '#device/tools', surface: 'tools', density: 'overview', ready: '.plugin-name' },
-    { name: 'memory', hash: '#device/memory', surface: 'memory', density: 'overview', ready: '.memory-entry' },
     { name: 'machine', hash: '#device/machine', surface: 'machine', density: 'overview', ready: '.forward-row' }
   ];
   const scene = (name) => {
@@ -8227,11 +7993,11 @@ try {
       await tokenSheet.waitFor({ state: 'detached' });
       await activityInspector.getByRole('button', { name: 'Close evidence', exact: true }).click();
 
-      await openSurface(scene('memory'));
+      await openSurface(scene('tools'));
       await page.locator('.memory-open').click();
       const selectedMemory = '.memory-entry-selected';
       await page.locator(`${selectedMemory} .memory-meta`).waitFor({ state: 'visible' });
-      await collectRenderedAcceptance(`memory-selected-metadata-${width}`, 'memory', 'overview', {
+      await collectRenderedAcceptance(`memory-selected-metadata-${width}`, 'tools', 'overview', {
         selector: selectedMemory, requiredText: { selector: '.memory-meta', count: 1, background: selectedWash }
       });
     }
@@ -8473,17 +8239,17 @@ try {
       await collectRenderedAcceptance(`files-discard-${width}`, 'files', 'workspace', { overlay: true });
       await discard.getByRole('button', { name: 'Cancel', exact: true }).click();
       if (await page.locator('#files-editor').inputValue() !== LONG_UNICODE + '\nDraft / 未保存。') throw new Error('Cancel lost the file draft');
-      await openSurface(scene('memory'));
+      await openSurface(scene('tools'));
       await page.getByLabel("Search the machine's memory").fill('no-matching-memory');
       await page.getByRole('button', { name: 'Search', exact: true }).click();
       await page.getByText('Nothing matches “no-matching-memory”.', { exact: true }).waitFor({ state: 'visible' });
-      await collectRenderedAcceptance(`memory-empty-${width}`, 'memory', 'overview');
+      await collectRenderedAcceptance(`memory-empty-${width}`, 'tools', 'overview');
       await page.getByRole('button', { name: 'Clear the search' }).click();
       await page.locator('.memory-entry').waitFor({ state: 'visible' });
       state.memoryRefused = true;
       await page.getByRole('button', { name: 'Search', exact: true }).click();
       await page.getByText('The fixture refused this memory read.', { exact: true }).waitFor({ state: 'visible' });
-      await collectRenderedAcceptance(`memory-refused-${width}`, 'memory', 'overview');
+      await collectRenderedAcceptance(`memory-refused-${width}`, 'tools', 'overview');
       state.memoryRefused = false;
       await page.getByRole('button', { name: 'Retry', exact: true }).click();
       await page.locator('.memory-entry').waitFor({ state: 'visible' });
@@ -9405,7 +9171,7 @@ try {
       `browser-gate: ${planted.length} planted 500(s) excused — the installer leg breaks that read on purpose`
     );
   }
-  const expectedSurfaces = ['signin', 'home', 'machines', 'activity', 'access', 'overview', 'terminal', 'screen', 'files', 'runs', 'tools', 'memory', 'machine'];
+  const expectedSurfaces = ['signin', 'home', 'machines', 'activity', 'access', 'terminal', 'screen', 'files', 'runs', 'tools', 'machine'];
   const coveredSurfaces = new Set(rendered.map((entry) => entry.surface));
   if (expectedSurfaces.some((surface) => !coveredSurfaces.has(surface))) throw new Error(`Missing A3 active surfaces: ${expectedSurfaces.filter((surface) => !coveredSurfaces.has(surface)).join(', ')}`);
   const realErrors = errors.filter((line) => !planted.includes(line));

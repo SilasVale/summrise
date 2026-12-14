@@ -1073,13 +1073,6 @@ const PAGES = [
     state: 'the fleet zero state: each machine\'s build, reachability and the way in'
   },
   {
-    id: 'overview',
-    label: 'Machine',
-    tab: 'Overview',
-    heading: 'Overview',
-    state: 'the machine at a glance: its status, the Now band, its counts and today'
-  },
-  {
     id: 'tools',
     label: 'Machine',
     tab: 'Tools',

@@ -12,7 +12,7 @@ import ts from "typescript";
 import { PageHeading } from "./PageHeading";
 import { DevicePageShell } from "./DevicePageShell";
 import { DevicePicker } from "./DevicePicker";
-import { Rail, MobileTabBar, PAGE_LABELS, DEVICE_TABS } from "./Rail";
+import { Rail, MobileTabBar, PAGE_LABELS, DEVICE_TABS, DEVICE_TAB_LABELS, DEVICE_TAB_QUESTIONS } from "./Rail";
 import type { Device } from "./api";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -513,6 +513,23 @@ describe("S5 light layout contract", () => {
     for (const name of ["Overview", "Machines", "Activity", "Access", "Machine"]) expect(within(nav).getByRole("button", { name })).toBeTruthy();
   });
 
+  it("gives every Device destination one question, and holds at most six", () => {
+    // Design rule 12: the tab count is a consequence of "one destination, one question", not a
+    // target. The assertions make every destination declare its question, forbid a repeat, and
+    // hold the constitutional ceiling; the sentence's quality is a review judgement.
+    expect(DEVICE_TABS.length).toBeLessThanOrEqual(6);
+    expect(new Set(DEVICE_TABS).size).toBe(DEVICE_TABS.length);
+    expect(Object.keys(DEVICE_TAB_LABELS).sort()).toEqual([...DEVICE_TABS].sort());
+    expect(Object.keys(DEVICE_TAB_QUESTIONS).sort()).toEqual([...DEVICE_TABS].sort());
+    const questions = DEVICE_TABS.map((tab) => DEVICE_TAB_QUESTIONS[tab]);
+    for (const question of questions) expect(question.trim().endsWith("?")).toBe(true);
+    expect(new Set(questions).size).toBe(questions.length);
+    expect(DEVICE_TABS).not.toContain("overview");
+    expect(DEVICE_TABS).not.toContain("memory");
+    expect(contract.navigation.deviceSections).toEqual([...DEVICE_TABS]);
+    expect(contract.navigation.deviceSections.length).toBeLessThanOrEqual(6);
+  });
+
   it("leaves the one device-page aria-current to the machine tab, not the phone bottom bar", () => {
     const container = dom(createElement(MobileTabBar, { page: "device", onPage: () => {} }));
     const nav = within(container).getByRole("navigation", { name: "Primary tabs" });
@@ -543,7 +560,9 @@ describe("S5 light layout contract", () => {
   });
 
   it("makes tool callsites request the section level under the machine heading", () => {
-    for (const file of ["OverviewPage.tsx", "TerminalWorkspace.tsx", "ScreenPage.tsx", "BrowserPane.tsx", "FilesPage.tsx", "RunsPage.tsx", "MemoryPage.tsx", "ToolsTab.tsx", "SystemPage.tsx"]) {
+    // MemoryPanel is a section of Tools now: its heading is h3 (the section level), not the
+    // tool's h2, so it is asserted by ToolsTab's own tests instead of this loop.
+    for (const file of ["TerminalWorkspace.tsx", "ScreenPage.tsx", "BrowserPane.tsx", "FilesPage.tsx", "RunsPage.tsx", "ToolsTab.tsx", "SystemPage.tsx"]) {
       const headings = jsxElements(file, "PageHeading");
       expect(headings.length, file).toBeGreaterThan(0);
       for (const heading of headings) expect(headingLevel(heading), file).toBe(contract.head.toolLevel);

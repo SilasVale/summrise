@@ -33,7 +33,7 @@ const DEFAULT_HEIGHTS = [844, 1080];
 const panelBase = process.env.PANEL_BASE_URL || "http://127.0.0.1:18092";
 const consoleBase = process.env.CONSOLE_BASE_URL || "http://127.0.0.1:18197";
 
-// Five panel + thirteen console = the 18 surfaces measured by the responsive matrix. The landing
+// Five panel + eleven console = the 16 surfaces measured by the responsive matrix. The landing
 // page is a static directory in this repo and is still driven by the legacy positional form.
 const SURFACES = [
   { lane: "panel", name: "/panel", url: `${panelBase}/panel` },
@@ -45,14 +45,12 @@ const SURFACES = [
   { lane: "console", name: "Machines", url: `${consoleBase}/#machines` },
   { lane: "console", name: "Activity", url: `${consoleBase}/#activity` },
   { lane: "console", name: "Access", url: `${consoleBase}/#access` },
-  { lane: "console", name: "Device/Overview", url: `${consoleBase}/#device/overview` },
   { lane: "console", name: "Device/Terminal", url: `${consoleBase}/#device/terminal` },
   { lane: "console", name: "Device/Screen", url: `${consoleBase}/#device/screen` },
   { lane: "console", name: "Device/Screen-browser", url: `${consoleBase}/#device/screen/browser` },
   { lane: "console", name: "Device/Files", url: `${consoleBase}/#device/files` },
   { lane: "console", name: "Device/Runs", url: `${consoleBase}/#device/runs` },
   { lane: "console", name: "Device/Tools", url: `${consoleBase}/#device/tools` },
-  { lane: "console", name: "Device/Memory", url: `${consoleBase}/#device/memory` },
   { lane: "console", name: "Device/Machine", url: `${consoleBase}/#device/machine` }
 ];
 

@@ -511,7 +511,7 @@ function deferred<T>() {
 /**
  * Select a machine from the topbar's menu; Home stays the fleet page and highlights its row.
  *
- * The fleet row's name is a door now (Device → Overview), so a test that wants the selected Home
+ * The fleet row's name is a door now (Device → Terminal), so a test that wants the selected Home
  * selects through the menu, which remains a chooser (audit-43 F1).
  */
 function machineMenu(): HTMLElement {
@@ -525,18 +525,6 @@ function selectDevice(name: string) {
   fireEvent.click(screen.getByLabelText(/^(All machines|Machine: )/));
   const menu = machineMenu();
   fireEvent.click(within(menu).getByRole("button", { name: new RegExp(`^${name}`) }));
-}
-
-/** Open the selected machine's own page from Home's summary: Device → Overview. */
-async function openOverview() {
-  const summary = screen.getByRole("region", { name: "Selected machine" });
-  // **ONE VERB, ONE NAME (audit-44 F9).** The summary's door was `Open Device`; it is `Open`,
-  // named for the machine it opens, like the fleet row and the picker.
-  fireEvent.click(within(summary).getByRole("button", { name: /^Open / }));
-  expect(
-    await screen.findByRole("heading", { name: "At a glance", level: 2 })
-  ).toBeInTheDocument();
-  await waitFor(() => expect(document.title).toBe("Overview · Summrise console"));
 }
 
 /** Open the account menu, where version, console URL, docs and sign out live now. */
@@ -829,17 +817,16 @@ describe("App", () => {
     expect(localStorage.getItem("summrise.selected.device")).toBe(attic.id);
   });
 
-  it("opens the fleet row's machine on Device → Overview", async () => {
+  it("opens the fleet row's machine on Device → Terminal", async () => {
     // The row's name button and its chevron promised a destination; the press now opens the
-    // machine's own page instead of only selecting it (audit-43 F1).
+    // machine's own page instead of only selecting it (audit-43 F1). Terminal is the Device's
+    // landing tab, so the door lands where the rail does.
     await bootAndSignIn();
 
     fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
 
-    await waitFor(() => expect(window.location.hash).toBe("#device/overview"));
-    expect(
-      await screen.findByRole("heading", { name: "At a glance", level: 2 })
-    ).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#device/terminal"));
+    expect(screen.getByTestId("workspace")).toHaveAttribute("data-visible", "yes");
     expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
   });
 
@@ -1603,183 +1590,6 @@ describe("App", () => {
     expect(
       await screen.findByText("Today (00:00–now): 10 client calls, 1 failed · since 03:12.")
     ).toBeInTheDocument();
-  });
-
-  it("states the hub's day from the day read, not the lines in hand", async () => {
-    const midnight = todayStart();
-    const since = midnight + (3 * 60 + 12) * 60_000;
-    mocks.devices.mockResolvedValue([
-      { ...workshop, today: { client_calls: 10, failed: 1, since_ms: since } },
-      attic
-    ]);
-    mocks.audit.mockResolvedValue(
-      [1, 2, 3].map((second) => ({
-        ts_ms: midnight + second * 1_000,
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "files.read",
-        detail: null,
-        status: 200,
-        caller: "client",
-        sentence: "Read a file"
-      }))
-    );
-    mocks.auditDay.mockResolvedValue({
-      client_calls: 10,
-      failed: 1,
-      console: 0,
-      console_failed: 0,
-      poll: 0,
-      poll_failed: 0,
-      unattributed: 0,
-      unattributed_failed: 0,
-      since_ms: since
-    });
-    await bootAndSignIn();
-    selectDevice("workshop");
-    await openOverview();
-
-    expect(
-      await screen.findByText(
-        /^Today 10 client calls · 1 failed · spanning 2s · since 03:12$/
-      )
-    ).toBeInTheDocument();
-    // The rows are Activity's: the machine's page draws the day, not the fetched window's three.
-    await waitFor(() => expect(document.querySelectorAll(".timeline-row")).toHaveLength(0));
-  });
-
-  it("reports the day's ten calls, not the window's three", async () => {
-    // The window is 1,000 lines and may hold only three of the day's ten client calls. The day line
-    // says ten; the page draws none of the window's three, because the rows live in Activity.
-    const midnight = todayStart();
-    const lines: AuditLine[] = [];
-    for (let index = 0; index < 997; index++) {
-      lines.push({
-        ts_ms: midnight + 2_000 + index,
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: `console.${index}`,
-        detail: null,
-        status: 200,
-        caller: "console",
-        sentence: `Console read ${index}`
-      });
-    }
-    for (let index = 0; index < 3; index++) {
-      lines.push({
-        ts_ms: midnight + 1_000 + index,
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: `client.${index}`,
-        detail: null,
-        status: 200,
-        caller: "client",
-        sentence: `Client call ${index}`
-      });
-    }
-    mocks.devices.mockResolvedValue([
-      { ...workshop, today: { client_calls: 10, failed: 1 } },
-      attic
-    ]);
-    mocks.audit.mockResolvedValue(lines);
-    mocks.auditDay.mockResolvedValue({
-      client_calls: 10,
-      failed: 1,
-      console: 997,
-      console_failed: 0,
-      poll: 0,
-      poll_failed: 0,
-      unattributed: 0,
-      unattributed_failed: 0
-    });
-    await bootAndSignIn();
-    selectDevice("workshop");
-    await openOverview();
-
-    // The window is full of today's lines, so its oldest line is not the day's first call and the
-    // line states no span; it still states the whole day's count from `/fleet`.
-    expect(
-      await screen.findByText("Today 10 client calls · 1 failed")
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/spanning/)).toBeNull();
-    expect(document.querySelectorAll(".timeline-row")).toHaveLength(0);
-  });
-
-  it("keeps the day's count on the machine's hub, not on Home's fleet row", async () => {
-    // The fleet's `today` and the hub's day line are one rule over one window: `/fleet` serves the
-    // counts, and the hub reads the machine's lines and counts them itself. The fixture holds the
-    // four kinds the rule has to tell apart — a client call, a failed client call, the console's
-    // own read and a failed poll — so the row and the hub can only agree by counting the same two.
-    const midnight = new Date();
-    midnight.setHours(0, 0, 0, 0);
-    const at = (seconds: number) => midnight.getTime() + seconds * 1_000;
-    mocks.devices.mockResolvedValue([
-      { ...workshop, today: { client_calls: 2, failed: 1 } },
-      attic
-    ]);
-    mocks.audit.mockResolvedValue([
-      {
-        ts_ms: at(30),
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "files.read",
-        detail: null,
-        status: 200,
-        caller: "client",
-        sentence: "Read a file"
-      },
-      {
-        ts_ms: at(20),
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "runs.exec",
-        detail: null,
-        status: 424,
-        caller: "client",
-        sentence: "Ran a command"
-      },
-      {
-        ts_ms: at(10),
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "terminal.list",
-        detail: "device offline",
-        status: 500,
-        caller: "console",
-        sentence: "Listed the terminal sessions"
-      },
-      {
-        ts_ms: at(5),
-        kind: "poll",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "terminal.read",
-        detail: "device offline",
-        status: 502
-      }
-    ]);
-    await bootAndSignIn();
-
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Destinations" })).getByRole("button", { name: "Machines" }));
-    const card = within(screen.getByRole("table", { name: "The fleet" })).getByRole("button", { name: "Open workshop" }).closest("tr");
-    expect(card).not.toBeNull();
-    // Home's table states presence, build and start. How many calls the AI made is the day's noun
-    // and belongs to the hub and to Activity; the old row's `2 client calls · 1 failed` left Home.
-    expect(
-      within(card as HTMLElement).queryByText(/client calls/)
-    ).toBeNull();
-
-    selectDevice("workshop");
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Destinations" })).getByRole("button", { name: "Overview" }));
-    // The day's count belongs to the selected machine's own overview.
-    await openOverview();
-    expect(await screen.findByText(/^Today 2 client calls · 1 failed/)).toBeInTheDocument();
   });
 
   it("names the day's poll failures apart, and draws them in the Table", async () => {
@@ -3106,7 +2916,7 @@ describe("App", () => {
     fireEvent.click(railMachine());
 
     expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
-    for (const tab of ["Overview", "Files", "Screen", "Runs", "Tools", "Machine", "Terminal"]) {
+    for (const tab of ["Files", "Screen", "Runs", "Tools", "Machine", "Terminal"]) {
       const section = within(screen.getByRole("navigation", { name: "Machine sections" })).getByRole("button", { name: tab });
       fireEvent.click(section);
       expect(section).toHaveAttribute("aria-current", "page");
@@ -3173,23 +2983,6 @@ describe("App", () => {
     await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
   });
 
-  it("opens the machine's Tools tab from the hub's counts line", async () => {
-    mocks.liveTools.mockResolvedValue({ tools: [filesTool, pluginTool] });
-    pluginMocks.list.mockResolvedValue([helloPlugin]);
-    await bootAndSignIn();
-    selectDevice("workshop");
-    await openOverview();
-
-    const counts = await screen.findByRole("button", {
-      name: /2 tools · 2 capabilities · 1 plugin/
-    });
-    fireEvent.click(counts);
-
-    expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Tools on this machine", level: 3 })).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Plugins", level: 3 })).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
-  });
 
   // Each retired link is its own test: the two used to share one loop, and the second boot racing
   // the first unmount made the pair flake about once in ten runs.

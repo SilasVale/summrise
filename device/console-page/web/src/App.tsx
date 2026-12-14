@@ -55,11 +55,9 @@ import { parseRunLink, runLink } from "./run-link";
 import { parseSurfaceHash, surfaceHash } from "./surface-link";
 import { pageVersion } from "./consoleVersion";
 import { ScreenPage } from "./ScreenPage";
-import { MemoryPage } from "./MemoryPage";
 import { WorkspaceAdmin } from "./WorkspaceAdmin";
 import { SystemPage } from "./SystemPage";
 import { HomePage, type FleetRead } from "./HomePage";
-import { OverviewPage } from "./OverviewPage";
 import { useLiveActivity } from "./useLiveActivity";
 import { ToolsTab } from "./ToolsTab";
 import { DevicePageShell, deviceJournal } from "./DevicePageShell";
@@ -162,7 +160,9 @@ export function App() {
   const [fleetRead, setFleetRead] = useState<FleetRead>({ state: "reading" });
   // The hub rereads its machine's day on this page's clock. Each poll is one tick; the hub turns a
   // new tick into one read of its own window, so the day below the band is never a mount-time memory.
-  const [pollTick, setPollTick] = useState(0);
+  // The poll count was Overview's clock; the page that read it is gone, but the interval below
+  // still refreshes the fleet, so only the setter remains.
+  const [, setPollTick] = useState(0);
   // The browser-local history sampled from the same fleet the page polls, one entry per device id.
   // It lives in localStorage; this state is the copy the pages draw.
   const [vitals, setVitals] = useState<Record<string, VitalsSample[]>>({});
@@ -1865,7 +1865,7 @@ export function App() {
             onOpen={(id) => {
               choose(id);
               setPage("device");
-              setTab("overview");
+              setTab("terminal");
             }}
             onOpenMachine={(id) => {
               choose(id);
@@ -1915,7 +1915,7 @@ export function App() {
             onConnect={() => setConnect({ section: "endpoint", device: chosen })}
             onDevice={() => {
               setPage("device");
-              setTab("overview");
+              setTab("terminal");
             }}
             onTools={() => {
               setPage("device");
@@ -2228,21 +2228,6 @@ export function App() {
                     </button>
                   </section>
                 )}
-                {page === "device" && tab === "overview" && chosen ? (
-                  <OverviewPage
-                    device={chosen}
-                    consoleHealth={consoleHealth}
-                    onTools={() => setTab("tools")}
-                    onActivity={() => setPage("activity")}
-                    onTab={(next) => setTab(next)}
-                    liveLines={live.lines}
-                    liveRunning={live.running}
-                    liveState={live.state}
-                    tick={pollTick}
-                    liveRecoveries={live.recoveries}
-                    consoleStartedAt={consoleStartedAt}
-                  />
-                ) : null}
                 {page === "device" && tab === "screen" && grant ? (
                   <section className="panel">
                     <ScreenPage
@@ -2292,11 +2277,6 @@ export function App() {
                     }}
                   />
                 ) : null}
-                {page === "device" && tab === "memory" && grant ? (
-                  <section className="tab-body">
-                    <MemoryPage grant={grant} deviceOnline={chosen?.online} />
-                  </section>
-                ) : null}
                 {page === "device" && tab === "machine" && grant ? (
                   <section className="tab-body">
                     <SystemPage
@@ -2304,6 +2284,7 @@ export function App() {
                       device={chosen}
                       deviceOnline={chosen?.online}
                       consoleStartedAt={consoleStartedAt}
+                      consoleHealth={consoleHealth}
                       /* **ONE MACHINE HAS ONE CURRENCY (the thirty-fourth list).** The machine's
                          page computes its target with the same helper Home's attention block calls,
                          from the same fleet and the same installer read, so a machine Home calls

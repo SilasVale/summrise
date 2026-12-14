@@ -4,7 +4,7 @@ import logoUrl from "./logo.svg";
 export type Page = "home" | "machines" | "activity" | "access" | "device";
 
 /** The fragment names the machine's section: `#device/terminal`. */
-export type DeviceTab = "overview" | "terminal" | "screen" | "files" | "runs" | "tools" | "memory" | "machine";
+export type DeviceTab = "terminal" | "screen" | "files" | "runs" | "tools" | "machine";
 
 export const PAGE_LABELS: Record<Page, string> = {
   home: "Overview",
@@ -15,11 +15,28 @@ export const PAGE_LABELS: Record<Page, string> = {
 };
 
 export const DEVICE_TAB_LABELS: Record<DeviceTab, string> = {
-  overview: "Overview", terminal: "Terminal", screen: "Screen", files: "Files",
-  runs: "Runs", tools: "Tools", memory: "Memory", machine: "Machine"
+  terminal: "Terminal", screen: "Screen", files: "Files",
+  runs: "Runs", tools: "Tools", machine: "Machine"
 };
 
-export const DEVICE_TABS: readonly DeviceTab[] = ["overview", "terminal", "screen", "files", "runs", "tools", "memory", "machine"];
+export const DEVICE_TABS: readonly DeviceTab[] = ["terminal", "screen", "files", "runs", "tools", "machine"];
+
+/**
+ * The one question each Device destination answers.
+ *
+ * A tab that cannot state its question in a sentence is a section of another tab, not a
+ * destination (design rule 12, `docs/PRODUCT.md`). Two tabs with the same question are one tab
+ * under two names. The guard test in `layoutContract.test.ts` makes every destination declare a
+ * question and forbids a repeat; whether the sentence is the right one stays a review judgement.
+ */
+export const DEVICE_TAB_QUESTIONS: Record<DeviceTab, string> = {
+  terminal: "What is this machine executing right now, and how do I take over?",
+  screen: "What is this machine displaying right now?",
+  files: "What is on its disk, and how do I change it?",
+  runs: "What has it executed, and how did each run end?",
+  tools: "What can it do, how do I call it, and what have its capabilities remembered?",
+  machine: "How is it running, and what needs fixing?"
+};
 
 const GLOBAL_PAGES: readonly Page[] = ["home", "machines", "activity", "access"];
 const ICONS: Record<Page, string> = {

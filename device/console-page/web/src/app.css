@@ -105,17 +105,6 @@ main.terminal-main { display: grid; grid-template-rows: auto minmax(0, 1fr); ali
   border-bottom-color: transparent; font-weight: var(--fw-semi);
 }
 .device-tab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
-.device-tabs-nudge {
-  position: absolute; top: 0; bottom: 1px; z-index: 2; display: grid; place-items: center;
-  width: var(--control-h); padding: 0; border: 0; margin: 0; color: var(--ink); font: inherit;
-  font-size: var(--fs-lg); line-height: var(--lh-mark); cursor: pointer; min-height: var(--control-h);
-  min-width: var(--control-h);
-}
-/* S5 §0: no decorative gradients. The scroll hint is an inked chevron on the white ground. */
-.device-tabs-nudge.left { left: 0; background: var(--bg); }
-.device-tabs-nudge.right { right: 0; background: var(--bg); }
-.device-tabs-nudge:hover { color: var(--accent); }
-.device-tabs-nudge:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
 .rail-btn[aria-current="page"] svg { color: var(--sidebar-focus); }
 .page-head h1 { font-size: var(--fs-xl); line-height: var(--lh-page); font-weight: var(--fw-display); }
 .device-tabs::-webkit-scrollbar { display: none; }
@@ -2170,15 +2159,13 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   main input:not([type="checkbox"]):not([type="radio"]),
   main textarea,
   main .seg button,
-  main .device-tab,
-  main .device-tabs-nudge { min-height: 44px; }
+  main .device-tab { min-height: 44px; }
   /* Class-skinned controls (.mini/.link/.fleet-open set their own 32px) need the same
      specificity as their base rules, not just `main button`. */
   main button.mini,
   main button.link,
   main button.fleet-open { min-height: 44px; }
-  main .seg button,
-  main .device-tabs-nudge { min-width: 44px; }
+  main .seg button { min-width: 44px; }
 }
 @media (max-width: 1100px) {
   .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
@@ -2431,13 +2418,16 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   input:not([type="checkbox"]):not([type="radio"]) { min-height: 40px; }
   .check { min-height: 40px; }
 }
-/* ux-audit-console.md P0/P1 and ux-responsive-matrix.md: at 320/390 the Device tab strip hid
-   Tools, Memory and Machine behind a hidden scrollbar, content sat under the fixed bottom rail,
-   and "exit 0" / "42 ms" / "pty" broke one character per line. */
-@media (max-width: 480px) {
+/* ux-audit-console.md P0/P1 and ux-responsive-matrix.md: the Device tab strip hid its last
+   destinations behind a hidden scrollbar across the whole phone band (the strip is a single
+   scrolling row up to 639 px), content sat under the fixed bottom rail, and "exit 0" / "42 ms" /
+   "pty" broke one character per line. The strip wraps for the whole band, so no tab is ever
+   behind a scroll: the chevron mechanism that announced the hidden edges is gone with it. */
+@media (max-width: 639px) {
   .device-tabs { flex-wrap: wrap; overflow-x: visible; overflow-y: visible; }
   .device-tab { flex: 1 1 calc(50% - var(--sp-1)); min-width: 0; text-align: center; }
-  .device-tabs-nudge { display: none; }
+}
+@media (max-width: 480px) {
   /* The tab bar is a shell row now; the page keeps the normal S5 gutter at its bottom edge. */
   .page { padding-bottom: var(--sp-4); }
   .runs-history .chip,

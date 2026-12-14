@@ -1050,7 +1050,7 @@ export type HomePageProps = FleetProps & {
   /** Open the selected machine's own page: Device → Overview. */
   onDevice: () => void;
   /** Open one machine's tab from the fleet table's row menu (`machine` or `memory`). */
-  onOpenTab?: (deviceId: string, tab: "machine" | "memory") => void;
+  onOpenTab?: (deviceId: string, tab: "machine" | "tools") => void;
   /**
    * **THE FLEET'S PULSE, WHILE IT IS BEATING (the hundred-and-ninety-fourth list).** Home answers "what needs me" and "what is
    * there"; it did not answer "is anything happening right now" — that question lived on Activity, a whole page away. The live

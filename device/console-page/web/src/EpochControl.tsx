@@ -1,5 +1,5 @@
-import type { ConsoleHealth, Device } from "./api";
-import { aggregateControl, controlPending, durationText, epochLine } from "./epochFacts";
+import type { ConsoleHealth } from "./api";
+import { aggregateControl, controlPending, durationText, epochLine, type EpochView } from "./epochFacts";
 
 /**
  * One machine's workspace-epoch delivery, as the Overview detail draws it.
@@ -15,7 +15,7 @@ export function EpochControl({
   health,
   now
 }: {
-  device: Device;
+  device: EpochView;
   health?: ConsoleHealth | null;
   now: number;
 }) {

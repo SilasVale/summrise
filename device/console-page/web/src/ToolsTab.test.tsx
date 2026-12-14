@@ -15,6 +15,10 @@ vi.mock("./pluginApi", async (importOriginal) => {
   return { ...actual, listPlugins: mocks.list };
 });
 
+// The memory capability's own browser is MemoryPanel's subject (MemoryPanel.test.tsx); this file
+// asserts the Tools page places it, not how it reads the store.
+vi.mock("./MemoryPanel", () => ({ MemoryPanel: () => <p>memory panel</p> }));
+
 // The run form's whole device surface is `callTool`; the real `ToolError` stays so a refusal is the
 // class the form actually receives from `./terminal`.
 vi.mock("./terminal", async (importOriginal) => {
@@ -138,6 +142,13 @@ describe("ToolsTab", () => {
     expect(
       run.compareDocumentPosition(catalogue) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+  });
+
+  it("carries the memory capability as one section of the Tools page", () => {
+    renderTools();
+    const memory = screen.getByRole("region", { name: "Memory" });
+    expect(memory).toHaveAttribute("id", "tools-memory");
+    expect(within(memory).getByText("memory panel")).toBeInTheDocument();
   });
 
   it("tabs through the form before it reaches the catalogue", async () => {

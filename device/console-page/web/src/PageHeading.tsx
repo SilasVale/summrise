@@ -5,12 +5,12 @@ export type PageHeadingProps = {
   description?: ReactNode;
   kicker?: ReactNode;
   actions?: ReactNode;
-  level?: 1 | 2;
+  level?: 1 | 2 | 3;
 };
 
 /** A page's title and primary action, independent of its reading or working area. */
 export function PageHeading({ title, description, kicker, actions, level = 1 }: PageHeadingProps) {
-  const Heading = level === 1 ? "h1" : "h2";
+  const Heading = level === 1 ? "h1" : level === 2 ? "h2" : "h3";
   return (
     <header className="page-head" data-heading-level={level}>
       <div className="page-heading-copy">
