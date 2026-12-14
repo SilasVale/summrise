@@ -328,6 +328,13 @@ jobs:
         working-directory: device/console-page/web
         continue-on-error: true
         run: npm run gate:flow -- --report-only
+      # **MOTION EXPLAINS CHANGE AND STOPS UNDER REDUCED MOTION.** motion-gate.mjs already drove
+      # 30+ genuine views with reduced motion and failed on any element still moving, but neither
+      # CI nor pre-push ran it: `package.json` had the script and nothing invoked it. The browser
+      # installed above is the same one it launches, so the step costs a run, not an install.
+      - name: motion explains change and stops under reduced motion
+        working-directory: device/console-page/web
+        run: npm run gate:motion
 
   device-windows:
     name: device (the Windows lifecycle)
