@@ -1,6 +1,6 @@
 // ux-interaction-a11y.md F3: exactly one aria-current (page/true) marker per document; selection uses aria-pressed/expanded.
 // Copy expectation updated per ux-copy-audit.md #6, #8.
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditLine, Device, TokenMeta } from "./api";
 import { AuditTable } from "./AuditTable";
@@ -29,6 +29,35 @@ function refusedExport(message: string): Response {
   return exportAnswer(JSON.stringify({ error: "range_too_large", message }), {
     "content-type": "application/json"
   }, 413);
+}
+
+/** A 200 export answer whose body the test feeds page by page, as a slow transfer would. */
+function exportPages(filename = "summrise-audit.ndjson") {
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(inner) {
+      controller = inner;
+    }
+  });
+  const response = {
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    body,
+    text: async () => "",
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === "content-disposition"
+          ? `attachment; filename="${filename}"`
+          : null
+    }
+  } as unknown as Response;
+  return {
+    response,
+    push: (text: string) => controller.enqueue(encoder.encode(text)),
+    fail: (reason: Error) => controller.error(reason)
+  };
 }
 
 /**
@@ -649,11 +678,13 @@ describe("AuditTable", () => {
 
     await waitFor(() => expect(downloadFile).toHaveBeenCalledTimes(1));
     expect(fetchMock).toHaveBeenCalledWith(
-      `/audit/export?from=${range.from}&to=${range.to}&device=${alpha}`
+      `/audit/export?from=${range.from}&to=${range.to}&device=${alpha}`,
+      // The read carries the page's own cancellation, so Cancel is one abort of one request.
+      { signal: expect.any(AbortSignal) }
     );
     const [name, body, type] = vi.mocked(downloadFile).mock.calls[0];
     expect(name).toBe(filename);
-    expect(String(body)).toBe('{"ts_ms":1,"kind":"mcp"}\n');
+    expect(await (body as Blob).text()).toBe('{"ts_ms":1,"kind":"mcp"}\n');
     expect(type).toBe("application/x-ndjson");
   });
 
@@ -773,6 +804,66 @@ describe("AuditTable", () => {
 
     await waitFor(() => expect(downloadFile).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("counts the lines an export has read while it arrives, and cancels it silently", async () => {
+    const page = exportPages();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(page.response));
+
+    render(<AuditTable lines={lines} devices={devices} tokens={[]} range={drawnRange} />);
+    openExportMenu();
+    fireEvent.click(screen.getByRole("button", { name: /^Export JSONL: the drawn range/ }));
+
+    act(() => page.push('{"ts_ms":1}\n{"ts_ms":2}\n'));
+    const status = await screen.findByText(/Reading the export/);
+    expect(status).toHaveTextContent("2 lines");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByText(/Reading the export/)).toBeNull());
+    // A cancellation is the operator's choice: no alert, and no file.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(downloadFile).not.toHaveBeenCalled();
+  });
+
+  it("redraws an export's count in steps, not once per page", async () => {
+    // A 15 MiB answer arrives as hundreds of pages; redrawing this table for each one would cost
+    // more than reading it. The row catches up when the read has moved far enough.
+    const page = exportPages();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(page.response));
+
+    render(<AuditTable lines={lines} devices={devices} tokens={[]} range={drawnRange} />);
+    openExportMenu();
+    fireEvent.click(screen.getByRole("button", { name: /^Export JSONL: the drawn range/ }));
+    const progress = () => screen.getByText(/Reading the export/).textContent ?? "";
+
+    act(() => page.push("a\nb\n"));
+    await waitFor(() => expect(progress()).toContain("2 lines"));
+    act(() => page.push("x\n".repeat(200)));
+    await act(async () => {});
+    expect(progress()).toContain("2 lines");
+    act(() => page.push("x\n".repeat(100)));
+    await waitFor(() => expect(progress()).toContain("302 lines"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByText(/Reading the export/)).toBeNull());
+  });
+
+  it("says how far an export got when it fails, and saves no partial file", async () => {
+    const page = exportPages();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(page.response));
+
+    render(<AuditTable lines={lines} devices={devices} tokens={[]} range={drawnRange} />);
+    openExportMenu();
+    fireEvent.click(screen.getByRole("button", { name: /^Export JSONL: the drawn range/ }));
+
+    act(() => page.push('{"ts_ms":1}\n{"ts_ms":2}\n'));
+    await screen.findByText(/Reading the export/);
+    act(() => page.fail(new Error("the connection dropped")));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("after 2 lines");
+    expect(alert).toHaveTextContent("No partial file was saved");
+    expect(downloadFile).not.toHaveBeenCalled();
   });
 
   it("does not draw a refusal that lands after the range it answered for is gone", async () => {
