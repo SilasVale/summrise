@@ -1067,12 +1067,14 @@ describe("AuditTable", () => {
   });
 
   it("tells an empty audit apart from a filter with no matches", () => {
-    render(<AuditTable lines={[]} devices={devices} tokens={[]} />);
+    const onConnect = vi.fn();
+    render(<AuditTable lines={[]} devices={devices} tokens={[]} onConnect={onConnect} />);
     expect(screen.getByText(/No calls yet\./)).toBeInTheDocument();
     expect(
       screen.getByText(/straight to a machine's own endpoint is not/)
     ).toBeInTheDocument();
-    expect(screen.getByText(/Connect a client/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Connect a client" }));
+    expect(onConnect).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/No calls match/)).not.toBeInTheDocument();
   });
 

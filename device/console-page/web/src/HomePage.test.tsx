@@ -157,7 +157,7 @@ describe("Home — the fleet's installer", () => {
     drawFleet();
 
     const heading = await screen.findByRole("heading", {
-      name: "Install the device runtime"
+      name: "Install the Summrise app on a Windows machine"
     });
     const link = screen.getByRole("link", { name: "Download Windows installer" });
     expect(link).toHaveAttribute("href", "/installer/download");
@@ -217,7 +217,7 @@ describe("Home — the fleet's installer", () => {
 
   it("stops inviting an install when the fleet has outrun the file", async () => {
     // **THE LIVE STATE (the thirty-sixth list).** On `0.3.273-ux137` the strip read
-    // `Install the device runtime` over an accent `Download Windows installer`, directly above its
+    // `Install the Summrise app on a Windows machine` over an accent `Download Windows installer`, directly above its
     // own sentence `The fleet is already past this file: the newest build any machine reports is
     // 0.3.292.` — the page's loudest control inviting a press whose answer it had given. The strip
     // now says what the file is FOR when the fleet has outrun it, and its download is neutral.
@@ -229,7 +229,7 @@ describe("Home — the fleet's installer", () => {
       ]
     });
 
-    const strip = await screen.findByRole("region", { name: "Install the device runtime" });
+    const strip = await screen.findByRole("region", { name: "Install the Summrise app on a Windows machine" });
     expect(within(strip).getByRole("heading")).toHaveTextContent(
       "Installer for a new or returning machine"
     );
@@ -294,7 +294,7 @@ describe("Home — the fleet's installer", () => {
       screen.queryByRole("link", { name: "Download Windows installer" })
     ).toBeNull();
     expect(
-      screen.queryByRole("heading", { name: "Install the device runtime" })
+      screen.queryByRole("heading", { name: "Install the Summrise app on a Windows machine" })
     ).toBeNull();
   });
 
@@ -325,7 +325,7 @@ describe("Home — the fleet's installer", () => {
   it("reads the installer once, not on every redraw", async () => {
     installerApi.installer.mockResolvedValue(installerFacts);
     const { rerenderFleet } = drawFleet();
-    await screen.findByRole("heading", { name: "Install the device runtime" });
+    await screen.findByRole("heading", { name: "Install the Summrise app on a Windows machine" });
 
     rerenderFleet({ busy: true });
     await act(async () => {});
@@ -342,7 +342,7 @@ describe("Home — the fleet's installer", () => {
     });
 
     const heading = await screen.findByRole("heading", {
-      name: "Install the device runtime"
+      name: "Install the Summrise app on a Windows machine"
     });
     const command = screen.getByText(
       "summrise-device.exe --enroll https://console.test code-1 --data C:\\ProgramData\\Summrise"
@@ -352,7 +352,7 @@ describe("Home — the fleet's installer", () => {
       heading.compareDocumentPosition(command) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
     expect(
-      screen.getAllByRole("heading", { name: "Install the device runtime" })
+      screen.getAllByRole("heading", { name: "Install the Summrise app on a Windows machine" })
     ).toHaveLength(1);
   });
 });
@@ -619,7 +619,7 @@ describe("Home — the verdict and what needs attention", () => {
     expect(alphaRow?.querySelector(".fleet-status .fleet-state")).toHaveTextContent("online");
 
     const installerHeading = await screen.findByRole("heading", {
-      name: "Install the device runtime"
+      name: "Install the Summrise app on a Windows machine"
     });
     // The installer is the last surface, not the first card: the fleet comes before it.
     expect(
@@ -933,7 +933,7 @@ describe("Home — the fleet's read", () => {
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
     await waitFor(() => expect(installerApi.installer).toHaveBeenCalledTimes(1));
     expect(
-      screen.getByRole("heading", { name: "Install the device runtime" })
+      screen.getByRole("heading", { name: "Install the Summrise app on a Windows machine" })
     ).toBeInTheDocument();
     // The credential door is not the setup action; it stays too.
     expect(screen.getByRole("button", { name: "Tokens" })).toBeInTheDocument();
@@ -961,7 +961,7 @@ describe("Home — the fleet's read", () => {
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
     await waitFor(() => expect(installerApi.installer).toHaveBeenCalledTimes(1));
     expect(
-      screen.getByRole("heading", { name: "Install the device runtime" })
+      screen.getByRole("heading", { name: "Install the Summrise app on a Windows machine" })
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -1002,7 +1002,7 @@ describe("Home — the fleet's read", () => {
     fireEvent.click(add);
     expect(onAddMachine).toHaveBeenCalledTimes(1);
     expect(
-      await screen.findByRole("heading", { name: "Install the device runtime" })
+      await screen.findByRole("heading", { name: "Install the Summrise app on a Windows machine" })
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Download Windows installer" })).toHaveAttribute(
       "href",
@@ -1028,7 +1028,7 @@ describe("Home — the fleet's read", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add a machine" }));
     expect(onAddMachine).toHaveBeenCalledTimes(1);
     expect(
-      await screen.findByRole("heading", { name: "Install the device runtime" })
+      await screen.findByRole("heading", { name: "Install the Summrise app on a Windows machine" })
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Download Windows installer" })).toHaveAttribute(
       "href",
@@ -1053,7 +1053,7 @@ describe("Home — the fleet's read", () => {
     const firstRun = screen.getByTestId("first-run");
     // The installer read is a separate request, so the card's heading follows it: await it.
     expect(
-      await screen.findByRole("heading", { name: "Install the device runtime" })
+      await screen.findByRole("heading", { name: "Install the Summrise app on a Windows machine" })
     ).toBeInTheDocument();
     expect(within(firstRun).getByRole("link", { name: "Download Windows installer" })).toBeInTheDocument();
     // ONE installer door on the whole page, not the card's and the strip's.
@@ -1069,7 +1069,7 @@ describe("Home — the fleet's read", () => {
         "summrise-device.exe --enroll https://console.test code-1 --data C:\\ProgramData\\Summrise"
     });
 
-    const install = await screen.findByRole("heading", { name: "Install the device runtime" });
+    const install = await screen.findByRole("heading", { name: "Install the Summrise app on a Windows machine" });
     const enroll = screen.getByRole("heading", { name: "Enrollment command" });
     expect(
       install.compareDocumentPosition(enroll) & Node.DOCUMENT_POSITION_FOLLOWING

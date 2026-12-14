@@ -30,7 +30,7 @@ describe("TxnAbort two-press confirm (G3)", () => {
     render(<TxnAbort txnId="txn-1" enabled fetchFn={fetchFn} getToken={token} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Abort transaction" }));
-    expect(await screen.findByText(/The device asks to confirm/)).toBeInTheDocument();
+    expect(await screen.findByText(/The machine asks to confirm/)).toBeInTheDocument();
     expect(screen.queryByText(/Transaction aborted/)).toBeNull();
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("/api/panel/txns/txn-1/abort");
@@ -51,7 +51,7 @@ describe("TxnAbort two-press confirm (G3)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Abort transaction" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/refused the abort \(HTTP 403\)/);
-    expect(screen.queryByText(/The device asks to confirm/)).toBeNull();
+    expect(screen.queryByText(/The machine asks to confirm/)).toBeNull();
     expect(calls).toHaveLength(1);
   });
 
@@ -60,10 +60,10 @@ describe("TxnAbort two-press confirm (G3)", () => {
     render(<TxnAbort txnId="txn-1" enabled fetchFn={fetchFn} getToken={token} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Abort transaction" }));
-    expect(await screen.findByText(/The device asks to confirm/)).toBeInTheDocument();
+    expect(await screen.findByText(/The machine asks to confirm/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Keep it running" }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(screen.getByRole("button", { name: "Abort transaction" })).toBeInTheDocument();
-    expect(screen.queryByText(/The device asks to confirm/)).toBeNull();
+    expect(screen.queryByText(/The machine asks to confirm/)).toBeNull();
   });
 });

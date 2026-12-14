@@ -56,6 +56,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
     why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
   },
+  {
+    sha: "d320cbe878c1dc38ad59495ce46acd19acd8f9e553534f3063cb1845b546e822",
+    why: "copy-clarity batch 1: Access in plain words, machine/device nouns, and the Activity table's empty record offers Connect a client",
+  },
 ];
 
 describe("flag-off legacy page", () => {

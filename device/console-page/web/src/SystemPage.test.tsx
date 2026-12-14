@@ -168,7 +168,7 @@ describe("SystemPage", () => {
     const view = render(<SystemPage grant={GRANT} deviceOnline />);
     await screen.findByText("The machine reports no running processes.");
     fireEvent.click(screen.getByRole("button", { name: "Restart app" }));
-    const dialog = screen.getByRole("dialog", { name: "Restart the device app?" });
+    const dialog = screen.getByRole("dialog", { name: "Restart the Summrise app?" });
     const confirm = within(dialog).getByRole("button", { name: "Restart app" });
     act(() => { fireEvent.click(confirm); fireEvent.click(confirm); });
     expect(called("host.restart")).toHaveLength(1);
@@ -1223,7 +1223,7 @@ describe("SystemPage", () => {
     const button = await screen.findByRole("button", { name: "Check for updates now" });
     fireEvent.click(button);
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("The update check did not start (HTTP 400).");
+    expect(alert).toHaveTextContent("The update check did not start. The console answered with an error (HTTP 400); try again.");
     expect(button).not.toBeDisabled();
     leaveDeviceLocal();
   });
@@ -1762,7 +1762,7 @@ describe("SystemPage", () => {
     expect(button).toBeEnabled();
     fireEvent.click(button);
 
-    const dialog = await screen.findByRole("dialog", { name: "Restart the device app?" });
+    const dialog = await screen.findByRole("dialog", { name: "Restart the Summrise app?" });
     // The confirmation names the losses and the launcher budget, not just "are you sure".
     expect(dialog).toHaveTextContent(
       "Every open terminal, browser tab and run on this machine ends"
@@ -1788,7 +1788,7 @@ describe("SystemPage", () => {
     await screen.findByText("The machine reports no running processes.");
 
     fireEvent.click(screen.getByRole("button", { name: "Restart app" }));
-    const dialog = await screen.findByRole("dialog", { name: "Restart the device app?" });
+    const dialog = await screen.findByRole("dialog", { name: "Restart the Summrise app?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Restart app" }));
 
     // The empty object is the whole argument set: the tool restarts the app, not a named process.
@@ -1818,7 +1818,7 @@ describe("SystemPage", () => {
     await screen.findByText("The machine reports no running processes.");
 
     fireEvent.click(screen.getByRole("button", { name: "Restart app" }));
-    const dialog = await screen.findByRole("dialog", { name: "Restart the device app?" });
+    const dialog = await screen.findByRole("dialog", { name: "Restart the Summrise app?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Restart app" }));
 
     // The refusal is the device's, shown verbatim: a standalone app has no launcher to bring it back.
@@ -1843,7 +1843,7 @@ describe("SystemPage", () => {
     await screen.findByText("The machine reports no running processes.");
 
     fireEvent.click(screen.getByRole("button", { name: "Restart app" }));
-    const dialog = await screen.findByRole("dialog", { name: "Restart the device app?" });
+    const dialog = await screen.findByRole("dialog", { name: "Restart the Summrise app?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Restart app" }));
 
     expect(
@@ -1866,7 +1866,7 @@ describe("SystemPage", () => {
     render(<SystemPage grant={GRANT} />);
     await screen.findByText("The machine reports no running processes.");
     fireEvent.click(screen.getByRole("button", { name: "Restart app" }));
-    const dialog = screen.getByRole("dialog", { name: "Restart the device app?" });
+    const dialog = screen.getByRole("dialog", { name: "Restart the Summrise app?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Restart app" }));
     await screen.findByText(/It may be restarting; reload the page/);
     const restart = screen.getByRole("button", { name: "Restart app" });

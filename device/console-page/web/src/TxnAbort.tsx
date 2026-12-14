@@ -58,14 +58,16 @@ export function TxnAbort({ txnId, enabled, fetchFn = fetch, getToken = deviceLoc
       });
       if (!response.ok) {
         setError(
-          `The device refused the abort (HTTP ${response.status}). Nothing was ended by this press; reload Activity to see the current record.`
+          `The machine refused the abort (HTTP ${response.status}). Nothing was ended by this press; reload Activity to see the current record.`
         );
         setStage("refused");
         return null;
       }
       return response;
     } catch {
-      setError("The abort request did not reach the device. Nothing was ended by this press.");
+      setError(
+        "The abort request did not reach the machine. Nothing was ended by this press. Check the connection and try again."
+      );
       setStage("refused");
       return null;
     }
@@ -93,7 +95,7 @@ export function TxnAbort({ txnId, enabled, fetchFn = fetch, getToken = deviceLoc
     <div className="txn-abort">
       <p className="hint" id={hintId}>
         {stage === "asking"
-          ? "The device asks to confirm: aborting ends this working record. It does not undo work already done."
+          ? "The machine asks to confirm: aborting ends this working record. It does not undo work already done."
           : "Ends this working transaction record. It does not undo work already done."}
       </p>
       {stage === "asking" ? (

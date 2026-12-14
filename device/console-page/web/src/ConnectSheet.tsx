@@ -169,10 +169,10 @@ export function ConnectSheet({
   // reader had to compare two 90-character strings to learn they were one address. The sentence
   // names the other door by its path, and says which credential belongs here.
   const doorSentence = device
-    ? `This endpoint takes a device token minted for ${device.name || shortId(device.id)}. ` +
+    ? `This endpoint takes a machine token created for ${device.name || shortId(device.id)}. ` +
       "A fleet token is accepted only at /mcp/all."
-    : "This endpoint takes a fleet token. A device token is accepted only at its own machine's " +
-      "URL, whose path is /mcp/<device id>.";
+    : "This endpoint takes a fleet token. A machine token is accepted only at its own machine's " +
+      "URL, whose path is /mcp/<machine id>.";
   const title = "Connect a client";
   const offline = device?.online === false;
 
@@ -650,8 +650,8 @@ function TokensSection({
       </p>
 
       <p className="hint">
-        A token's device scope is fixed when it is minted. Rotate keeps it; to cover different
-        machines, mint a new token.
+        A token's machine scope is fixed when it is created. Rotate keeps it; to cover different
+        machines, create a new token.
       </p>
 
       {!device && (
@@ -1081,7 +1081,7 @@ function TokensSection({
             refused on its next request, and the old value cannot be recovered.
           </p>
           <p className="hint">
-            The new token keeps this one's name, its fixed device scope, tools and destructive
+            The new token keeps this one's name, its fixed machine scope, tools and destructive
             consent. Its value is shown once, right after — the console keeps only its hash.
           </p>
           <p className="hint">

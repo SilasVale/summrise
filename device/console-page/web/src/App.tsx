@@ -2176,6 +2176,7 @@ export function App() {
                   onManageToken={(tokenId) =>
                     setConnect({ section: "tokens", device: chosen, tokenId })
                   }
+                  onConnect={() => setConnect({ section: "endpoint", device: chosen })}
                   filter={activityFilter}
                   onFilter={setActivityFilter}
                   range={activityRange}

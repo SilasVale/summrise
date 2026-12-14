@@ -323,10 +323,14 @@ function UpdateCheckLine() {
           "Update check requested. The scheduler answers within one poll and the update card above carries the result."
         );
       } else {
-        setRefusal(`The update check did not start (HTTP ${answer.status}).`);
+        setRefusal(
+          `The update check did not start. The console answered with an error (HTTP ${answer.status}); try again.`
+        );
       }
     } catch {
-      setRefusal("The update check did not start: this device could not be reached.");
+      setRefusal(
+        "The update check did not start: the machine could not be reached. Check that it is online, then try again."
+      );
     } finally {
       setChecking(false);
     }
@@ -1298,7 +1302,7 @@ export function SystemPage({
 
       {restartOpen && (
         <Modal
-          title="Restart the device app?"
+          title="Restart the Summrise app?"
           onClose={() => {
             if (restartingRef.current) return;
             setRestartOpen(false);

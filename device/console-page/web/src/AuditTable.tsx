@@ -183,9 +183,9 @@ export function AuditTable({
   selectedDeviceId = null,
   onOpenRun,
   onManageToken,
+  onConnect,
   empty = "No calls yet. Calls routed through this console are written here; a call made " +
-    "straight to a machine's own endpoint is not. Connect a client sets up the credential that " +
-    "routes one here.",
+    "straight to a machine's own endpoint is not.",
   emptyFiltered,
   filter: sharedFilter,
   onFilter,
@@ -257,6 +257,8 @@ export function AuditTable({
    * one action from the row rather than a trip through the account menu.
    */
   onManageToken?: (tokenId: string) => void;
+  /** Open the Connect sheet on the endpoint tab: the action an empty record offers. */
+  onConnect?: () => void;
   /** The sentence for no lines at all. */
   empty?: string;
   /**
@@ -827,6 +829,11 @@ export function AuditTable({
         unread && range === null ? null : (
           <div className="audit-empty">
             <p className="hint">{emptySentence}</p>
+            {onConnect && !narrowed && (
+              <button type="button" onClick={onConnect}>
+                Connect a client
+              </button>
+            )}
             {narrowed && (
               <button type="button" onClick={clearAll}>
                 Clear filters

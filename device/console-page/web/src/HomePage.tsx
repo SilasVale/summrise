@@ -148,9 +148,9 @@ function InstallerBlock(props: {
   return (
     <section
       className="installer installer-strip"
-      aria-label="Install the device runtime"
+      aria-label="Install the Summrise app on a Windows machine"
     >
-      <h2>{stale ? "Installer for a new or returning machine" : "Install the device runtime"}</h2>
+      <h2>{stale ? "Installer for a new or returning machine" : "Install the Summrise app on a Windows machine"}</h2>
       <a
         className={stale ? "btn installer-spare" : "btn primary"}
         href="/installer/download"
@@ -758,8 +758,8 @@ function FleetHome(props: HomePageProps) {
           onNotice={props.onNotice}
         />
       ) : installerRead.state === "failed" ? (
-        <section className="installer installer-strip" aria-label="Install the device runtime">
-          <h2>Install the device runtime</h2>
+        <section className="installer installer-strip" aria-label="Install the Summrise app on a Windows machine">
+          <h2>Install the Summrise app on a Windows machine</h2>
           <p className="hint installer-stale">
             The installer could not be read, so this page cannot offer the download or say which
             build it carries.
@@ -810,12 +810,12 @@ function FleetHome(props: HomePageProps) {
               aria-labelledby="first-run-title"
               data-testid="first-run"
             >
-              {/* **THE HEADING NAMES THE THING THE READER CAN DO.** `Install the device runtime` is true
+              {/* **THE HEADING NAMES THE THING THE READER CAN DO.** `Install the Summrise app on a Windows machine` is true
                   only when the account HAS a file; when the release carries none, claiming "install"
                   would be a heading for a door that is not there. */}
               <h2 id="first-run-title">
                 {installerRead.state === "read" && installerRead.installer.available
-                  ? "Install the device runtime"
+                  ? "Install the Summrise app on a Windows machine"
                   : "Add your first machine"}
               </h2>
               <p className="hint">
@@ -874,12 +874,12 @@ function FleetHome(props: HomePageProps) {
               aria-labelledby="first-run-title"
               data-testid="first-run"
             >
-              {/* **THE HEADING NAMES THE THING THE READER CAN DO.** `Install the device runtime` is true
+              {/* **THE HEADING NAMES THE THING THE READER CAN DO.** `Install the Summrise app on a Windows machine` is true
                   only when the account HAS a file; when the release carries none, claiming "install"
                   would be a heading for a door that is not there. */}
               <h2 id="first-run-title">
                 {installerRead.state === "read" && installerRead.installer.available
-                  ? "Install the device runtime"
+                  ? "Install the Summrise app on a Windows machine"
                   : "Add your first machine"}
               </h2>
               <p className="hint">
