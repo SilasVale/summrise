@@ -140,7 +140,7 @@ is a constraint on a change, not a mood.
     "and also" is no.
 11. **Measured, not argued.** Contrast and type are a Rust test; the panel and landing are
     `scripts/layout-gate.mjs`, and the console page is compared at 360/390/800/1280 in light and
-    dark by `device/console/web/scripts/screenshot.mjs`. A change that moves a page nobody meant to
+    dark by `device/console-page/web/scripts/screenshot.mjs`. A change that moves a page nobody meant to
     touch is a finding.
 
 ## How we know it works
@@ -167,6 +167,6 @@ The free path stays free, and no process listens on a non-loopback socket on a d
   by `landing/check.mjs`.
 - `README.md`, `docs/QUICKSTART.md`, `docs/CONNECT-MCP.md`, `docs/PLUGINS.md` — how to install,
   connect and write a plugin.
-- `device/console/web/` — the React page; `device/console/` — the Rust console that embeds it.
+- `device/console-page/web/` — the React page; `device/console/` — the Rust console that embeds it.
 
 When the story changes, it changes here first; everything else points at it.

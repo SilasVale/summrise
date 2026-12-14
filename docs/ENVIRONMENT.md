@@ -95,7 +95,7 @@ authorizes anything: the device still makes the one admission decision and write
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_CONSOLE_PAGE_DIR` | `device/console/src/http/page_host.rs:84` | unset: the embedded page | directory path (an empty value is ignored) | Serves the console page and icon from a runtime directory instead of the embedded build, re-reading it on every request; an unreadable directory is a request-time error, never a silent fallback. | operator | unset |
-| `SUMMRISE_OPS_STREAM_MODE` | `device/console/web/src/opsFlag.ts:32` | off | `local`, `relay`, anything else = off | A console-web host/test override for the ops flag when the page was not stamped; no Rust process reads it. | test | unset |
+| `SUMMRISE_OPS_STREAM_MODE` | `device/console-page/web/src/opsFlag.ts:32` | off | `local`, `relay`, anything else = off | A console-web host/test override for the ops flag when the page was not stamped; no Rust process reads it. | test | unset |
 
 ## Browser and browsing
 
@@ -189,7 +189,7 @@ binary's identity.
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_TOKEN` | Not read by the server; documented for MCP clients at `device/console/web/src/ConnectSheet.tsx:68,71` | none | bearer token | The name a client (Codex and others) is told to put its bearer token in. The server reads the `Authorization` header, never this variable. | client | unset |
+| `SUMMRISE_TOKEN` | Not read by the server; documented for MCP clients at `device/console-page/web/src/ConnectSheet.tsx:68,71` | none | bearer token | The name a client (Codex and others) is told to put its bearer token in. The server reads the `Authorization` header, never this variable. | client | unset |
 | `SUMMRISE_GRANT` | Not read by the server; an example at `docs/CONNECT-MCP.md:485,488-489` | none | hex grant | A client process's own variable in the grant example. | client | unset |
 
 ## Other product variables (no `SUMMRISE_` prefix)
@@ -200,12 +200,12 @@ binary's identity.
 | `KILN_SUPERVISOR_BIN` | `device/kiln/src/build.rs:318` | unset: the built binary | path | The supervisor binary Kiln starts. | dev | unset |
 | `KILN_CONFIG` | `device/kiln/src/cli.rs:75` | `$XDG_CONFIG_HOME/kiln/projects.json`, else `$HOME/.config/kiln/projects.json` | path | The owner-only work configuration. | dev | unset |
 | `CHROME` | `scripts/device-ui-browser.mjs:621`; `scripts/layout-gate.mjs:158`; `scripts/perf-gate.mjs:192,532`; a11y harnesses | unset: search `google-chrome`, `chromium`, … | path | The browser executable the UI gates use. | test | unset |
-| `CONSOLE_BROWSER` | `scripts/console-live-check.mjs:54`; `device/console/web/scripts/a11y-audit.mjs:1307` (use), `:1312` (message); `device/console/web/scripts/screenshot.mjs:2176` | `/usr/bin/google-chrome` in the live check | path | The browser the console harnesses use. | test | unset |
+| `CONSOLE_BROWSER` | `scripts/console-live-check.mjs:54`; `device/console-page/web/scripts/a11y-audit.mjs:1307` (use), `:1312` (message); `device/console-page/web/scripts/screenshot.mjs:2176` | `/usr/bin/google-chrome` in the live check | path | The browser the console harnesses use. | test | unset |
 | `PERF_GATE_CHROME` | `scripts/perf-gate.mjs:192` | unset: `CHROME` or the built-in default | path | A second browser override for the perf gate. | test | unset |
 | `PLAYWRIGHT_BROWSERS_PATH` | `scripts/layout-gate.test.mjs:19` | `$HOME/.cache/ms-playwright` | directory | Where Playwright browsers are found. | test | unset |
 | `DEVICE_UI_BROWSER_NO_RETRY` | `scripts/device-ui-browser.mjs:3757` | retry on | `1` | Disables the browser gate's one retry. | test | unset |
 | `PANEL_FIX_CDP_TIMEOUT_MS` | `scripts/device-ui-browser.mjs:726` | `45000` | milliseconds | The CDP command timeout for the panel fix harness. | test | unset |
-| `VITE_SUMMRISE_OPS_STREAM` | `device/console/web/src/opsFlag.ts:32` | off | `local`, `relay` | Build-time fallback for the console page's ops flag when the page was not stamped. | test | rebuild |
+| `VITE_SUMMRISE_OPS_STREAM` | `device/console-page/web/src/opsFlag.ts:32` | off | `local`, `relay` | Build-time fallback for the console page's ops flag when the page was not stamped. | test | rebuild |
 | `HELLO_GREETING` | `examples/plugins/hello/plugin.ps1:11` | `hi` | string | The greeting the example plugin prints. | dev | unset |
 
 ## Names that are not flags
