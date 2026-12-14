@@ -1,12 +1,26 @@
-//! The join and welcome half of a mesh session.
+//! Joining the mesh: binding the endpoint, publishing the initial
+//! candidates, and keeping the registration fresh.
 //!
-//! [`MeshSession::join`] binds the endpoint, publishes the candidates and keeps
-//! the registration fresh in a task; [`MeshSession::join_with_ttl`] is the same
-//! with an explicit registration ttl and refresh period. The session's shape and
-//! its serve half stay in the parent module.
+//! Visibility note (a pure move from `session.rs`): the `join`/`path`/
+//! `serve_half` methods stay on [`MeshSession`](super::MeshSession); the
+//! local-candidate fallback helpers only the join uses move with it. Bodies
+//! unchanged.
 
-use super::*;
-use crate::endpoint::EndpointError;
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
+use std::time::Duration;
+
+use summrise_core::mesh::{Path, PathState};
+
+use super::brokers::{register_everywhere, BrokerSet};
+use super::{
+    MeshConfig, MeshSession, ServeHalf, SessionError, REGISTRATION_REFRESH_MS, REGISTRATION_TTL_MS,
+    STABLE_WINDOW_MS, STUN_TIMEOUT,
+};
+use crate::endpoint::{EndpointError, MeshEndpoint};
+use crate::keys::Identity;
+use crate::rendezvous::{self, Candidate, CandidateKind, Rendezvous};
 
 impl MeshSession {
     /// Join the mesh: bind the endpoint, publish the candidates, and keep the
@@ -163,4 +177,72 @@ impl MeshSession {
             refresh,
         })
     }
+
+    /// The state of the path to the peer most recently passed to
+    /// [`MeshSession::connect`].
+    ///
+    /// [`PathState::Idle`] before the first connect.
+    pub fn path(&self) -> PathState {
+        self.path.state()
+    }
+
+    /// The serve half of this session, detached so the session stays free to dial.
+    ///
+    /// Take it before serving: [`ServeHalf::serve`] borrows only the half, while
+    /// [`MeshSession::connect`] needs the session itself.
+    pub fn serve_half(&self) -> ServeHalf {
+        ServeHalf {
+            endpoint: self.endpoint.clone(),
+            registration: self.registration.clone(),
+            brokers: Arc::clone(&self.brokers),
+            relays: self.relays.clone(),
+            identity: self.identity.clone(),
+        }
+    }
+}
+
+/// Append the local address the kernel would use to reach `server`, carrying
+/// the QUIC socket's own port.
+///
+/// This is the fallback for a wildcard bind whose reflector did not answer:
+/// the bound address is `0.0.0.0` and cannot be dialled, but the route to the
+/// reflector still names the interface a peer on the same network can use. A
+/// failure to discover one is one line, and the relay remains the floor.
+fn push_local_fallback(candidates: &mut Vec<Candidate>, bound: SocketAddr, server: SocketAddr) {
+    match local_candidate(bound, server) {
+        Some(local) => candidates.push(Candidate::new(
+            CandidateKind::Udp,
+            local.to_string(),
+            rendezvous::now_ms(),
+        )),
+        None => eprintln!(
+            "summrise-mesh: could not discover a local address towards the STUN server {server}; \
+             publishing no candidates (the relay is the floor)"
+        ),
+    }
+}
+
+/// The local address a route to `server` would use, with `bound`'s port.
+///
+/// The QUIC socket itself is not connected: connecting it would make quinn's
+/// destination-addressed sends fail on some platforms. A throwaway UDP socket
+/// on the same address family performs the route lookup; its source IP is
+/// combined with the bound port of the socket quinn will own.
+fn local_candidate(bound: SocketAddr, server: SocketAddr) -> Option<SocketAddr> {
+    // A route lookup across families says nothing about the socket's family.
+    if bound.is_ipv4() != server.is_ipv4() {
+        return None;
+    }
+    let wildcard: SocketAddr = if server.is_ipv4() {
+        "0.0.0.0:0".parse().expect("a static wildcard address")
+    } else {
+        "[::]:0".parse().expect("a static wildcard address")
+    };
+    let probe = std::net::UdpSocket::bind(wildcard).ok()?;
+    probe.connect(server).ok()?;
+    let local = probe.local_addr().ok()?;
+    if local.ip().is_unspecified() {
+        return None;
+    }
+    Some(SocketAddr::new(local.ip(), bound.port()))
 }

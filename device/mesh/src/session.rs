@@ -99,19 +99,17 @@
 //! A session cannot fake time; it takes every instant from its caller.
 
 use std::fmt;
-use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
-use std::time::Duration;
 
-use summrise_core::mesh::{Path, PathState};
+use summrise_core::mesh::Path;
 use tokio::task::JoinHandle;
 
 use crate::endpoint::MeshEndpoint;
 use crate::hello::PublicKey;
 use crate::keys::Identity;
-use crate::rendezvous::{self, Candidate, CandidateKind, Rendezvous};
+use crate::rendezvous::{Candidate, Rendezvous};
 
 /// The broker the session registers with.
 pub use axum::http::Uri;
@@ -144,11 +142,7 @@ pub const MAX_CANDIDATES: usize = 8;
 
 mod brokers;
 
-mod candidates;
-
-use candidates::*;
-
-use brokers::{register_everywhere, BrokerSet};
+use brokers::BrokerSet;
 
 mod channel;
 
@@ -158,12 +152,9 @@ mod connect;
 mod direct;
 mod join;
 mod relay;
-
 mod serve;
 
-mod serve_support;
-
-use serve_support::{
+use serve::{
     meet_at_relay, refuse_logged, servable_requester, split_relay_session, take_session_slot,
     target_relay, AbortOnDrop,
 };
@@ -214,33 +205,6 @@ impl Drop for MeshSession {
         self.refresh.abort();
     }
 }
-
-impl MeshSession {
-    /// The state of the path to the peer most recently passed to
-    /// [`MeshSession::connect`].
-    ///
-    /// [`PathState::Idle`] before the first connect.
-    pub fn path(&self) -> PathState {
-        self.path.state()
-    }
-
-    /// The serve half of this session, detached so the session stays free to dial.
-    ///
-    /// Take it before serving: [`ServeHalf::serve`] borrows only the half, while
-    /// [`MeshSession::connect`] needs the session itself.
-    pub fn serve_half(&self) -> ServeHalf {
-        ServeHalf {
-            endpoint: self.endpoint.clone(),
-            registration: self.registration.clone(),
-            brokers: Arc::clone(&self.brokers),
-            relays: self.relays.clone(),
-            identity: self.identity.clone(),
-        }
-    }
-}
-
-#[cfg(test)]
-use crate::rendezvous::ConnectRequest;
 
 #[cfg(test)]
 mod tests;

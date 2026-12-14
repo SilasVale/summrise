@@ -4,6 +4,7 @@
 //! its registry and tests use.
 
 use super::*;
+use std::io;
 
 /// How long one serial read may wait for bytes.
 ///

@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -90,4 +91,53 @@ pub(super) struct OpenChannel {
 pub(crate) enum PumpItem {
     Stream(EntryStreamFrame),
     Reply(summrise_protocol::EntryReply),
+}
+
+/// How long a request waits for a channel to exist before it is refused as retryable.
+pub(crate) const RECONNECT_WAIT: Duration = Duration::from_secs(2);
+
+/// How many outbound frames may wait for one device's socket.
+pub(crate) const CHANNEL_CAPACITY: usize = 64;
+
+/// What one inbound text frame was: intercepted by the entry door, or left to the answer parser.
+pub(crate) enum EntryIngress {
+    Handled,
+    PassThrough,
+}
+
+/// One open stream's registration on this channel: the feed its upstream frames ask, and the
+/// cursor it opened at.
+///
+/// This map is the N3 same-shape table's passthrough half (ruling C2): this slice only inserts
+/// what the request already validated; the table's implementation and lookups are N3's.
+pub(crate) struct StreamRegistration {
+    pub(crate) feed_key: Option<crate::entry::FeedKey>,
+    /// Read by the N3 registry slice, not here: N2 registers the validated value unchanged.
+    #[allow(dead_code)]
+    pub(crate) cursor: Option<u64>,
+}
+
+/// How many requests may be in flight for one device, counting the wait for a channel.
+pub(crate) const MAX_IN_FLIGHT_PER_DEVICE: usize = 32;
+
+/// How long one socket has to accept a frame before the channel is treated as wedged.
+pub(crate) const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a device has to answer a frame the socket accepted.
+///
+/// The console is the operator's proxy, not the device's execution host: a device busy with a PTY or
+/// a slow disk must not hang the operator's request for ever. Thirty seconds is the design's bound on
+/// the proxied call; the answer is a 504 that says the device may still be working.
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Why a follow on a device's channel was refused before it could reach the device.
+///
+/// `Copy + Eq` so Task 8 can match it in a handler and map only the workspace arm to
+/// `WS_STREAM_DENIED`; neither arm ever carries an owner id or a frame body.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StreamDenied {
+    /// The calling workspace does not own the device. The code is the wire code, nothing else.
+    WorkspaceDenied(&'static str),
+    /// The channel could not serve the follow for an existing transport reason.
+    Request(RequestError),
 }
