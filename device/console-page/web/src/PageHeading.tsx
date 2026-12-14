@@ -27,7 +27,10 @@ export function PageHeading({ title, description, kicker, actions, level = 1, sl
         {description && <p className="page-description">{description}</p>}
       </div>
       {status}
-      {actions && <div className={actionsClassName ? `page-actions ${actionsClassName}` : "page-actions"} data-slot="primary">{actions}</div>}
+      {/* A tool heading's actions belong to the content region they sit in: marking them
+          `primary` put a second primary after `content` in the skeleton order (Device's
+          Files/Runs/Memory tabs). Only the page-level heading owns that slot. */}
+      {actions && <div className={actionsClassName ? `page-actions ${actionsClassName}` : "page-actions"} data-slot={level === 1 ? "primary" : undefined}>{actions}</div>}
     </header>
   );
 }

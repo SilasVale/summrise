@@ -591,12 +591,19 @@ describe("S5 light layout contract", () => {
   });
 
   it("renders page and tool headings as native semantic levels", () => {
+    const act = createElement("button", { type: "button" }, "Act");
     const container = dom(createElement(Fragment, null,
-      createElement(PageHeading, { title: "Workspace overview", description: "A readable introduction" }),
-      createElement(PageHeading, { title: "Tool section", level: 2 })));
+      createElement(PageHeading, { title: "Workspace overview", description: "A readable introduction", actions: act }),
+      createElement(PageHeading, { title: "Tool section", level: 2, actions: act })));
     expect(within(container).getByRole("heading", { level: 1, name: "Workspace overview" })).toBeTruthy();
     expect(within(container).getByRole("heading", { level: 2, name: "Tool section" })).toBeTruthy();
     expect(within(container).getAllByRole("heading", { level: 1 })).toHaveLength(contract.head.maxHeadsPerPage);
+    // **A TOOL HEADING'S ACTIONS ARE NOT THE PAGE'S PRIMARY SLOT.** Only the page-level heading
+    // claims `primary`; a section's buttons belong to the content region, so the skeleton order
+    // (header -> primary -> content) cannot gain a second primary after content.
+    expect(
+      [...container.querySelectorAll("[data-slot]")].map((node) => node.getAttribute("data-slot"))
+    ).toEqual(["header", "primary"]);
   });
 
   it("keeps the destination as h1, the opened machine as status and its working tool as h2", () => {
