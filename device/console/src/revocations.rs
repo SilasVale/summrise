@@ -132,6 +132,7 @@ impl Revocations {
             revocations: Some(snapshot),
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         })
         .ok()
     }

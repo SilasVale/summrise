@@ -128,7 +128,7 @@ fn no_revocations() -> crate::revocations::RevocationPin {
 
 /// The control-state tests' `handle_control`, over an empty pin.
 fn handle_test_control(frame: &RemoteFrame, key: Option<&VerifyingKey>) -> bool {
-    handle_control(frame, key, &no_revocations())
+    handle_control(frame, key, 0, &no_revocations())
 }
 
 fn endpoint(url: &str) -> ConsoleEndpoint {
@@ -659,6 +659,7 @@ fn control_frame_for(workspace: &str, epoch: u64, signer: &SigningKey) -> Remote
         revocations: None,
         entry_stream: None,
         entry_stream_up: None,
+        subkey: None,
     }
 }
 
@@ -685,6 +686,7 @@ fn principal_call_frame(credential: summrise_protocol::PrincipalCredential) -> R
         revocations: None,
         entry_stream: None,
         entry_stream_up: None,
+        subkey: None,
     }
 }
 
@@ -714,5 +716,6 @@ fn revocation_frame(
         revocations: Some(body),
         entry_stream: None,
         entry_stream_up: None,
+        subkey: None,
     }
 }

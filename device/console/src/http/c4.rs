@@ -6,21 +6,66 @@
 
 use std::time::Duration;
 
-use ed25519_dalek::Signer;
-use summrise_protocol::{ControlStateV1, Frame as ProtocolFrame};
+use ed25519_dalek::{Signer, SigningKey};
+use summrise_protocol::{ControlStateV1, Frame as ProtocolFrame, SubkeyCertificate};
 
 use crate::channels::PresenceRow;
 
 use super::AppState;
 
+/// Sign one control fact, returning its hex signature and the certificate to carry beside it.
+///
+/// With no subkey configured this is the root path, unchanged: the grant key signs and no
+/// certificate is carried. With one configured, the certificate must chain to the root at the
+/// fact's own epoch (`verify_chain`, root signature first) and name the configured key before
+/// that key signs; any failure is a refusal (`None`) - a broken subkey never silently falls
+/// back to the root, which is the assertion mint's rule (`assertion.rs` `mint_with`).
+fn sign_control_fact(
+    control: &ControlStateV1,
+    grant_key: &SigningKey,
+    subkey: Option<&crate::assertion::Subkey>,
+    now_ms: u64,
+) -> Option<(String, Option<SubkeyCertificate>)> {
+    let message = control.canonical_message();
+    match subkey {
+        None => Some((
+            crate::hex::encode(&grant_key.sign(message.as_bytes()).to_bytes()),
+            None,
+        )),
+        Some(subkey) => {
+            let chained = subkey
+                .certificate
+                .verify_chain(
+                    &grant_key.verifying_key(),
+                    subkey.min_epoch,
+                    control.grant_epoch,
+                    now_ms,
+                )
+                .ok()?;
+            if chained != subkey.key.verifying_key() {
+                return None;
+            }
+            Some((
+                crate::hex::encode(&subkey.key.sign(message.as_bytes()).to_bytes()),
+                Some(subkey.certificate.clone()),
+            ))
+        }
+    }
+}
+
 /// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
 ///
 /// The workspace comes from the verified record, never the request; the signature is over the
-/// wire's canonical message with the grant key the devices already pin.
+/// wire's canonical message with the grant key the devices already pin - or, when an epoch
+/// subkey is configured, with that subkey after its certificate chains to the root at this
+/// epoch, the certificate riding beside the fact in the frame's `subkey` member. A fact that
+/// cannot be lawfully signed is not sent (`None`); the next bump or retry states it again.
 pub(super) fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<String> {
-    let mut control = ControlStateV1::new(workspace, epoch, (app.now)(), &"00".repeat(64)).ok()?;
-    let signature = app.grant_key.sign(control.canonical_message().as_bytes());
-    control.signature = crate::hex::encode(&signature.to_bytes());
+    let now_ms = (app.now)();
+    let mut control = ControlStateV1::new(workspace, epoch, now_ms, &"00".repeat(64)).ok()?;
+    let (signature, certificate) =
+        sign_control_fact(&control, &app.grant_key, app.subkey.as_ref(), now_ms)?;
+    control.signature = signature;
     serde_json::to_string(&ProtocolFrame {
         id: 0,
         mcp: None,
@@ -36,6 +81,7 @@ pub(super) fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) 
         revocations: None,
         entry_stream: None,
         entry_stream_up: None,
+        subkey: certificate,
     })
     .ok()
 }
@@ -144,6 +190,8 @@ pub(super) fn start_control_retry(app: &AppState) {
 
 #[cfg(test)]
 mod tests {
+    use ed25519_dalek::SigningKey;
+
     use super::*;
 
     /// The C4 members are the row's own top-level keys once flattened: present when known, and
@@ -173,6 +221,109 @@ mod tests {
             serde_json::to_value(unknown).expect("the view serializes"),
             serde_json::json!({ "control_pending": false }),
             "never said is an absence, never an invented epoch or moment"
+        );
+    }
+
+    const NOW: u64 = 1_700_000_000_000;
+
+    fn root_key() -> SigningKey {
+        SigningKey::from_bytes(&[0x51; 32])
+    }
+
+    fn sub_key() -> SigningKey {
+        SigningKey::from_bytes(&[0x52; 32])
+    }
+
+    fn fact(epoch: u64) -> ControlStateV1 {
+        ControlStateV1::new(&"ab".repeat(16), epoch, NOW, &"00".repeat(64))
+            .expect("a valid control fact")
+    }
+
+    fn configured(
+        certificate_epoch: u64,
+        certificate_root: &SigningKey,
+        issued_at_ms: u64,
+    ) -> crate::assertion::Subkey {
+        crate::assertion::Subkey {
+            key: sub_key(),
+            certificate: summrise_protocol::sign_subkey(
+                certificate_root,
+                certificate_epoch,
+                &sub_key().verifying_key(),
+                issued_at_ms,
+            ),
+            min_epoch: 0,
+        }
+    }
+
+    #[test]
+    fn a_root_only_control_fact_signs_with_the_root_and_carries_no_certificate() {
+        let root = root_key();
+        let (signature, certificate) =
+            sign_control_fact(&fact(3), &root, None, NOW).expect("the root path signs");
+        assert_eq!(
+            certificate, None,
+            "no subkey configured means no certificate"
+        );
+        assert_eq!(
+            signature,
+            crate::hex::encode(&root.sign(fact(3).canonical_message().as_bytes()).to_bytes()),
+            "the root-only fact is signed exactly as before"
+        );
+    }
+
+    #[test]
+    fn a_subkey_control_fact_signs_with_the_subkey_and_carries_its_certificate() {
+        let root = root_key();
+        let subkey = configured(3, &root, NOW);
+        let (signature, certificate) = sign_control_fact(&fact(3), &root, Some(&subkey), NOW)
+            .expect("the chained subkey signs");
+        assert_eq!(certificate, Some(subkey.certificate.clone()));
+        assert_eq!(
+            signature,
+            crate::hex::encode(
+                &sub_key()
+                    .sign(fact(3).canonical_message().as_bytes())
+                    .to_bytes()
+            ),
+            "the fact is signed by the epoch subkey, not the root"
+        );
+    }
+
+    #[test]
+    fn a_broken_subkey_certificate_refuses_the_control_fact_instead_of_the_root() {
+        let root = root_key();
+        let other_root = SigningKey::from_bytes(&[0x53; 32]);
+        let cases = [
+            (
+                "another root signed the certificate",
+                configured(3, &other_root, NOW),
+            ),
+            (
+                "the certificate names another epoch",
+                configured(2, &root, NOW),
+            ),
+            (
+                "the certificate is expired",
+                configured(
+                    3,
+                    &root,
+                    NOW.saturating_sub(summrise_protocol::MAX_SUBKEY_CERT_AGE_MS + 1),
+                ),
+            ),
+        ];
+        for (label, subkey) in cases {
+            assert!(
+                sign_control_fact(&fact(3), &root, Some(&subkey), NOW).is_none(),
+                "{label}: refused, never a silent root fallback"
+            );
+        }
+        // A certificate chaining to a different key than the configured signer is refused too.
+        let mut mismatched = configured(3, &root, NOW);
+        mismatched.key = SigningKey::from_bytes(&[0x54; 32]);
+        assert!(
+            sign_control_fact(&fact(3), &root, Some(&mismatched), NOW).is_none(),
+            "the configured key is not the one the certificate names"
         );
     }
 }
