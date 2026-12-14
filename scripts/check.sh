@@ -10,7 +10,8 @@
 # It is the *portable* half. The Windows lifecycle suite only runs on Windows, in CI's
 # `device-windows` job, and `--windows` proves that half compiles rather than that it passes.
 # NOT replayed here, so a green local run is not the whole `device` job: that job's multi-line
-# `run: |` blocks (the console-logic tests block, the real-sshd forward proof) are CI-only, and
+# `run: |` blocks (the console-logic tests block, the real-sshd forward proof, the entry-pair
+# mirror proof) are CI-only, and
 # the panel layout block is replayed only as a fixture-producing pre-step below (it is not an
 # enumerated step); so are the workflow's other jobs (`console-web`, `landing`, the provisional
 # `device-macos`, and `device-windows` beyond the `--windows` compile check). The two
