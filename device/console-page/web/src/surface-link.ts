@@ -37,7 +37,39 @@ export type Surface = {
    * the other legacy aliases (`surface_legacy` in device/console-logic).
    */
   anchor?: "updates";
+  /**
+   * The machine the workspace is showing, as the console remembers it: `?machine=<id>`. It rides
+   * the fragment beside the destination, so a shared or reloaded device link reproduces the same
+   * machine instead of the receiver's last selection. It is not part of the wasm grammar: this
+   * shell splits it off before the Rust parser sees the fragment (the same seam the `#activity?`
+   * range dispatch uses), and appends it after the grammar writes the surface.
+   */
+  machine?: string;
 };
+
+/** `?machine=` rides any surface fragment; this is the machine it names, decoded, or null. */
+export function machineFromHash(hash: string): string | null {
+  const at = hash.indexOf("?");
+  if (at < 0) return null;
+  const value = new URLSearchParams(hash.slice(at + 1)).get("machine");
+  return value ? value : null;
+}
+
+/**
+ * Split the shell-owned `machine` query off a fragment: the base is what the Rust grammar reads,
+ * the machine is what this shell restores. A fragment without it is returned untouched, so the
+ * grammar still refuses a query it does not understand.
+ */
+function splitMachine(hash: string): { base: string; machine: string | null } {
+  const at = hash.indexOf("?");
+  if (at < 0) return { base: hash, machine: null };
+  const params = new URLSearchParams(hash.slice(at + 1));
+  const machine = params.get("machine");
+  if (!machine) return { base: hash, machine: null };
+  params.delete("machine");
+  const rest = params.toString();
+  return { base: hash.slice(0, at) + (rest ? `?${rest}` : ""), machine };
+}
 
 /** The fragment for a surface: `#home`, `#activity[?from=&to=]`, `#device/<tab>[/<tool>]`. */
 export function surfaceHash(surface: Surface): string {
@@ -52,7 +84,10 @@ export function surfaceHash(surface: Surface): string {
       : null;
   const rangeQueryText =
     surface.page === "activity" && surface.range ? rangeQuery(surface.range) : null;
-  return surfaceHashDecision(surface, encodedTool, rangeQueryText);
+  const hash = surfaceHashDecision(surface, encodedTool, rangeQueryText);
+  // The machine is this shell's, not the grammar's: append it last, after the range query when
+  // Activity carries one, so the two never fight over the `?`.
+  return surface.machine ? `${hash}${hash.includes("?") ? "&" : "?"}machine=${apiEncodeComponent(surface.machine)}` : hash;
 }
 
 /**
@@ -76,9 +111,14 @@ export function parseSurfaceHash(
   hash: string,
   { machineSelected = false }: { machineSelected?: boolean } = {}
 ): Surface | null {
-  if (hash.startsWith("#activity?")) {
-    const range = parseRangeQuery(hash.slice("#activity?".length));
-    return range ? { page: "activity", range } : null;
-  }
-  return surfaceParseHashDecision(hash, machineSelected, DEVICE_TABS) as Surface | null;
+  const { base, machine } = splitMachine(hash);
+  const surface =
+    base.startsWith("#activity?")
+      ? (() => {
+          const range = parseRangeQuery(base.slice("#activity?".length));
+          return range ? { page: "activity" as const, range } : null;
+        })()
+      : (surfaceParseHashDecision(base, machineSelected, DEVICE_TABS) as Surface | null);
+  if (surface === null) return null;
+  return machine ? { ...surface, machine } : surface;
 }
