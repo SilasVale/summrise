@@ -80,10 +80,11 @@ use journal_read::journal_read_api;
 pub(crate) use loopback::LOOPBACK_ROUTES;
 use ops::{ops_frame, ops_frames_ws};
 use ops_api::ops_wire_json;
+use ops_stream::{device_console_page_enabled, ops_frames_enabled, ops_stream_enabled};
+#[cfg(test)]
 use ops_stream::{
-    device_console_page_enabled, ops_frames_enabled, ops_stream_enabled, OpsStreamMode,
+    device_console_page_enabled_for, ops_frames_enabled_for, ops_stream_from, OpsStreamMode,
 };
-use ops_stream::{device_console_page_enabled_for, ops_frames_enabled_for, ops_stream_from};
 use page_api::{authorize_page_api, page_api_binding, page_api_binding_body};
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
@@ -96,9 +97,11 @@ use panel_session::{panel_session_known, work_session_id, PANEL_TXN_ABORT_REASON
 pub use serve::serve;
 use status_wire::{
     error_response, sentence_response, unauthorized, AuthorizeRequest, DecisionDto, DegradedHealth,
-    ErrorBody, Health, HelperRegistration, Status,
+    Health, HelperRegistration, Status,
 };
-use token_file::{bearer_token, constant_time_eq, decode_hex_32, load_token, parse_token_file};
+#[cfg(test)]
+use token_file::parse_token_file;
+use token_file::{bearer_token, constant_time_eq, decode_hex_32, load_token};
 use txn_facts::txn_facts;
 pub(crate) mod router;
 
@@ -6432,6 +6435,136 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "a replayed proof is refused");
+    }
+
+    /// C3 shared operator identity: the one operator holder's principal is admitted at
+    /// either device's panel door (each boot verifies offline against the same pinned
+    /// workspace, bound to its own `panel:<device>` target), a credential minted for one
+    /// device is refused at the other, and neither the gate nor a refusal writes an
+    /// audit row — the handler's rows, when it writes any, are the only ones.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_principal_minted_for_one_device_opens_only_that_devices_panel() {
+        use crate::principal::RequestBinding;
+        use summrise_protocol::Role;
+
+        let _guard = crate::node::EPOCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
+            &"07".repeat(16),
+            1,
+        ));
+
+        fn app_for(name: &str, device: &str) -> (Fixture, Router) {
+            let fixture = fixture(name, None);
+            fixture.store.save(&fixture.store.initial()).expect("state");
+            let app = fixture.app_with_console_auth(crate::ops_console::ConsoleAuth {
+                device_id: Some(device.to_string()),
+                key: Some(ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
+                c1_verify: true,
+                ..crate::ops_console::ConsoleAuth::default()
+            });
+            (fixture, app)
+        }
+
+        fn credential_for(device: &str, binding: &crate::principal::RequestBinding<'_>) -> String {
+            let target = format!("panel:{device}");
+            let now = now_ms().max(0) as u64;
+            serde_json::to_string(&crate::remote::tests::signed_principal_with_epoch_bound_to(
+                &target,
+                Role::Admin,
+                None,
+                now,
+                1,
+                now + 60_000,
+                binding,
+            ))
+            .expect("a credential value")
+        }
+
+        let device_a = "aa".repeat(32);
+        let device_b = "bb".repeat(32);
+        let (fixture_a, app_a) = app_for("panel-principal-xdevice-a", &device_a);
+        let (fixture_b, app_b) = app_for("panel-principal-xdevice-b", &device_b);
+        let binding = RequestBinding::PageApi {
+            method: "GET",
+            path: "/api/panel/workspace",
+            body: None,
+        };
+        fn audit_len(fixture: &Fixture) -> usize {
+            fs::read_to_string(fixture.config.data.join("events.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        }
+        let audit_a = audit_len(&fixture_a);
+        let audit_b = audit_len(&fixture_b);
+
+        // The same operator holder, switched to device B: B's own door admits it.
+        let credential_b = credential_for(&device_b, &binding);
+        let (status, value) = send(
+            app_b.clone(),
+            principal_panel_request(
+                "GET",
+                "/api/panel/workspace",
+                Some(&credential_b),
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+
+        // That credential names B's panel door, so A's door refuses it.
+        let (status, _) = send(
+            app_a.clone(),
+            principal_panel_request(
+                "GET",
+                "/api/panel/workspace",
+                Some(&credential_b),
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "audience is per-device");
+
+        // Minted for A, it opens A — the shared identity carries across devices because
+        // both doors verify the same holder against the same pinned workspace.
+        let credential_a = credential_for(&device_a, &binding);
+        let (status, value) = send(
+            app_a.clone(),
+            principal_panel_request(
+                "GET",
+                "/api/panel/workspace",
+                Some(&credential_a),
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+
+        // No credential and no panel token: refused at this door too.
+        let (status, _) = send(
+            app_b,
+            principal_panel_request("GET", "/api/panel/workspace", None, None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "no credential, no admission");
+
+        // One admission per call, no gate row: neither boot's audit grew.
+        assert_eq!(
+            audit_len(&fixture_a),
+            audit_a,
+            "the gate writes no audit row"
+        );
+        assert_eq!(
+            audit_len(&fixture_b),
+            audit_b,
+            "the gate writes no audit row"
+        );
     }
 
     #[allow(clippy::await_holding_lock)]

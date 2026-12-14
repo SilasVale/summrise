@@ -8,7 +8,6 @@ use super::*;
 
 /// Reserve the resolved panel participant before audit awaits. A required operation either has a
 /// real transaction or a typed refusal; only Bootstrap create may carry no transaction.
-
 pub(crate) async fn panel_call_end(
     app: &AppState,
     mut call: PanelCall<'_>,

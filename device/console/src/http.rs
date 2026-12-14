@@ -44,6 +44,8 @@ use crate::channels::{
 use crate::codes::{
     ConsumeError, EnrollmentCodes, EnrollmentStatus, IssueError, ENROLLMENT_TTL_MS,
 };
+#[cfg(test)]
+use crate::config::AccessConfig;
 use crate::config::{
     load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
 };
@@ -195,6 +197,11 @@ pub use state::Console;
 pub(crate) use state::{compressible, AppState, Inner};
 pub(crate) use wire::*;
 
+/// The fixture the workspace tests share: one source for the integration test and the unit tests
+/// in `http/workspace.rs`.
+#[cfg(test)]
+mod workspace_test_support;
+
 use txn::{
     add_refusal_next_hint, attach_one_shot_ids, copy_transaction_answer, device_txn,
     exchange_tagged, finish_closed_session, forget_console_txn, request_arguments_mut, tag_request,
@@ -249,9 +256,6 @@ const BUSY_RETRY_AFTER_MS: u64 = 250;
 /// It is a value rather than a direct `SystemTime::now` call so a test can advance it: an expiry that
 /// takes a day to observe is an expiry nobody tests.
 type Now = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-#[cfg(test)]
-mod tests;
 
 /// The console-router half of the ops acceptance: the route table is real, dispatch reaches the
 /// declared handler, and the capability layer leaves legacy paths alone.

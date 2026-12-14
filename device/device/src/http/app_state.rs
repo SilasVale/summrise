@@ -115,9 +115,10 @@ impl AppState {
     /// `verify_with_key_for_request`), against the `panel:<device id>` target, this device's
     /// pinned workspace and the process's shared replay log - so a proof admitted at the panel
     /// cannot be replayed at the MCP door or vice versa. Only a principal admission counts: the
-    /// legacy frames-only console grant is not a panel credential. Flag off
-    /// (`SUMMRISE_C1_VERIFY` unset) admits nothing here, exactly as at the other doors. No audit
-    /// field changes: this check writes no row and the handlers audit as before.
+    /// legacy frames-only console grant is not a panel credential. Verification off
+    /// (only an explicit `SUMMRISE_C1_VERIFY=0`) admits nothing here, exactly as at the
+    /// other doors. No audit field changes: this check writes no row and the handlers
+    /// audit as before.
     pub(super) fn panel_principal_admitted(
         &self,
         headers: &HeaderMap,

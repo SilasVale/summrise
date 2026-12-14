@@ -109,7 +109,6 @@ mod test_support {
     }
 
     /// The panel names the workspace by its literal label; no response may carry a host path.
-
     pub(crate) fn assert_no_host_path(body: &str, root: &Path) {
         let root_text = root.to_str().expect("the fixture root is UTF-8");
         assert!(
