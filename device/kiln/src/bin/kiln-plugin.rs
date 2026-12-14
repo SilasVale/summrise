@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[path = "../mcp.rs"]
 mod mcp;
-#[path = "../plugin.rs"]
+#[path = "../plugin/mod.rs"]
 mod plugin;
 
 use mcp::handle_request;
