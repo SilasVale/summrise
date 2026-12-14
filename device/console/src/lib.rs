@@ -9,7 +9,7 @@
 //! plus two append-only SQLite records (`audit.db` for authenticated actions and `denials.db` for
 //! failed authentication); a legacy `audit.jsonl`/`denials.jsonl` is imported once on first open.
 //!
-//! It also serves one embedded page at `/` (the React page in `device/console/web`, built by Vite
+//! It also serves one embedded page at `/` (the React page in `device/console-page/web`, built by Vite
 //! into `dist/index.html` and embedded at compile time): the operator's face on the same routes. The
 //! page holds no secret and keeps the session it is given in memory.
 //!

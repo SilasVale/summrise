@@ -91,15 +91,6 @@ esac
 : "${SUMMRISE_CONSOLE_GRANT_KEY:?SUMMRISE_CONSOLE_GRANT_KEY is not set}"
 export SUMMRISE_LAUNCHER_PUBKEY SUMMRISE_RELEASE_PUBKEY SUMMRISE_CONSOLE_GRANT_KEY
 
-# NSIS includes the Electron desktop only when DESKTOP_SOURCE names its unpacked payload.
-# Runtime-only publishes remain possible, but must not silently claim to carry desktop changes.
-if [[ -z "${SUMMRISE_DESKTOP_SOURCE:-}" ]]; then
-    echo "publish-canary: SUMMRISE_DESKTOP_SOURCE is unset; this publish will not include the Electron desktop payload" >&2
-elif [[ ! -f "$SUMMRISE_DESKTOP_SOURCE/SummriseDesktop.exe" ]]; then
-    echo "publish-canary: SUMMRISE_DESKTOP_SOURCE has no SummriseDesktop.exe: $SUMMRISE_DESKTOP_SOURCE" >&2
-    exit 2
-fi
-
 # **AUTHENTICODE IS OPTIONAL BY ENVIRONMENT, NOT BY SILENCE.** A certificate cannot live in this
 # repository, but the publish path should be ready when one exists: with SUMMRISE_SIGN_PFX set, every
 # user-facing PE is signed before the installer packages it, and the setup is signed afterwards. With
@@ -261,15 +252,19 @@ if [ -n "$makensis" ]; then
     if [ -n "${SUMMRISE_BROWSER_SOURCE:-}" ]; then
         browser_args=(-DBROWSER_SOURCE="$SUMMRISE_BROWSER_SOURCE")
     fi
-    desktop_args=()
-    if [ -n "${SUMMRISE_DESKTOP_SOURCE:-}" ]; then
-        desktop_args=(-DDESKTOP_SOURCE="$SUMMRISE_DESKTOP_SOURCE")
+    # The WebView2 Evergreen bootstrapper is bundled into the setup so a machine without the
+    # runtime gets one at install time. SUMMRISE_WEBVIEW2_SOURCE may name a local copy; else
+    # the official fwlink is fetched into the publish dir (Microsoft's always-latest payload,
+    # so no digest is pinned here -- the installer CI logs the sha256 of the bytes it ships).
+    webview2_source="${SUMMRISE_WEBVIEW2_SOURCE:-}"
+    if [ -z "$webview2_source" ]; then
+        webview2_source="$out/webview2/MicrosoftEdgeWebview2Setup.exe"
+        mkdir -p "$(dirname "$webview2_source")"
+        curl -fsSL --retry 3 -o "$webview2_source" "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
     fi
-    # Both arrays reach NSIS. `desktop_args` used to be built and dropped here, so
-    # SUMMRISE_DESKTOP_SOURCE never reached the installer and the setup silently packaged the Rust
-    # shell instead of the Electron payload.
+    webview2_args=(-DWEBVIEW2_SOURCE="$webview2_source")
     (cd installer && "$makensis" -DVERSION="$version" -DPORT="$port" \
-        -DCHANNEL="$channel" -DSOURCE="$source_dir" "${browser_args[@]}" "${desktop_args[@]}" summrise.nsi)
+        -DCHANNEL="$channel" -DSOURCE="$source_dir" "${browser_args[@]}" "${webview2_args[@]}" summrise.nsi)
     # The copy is what makes the installer exist; under `set -e` a failed copy exits, so the path is
     # set only after NSIS wrote the file and it reached $out.
     cp "installer/SummriseSetup-$version-$channel.exe" "$out/"

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 ///
 /// `/` and `/app` both serve it. The build is committed and gated, so a stale page cannot compile
 /// and ship.
-const REACT_PAGE: &str = include_str!("../../console/web/dist/index.html");
+const REACT_PAGE: &str = include_str!("../web/dist/index.html");
 
 /// **THE PAGE KNOWS WHICH BUILD IT IS (the hundred-and-ninety-ninth list).** A tab left open across a deploy kept calling the routes of
 /// an older page — measured: `monitor.add`, `memory.list` and `monitor.status` refusals in the audit, all `caller: console`, all from a

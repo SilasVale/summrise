@@ -198,7 +198,6 @@ device/
   winsys/            the Windows calls safe crates cannot make
   activity-contract/ versioned activity schemas and fixtures (data, not a crate)
   run-limits/        the run-limit contract data
-  desktop-electron/  the legacy Electron local surface (tray, window, menu, browser host)
   installer/         the Windows installer (NSIS)
 examples/
   plugins/hello/     the reference plugin: an MCP server in one PowerShell file
@@ -369,7 +368,7 @@ The screenshot harness serves the built file from loopback, answers the JSON rou
 and captures the destinations and the Device workspace in light and dark:
 
 ```bash
-cd device/console/web
+cd device/console-page/web
 node scripts/screenshot.mjs r13
 ```
 
@@ -426,7 +425,7 @@ contract, not a deployed enablement.
 - [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) — the versioned wire shapes the console, the device and the plugin host share, one section per shape with its field table, compatibility rule, canonical message and error taxonomy.
 - `docs/RELEASE.md` — how a release is published, deployed and verified against the world.
 - `docs/superpowers/specs/` — the designs and decisions, including the ones that were reversed.
-- `device/console/web/` — the React page and its screenshot harness; the built `dist/index.html` is
+- `device/console-page/web/` — the React page and its screenshot harness; the built `dist/index.html` is
   committed and embedded in the console binary.
 - `device/device/src/panel.rs` — the device's own panel, rendered in Rust from the same design tokens.
 - `docs/OPERATIONS.md` — build, test, install, update and onboarding commands.

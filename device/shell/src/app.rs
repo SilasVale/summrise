@@ -42,16 +42,14 @@ use session::{current_session_id, first_run_pending, mark_first_run, profile_dir
 use tray::{build_tray, describe, open_url, tray_icon, wake_event, window_icon};
 use window::*;
 
-/// Where the device's own panel lives: what works when the console does not. This is the product's
-/// panel (0.3.49 lists the live terminal sessions), never the legacy panel.
-///
-/// Resolved at boot from the device's own port file: the port is a deployment choice, and a tray
-/// that dials a constant reports "not running" for a device that is serving.
-fn panel() -> &'static str {
-    crate::port::panel_url()
+/// Where the device-local React page lives: what works when the console does not. Resolved at
+/// boot from the device's own port file: the port is a deployment choice, and a tray that dials
+/// a constant reports "not running" for a device that is serving.
+fn local_react() -> &'static str {
+    crate::port::local_react_url()
 }
 /// Which page a window opens: the console if [`console::configured`] names one that answers,
-/// otherwise [`panel`]. Resolved per window, because a console that was down at boot can be up at
+/// otherwise [`local_react`]. Resolved per window, because a console that was down at boot can be up at
 /// the next click and the fallback is not a permanent downgrade.
 fn window_target() -> String {
     console::window_url()
@@ -220,13 +218,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             Event::NewEvents(StartCause::Init) => {
                 if first_run {
                     // The tray lives in the overflow by Windows' choice, so an install can look like
-                    // nothing happened. Open the local panel once per user: it is the device's own
+                    // nothing happened. Open the local page once per user: it is the device's own
                     // page, it needs no credential, and it is the shortest proof the product is
                     // running. The marker is written whatever the browser did, so a machine with no
                     // default browser does not try again at every logon.
-                    open_url(panel());
+                    open_url(local_react());
                     mark_first_run();
-                    crate::note("first run: opened the local panel");
+                    crate::note("first run: opened the local page");
                 }
             }
             Event::UserEvent(Wake::Health(state)) => {
@@ -242,7 +240,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 button: tray_icon::MouseButton::Left,
                 button_state: tray_icon::MouseButtonState::Up,
                 ..
-            })) => open_url(panel()),
+            })) => open_url(local_react()),
             Event::UserEvent(Wake::Tray(_)) => {}
             Event::UserEvent(Wake::Repaint) => {
                 // A second launch asked for the icon to be added again: Windows re-creates the
@@ -271,8 +269,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Some(row) => perform(row.action, target, &mut ui, &mut profile, &mut zoom),
                     None => match id {
                         OPEN_CONSOLE => open_console(target, &mut ui, &mut profile, zoom, None),
-                        OPEN_PANEL => open_url(panel()),
-                        UPDATE_STATUS => open_url(&format!("{}#updates", panel())),
+                        OPEN_PANEL => open_url(local_react()),
+                        UPDATE_STATUS => open_url(&format!("{}#updates", local_react())),
                         COPY_PANEL => copy_panel_address(),
                         COPY_DIAGNOSTICS => copy_diagnostics(),
                         ABOUT => show_about(),
@@ -312,9 +310,9 @@ mod tests {
         );
         assert!(!console.contains("console.saisi.online"), "{console}");
         assert!(
-            panel().ends_with(&format!(":{}/panel", crate::port::device_port())),
-            "the device's own panel follows its port and names /panel: {}",
-            panel()
+            local_react().ends_with(&format!(":{}/", crate::port::device_port())),
+            "the device-local React page follows its port and names the root: {}",
+            local_react()
         );
     }
 

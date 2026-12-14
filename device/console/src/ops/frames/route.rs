@@ -116,14 +116,7 @@ pub(crate) async fn handle(
     };
     // The upstream and its credential are startup facts. A request that names either is refused
     // before a viewer socket opens: a viewer must never appear live on a feed it chose.
-    let signing = GrantSigning {
-        key: Arc::new(app.grant_key.clone()),
-        now: app.now.clone(),
-        epoch: {
-            let app = app.clone();
-            Arc::new(move || app.workspace().grant_epoch)
-        },
-    };
+    let signing = GrantSigning::from_app(&app);
     if let Err(error) = feed_for(app.ops_frames.settings(), &params, &headers, &signing) {
         return feed_refusal(error);
     }

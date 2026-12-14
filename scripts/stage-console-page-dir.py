@@ -18,7 +18,7 @@ G4 record:     a planned-deploy marker is written on the mirror, and the host-si
 
 Usage (normally called by scripts/stage-console-deploy.bash):
 
-    scripts/stage-console-page-dir.py --exe <staged.exe> --page-dir device/console/web/dist \
+    scripts/stage-console-page-dir.py --exe <staged.exe> --page-dir device/console-page/web/dist \
         --out /tmp/canary-mirror --version 2.0.49 --cmd /tmp/canary-mirror/deploy-console-2.0.49.cmd \
         --base-url http://100.85.163.159:18100 --console-origin http://127.0.0.1:7736
 
@@ -207,7 +207,7 @@ def main() -> int:
         die(f"the page directory has no index.html: {page_dir}")
     icon = page_dir / "icon.png"
     if not icon.is_file():
-        icon = Path(args.icon) if args.icon else Path(__file__).resolve().parent.parent / "device/console/assets/icon.png"
+        icon = Path(args.icon) if args.icon else Path(__file__).resolve().parent.parent / "device/console-page/assets/icon.png"
         if not icon.is_file():
             die(f"no icon.png in {page_dir} and no --icon file: {icon}")
 

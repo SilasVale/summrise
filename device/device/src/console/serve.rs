@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::follow::{lock_streams, spawn_events, spawn_follow, MAX_SUBSCRIPTIONS};
-use super::frames::{busy_answer, handle_control, status_frame};
+use super::frames::{busy_answer, control_subkey_floor, handle_control, status_frame};
 use super::ConsoleEndpoint;
 use crate::mcp::{Arrival, Caller, DeviceServer};
 use crate::remote::{self, RemoteFrame};
@@ -216,7 +216,7 @@ fn route_incoming(
     // admission, and a spawned task would race that call.
     if let Some(frame) = parsed.as_ref() {
         if frame.control.is_some() || frame.revocations.is_some() {
-            handle_control(frame, key, server.revocations());
+            handle_control(frame, key, control_subkey_floor(), server.revocations());
             return;
         }
     }
@@ -446,7 +446,7 @@ async fn handle_frame(
     };
 
     // Control frames are handled before admission: they carry no call and write no row.
-    if handle_control(&frame, key, server.revocations()) {
+    if handle_control(&frame, key, control_subkey_floor(), server.revocations()) {
         return None;
     }
 

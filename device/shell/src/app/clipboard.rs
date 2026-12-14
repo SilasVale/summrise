@@ -5,11 +5,11 @@
 
 use super::*;
 
-/// Put the local panel's address on the clipboard. It is the one address an operator can paste into
+/// Put the local page's address on the clipboard. It is the one address an operator can paste into
 /// a browser on this machine without knowing the port or the install layout.
 #[cfg(windows)]
 pub(super) fn copy_panel_address() {
-    copy_text(panel(), "local panel address");
+    copy_text(local_react(), "local page address");
 }
 
 #[cfg(not(windows))]
@@ -30,9 +30,9 @@ pub(super) fn copy_diagnostics() {
         })
         .unwrap_or_else(|| "(no LOCALAPPDATA)".to_owned());
     let text = format!(
-        "Summrise shell {VERSION}\nHealth: {state:?}\nConsole: {}\nLocal panel: {}\nShell log: {log}\n",
+        "Summrise shell {VERSION}\nHealth: {state:?}\nConsole: {}\nLocal page: {}\nShell log: {log}\n",
         console_label(),
-        panel()
+        local_react()
     );
     copy_text(&text, "diagnostics");
 }

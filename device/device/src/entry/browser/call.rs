@@ -16,6 +16,7 @@ use serde_json::Value;
 use super::door::BrowserEntry;
 use super::route::{RouteRefusal, RouteRequest};
 use super::{call_id, check_route, principal, refuse, requested_service};
+use summrise_protocol::{PrincipalCredential, SubkeyCertificate};
 
 /// One browser call: verify the assertion offline, ask the router, dial, relay.
 ///
@@ -33,13 +34,29 @@ pub(crate) async fn call(
         Ok(parsed) => parsed,
         Err((code, status)) => return refuse(status, code),
     };
-    let Some(pin) = entry.pin.clone().or_else(crate::node::current_pin) else {
-        // Not enrolled yet: the same typed answer as a router that cannot be asked.
-        return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
-    };
     let mcp: Value = match serde_json::from_slice(&body) {
         Ok(mcp) => mcp,
         Err(_) => return refuse(StatusCode::BAD_REQUEST, "malformed"),
+    };
+    relay(&entry, credential, certificate, mcp, None).await
+}
+
+/// Relay one parsed call to the device the signed route names.
+///
+/// Shared by the browser door (`/entry/mcp`, which lets the service name choose the device) and
+/// the target MCP rows (`/mcp`, `/mcp/:id`, which name the device themselves): `expected_device`
+/// is one additional fact check, never a second authorization. The target's one admission pass
+/// remains the only decision.
+pub(crate) async fn relay(
+    entry: &BrowserEntry,
+    credential: PrincipalCredential,
+    certificate: Option<SubkeyCertificate>,
+    mcp: Value,
+    expected_device: Option<&str>,
+) -> Response {
+    let Some(pin) = entry.pin.clone().or_else(crate::node::current_pin) else {
+        // Not enrolled yet: the same typed answer as a router that cannot be asked.
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     };
     let Some(call) = call_id(&mcp) else {
         return refuse(StatusCode::BAD_REQUEST, "malformed");
@@ -90,6 +107,13 @@ pub(crate) async fn call(
         entry.directory.insert(registration);
     }
     let target = grant.target.clone();
+    if let Some(device) = expected_device {
+        if target != device {
+            // The signed route names another device than the caller asked for. The answer is the
+            // same bare `unknown` an unresolved name gets: no device id travels back.
+            return refuse(StatusCode::FORBIDDEN, "unknown");
+        }
+    }
     let door = format!("mcp:{target}");
     let request = crate::principal::RequestBinding::Mcp(&mcp);
     // The assertion's signature is checked with the root, or with the epoch subkey the

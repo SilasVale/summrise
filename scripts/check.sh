@@ -10,7 +10,8 @@
 # It is the *portable* half. The Windows lifecycle suite only runs on Windows, in CI's
 # `device-windows` job, and `--windows` proves that half compiles rather than that it passes.
 # NOT replayed here, so a green local run is not the whole `device` job: that job's multi-line
-# `run: |` blocks (the console-logic tests block, the real-sshd forward proof) are CI-only, and
+# `run: |` blocks (the console-logic tests block, the real-sshd forward proof, the entry-pair
+# mirror proof) are CI-only, and
 # the panel layout block is replayed only as a fixture-producing pre-step below (it is not an
 # enumerated step); so are the workflow's other jobs (`console-web`, `landing`, the provisional
 # `device-macos`, and `device-windows` beyond the `--windows` compile check). The two
@@ -231,24 +232,6 @@ for step_line in "${step_lines[@]}"; do
     # how GitHub's runner would hand it to the shell. It runs in a subshell with only this step's
     # env exported, so one step's env never leaks into the next.
     ( export "${step_env[@]}"; eval "$command" )
-done
-
-# THE POLICY WASM FRESHNESS GATES, DELIBERATELY LOCAL-ONLY. The two Electron policy crates ship
-# committed wasm artifacts, and nothing else in this repository can see a stale one: the shell's
-# Node suite loads the committed bytes (so it passes on a stale artifact), and `cargo test` tests
-# the source. They are NOT ci.yml steps because the runner has no wasm-pack and no wasm32 target,
-# so CI could only ever print n/a; this script runs on the Linux host that has them. Exit 2 is the
-# gates' "cannot judge on this host" (the convention the gates' headers record) and is reported,
-# not failed; a real drift is exit 1 and stops the script.
-for gate in ./scripts/test/shell-policy-wasm-freshness.bash ./scripts/test/url-policy-wasm-freshness.bash; do
-    echo "== $gate"
-    rc=0
-    "$gate" || rc=$?
-    if ((rc == 2)); then
-        echo "   n/a (exit 2): this host cannot rebuild the wasm policy"
-    elif ((rc != 0)); then
-        exit "$rc"
-    fi
 done
 
 if ((windows)); then

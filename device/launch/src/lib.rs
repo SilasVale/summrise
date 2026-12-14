@@ -1493,21 +1493,39 @@ pub fn session_can_start_shell(state: u32) -> bool {
     matches!(state, 0 | 1 | 4)
 }
 
-/// Which local surface `--start-shell` runs: the installed desktop app when its payload is present,
-/// otherwise the Rust shell. One shell per session — the caller starts exactly this path, so the two
-/// surfaces can never both add a tray icon. The order is the product decision: the Electron app is
-/// the local surface the operator uses when it is installed; the Rust shell stays the fallback for
-/// installers that do not carry it.
+/// Which local surface `--start-shell` runs: the Rust shell, unconditionally. The Electron
+/// payload is no longer shipped or installed, and a stale Electron payload from an older
+/// install is deliberately ignored rather than resurrected — one shell per session, and
+/// the surface that starts is the one this release carries. The helper start that follows it
+/// anchors to this shell process in the session (see the shell crate's helper role), so the
+/// creator here is only ever the launcher.
 pub fn shell_executable(install: &Path) -> Option<PathBuf> {
-    let desktop = install.join("desktop").join("SummriseDesktop.exe");
-    if desktop.is_file() {
-        return Some(desktop);
-    }
     let shell = install.join("summrise-shell.exe");
     if shell.is_file() {
         return Some(shell);
     }
     None
+}
+
+/// Where the per-user helper lives: the install root, beside `summrise-shell.exe` (the NSIS
+/// payload's layout, and the same `../summrise-helper.exe` the Electron host resolved from its
+/// own `desktop\` directory). The helper is the native child the device's screen and visible-
+/// browser capabilities register through; `--start-shell` starts it in the user's session so the
+/// capability does not depend on the Electron shell having been the surface that launched it.
+pub fn helper_executable(install: &Path) -> Option<PathBuf> {
+    let helper = install.join("summrise-helper.exe");
+    if helper.is_file() {
+        return Some(helper);
+    }
+    None
+}
+
+/// Whether `--start-shell` should start the helper in one session: only when the payload carries
+/// it and no helper is already running there. Re-running install-time start-shell (or a second
+/// sign-in path racing the first) must not stack helpers; the helper's own named lease refuses a
+/// second live owner, but the launcher does not spend a spawn to learn that.
+pub fn helper_should_start(installed: bool, already_running: bool) -> bool {
+    installed && !already_running
 }
 
 #[cfg(test)]
@@ -1547,19 +1565,24 @@ mod shell_executable_tests {
     }
 
     #[test]
-    fn the_installed_desktop_app_wins() {
+    fn the_rust_shell_wins_over_a_stale_desktop_payload() {
         let dir = scratch("desktop");
         touch(&dir.join("desktop").join("SummriseDesktop.exe"));
         touch(&dir.join("summrise-shell.exe"));
-        assert_eq!(
-            shell_executable(&dir),
-            Some(dir.join("desktop").join("SummriseDesktop.exe"))
-        );
+        assert_eq!(shell_executable(&dir), Some(dir.join("summrise-shell.exe")));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_rust_shell_is_the_fallback() {
+    fn a_stale_desktop_payload_alone_is_no_shell() {
+        let dir = scratch("stale-desktop");
+        touch(&dir.join("desktop").join("SummriseDesktop.exe"));
+        assert_eq!(shell_executable(&dir), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rust_shell_is_the_surface() {
         let dir = scratch("shell");
         touch(&dir.join("summrise-shell.exe"));
         assert_eq!(shell_executable(&dir), Some(dir.join("summrise-shell.exe")));
@@ -1571,5 +1594,40 @@ mod shell_executable_tests {
         let dir = scratch("empty");
         assert_eq!(shell_executable(&dir), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod helper_executable_tests {
+    use super::{helper_executable, helper_should_start};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("summrise-launch-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_helper_is_resolved_at_the_install_root() {
+        let dir = scratch("helper");
+        assert_eq!(helper_executable(&dir), None);
+        fs::write(dir.join("summrise-helper.exe"), b"x").unwrap();
+        assert_eq!(
+            helper_executable(&dir),
+            Some(dir.join("summrise-helper.exe"))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_helper_starts_only_when_installed_and_not_already_running() {
+        assert!(helper_should_start(true, false));
+        assert!(!helper_should_start(true, true));
+        assert!(!helper_should_start(false, false));
+        assert!(!helper_should_start(false, true));
     }
 }

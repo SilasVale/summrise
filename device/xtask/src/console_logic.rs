@@ -1,7 +1,7 @@
 //! Port of `scripts/check-console-logic.mjs` (Slice 1 spec §2): the committed wasm
 //! artifact must be the artifact its Rust sources describe — the source stamp
-//! re-derives, the glue is the patched branch, and the inlined base64 decodes back
-//! to the committed bytes.
+//! (Cargo.toml plus every `src/**/*.rs`, sorted) re-derives, the glue is the
+//! patched branch, and the inlined base64 decodes back to the committed bytes.
 //!
 //! Parity is byte-exact (streams split: verdicts to stderr, success to stdout)
 //! except the OUTPUT-DEVIATION register D1–D4 (spec §2.5): unreadable inputs get a
@@ -19,15 +19,17 @@ use std::path::Path;
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
-/// Root-relative literals for the six inputs (spec §2.1). Error messages use these
-/// fixed strings, never the absolute root, so output is identical on the real tree
-/// and on a `--root` copy.
+/// Root-relative literals for the inputs (spec §2.1, extended to every
+/// `src/**/*.rs` under the crate). Error messages use these fixed strings,
+/// never the absolute root, so output is identical on the real tree and on a
+/// `--root` copy.
 const REL_CARGO_TOML: &str = "device/console-logic/Cargo.toml";
-const REL_LIB_RS: &str = "device/console-logic/src/lib.rs";
+const REL_LOGIC_DIR: &str = "device/console-logic";
+const REL_SRC_DIR: &str = "device/console-logic/src";
 const REL_STAMP: &str = "device/console-logic/LOGIC_SOURCE.sha256";
-const REL_GLUE: &str = "device/console/web/src/wasm/console_logic.js";
-const REL_WASM: &str = "device/console/web/src/wasm/console_logic_bg.wasm";
-const REL_TS: &str = "device/console/web/src/wasm/console_logic_bg.ts";
+const REL_GLUE: &str = "device/console-page/web/src/wasm/console_logic.js";
+const REL_WASM: &str = "device/console-page/web/src/wasm/console_logic_bg.wasm";
+const REL_TS: &str = "device/console-page/web/src/wasm/console_logic_bg.ts";
 
 const MSG_STALE: &str =
     "the crate sources changed after the last build (LOGIC_SOURCE.sha256 is stale)";
@@ -39,7 +41,7 @@ const MSG_NO_BASE64: &str = "console_logic_bg.ts has no base64 constant";
 const MSG_UNDECODABLE: &str = "the inlined base64 in console_logic_bg.ts is not decodable";
 
 const FIX_LINE: &str =
-    "  fix: ./device/console-logic/build.sh && git add device/console-logic device/console/web/src/wasm";
+    "  fix: ./device/console-logic/build.sh && git add device/console-logic device/console-page/web/src/wasm";
 
 pub fn run(root: &Path, args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     // argv-ignored quirk (spec §2.6): any trailing tokens run the check unchanged.
@@ -52,16 +54,21 @@ pub fn run(root: &Path, args: &[String], stdout: &mut dyn Write, stderr: &mut dy
 }
 
 fn run_inner(root: &Path, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
-    // Stamp first (mjs:26-35): both source inputs, then the expected stamp.
-    // Read order is normative (spec §2.1): with two files missing, the earlier
-    // read's error surfaces, and the stale verdict fires before any glue read.
+    // Stamp first (mjs:26-35, extended): Cargo.toml, then every `src/**/*.rs`
+    // in sorted order, then the expected stamp. Read order is normative
+    // (spec §2.1): with two files missing, the earlier read's error surfaces,
+    // and the stale verdict fires before any glue read.
     let Some(cargo_toml) = read_input(root, REL_CARGO_TOML, stderr) else {
         return 1;
     };
-    let Some(lib_rs) = read_input(root, REL_LIB_RS, stderr) else {
+    let Some(src_files) = read_src_files(root, stderr) else {
         return 1;
     };
-    let computed = source_stamp(&cargo_toml, &lib_rs);
+    let src_refs: Vec<(&str, &[u8])> = src_files
+        .iter()
+        .map(|(rel, bytes)| (rel.as_str(), bytes.as_slice()))
+        .collect();
+    let computed = source_stamp(&cargo_toml, &src_refs);
     let Some(stamp_bytes) = read_input(root, REL_STAMP, stderr) else {
         return 1;
     };
@@ -134,15 +141,86 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-/// The double hash (mjs:26-33): sha256 of the two `sha256sum`-format lines
-/// (`<hex>  <name>\n` each — two spaces, trailing newline from the `""` join element).
-fn source_stamp(cargo_toml: &[u8], lib_rs: &[u8]) -> String {
-    let lines = format!(
-        "{}  Cargo.toml\n{}  src/lib.rs\n",
-        sha256_hex(cargo_toml),
-        sha256_hex(lib_rs)
-    );
+/// The double hash (mjs:26-33, extended): sha256 of the `sha256sum`-format
+/// lines (`<hex>  <name>\n` each — two spaces, trailing newline from the `""`
+/// join element). The first line is Cargo.toml; the rest are the crate's
+/// `src/**/*.rs` files in the sorted order `read_src_files` produced, named
+/// by their `src/...` relative path exactly as `build.sh` passes them to
+/// `sha256sum`. A tree with only `src/lib.rs` therefore hashes exactly as
+/// the original two-file stamp did.
+fn source_stamp(cargo_toml: &[u8], src_files: &[(&str, &[u8])]) -> String {
+    let mut lines = format!("{}  Cargo.toml\n", sha256_hex(cargo_toml));
+    for (rel, bytes) in src_files {
+        lines.push_str(&format!("{}  {rel}\n", sha256_hex(bytes)));
+    }
     sha256_hex(lines.as_bytes())
+}
+
+/// Every `src/**/*.rs` under the crate as (`src/...` relative path, bytes)
+/// pairs, sorted by that relative path in byte order — the same order
+/// `build.sh` feeds `find src -type f -name '*.rs'` through `LC_ALL=C sort`,
+/// so the two sides cannot disagree on order. Symlinks are not followed
+/// (`DirEntry::file_type` does not follow links, like `find` without `-L`).
+/// A directory that cannot be read surfaces as the D1 one-liner naming the
+/// root-relative directory, like a missing file does.
+fn read_src_files(root: &Path, stderr: &mut dyn Write) -> Option<Vec<(String, Vec<u8>)>> {
+    let mut rel_paths = Vec::new();
+    collect_rs_files(&root.join(REL_SRC_DIR), "src", stderr, &mut rel_paths)?;
+    rel_paths.sort();
+    let mut files = Vec::with_capacity(rel_paths.len());
+    for rel in rel_paths {
+        let bytes = read_input(root, &format!("{REL_LOGIC_DIR}/{rel}"), stderr)?;
+        files.push((rel, bytes));
+    }
+    Some(files)
+}
+
+fn collect_rs_files(
+    dir: &Path,
+    stamp_rel_dir: &str,
+    stderr: &mut dyn Write,
+    out: &mut Vec<String>,
+) -> Option<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            let _ = writeln!(
+                stderr,
+                "console-logic: cannot read {REL_LOGIC_DIR}/{stamp_rel_dir}: {error}"
+            );
+            return None;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                let _ = writeln!(
+                    stderr,
+                    "console-logic: cannot read {REL_LOGIC_DIR}/{stamp_rel_dir}: {error}"
+                );
+                return None;
+            }
+        };
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) => {
+                let _ = writeln!(
+                    stderr,
+                    "console-logic: cannot read {REL_LOGIC_DIR}/{stamp_rel_dir}: {error}"
+                );
+                return None;
+            }
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let stamp_rel = format!("{stamp_rel_dir}/{name}");
+        if file_type.is_dir() {
+            collect_rs_files(&entry.path(), &stamp_rel, stderr, out)?;
+        } else if file_type.is_file() && name.ends_with(".rs") {
+            out.push(stamp_rel);
+        }
+    }
+    Some(())
 }
 
 /// Glue checks (mjs:37-43), in order: a `.wasm` URL anywhere wins over a missing
@@ -195,6 +273,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    const REL_LIB_RS: &str = "device/console-logic/src/lib.rs";
+
     // ---- pure-function unit tests (spec §3.1) ----
 
     #[test]
@@ -207,11 +287,39 @@ mod tests {
 
     #[test]
     fn source_stamp_known_answer() {
-        // Independent vector: sha256sum pipeline semantics on Cargo.toml=b"x", lib.rs=b"y".
+        // Independent vector: sha256sum pipeline semantics on Cargo.toml=b"x",
+        // src/lib.rs=b"y" — the original two-file stamp, unchanged when the
+        // tree has no other `src/**/*.rs`.
         assert_eq!(
-            source_stamp(b"x", b"y"),
+            source_stamp(b"x", &[("src/lib.rs", b"y".as_slice())]),
             "dd7df0c1c68df756200648431ccda7ccb529a2e1d1791cd6c68fb250383339e2"
         );
+    }
+
+    #[test]
+    fn source_stamp_covers_submodules_and_order_matters() {
+        // Independent vector: Cargo.toml=b"x", src/lib.rs=b"y", src/ops_time.rs=b"z".
+        let stamp = source_stamp(
+            b"x",
+            &[
+                ("src/lib.rs", b"y".as_slice()),
+                ("src/ops_time.rs", b"z".as_slice()),
+            ],
+        );
+        assert_eq!(
+            stamp,
+            "8c0c9cc11f7ee1bc9dbb6caeb13cc738f18ee0609f82b7a2c99809bc378d590c"
+        );
+        // The same bytes in walk order that is not sorted order hash differently:
+        // determinism is the sorted `src/...` order both sides share.
+        let swapped = source_stamp(
+            b"x",
+            &[
+                ("src/ops_time.rs", b"z".as_slice()),
+                ("src/lib.rs", b"y".as_slice()),
+            ],
+        );
+        assert_ne!(swapped, stamp);
     }
 
     #[test]
@@ -267,7 +375,7 @@ mod tests {
             format_fail(MSG_STALE),
             "console-logic: the crate sources changed after the last build \
              (LOGIC_SOURCE.sha256 is stale)\n  fix: ./device/console-logic/build.sh \
-             && git add device/console-logic device/console/web/src/wasm\n"
+             && git add device/console-logic device/console-page/web/src/wasm\n"
         );
     }
 
@@ -298,7 +406,7 @@ mod tests {
     const PASS_LINE: &str =
         "console-logic: ok \u{2014} source dd7df0c1c68d\u{2026}, wasm 4 B, inlined 4 B, glue patched\n";
     const FIX_SUFFIX: &str =
-        "\n  fix: ./device/console-logic/build.sh && git add device/console-logic device/console/web/src/wasm\n";
+        "\n  fix: ./device/console-logic/build.sh && git add device/console-logic device/console-page/web/src/wasm\n";
 
     fn write(root: &Path, rel: &str, bytes: &[u8]) {
         let path = root.join(rel);
@@ -322,7 +430,11 @@ mod tests {
         write(
             &root,
             REL_STAMP,
-            format!("{}\n", source_stamp(b"x", b"y")).as_bytes(),
+            format!(
+                "{}\n",
+                source_stamp(b"x", &[("src/lib.rs", b"y".as_slice())])
+            )
+            .as_bytes(),
         );
         write(
             &root,
@@ -373,6 +485,68 @@ mod tests {
         assert_eq!(code, 1);
         assert_eq!(stdout, "");
         assert_eq!(stderr, fail_stderr(MSG_STALE));
+    }
+
+    #[test]
+    fn submodule_edit_is_stale() {
+        // The coverage this fix exists for: an edit confined to a submodule
+        // (no lib.rs change) must fail the stamp, not pass silently.
+        let tree = passing_tree();
+        write(&tree.0, "device/console-logic/src/ops_time.rs", b"z");
+        write(
+            &tree.0,
+            REL_STAMP,
+            format!(
+                "{}\n",
+                source_stamp(
+                    b"x",
+                    &[
+                        ("src/lib.rs", b"y".as_slice()),
+                        ("src/ops_time.rs", b"z".as_slice()),
+                    ],
+                )
+            )
+            .as_bytes(),
+        );
+        let (code, stdout, stderr) = capture(&tree.0);
+        assert_eq!(code, 0);
+        assert_eq!(
+            stdout,
+            format_ok(
+                "8c0c9cc11f7ee1bc9dbb6caeb13cc738f18ee0609f82b7a2c99809bc378d590c",
+                4,
+                4
+            )
+        );
+        assert_eq!(stderr, "");
+        let bytes = b"z\n// mutation\n".to_vec();
+        write(&tree.0, "device/console-logic/src/ops_time.rs", &bytes);
+        let (code, stdout, stderr) = capture(&tree.0);
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(stderr, fail_stderr(MSG_STALE));
+    }
+
+    #[test]
+    fn nested_and_unsorted_creation_still_pass_in_sorted_order() {
+        // Files created/walked in any directory order hash in sorted
+        // `src/...` order: `src/aaa.rs` < `src/lib.rs` < `src/nested/deep.rs`.
+        let tree = passing_tree();
+        write(&tree.0, "device/console-logic/src/nested/deep.rs", b"d");
+        write(&tree.0, "device/console-logic/src/aaa.rs", b"a");
+        let stamp = source_stamp(
+            b"x",
+            &[
+                ("src/aaa.rs", b"a".as_slice()),
+                ("src/lib.rs", b"y".as_slice()),
+                ("src/nested/deep.rs", b"d".as_slice()),
+            ],
+        );
+        write(&tree.0, REL_STAMP, format!("{stamp}\n").as_bytes());
+        let (code, stdout, stderr) = capture(&tree.0);
+        assert_eq!(code, 0);
+        assert_eq!(stdout, format_ok(&stamp, 4, 4));
+        assert_eq!(stderr, "");
     }
 
     #[test]
@@ -432,14 +606,14 @@ mod tests {
             assert_eq!(
                 stderr,
                 "console-logic: cannot read \
-                 device/console/web/src/wasm/console_logic_bg.wasm: \
+                 device/console-page/web/src/wasm/console_logic_bg.wasm: \
                  No such file or directory (os error 2)\n"
             );
         } else {
             assert!(
                 stderr.starts_with(
                     "console-logic: cannot read \
-                     device/console/web/src/wasm/console_logic_bg.wasm: "
+                     device/console-page/web/src/wasm/console_logic_bg.wasm: "
                 ),
                 "{stderr:?}"
             );

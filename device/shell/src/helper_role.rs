@@ -1,4 +1,5 @@
-//! Native role admission and lifetime. The parent handle is never reopened by PID.
+//! Native role admission and lifetime, anchored to the in-session shell process. The pinned
+//! shell handle is opened once from snapshot identity and never reopened by PID.
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,7 +37,7 @@ impl Drop for Handle {
     }
 }
 
-pub struct PinnedParent {
+pub struct PinnedShell {
     handle: Handle,
 }
 fn denied() -> io::Error {
@@ -69,15 +70,33 @@ pub fn session_id() -> io::Result<u32> {
     }
     Ok(session)
 }
-impl PinnedParent {
+impl PinnedShell {
+    /// Pin the in-session shell: a live process, in this helper's session, whose full image path
+    /// is exactly `expected_image` (the install root's `summrise-shell.exe`) and which was
+    /// created no later than this helper.
+    ///
+    /// The creator parent is deliberately NOT consulted. The launcher that spawns this helper is
+    /// a one-shot process: it exits as soon as the shell starts, and anchoring the helper's life
+    /// to it would end the helper with the launcher. The trust anchor is the shell process the
+    /// launch already started in this session (the same process that holds the
+    /// `Local\SummriseShell` lease): it is the only process whose lifetime the helper shares,
+    /// and a spoofed parent chain gains nothing because no parent is ever looked at. The scan
+    /// identity is the snapshot row plus the full-image check below, exactly as the old
+    /// parent pin verified its candidate; the handle is opened once here and never reopened.
     pub fn discover(
         expected_image: &Path,
         expected_session: u32,
-        child_created_at: u64,
+        own_created_at: u64,
     ) -> io::Result<Self> {
         if expected_session == 0 {
             return Err(denied());
         }
+        let expected_name = expected_image
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(denied)?
+            .to_owned();
+        let expected = std::fs::canonicalize(expected_image)?;
         // SAFETY: no arguments; the returned handle is checked against INVALID_HANDLE_VALUE and,
         // when valid, takes ownership through `Handle` below.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -92,73 +111,90 @@ impl PinnedParent {
         // SAFETY: `snapshot.0` is a live snapshot handle and `row` is a valid PROCESSENTRY32W whose
         // `dwSize` names its own size; the call only writes into it.
         let mut found = unsafe { Process32FirstW(snapshot.0, &mut row) };
-        let parent_pid = loop {
-            if found == 0 {
-                return Err(denied());
-            }
-            if row.th32ProcessID == std::process::id() {
-                break row.th32ParentProcessID;
+        while found != 0 {
+            let pid = row.th32ProcessID;
+            let name = String::from_utf16_lossy(&row.szExeFile);
+            let name = name.split('\0').next().unwrap_or("").to_owned();
+            if pid != std::process::id() && name.eq_ignore_ascii_case(&expected_name) {
+                if let Some(shell) =
+                    Self::verify_candidate(pid, &expected, expected_session, own_created_at)
+                {
+                    return Ok(shell);
+                }
             }
             // SAFETY: as above: live snapshot handle and a valid, size-initialized row.
             found = unsafe { Process32NextW(snapshot.0, &mut row) };
-        };
-        // SAFETY: `parent_pid` is a process id from the snapshot; OpenProcess either returns a
-        // valid handle (taken into `Handle` below) or 0, which is checked. No pointer is involved.
-        let handle = unsafe {
+        }
+        Err(denied())
+    }
+    /// Open one snapshot candidate and verify the full pin predicate against it: same session,
+    /// created no later than this helper, still alive, and full image exactly the expected
+    /// shell path. Any failed check is a rejected candidate (`None`), not a fatal error: a
+    /// dying earlier shell must not mask the live one the scan reaches next.
+    fn verify_candidate(
+        pid: u32,
+        expected: &Path,
+        expected_session: u32,
+        own_created_at: u64,
+    ) -> Option<Self> {
+        // SAFETY: `pid` is a process id from the snapshot; OpenProcess either returns a valid
+        // handle (taken into `Handle` below) or 0, which is checked. No pointer is involved.
+        let raw = unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
                 0,
-                parent_pid,
+                pid,
             )
         };
-        if handle == 0 {
-            return Err(io::Error::last_os_error());
+        if raw == 0 {
+            return None;
         }
-        let handle = Handle(handle);
+        let handle = Handle(raw);
         let mut session = 0;
         let mut image = [0u16; 32768];
         let mut len = image.len() as u32;
         // SAFETY: `handle.0` is a live process handle with PROCESS_QUERY_LIMITED_INFORMATION,
         // `image` is a 32 KiB buffer and `len` starts as its length in UTF-16 units, which is
         // exactly the capacity the call is told it has.
-        if unsafe { QueryFullProcessImageNameW(handle.0, 0, image.as_mut_ptr(), &mut len) } == 0
-            // SAFETY: `parent_pid` is a process id from the snapshot (the OS validates it) and
-            // `session` is a live out-parameter.
-            || unsafe { ProcessIdToSessionId(parent_pid, &mut session) } == 0
-            || session != expected_session
-            || created(handle.0)? > child_created_at
-            // SAFETY: `handle.0` was opened with PROCESS_SYNCHRONIZE and is still owned here; a
-            // zero timeout makes this a non-blocking state read.
-            || unsafe { WaitForSingleObject(handle.0, 0) } != WAIT_TIMEOUT
-        {
-            return Err(denied());
+        let queried =
+            unsafe { QueryFullProcessImageNameW(handle.0, 0, image.as_mut_ptr(), &mut len) };
+        // SAFETY: `pid` is a process id from the snapshot (the OS validates it) and
+        // `session` is a live out-parameter.
+        let in_session =
+            unsafe { ProcessIdToSessionId(pid, &mut session) } != 0 && session == expected_session;
+        // SAFETY: `handle.0` was opened with PROCESS_SYNCHRONIZE and is still owned here; a
+        // zero timeout makes this a non-blocking state read.
+        let alive = unsafe { WaitForSingleObject(handle.0, 0) } == WAIT_TIMEOUT;
+        let created_ok = matches!(created(handle.0), Ok(at) if at <= own_created_at);
+        if queried == 0 || !in_session || !alive || !created_ok {
+            return None;
         }
         let actual = std::fs::canonicalize(PathBuf::from(String::from_utf16_lossy(
             &image[..len as usize],
-        )))?;
-        let expected = std::fs::canonicalize(expected_image)?;
+        )))
+        .ok()?;
         if !actual
             .as_os_str()
             .to_string_lossy()
             .eq_ignore_ascii_case(&expected.as_os_str().to_string_lossy())
         {
-            return Err(denied());
+            return None;
         }
-        Ok(Self { handle })
+        Some(Self { handle })
     }
     pub fn watch(self: Arc<Self>) -> io::Result<()> {
         std::thread::Builder::new()
-            .name("helper-parent".into())
+            .name("helper-shell".into())
             .spawn(move || {
                 // SAFETY: the closure owns an `Arc` clone of `self`, so the handle stays open for
-                // this wait; INFINITE waits for the parent process to exit, and the return value is
+                // this wait; INFINITE waits for the shell process to exit, and the return value is
                 // deliberately ignored because either outcome means this helper should exit.
                 unsafe {
                     WaitForSingleObject(self.handle.0, u32::MAX);
                 }
                 // Independent of lease waits, token reads, and pending HTTP/capture I/O. Only this
                 // process exits; browser descendants keep their own lifetime and profile.
-                crate::note("helper role: parent exited");
+                crate::note("helper role: shell exited");
                 std::process::exit(0);
             })?;
         Ok(())
@@ -218,7 +254,7 @@ enum RegistrationSource {
 pub struct RoleContext {
     registration: RegistrationSource,
     lease: Vec<u16>,
-    expected_image: PathBuf,
+    shell_image: PathBuf,
 }
 impl RoleContext {
     fn production() -> io::Result<Self> {
@@ -227,7 +263,7 @@ impl RoleContext {
         Ok(Self {
             registration: RegistrationSource::Production,
             lease: production_lease_name(),
-            expected_image: root.join("desktop").join("SummriseDesktop.exe"),
+            shell_image: root.join("summrise-shell.exe"),
         })
     }
     #[cfg(test)]
@@ -251,7 +287,7 @@ impl RoleContext {
                 interval: Duration::from_millis(100),
             }),
             lease: wide(&format!("Local\\SummriseHelperFixture.{run_id}.Shell")),
-            expected_image: root.join("desktop").join("SummriseDesktop.exe"),
+            shell_image: root.join("summrise-shell.exe"),
         })
     }
 }
@@ -261,27 +297,30 @@ pub fn run() -> i32 {
         Err(_) => 77,
     }
 }
-fn pin(expected: &Path) -> io::Result<Arc<PinnedParent>> {
+fn pin(shell_image: &Path) -> io::Result<Arc<PinnedShell>> {
     let session = session_id()?;
     // SAFETY: GetCurrentProcess returns a pseudo-handle for this process that stays valid for the
     // process lifetime and must not be closed; `created` only queries it.
-    let parent =
-        PinnedParent::discover(expected, session, created(unsafe { GetCurrentProcess() })?)?;
-    Ok(Arc::new(parent))
+    let shell = PinnedShell::discover(
+        shell_image,
+        session,
+        created(unsafe { GetCurrentProcess() })?,
+    )?;
+    Ok(Arc::new(shell))
 }
 pub fn run_in_context(context: RoleContext) -> i32 {
-    let parent = match pin(&context.expected_image) {
-        Ok(p) => p,
+    let shell = match pin(&context.shell_image) {
+        Ok(s) => s,
         Err(_) => return 77,
     };
-    run_pinned(context, parent)
+    run_pinned(context, shell)
 }
 #[cfg(test)]
 pub fn run_fixture(context: RoleContext) -> i32 {
     run_in_context(context)
 }
-fn run_pinned(context: RoleContext, parent: Arc<PinnedParent>) -> i32 {
-    if parent.watch().is_err() {
+fn run_pinned(context: RoleContext, shell: Arc<PinnedShell>) -> i32 {
+    if shell.watch().is_err() {
         return 70;
     }
     if std::thread::Builder::new()
@@ -296,10 +335,21 @@ fn run_pinned(context: RoleContext, parent: Arc<PinnedParent>) -> i32 {
     {
         return 70;
     }
-    let _lease = match RoleLease::acquire(&context.lease, Duration::from_secs(8)) {
-        Ok(Some(l)) => l,
-        Ok(None) => return 73,
-        Err(_) => return 70,
+    // Production does not compete for the shell lease: the tray already holds it, and the pin
+    // above anchored this helper's life to that lease-holding shell process, so acquiring the
+    // same mutex here would only race the tray for it (and lose eight seconds doing so). The
+    // fixture keeps the acquire: its per-run lease is the harness-held conflict surface the
+    // lifecycle cases exercise.
+    let _lease: Option<RoleLease> = match &context.registration {
+        RegistrationSource::Production => None,
+        #[cfg(test)]
+        RegistrationSource::Fixture(_) => Some(
+            match RoleLease::acquire(&context.lease, Duration::from_secs(8)) {
+                Ok(Some(l)) => l,
+                Ok(None) => return 73,
+                Err(_) => return 70,
+            },
+        ),
     };
     // Resolve production port/config I/O only after both independent lifetime watchers are armed.
     // A supplied fixture configuration has its own variant and can never fall back to production.

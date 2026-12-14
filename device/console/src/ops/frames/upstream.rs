@@ -121,6 +121,12 @@ const GRANT_LIFETIME_S: u64 = 60;
 #[derive(Clone)]
 pub(crate) struct GrantSigning {
     pub(crate) key: Arc<SigningKey>,
+    /// The configured epoch subkey, when this console mints with one instead of the root.
+    ///
+    /// `None` is the root path, unchanged: the grant key signs and no certificate is carried.
+    /// `Some` signs only after the certificate chain-checks against the root key above, per
+    /// attempt; a broken chain refuses the attempt rather than falling back to the root.
+    pub(crate) subkey: Option<crate::assertion::Subkey>,
     pub(crate) now: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// The workspace's grant epoch at signing time, read per grant: a revocation between two
     /// handshakes must reach the next envelope.
@@ -132,10 +138,53 @@ impl GrantSigning {
     /// construction the viewer socket makes at its own call site.
     pub(crate) fn from_app(app: &AppState) -> Self {
         let app = app.clone();
+        let subkey = app.subkey.clone();
         Self {
             key: Arc::new(app.grant_key.clone()),
+            subkey,
             now: app.now.clone(),
             epoch: Arc::new(move || app.workspace().grant_epoch),
+        }
+    }
+}
+
+/// Why one attempt's frame grant was not signed. Closed set: the upstream loop maps every
+/// variant to the same `console_grant_signing_failed` refusal, so no key fact escapes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FreshError {
+    /// The grant itself was refused (an unknown tool or an impossible lifetime).
+    Grant(crate::grants::GrantError),
+    /// A subkey is configured but its chain does not verify for this grant's epoch: a broken
+    /// or expired certificate, a certificate naming another key, or this epoch's signer.
+    SubkeyInvalid,
+}
+
+impl From<crate::grants::GrantError> for FreshError {
+    fn from(error: crate::grants::GrantError) -> Self {
+        Self::Grant(error)
+    }
+}
+
+/// One attempt's signed envelope and, when a subkey signed it, the certificate beside it.
+pub(crate) struct FreshGrant {
+    pub(crate) envelope: crate::grants::GrantEnvelope,
+    /// The epoch subkey certificate the signature chains to. `None` is the root path: the
+    /// header value is exactly the envelope JSON this console has always sent.
+    pub(crate) subkey: Option<summrise_protocol::SubkeyCertificate>,
+}
+
+impl FreshGrant {
+    /// The one grant header value: the envelope JSON, with the certificate as a sibling
+    /// member beside the envelope's fields when a subkey signed. One header either way, so
+    /// the device reads the certificate from the same value it already parses.
+    pub(crate) fn header_json(&self) -> Result<String, serde_json::Error> {
+        match &self.subkey {
+            None => serde_json::to_string(&self.envelope),
+            Some(certificate) => serde_json::to_string(&json!({
+                "grant": self.envelope.grant,
+                "signature": self.envelope.signature,
+                "subkey": certificate.to_value(),
+            })),
         }
     }
 }
@@ -165,19 +214,47 @@ impl GrantSigner {
     ///
     /// A reconnect signs again: the device keeps no state to refresh, and the nonce makes the
     /// previous envelope unusable after its one admission.
-    pub(crate) fn fresh(&self) -> Result<crate::grants::GrantEnvelope, crate::grants::GrantError> {
+    pub(crate) fn fresh(&self) -> Result<FreshGrant, FreshError> {
+        let now_ms = (self.signing.now)();
+        // Ops grants always name the workspace epoch, so the certificate's epoch equality
+        // binds to it directly: the same per-attempt read the grant itself is signed under.
+        let grant_epoch = (self.signing.epoch)();
+        // No subkey configured is the exact old root call. A configured subkey signs only
+        // after its certificate chain-checks against the root key for this epoch and names
+        // the configured key itself; any failure refuses the attempt, never a root fallback.
+        let (signing_key, certificate) = match &self.signing.subkey {
+            None => (&*self.signing.key, None),
+            Some(subkey) => {
+                let chained = subkey
+                    .certificate
+                    .verify_chain(
+                        &self.signing.key.verifying_key(),
+                        subkey.min_epoch,
+                        grant_epoch,
+                        now_ms,
+                    )
+                    .map_err(|_| FreshError::SubkeyInvalid)?;
+                if chained != subkey.key.verifying_key() {
+                    return Err(FreshError::SubkeyInvalid);
+                }
+                (&subkey.key, Some(subkey.certificate.clone()))
+            }
+        };
         let signed = crate::grants::sign(
-            &self.signing.key,
+            signing_key,
             &self.device_id,
             vec![FRAME_TOOL.to_owned()],
             GRANT_LIFETIME_S,
             false,
-            (self.signing.now)(),
-            (self.signing.epoch)(),
+            now_ms,
+            grant_epoch,
         )?;
-        Ok(crate::grants::GrantEnvelope {
-            grant: signed.grant,
-            signature: crate::hex::encode(&signed.signature.to_bytes()),
+        Ok(FreshGrant {
+            envelope: crate::grants::GrantEnvelope {
+                grant: signed.grant,
+                signature: crate::hex::encode(&signed.signature.to_bytes()),
+            },
+            subkey: certificate,
         })
     }
 }
@@ -188,7 +265,7 @@ pub(crate) enum Credential {
     /// This boot's panel token, from the operator's private file (break-glass).
     PanelToken(String),
     /// A per-attempt, frames-only console grant.
-    ConsoleGrant(GrantSigner),
+    ConsoleGrant(Box<GrantSigner>),
 }
 
 /// One resolved feed: where to dial and what to present.
@@ -287,7 +364,10 @@ impl FrameFeedSettings {
         let credential = match (token, device) {
             (Some(token), None) => Credential::PanelToken(token.to_owned()),
             (None, Some(device)) => {
-                Credential::ConsoleGrant(GrantSigner::new(device.to_owned(), signing.clone()))
+                Credential::ConsoleGrant(Box::new(GrantSigner::new(
+                    device.to_owned(),
+                    signing.clone(),
+                )))
             }
             (None, None) => return Err(FeedError::TokenRequired),
             // Startup refuses both credentials; resolve stays total rather than silently choosing.
@@ -412,8 +492,8 @@ mod tests {
         };
         assert_eq!(bare_signer.device_id, id);
         assert_eq!(uri_signer.device_id, id);
-        let bare_grant = bare_signer.fresh().unwrap().grant;
-        let uri_grant = uri_signer.fresh().unwrap().grant;
+        let bare_grant = bare_signer.fresh().unwrap().envelope.grant;
+        let uri_grant = uri_signer.fresh().unwrap().envelope.grant;
         assert_eq!(uri_grant.device_id, bare_grant.device_id);
         assert_eq!(uri_grant.tools, bare_grant.tools);
     }
@@ -598,22 +678,27 @@ mod tests {
         };
 
         let first = signer.fresh().expect("a frame grant");
-        assert_eq!(first.grant.device_id, "ab".repeat(32));
-        assert_eq!(first.grant.tools, vec!["browser.cast".to_owned()]);
-        assert!(!first.grant.allow_destructive);
-        assert_eq!(first.grant.expires_at_ms, 1_700_000_000_000 + 60_000);
-        assert_eq!(first.grant.nonce.len(), 32);
+        assert_eq!(first.envelope.grant.device_id, "ab".repeat(32));
+        assert_eq!(first.envelope.grant.tools, vec!["browser.cast".to_owned()]);
+        assert!(!first.envelope.grant.allow_destructive);
+        assert_eq!(
+            first.envelope.grant.expires_at_ms,
+            1_700_000_000_000 + 60_000
+        );
+        assert_eq!(first.envelope.grant.nonce.len(), 32);
+        // No subkey configured: the root path, exactly as today, and no certificate carried.
+        assert_eq!(first.subkey, None);
         // The console's signature is exactly what the device verifies against its pinned key.
         summrise_core::grant::verify(
-            &first.grant,
-            &first.signature,
+            &first.envelope.grant,
+            &first.envelope.signature,
             &signing().key.verifying_key(),
         )
         .expect("the device's verification accepts the console's grant");
 
         let second = signer.fresh().expect("a second frame grant");
         assert_ne!(
-            first.grant.nonce, second.grant.nonce,
+            first.envelope.grant.nonce, second.envelope.grant.nonce,
             "a reconnect must sign a new grant, not replay the admitted one"
         );
     }
@@ -645,5 +730,172 @@ mod tests {
             settings.resolve(&signing()).expect_err("two credentials"),
             FeedError::CredentialAmbiguous
         );
+    }
+
+    /// The test signing context (`super::super::tests::signing`) signs at epoch 1 under the
+    /// `[0x22; 32]` root at a fixed clock; the subkey facts below are built against that root.
+    fn signing_with(subkey: crate::assertion::Subkey) -> GrantSigning {
+        GrantSigning {
+            subkey: Some(subkey),
+            ..signing()
+        }
+    }
+
+    fn subkey_facts() -> (SigningKey, summrise_protocol::SubkeyCertificate) {
+        let root = SigningKey::from_bytes(&[0x22; 32]);
+        let key = SigningKey::from_bytes(&[0x52; 32]);
+        let certificate =
+            summrise_protocol::sign_subkey(&root, 1, &key.verifying_key(), 1_700_000_000_000);
+        (key, certificate)
+    }
+
+    #[test]
+    fn a_root_only_header_is_the_envelope_alone_and_still_verifies_under_the_root() {
+        let signer = GrantSigner::new("ab".repeat(32), signing());
+        let fresh = signer.fresh().expect("a frame grant");
+        assert_eq!(fresh.subkey, None);
+
+        let value: serde_json::Value =
+            serde_json::from_str(&fresh.header_json().expect("the header value"))
+                .expect("the header is JSON");
+        assert_eq!(
+            value.get("subkey"),
+            None,
+            "no certificate rides the root path"
+        );
+        let envelope: crate::grants::GrantEnvelope =
+            serde_json::from_value(value).expect("the envelope alone parses");
+        summrise_core::grant::verify(
+            &envelope.grant,
+            &envelope.signature,
+            &SigningKey::from_bytes(&[0x22; 32]).verifying_key(),
+        )
+        .expect("the root path verifies exactly as today");
+    }
+
+    #[test]
+    fn a_configured_subkey_signs_after_its_chain_verifies_and_carries_its_certificate() {
+        let (key, certificate) = subkey_facts();
+        let signer = GrantSigner::new(
+            "ab".repeat(32),
+            signing_with(crate::assertion::Subkey {
+                key: key.clone(),
+                certificate: certificate.clone(),
+                min_epoch: 0,
+            }),
+        );
+        let fresh = signer.fresh().expect("the chained subkey signs");
+        assert_eq!(fresh.subkey, Some(certificate.clone()));
+        // Scope, consent, lifetime and epoch are the root path's, unchanged under the subkey.
+        assert_eq!(fresh.envelope.grant.tools, vec!["browser.cast".to_owned()]);
+        assert!(!fresh.envelope.grant.allow_destructive);
+        assert_eq!(
+            fresh.envelope.grant.expires_at_ms,
+            1_700_000_000_000 + 60_000
+        );
+        assert_eq!(fresh.envelope.grant.grant_epoch, 1);
+        // The signature chains to the subkey, and no longer to the root.
+        summrise_core::grant::verify(
+            &fresh.envelope.grant,
+            &fresh.envelope.signature,
+            &key.verifying_key(),
+        )
+        .expect("the subkey's signature verifies under the subkey");
+        assert!(
+            summrise_core::grant::verify(
+                &fresh.envelope.grant,
+                &fresh.envelope.signature,
+                &signing().key.verifying_key(),
+            )
+            .is_err(),
+            "a subkey-signed grant must not verify under the root"
+        );
+
+        // The certificate rides as a sibling inside the single header value, beside the
+        // envelope fields, and parses back as the same certificate.
+        let value: serde_json::Value =
+            serde_json::from_str(&fresh.header_json().expect("the header value"))
+                .expect("the header is JSON");
+        let sibling = value.get("subkey").expect("the sibling certificate");
+        assert_eq!(
+            summrise_protocol::SubkeyCertificate::from_value(sibling),
+            Ok(certificate)
+        );
+        let envelope: crate::grants::GrantEnvelope =
+            serde_json::from_value(value).expect("the envelope parses beside its sibling");
+        assert_eq!(envelope.grant.device_id, "ab".repeat(32));
+    }
+
+    #[test]
+    fn a_broken_subkey_chain_is_refused_never_a_root_fallback() {
+        let root = SigningKey::from_bytes(&[0x22; 32]);
+        let key = SigningKey::from_bytes(&[0x52; 32]);
+        let good =
+            summrise_protocol::sign_subkey(&root, 1, &key.verifying_key(), 1_700_000_000_000);
+        let cases: Vec<(&str, crate::assertion::Subkey)> = vec![
+            (
+                "another root signed the certificate",
+                crate::assertion::Subkey {
+                    key: key.clone(),
+                    certificate: summrise_protocol::sign_subkey(
+                        &SigningKey::from_bytes(&[0x53; 32]),
+                        1,
+                        &key.verifying_key(),
+                        1_700_000_000_000,
+                    ),
+                    min_epoch: 0,
+                },
+            ),
+            (
+                "the certificate names another epoch than the grant",
+                crate::assertion::Subkey {
+                    key: key.clone(),
+                    certificate: summrise_protocol::sign_subkey(
+                        &root,
+                        2,
+                        &key.verifying_key(),
+                        1_700_000_000_000,
+                    ),
+                    min_epoch: 0,
+                },
+            ),
+            (
+                "the configured key is not the certificate's key",
+                crate::assertion::Subkey {
+                    key: SigningKey::from_bytes(&[0x54; 32]),
+                    certificate: good.clone(),
+                    min_epoch: 0,
+                },
+            ),
+            (
+                "the certificate is expired",
+                crate::assertion::Subkey {
+                    key: key.clone(),
+                    certificate: summrise_protocol::sign_subkey(
+                        &root,
+                        1,
+                        &key.verifying_key(),
+                        1_700_000_000_000 - summrise_protocol::MAX_SUBKEY_CERT_AGE_MS - 1,
+                    ),
+                    min_epoch: 0,
+                },
+            ),
+            (
+                "the certificate's epoch is below the floor",
+                crate::assertion::Subkey {
+                    key: key.clone(),
+                    certificate: good.clone(),
+                    min_epoch: 2,
+                },
+            ),
+        ];
+        for (label, subkey) in cases {
+            let signer = GrantSigner::new("ab".repeat(32), signing_with(subkey));
+            assert_eq!(
+                signer.fresh().err(),
+                Some(FreshError::SubkeyInvalid),
+                "{label}: a broken chain refuses the attempt, never the root"
+            );
+        }
     }
 }

@@ -101,17 +101,12 @@ the same change.
 - **Not a plugin marketplace.** v1 installs an MCP server from a directory the operator trusts. There
   is no registry, signature or sandbox, and installing is trusting; the product says so plainly.
 - **Not an orchestrator.** Tasks, plans, teams and conversation threads belong to the agent client.
-- **Not an Electron/npm runtime for the console.** One launcher, one app, one console. The console
+- **Not an Electron/npm runtime.** One launcher, one app, one console, one shell. The console
   page is React 19 built at build time into one HTML file and embedded in the Rust binary; there
-  is no Node at runtime and no cloud IDE. Two desktop shells ship beside the device, and neither is
-  the console's runtime. `device/desktop-electron` is a vendored legacy Electron app (tray,
-  windows, browser panes) packaged into the installer: its main window loads the device's own
-  Rust pages (`/activity` by default, `/panel` from the tray), its hidden host window carries the
-  browser and harness panes, and its fallback spawns the Rust shell for a panel window.
-  `device/shell` is the current Rust shell (`summrise-shell` on the system WebView2): its window
-  opens the console when one is configured and answers, and the device's own `/panel` otherwise.
-  The console page depends on neither (r48 audit m4 — the earlier blanket "no Electron" wording
-  contradicted the in-tree Electron shell).
+  is no Node at runtime and no cloud IDE. The desktop shell is `device/shell` (Rust): a tray and
+  window over the device's own pages (`/activity`, `/panel`) and the console. The legacy Electron
+  host was retired without migration of its unique surfaces (the 9444 control door, CDP panes,
+  preload bridges); nothing in the shipped product is Electron.
 
 ## The design rules
 
@@ -140,7 +135,7 @@ is a constraint on a change, not a mood.
     "and also" is no.
 11. **Measured, not argued.** Contrast and type are a Rust test; the panel and landing are
     `scripts/layout-gate.mjs`, and the console page is compared at 360/390/800/1280 in light and
-    dark by `device/console/web/scripts/screenshot.mjs`. A change that moves a page nobody meant to
+    dark by `device/console-page/web/scripts/screenshot.mjs`. A change that moves a page nobody meant to
     touch is a finding.
 
 ## How we know it works
@@ -167,6 +162,6 @@ The free path stays free, and no process listens on a non-loopback socket on a d
   by `landing/check.mjs`.
 - `README.md`, `docs/QUICKSTART.md`, `docs/CONNECT-MCP.md`, `docs/PLUGINS.md` — how to install,
   connect and write a plugin.
-- `device/console/web/` — the React page; `device/console/` — the Rust console that embeds it.
+- `device/console-page/web/` — the React page; `device/console/` — the Rust console that embeds it.
 
 When the story changes, it changes here first; everything else points at it.

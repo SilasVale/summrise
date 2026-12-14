@@ -367,7 +367,7 @@ async fn the_public_router_serves_no_device_api_route() {
     }
     let page = test_support::https(door.address, &test_support::get("localhost", "/")).await;
     assert!(
-        !page.contains("summrise-panel"),
+        !page.contains(r#"name="summrise-panel""#),
         "the panel token is served only by the loopback page"
     );
 }
@@ -385,7 +385,7 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         "the public / is the built React page"
     );
     assert!(
-        !test_support::body(&page).contains("summrise-panel"),
+        !test_support::body(&page).contains(r#"name="summrise-panel""#),
         "never the loopback panel"
     );
     for path in ["/panel", "/api/state", "/mcp"] {

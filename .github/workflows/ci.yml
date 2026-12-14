@@ -3,7 +3,7 @@
 #     `Tests N passed`; landing: `landing: ok`. Grep the wrong line and a silent suite looks green.
 #   · WINDOWS IS THE TARGET. The lifecycle suite runs on `windows-latest` only; on Linux
 #     `cargo xwin check --workspace --target x86_64-pc-windows-msvc` is a compile check, not execution proof.
-#   · THE PAGE'S LOOK IS CHECKED BY EYE AS WELL AS BY GATE: `node device/console/web/scripts/screenshot.mjs <tag>`
+#   · THE PAGE'S LOOK IS CHECKED BY EYE AS WELL AS BY GATE: `node device/console-page/web/scripts/screenshot.mjs <tag>`
 #     writes light and dark renders at 360/390/800/1280 to /tmp/console-react-shot/<tag>/ — look at them.
 #   · THE DISK IS THE CONSTRAINT (one HDD). `device/target` grows after a full run; clean it.
 #   · THE PAGE'S PURE DECISIONS ARE RUST-RUN. `cargo test --manifest-path device/console-logic/Cargo.toml` and
@@ -104,6 +104,80 @@ jobs:
       # wiring that the in-process tests cannot, and it is the same script a developer runs locally.
       - name: the product loop, the real binaries
         run: ./scripts/smoke-local.sh
+      # **THE SAME LOOP THROUGH THE ENTRY DOOR, NO CONSOLE BINARY.** One device process serves the
+      # panel/MCP/audit legs on loopback and the React page, signed identity and host gate on its
+      # TLS entry listener — so removing the console legs loses no product-loop proof.
+      - name: the product loop through the entry door
+        run: ./scripts/smoke-entry-door.sh
+      # **THE MIRROR PROOF, THROUGH TWO ENTRY DOORS.** One binary serves as live and staged
+      # mirror on separate entry ports with the committed fixture leaf; the proof compares the
+      # page bytes, /health (entry:true) and the unauthenticated MCP door answer of both, and
+      # fails closed on any unhealthy instance or a non-OK proof. --insecure is explicit because
+      # the fixture leaf has no verifiable chain; it authenticates nothing else.
+      - name: mirror proof through the entry door
+        run: |
+          set -euo pipefail
+          cargo build -p summrise-device --manifest-path device/Cargo.toml
+          if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+            case "$CARGO_TARGET_DIR" in
+              /*) TARGET_DIR="$CARGO_TARGET_DIR" ;;
+              *) TARGET_DIR="$PWD/$CARGO_TARGET_DIR" ;;
+            esac
+          else
+            TARGET_DIR="$PWD/device/target"
+          fi
+          BIN="$TARGET_DIR/debug/summrise-device"
+          FIX="$PWD/device/device/tests/fixtures/entry-tls"
+          [ -x "$BIN" ] || { echo "::error::mirror proof: no summrise-device binary at $BIN" >&2; exit 1; }
+          [ -f "$FIX/leaf.pem" ] || { echo "::error::mirror proof: missing fixture $FIX/leaf.pem" >&2; exit 1; }
+          [ -f "$FIX/leaf-key.pem" ] || { echo "::error::mirror proof: missing fixture $FIX/leaf-key.pem" >&2; exit 1; }
+          WORK="$(mktemp -d)"
+          PIDS=()
+          cleanup() {
+            for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
+            for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null || true; done
+            rm -rf "$WORK"
+          }
+          trap cleanup EXIT
+          free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
+          start_entry() {
+            local name=$1 dir="$WORK/$1" token
+            mkdir -p "$dir/data" "$dir/install"
+            token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+            printf '%s\n' "$token" >"$dir/data/token"; chmod 600 "$dir/data/token"
+            cp "$FIX/leaf.pem" "$dir/leaf.pem"; cp "$FIX/leaf-key.pem" "$dir/leaf-key.pem"; chmod 600 "$dir/leaf-key.pem"
+            LOOP_PORT="$(free_port)"; ENTRY_PORT="$(free_port)"
+            "$BIN" --install "$dir/install" --data "$dir/data" --port "$LOOP_PORT" \
+              --entry-bind "127.0.0.1:$ENTRY_PORT" \
+              --entry-cert "$dir/leaf.pem" --entry-key "$dir/leaf-key.pem" \
+              --entry-host localhost >"$dir/device.log" 2>&1 &
+            PIDS+=($!)
+            for _ in $(seq 1 100); do
+              if curl -k -fsS -m 2 "https://localhost:$ENTRY_PORT/health" -o "$dir/health.json" 2>/dev/null \
+                && grep -Eq '"entry"[[:space:]]*:[[:space:]]*true' "$dir/health.json"; then
+                return 0
+              fi
+              kill -0 "${PIDS[-1]}" 2>/dev/null || { echo "::error::mirror proof: device $name died; log:" >&2; cat "$dir/device.log" >&2; return 1; }
+              sleep 0.3
+            done
+            echo "::error::mirror proof: entry $name never answered /health with entry:true; log:" >&2; cat "$dir/device.log" >&2; return 1
+          }
+          start_entry live; LIVE_PORT=$ENTRY_PORT
+          echo "live entry https://localhost:$LIVE_PORT"; cat "$WORK/live/health.json"; echo
+          start_entry mirror; MIRROR_PORT=$ENTRY_PORT
+          echo "mirror entry https://localhost:$MIRROR_PORT"; cat "$WORK/mirror/health.json"; echo
+          OUT="$WORK/mirror-proof-entry.jsonl"; PROOF_LOG="$WORK/mirror-proof-entry.log"
+          if ! ./scripts/mirror-proof-entry.sh --insecure \
+            --live-origin "https://localhost:$LIVE_PORT" \
+            --mirror-origin "https://localhost:$MIRROR_PORT" \
+            --out "$OUT" 2>&1 | tee "$PROOF_LOG"; then
+            echo "::error::mirror proof: scripts/mirror-proof-entry.sh failed" >&2
+            cat "$OUT" >&2 2>/dev/null || true
+            exit 1
+          fi
+          grep -q '^MIRROR_PROOF_OK$' "$PROOF_LOG" || { echo "::error::mirror proof: proof did not print MIRROR_PROOF_OK" >&2; cat "$OUT" >&2 2>/dev/null || true; exit 1; }
+          [ -s "$OUT" ] || { echo "::error::mirror proof: no proof record written to $OUT" >&2; exit 1; }
+          cat "$OUT"
       # **THE OPERATOR'S LOOP, WHICH NO UNIT TEST OWNS.** This enrolls a real device into a real
       # console through the one-time code, mints a token, calls host.facts through the console's
       # /mcp/<device>, and reads the call out of both audits — the journey §11 describes, executed.
@@ -279,7 +353,7 @@ jobs:
           cache: npm
           cache-dependency-path: tools/playwright/package-lock.json
       - name: install the page's build dependencies
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: npm ci
       - name: install the gate's browser tooling
         working-directory: tools/playwright
@@ -290,14 +364,14 @@ jobs:
         working-directory: tools/playwright
         run: npx playwright install --with-deps chromium
       - name: the page typechecks
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: npm run typecheck
       # **THE JSDOM SUITE IS A BLOCKING GATE.** Its tests assert the markup, labels and component
       # decisions that typecheck cannot see (an empty state's sentence, a rename that must not
       # freeze a generated label). Run it before the build check so a red suite fails on its own
       # name, not as a stale page.
       - name: the page's suite
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: npm test
       # The suite's exit code is not self-explanatory: vitest can print pass counts and still exit 1
       # because a forked worker missed its hard-coded 60 s worker-start budget (START_TIMEOUT = 6e4;
@@ -305,7 +379,7 @@ jobs:
       # summary at all. `npm test` is scripts/test-guard.mjs, which names those cases instead of
       # letting them read as green. Its classification is tested on its own here.
       - name: the suite's exit code means what it says
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: node --test scripts/test-guard.node.mjs
       # The page is embedded in the console binary with include_str!, so a source change that does
       # not update dist/index.html still compiles and still ships yesterday's UI. This is the gate.
@@ -315,7 +389,7 @@ jobs:
       # shell; the gate fails on any console error, which is how the missing saved-connections stub
       # was found.
       - name: sign in, open a pty, read the marker back, and count the token rows
-        working-directory: device/console/web
+        working-directory: device/console-page/web
         run: npm run gate:browser
 
   device-windows:

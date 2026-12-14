@@ -20,6 +20,8 @@ pub(crate) const LOOPBACK_ROUTES: &[&str] = &[
     "/panel/enroll",
     "/api/panel/update",
     "/api/panel",
+    "/api/panel/bootstrap",
+    "/api/panel/bootstrap/redeem",
     "/api/panel/workspace",
     "/api/panel/ops",
     "/api/panel/files",

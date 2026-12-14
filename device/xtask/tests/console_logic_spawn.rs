@@ -43,17 +43,17 @@ fn passing_tree() -> TempRoot {
     );
     write(
         &root,
-        "device/console/web/src/wasm/console_logic.js",
+        "device/console-page/web/src/wasm/console_logic.js",
         b"throw new Error('pass the wasm bytes to init()');\n",
     );
     write(
         &root,
-        "device/console/web/src/wasm/console_logic_bg.wasm",
+        "device/console-page/web/src/wasm/console_logic_bg.wasm",
         &[0, 1, 2, 3],
     );
     write(
         &root,
-        "device/console/web/src/wasm/console_logic_bg.ts",
+        "device/console-page/web/src/wasm/console_logic_bg.ts",
         b"export const CONSOLE_LOGIC_WASM_BASE64 =\n  'AAECAw==';\n",
     );
     TempRoot(root)
@@ -108,4 +108,51 @@ fn root_before_subcommand_from_another_cwd() {
     let tree = passing_tree();
     let root = tree.0.to_string_lossy().into_owned();
     assert_pass(&["--root".to_owned(), root, "console-logic".to_owned()]);
+}
+
+#[test]
+fn submodule_edit_fails_stale_through_the_binary() {
+    // Coverage of the widened stamp, end to end: a submodule-only edit the
+    // old two-file stamp could not see must now be reported stale. The stamp
+    // below is the independent vector for Cargo.toml=b"x", src/lib.rs=b"y",
+    // src/ops_time.rs=b"z" (pinned in `console_logic.rs` unit tests).
+    let tree = passing_tree();
+    write(&tree.0, "device/console-logic/src/ops_time.rs", b"z");
+    write(
+        &tree.0,
+        "device/console-logic/LOGIC_SOURCE.sha256",
+        b"8c0c9cc11f7ee1bc9dbb6caeb13cc738f18ee0609f82b7a2c99809bc378d590c\n",
+    );
+    let root = tree.0.to_string_lossy().into_owned();
+    let (code, stdout, stderr) = spawn(
+        &[
+            "console-logic".to_owned(),
+            "--root".to_owned(),
+            root.clone(),
+        ],
+        &std::env::temp_dir(),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        stdout,
+        "console-logic: ok \u{2014} source 8c0c9cc11f7e\u{2026}, wasm 4 B, inlined 4 B, glue patched\n"
+    );
+    assert_eq!(stderr, "");
+    write(
+        &tree.0,
+        "device/console-logic/src/ops_time.rs",
+        b"z\n// mutation\n",
+    );
+    let (code, stdout, stderr) = spawn(
+        &["console-logic".to_owned(), "--root".to_owned(), root],
+        &std::env::temp_dir(),
+    );
+    assert_eq!(code, 1);
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr,
+        "console-logic: the crate sources changed after the last build \
+         (LOGIC_SOURCE.sha256 is stale)\n  fix: ./device/console-logic/build.sh \
+         && git add device/console-logic device/console/web/src/wasm\n"
+    );
 }

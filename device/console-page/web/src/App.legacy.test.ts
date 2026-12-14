@@ -1,0 +1,73 @@
+// Flag-off preservation guard: the legacy return subtree may only be one of the tails accepted
+// below, and every accepted tail names the commit that justifies it. The hash covers the whole
+// tail from the legacy shell return to EOF, so no copy or helper drift can pass silently.
+//
+// R40 replaced the single pinned hash with this ledger: R36 a11y S3 (the breadcrumb becomes a
+// named navigation landmark) and R37 workspace admin (WorkspaceAdmin mounts on the Access page)
+// each changed the legacy page on purpose, and one constant turned both PRs red and made them
+// fight over one line. Adding an entry is the deliberate act a rebaseline requires; prune an
+// entry once its tail is no longer reachable from main.
+// The flag gate's own behaviour is covered by opsFlag/OpsWorkspace live tests.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const MARKER = '  return (\n    <div className="shell workspace-frame"';
+
+// Each tail is the sha256 of App.tsx from MARKER to EOF. Keep the list ordered oldest first and
+// put the commit that justifies a new tail in `why`, not just a PR number.
+const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
+  {
+    sha: "4a27b7e44f9cc4503152c92ba50e0e8d5afba5464293d1d8d3931aa66d9585a4",
+    why: "C6 base, rebaselined by the round-21 one-noun sweep (device -> machine copy only)",
+  },
+  {
+    sha: "9f04a64d4c4a3a9e0ef53a7b156127710d9eabf92b90bd32c52c896ec3fbfb62",
+    why: "R36 a11y S3: the breadcrumb is a named navigation landmark (role=navigation) - 090ab56c",
+  },
+  {
+    sha: "dae93214e88f508da74fc169830bcbc4c14922e8714b6f6b172c1b6b58ccbefb",
+    why: "R37 workspace admin: the Access page mounts WorkspaceAdmin - 834d6069",
+  },
+  {
+    sha: "fe4a38a4488d13a910687f836e38d0f4eb0bc9204e926d711c018090f664527d",
+    why: "R36 a11y S3 (#198) rebased over R37 workspace admin (#202): named breadcrumb navigation + WorkspaceAdmin on Access - cc210cc6",
+  },
+  {
+    sha: "70defa8354ae318194e70f09d93b8708bf5c50b79a528ccf7799bbfbb1214189",
+    why: "R48 B3 service namespace: the page parses mcp:// selections and refuses a scheme at the wrong door (one alert strip for a refused selection) - 444f139d",
+  },
+  {
+    sha: "73df66440ec24df7cd053e6d8ae548fb82812566767cfaffb86721d759e1bac8",
+    why: "R48 C4-6 console web: the machine's page draws the workspace epoch, control delivery and the bounded windows from /health and /fleet - bfd745eb",
+  },
+  {
+    sha: "87b472dcce268c653a9b4fb1e452637bd5d11abf909993bdd8ac0a9cee278016",
+    why: "R48 a11y (b8200966) merged over R48 C4-6 console web (bfd745eb): the activity tab panel is not a tab stop of its own, and the machine page draws the epoch",
+  },
+  {
+    sha: "d4231aa023d581def211b4078614a479e428fd7aec0b9aa2ae667ea13605d7ad",
+    why: "Global MonitorChip mounts in the topbar and browserNotify opt-in alerts (3d2dbbc9)",
+  },
+  {
+    sha: "12272b64d2cdcba600c6654a7bad91fb41c0f34a215bef383997851bba2091e2",
+    why: "panel S3.5: the #updates deep link hands SystemPage its one-shot reveal request - task-158",
+  },
+];
+
+describe("flag-off legacy page", () => {
+  it("keeps the legacy return subtree on a reviewed tail", () => {
+    const source = readFileSync(path.join(here, "App.tsx"), "utf8");
+    const at = source.indexOf(MARKER);
+    expect(at, "the legacy shell return still exists").toBeGreaterThan(0);
+    const hash = createHash("sha256").update(source.slice(at)).digest("hex");
+    const accepted = ACCEPTED_TAILS.find((tail) => tail.sha === hash);
+    expect(
+      accepted,
+      `the legacy subtree changed to ${hash}; if the change is intended, add it to ACCEPTED_TAILS with the commit that justifies it`,
+    ).toBeDefined();
+  });
+});

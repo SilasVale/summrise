@@ -1,9 +1,11 @@
 //! summrise-shell-policy — the Electron shell's remaining DECISIONS, in Rust.
 //!
 //! Landing 6b of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It replaces the
-//! decisions of `agent/summrise-desktop-electron/src/main.ts` (1,468 lines) and is loaded by the shell's
-//! main process as a **wasm module built with `wasm-pack --target nodejs`**, exactly as its sibling
-//! `agent/summrise-url-policy` (landing 6a) is.
+//! decisions of `the retired Electron shell's main.ts` (1,468 lines). Retired as a shipped
+//! artifact with that shell: no in-tree consumer builds or loads this crate's wasm any more, so
+//! there is no build script, no `pkg/` convention and no committed artifact. The crate is
+//! retained as the tested Rust source of these decisions, and `src/wasm.rs` remains, compiled
+//! only on wasm32, for a possible future host.
 //!
 //! # THE TWO CRATES ARE SIBLINGS AND NEITHER DEPENDS ON THE OTHER, WHICH IS A MEASURED CONSTRAINT
 //!
@@ -18,14 +20,13 @@
 //! So the two communicate THROUGH THE HOST: where a decision here composes one of url-policy's
 //! predicates it takes that predicate's ANSWER as an argument (`tripwire_allows(url, desktop_spa)`,
 //! `tray_should_watch(…, base_origin)`, `dsh_target(raw, admitted)`, `embedded_popup_target(target)`,
-//! `resolve_agent_port(env, config_port)`), and main.ts — which holds exactly one instance of each glue —
-//! evaluates it. Nothing is re-implemented and there is no state to share. `Cargo.toml` carries the
-//! measurement; `test/shell-policy-wasm.test.mjs` PINS it by failing if any of the 18 names ever appears
-//! in this crate's exports again.
+//! `resolve_agent_port(env, config_port)`), and the host — which held exactly one instance of
+//! each glue — evaluates it. Nothing is re-implemented and there is no state to share.
+//! `Cargo.toml` carries the measurement.
 //!
 //! # What is here, and what stayed
 //!
-//! `main.ts` is now the **native host**: it creates windows, owns the tray, wires `ipcMain`, opens CDP,
+//! The retired Electron `main.ts` was the **native host**: it created windows, owned the tray, wired `ipcMain`, opened CDP,
 //! spawns `schtasks`, reads `config.yaml` and makes HTTP requests. Every question those surfaces ASK is
 //! answered here. The classification was made before a line of Rust was written, and it is the six
 //! groups below — the first four are the ones the boundary manifest named ("token/auth, the loopback

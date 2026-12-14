@@ -7,26 +7,40 @@
 // no rebuild, or a hand-edited base64, fails here instead of shipping a page whose logic is older
 // than its own repository.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOGIC = path.join(ROOT, "device", "console-logic");
-const WEB = path.join(ROOT, "device", "console", "web", "src", "wasm");
+const WEB = path.join(ROOT, "device", "console-page", "web", "src", "wasm");
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function fail(message) {
   console.error(`console-logic: ${message}`);
-  console.error("  fix: ./device/console-logic/build.sh && git add device/console-logic device/console/web/src/wasm");
+  console.error("  fix: ./device/console-logic/build.sh && git add device/console-logic device/console-page/web/src/wasm");
   process.exit(1);
 }
 
-// The stamp is what `sha256sum Cargo.toml src/lib.rs | sha256sum` wrote, reproduced exactly.
+// The stamp is what `sha256sum Cargo.toml $(find src -name '*.rs' | LC_ALL=C sort) | sha256sum`
+// wrote, reproduced exactly: Cargo.toml plus every src/**/*.rs in byte order, symlinks not
+// followed (DirEntry.isFile() is false for a symlink, like `find` without -L).
+function listRsFiles(dir, prefix) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const rel = `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) out.push(...listRsFiles(path.join(dir, entry.name), rel));
+    else if (entry.isFile() && entry.name.endsWith(".rs")) out.push(rel);
+  }
+  return out;
+}
+const srcFiles = listRsFiles(path.join(LOGIC, "src"), "src").sort();
 const stampLines = [
   `${sha(readFileSync(path.join(LOGIC, "Cargo.toml")))}  Cargo.toml`,
-  `${sha(readFileSync(path.join(LOGIC, "src", "lib.rs")))}  src/lib.rs`,
+  ...srcFiles.map(
+    (rel) => `${sha(readFileSync(path.join(LOGIC, ...rel.split("/"))))}  ${rel}`
+  ),
   ""
 ].join("\n");
 const expected = readFileSync(path.join(LOGIC, "LOGIC_SOURCE.sha256"), "utf8").trim();

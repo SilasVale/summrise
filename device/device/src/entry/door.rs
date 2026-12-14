@@ -499,6 +499,22 @@ async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> 
                 ),
             }
         }
+        Ok(classified)
+            if classified.class == RouteClass::Target
+                && matches!(classified.id.as_str(), "mcp.proxy" | "mcp.device") =>
+        {
+            // The two MCP rows run entry -> mesh -> target through the same relay state the
+            // browser door uses. Without that state (the browser-entry facts are not armed)
+            // the row keeps its closed 501: a half-armed relay is worse than none.
+            match &state.browser {
+                Some(entry) => super::browser::target_handle(entry, classified.id, request).await,
+                None => entry_error(
+                    StatusCode::NOT_IMPLEMENTED,
+                    "entry_not_routed",
+                    Some(classified.id),
+                ),
+            }
+        }
         Ok(classified) => match classified.class {
             RouteClass::Control | RouteClass::Target => entry_error(
                 StatusCode::NOT_IMPLEMENTED,

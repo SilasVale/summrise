@@ -215,8 +215,8 @@ pub(crate) async fn device_feed(
         Credential::ConsoleGrant(signer) => {
             // One fresh envelope per attempt: the device admits a nonce once, so a reconnect must
             // sign again rather than replay the envelope that just closed.
-            let envelope = signer.fresh().map_err(|_| FeedError::Signing)?;
-            let text = serde_json::to_string(&envelope).map_err(|_| FeedError::Signing)?;
+            let fresh = signer.fresh().map_err(|_| FeedError::Signing)?;
+            let text = fresh.header_json().map_err(|_| FeedError::Signing)?;
             request.headers_mut().insert(
                 CONSOLE_GRANT_HEADER,
                 text.parse().map_err(|_| FeedError::Signing)?,

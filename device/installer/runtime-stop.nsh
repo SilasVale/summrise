@@ -88,7 +88,7 @@ Function StopRuntime
   ; login Run entry (plus the start-shell task at the end of the section) starts the new one.
   !insertmacro RuntimeExec 'taskkill /F /IM summrise-shell.exe'
   Pop $0
-  Call StopDesktopHelper
+  Call StopNativeHelper
   ${If} $R5 != "1"
     StrCpy $R6 "0"
   ${EndIf}
@@ -118,14 +118,12 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-!macro DesktopHelperCleanup PREFIX LOG
-Function ${PREFIX}StopDesktopHelper
+!macro NativeHelperCleanup PREFIX LOG
+Function ${PREFIX}StopNativeHelper
   StrCpy $R5 "0"
   ; NOTE: NSIS System `.rN` writes to the plain variable `$N`, not `$RN` (see WinVer.nsh).
   ; $7/$8 are free here; $R3 is the elapsed-ms register the native fixture records.
   System::Call 'kernel32::GetTickCount() i .r7'
-  !insertmacro HelperExec 'taskkill /F /IM SummriseDesktop.exe'
-  Pop $0
   !insertmacro HelperExec 'taskkill /F /IM summrise-helper.exe'
   Pop $0
   ${Do}
@@ -138,19 +136,6 @@ Function ${PREFIX}StopDesktopHelper
       Return
     ${EndIf}
     StrCpy $R0 "1"
-    !insertmacro HelperQuery 'tasklist /FI "IMAGENAME eq SummriseDesktop.exe" /FO CSV /NH'
-    Pop $0
-    Pop $1
-    ${If} $0 != "0"
-      FileWrite ${LOG} "helper: desktop query failed ($0); refusing replacement$\r$\n"
-      Return
-    ${EndIf}
-    StrCpy $3 '"SummriseDesktop.exe",'
-    StrLen $4 $3
-    StrCpy $5 $1 $4
-    ${If} $5 == $3
-      StrCpy $R0 "0"
-    ${EndIf}
     !insertmacro HelperQuery 'tasklist /FI "IMAGENAME eq summrise-helper.exe" /FO CSV /NH'
     Pop $0
     Pop $1
@@ -165,7 +150,6 @@ Function ${PREFIX}StopDesktopHelper
       StrCpy $R0 "0"
     ${EndIf}
     !insertmacro CheckHelperImage "$INSTDIR\summrise-helper.exe"
-    !insertmacro CheckHelperImage "$INSTDIR\desktop\SummriseDesktop.exe"
     System::Call 'kernel32::GetTickCount() i .r8'
     IntOp $R3 $8 - $7
     ${If} $R3 >= 4000
@@ -174,13 +158,13 @@ Function ${PREFIX}StopDesktopHelper
     ${EndIf}
     ${If} $R0 == "1"
       StrCpy $R5 "1"
-      FileWrite ${LOG} "helper: desktop/native processes absent and images released ($R3 ms)$\r$\n"
+      FileWrite ${LOG} "helper: native processes absent and images released ($R3 ms)$\r$\n"
       Return
     ${EndIf}
     Sleep 100
   ${Loop}
 FunctionEnd
 !macroend
-!insertmacro DesktopHelperCleanup "" "$6"
-!insertmacro DesktopHelperCleanup "un." "$9"
+!insertmacro NativeHelperCleanup "" "$6"
+!insertmacro NativeHelperCleanup "un." "$9"
 !endif
