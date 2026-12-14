@@ -8,6 +8,7 @@ use tokio::time::timeout;
 use super::*;
 use crate::cert;
 use crate::frame::{self, Frame, Kind};
+use crate::hello::BINDING_BYTES;
 use crate::keys::PUBLIC_KEY_BYTES;
 use rustls::pki_types::CertificateDer;
 
