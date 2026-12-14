@@ -36,7 +36,7 @@
  * Home's three `.primary` and its first-screen block count are another lane's scope. Device is measured on
  * its landing tab, Terminal (fix/device-shell), where the budget holds.
  */
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { auditFailed } from "./auditFilter";
@@ -356,11 +356,28 @@ const SURFACE: Record<Dest, string> = {
 
 type Fixture = {
   devices?: "default" | "empty" | "error";
-  audit?: "default" | "empty" | "error";
+  audit?: "default" | "empty" | "error" | "rows" | "failures";
   workspace?: "default" | "error";
   installer?: "available";
   selectMachine?: boolean;
 };
+
+/** One audit row the mocked `/audit` answers with, in the shape the console writes. */
+function auditLine(overrides: Partial<AuditLine> = {}): AuditLine {
+  return {
+    ts_ms: todayStart() + 60_000,
+    kind: "mcp",
+    device_id: workshop.id,
+    token_id: null,
+    tool: "files.read",
+    detail: "notes.txt",
+    status: 200,
+    ok: true,
+    caller: "client",
+    sentence: "Read notes.txt",
+    ...overrides
+  };
+}
 
 /** Render one destination through the real App shell and wait for its reads to settle. */
 async function openDestination(dest: Dest, fixture: Fixture = {}): Promise<void> {
@@ -370,6 +387,26 @@ async function openDestination(dest: Dest, fixture: Fixture = {}): Promise<void>
   if (fixture.audit === "error") {
     mocks.audit.mockRejectedValue(new Error("the audit read failed"));
     mocks.auditDay.mockRejectedValue(new Error("the audit read failed"));
+  }
+  if (fixture.audit === "rows") {
+    mocks.audit.mockResolvedValue([
+      auditLine(),
+      auditLine({
+        ts_ms: todayStart() + 120_000,
+        tool: "plugins.list",
+        sentence: "Listed the plugins"
+      })
+    ]);
+  }
+  if (fixture.audit === "failures") {
+    mocks.audit.mockResolvedValue([
+      auditLine({ status: 500, ok: false }),
+      auditLine({
+        ts_ms: todayStart() + 120_000,
+        tool: "plugins.list",
+        sentence: "Listed the plugins"
+      })
+    ]);
   }
   if (fixture.workspace === "error") mocks.workspace.mockRejectedValue(new Error("the workspace read failed"));
   if (fixture.installer === "available") {
@@ -681,4 +718,73 @@ describe("A7 -- first-screen budget: ≤ 12 interactives, ≤ 4 major blocks", (
       expect(anatomy.blocks).toBeLessThanOrEqual(4);
     });
   }
+});
+
+/**
+ * ACTIVITY'S OWN ANATOMY. The A-items above are the shared contract; these pin the Activity lane's
+ * closings: the header draws ONE status slot, the page draws one primary per state (the empty
+ * record's Connect is the primary in that state, not a second one beside a header action), the
+ * primary slot sits in the skeleton order, and there is one main landmark with one current item
+ * per landmark.
+ */
+describe("Activity -- one status, one primary per state, one current per landmark", () => {
+  it("draws exactly one [data-slot=status], after the h1 and above the content", async () => {
+    await openDestination("activity");
+    const main = screen.getByRole("main");
+    const statuses = Array.from(main.querySelectorAll('[data-slot="status"]'));
+    expect(statuses).toHaveLength(1);
+    const h1 = main.querySelector("h1");
+    const content = main.querySelector('[data-slot="content"]');
+    expect(h1).not.toBeNull();
+    expect(content).not.toBeNull();
+    expect(
+      h1!.compareDocumentPosition(statuses[0]) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).not.toBe(0);
+    expect(
+      statuses[0].compareDocumentPosition(content!) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).not.toBe(0);
+  });
+
+  it("keeps one main landmark and at most one aria-current in each landmark", async () => {
+    await openDestination("activity");
+    expect(document.querySelectorAll("main")).toHaveLength(1);
+    const main = screen.getByRole("main");
+    const landmarks = [
+      main,
+      ...Array.from(
+        main.querySelectorAll("nav, aside, section, [role=region], [role=tabpanel], [role=complementary]")
+      )
+    ];
+    for (const landmark of landmarks) {
+      expect(landmark.querySelectorAll("[aria-current]").length).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("a populated record draws one primary: the header's pause", async () => {
+    await openDestination("activity", { audit: "rows" });
+    const anatomy = measure("activity");
+    expect(anatomy.primaries).toEqual(["Pause"]);
+    expect(anatomy.slots.indexOf("primary")).toBeGreaterThan(anatomy.slots.indexOf("status"));
+    expect(anatomy.slots.indexOf("primary")).toBeLessThan(anatomy.slots.indexOf("content"));
+  });
+
+  it("a failure in the record makes Review failures the one primary, and it applies the filter", async () => {
+    await openDestination("activity", { audit: "failures" });
+    expect(measure("activity").primaries).toEqual(["Review failures"]);
+    fireEvent.click(screen.getByRole("button", { name: "Review failures" }));
+    expect(screen.getByRole("button", { name: "Show every call" })).toBeInTheDocument();
+    expect(screen.getByText("Read notes.txt")).toBeInTheDocument();
+    expect(screen.queryByText("Listed the plugins")).toBeNull();
+  });
+
+  it("the empty record's Connect a client is its one primary, and it opens Connect", async () => {
+    await openDestination("activity");
+    expect(measure("activity").primaries).toEqual(["Connect a client"]);
+    fireEvent.click(
+      within(screen.getByRole("main")).getByRole("button", { name: "Connect a client" })
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: "Connect a client" })).toBeInTheDocument()
+    );
+  });
 });

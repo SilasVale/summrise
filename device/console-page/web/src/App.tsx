@@ -2199,20 +2199,33 @@ export function App() {
                     now carries the interval it counts — `data-interval-kind` and the two moments, in
                     Unix milliseconds — so a gate compares NUMBERS with the interval the window's
                     count carries, instead of comparing two English sentences. */}
-                {activityCount !== null && activityRange === null && (
-                  <p
-                    /* **THE COUNT IS DATA, NOT THE SUBTITLE (the hundred-and-seventh list).** It wore
-                       `.page-sub` — the atom's ONE subtitle slot — so `head.maxHeadsPerPage: 1` could not see
-                       that this page put TWO lines in one slot: the day's count and the stream's status.
-                       A count is a fact of the same kind the verdict sentence is on Home; the subtitle is
-                       the page's context. The two are different elements now. */
-                    className="activity-today"
-                    data-slot="status"
-                    data-interval-kind="day"
-                    data-interval-from={shownDayStartMs ?? undefined}
-                    data-interval-to={activityPaused && pausedAt !== null ? pausedAt : undefined}
-                  >
-                    {activityCount}
+                {/* **ONE STATUS SLOT, NOT TWO (A2/A4).** The day's count and the stream's
+                    sentence were two `[data-slot=status]` elements in the same header, so the
+                    skeleton's one status slot was drawn twice. They are one line now: the count
+                    keeps its own span (and the interval data a gate compares), and the state
+                    sentence follows it. */}
+                {(activityStatus !== null || (activityCount !== null && activityRange === null)) && (
+                  <p className="page-sub activity-status" data-slot="status">
+                    {activityCount !== null && activityRange === null && (
+                      <span
+                        /* **THE COUNT IS DATA, NOT THE SUBTITLE (the hundred-and-seventh list).**
+                           It wore `.page-sub` -- the atom's ONE subtitle slot -- so
+                           `head.maxHeadsPerPage: 1` could not see that this page put TWO lines in
+                           one slot: the day's count and the stream's status. */
+                        className="activity-today"
+                        data-interval-kind="day"
+                        data-interval-from={shownDayStartMs ?? undefined}
+                        data-interval-to={activityPaused && pausedAt !== null ? pausedAt : undefined}
+                      >
+                        {activityCount}
+                      </span>
+                    )}
+                    {activityCount !== null && activityRange === null && activityStatus !== null
+                      ? " · "
+                      : null}
+                    {activityStatus !== null && (
+                      <span className="activity-status-line">{activityStatus}</span>
+                    )}
                   </p>
                 )}
                 {activityCount !== null && dayNote !== null && (
@@ -2240,11 +2253,33 @@ export function App() {
                     ))}
                   </p>
                 )}
-                {activityStatus !== null && (
-                  <p className="page-sub activity-status" data-slot="status">{activityStatus}</p>
-                )}
               </div>
-              <div className="page-actions">
+              {/* The page's one action area; in the empty record the primary is the empty
+                  state's own Connect button (S5 draws it once, in the content), so this slot
+                  can hold only the view/stream controls there. */}
+              <div className="page-actions" data-slot="primary">
+                  {auditFailedNotice === null && activityFilter.status === "failed" && (
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => setActivityFilter((current) => ({ ...current, status: "all" }))}
+                    >
+                      Show every call
+                    </button>
+                  )}
+                  {auditFailedNotice === null &&
+                    activityFilter.status !== "failed" &&
+                    failureTools.length > 0 && (
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() =>
+                          setActivityFilter((current) => ({ ...current, status: "failed" }))
+                        }
+                      >
+                        Review failures
+                      </button>
+                    )}
                   <SegmentedTabs
                     label="Activity view"
                     className="stream-views"
@@ -2277,6 +2312,16 @@ export function App() {
                     },
                     {
                       value: "pause",
+                      // The one action that changes the page while reading is the primary -- but
+                      // only when no more urgent action or state claims the slot (a failure to
+                      // review, a chosen failure filter, a failed read whose Retry is the action).
+                      className:
+                        machineLines.length > 0 &&
+                        failureTools.length === 0 &&
+                        activityFilter.status !== "failed" &&
+                        auditFailedNotice === null
+                          ? "primary"
+                          : undefined,
                       label: activityPaused ? (freshActivity > 0 ? `Resume (${freshActivity} new)` : "Resume") : "Pause"
                     }
                   ]}
@@ -2293,6 +2338,10 @@ export function App() {
                 </span>
                 <button
                   type="button"
+                  // The failed read's action is the state's primary -- unless the empty record
+                  // beside it already draws its own primary (S5's Connect), because one state
+                  // draws one primary.
+                  className={machineLines.length > 0 || auditUnread ? "primary" : undefined}
                   onClick={() => {
                     setAuditRead({ state: "reading" });
                     void refreshData().catch(() => {});

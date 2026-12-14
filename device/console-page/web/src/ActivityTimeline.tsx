@@ -1108,7 +1108,7 @@ export function ActivityTimeline(props: {
   return (
     <div className="activity-timeline">
       {(filterable || props.consoleReads !== undefined || (props.unattributed?.count ?? 0) > 0) && (
-      <div className="panel activity-filterbar">
+      <div className="activity-filterbar">
       {/* THE HUB IS THE AI'S WORK; THE CONSOLE'S READS ARE ONE CHIP AWAY. The page hands in the
           rows it drew, so this is only the control: it says how many console rows are folded and
           adds them when pressed. It is rendered even when the list is empty, so an empty hub names
