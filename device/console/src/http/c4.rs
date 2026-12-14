@@ -36,6 +36,7 @@ pub(super) fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) 
         revocations: None,
         entry_stream: None,
         entry_stream_up: None,
+        subkey: None,
     })
     .ok()
 }

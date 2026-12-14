@@ -72,6 +72,8 @@ impl Console {
             &config.data,
             &grant_key,
             &workspace.id.to_string(),
+            subkey.as_ref(),
+            (now)(),
         );
         let devices = DeviceRegistry::load(&config.data)?;
         let tokens = Tokens::load(&config.data)?;

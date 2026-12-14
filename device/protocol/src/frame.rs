@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{
     ControlStateV1, EntryCall, EntryStreamFrame, EntryStreamUp, EventsSubscribe, GrantEnvelope,
-    PeerRevocationsV1, PrincipalCredential, Subscribe, TokenScope, Unsubscribe,
+    PeerRevocationsV1, PrincipalCredential, SubkeyCertificate, Subscribe, TokenScope, Unsubscribe,
 };
 
 /// The frame a remote transport carries from a console to a device.
@@ -72,6 +72,16 @@ pub struct Frame {
     /// pass, not this frame's shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry_stream_up: Option<EntryStreamUp>,
+    /// The root-signed epoch-subkey certificate the signed member on this frame chains to,
+    /// when a subkey signed it (C5b M1, Step 0 carriage).
+    ///
+    /// Additive and optional like `entry`: an old peer ignores the member, and an absent member
+    /// is the root path byte-for-byte. The certificate is believed only after
+    /// [`SubkeyCertificate::verify_chain`] against the receiver's pinned root; each duty names
+    /// the signed epoch it binds (the peer-revocation snapshot binds the certificate's own
+    /// epoch — it carries no grant epoch).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subkey: Option<SubkeyCertificate>,
 }
 
 impl Frame {
@@ -92,6 +102,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -112,6 +123,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -132,6 +144,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -152,6 +165,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -172,6 +186,7 @@ impl Frame {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         }
     }
 
@@ -192,6 +207,7 @@ impl Frame {
             revocations: None,
             entry_stream: Some(frame),
             entry_stream_up: None,
+            subkey: None,
         }
     }
 }
@@ -263,5 +279,30 @@ mod tests {
         assert_eq!(text["entry_stream"]["kind"], "chunk");
         let read: Frame = serde_json::from_value(text).expect("the frame reads");
         assert_eq!(read.entry_stream, frame.entry_stream);
+    }
+
+    #[test]
+    fn frame_subkey_is_additive_and_absent_is_the_root_path() {
+        let plain = Frame::call(
+            7,
+            json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1}),
+        );
+        let text = serde_json::to_value(&plain).expect("the frame serializes");
+        assert!(
+            text.get("subkey").is_none(),
+            "a root-signed frame writes no subkey member"
+        );
+        let read: Frame = serde_json::from_value(text).expect("the frame reads");
+        assert_eq!(read.subkey, None);
+
+        let root = ed25519_dalek::SigningKey::from_bytes(&[0x51; 32]);
+        let subkey = ed25519_dalek::SigningKey::from_bytes(&[0x52; 32]);
+        let certificate = crate::sign_subkey(&root, 3, &subkey.verifying_key(), 1_700_000_000_000);
+        let mut signed = plain.clone();
+        signed.subkey = Some(certificate.clone());
+        let text = serde_json::to_value(&signed).expect("the frame serializes");
+        assert_eq!(text["subkey"]["epoch"], 3);
+        let read: Frame = serde_json::from_value(text).expect("the frame reads");
+        assert_eq!(read.subkey, Some(certificate));
     }
 }

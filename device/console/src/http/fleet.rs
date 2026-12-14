@@ -213,11 +213,18 @@ pub(super) async fn remove_device(
     // revoking the wrong id. A live device learns the snapshot now; a reconnect is owed it.
     let workspace_id = app.workspace_id();
     if node_mode_enabled() && is_canonical_peer_id(&device_id) {
+        // The mint-side subkey binding (C5b M1 Step 5, D1): the grant epoch just bumped above
+        // is the epoch the configured subkey's certificate must name. The snapshot itself
+        // carries no grant epoch, so `grant_key` stays the chain anchor argument and the root
+        // signs only when no subkey is configured.
+        let grant_epoch = app.workspace().grant_epoch;
         match app.revocations().revoke(
             &device_id,
             (app.now)(),
             &app.grant_key,
             &workspace_id.to_string(),
+            app.subkey.as_ref(),
+            grant_epoch,
         ) {
             Ok(Some(epoch)) => {
                 if let Some(frame) = app.revocations().frame() {

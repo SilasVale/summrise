@@ -212,6 +212,7 @@ mod tests {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         };
         assert!(
             matches!(
@@ -252,6 +253,7 @@ mod tests {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         };
         assert!(admit(
             &covered,
@@ -277,6 +279,7 @@ mod tests {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         };
         assert_eq!(
             admit(
@@ -316,6 +319,7 @@ mod tests {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         };
         assert!(
             matches!(
@@ -434,6 +438,7 @@ mod tests {
             revocations: None,
             entry_stream: None,
             entry_stream_up: None,
+            subkey: None,
         };
         assert_eq!(
             admit(
