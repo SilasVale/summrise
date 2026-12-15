@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Summrise — Final Architecture</title>
+<style>
+  :root{
+    --paper:#f5f2ec; --ink:#1f2328; --muted:#69707a; --soft:#8b8273;
+    --line:#dad4c8; --accent:#c2410c; --accent-deep:#9a3412;
+    --node:#f4f7fa; --node-line:#c8d6e4; --blue:#3d6491;
+    --mesh:#eef4f1; --mesh-line:#c3d8cd; --green:#3f6b4a;
+    --retire:#a33a2a; --retire-bg:#fdf4f1; --retire-line:#ebcfc7;
+    --good:#3f6b4a; --good-bg:#f1f6f2; --good-line:#c9dacd;
+    --mono:"DejaVu Sans Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:#e9e5dd}
+  .board{
+    position:relative;width:1760px;height:1632px;overflow:hidden;
+    background:var(--paper);color:var(--ink);
+    font-family:"DejaVu Sans",system-ui,sans-serif;
+    background-image:radial-gradient(rgba(31,35,40,.045) 1px,transparent 1px);
+    background-size:26px 26px;
+  }
+  .glow{position:absolute;left:-200px;top:-260px;width:900px;height:700px;border-radius:50%;
+    background:radial-gradient(closest-side,rgba(194,65,12,.10),transparent);pointer-events:none}
+  .glow2{position:absolute;right:-260px;top:380px;width:900px;height:760px;border-radius:50%;
+    background:radial-gradient(closest-side,rgba(61,100,145,.09),transparent);pointer-events:none}
+
+  .h-title{position:absolute;left:44px;top:26px;font-size:33px;font-weight:700;letter-spacing:-.6px;line-height:1.1}
+  .h-title .dot{display:inline-block;width:13px;height:13px;border-radius:4px;background:var(--accent);margin-right:12px;vertical-align:4px}
+  .h-sub{position:absolute;left:46px;top:72px;font-size:13px;color:#4c545e;letter-spacing:.05px}
+  .h-sub b{color:#1f2328}
+  .badge{position:absolute;left:1272px;top:32px;width:444px;height:64px;border:1px solid #d9cfc0;border-radius:12px;
+    background:#fffaf4;padding:9px 14px;box-shadow:0 12px 26px -22px rgba(31,35,40,.5)}
+  .badge .o{font-size:9px;font-weight:700;letter-spacing:.13em;color:#9a3412;text-transform:uppercase}
+  .badge .s{font-size:11.5px;color:#3a414a;margin-top:3px;font-weight:600}
+
+  .card{position:absolute;background:#fff;border:1px solid var(--line);border-radius:14px;
+    padding:11px 15px 10px;box-shadow:0 16px 32px -26px rgba(31,35,40,.55), 0 1px 0 rgba(255,255,255,.8) inset;overflow:hidden}
+  .overline{font-size:9.2px;font-weight:700;letter-spacing:.115em;text-transform:uppercase;color:var(--soft);margin-bottom:2px}
+  .t{font-size:14.3px;font-weight:700;line-height:1.24;letter-spacing:-.1px}
+  .sub{font-size:11.4px;color:#5d6671;line-height:1.38;margin-top:3px}
+  .sub b{color:#333a43}
+  ul{margin:5px 0 0;padding:0;list-style:none}
+  li{position:relative;padding-left:11px;font-size:11.6px;line-height:1.39;color:#343b44;margin-top:3.2px}
+  li:before{content:"";position:absolute;left:1px;top:5.5px;width:4px;height:4px;border-radius:50%;background:var(--accent)}
+  li b{font-weight:700;color:#1c2127}
+  code{font-family:var(--mono);font-size:10.2px;background:#f2eee6;padding:1px 3.5px;border-radius:4px;color:#3b3a36;white-space:nowrap}
+  .two{display:flex;gap:16px;margin-top:4px}
+  .two>div{flex:1;min-width:0}
+
+  .note{background:transparent;border:1px dashed #d3ccbe;box-shadow:none}
+  .note li:before{background:#9a9183}
+
+  .tls{border-top:3px solid var(--accent)}
+  .mirror{border-top:3px solid #8b8273}
+  .root{background:#242d37;border:1px solid #3a4653;color:#f4efe6;box-shadow:0 18px 34px -24px rgba(20,26,33,.8)}
+  .root .overline{color:#e6b99f}
+  .root .t{color:#fff}
+  .root .sub{color:#c7d0d9;font-size:11px;line-height:1.34}
+  .root .sub b{color:#fff}
+
+  .hubgroup{position:absolute;left:40px;top:520px;width:1680px;height:410px;border-radius:18px;
+    background:#fff8f2;border:1.5px solid #ecc9b2;box-shadow:0 24px 48px -36px rgba(154,52,18,.5)}
+  .hubhead{position:absolute;left:20px;top:13px;right:20px}
+  .hubhead .t{font-size:15.5px;color:#7c2d12}
+  .hubhead .sub{margin-top:2px;font-size:11.3px;color:#7a6257}
+  .hubhead .tag{position:absolute;right:0;top:1px;font-size:9px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
+    color:#9a3412;background:#ffeedf;border:1px solid #f0cdb3;border-radius:999px;padding:4px 9px}
+  .entry{border-top:3px solid var(--accent)}
+  .control{border-top:3px solid var(--blue)}
+  .runtime{background:#fbfaf7}
+  .hubnote{position:absolute;left:4px;right:4px;bottom:6px;font-size:10.3px;color:#7a6a5e;border-top:1px dashed #ead8c9;padding-top:5px;margin-top:6px}
+  .hubnote b{color:#5b4a3e}
+
+  .mesh{background:var(--mesh);border:1px solid var(--mesh-line)}
+  .mesh .t{color:#28413a}
+  .mesh .overline{color:#5f7d70}
+  .mesh .col{position:absolute;left:660px;top:14px;right:18px;font-size:11.4px;line-height:1.42;color:#34463f}
+  .mesh .col b{color:#1f2f29}
+
+  .node{background:var(--node);border:1px solid var(--node-line)}
+  .node .overline{color:#5c7a97}
+  .node .t{color:#22303d}
+  .node li:before{background:#4a76a6}
+  .node li b{color:#182532}
+
+  .inv{background:var(--good-bg);border:1px solid var(--good-line)}
+  .inv .overline{color:#4f7a5b}
+  .inv .t{color:#274634}
+  .inv li:before{background:#4f8a62}
+  .ret{background:var(--retire-bg);border:1px solid var(--retire-line)}
+  .ret .overline{color:#b04b39}
+  .ret .t{color:#7e2f22}
+  .ret li:before{content:"×";position:static;width:auto;height:auto;background:none;color:#b25443;font-weight:700;font-size:11px;line-height:1;padding:0;margin-right:5px}
+  .ret li{padding-left:0;text-decoration:line-through;text-decoration-color:rgba(163,58,42,.35);text-decoration-thickness:1px}
+  .ret li b{text-decoration:line-through}
+  .inv li,.ret li{font-size:11.2px;line-height:1.35;margin-top:2.8px}
+
+  .alabel{position:absolute;background:var(--paper);border:1px solid #e1dbcf;border-radius:999px;padding:2px 9px;
+    font-size:9.6px;color:#5a626c;white-space:nowrap;font-weight:600;letter-spacing:.015em;line-height:1.35}
+  .alabel.mono{font-family:var(--mono);font-size:9.2px}
+  .muted-note{position:absolute;font-size:11px;line-height:1.5;color:#7a7466}
+
+  .legend{position:absolute;left:44px;top:1598px;font-size:10.3px;color:#5f6670;display:flex;align-items:center;gap:18px}
+  .legend .item{display:flex;align-items:center;gap:7px}
+  .legend svg{display:block}
+  .credit{position:absolute;right:44px;top:1598px;font-size:10.2px;color:#7a7466;font-family:var(--mono)}
+</style>
+</head>
+<body>
+<div class="board">
+  <div class="glow"></div><div class="glow2"></div>
+
+  <!-- HEADER -->
+  <div class="h-title"><span class="dot"></span>Summrise — Final Architecture</div>
+  <div class="h-sub"><b>Console is a role, not a process</b> &nbsp;·&nbsp; <b>Electron is the one shell</b> &nbsp;·&nbsp; one origin &nbsp;·&nbsp; one data plane &nbsp;·&nbsp; one control home &nbsp;·&nbsp; one record &nbsp;·&nbsp; one signed release</div>
+  <div class="badge">
+    <div class="o">Target state · 2026-12-15 · design of record</div>
+    <div class="s">No console binary. No transitional dual track.</div>
+  </div>
+
+  <!-- ROW 1: OPERATOR -->
+  <div class="card" style="left:40px;top:126px;width:380px;height:158px">
+    <div class="overline">Operator surface</div>
+    <div class="t">Browser — any device / phone</div>
+    <div class="sub">HTTPS → the public origin; opens the <b>hub's entry page</b>.</div>
+    <ul>
+      <li>Signs in through the entry: <b>principal-assertion exchange</b> → browser session. No console session store, no Access silent mint.</li>
+    </ul>
+  </div>
+
+  <div class="card" style="left:450px;top:126px;width:580px;height:158px;border-top:3px solid var(--accent)">
+    <div class="overline">The one desktop shell</div>
+    <div class="t">Electron — SummriseDesktop</div>
+    <div class="sub">Tray + window · main window loads the <b>public origin</b>; if the hub is unreachable → the <b>local loopback entry</b> on this machine (local scope).</div>
+    <ul>
+      <li>No separate remote-console window; no Rust shell UI, no <code>--panel</code>, no WebView2.</li>
+      <li>Owns the helper; one shell, one boot path, one updater chain.</li>
+    </ul>
+  </div>
+
+  <div class="card" style="left:1060px;top:126px;width:340px;height:158px">
+    <div class="overline">Device helper</div>
+    <div class="t">summrise-helper.exe</div>
+    <div class="sub">Chrome control and screen capture for the machine; <b>sole owner = the Electron shell</b>. No second shell, no second owner.</div>
+  </div>
+
+  <div class="card note" style="left:1430px;top:126px;width:290px;height:158px">
+    <div class="overline">Product shape — just right</div>
+    <ul>
+      <li>One operator, a handful of real machines.</li>
+      <li>Works from anywhere through the hub; local-first when the hub is unreachable.</li>
+      <li>Handing over a machine is watchable and reversible.</li>
+    </ul>
+  </div>
+
+  <!-- ROW 2: PUBLIC ORIGIN -->
+  <div class="card tls" style="left:40px;top:342px;width:660px;height:100px">
+    <div class="overline">Public origin — always-on host</div>
+    <div class="t">TLS reverse proxy (nginx)</div>
+    <div class="sub">public origin → <b>127.0.0.1:&lt;entry&gt;</b> · no console process behind it, no process per workspace.</div>
+  </div>
+
+  <div class="card mirror" style="left:730px;top:342px;width:630px;height:100px">
+    <div class="overline">Release mirror — static, no process</div>
+    <div class="t">Static release mirror</div>
+    <div class="sub">installers · <code>release-canary.json</code> · <code>SHA256SUMS</code> · operator downloads; <b>summrise-launch</b> verifies the signed release document before swapping.</div>
+  </div>
+
+  <div class="card root" style="left:1380px;top:342px;width:340px;height:100px">
+    <div class="overline">Operator-held root — offline</div>
+    <div class="t">Custody root</div>
+    <div class="sub">Signs epoch subkeys + own replacement only; never on a device or service. Devices pin the root; revocation = new epoch + raised floor.</div>
+  </div>
+
+  <!-- ARROWS ROW 1 -> 2 and 2 -> HUB -->
+  <svg width="1760" height="1632" style="position:absolute;left:0;top:0;pointer-events:none">
+    <defs>
+      <marker id="sa" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.2" markerHeight="7.2" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c2410c"/></marker>
+      <marker id="ca" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3d6491"/></marker>
+      <marker id="ta" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a7f70"/></marker>
+      <marker id="ga" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="6.4" markerHeight="6.4" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8174"/></marker>
+    </defs>
+    <!-- operator -> TLS -->
+    <path d="M230,284 L230,338" stroke="#c2410c" stroke-width="2.2" fill="none" marker-end="url(#sa)"/>
+    <path d="M688,284 L688,338" stroke="#c2410c" stroke-width="2.2" fill="none" marker-end="url(#sa)"/>
+    <!-- electron -> helper ownership -->
+    <path d="M1030,206 L1056,206" stroke="#8a8174" stroke-width="1.4" stroke-dasharray="3 3.5" fill="none" marker-end="url(#ga)"/>
+    <!-- TLS -> entry -->
+    <path d="M688,442 L688,579" stroke="#c2410c" stroke-width="2.2" fill="none" marker-end="url(#sa)"/>
+    <!-- root -> control -->
+    <path d="M1580,442 L1580,579" stroke="#8a7f70" stroke-width="1.8" stroke-dasharray="1.5 5.2" stroke-linecap="round" fill="none" marker-end="url(#ta)"/>
+    <!-- entry -> mesh -->
+    <path d="M380,914 L380,965" stroke="#c2410c" stroke-width="2.2" fill="none" marker-end="url(#sa)"/>
+    <!-- control -> mesh -->
+    <path d="M1455,914 L1455,965" stroke="#3d6491" stroke-width="1.8" stroke-dasharray="6 5" fill="none" marker-end="url(#ca)"/>
+    <!-- mesh -> nodes -->
+    <path d="M300,1080 L300,1120" stroke="#c2410c" stroke-width="2.2" fill="none" marker-end="url(#sa)"/>
+    <path d="M760,1080 L760,1120" stroke="#3d6491" stroke-width="1.8" stroke-dasharray="6 5" fill="none" marker-end="url(#ca)"/>
+    <path d="M1100,1080 L1100,1120" stroke="#c2410c" stroke-width="2.2" fill="none" marker-end="url(#sa)"/>
+    <path d="M1580,1080 L1580,1120" stroke="#3d6491" stroke-width="1.8" stroke-dasharray="6 5" fill="none" marker-end="url(#ca)"/>
+  </svg>
+
+  <!-- arrow labels -->
+  <div class="alabel" style="left:330px;top:299px">HTTPS · TLS</div>
+  <div class="alabel mono" style="left:478px;top:463px">127.0.0.1:&lt;entry&gt; · loopback</div>
+  <div class="alabel" style="left:1288px;top:463px">certifies the epoch subkey (offline)</div>
+  <div class="alabel" style="left:394px;top:925px">calls &amp; streams</div>
+  <div class="alabel" style="left:1470px;top:925px">control</div>
+
+  <!-- HUB -->
+  <div class="hubgroup">
+    <div class="hubhead">
+      <div class="t">HUB DEVICE — one summrise-device process (hub role)</div>
+      <div class="sub">Held by one designated device, movable to another. No separate console process, binary or crate.</div>
+      <div class="tag">one control home · one public origin</div>
+    </div>
+  </div>
+
+  <div class="card entry" style="left:60px;top:584px;width:640px;height:330px">
+    <div class="overline">Entry role — public origin</div>
+    <div class="t">Serves the operator page, admits the browser, forwards calls</div>
+    <ul>
+      <li>Serves the <b>embedded page</b> <code>dist/index.html</code> — one HTML; no page-directory override, no page-subkey chain.</li>
+      <li><b>Principal-assertion exchange</b> → browser session; no console session store, no login-link console flow, no Access silent mint.</li>
+      <li><b>Aggregate / fleet resolution locally</b> (token scope + directory) + mesh fan-out; no cross-entry <code>aggregate.plan</code>.</li>
+      <li>Writes <b>one ingress row</b> per call; never an authorization point.</li>
+      <li>Binds loopback by default (B2); TLS terminates in front.</li>
+    </ul>
+    <div class="hubnote"><b>Local loopback requests = local scope</b> — the hub is also a node; its own machine's page is served here without any proxy role.</div>
+  </div>
+
+  <div class="card runtime" style="left:725px;top:584px;width:460px;height:330px">
+    <div class="overline">Local runtime — the hub is also a node</div>
+    <div class="t">Same device runtime, same record</div>
+    <ul>
+      <li>Local <b>MCP door</b> · capabilities · plugin host.</li>
+      <li><b>Journal / audit</b> — authority for this device's rows.</li>
+      <li>Loopback <b>local entry</b>: same embedded page, local scope.</li>
+      <li><b>summrise-launch</b> starts, supervises, updates.</li>
+      <li>Only writer of the app binary; the same signed release as every node.</li>
+    </ul>
+  </div>
+
+  <div class="card control" style="left:1210px;top:584px;width:490px;height:330px">
+    <div class="overline">Control role — control plane + custody</div>
+    <div class="t">One control home per workspace</div>
+    <ul>
+      <li><b>Directory</b> + device registrations; the router issues <b>RouteGrant</b> (routing only).</li>
+      <li><b>Assertion / grant / enrollment</b> issuance.</li>
+      <li><b>Permanent token store</b> (hash-only) — one home, no replica, no second auth truth (B3).</li>
+      <li><b>Epoch subkey</b> (revocable) chained to the pinned root; signs routine facts.</li>
+      <li>Revocation = new epoch + raised floor; devices verify offline against the pinned root.</li>
+    </ul>
+  </div>
+
+  <!-- MESH -->
+  <div class="card mesh" style="left:40px;top:970px;width:1680px;height:110px">
+    <div class="overline">Mesh transport — standalone binaries on the always-on host</div>
+    <div class="t">broker · relay · STUN · signed address book — self-hosted</div>
+    <div class="col">Address book holds addresses only · relay sees ciphertext only · no service or workspace facts. Cross-device calls and streams travel <b>entry → mesh → target</b>; RouteGrant routes, the target authorizes. Control traffic (enroll · mint · revoke) uses the same transport.</div>
+  </div>
+
+  <!-- NODES -->
+  <div class="card node" style="left:40px;top:1125px;width:820px;height:240px">
+    <div class="overline">Node device — summrise-device (node role)</div>
+    <div class="t">A real machine in the fleet — Windows first; same shape on Linux</div>
+    <div class="two">
+      <div>
+        <ul>
+          <li><b>Local entry (loopback only)</b>: the same embedded page in <b>local scope</b> — no fleet proxy, no control role, no public origin.</li>
+          <li><b>Local MCP door</b> · capabilities · plugin host.</li>
+          <li><b>summrise-launch</b> starts / supervises / updates; only writer of the app binary.</li>
+        </ul>
+      </div>
+      <div>
+        <ul>
+          <li><b>Journal / audit</b>: authority for this device's rows; the target runs <b>one admit + authorize</b> and writes <b>one begin/end pair</b> per call.</li>
+          <li><b>Offline verify</b>: pins the root; grants and assertions verify without asking the issuer.</li>
+          <li>Never proxies another device; the hub's entry is the only cross-device caller.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="card node" style="left:890px;top:1125px;width:830px;height:240px">
+    <div class="overline">Node device — same role, any number</div>
+    <div class="t">Every other machine</div>
+    <div class="two">
+      <div>
+        <ul>
+          <li><b>Local entry</b> (loopback, local scope) · local MCP + capabilities + plugins.</li>
+          <li><b>Journal / audit</b> authority · admittance at the target · launch / updater.</li>
+        </ul>
+      </div>
+      <div>
+        <ul>
+          <li>No fleet proxy · no control role · no public origin · no token store.</li>
+          <li>The hub's entry reaches it only through the mesh; a route grant routes, the target authorizes.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM: INVARIANTS / RETIRED -->
+  <div class="card inv" style="left:40px;top:1395px;width:820px;height:186px;padding:9px 14px 8px">
+    <div class="overline">Just right — invariants we keep</div>
+    <div class="t" style="font-size:12.6px">One origin · one data plane · one control home · one record · one shell · one signed release</div>
+    <div class="two" style="margin-top:3px">
+      <div>
+        <ul>
+          <li><b>One origin</b>: the hub's entry; local entries are loopback-only, local scope — no multi-origin proxy.</li>
+          <li><b>One data plane</b>: entry → mesh → target; no console relay, no console channel.</li>
+          <li><b>One control home</b>: hub control role; root offline + epoch subkey; one token store, no replica.</li>
+        </ul>
+      </div>
+      <div>
+        <ul>
+          <li><b>One record</b>: each device journal is authority; entry fans out + writes one ingress row; target writes one admit/authorize + one begin/end pair.</li>
+          <li><b>One shell</b>: Electron; helper has one owner; main window = entry page.</li>
+          <li><b>One signed release</b>: device + launch + Electron + helper + embedded page ship together; rollback = redeploy the previous signed release.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="card ret" style="left:890px;top:1395px;width:830px;height:186px;padding:9px 14px 8px">
+    <div class="overline">Retired — no transitional dual track</div>
+    <div class="t" style="font-size:12.6px">Deleted, not shadowed</div>
+    <div class="two" style="margin-top:3px">
+      <div>
+        <ul>
+          <li>summrise-console binary, crate, service, task, systemd, deploy templates</li>
+          <li>console relay + device channel + ops workspace + <code>/ops/frames</code> + mux/stream handlers</li>
+          <li>page-directory override + page-subkey/manifest chain; embedded page is the only page</li>
+          <li>Rust shell UI + <code>--panel</code> + WebView2 bootstrapper</li>
+        </ul>
+      </div>
+      <div>
+        <ul>
+          <li>staging flags: P5_ENTRY/DIAL/MESH, C1_VERIFY, P4_ROUTER, P6_CUTOVER, ROUTE_ISSUER_AVAILABLE; legacy/shadow/cutover</li>
+          <li>cross-entry <code>aggregate.plan</code> + multi-origin fleet proxying</li>
+          <li>duplicate sessions, login-link console flow, Access silent mint, frames-only grant, loopback panel token</li>
+          <li>stale console docs; merged/obsolete branches and worktrees</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- LEGEND -->
+  <div class="legend">
+    <span class="item"><svg width="34" height="8"><line x1="1" y1="4" x2="26" y2="4" stroke="#c2410c" stroke-width="2.2"/><path d="M26,0 L33,4 L26,8 z" fill="#c2410c"/></svg>calls &amp; streams — entry → mesh → target</span>
+    <span class="item"><svg width="34" height="8"><line x1="1" y1="4" x2="26" y2="4" stroke="#3d6491" stroke-width="1.8" stroke-dasharray="6 5"/><path d="M26,0 L33,4 L26,8 z" fill="#3d6491"/></svg>control plane — enroll · mint · revoke</span>
+    <span class="item"><svg width="34" height="8"><line x1="1" y1="4" x2="26" y2="4" stroke="#8a7f70" stroke-width="1.8" stroke-dasharray="1.5 5.2" stroke-linecap="round"/><path d="M26,0 L33,4 L26,8 z" fill="#8a7f70"/></svg>offline trust — root → epoch subkey</span>
+    <span class="item"><svg width="34" height="8"><line x1="1" y1="4" x2="26" y2="4" stroke="#8a8174" stroke-width="1.4" stroke-dasharray="3 3.5"/><path d="M26,0 L33,4 L26,8 z" fill="#8a8174"/></svg>ownership</span>
+  </div>
+  <div class="credit">design of record · docs/superpowers/specs/2026-12-15-final-architecture-delivery.md</div>
+</div>
+</body>
+</html>
