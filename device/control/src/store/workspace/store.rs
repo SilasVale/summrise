@@ -160,16 +160,16 @@ impl Workspace {
         let path = control_dir.join(WORKSPACE_FILE);
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let stored: StoredWorkspace = serde_json::from_slice(&bytes).map_err(|reason| {
-                    StartupError::Registry {
+                let stored: StoredWorkspace =
+                    serde_json::from_slice(&bytes).map_err(|reason| StartupError::Registry {
                         path: path.clone(),
                         reason: format!("not a workspace file: {reason}"),
-                    }
-                })?;
-                let workspace = stored_to_workspace(stored).ok_or_else(|| StartupError::Registry {
-                    path: path.clone(),
-                    reason: "invalid workspace id or field".to_owned(),
-                })?;
+                    })?;
+                let workspace =
+                    stored_to_workspace(stored).ok_or_else(|| StartupError::Registry {
+                        path: path.clone(),
+                        reason: "invalid workspace id or field".to_owned(),
+                    })?;
                 Ok(Some(workspace))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

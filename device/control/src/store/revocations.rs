@@ -152,7 +152,9 @@ impl Revocations {
                     state.subkey = certificate;
                 }
                 Err(error) => {
-                    eprintln!("summrise-control: the peer revocation snapshot is not usable: {error}");
+                    eprintln!(
+                        "summrise-control: the peer revocation snapshot is not usable: {error}"
+                    );
                     state.broken = true;
                 }
             },

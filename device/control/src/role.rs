@@ -10,16 +10,16 @@ use ed25519_dalek::{Signer, VerifyingKey};
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::subkey::{Subkey, SubkeyCertificate};
 
-use crate::assertion::{Caller, MintRequest, MintRefusal, Minted};
+use crate::assertion::{Caller, MintRefusal, MintRequest, Minted};
 use crate::audit::ControlAudit;
-use crate::config::{ControlConfig, ControlConfigError, StartupError};
-use crate::grants::{GrantError, SignedGrant};
-use crate::router::{issue_route_for_subkey, GrantRefusal, TargetGrantInput};
-use crate::store::lock::{LockError, LockGuard};
-use crate::store;
 use crate::codes::EnrollmentCodes;
+use crate::config::{ControlConfig, ControlConfigError, StartupError};
 use crate::devices::DeviceRegistry as Devices;
+use crate::grants::{GrantError, SignedGrant};
 use crate::joins::JoinCodes;
+use crate::router::{issue_route_for_subkey, GrantRefusal, TargetGrantInput};
+use crate::store;
+use crate::store::lock::{LockError, LockGuard};
 use crate::tokens::Tokens;
 use crate::workspace::Workspace;
 use crate::{connections, control_plane, hex, revocations};
@@ -251,7 +251,9 @@ impl ControlRole {
         }
         let lock = LockGuard::acquire(control_dir).map_err(|error| match error {
             LockError::Locked => OpenError::Locked,
-            LockError::Io(error) => OpenError::Store(format!("cannot take the control lock: {error}")),
+            LockError::Io(error) => {
+                OpenError::Store(format!("cannot take the control lock: {error}"))
+            }
         })?;
 
         // Legacy epoch-0 console workspace: detect before the clamp in the store model hides it.
@@ -306,10 +308,13 @@ impl ControlRole {
         strict_hosted_files(control_dir, fresh)?;
 
         if binding_changed {
-            crate::store::create_data_dir(control_dir)
-                .map_err(|source| OpenError::Store(format!("cannot create the control dir: {source}")))?;
+            crate::store::create_data_dir(control_dir).map_err(|source| {
+                OpenError::Store(format!("cannot create the control dir: {source}"))
+            })?;
             store::workspace::store::persist(&control_dir.join("workspace.json"), &workspace)
-                .map_err(|source| OpenError::Store(format!("cannot write workspace.json: {source}")))?;
+                .map_err(|source| {
+                    OpenError::Store(format!("cannot write workspace.json: {source}"))
+                })?;
         }
 
         // Load the remaining hosted stores. They read the workspace file above (present now), and
@@ -561,7 +566,8 @@ impl ControlRole {
         node: &str,
         peer_key: &str,
         now_ms: u64,
-    ) -> Result<control_plane::MintedEnrollment, summrise_protocol::enrollment::EnrollmentError> {
+    ) -> Result<control_plane::MintedEnrollment, summrise_protocol::enrollment::EnrollmentError>
+    {
         let subkey = self.subkey_for_epoch(now_ms);
         let epoch = self.grant_epoch();
         control_plane::mint_subkey_only(
@@ -577,7 +583,10 @@ impl ControlRole {
 
     /// Sign one route grant under the current epoch subkey. `input.grant_epoch` must be the
     /// current workspace epoch; the chain check at that epoch refuses a stale one.
-    pub fn mint_route(&self, input: TargetGrantInput<'_>) -> Result<crate::router::IssuedRoute, GrantRefusal> {
+    pub fn mint_route(
+        &self,
+        input: TargetGrantInput<'_>,
+    ) -> Result<crate::router::IssuedRoute, GrantRefusal> {
         let subkey = self.subkey();
         issue_route_for_subkey(input, &self.root_anchor, &subkey)
     }
@@ -623,9 +632,7 @@ impl ControlRole {
             .expect("devices lock")
             .remove_for(device_id, &workspace_id)
             .map_err(|error| match error {
-                crate::devices::RegisterError::WorkspaceDenied(code) => {
-                    RemoveError::Refused(code)
-                }
+                crate::devices::RegisterError::WorkspaceDenied(code) => RemoveError::Refused(code),
                 _ => RemoveError::Refused("registry_unwritable"),
             })?;
         if !removed {
@@ -749,7 +756,9 @@ fn strict_hosted_files(control_dir: &Path, fresh: bool) -> Result<(), OpenError>
     check("tokens.json", &|bytes| {
         serde_json::from_slice::<Vec<crate::tokens::Token>>(bytes).is_ok()
     })?;
-    check("codes.json", &|bytes| serde_json::from_slice::<serde_json::Value>(bytes).is_ok())?;
+    check("codes.json", &|bytes| {
+        serde_json::from_slice::<serde_json::Value>(bytes).is_ok()
+    })?;
     check("join-codes.json", &|bytes| {
         serde_json::from_slice::<serde_json::Value>(bytes).is_ok()
     })?;

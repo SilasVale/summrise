@@ -244,7 +244,10 @@ pub fn sign_for_device_subkey(
     if tools.is_empty() {
         return Err(GrantError::EmptyTools);
     }
-    if tools.iter().any(|tool| summrise_core::registry::tool(tool).is_none()) {
+    if tools
+        .iter()
+        .any(|tool| summrise_core::registry::tool(tool).is_none())
+    {
         return Err(GrantError::UnknownTool);
     }
     if expires_in_s < MIN_GRANT_LIFETIME_S {

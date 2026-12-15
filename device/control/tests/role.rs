@@ -26,7 +26,11 @@ fn hub_id() -> String {
 }
 
 fn other_hub_id() -> String {
-    summrise_control::hex::encode(&SigningKey::from_bytes(&OTHER_SEED).verifying_key().to_bytes())
+    summrise_control::hex::encode(
+        &SigningKey::from_bytes(&OTHER_SEED)
+            .verifying_key()
+            .to_bytes(),
+    )
 }
 
 fn temp(tag: &str) -> std::path::PathBuf {
@@ -59,18 +63,11 @@ fn config(dir: &std::path::Path, epoch: u64, min_epoch: u64) -> ControlConfig {
     let key_file = files.join("subkey.seed");
     write_private(
         &key_file,
-        &format!(
-            "{}\n",
-            summrise_control::hex::encode(&SUBKEY_SEED)
-        ),
+        &format!("{}\n", summrise_control::hex::encode(&SUBKEY_SEED)),
     );
     let certificate_file = files.join("subkey.json");
-    let cert = summrise_protocol::sign_subkey(
-        &root(),
-        epoch,
-        &subkey_key().verifying_key(),
-        NOW - 1_000,
-    );
+    let cert =
+        summrise_protocol::sign_subkey(&root(), epoch, &subkey_key().verifying_key(), NOW - 1_000);
     write_private(
         &certificate_file,
         &serde_json::to_string(&cert.to_value()).expect("cert json"),
@@ -92,14 +89,7 @@ fn root_vk() -> VerifyingKey {
 }
 
 fn open(cfg: &ControlConfig, hub: &str, mode: OpenMode) -> Result<ControlRole, OpenError> {
-    ControlRole::open(
-        &cfg.control_dir,
-        cfg,
-        hub,
-        &root_vk(),
-        mode,
-        NOW,
-    )
+    ControlRole::open(&cfg.control_dir, cfg, hub, &root_vk(), mode, NOW)
 }
 
 #[test]
@@ -117,10 +107,17 @@ fn fresh_open_binds_hub_self_enrolls_at_epoch_one_and_holds_the_lock() {
     assert_eq!(enrollment.device.public_key, hub_id());
     assert!(enrollment.enrollment.enrollment.node == hub_id());
     assert!(enrollment.enrollment.enrollment.peer_key == hub_id());
-    assert!(enrollment.subkey.is_some(), "subkey-only role always emits a cert");
+    assert!(
+        enrollment.subkey.is_some(),
+        "subkey-only role always emits a cert"
+    );
     assert!(enrollment.token.is_some());
     // The hub row is in devices.json and the enrollment verifies against the pinned root.
-    let reg = role.devices.lock().expect("devices").list_for(&role.workspace_id());
+    let reg = role
+        .devices
+        .lock()
+        .expect("devices")
+        .list_for(&role.workspace_id());
     assert_eq!(reg.len(), 1);
     assert_eq!(reg[0].id, hub_id());
     summrise_control::control_plane::verify(
@@ -161,7 +158,10 @@ fn an_existing_unbound_store_refuses_open_and_designate_binds_it() {
     std::fs::write(&path, serde_json::to_vec(&value).expect("json")).expect("write");
 
     let refused = open(&cfg, &hub_id(), OpenMode::Open).err();
-    assert!(matches!(refused, Some(OpenError::HubUnbound)), "{refused:?}");
+    assert!(
+        matches!(refused, Some(OpenError::HubUnbound)),
+        "{refused:?}"
+    );
 
     // Bound to another hub: Open refuses with both ids, Designate rebinds.
     let bound_other = open(&cfg, &other_hub_id(), OpenMode::Open).err();
@@ -170,8 +170,14 @@ fn an_existing_unbound_store_refuses_open_and_designate_binds_it() {
         "still unbound: {bound_other:?}"
     );
     let designated = open(&cfg, &hub_id(), OpenMode::Designate).expect("designate binds");
-    assert_eq!(designated.workspace().hub.as_deref(), Some(hub_id().as_str()));
-    assert!(designated.hub_enrollment().is_some(), "designate self-enrolls");
+    assert_eq!(
+        designated.workspace().hub.as_deref(),
+        Some(hub_id().as_str())
+    );
+    assert!(
+        designated.hub_enrollment().is_some(),
+        "designate self-enrolls"
+    );
     assert!(designated.designation().is_some());
     drop(designated);
 
@@ -228,7 +234,10 @@ fn a_legacy_epoch_zero_workspace_refuses_open() {
     std::fs::write(&path, serde_json::to_vec(&value).expect("json")).expect("write");
     let before = std::fs::read(&path).expect("read");
     let refused = open(&cfg, &hub_id(), OpenMode::Open).err();
-    assert!(matches!(refused, Some(OpenError::LegacyEpoch)), "{refused:?}");
+    assert!(
+        matches!(refused, Some(OpenError::LegacyEpoch)),
+        "{refused:?}"
+    );
     assert_eq!(
         std::fs::read(&path).expect("read"),
         before,
@@ -242,7 +251,10 @@ fn a_non_canonical_hub_id_refuses_before_taking_the_lock() {
     let dir = temp("bad-id");
     let cfg = config(&dir, 1, 1);
     let refused = open(&cfg, "not-a-key", OpenMode::Open).err();
-    assert!(matches!(refused, Some(OpenError::InvalidHubNodeId)), "{refused:?}");
+    assert!(
+        matches!(refused, Some(OpenError::InvalidHubNodeId)),
+        "{refused:?}"
+    );
     assert!(!cfg.control_dir.join("control.lock").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -286,11 +298,18 @@ fn mint_wrappers_are_subkey_only_and_assertions_verify_under_the_subkey_certific
 
     // Grant: epoch-bearing, signed by the same subkey, certificate carried.
     let signed = role
-        .mint_grant("ab".repeat(32).as_str(), vec!["files.read".to_owned()], 60, false, NOW)
+        .mint_grant(
+            "ab".repeat(32).as_str(),
+            vec!["files.read".to_owned()],
+            60,
+            false,
+            NOW,
+        )
         .expect("grant mints");
     assert_eq!(signed.grant.grant_epoch, 1);
     let cert = signed.subkey.expect("grant cert");
-    cert.verify_chain(&root_vk(), 1, 1, NOW).expect("grant cert chains");
+    cert.verify_chain(&root_vk(), 1, 1, NOW)
+        .expect("grant cert chains");
     subkey_key()
         .verifying_key()
         .verify_strict(
@@ -316,7 +335,13 @@ fn removing_a_device_revokes_tokens_bumps_epoch_and_revokes_the_peer() {
     role.devices
         .lock()
         .expect("devices")
-        .register(&device_id, &device_id, Some("laptop".to_owned()), &channel_token, NOW)
+        .register(
+            &device_id,
+            &device_id,
+            Some("laptop".to_owned()),
+            &channel_token,
+            NOW,
+        )
         .expect("device registers");
     let draft = summrise_control::tokens::Draft {
         name: "laptop-token".to_owned(),
@@ -334,31 +359,54 @@ fn removing_a_device_revokes_tokens_bumps_epoch_and_revokes_the_peer() {
         .expect("tokens")
         .create_for(draft, |id| id == device_id, NOW, &workspace_id)
         .expect("token creates");
-    assert_eq!(role.tokens.lock().expect("tokens").list_for(&workspace_id).len(), 1);
+    assert_eq!(
+        role.tokens
+            .lock()
+            .expect("tokens")
+            .list_for(&workspace_id)
+            .len(),
+        1
+    );
 
     let outcome = futures_block_on(role.remove_device(&device_id, NOW + 1_000, &audit))
         .expect("removal succeeds");
     assert_eq!(outcome.revoked_tokens, vec![meta.id.clone()]);
     assert_eq!(outcome.epoch, 2, "the workspace epoch bumped once");
-    assert_eq!(outcome.revocation_epoch, Some(1), "peer snapshot epoch is 1");
+    assert_eq!(
+        outcome.revocation_epoch,
+        Some(1),
+        "peer snapshot epoch is 1"
+    );
     assert!(
         !outcome.subkey_reloaded,
         "no N+1 certificate is installed yet, so the reload at epoch 2 refuses"
     );
 
     // State after removal: device row gone, token gone, epoch 2 persisted, snapshot names the peer.
-    let rows = role.devices.lock().expect("devices").list_for(&workspace_id);
+    let rows = role
+        .devices
+        .lock()
+        .expect("devices")
+        .list_for(&workspace_id);
     assert!(
         rows.iter().all(|row| row.id != device_id),
         "the removed device row is gone: {rows:?}"
     );
-    assert!(role.tokens.lock().expect("tokens").list_for(&workspace_id).is_empty());
+    assert!(role
+        .tokens
+        .lock()
+        .expect("tokens")
+        .list_for(&workspace_id)
+        .is_empty());
     assert_eq!(role.grant_epoch(), 2);
     let snapshot = role.revocation_snapshot().expect("snapshot persisted");
     assert!(snapshot.is_revoked(&device_id));
     // Audit rows: the removed device's token revoke, the epoch bump row, etc.
     let rows = futures_block_on(audit.newest(20));
-    assert!(rows.iter().any(|row| row["kind"] == "workspace.epoch"), "{rows:?}");
+    assert!(
+        rows.iter().any(|row| row["kind"] == "workspace.epoch"),
+        "{rows:?}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

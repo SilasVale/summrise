@@ -18,7 +18,9 @@ pub enum LockError {
 impl std::fmt::Display for LockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LockError::Locked => f.write_str("the control store is already open by another process"),
+            LockError::Locked => {
+                f.write_str("the control store is already open by another process")
+            }
             LockError::Io(error) => write!(f, "cannot open the control lock: {error}"),
         }
     }

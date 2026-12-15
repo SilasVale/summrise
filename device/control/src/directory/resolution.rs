@@ -30,10 +30,7 @@ pub enum D2dResolution {
 ///
 /// Only admitted holders count: zero is `Unknown` (indistinguishable from a name nobody
 /// registered), one is `Resolved`, and several are a count of the admitted, never a guess.
-pub fn admitted_resolution(
-    holders: &[&str],
-    admits: impl Fn(&str) -> bool,
-) -> D2dResolution {
+pub fn admitted_resolution(holders: &[&str], admits: impl Fn(&str) -> bool) -> D2dResolution {
     let admitted: Vec<&str> = holders
         .iter()
         .copied()

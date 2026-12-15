@@ -34,11 +34,7 @@ pub enum DirectoryError {
 /// Decide whether `new_names` more names fit: the device's own cap first, then the
 /// directory's total. A batch that fits both exactly is admitted; no new names always is,
 /// so a repeat at a cap stays a no-op rather than an error.
-pub fn check_caps(
-    held: usize,
-    total: usize,
-    new_names: usize,
-) -> Result<(), DirectoryError> {
+pub fn check_caps(held: usize, total: usize, new_names: usize) -> Result<(), DirectoryError> {
     if held + new_names > MAX_SERVICES_PER_DEVICE {
         return Err(DirectoryError::PerDeviceCap {
             cap: MAX_SERVICES_PER_DEVICE,

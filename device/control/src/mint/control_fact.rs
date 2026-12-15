@@ -37,8 +37,15 @@ pub fn sign_control_fact(
         now_ms,
     )
     .ok()?;
-    control.signature = hex::encode(&signing.sign(control.canonical_message().as_bytes()).to_bytes());
-    Some(SignedControlFact { control, subkey: certificate })
+    control.signature = hex::encode(
+        &signing
+            .sign(control.canonical_message().as_bytes())
+            .to_bytes(),
+    );
+    Some(SignedControlFact {
+        control,
+        subkey: certificate,
+    })
 }
 
 /// Wrap one signed epoch fact in the control-only frame the mesh carries.
