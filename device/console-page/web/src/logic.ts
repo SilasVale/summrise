@@ -49,7 +49,7 @@ import init, {
   terminal_batcher_kick_json,
   terminal_earliest_cursor_json,
   terminal_end_cursor_json,
-  terminal_split_slices_json,
+  terminal_split_bounds_json,
   terminal_stream_path_json,
   terminal_transcript_file_json,
   audit_parse_range_query_json,
@@ -1035,9 +1035,9 @@ export function terminalStreamPathDecision(
   return terminal_stream_path_json(deviceId, sessionId, encodedDevice, encodedSession, from);
 }
 
-/** Cut text into slices the display pump can hand over one frame at a time. */
-export function terminalSplitSlicesDecision(text: string, size: number): string[] {
-  return json<string[]>(terminal_split_slices_json(text, size));
+/** The UTF-16 end offsets of those slices: the pump slices its own text, moving one copy. */
+export function terminalSplitBoundsDecision(text: string, size: number): number[] {
+  return json<number[]>(terminal_split_bounds_json(text, size));
 }
 
 /** The retained start named by a too-old refusal sentence, or null. */

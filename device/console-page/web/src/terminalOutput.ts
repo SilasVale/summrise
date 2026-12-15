@@ -9,7 +9,7 @@
  * the display and not about the terminal's protocol.
  */
 
-import { terminalSplitSlicesDecision } from "./logic";
+import { terminalSplitBoundsDecision } from "./logic";
 
 /** The largest string handed to xterm in one frame. */
 export const WRITE_SLICE_CHARS = 64 * 1024;
@@ -29,9 +29,19 @@ export const IMMEDIATE_CHARS = 4096;
  * non-BMP character at the end of one slice and half at the start of the next — a lone surrogate,
  * which renders as a replacement character. When a cut lands on the low half of a pair, the boundary
  * moves back one unit so the pair stays together.
+ *
+ * The wasm decides only WHERE the cuts are: it answers the end offsets, and the slices are made
+ * from the caller's own string. One copy of the text crosses the seam, not one per slice plus
+ * JSON escaping.
  */
 export function splitWriteSlices(text: string, size: number = WRITE_SLICE_CHARS): string[] {
-  return terminalSplitSlicesDecision(text, size);
+  const slices: string[] = [];
+  let start = 0;
+  for (const end of terminalSplitBoundsDecision(text, size)) {
+    slices.push(text.slice(start, end));
+    start = end;
+  }
+  return slices;
 }
 
 /** What a terminal's output queue accepts. */

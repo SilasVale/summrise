@@ -8006,33 +8006,74 @@ pub fn terminal_stream_path_json(
     )
 }
 
-/// Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
-/// when it would halve a surrogate pair. A non-positive size hands the text back whole, as
-/// before. Sizes are the write-slice budget (or tests' small integers): the old loop could
-/// not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
-/// would-be slice advances one unit instead of hanging — unreachable under that contract.
+/// The UTF-16 end offsets cutting `text` into slices of at most `size` units, moving a boundary
+/// back one unit when it would halve a surrogate pair. The pump slices the caller's own text at
+/// these offsets, so the answer is O(slices) numbers instead of a JSON-escaped copy of the text.
+/// A non-positive size hands the text back whole: one bound, its UTF-16 length.
 #[wasm_bindgen]
-pub fn terminal_split_slices_json(text: &str, size: f64) -> String {
+pub fn terminal_split_bounds_json(text: &str, size: f64) -> String {
+    let total: usize = text.encode_utf16().count();
     if !(size > 0.0) {
-        return to_json_string(&json!([text]));
+        return to_json_string(&json!([total]));
     }
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let total = units.len() as f64;
-    let mut slices: Vec<Value> = Vec::new();
+    // The cuts are code-unit offsets, so the only fact needed about the text is whether an
+    // offset falls inside a surrogate pair. The offsets never decrease, so one forward walk
+    // answers every one of them; no Vec<u16> copy of the text is made.
+    let mut chars = Utf16Chars::new(text);
+    let mut bounds: Vec<Value> = Vec::new();
     let mut start: usize = 0;
-    while (start as f64) < total {
-        let end_float = (start as f64 + size).min(total);
+    while start < total {
+        let end_float = ((start as f64) + size).min(total as f64);
         let mut end = end_float.trunc() as usize;
-        if end < units.len() && end > start && (0xdc00..=0xdfff).contains(&units[end]) {
-            end -= 1;
+        if end < total && end > start {
+            let (char_start, char_len) = chars.at(end);
+            if char_len == 2 && end == char_start + 1 {
+                end -= 1;
+            }
         }
         if end == start {
             end = start + 1;
         }
-        slices.push(Value::String(String::from_utf16_lossy(&units[start..end])));
+        bounds.push(json!(end));
         start = end;
     }
-    to_json_string(&Value::Array(slices))
+    to_json_string(&Value::Array(bounds))
+}
+
+/// A one-pass walk of a string's chars that answers, for non-decreasing UTF-16 offsets, the
+/// start and length (in UTF-16 units) of the char covering the offset.
+struct Utf16Chars<'a> {
+    chars: std::str::Chars<'a>,
+    start: usize,
+    len: usize,
+}
+
+impl<'a> Utf16Chars<'a> {
+    fn new(text: &'a str) -> Self {
+        Utf16Chars {
+            chars: text.chars(),
+            start: 0,
+            len: 0,
+        }
+    }
+
+    /// Advance to the char covering `index`; callers never ask for a smaller index.
+    fn at(&mut self, index: usize) -> (usize, usize) {
+        while self.start + self.len <= index {
+            match self.chars.next() {
+                Some(ch) => {
+                    self.start += self.len;
+                    self.len = ch.len_utf16();
+                }
+                None => {
+                    self.start += self.len;
+                    self.len = 0;
+                    break;
+                }
+            }
+        }
+        (self.start, self.len)
+    }
 }
 
 /// The ASCII digits at `bytes[index..]`, as (their end index, their text), when there is at
@@ -13456,22 +13497,93 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         );
     }
 
+    /// The pre-retirement slice loop, kept as the oracle: the export it lived in is gone, the
+    /// equivalence it pinned is not.
+    fn oracle_split_slices(text: &str, size: f64) -> Vec<String> {
+        if !(size > 0.0) {
+            return vec![text.to_string()];
+        }
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let total = units.len() as f64;
+        let mut slices: Vec<String> = Vec::new();
+        let mut start: usize = 0;
+        while (start as f64) < total {
+            let end_float = (start as f64 + size).min(total);
+            let mut end = end_float.trunc() as usize;
+            if end < units.len() && end > start && (0xdc00..=0xdfff).contains(&units[end]) {
+                end -= 1;
+            }
+            if end == start {
+                end = start + 1;
+            }
+            slices.push(String::from_utf16_lossy(&units[start..end]));
+            start = end;
+        }
+        slices
+    }
+
     #[test]
-    fn terminal_split_slices_never_halves_a_surrogate_pair() {
-        let parse = |text: &str, size: f64| -> Vec<String> {
-            serde_json::from_str(&terminal_split_slices_json(text, size)).unwrap()
+    fn terminal_split_bounds_are_the_slice_ends_the_pump_needs() {
+        // The display pump now receives end offsets and slices the caller's own text, so only
+        // O(slices) numbers cross the seam. The pre-retirement slice loop is the oracle: rebuilding
+        // slices from the bounds (lossy, exactly as it did) must equal it for every size it
+        // accepted, including the fractional and non-finite ones outside the pump's contract.
+        let bounds = |text: &str, size: f64| -> Vec<usize> {
+            serde_json::from_str(&terminal_split_bounds_json(text, size)).unwrap()
         };
-        assert_eq!(parse("", 4.0), Vec::<String>::new());
-        assert_eq!(parse("hello world", 5.0), ["hello", " worl", "d"]);
-        assert_eq!(parse("hello", 0.0), ["hello"]);
-        assert_eq!(parse("hello", -3.0), ["hello"]);
-        // A pair straddling the cut moves the boundary back: "ab😀cd" is 6 UTF-16 units.
-        assert_eq!(parse("ab😀cd", 3.0), ["ab", "😀c", "d"]);
-        assert_eq!(parse("ab😀cd", 4.0), ["ab😀", "cd"]);
-        assert_eq!(parse("😀😀😀", 4.0), ["😀😀", "😀"]);
-        // An exact fit ends cleanly with no trailing empty slice.
-        assert_eq!(parse("abcd", 4.0), ["abcd"]);
-        assert_eq!(parse("abcdefgh", 4.0), ["abcd", "efgh"]);
+        let rebuilt = |text: &str, size: f64| -> Vec<String> {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let mut start = 0;
+            bounds(text, size)
+                .into_iter()
+                .map(|end| {
+                    let slice = String::from_utf16_lossy(&units[start..end]);
+                    start = end;
+                    slice
+                })
+                .collect()
+        };
+        let old = oracle_split_slices;
+        for text in [
+            "",
+            "hello world",
+            "ab😀cd",
+            "😀😀😀",
+            "tööls",
+            "a\u{1b}[31mred",
+        ] {
+            for size in [
+                0.0,
+                -3.0,
+                0.5,
+                1.0,
+                1.5,
+                2.0,
+                3.0,
+                4.0,
+                5.0,
+                64.0,
+                65_536.0,
+                f64::INFINITY,
+                f64::NAN,
+            ] {
+                assert_eq!(
+                    rebuilt(text, size),
+                    old(text, size),
+                    "text={text:?} size={size}"
+                );
+            }
+        }
+        // The documented matrix, as explicit end offsets.
+        assert_eq!(bounds("", 4.0), Vec::<usize>::new());
+        assert_eq!(bounds("hello world", 5.0), [5, 10, 11]);
+        assert_eq!(bounds("hello", 0.0), [5]);
+        assert_eq!(bounds("hello", -3.0), [5]);
+        assert_eq!(bounds("ab😀cd", 3.0), [2, 5, 6]);
+        assert_eq!(bounds("ab😀cd", 4.0), [4, 6]);
+        assert_eq!(bounds("😀😀😀", 4.0), [4, 6]);
+        assert_eq!(bounds("abcd", 4.0), [4]);
+        assert_eq!(bounds("abcdefgh", 4.0), [4, 8]);
     }
 
     #[test]
