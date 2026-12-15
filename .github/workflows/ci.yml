@@ -75,6 +75,10 @@ jobs:
       # this job from drifting apart. `working-directory: device` would make the command correct only
       # in this file, and the same command pasted into a terminal would fail.
       - name: the device workspace (unit tests)
+        env:
+          # O23 (`tests/mcp_hub.rs`) pins its fixture root at build time; this is the fixture's
+          # public key, never a production secret. Release builds take the real var in installer.yml.
+          SUMMRISE_CONSOLE_GRANT_KEY: 48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd
         run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-helper -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
       # THE MONOLITH RATCHET (task-32). Production lines per .rs file may only shrink: the files
       # over the 1500 line-scale carry caps in monolith-ratchet.txt, and any unlisted production
