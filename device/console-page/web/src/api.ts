@@ -24,6 +24,7 @@ import {
   apiEncodeComponent,
   apiQuery
 } from "./logic";
+import { fetchWithTimeout, requestKind } from "./net/timeouts";
 
 export type Session = {
   authenticated: boolean;
@@ -736,7 +737,7 @@ async function callResponse<T>(
       headers[PRINCIPAL_CREDENTIAL_HEADER] = JSON.stringify(credential.credential);
     }
   }
-  const response = await fetch(path, { ...init, headers });
+  const response = await fetchWithTimeout(path, { ...init, headers }, requestKind(init));
   // A 401 ends the page's principal with the session: the key and assertion are wiped, not kept
   // for a retry the server already refused.
   if (response.status === 401) forgetPrincipal();
@@ -919,7 +920,8 @@ export const api = {
       ["to", range.to],
       ["device", device ?? null]
     ])}`;
-    const response = await fetch(path);
+    // A whole range's bytes: a long read, not an ordinary one, so it gets the long deadline.
+    const response = await fetchWithTimeout(path, {}, "long");
     const body = await response.text();
     if (!response.ok) {
       const failure = apiAuditExportError(response.statusText, body);

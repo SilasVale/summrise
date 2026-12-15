@@ -647,8 +647,10 @@ describe("AuditTable", () => {
     );
 
     await waitFor(() => expect(downloadFile).toHaveBeenCalledTimes(1));
+    // The export is a `long` request now: the fetch carries the deadline's signal beside the URL.
     expect(fetchMock).toHaveBeenCalledWith(
-      `/audit/export?from=${range.from}&to=${range.to}&device=${alpha}`
+      `/audit/export?from=${range.from}&to=${range.to}&device=${alpha}`,
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
     const [name, body, type] = vi.mocked(downloadFile).mock.calls[0];
     expect(name).toBe(filename);

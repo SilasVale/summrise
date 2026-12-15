@@ -6,6 +6,7 @@
 import type {
   OpsEventView, OpsGap, OpsGroupCounts, OpsSourceStates, OpsTakeoverRequest
 } from "./opsTypes";
+import { fetchWithTimeout, requestKind } from "./net/timeouts";
 
 const READ_CAPABILITY = "ops:view:redacted";
 const TAKEOVER_CAPABILITY = "ops:takeover";
@@ -73,7 +74,7 @@ async function call<T>(path: string, capability: string, init: RequestInit = {})
   const headers = new Headers(init.headers);
   headers.set("x-summrise-ops-capability", capability);
   if (init.body !== undefined) headers.set("content-type", "application/json");
-  const response = await fetch(path, { ...init, headers });
+  const response = await fetchWithTimeout(path, { ...init, headers }, requestKind(init));
   const text = await response.text();
   let body: T | { error?: string } | null = null;
   try {
@@ -105,7 +106,7 @@ export function readOpsQuery(params: OpsQueryParams = {}): Promise<OpsQueryRespo
  * header. It is read-only: nothing here can set the target or the mode.
  */
 export async function readOpsHealth(): Promise<OpsHealthResponse> {
-  const response = await fetch("/ops/health");
+  const response = await fetchWithTimeout("/ops/health", {}, "read");
   const text = await response.text();
   let body: OpsHealthResponse | null = null;
   try {

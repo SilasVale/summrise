@@ -18,8 +18,13 @@ import {
   fetchBootstrapPanelToken,
   isDeviceLocalPath
 } from "./deviceLocal";
+import { fetchWithTimeout } from "./net/timeouts";
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
+
+/// The default door for the loopback reads: the global fetch, bounded as an ordinary read.
+/// Module level, so a render does not hand effects a new function identity.
+const loopbackRead: FetchFn = (input, init) => fetchWithTimeout(input, init, "read");
 
 type DiffKind = "context" | "added" | "removed";
 type DiffLine = { kind: DiffKind; text: string };
@@ -148,7 +153,7 @@ export function FileDiffPane({
 
   if (!token) return null;
 
-  const doFetch = fetchFn ?? ((input: string, init?: RequestInit) => fetch(input, init));
+  const doFetch = fetchFn ?? loopbackRead;
 
   const showDiff = async () => {
     const sid = session.trim() || "machine";
