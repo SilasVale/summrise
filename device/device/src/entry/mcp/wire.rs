@@ -259,6 +259,7 @@ impl Envelope {
 /// The error is already the closed wire answer: parse error, `-32600` with null id, or `-32600`
 /// with the request's own id. A notification is valid and returns `Ok` with `id: None`; the caller
 /// answers 202 before looking at the method.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 pub(crate) fn validate_request(body: &[u8]) -> Result<Envelope, Response> {
     let request: Value = match serde_json::from_slice(body) {
         Ok(request) => request,
@@ -268,6 +269,7 @@ pub(crate) fn validate_request(body: &[u8]) -> Result<Envelope, Response> {
 }
 
 /// The same validation over an already-parsed JSON value.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 pub(crate) fn validate_value(request: Value) -> Result<Envelope, Response> {
     let Some(object) = request.as_object() else {
         return Err(invalid_protocol_request(Value::Null, "invalid request"));

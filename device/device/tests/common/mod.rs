@@ -1181,7 +1181,7 @@ pub fn begin_for_trace<'a>(events: &'a [Value], trace: &str) -> Vec<&'a Value> {
 }
 
 /// Every target `end` row whose `id` matches the begin row's `id`.
-pub fn end_for_id<'a>(events: &'a [Value], id: u64) -> Vec<&'a Value> {
+pub fn end_for_id(events: &[Value], id: u64) -> Vec<&Value> {
     events
         .iter()
         .filter(|row| row["event"] == "end" && row["id"].as_u64() == Some(id))

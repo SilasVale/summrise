@@ -90,6 +90,7 @@ impl McpState {
     ///
     /// A non-hub process never reaches auth, body, control, audit or dial; a hub without control
     /// answers the closed `unavailable` and likewise touches none of them.
+    #[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
     pub(crate) fn gate(&self) -> Result<&Arc<dyn McpControl>, Response> {
         if self.role != crate::config::Role::Hub {
             return Err(WireError::forbidden("hub_only").into_response());

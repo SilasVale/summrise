@@ -41,6 +41,7 @@ struct ProxyBody {
 }
 
 /// Parse and validate the proxy wrapper. `Err` is the already-built closed `400` answer.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 fn parse_wrapper(body: &[u8]) -> Result<ProxyBody, Response> {
     let wrapper: Value = serde_json::from_slice(body)
         .map_err(|_| closed_error("malformed", StatusCode::BAD_REQUEST))?;
@@ -77,6 +78,7 @@ fn parse_wrapper(body: &[u8]) -> Result<ProxyBody, Response> {
 }
 
 /// Read the 8 MiB bounded body; `None` means the closed 413 response.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 async fn read_body(request: Request<Body>) -> Result<axum::body::Bytes, Response> {
     axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES)
         .await

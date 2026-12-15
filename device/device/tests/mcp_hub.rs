@@ -37,7 +37,7 @@ fn raw_ping(id: u64) -> Value {
 /// Wait until exactly one new ingress row exists and return it.
 async fn next_ingress(fx: &Fixture, before: usize) -> Value {
     wait_until("one new ingress row", || {
-        ingress_rows(&fx.hub_events()).len() >= before + 1
+        ingress_rows(&fx.hub_events()).len() > before
     })
     .await;
     let rows = ingress_rows(&fx.hub_events());
@@ -52,7 +52,7 @@ async fn next_ingress(fx: &Fixture, before: usize) -> Value {
 /// Wait until the target wrote exactly one begin for `trace`, then return its id.
 async fn wait_target_begin(what: &str, events: impl Fn() -> Vec<Value>, trace: &str) -> u64 {
     wait_until(&format!("{what} begin for {trace}"), || {
-        begin_for_trace(&events(), trace).len() >= 1
+        !begin_for_trace(&events(), trace).is_empty()
     })
     .await;
     let events = events();
@@ -70,7 +70,7 @@ async fn wait_target_begin(what: &str, events: impl Fn() -> Vec<Value>, trace: &
 /// Wait until the target wrote the matching end for `id`.
 async fn wait_target_end(what: &str, events: impl Fn() -> Vec<Value>, id: u64, trace: &str) {
     wait_until(&format!("{what} end for {trace}"), || {
-        end_for_id(&events(), id).len() >= 1
+        !end_for_id(&events(), id).is_empty()
     })
     .await;
     let events = events();

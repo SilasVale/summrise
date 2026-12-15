@@ -282,6 +282,9 @@ impl SelfExecutor for FakeSelf {
     }
 }
 
+/// One fake grant-bearer answer: the signed grant (+ certificate) or the closed refusal.
+type GrantReply = Result<(GrantEnvelope, Option<SubkeyCertificate>), GrantRefusalCode>;
+
 /// A fake control role: records every call, signs real grants and routes with the test root key.
 pub(crate) struct FakeControl {
     pub root: SigningKey,
@@ -292,9 +295,7 @@ pub(crate) struct FakeControl {
     pub online: Mutex<Option<DeviceRef>>,
     pub resolutions: Mutex<HashMap<String, Resolution>>,
     pub wire_devices: Mutex<HashMap<String, Result<DeviceRef, WireRefusal>>>,
-    pub grants: Mutex<
-        HashMap<String, Result<(GrantEnvelope, Option<SubkeyCertificate>), GrantRefusalCode>>,
-    >,
+    pub grants: Mutex<HashMap<String, GrantReply>>,
     pub prepare_override: Mutex<Option<Result<Prepared, PrepareRefusal>>>,
     pub issue_override: Mutex<Option<Result<IssuedRoute, PrepareRefusal>>>,
     pub calls: Mutex<Vec<String>>,
@@ -380,7 +381,7 @@ impl FakeControl {
         );
         let body = RouteGrantV1 {
             v: 1,
-            id: format!("{:016x}", now_ms & 0xffff_ffff_ffff_ffff),
+            id: format!("{:016x}", now_ms),
             workspace: self.workspace.clone(),
             caller: self.own_peer.clone(),
             target: target.peer_id.clone(),

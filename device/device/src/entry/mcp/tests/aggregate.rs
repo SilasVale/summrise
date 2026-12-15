@@ -740,7 +740,8 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
 #[tokio::test]
 async fn resolution_anti_oracle_unknown_out_of_scope_and_revoked_are_byte_identical_404s() {
     let requested = "missing-device";
-    let mut raw: Vec<(Vec<u8>, Vec<(Option<String>, String)>)> = Vec::new();
+    type Recorded = (Vec<u8>, Vec<(Option<String>, String)>);
+    let mut raw: Vec<Recorded> = Vec::new();
     for (index, resolution) in [
         Resolution::Unknown,
         Resolution::OutOfScope,
