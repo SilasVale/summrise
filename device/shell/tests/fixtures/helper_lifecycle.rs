@@ -197,6 +197,28 @@ mod fixture {
                 helper_role::PinnedShell::discover(&exe, session, creation).is_err(),
                 "wrong image admitted",
             )?;
+            // The Electron owner path uses the same identity matrix with the creator parent as the
+            // pinned image: the probe's parent is the in-session shell image passed as `expected`.
+            check(
+                helper_role::PinnedParent::discover(&expected, session, creation).is_ok(),
+                "actual parent identity refused",
+            )?;
+            check(
+                helper_role::PinnedParent::discover(&expected, 0, creation).is_err(),
+                "session0 parent admitted",
+            )?;
+            check(
+                helper_role::PinnedParent::discover(&expected, session + 1, creation).is_err(),
+                "wrong session parent admitted",
+            )?;
+            check(
+                helper_role::PinnedParent::discover(&expected, session, 0).is_err(),
+                "recycled/newer parent admitted",
+            )?;
+            check(
+                helper_role::PinnedParent::discover(&exe, session, creation).is_err(),
+                "wrong parent image admitted",
+            )?;
             return Ok(());
         }
         if exe.file_name().unwrap() == "sentinel.exe"
@@ -325,10 +347,30 @@ mod fixture {
         Ok(())
     }
     fn layout(exe: &Path, root: &Path, label: &str, addr: &str) -> Result<PathBuf> {
+        layout_with_owner(exe, root, label, addr, false)
+    }
+    /// Stage a case owned by the Rust fallback (`summrise-shell.exe`) or, when `electron`, by
+    /// `desktop\SummriseDesktop.exe`. The helper reads the installed tree, so the staged layout
+    /// itself selects the owner mode: desktop present = Electron parent pin + lease; absent =
+    /// in-session shell pin.
+    fn layout_with_owner(
+        exe: &Path,
+        root: &Path,
+        label: &str,
+        addr: &str,
+        electron: bool,
+    ) -> Result<PathBuf> {
         let dir = root.join(label);
         fs::create_dir(&dir)?;
+        let owner = if electron {
+            let desktop = dir.join("desktop");
+            fs::create_dir(&desktop)?;
+            desktop.join("SummriseDesktop.exe")
+        } else {
+            dir.join("summrise-shell.exe")
+        };
+        fs::copy(exe, owner)?;
         for path in [
-            dir.join("summrise-shell.exe"),
             dir.join("summrise-helper.exe"),
             dir.join("fixture-control.exe"),
             dir.join("sentinel.exe"),
@@ -385,9 +427,42 @@ mod fixture {
             !dir.join("profile").exists(),
             "refusal created a UI/browser profile",
         )?;
+        // Electron mode: `desktop\SummriseDesktop.exe` selects the parent-pinned owner. This
+        // process is the helper's parent, not the desktop image, so the same argv matrix must
+        // refuse (77 for no owner, 64 for bad args) BEFORE taking the lease or registering: the
+        // per-run lease is still free afterwards, and no token/profile/listener was created.
+        let electron = layout_with_owner(exe, root, "strict-electron", "127.0.0.1:9", true)?;
+        fs::remove_file(electron.join("token.fixture"))?;
+        for args in [vec!["--panel"], vec!["--unknown"], vec!["--helper"], vec![]] {
+            let mut child = cmd(&electron.join("summrise-helper.exe"), &electron)
+                .args(&args)
+                .spawn()?;
+            let expected = if args.is_empty() { 77 } else { 64 };
+            check(
+                wait(&mut child, Duration::from_secs(5))? == expected,
+                "strict Electron helper argv/parent refusal",
+            )?;
+        }
+        let run_id = format!("r27-{}-strict-electron", std::process::id());
+        let lease_name: Vec<u16> = format!("Local\\SummriseHelperFixture.{run_id}.Shell")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        check(
+            RoleLease::acquire(&lease_name, Duration::ZERO)?.is_some(),
+            "refused Electron helper took or leaked the per-run lease",
+        )?;
+        check(
+            !electron.join("token.fixture").exists(),
+            "Electron refusal touched private credential",
+        )?;
+        check(
+            !electron.join("profile").exists(),
+            "Electron refusal created a UI/browser profile",
+        )?;
         // Wrong image is also tested interactively: no shell image is in session here.
         results.push(
-            "strict argv64 and session0/no-shell77: passed; no token/profile/listener admission"
+            "strict argv64 and session0/no-shell77 for Rust fallback and Electron parent modes: passed; no token/profile/listener/lease admission"
                 .into(),
         );
         Ok(())
@@ -586,7 +661,14 @@ mod fixture {
             "native identity matrix",
         )?;
         results.push("actual shell image/session/creation-order matrix passed".into());
-        for mode in ["eof", "parent", "inflight"] {
+        for (label, mode, electron) in [
+            ("eof", "eof", false),
+            ("parent", "parent", false),
+            ("inflight", "inflight", false),
+            ("electron-eof", "eof", true),
+            ("electron-parent", "parent", true),
+            ("electron-inflight", "inflight", true),
+        ] {
             let (listener, address) = registrar()?;
             let (tx, rx) = mpsc::channel();
             let hang = Arc::new(AtomicBool::new(mode == "inflight"));
@@ -613,12 +695,17 @@ mod fixture {
                     }
                 }
             });
-            let dir = layout(exe, root, mode, &address)?;
+            let dir = layout_with_owner(exe, root, label, &address, electron)?;
             let mut unrelated = cmd(&dir.join("sentinel.exe"), &dir)
                 .arg("--sentinel")
                 .spawn()?;
             let mut browser_handle = None;
-            let mut owner = cmd(&dir.join("summrise-shell.exe"), &dir)
+            let owner_image = if electron {
+                dir.join("desktop/SummriseDesktop.exe")
+            } else {
+                dir.join("summrise-shell.exe")
+            };
+            let mut owner = cmd(&owner_image, &dir)
                 .args(["--owner", if mode == "eof" { "eof" } else { "wait" }])
                 .spawn()?;
             if mode == "eof" {
@@ -748,7 +835,7 @@ mod fixture {
                 "native helper entered UI startup",
             )?;
             results.push(format!(
-                "{mode}: native shell/EOF exit, {} and browser/unrelated survival passed",
+                "{label}: native owner exit, {} and browser/unrelated survival passed",
                 if mode == "inflight" {
                     "pending POST cancelled without hang"
                 } else {
@@ -791,6 +878,53 @@ mod fixture {
             "rapid lease handoff",
         )?;
         results.push("isolated old-style lease exclusion and rapid handoff passed".into());
+        // G3 Electron mode: the installed desktop payload selects the creator-parent owner AND the
+        // per-run lease is taken before `ready`. With the lease already held, the desktop's helper
+        // refuses with 73 after the bounded eight-second wait and does not register; after the
+        // lease is released, a fresh desktop-owned helper starts and exits cleanly with its owner.
+        let electron_dir = layout_with_owner(exe, root, "electron-lease", &lease_address, true)?;
+        let electron_inputs = inputs(&electron_dir)?;
+        let electron_name: Vec<u16> = format!(
+            "Local\\SummriseHelperFixture.{}.Shell",
+            electron_inputs["run_id"].as_str().unwrap()
+        )
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+        let electron_lease =
+            RoleLease::acquire(&electron_name, Duration::ZERO)?.ok_or("electron lease")?;
+        let mut conflict = cmd(
+            &electron_dir.join("desktop/SummriseDesktop.exe"),
+            &electron_dir,
+        )
+        .args(["--owner", "conflict"])
+        .spawn()?;
+        let conflict_start = Instant::now();
+        check(
+            wait(&mut conflict, Duration::from_secs(11))? == 0
+                && conflict_start.elapsed() >= Duration::from_secs(8),
+            "Electron eight-second live lease conflict",
+        )?;
+        check(
+            !electron_dir.join("helper.pid").exists(),
+            "lease-refused Electron helper registered before lease admission",
+        )?;
+        let mut owner = cmd(
+            &electron_dir.join("desktop/SummriseDesktop.exe"),
+            &electron_dir,
+        )
+        .args(["--owner", "eof"])
+        .spawn()?;
+        std::thread::sleep(Duration::from_millis(300));
+        drop(electron_lease);
+        check(
+            wait(&mut owner, Duration::from_secs(12))? == 0,
+            "Electron lease release/handoff",
+        )?;
+        results.push(
+            "Electron parent-owned lease exclusion, pre-registration admission and handoff passed"
+                .into(),
+        );
         results.push("real cross-session/PID reuse/full-tray/panel/lock/reconnect/visible-browser cases UNEXECUTED".into());
         Ok(())
     }
