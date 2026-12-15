@@ -287,10 +287,12 @@ mod tests {
     // The epoch subkey at the target: the certificate rides as a sibling member of the route
     // value, and the target chain-checks it against its pinned root before believing the
     // route's signature - never a root fallback once a certificate is present.
-    // (The epoch *floor* case is not exercised here: `admit_route` reads the floor from the
-    // process deployment flag, so a floor test would need environment manipulation. The floor
-    // is covered at the entry level (`tests/route.rs` revoked-epoch case, `entry/subkey.rs`
-    // unit tests) and at the protocol level (`protocol/subkey.rs` tests).)
+    // (The epoch *floor* case is not exercised here: `admit_route` reads the process floor
+    // (`SubkeyTrust::from_process`: the deployment flag and the persisted learned floor), so a
+    // floor test here would need a process-floor override. The floor is covered at the entry
+    // level (`tests/route.rs` revoked-epoch case, `entry/subkey.rs` unit tests), at the
+    // principal/revocation doors (`remote/pass.rs`, `console/tests/control.rs`) and at the
+    // protocol level (`protocol/subkey.rs` tests).)
     // ---------------------------------------------------------------------------------------
 
     fn subkey_signing() -> SigningKey {
