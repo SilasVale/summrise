@@ -45,6 +45,13 @@ jobs:
         run: node scripts/check-activity-contract.mjs
       - name: the activity contract checker regressions
         run: node --test scripts/check-activity-contract.test.mjs
+      # THE DOCS NAME REAL GATES. Every path PRODUCT.md or AGENTS.md names must exist, and every
+      # command they present as a gate must be wired into a workflow (or replayed by check.sh).
+      # Known, explained gaps are printed rather than hidden; a new one fails by name.
+      - name: the docs name real gates
+        run: node scripts/doc-gate-map.mjs
+      - name: the doc-gate map's own regressions
+        run: node --test scripts/doc-gate-map.test.mjs
       # THE EXTENDED a11y GATE RUNS HERE WITH A REAL BROWSER, MATCHING THE VERIFIED LOCAL COMMAND
       # `CHROME=$(node scripts/chrome-path.mjs) node --test scripts/device-ui-a11y.test.mjs`
       # (25/25 locally; or via the pre-push step 8 shim, which puts that binary on PATH as
