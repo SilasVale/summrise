@@ -18,14 +18,25 @@
 #   - Keep v2.0.50 (16 leaves) and v2.0.49 on disk until then.
 #
 # LEAF UNION (for review; reconcile names/suffixes against the landed release role table and the
-# 22-asset vs fallback decision at M6):
-#   fixed:     release-<v>-<ch>.json, inventory.json (+ .sidecar.json each), SHA256SUMS, READY
+# default 8-role/22-asset vs fallback 6-role/18-asset decision at M6; release R1 switches the
+# release assets after P1/P2/C5e):
+#   Canonical sidecar names (release convention; `candidate-check.py` enforces the same):
+#     - extension-bearing leaves (.exe/.zip/.json) REPLACE the extension:
+#       `SummriseDesktop-<v>-<ch>.zip` -> `SummriseDesktop-<v>-<ch>.sidecar.json`;
+#       `release-<v>-<ch>.json` -> `release-<v>-<ch>.sidecar.json`;
+#       `inventory.json` -> `inventory.sidecar.json`; Windows `.exe` -> `<stem>.sidecar.json`.
+#     - extensionless Linux leaves APPEND: `summrise-hub-<v>-<ch>-linux-x86_64` ->
+#       `summrise-hub-<v>-<ch>-linux-x86_64.sidecar.json`.
+#     Old appended names (`*.exe.sidecar.json`, `*.zip.sidecar.json`, `*.json.sidecar.json`) are
+#     NOT leaves here.
+#   fixed:     release-<v>-<ch>.json + release-<v>-<ch>.sidecar.json,
+#              inventory.json + inventory.sidecar.json, SHA256SUMS, READY
 #   windows:   summrise-launch-<v>-<ch>.exe, summrise-device-<v>-<ch>.exe,
 #              summrise-helper-<v>-<ch>.exe, SummriseSetup-<v>-<ch>.exe,
-#              SummriseDesktop-<v>-<ch>.zip  (+ .sidecar.json each)
+#              SummriseDesktop-<v>-<ch>.zip  (+ <leaf>.sidecar.json by the convention above)
 #   old:       summrise-console-<v>-<ch>.exe, summrise-shell-<v>-<ch>.exe (+ .sidecar.json each)
 #   linux:     summrise-hub-<v>-<ch>-linux-x86_64, summrise-broker-<v>-<ch>-linux-x86_64,
-#              summrise-relay-<v>-<ch>-linux-x86_64 (+ .sidecar.json each)
+#              summrise-relay-<v>-<ch>-linux-x86_64 (+ -linux-x86_64.sidecar.json each)
 #
 # The live snippet's own directive layout (map/if/regex) is authoritative; the block below is the
 # reviewable policy shape. `scripts/deploy/exposure-audit.sh` checks the live snippet for the union
@@ -42,7 +53,7 @@ location = /installers/release-canary.json {
 # Versioned leaves: alias strips the /installers/ prefix; only exact names match.
 # UNION regex: old console/shell names stay until the rollback window closes; v2.1.0 adds
 # helper|desktop|hub|broker|relay and the Linux artifacts.
-location ~ "^/installers/releases/([0-9]+\.[0-9]+\.[0-9]+)/(canary|stable)/((?:summrise-(?:launch|device|console|shell|helper|hub|broker|relay)-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)(?:-linux-x86_64)?(?:\.exe)?(?:\.sidecar\.json)?|SummriseSetup-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)\.exe(?:\.sidecar\.json)?|SummriseDesktop-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)\.zip(?:\.sidecar\.json)?|release-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)\.json(?:\.sidecar\.json)?|inventory\.json(?:\.sidecar\.json)?|SHA256SUMS|READY))$" {
+location ~ "^/installers/releases/([0-9]+\.[0-9]+\.[0-9]+)/(canary|stable)/((?:summrise-(?:launch|device|console|shell|helper)-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)(?:\.exe|\.sidecar\.json)|summrise-(?:hub|broker|relay)-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)-linux-x86_64(?:\.sidecar\.json)?|SummriseSetup-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)(?:\.exe|\.sidecar\.json)|SummriseDesktop-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)(?:\.zip|\.sidecar\.json)|release-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)(?:\.json|\.sidecar\.json)|inventory(?:\.json|\.sidecar\.json)|SHA256SUMS|READY))$" {
     alias /var/lib/summrise/releases/$1/$2/$3;
     default_type application/octet-stream;
     add_header Cache-Control "public, max-age=31536000, immutable" always;

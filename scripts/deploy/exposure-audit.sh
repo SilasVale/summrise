@@ -191,7 +191,7 @@ else record "A6-nginx-upstream" fail "vhost check produced no result"; fi
 
 # --- 3. mirror snippet --------------------------------------------------------
 python3 - "$NGINX_SNIPPET" >"$TMP/snippet.txt" <<'PY'
-import sys
+import re, sys
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 low = text.lower()
 problems = []
@@ -214,7 +214,38 @@ if "/var/lib/summrise/" not in text and "/var/lib/summrise;" not in text:
     problems.append("mirror root /var/lib/summrise missing")
 if "/var/lib/summrise-hub" in text:
     problems.append("snippet references the hub data dir /var/lib/summrise-hub")
-print("; ".join(problems) if problems else "union leaves (old console/shell + new helper/hub/broker/relay), immutable, GET/HEAD, autoindex off, disable_symlinks, 404 fallback, mirror root")
+if "sidecar" not in low:
+    problems.append("canonical sidecar names missing from the union regex")
+else:
+    m = re.search(r'location\s+~\s+"([^"]+)"\s*\{', text)
+    if not m:
+        problems.append("no versioned-leaves location regex found")
+    else:
+        try:
+            rx = re.compile(m.group(1))
+        except re.error as exc:
+            problems.append(f"snippet location regex does not compile: {exc}")
+        else:
+            prefix = "/installers/releases/2.1.0/canary/"
+            for name in ("summrise-launch-2.1.0-canary.sidecar.json",
+                         "summrise-console-2.1.0-canary.sidecar.json",
+                         "SummriseSetup-2.1.0-canary.sidecar.json",
+                         "SummriseDesktop-2.1.0-canary.sidecar.json",
+                         "summrise-hub-2.1.0-canary-linux-x86_64",
+                         "summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json",
+                         "release-2.1.0-canary.sidecar.json", "inventory.sidecar.json"):
+                if not rx.fullmatch(prefix + name):
+                    problems.append(f"snippet regex does not accept canonical leaf {name}")
+            for name in ("summrise-launch-2.1.0-canary.exe.sidecar.json",
+                         "summrise-console-2.1.0-canary.exe.sidecar.json",
+                         "SummriseSetup-2.1.0-canary.exe.sidecar.json",
+                         "SummriseDesktop-2.1.0-canary.zip.sidecar.json",
+                         "release-2.1.0-canary.json.sidecar.json",
+                         "inventory.json.sidecar.json",
+                         "summrise-hub-2.1.0-canary-linux-x86_64.exe"):
+                if rx.search(prefix + name):
+                    problems.append(f"snippet regex accepts non-canonical sidecar/leaf {name}")
+print("; ".join(problems) if problems else "union leaves (old console/shell + new launch/device/helper/desktop/hub/broker/relay/setup, canonical sidecars only), immutable, GET/HEAD, autoindex off, disable_symlinks, 404 fallback, mirror root")
 PY
 if grep -q ';' "$TMP/snippet.txt"; then record "B2-nginx-snippet" fail "$(cat "$TMP/snippet.txt")"
 else record "B2-nginx-snippet" ok "$(cat "$TMP/snippet.txt")"; fi

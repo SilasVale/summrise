@@ -3,7 +3,9 @@
 #
 # What it does (in apply mode): verifies the signed artifact's sha256 (and optional release sidecar),
 # creates the system user/dirs, installs the verified hub binary, renders the systemd unit and
-# role.json, enables (but NEVER starts) summrise-hub.service. The hub must not start before the
+# role.json, enables (but NEVER starts) summrise-hub.service. The unit is rendered from the
+# packaging template with the release facts (`--release-version`, `--release-sha`,
+# `--release-channel`) so `/health.version` reports `$VERSION`; the hub must not start before the
 # control store is migrated and designated (deploy/runbooks/control-store-migration.md).
 #
 # It deliberately does not: create or edit `/var/lib/summrise` (the static mirror root), touch
@@ -21,6 +23,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/hub-unit.sh
+. "$SCRIPT_DIR/lib/hub-unit.sh"
 TEMPLATE="$ROOT/deploy/hub/role.json.template"
 UNIT_SOURCE="$ROOT/packaging/linux/summrise-hub.service"
 
@@ -105,6 +110,7 @@ if [[ -n "$RELAY" ]]; then
 fi
 [[ -n "$MIN_EPOCH" ]] || die "--min-epoch N is required (migrated workspace grant_epoch; running install-hub without it would render an invalid role.json)"
 [[ "$MIN_EPOCH" =~ ^[0-9]+$ ]] || die "--min-epoch must be a non-negative integer (got '$MIN_EPOCH')"
+[[ "$CHANNEL" == "canary" || "$CHANNEL" == "stable" ]] || die "--channel must be canary or stable (got '$CHANNEL')"
 if [[ -z "$SUBKEY_KEY_FILE" ]]; then SUBKEY_KEY_FILE="secrets/epoch-${MIN_EPOCH}.seed"; fi
 if [[ -z "$SUBKEY_CERT_FILE" ]]; then SUBKEY_CERT_FILE="secrets/epoch-${MIN_EPOCH}.cert.json"; fi
 [[ "$SUBKEY_KEY_FILE" != "$SUBKEY_CERT_FILE" ]] || die "--subkey-key-file and --subkey-certificate-file must differ"
@@ -208,6 +214,12 @@ fi
 
 # --- plan / dry-run ----------------------------------------------------------
 if [[ "$MODE" == "check" || "$MODE" == "dry-run" ]]; then
+  unit_preview="$(mktemp "${TMPDIR:-/tmp}/summrise-hub-unit.XXXXXX")"
+  hub_unit_render "$UNIT_SOURCE" "$unit_preview" "$INSTALL_DIR" "$DATA_DIR" "$SERVICE_USER" \
+    "$SERVICE_GROUP" "$LOCAL_PORT" "$RELAY" "$NO_RELAY" "$ROOT_PUBLIC_KEY_FILE" \
+    "$VERSION" "$SHA256" "$CHANNEL" || { rm -f "$unit_preview"; die "unit template render failed"; }
+  echo "install-hub: unit release facts: --release-version $VERSION --release-sha $SHA256 --release-channel $CHANNEL"
+  rm -f "$unit_preview"
   echo "install-hub: binary $BINARY version $VERSION sha256 $SHA256"
   echo "install-hub: install=$INSTALL_DIR data=$DATA_DIR user=$SERVICE_USER group=$SERVICE_GROUP"
   echo "install-hub: entry=$ENTRY_BIND allowed_host=$ALLOWED_HOST trusted_proxy=$TRUSTED_PROXY store_dir=$STORE_DIR min_epoch=$MIN_EPOCH"
@@ -277,27 +289,18 @@ echo "install-hub: wrote $DATA_DIR/role.json (0600)"
 # Unit render
 unit_tmp="$UNIT_DIR/.summrise-hub.service.new.$$"
 mkdir -p "$UNIT_DIR"
-sed -e "s#/opt/summrise-hub#$INSTALL_DIR#g" \
-    -e "s#/var/lib/summrise-hub#$DATA_DIR#g" \
-    -e "s#^User=summrise#User=$SERVICE_USER#" \
-    -e "s#^Group=summrise#Group=$SERVICE_GROUP#" \
-    -e "s#--port 7737#--port $LOCAL_PORT#" \
-    "$UNIT_SOURCE" >"$unit_tmp"
-if [[ "$NO_RELAY" -eq 1 ]]; then
-  sed -i '/^Environment=SUMMRISE_MESH_RELAY=/d' "$unit_tmp"
-else
-  sed -i "s#100.85.163.159:8444#$RELAY#" "$unit_tmp"
-fi
 if [[ -n "$ROOT_PUBLIC_KEY_FILE" ]]; then
-  [[ -f "$ROOT_PUBLIC_KEY_FILE" ]] || { rm -f "$unit_tmp"; die "--root-public-key-file '$ROOT_PUBLIC_KEY_FILE' does not exist"; }
-  sed -i "s#^ExecStart=\(.*\)\$#ExecStart=\1 --root-public-key-file $ROOT_PUBLIC_KEY_FILE#" "$unit_tmp"
+  [[ -f "$ROOT_PUBLIC_KEY_FILE" ]] || die "--root-public-key-file '$ROOT_PUBLIC_KEY_FILE' does not exist"
 fi
+hub_unit_render "$UNIT_SOURCE" "$unit_tmp" "$INSTALL_DIR" "$DATA_DIR" "$SERVICE_USER" \
+  "$SERVICE_GROUP" "$LOCAL_PORT" "$RELAY" "$NO_RELAY" "$ROOT_PUBLIC_KEY_FILE" \
+  "$VERSION" "$SHA256" "$CHANNEL" || { rm -f "$unit_tmp"; die "unit template render failed"; }
 chmod 0644 "$unit_tmp"
 if [[ -f "$UNIT_DIR/summrise-hub.service" ]] && ! cmp -s "$UNIT_DIR/summrise-hub.service" "$unit_tmp"; then
   cp -p "$UNIT_DIR/summrise-hub.service" "$UNIT_DIR/summrise-hub.service.bak-$(date -u +%Y%m%dT%H%M%SZ)"
 fi
 mv -f "$unit_tmp" "$UNIT_DIR/summrise-hub.service"
-echo "install-hub: installed $UNIT_DIR/summrise-hub.service"
+echo "install-hub: installed $UNIT_DIR/summrise-hub.service (release-version $VERSION release-sha $SHA256 release-channel $CHANNEL)"
 
 "$SYSTEMCTL_CMD" daemon-reload
 if [[ "$NO_ENABLE" -ne 1 ]]; then
@@ -311,13 +314,15 @@ if [[ -z "$EVIDENCE_DIR" && -d "$DATA_DIR/evidence" ]]; then EVIDENCE_DIR="$DATA
 if [[ -n "$EVIDENCE_DIR" ]]; then
   mkdir -p "$EVIDENCE_DIR"
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
-  python3 - "$EVIDENCE_DIR/install-$ts.json" "$VERSION" "$SHA256" "$INSTALL_DIR" "$DATA_DIR" "$SERVICE_USER" "$SERVICE_GROUP" "$ENTRY_BIND" "$ALLOWED_HOST" "$STORE_DIR" "$MIN_EPOCH" "$LOCAL_PORT" "$ROLE_JSON" <<'PY'
+  python3 - "$EVIDENCE_DIR/install-$ts.json" "$VERSION" "$SHA256" "$INSTALL_DIR" "$DATA_DIR" "$SERVICE_USER" "$SERVICE_GROUP" "$ENTRY_BIND" "$ALLOWED_HOST" "$STORE_DIR" "$MIN_EPOCH" "$LOCAL_PORT" "$ROLE_JSON" "$CHANNEL" "$UNIT_DIR/summrise-hub.service" <<'PY'
 import json, sys, datetime
-out, version, sha, install, data, user, group, bind, host, store, epoch, port, role = sys.argv[1:14]
+out, version, sha, install, data, user, group, bind, host, store, epoch, port, role, channel, unit = sys.argv[1:16]
 doc = {"action": "install-hub", "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
        "version": version, "binary_sha256": sha, "install_dir": install, "data_dir": data,
        "user": user, "group": group, "entry_bind": bind, "allowed_host": host, "store_dir": store,
-       "min_epoch": int(epoch), "local_port": int(port), "role_json_source": role or "rendered"}
+       "min_epoch": int(epoch), "local_port": int(port), "role_json_source": role or "rendered",
+       "release_version": version, "release_sha256": sha, "release_channel": channel,
+       "unit": unit}
 open(out, "w", encoding="utf-8").write(json.dumps(doc, indent=2) + "\n")
 PY
   chmod 0600 "$EVIDENCE_DIR"/install-"$ts".json 2>/dev/null || true

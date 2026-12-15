@@ -87,7 +87,7 @@ SH
 
 # --- syntax ------------------------------------------------------------------
 shopt -s nullglob
-shell_scripts=("$DEPLOY"/*.sh)
+shell_scripts=("$DEPLOY"/*.sh "$DEPLOY"/lib/*.sh)
 shopt -u nullglob
 (( ${#shell_scripts[@]} > 0 )) || fail "no scripts/deploy/*.sh found"
 for script in "${shell_scripts[@]}"; do
@@ -106,6 +106,7 @@ test_units() {
   done
   # Placement and ExecStart contract (static).
   contains_active "$unitdir/summrise-hub.service" 'ExecStart=/opt/summrise-hub/summrise-device --install /opt/summrise-hub --data /var/lib/summrise-hub --port 7737'
+  contains_active "$unitdir/summrise-hub.service" '--release-version __RELEASE_VERSION__ --release-sha __RELEASE_SHA__ --release-channel __RELEASE_CHANNEL__'
   contains_active "$unitdir/summrise-hub.service" 'User=summrise'
   contains_active "$unitdir/summrise-hub.service" 'Restart=on-failure'
   contains_active "$unitdir/summrise-hub.service" 'ReadWritePaths=/var/lib/summrise-hub'
@@ -135,8 +136,13 @@ test_units() {
         -e "s#/var/lib/summrise-hub#$datadir#g" \
         -e "s#^User=summrise#User=$user#" \
         -e "s#^Group=summrise#Group=$group#" \
+        -e "s#__RELEASE_VERSION__#2.1.0#g" \
+        -e "s#__RELEASE_SHA__#$(printf 'b%.0s' {1..64})#g" \
+        -e "s#__RELEASE_CHANNEL__#canary#g" \
         "$unitdir/$unit.service" >"$unitdir/$unit.rendered.service"
   done
+  contains "$unitdir/summrise-hub.rendered.service" "--release-version 2.1.0 --release-sha $(printf 'b%.0s' {1..64}) --release-channel canary"
+  not_contains "$unitdir/summrise-hub.rendered.service" '__RELEASE_'
   if command -v systemd-analyze >/dev/null 2>&1; then
     for unit in summrise-hub summrise-broker summrise-relay; do
       need_ok "systemd-analyze verify $unit" systemd-analyze verify "$unitdir/$unit.rendered.service"
@@ -210,6 +216,45 @@ PY
   not_contains "$snippet" '/var/lib/summrise-hub'
   ok "nginx templates carry the approved upstream, union leaves and mirror policy"
 
+  # The union regex accepts the canonical sidecar names (extension replaced, Linux appended) and
+  # rejects the old appended suffixes and mixed Linux/.exe shapes.
+  python3 - "$snippet" <<'PY' || fail "nginx snippet union regex does not enforce canonical sidecar names"
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r'location ~ "(\^/installers/releases/.*?)" \{', text)
+assert m, "no versioned-leaves location regex in the snippet template"
+rx = re.compile(m.group(1))
+prefix = "/installers/releases/2.1.0/canary/"
+good = [
+    "summrise-launch-2.1.0-canary.exe", "summrise-launch-2.1.0-canary.sidecar.json",
+    "summrise-device-2.1.0-canary.sidecar.json", "summrise-helper-2.1.0-canary.sidecar.json",
+    "summrise-console-2.1.0-canary.exe", "summrise-console-2.1.0-canary.sidecar.json",
+    "summrise-shell-2.1.0-canary.sidecar.json",
+    "SummriseSetup-2.1.0-canary.exe", "SummriseSetup-2.1.0-canary.sidecar.json",
+    "SummriseDesktop-2.1.0-canary.zip", "SummriseDesktop-2.1.0-canary.sidecar.json",
+    "summrise-hub-2.1.0-canary-linux-x86_64",
+    "summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json",
+    "summrise-broker-2.1.0-canary-linux-x86_64.sidecar.json",
+    "summrise-relay-2.1.0-canary-linux-x86_64.sidecar.json",
+    "release-2.1.0-canary.json", "release-2.1.0-canary.sidecar.json",
+    "inventory.json", "inventory.sidecar.json", "SHA256SUMS", "READY",
+]
+for n in good:
+    assert rx.fullmatch(prefix + n), n
+bad = [
+    "summrise-launch-2.1.0-canary.exe.sidecar.json",
+    "summrise-console-2.1.0-canary.exe.sidecar.json",
+    "SummriseSetup-2.1.0-canary.exe.sidecar.json",
+    "SummriseDesktop-2.1.0-canary.zip.sidecar.json",
+    "release-2.1.0-canary.json.sidecar.json", "inventory.json.sidecar.json",
+    "summrise-hub-2.1.0-canary-linux-x86_64.exe", "summrise-hub-2.1.0-canary.sidecar.json",
+    "summrise-hub-2.1.0-canary-linux-x86_64.sidecar",
+]
+for n in bad:
+    assert not rx.search(prefix + n), n
+PY
+  ok "nginx snippet union regex accepts canonical sidecars and rejects old appended suffixes"
+
   # No template may contain a credential-looking literal.
   for f in "$role" "$vhost" "$snippet"; do
     if grep -Eq '[0-9a-f]{64}' "$f"; then fail "64-hex literal (possible secret) in $f"; fi
@@ -252,6 +297,8 @@ PY
   contains "$WORK/err" 'inside the static mirror root'
   expect_rc 1 "sha256 mismatch" "$DEPLOY/install-hub.sh" --check-only "${common[@]}" --sha256 "$(printf '0%.0s' {1..64})"
   contains "$WORK/err" 'sha256 mismatch'
+  expect_rc 1 "invalid channel" "$DEPLOY/install-hub.sh" --check-only "${common[@]}" --channel nightly
+  contains "$WORK/err" '--channel must be canary or stable'
   printf '{"x":1}\n' >"$t/dummy.sidecar.json"
   expect_rc 1 "sidecar without release key" "$DEPLOY/install-hub.sh" --check-only "${common[@]}" --sidecar "$t/dummy.sidecar.json"
   contains "$WORK/err" '--sidecar requires --release-public-key'
@@ -266,6 +313,7 @@ PY
   # check-only / dry-run write nothing.
   need_ok "install-hub --check-only" "$DEPLOY/install-hub.sh" --check-only "${common[@]}"
   contains "$WORK/out" 'CHECK_OK'
+  contains "$WORK/out" "unit release facts: --release-version 2.1.0 --release-sha $sha --release-channel canary"
   need_ok "install-hub --dry-run" "$DEPLOY/install-hub.sh" --dry-run "${common[@]}"
   contains "$WORK/out" 'DRY-RUN_OK'
   [[ ! -e "$opt" && ! -e "$data" ]] || fail "check-only/dry-run created state"
@@ -283,6 +331,8 @@ PY
   [[ "$contains_data" == *'"store_dir": "control"'* && "$contains_data" == *'"subkey_key_file": "secrets/epoch-1.seed"'* ]] || fail "role.json controls unexpected"
   local unit="$unitdir/summrise-hub.service"
   contains "$unit" "ExecStart=$opt/summrise-device --install $opt --data $data --port 7737"
+  contains "$unit" "--release-version 2.1.0 --release-sha $sha --release-channel canary"
+  not_contains "$unit" '__RELEASE_'
   contains "$unit" "User=$user"
   contains "$unit" 'Environment=SUMMRISE_MESH_RELAY=100.85.163.159:8444'
   not_contains "$unit" 'grant.seed'
@@ -292,6 +342,11 @@ PY
   contains "$WORK/systemctl.log" 'enable summrise-hub.service'
   not_contains "$WORK/systemctl.log" 'start'
   compgen -G "$data/evidence/install-*.json" >/dev/null || fail "install evidence not written"
+  local ev_install
+  ev_install="$(ls "$data/evidence"/install-*.json | head -n 1)"
+  contains "$ev_install" '"release_version": "2.1.0"'
+  contains "$ev_install" "\"release_sha256\": \"$sha\""
+  contains "$ev_install" '"release_channel": "canary"'
   ok "install-hub installs binary/unit/role.json, enables but does not start the service"
 
   # a differing existing binary is refused (upgrade goes through deploy-hub.sh).
@@ -319,7 +374,8 @@ PY
 # --- deploy-hub.sh -----------------------------------------------------------
 test_deploy_hub() {
   local t="$WORK/deploy-hub"
-  mkdir -p "$t/install" "$t/data/evidence"
+  local unitdir="$t/unit" unit="$t/unit/summrise-hub.service"
+  mkdir -p "$t/install" "$t/data/evidence" "$unitdir"
   make_fake_systemctl
   local old="$t/old.bin" new="$t/new.bin" old_sha new_sha
   printf '#!/bin/sh\necho hub 2.1.0\n' >"$old"; chmod +x "$old"
@@ -335,6 +391,7 @@ test_deploy_hub() {
   hport="$(start_fixture deploy-hub-health --mode health --state-file "$health_state")"
   health="http://127.0.0.1:$hport/health"
   local base=(--install-dir "$t/install" --data-dir "$t/data" --service summrise-hub
+    --unit-dir "$unitdir"
     --health-url "$health" --host-header console.saisi.online --systemctl-cmd "$WORK/bin/systemctl"
     --evidence-dir "$t/data/evidence" --state-file "$t/install/.deploy-state.json"
     --poll-seconds 5 --poll-interval 1 --allow-unprivileged)
@@ -342,6 +399,8 @@ test_deploy_hub() {
   reset_deploy() {
     install -m 0755 "$old" "$t/install/summrise-device"
     rm -f "$t/install"/summrise-device.bak-* "$t/install"/summrise-device.rollback-* "$t/install/.deploy-state.json"
+    rm -f "$unitdir"/summrise-hub.service.bak-* "$unitdir"/summrise-hub.service.rollback-*
+    render_hub_unit "$ROOT/packaging/linux/summrise-hub.service" "$unit" "$t/install" "$t/data" 2.1.0 "$old_sha" canary
     rm -f "$t/data/evidence"/*
     printf '2.1.0|hub|hub|ok\n' >"$health_state"
     printf '%s 2.1.0\n%s 2.1.1\n' "$old_sha" "$new_sha" >"$t/version-map"
@@ -358,21 +417,32 @@ test_deploy_hub() {
   need_ok "deploy-hub --deploy" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}"
   [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$new_sha" ]] || fail "candidate not installed"
   [[ "$(sha256sum "$t/install/summrise-device.bak-2.1.0" | awk '{print $1}')" == "$old_sha" ]] || fail "backup .bak-2.1.0 missing or wrong"
+  contains "$unit" "--release-version 2.1.1 --release-sha $new_sha --release-channel canary"
+  not_contains "$unit" '__RELEASE_'
+  [[ -f "$unitdir/summrise-hub.service.bak-2.1.0" ]] || fail "unit backup .bak-2.1.0 missing"
+  contains "$unitdir/summrise-hub.service.bak-2.1.0" "--release-version 2.1.0 --release-sha $old_sha --release-channel canary"
   grep -Fq '2.1.1|hub|hub|ok' "$health_state" || fail "fake health state did not move to 2.1.1"
   python3 - "$t/install/.deploy-state.json" "$new_sha" <<'PY' || fail "deploy state shape"
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d["version"] == "2.1.1" and d["sha256"] == sys.argv[2], d
 assert d["previous"]["version"] == "2.1.0" and d["previous"]["path"].endswith(".bak-2.1.0"), d
+assert d["previous"]["channel"] == "canary", d
+assert d["previous"]["unit_backup"].endswith("summrise-hub.service.bak-2.1.0"), d
 PY
   contains "$FAKE_SYSTEMCTL_LOG" 'restart summrise-hub'
+  contains "$FAKE_SYSTEMCTL_LOG" 'daemon-reload'
   compgen -G "$t/data/evidence/deploy-*-deploy.json" >/dev/null || fail "deploy evidence missing"
+  contains "$(ls "$t/data/evidence"/deploy-*-deploy.json | head -n 1)" '"release_channel": "canary"'
   need_ok "deploy-hub --check-only after deploy" "$DEPLOY/deploy-hub.sh" --check-only "${base[@]}"
-  ok "deploy-hub verifies sha, backs up, swaps, restarts, polls health and records state/evidence"
+  ok "deploy-hub verifies sha, backs up binary+unit, updates unit release facts, swaps, restarts, polls health and records state/evidence"
 
   # rollback --previous
   need_ok "deploy-hub --rollback --previous" "$DEPLOY/deploy-hub.sh" --rollback --previous --version 2.1.0 "${base[@]}"
   [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$old_sha" ]] || fail "rollback did not restore the old binary"
+  contains "$unit" "--release-version 2.1.0 --release-sha $old_sha --release-channel canary"
+  not_contains "$unit" "$new_sha"
+  [[ -f "$unitdir/summrise-hub.service.rollback-2.1.1" ]] || fail "rollback did not keep the previous current unit"
   grep -Fq '2.1.0|hub|hub|ok' "$health_state" || fail "health did not return to 2.1.0"
   python3 - "$t/install/.deploy-state.json" <<'PY' || fail "rollback state"
 import json, sys
@@ -380,7 +450,17 @@ d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d["version"] == "2.1.0", d
 PY
   compgen -G "$t/install/summrise-device.rollback-2.1.1" >/dev/null || fail "rollback did not keep the previous current binary"
-  ok "deploy-hub --rollback --previous restores .bak and health"
+  need_ok "deploy-hub --check-only after rollback" "$DEPLOY/deploy-hub.sh" --check-only "${base[@]}"
+  ok "deploy-hub --rollback --previous restores .bak and the prior unit, and health"
+
+  # manual rollback --to with no unit backup: derive the target unit release facts from the installed unit
+  reset_deploy
+  need_ok "deploy-hub --deploy for manual rollback" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}"
+  rm -f "$unitdir/summrise-hub.service.bak-2.1.0"
+  need_ok "deploy-hub --rollback --to derives unit" "$DEPLOY/deploy-hub.sh" --rollback --to "$t/install/summrise-device.bak-2.1.0" --version 2.1.0 "${base[@]}"
+  contains "$unit" "--release-version 2.1.0 --release-sha $old_sha --release-channel canary"
+  need_ok "deploy-hub --check-only after manual rollback" "$DEPLOY/deploy-hub.sh" --check-only "${base[@]}"
+  ok "deploy-hub --rollback --to derives the target unit release facts when no unit backup exists"
 
   # wrong sha: refused before any change
   reset_deploy
@@ -395,6 +475,8 @@ PY
   printf '%s 2.1.0\n%s 2.1.0\n' "$old_sha" "$new_sha" >"$t/version-map"
   expect_rc 1 "deploy-hub health mismatch auto-rollback" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}"
   [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$old_sha" ]] || fail "auto-rollback did not restore the old binary"
+  contains "$unit" "--release-version 2.1.0 --release-sha $old_sha --release-channel canary"
+  not_contains "$unit" "$new_sha"
   grep -Fq '2.1.0|hub|hub|ok' "$health_state" || fail "auto-rollback did not restore healthy 2.1.0"
   grep -Fq 'ROLLED_BACK' "$WORK/err" || fail "auto-rollback did not report ROLLED_BACK"
   compgen -G "$t/data/evidence/deploy-*-deploy-failed-rolled-back.json" >/dev/null || fail "rolled-back evidence missing"
@@ -406,6 +488,7 @@ PY
   expect_rc 1 "deploy-hub restart failure auto-rollback" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}"
   unset FAKE_FAIL_SHA
   [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$old_sha" ]] || fail "restart-failure rollback did not restore the old binary"
+  contains "$unit" "--release-version 2.1.0 --release-sha $old_sha --release-channel canary"
   ok "deploy-hub rolls back when systemctl restart fails"
 
   # --no-auto-rollback leaves the candidate in place
@@ -413,8 +496,21 @@ PY
   printf '%s 2.1.0\n%s 2.1.0\n' "$old_sha" "$new_sha" >"$t/version-map"
   expect_rc 1 "deploy-hub --no-auto-rollback" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}" --no-auto-rollback
   [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$new_sha" ]] || fail "--no-auto-rollback did not leave the candidate installed"
+  contains "$unit" "--release-version 2.1.1 --release-sha $new_sha --release-channel canary"
   contains "$WORK/err" '--no-auto-rollback'
+  contains "$WORK/err" 'install_atomic'
   ok "deploy-hub --no-auto-rollback leaves the candidate installed and prints recovery"
+
+  # missing installed unit: refused before any change; check-only reports it too.
+  reset_deploy
+  rm -f "$unit"
+  expect_rc 1 "deploy-hub missing unit" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}"
+  contains "$WORK/err" 'no installed unit'
+  [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$old_sha" ]] || fail "missing-unit deploy changed the binary"
+  [[ ! -s "$FAKE_SYSTEMCTL_LOG" ]] || fail "missing-unit deploy called systemctl"
+  expect_rc 1 "deploy-hub --check-only missing unit" "$DEPLOY/deploy-hub.sh" --check-only "${base[@]}"
+  contains "$WORK/out" 'CHECK_FAIL no installed unit'
+  ok "deploy-hub requires the installed unit before deploy and for check-only"
 
   # check-only unhealthy
   reset_deploy
@@ -662,6 +758,22 @@ SH
 DEVICE_ID="$(printf 'a%.0s' {1..64})"
 BROKER_PIN="$(printf 'd%.0s' {1..64})"
 HUB_TOKEN_VALUE="hub-token-SECRET-value"
+HUB_RELEASE_VERSION="2.1.0"
+HUB_RELEASE_SHA="$(printf 'b%.0s' {1..64})"
+HUB_RELEASE_CHANNEL="canary"
+
+render_hub_unit() { # <template> <out> <install-dir> <data-dir> <version> <sha> <channel> [user] [group]
+  local tpl="$1" out="$2" install_dir="$3" data_dir="$4" version="$5" sha="$6" channel="$7"
+  local user="${8:-$(id -un)}" group="${9:-$(id -gn)}"
+  sed -e "s#/opt/summrise-hub#$install_dir#g" \
+      -e "s#/var/lib/summrise-hub#$data_dir#g" \
+      -e "s#^User=summrise#User=$user#" \
+      -e "s#^Group=summrise#Group=$group#" \
+      -e "s#__RELEASE_VERSION__#$version#g" \
+      -e "s#__RELEASE_SHA__#$sha#g" \
+      -e "s#__RELEASE_CHANNEL__#$channel#g" \
+      "$tpl" >"$out"
+}
 
 make_console_fixture() { # <dir>: source store, migrate reports, hub data, units/ss/journal/token
   local d="$1"
@@ -685,7 +797,9 @@ PY
   printf 'broker-key-material\n' >"$d/hub/mesh/broker.key"; chmod 600 "$d/hub/mesh/broker.key"
   printf '{"role":"hub","entry":{"bind":"127.0.0.1:7736","allowed_hosts":["console.saisi.online"],"trusted_proxy":"127.0.0.1"},"control":{"store_dir":"control","subkey_key_file":"secrets/epoch-1.seed","subkey_certificate_file":"secrets/epoch-1.cert.json","min_epoch":1}}\n' >"$d/hub/role.json"
   chmod 600 "$d/hub/role.json"
-  cp "$ROOT/packaging/linux/summrise-hub.service" "$ROOT/packaging/linux/summrise-broker.service" "$ROOT/packaging/linux/summrise-relay.service" "$d/systemd/"
+  cp "$ROOT/packaging/linux/summrise-broker.service" "$ROOT/packaging/linux/summrise-relay.service" "$d/systemd/"
+  render_hub_unit "$ROOT/packaging/linux/summrise-hub.service" "$d/systemd/summrise-hub.service" \
+    "$d/opt" "$d/hub" "$HUB_RELEASE_VERSION" "$HUB_RELEASE_SHA" "$HUB_RELEASE_CHANNEL"
   printf 'summrise-hub active enabled\nsummrise-broker active enabled\nsummrise-relay active enabled\n' >"$d/units"
   cat >"$d/ss" <<'SS'
 State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
@@ -717,7 +831,8 @@ acceptance_args() { # fills ACC_ARGS for the current A_DIR/A_* ports
     --role-json "$A_DIR/hub/role.json" --systemd-dir "$A_DIR/systemd" --units-file "$A_DIR/units"
     --ss-file "$A_DIR/ss" --journal-file "$A_DIR/journal" --mirror-root "$A_DIR/mirror"
     --expected-owner "$(id -un)" --broker-print-pin-cmd "printf 'pin %s\\n' $BROKER_PIN"
-    --broker-health-url "http://127.0.0.1:$A_BROKER_PORT/health")
+    --broker-health-url "http://127.0.0.1:$A_BROKER_PORT/health"
+    --expected-release-sha "$HUB_RELEASE_SHA" --expected-release-channel "$HUB_RELEASE_CHANNEL")
 }
 
 test_exposure_audit() {
@@ -779,6 +894,24 @@ test_exposure_audit() {
   contains "$WORK/err" 'EXPOSURE_FAIL'
   ok "exposure-audit fails closed on wildcard binds, console residue, old upstream, snippet drift, host-gate/forged-header/unauth-MCP regressions"
 
+  # a snippet regex that still accepts old appended sidecars fails B2
+  local olds="$WORK/exposure-olds"; mkdir -p "$olds"
+  python3 - "$ROOT/deploy/nginx/summrise-static-artifacts.conf.template" "$olds/snippet.conf" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+old = "summrise-(?:launch|device|console|shell|helper)-[0-9]+\\.[0-9]+\\.[0-9]+-(?:canary|stable)(?:\\.exe|\\.sidecar\\.json)"
+new = "summrise-(?:launch|device|console|shell|helper)-[0-9]+\\.[0-9]+\\.[0-9]+-(?:canary|stable)(?:\\.exe(?:\\.sidecar\\.json)?|\\.sidecar\\.json)"
+assert old in text, "canonical regex fragment changed; update this negative fixture"
+open(sys.argv[2], "w", encoding="utf-8").write(text.replace(old, new, 1))
+PY
+  expect_rc 1 "exposure old appended sidecar regex" "$DEPLOY/exposure-audit.sh" --fixture \
+    --ss-file "$t/ss" --ps-file "$t/ps" --units-file "$t/units" \
+    --nginx-config "$ROOT/deploy/nginx/console-saisi.conf.template" --nginx-snippet "$olds/snippet.conf" \
+    --origin "http://127.0.0.1:$hport" --loopback-entry "http://127.0.0.1:$hport" --device-id "$DEVICE_ID"
+  contains "$WORK/out" 'FAIL B2-nginx-snippet:'
+  contains "$WORK/out" 'accepts non-canonical sidecar'
+  ok "exposure-audit rejects a snippet regex that still accepts old appended sidecars"
+
   # fixture files are refused in deployment mode, and --fixture requires its inputs
   expect_rc 2 "exposure deployment refuses fixture files" "$DEPLOY/exposure-audit.sh" --ss-file "$t/ss" --device-id "$DEVICE_ID"
   expect_rc 2 "exposure fixture requires inputs" "$DEPLOY/exposure-audit.sh" --fixture --device-id "$DEVICE_ID"
@@ -806,6 +939,10 @@ test_hub_acceptance() {
   local nojournal=() skip=0 a
   for a in "${ACC_ARGS[@]}"; do if [[ "$skip" -eq 1 ]]; then skip=0; continue; fi; if [[ "$a" == "--journal-file" ]]; then skip=1; continue; fi; nojournal+=("$a"); done
   expect_rc 2 "acceptance fixture missing journal" "$DEPLOY/hub-acceptance.sh" --fixture "${nojournal[@]}"
+  local nosha=() skip=0 a
+  for a in "${ACC_ARGS[@]}"; do if [[ "$skip" -eq 1 ]]; then skip=0; continue; fi; if [[ "$a" == "--expected-release-sha" ]]; then skip=1; continue; fi; nosha+=("$a"); done
+  expect_rc 2 "acceptance fixture missing release sha" "$DEPLOY/hub-acceptance.sh" --fixture "${nosha[@]}"
+  contains "$WORK/err" '--expected-release-sha'
   ok "hub-acceptance requires its fixture inputs (no silent skips)"
 
   # tampered control store: B2 hash mismatch
@@ -843,6 +980,23 @@ test_hub_acceptance() {
   contains "$WORK/out" 'panic/fatal=1'
   if grep -q 'root-journal-marker' "$WORK/out" "$WORK/err"; then fail "raw journal line leaked into acceptance output"; fi
   ok "hub-acceptance fails wrong owner/token/pin and journal root-seed/panic patterns (redacted counts only)"
+
+  # release-fact drift: wrong expected sha; unit wrong version; unit missing --release-sha
+  expect_rc 1 "acceptance wrong release sha" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --expected-release-sha "$(printf 'e%.0s' {1..64})"
+  contains "$WORK/out" 'FAIL A11-unit-scan:'
+  contains "$WORK/out" "!= expected '$(printf 'e%.0s' {1..64})'"
+  cp -p "$t/systemd/summrise-hub.service" "$t/hub-unit.bak"
+  sed -i 's/--release-version 2.1.0/--release-version 2.1.9/' "$t/systemd/summrise-hub.service"
+  expect_rc 1 "acceptance unit wrong release version" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL A11-unit-scan:'
+  contains "$WORK/out" '--release-version'
+  cp -p "$t/hub-unit.bak" "$t/systemd/summrise-hub.service"
+  sed -i 's/--release-sha [0-9a-f]*//' "$t/systemd/summrise-hub.service"
+  expect_rc 1 "acceptance unit missing release sha" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL A11-unit-scan:'
+  contains "$WORK/out" 'lacks --release-sha'
+  cp -p "$t/hub-unit.bak" "$t/systemd/summrise-hub.service"
+  ok "hub-acceptance fails a wrong release sha, a wrong unit release version and a unit missing --release-sha"
 
   # wrong scope on the hub fixture, wrong local device id, /next 200 page, ignored local Host
   local badscope

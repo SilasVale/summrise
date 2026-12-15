@@ -18,7 +18,10 @@
 # actual JSON shape (the exact hub-role keys are owned by the pending hub design, B-2):
 #   A1 hub unit active + enabled; C2 broker/relay units active + enabled
 #   A2 loopback entry /health with Host: console.saisi.online -> 200, status ok, version 2.1.0,
-#      role=hub, scope=hub (extra fields tolerated; features.control=false fails)
+#      role=hub, scope=hub (extra fields tolerated; features.control=false fails); when the
+#      health body exposes release sha/channel fields (release_sha/releaseSha/sha256,
+#      release_channel/releaseChannel/channel) they must equal --expected-release-sha /
+#      --expected-release-channel (default: installed hub binary sha, canary)
 #   A3 local entry (127.0.0.1:7737): /api/health 200, / 200 with meta console-version=2.1.0,
 #      /session -> authenticated:true, via:"local", scope:"local", device_id=<--device-id>;
 #      /fleet /tokens /workspace /members closed (403/404); /mcp/all -> 403 {"error":"hub_only"};
@@ -30,7 +33,10 @@
 #       -> 401/403; origin /session -> hub scope, unauthenticated; loopback /session -> hub scope
 #   A11 journal: no root-seed/grant-seed load, no page-dir override, no panic, bounded ERROR count
 #       (redacted counts only); unit files: no secret/root-seed/page-dir/--allow-public-bind/
-#       --mesh-stun flags; hub data dir separate from the static mirror root
+#       --mesh-stun flags; the installed hub unit ExecStart must carry
+#       `--release-version <expected> --release-sha <expected> --release-channel <expected>`
+#       (the `summrise-device` release facts behind /health.version) with no template placeholders;
+#       hub data dir separate from the static mirror root
 #   B1 compare inventory report vs import report with migrate-control-state.py compare
 #   B2 control dir: exactly the 7 state files, 0600/0640 files, 0700 dir, owner --expected-owner,
 #      sha256/bytes equal to the import report's after manifest; role.json valid, store_dir ==
@@ -56,6 +62,8 @@ ORIGIN="https://console.saisi.online"
 LOOPBACK_ENTRY="http://127.0.0.1:7736" LOCAL_ENTRY="http://127.0.0.1:7737"
 HOST_HEADER="console.saisi.online" TAILNET_IP="100.85.163.159"
 EXPECTED_VERSION="2.1.0" EXPECTED_ROLE="hub" EXPECTED_SCOPE="hub"
+EXPECTED_RELEASE_SHA="" EXPECTED_RELEASE_CHANNEL="canary"
+HUB_BINARY="/opt/summrise-hub/summrise-device"
 DEVICE_ID="" TOKEN_FILE=""
 CONTROL_DIR="/var/lib/summrise-hub/control" HUB_DATA="/var/lib/summrise-hub"
 INVENTORY_REPORT="" MIGRATION_REPORT=""
@@ -81,6 +89,9 @@ while [ $# -gt 0 ]; do
     --host-header) [ $# -ge 2 ] || usage_err "--host-header needs a hostname"; HOST_HEADER="$2"; shift ;;
     --tailnet-ip) [ $# -ge 2 ] || usage_err "--tailnet-ip needs an IPv4"; TAILNET_IP="$2"; shift ;;
     --expected-version) [ $# -ge 2 ] || usage_err "--expected-version needs X.Y.Z"; EXPECTED_VERSION="$2"; shift ;;
+    --expected-release-sha) [ $# -ge 2 ] || usage_err "--expected-release-sha needs 64-hex"; EXPECTED_RELEASE_SHA="$2"; shift ;;
+    --expected-release-channel|--expected-channel) [ $# -ge 2 ] || usage_err "--expected-release-channel needs canary|stable"; EXPECTED_RELEASE_CHANNEL="$2"; shift ;;
+    --hub-binary) [ $# -ge 2 ] || usage_err "--hub-binary needs a path"; HUB_BINARY="$2"; shift ;;
     --device-id) [ $# -ge 2 ] || usage_err "--device-id needs a device id"; DEVICE_ID="$2"; shift ;;
     --token-file) [ $# -ge 2 ] || usage_err "--token-file needs a path"; TOKEN_FILE="$2"; shift ;;
     --control-dir) [ $# -ge 2 ] || usage_err "--control-dir needs a path"; CONTROL_DIR="$2"; shift ;;
@@ -135,6 +146,16 @@ else
   [[ "$ORIGIN" != "https://console.saisi.online" || "$LOOPBACK_ENTRY" != "http://127.0.0.1:7736" ]] || usage_err "--fixture requires fixture --origin/--loopback-entry URLs"
 fi
 [[ -d "$SYSTEMD_DIR" ]] || die "systemd dir not found: $SYSTEMD_DIR"
+[[ "$EXPECTED_RELEASE_CHANNEL" == "canary" || "$EXPECTED_RELEASE_CHANNEL" == "stable" ]] || usage_err "--expected-release-channel must be canary or stable (got '$EXPECTED_RELEASE_CHANNEL')"
+if [[ -z "$EXPECTED_RELEASE_SHA" ]]; then
+  if [[ "$FIXTURE" -eq 1 ]]; then
+    usage_err "--fixture requires --expected-release-sha HEX (the fixture hub unit's --release-sha; fixture mode never reads /opt)"
+  fi
+  [[ -f "$HUB_BINARY" ]] || usage_err "--expected-release-sha is required when --hub-binary '$HUB_BINARY' is not a readable file"
+  EXPECTED_RELEASE_SHA="$(sha256sum "$HUB_BINARY" | awk '{print $1}')"
+fi
+[[ "$EXPECTED_RELEASE_SHA" =~ ^[0-9a-fA-F]{64}$ ]] || usage_err "--expected-release-sha must be 64 hex (got '$EXPECTED_RELEASE_SHA')"
+EXPECTED_RELEASE_SHA="$(printf '%s' "$EXPECTED_RELEASE_SHA" | tr 'A-F' 'a-f')"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -187,7 +208,7 @@ def load_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def health_hub(path, ver):
+def health_hub(path, ver, expected_sha="", expected_channel=""):
     try:
         d = load_json(path)
     except Exception as exc:
@@ -203,6 +224,14 @@ def health_hub(path, ver):
         probs.append(f"role={d.get('role')!r} != 'hub'")
     if d.get("scope") != "hub":
         probs.append(f"scope={d.get('scope')!r} != 'hub'")
+    # Release facts when the health body exposes them (exact hub-role shape is pending B-2, so
+    # absent fields are tolerated; release-channel is currently supplied on the hub ExecStart).
+    for key in ("release_sha", "releaseSha", "sha256"):
+        if key in d and expected_sha and str(d[key]).lower() != expected_sha.lower():
+            probs.append(f"{key}={str(d[key])[:16]}… != expected release sha {expected_sha[:16]}…")
+    for key in ("release_channel", "releaseChannel", "channel"):
+        if key in d and expected_channel and str(d[key]) != expected_channel:
+            probs.append(f"{key}={d[key]!r} != expected release channel {expected_channel!r}")
     feat = d.get("features")
     if isinstance(feat, dict) and feat.get("control") is False:
         probs.append("features.control=false")
@@ -514,10 +543,11 @@ def session_store_scan(hub_data):
     finish(True, "no sessions.json / sessions.db* under hub data (sessions not migrated)")
 
 
-def unit_scan(systemd_dir):
+def unit_scan(systemd_dir, expected_version, expected_release_sha, expected_release_channel):
     d = Path(systemd_dir)
     probs = []
     execs = []
+    hub_release = ""
     for unit in ("summrise-hub.service", "summrise-broker.service", "summrise-relay.service"):
         p = d / unit
         if not p.is_file():
@@ -532,12 +562,31 @@ def unit_scan(systemd_dir):
         ex = [l.strip() for l in active_text.splitlines() if l.strip().startswith("ExecStart=")]
         if not ex:
             probs.append(f"{unit} has no ExecStart")
+        if unit == "summrise-hub.service":
+            if len(ex) != 1:
+                probs.append(f"hub unit must have exactly one ExecStart (got {len(ex)})")
+            if "__RELEASE_" in active_text or re.search(r"__[A-Z][A-Z0-9_]*__", active_text):
+                probs.append("hub unit has unresolved template placeholders (re-run install-hub.sh)")
+            line = ex[0] if ex else ""
+            facts = []
+            for flag, expected in (("--release-version", expected_version),
+                                   ("--release-sha", expected_release_sha),
+                                   ("--release-channel", expected_release_channel)):
+                found = re.findall(re.escape(flag) + r"(?:\s+|=)(\S+)", line)
+                if not found:
+                    probs.append(f"hub ExecStart lacks {flag} (expected {expected})")
+                elif len(found) != 1:
+                    probs.append(f"hub ExecStart repeats {flag}: {found!r}")
+                elif found[0] != expected:
+                    probs.append(f"hub ExecStart {flag} {found[0]!r} != expected {expected!r}")
+                facts.append(f"{flag}={','.join(found) or '<none>'}")
+            hub_release = " ".join(facts)
         execs.extend(f"{unit}: {l}" for l in ex)
         if any(".seed" in l for l in ex):
             probs.append(f"{unit} ExecStart references a seed")
     if probs:
         finish(False, "; ".join(probs[:8]))
-    finish(True, "unit files contain no secret/root-seed/page-dir/public-bind/STUN flags; ExecStart: " + " | ".join(execs))
+    finish(True, f"unit files contain no secret/root-seed/page-dir/public-bind/STUN flags; hub release facts: {hub_release}; ExecStart: " + " | ".join(execs))
 
 
 def data_separate(hub_data, mirror_root):
@@ -600,13 +649,13 @@ def mesh_pin_check(workspace_path, pin, broker_url, expected_pin):
 
 
 CMDS = {
-    "health-hub": (health_hub, 2), "health-local": (health_local, 2),
+    "health-hub": (health_hub, 4), "health-local": (health_local, 2),
     "session-local": (session_local, 2), "session-hub": (session_hub, 1),
     "page-meta": (page_meta, 2), "auth-error": (auth_error, 1), "next-check": (next_check, 2),
     "mcp-hub-only": (mcp_hub_only, 1), "broker-health": (broker_health, 1),
     "control-manifest": (control_manifest, 2), "control-perms": (control_perms, 2),
     "role-custody": (role_custody, 3), "root-seed-scan": (root_seed_scan, 1),
-    "session-store-scan": (session_store_scan, 1), "unit-scan": (unit_scan, 1),
+    "session-store-scan": (session_store_scan, 1), "unit-scan": (unit_scan, 4),
     "data-separate": (data_separate, 2), "no-stun-scan": (no_stun_scan, 2),
     "broker-pin-parse": (broker_pin_parse, 1), "mesh-pin-check": (mesh_pin_check, 4),
 }
@@ -643,7 +692,7 @@ hub_active="$(unit_state summrise-hub active)"; hub_enabled="$(unit_state summri
 # --- A2 loopback entry health -------------------------------------------------
 fetch "$LOOPBACK_ENTRY/health" -H "Host: $HOST_HEADER"
 if [[ "$CODE" != "200" ]]; then record "A2-health-loopback" fail "loopback /health with Host: $HOST_HEADER -> $CODE (expected 200)"
-else cp "$TMP/body" "$TMP/health-loopback.json"; run_assert "A2-health-loopback" health-hub "$TMP/health-loopback.json" "$EXPECTED_VERSION"; fi
+else cp "$TMP/body" "$TMP/health-loopback.json"; run_assert "A2-health-loopback" health-hub "$TMP/health-loopback.json" "$EXPECTED_VERSION" "$EXPECTED_RELEASE_SHA" "$EXPECTED_RELEASE_CHANNEL"; fi
 
 # --- A3 local entry -----------------------------------------------------------
 fetch "$LOCAL_ENTRY/api/health"
@@ -677,7 +726,7 @@ else record "A3-local-host-gate" fail "local entry with Host: $HOST_HEADER -> $C
 # --- A4 origin health + page --------------------------------------------------
 fetch "$ORIGIN/health"
 if [[ "$CODE" != "200" ]]; then record "A4-origin-health" fail "origin /health -> $CODE (expected 200)"
-else cp "$TMP/body" "$TMP/origin-health.json"; run_assert "A4-origin-health" health-hub "$TMP/origin-health.json" "$EXPECTED_VERSION"; fi
+else cp "$TMP/body" "$TMP/origin-health.json"; run_assert "A4-origin-health" health-hub "$TMP/origin-health.json" "$EXPECTED_VERSION" "$EXPECTED_RELEASE_SHA" "$EXPECTED_RELEASE_CHANNEL"; fi
 
 fetch "$ORIGIN/"
 if [[ "$CODE" != "200" ]]; then record "A4-origin-page" fail "origin / -> $CODE (expected 200)"
@@ -764,7 +813,7 @@ if [[ -n "$JOURNAL_TMP" && -f "$JOURNAL_TMP" ]]; then
   if [[ -z "$jprobs" ]]; then record "A11-journal" ok "$jlines lines: no root-seed load pattern, no panic/FATAL, $err_hits ERROR line(s) <= $MAX_JOURNAL_ERRORS, no page-dir override (counts only)"
   else record "A11-journal" fail "journal scan:$jprobs (counts only; inspect journalctl directly)"; fi
 fi
-run_assert "A11-unit-scan" unit-scan "$SYSTEMD_DIR"
+run_assert "A11-unit-scan" unit-scan "$SYSTEMD_DIR" "$EXPECTED_VERSION" "$EXPECTED_RELEASE_SHA" "$EXPECTED_RELEASE_CHANNEL"
 run_assert "A11-data-separate" data-separate "$HUB_DATA" "$MIRROR_ROOT"
 
 # --- B1 inventory == import ---------------------------------------------------
@@ -855,7 +904,7 @@ if [[ -n "$EVIDENCE_DIR" ]]; then
     echo "control files (mode owner bytes sha256 name):"
     (cd "$CONTROL_DIR" && for f in *; do [ -f "$f" ] && printf '%s %s %s\n' "$(stat -c '%a %U %s' "$f")" "$(sha256sum "$f" | awk '{print $1}')" "$f"; done)
   } >"$EVIDENCE_DIR/control-files-$TS.txt" 2>/dev/null || true
-  python3 - "$ROWS" "$EVIDENCE_DIR/acceptance-$TS.json" "$MODE_LABEL" "$TS" <<'PY'
+  python3 - "$ROWS" "$EVIDENCE_DIR/acceptance-$TS.json" "$MODE_LABEL" "$TS" "$EXPECTED_VERSION" "$EXPECTED_RELEASE_SHA" "$EXPECTED_RELEASE_CHANNEL" <<'PY'
 import json, sys, datetime
 rows = []
 for line in open(sys.argv[1], encoding="utf-8"):
@@ -864,7 +913,8 @@ for line in open(sys.argv[1], encoding="utf-8"):
         rows.append({"id": parts[0], "status": parts[1], "detail": parts[2] if len(parts) > 2 else ""})
 doc = {"schema": 1, "tool": "hub-acceptance", "mode": sys.argv[3], "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
        "rows": rows, "failed": any(r["status"] == "fail" for r in rows),
-       "fixture_skips": [r["id"] for r in rows if r["status"] == "skip"]}
+       "fixture_skips": [r["id"] for r in rows if r["status"] == "skip"],
+       "expected": {"version": sys.argv[5], "release_sha256": sys.argv[6], "release_channel": sys.argv[7]}}
 open(sys.argv[2], "w", encoding="utf-8").write(json.dumps(doc, indent=2) + "\n")
 PY
   chmod 0600 "$EVIDENCE_DIR"/* 2>/dev/null || true

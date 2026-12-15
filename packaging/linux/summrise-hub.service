@@ -12,7 +12,13 @@ Group=summrise
 # No secret is ever passed in argv or Environment: the subkey seed, operator token and root anchor
 # are files read by the process. The hub is started only after the control store is migrated and
 # designated; scripts/deploy/install-hub.sh enables this unit but does not start it.
-ExecStart=/opt/summrise-hub/summrise-device --install /opt/summrise-hub --data /var/lib/summrise-hub --port 7737
+#
+# TEMPLATE: scripts/deploy/install-hub.sh renders the three release placeholders below (and the
+# paths/user/group/port/relay); scripts/deploy/deploy-hub.sh updates the installed unit's
+# --release-version/--release-sha/--release-channel in place on deploy and rollback. Never install
+# the raw template. The existing summrise-device release flags make `/health.version` report the
+# hub release version (2.1.0). The sha is the hub artifact sha256 (also the installed binary's sha).
+ExecStart=/opt/summrise-hub/summrise-device --install /opt/summrise-hub --data /var/lib/summrise-hub --port 7737 --release-version __RELEASE_VERSION__ --release-sha __RELEASE_SHA__ --release-channel __RELEASE_CHANNEL__
 Restart=on-failure
 RestartSec=3
 KillMode=mixed

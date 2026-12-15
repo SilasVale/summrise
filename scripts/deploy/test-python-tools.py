@@ -3,7 +3,8 @@
 
 Covers: migrate-control-state.py (inventory/import/dry-run/designate/compare), hub-token-proof.py
 (loopback fixture server), verify-rollback-kit.py (seed-free kit + tampering), candidate-check.py
-(22/20-asset candidate sets + pointer-untouched). Run:
+(22-asset default / 18-asset D3 fallback candidate sets, canonical sidecar names, per-role
+launcher/release signature verification + document signatures, pointer-untouched). Run:
 
     python3 scripts/deploy/test-python-tools.py -v
 """
@@ -679,37 +680,112 @@ class RollbackKitTests(unittest.TestCase):
         self.assertIn("--require-audit", proc.stdout)
 
 
-def write_candidate(root: Path, version="2.1.0", channel="canary", roles=("launch", "device", "helper", "desktop", "hub", "broker", "relay", "setup")):
+LAUNCHER_KEY = "1" * 64
+RELEASE_KEY = "2" * 64
+DEFAULT_ROLES = ("launch", "device", "helper", "desktop", "hub", "broker", "relay", "setup")
+FALLBACK_ROLES = ("launch", "device", "setup", "hub", "broker", "relay")
+
+FAKE_RELEASE = """#!__PY__
+import hashlib, json, os, sys
+
+args = sys.argv[1:]
+if not args:
+    print("fake-summrise-release: missing subcommand", file=sys.stderr)
+    sys.exit(2)
+sub = args[0]
+
+
+def opt(name):
+    if name not in args:
+        print(f"fake-summrise-release: missing {name}", file=sys.stderr)
+        sys.exit(2)
+    return args[args.index(name) + 1]
+
+
+def die(msg):
+    print("fake-summrise-release: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+key = opt("--public-key").lower()
+version = opt("--version")
+channel = opt("--channel")
+launcher = os.environ.get("FAKE_LAUNCHER_PUBKEY", "").lower()
+release = os.environ.get("FAKE_RELEASE_PUBKEY", "").lower()
+label = "launcher" if key == launcher else ("release" if key == release else "unknown")
+if label == "unknown":
+    die("unknown public key")
+if sub == "verify-artifact":
+    art = open(opt("--artifact"), "rb").read()
+    sc = json.load(open(opt("--sidecar"), encoding="utf-8"))
+    if sc.get("key_label") != label:
+        die(f"sidecar signed with {sc.get('key_label')!r} key, not {label}")
+    if sc.get("sha256") != hashlib.sha256(art).hexdigest():
+        die("artifact sha mismatch")
+    if sc.get("version") != version or sc.get("channel") != channel:
+        die("sidecar version/channel mismatch")
+    if not sc.get("signature"):
+        die("missing signature")
+    print(f"verified artifact ({label} key)")
+    sys.exit(0)
+if sub == "verify-document":
+    if label != "release":
+        die("release document must verify with the release key")
+    doc = json.load(open(opt("--document"), encoding="utf-8"))
+    if doc.get("version") != version or doc.get("channel") != channel:
+        die("document version/channel mismatch")
+    if not doc.get("signature") or not doc.get("artifactSignature"):
+        die("missing document signatures")
+    print("verified release document (release key)")
+    sys.exit(0)
+die(f"unknown subcommand {sub}")
+"""
+
+
+def write_candidate(root: Path, version="2.1.0", channel="canary", roles=DEFAULT_ROLES):
+    """Write a fixture candidate with canonical sidecar names and per-role key labels."""
     root.mkdir(parents=True, exist_ok=True)
     import importlib.util
     spec = importlib.util.spec_from_file_location("candidate_check", str(CANDIDATE))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     names = mod.expected_assets(list(roles), version, channel)
+    rel_name = f"release-{version}-{channel}.json"
+    role_by_artifact = {}
+    for role in roles:
+        art, side = mod.role_assets(role, version, channel)
+        role_by_artifact[art] = (role, side)
     blobs = {}
     for name in names:
-        if name.endswith(".sidecar.json"):
-            content = json.dumps({"version": version, "channel": channel, "name": name}) + "\n"
-        elif name == "SHA256SUMS":
-            content = None
-        elif name == "READY":
-            content = f"READY {version} {channel}\n"
-        elif name == "inventory.json":
+        if name.endswith(".sidecar.json") or name in ("SHA256SUMS", "READY") or name == rel_name:
+            continue
+        if name == "inventory.json":
             content = json.dumps({"version": version, "channel": channel, "assets": names}) + "\n"
-        elif name.startswith(f"release-{version}-{channel}.json"):
-            content = None
         else:
             content = f"payload {name}\n"
-        if content is not None:
-            blobs[name] = content.encode()
-    # device payload + release json need each other's hashes
+        blobs[name] = content.encode()
+    # release document + inventory hashes/signatures (release key inside the document)
     dev_name = f"summrise-device-{version}-{channel}.exe"
-    dev_sha = sha(blobs[dev_name])
-    rel_name = f"release-{version}-{channel}.json"
     blobs[rel_name] = (json.dumps({
-        "version": version, "channel": channel, "sha256": dev_sha,
+        "version": version, "channel": channel, "sha256": sha(blobs[dev_name]),
         "artifactUrl": f"https://console.saisi.online/installers/releases/v{version}/{channel}/{dev_name}",
+        "minVersion": "2.0.50", "issuedAtMs": 1700000000000,
+        "artifactSignature": "test-artifact-signature", "signature": "test-release-signature",
     }) + "\n").encode()
+    # sidecars: canonical name; Windows roles -> launcher key, Linux roles + release doc/inventory -> release key
+    for side in [n for n in names if n.endswith(".sidecar.json")]:
+        if side == mod.sidecar_name(rel_name):
+            art, key = rel_name, "release"
+        elif side == mod.sidecar_name("inventory.json"):
+            art, key = "inventory.json", "release"
+        else:
+            art = next((a for a, (r, s) in role_by_artifact.items() if s == side), None)
+            assert art is not None, side
+            key = mod.role_key(role_by_artifact[art][0])
+        blobs[side] = (json.dumps({
+            "version": version, "channel": channel, "sha256": sha(blobs[art]),
+            "signature": f"test-signature-{key}", "key_label": key,
+        }) + "\n").encode()
     lines = []
     for name in names:
         if name in ("SHA256SUMS", "READY"):
@@ -725,6 +801,12 @@ class CandidateCheckTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="deploy-candidate-"))
         self.cand = write_candidate(self.tmp / "candidate")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.fake = self.bin / "summrise-release"
+        self.fake.write_text(FAKE_RELEASE.replace("__PY__", sys.executable))
+        self.fake.chmod(0o755)
+        self.env = dict(os.environ, FAKE_LAUNCHER_PUBKEY=LAUNCHER_KEY, FAKE_RELEASE_PUBKEY=RELEASE_KEY)
         self.pointer = self.tmp / "pointer.json"
         self.pointer.write_text(json.dumps({"version": "2.0.50", "sha256": "0" * 64}) + "\n")
         self.pointer_sha = sha(self.pointer.read_bytes())
@@ -732,16 +814,42 @@ class CandidateCheckTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def check_cand(self, cand=None, *extra, roles=None, pointer=True, keys=True,
+                   skip_signature=False, launcher_key=LAUNCHER_KEY, release_key=RELEASE_KEY,
+                   release_cmd="fake", env=None, out=None):
+        cand = self.cand if cand is None else cand
+        args = ["--candidate-dir", str(cand), "--version", "2.1.0"]
+        if pointer:
+            args += ["--pointer-file", str(self.pointer)]
+        if roles:
+            args += ["--expected-roles", ",".join(roles) if isinstance(roles, (list, tuple)) else roles]
+        if keys:
+            if launcher_key is not None:
+                args += ["--launcher-public-key", launcher_key]
+            if release_key is not None:
+                args += ["--release-public-key", release_key]
+        if release_cmd == "fake":
+            args += ["--release-cmd", str(self.fake)]
+        elif release_cmd:
+            args += ["--release-cmd", str(release_cmd)]
+        if skip_signature:
+            args += ["--skip-signature-check"]
+        args += [str(x) for x in extra]
+        if out is not None:
+            args += ["--out", str(out)]
+        return run(CANDIDATE, *args, env=self.env if env is None else env)
+
     def check(self, *extra):
         out = self.tmp / "candidate-check.json"
-        proc = run(CANDIDATE, "--candidate-dir", self.cand, "--version", "2.1.0",
-                   "--pointer-file", self.pointer, "--out", out, *extra)
+        proc = self.check_cand(self.cand, *extra, out=out)
         return proc, out
 
     def test_valid_22_asset_candidate_with_pointer_still_previous(self):
         proc, out = self.check("--previous-pointer-sha", self.pointer_sha)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("CANDIDATE_OK 22 assets", proc.stdout)
+        self.assertIn("8 roles", proc.stdout)
+        self.assertIn("signatures verified", proc.stdout)
         doc = json.loads(out.read_text())
         self.assertTrue(doc["ok"])
         self.assertTrue(all(c["ok"] for c in doc["checks"]))
@@ -749,21 +857,62 @@ class CandidateCheckTests(unittest.TestCase):
         self.assertEqual(doc["summary"]["asset_count"], 22)
         self.assertEqual(doc["summary"]["pointer"]["version"], "2.0.50")
         self.assertEqual(doc["summary"]["pointer"]["sha256"], self.pointer_sha)
+        self.assertEqual(doc["summary"]["fallback_roles"], "launch,device,setup,hub,broker,relay")
+        self.assertEqual(doc["summary"]["signature_check"], "verified")
 
-    def test_20_asset_expected_roles_parameter(self):
-        cand20 = write_candidate(self.tmp / "candidate20", roles=("launch", "device", "helper", "hub", "broker", "relay", "setup"))
-        proc = run(CANDIDATE, "--candidate-dir", cand20, "--version", "2.1.0",
-                   "--expected-roles", "launch,device,helper,hub,broker,relay,setup",
-                   "--pointer-file", self.pointer)
+    def test_fallback_6_roles_18_assets(self):
+        fallback = list(FALLBACK_ROLES)
+        cand = write_candidate(self.tmp / "candidate-fallback", roles=fallback)
+        out = self.tmp / "fallback.json"
+        proc = self.check_cand(cand, "--expected-count", "18", roles=fallback, out=out)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("CANDIDATE_OK 20 assets", proc.stdout)
+        self.assertIn("CANDIDATE_OK 18 assets", proc.stdout)
+        self.assertIn("6 roles", proc.stdout)
+        doc = json.loads(out.read_text())
+        self.assertEqual(len(doc["expected_assets"]), 18)
+        self.assertEqual(doc["roles"], fallback)
+        self.assertIn("SummriseSetup-2.1.0-canary.sidecar.json", doc["expected_assets"])
+        self.assertIn("summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json", doc["expected_assets"])
+        for absent in ("helper", "desktop"):
+            self.assertFalse(any(absent in n for n in doc["expected_assets"]), absent)
+        # the default 8-role shape does not silently pass a 6-role fallback bundle
+        proc = self.check_cand(cand, out=self.tmp / "fallback-as-default.json")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("asset_set", proc.stdout)
+
+    def test_canonical_sidecar_names(self):
+        proc, out = self.check()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        names = json.loads(out.read_text())["expected_assets"]
+        for name in ("summrise-launch-2.1.0-canary.sidecar.json",
+                     "SummriseSetup-2.1.0-canary.sidecar.json",
+                     "SummriseDesktop-2.1.0-canary.sidecar.json",
+                     "summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json",
+                     "release-2.1.0-canary.sidecar.json",
+                     "inventory.sidecar.json"):
+            self.assertIn(name, names)
+        for old in ("summrise-launch-2.1.0-canary.exe.sidecar.json",
+                    "SummriseSetup-2.1.0-canary.exe.sidecar.json",
+                    "SummriseDesktop-2.1.0-canary.zip.sidecar.json",
+                    "release-2.1.0-canary.json.sidecar.json",
+                    "inventory.json.sidecar.json"):
+            self.assertNotIn(old, names)
+        for legacy in ("SummriseSetup-2.1.0-canary.exe.sidecar.json",
+                       "release-2.1.0-canary.json.sidecar.json",
+                       "inventory.json.sidecar.json"):
+            p = self.cand / legacy
+            p.write_text("{}\n")
+            proc, _ = self.check()
+            self.assertEqual(proc.returncode, 1, legacy)
+            self.assertIn("canonical_sidecar_names", proc.stdout)
+            p.unlink()
 
     def test_missing_asset_and_console_or_shell_assets_fail(self):
-        (self.cand / "SummriseDesktop-2.1.0-canary.zip.sidecar.json").unlink()
+        (self.cand / "SummriseDesktop-2.1.0-canary.sidecar.json").unlink()
         proc, _ = self.check()
         self.assertEqual(proc.returncode, 1)
         self.assertIn("asset_set", proc.stdout)
-        self.assertIn("SummriseDesktop-2.1.0-canary.zip.sidecar.json", proc.stdout)
+        self.assertIn("SummriseDesktop-2.1.0-canary.sidecar.json", proc.stdout)
         (self.cand / "summrise-console-2.1.0-canary.exe").write_bytes(b"console")
         proc, _ = self.check()
         self.assertEqual(proc.returncode, 1)
@@ -775,7 +924,7 @@ class CandidateCheckTests(unittest.TestCase):
         self.assertIn("summrise-shell", proc.stdout)
 
     def test_hash_and_release_and_pointer_failures(self):
-        # tamper a payload after SHA256SUMS: sums, sidecars unreleated, fails
+        # tamper a payload after SHA256SUMS: sums, release doc and sidecar signature fail
         dev = self.cand / "summrise-device-2.1.0-canary.exe"
         orig = dev.read_bytes()
         dev.write_bytes(orig + b"tampered")
@@ -783,6 +932,7 @@ class CandidateCheckTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("sha256sums", proc.stdout)
         self.assertIn("release_json", proc.stdout)
+        self.assertIn("sidecar_signatures", proc.stdout)
         dev.write_bytes(orig)
         # pointer already candidate
         self.pointer.write_text(json.dumps({"version": "2.1.0"}) + "\n")
@@ -811,19 +961,138 @@ class CandidateCheckTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("inventory.json invalid", proc.stdout)
         write_candidate(self.cand)
-        (self.cand / "summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json").write_text(
-            json.dumps({"version": "2.0.0", "channel": "canary"}))
+        hub_side = self.cand / "summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json"
+        hub_side.write_text(json.dumps({"version": "2.0.0", "channel": "canary"}))
         proc, _ = self.check()
         self.assertEqual(proc.returncode, 1)
         self.assertIn("sidecars", proc.stdout)
-        proc = run(CANDIDATE, "--candidate-dir", self.cand, "--version", "2.1.0", "--expected-count", "21",
-                   "--pointer-file", self.pointer)
+        proc = self.check_cand(self.cand, "--expected-count", "21")
         self.assertEqual(proc.returncode, 2)
 
+    def test_signature_keys_by_role(self):
+        proc, out = self.check()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        doc = json.loads(out.read_text())
+        policy = doc["summary"]["signature_policy"]
+        self.assertEqual(policy["launcher_roles"], ["launch", "device", "helper", "desktop", "setup"])
+        self.assertEqual(policy["release_roles"], ["hub", "broker", "relay"])
+        self.assertEqual(policy["release_doc_and_inventory"], "release")
+        self.assertEqual(policy["launcher_public_key"], LAUNCHER_KEY)
+        self.assertEqual(policy["release_public_key"], RELEASE_KEY)
+        self.assertIn("verify-artifact", policy["sidecar_invocation"])
+        self.assertIn("verify-document", policy["document_invocation"])
+        checks = {c["name"]: c for c in doc["checks"]}
+        self.assertTrue(checks["sidecar_signatures"]["ok"])
+        self.assertTrue(checks["release_doc_signatures"]["ok"])
+        self.assertIn("launcher key", checks["sidecar_signatures"]["detail"])
+        self.assertIn("release key", checks["sidecar_signatures"]["detail"])
+
+    def test_wrong_signing_key_fails_sidecar_signatures(self):
+        def relabel(name, label):
+            p = self.cand / name
+            doc = json.loads(p.read_text())
+            doc["key_label"] = label
+            p.write_text(json.dumps(doc))
+
+        relabel("summrise-launch-2.1.0-canary.sidecar.json", "release")
+        proc, _ = self.check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("sidecar_signatures", proc.stdout)
+        self.assertIn("launcher key", proc.stdout)
+        write_candidate(self.cand)
+
+        relabel("summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json", "launcher")
+        proc, _ = self.check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("sidecar_signatures", proc.stdout)
+        self.assertIn("release key", proc.stdout)
+        write_candidate(self.cand)
+
+        relabel("release-2.1.0-canary.sidecar.json", "launcher")
+        proc, _ = self.check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("release document", proc.stdout)
+        write_candidate(self.cand)
+
+        relabel("inventory.sidecar.json", "launcher")
+        proc, _ = self.check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("inventory", proc.stdout)
+        write_candidate(self.cand)
+
+        # swapped public-key flags fail both artifact and document checks
+        proc = self.check_cand(launcher_key=RELEASE_KEY, release_key=LAUNCHER_KEY)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("sidecar_signatures", proc.stdout)
+        self.assertIn("release_doc_signatures", proc.stdout)
+
+    def test_release_document_signature_failure(self):
+        rel = self.cand / "release-2.1.0-canary.json"
+        doc = json.loads(rel.read_text())
+        doc["signature"] = ""
+        rel.write_text(json.dumps(doc))
+        proc, out = self.check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("release_doc_signatures", proc.stdout)
+        self.assertIn("verify-document failed", proc.stdout)
+        checks = {c["name"]: c for c in json.loads(out.read_text())["checks"]}
+        self.assertFalse(checks["release_doc_signatures"]["ok"])
+        # the release document sidecar hash now also disagrees with the tampered document
+        self.assertFalse(checks["sidecar_signatures"]["ok"])
+
     def test_skip_pointer_check_is_marked(self):
-        proc = run(CANDIDATE, "--candidate-dir", self.cand, "--version", "2.1.0", "--skip-pointer-check")
+        proc = self.check_cand(self.cand, "--skip-pointer-check", pointer=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("SKIPPED by --skip-pointer-check", proc.stdout)
+        self.assertNotIn("SKIPPED by --skip-signature-check", proc.stdout)
+
+    def test_skip_signature_check_is_marked(self):
+        out = self.tmp / "skip-sig.json"
+        proc = self.check_cand(self.cand, skip_signature=True, keys=False, out=out)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("SKIPPED by --skip-signature-check", proc.stdout)
+        self.assertIn("signatures skipped", proc.stdout)
+        doc = json.loads(out.read_text())
+        self.assertEqual(doc["summary"]["signature_check"], "skipped")
+        checks = {c["name"]: c for c in doc["checks"]}
+        for name in ("sidecar_signatures", "release_doc_signatures"):
+            self.assertTrue(checks[name]["ok"])
+            self.assertIn("SKIPPED", checks[name]["detail"])
+        # structural sidecar checks still run when signatures are skipped
+        (self.cand / "summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json").write_text(
+            json.dumps({"version": "2.0.0", "channel": "canary"}))
+        proc = self.check_cand(self.cand, skip_signature=True, keys=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("sidecars", proc.stdout)
+
+    def test_missing_keys_and_bad_release_cmd_are_usage_errors(self):
+        proc = self.check_cand(keys=False)
+        self.assertEqual(proc.returncode, 2)
+        msg = proc.stdout + proc.stderr
+        self.assertIn("--launcher-public-key", msg)
+        self.assertIn("--release-public-key", msg)
+        proc = self.check_cand(release_key=None)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--release-public-key", proc.stdout + proc.stderr)
+        proc = self.check_cand(launcher_key="f" * 63)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("64 hex", proc.stdout + proc.stderr)
+        proc = self.check_cand(release_key="0" * 63)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("64 hex", proc.stdout + proc.stderr)
+        # default summrise-release not found on an empty PATH
+        proc = self.check_cand(release_cmd=False, env=dict(self.env, PATH="/nonexistent"))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("not found on PATH", proc.stdout + proc.stderr)
+        proc = self.check_cand(release_cmd=str(self.tmp / "missing-release"))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("not an executable file", proc.stdout + proc.stderr)
+        not_exec = self.tmp / "not-executable-release"
+        not_exec.write_text("#!/bin/sh\nexit 0\n")
+        not_exec.chmod(0o644)
+        proc = self.check_cand(release_cmd=str(not_exec))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("not an executable file", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":
