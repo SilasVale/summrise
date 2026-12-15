@@ -67,7 +67,7 @@ pub(crate) async fn standard_mcp(
         }
         let problem = crate::mcp::bearer_problem(&headers);
         let error = bearer_unauthorized(&door, problem, "the device token (srm_…)");
-        let detail = error.code;
+        let detail = error.code();
         return app
             .refuse_attributed(
                 &headers,
@@ -103,7 +103,7 @@ pub(crate) async fn standard_mcp(
             let authority = match verify_presented(&app, &device_id, &grant) {
                 Ok(authority) => authority,
                 Err(error) => {
-                    let detail = error.code;
+                    let detail = error.code();
                     return app
                         .refuse_attributed(
                             &headers,
@@ -274,7 +274,7 @@ pub(crate) async fn standard_mcp(
         };
         if let Some(McpWorkspaceDenied::WorkspaceDenied(code)) = grant_denied {
             let error = ApiError::forbidden(code);
-            let detail = error.code;
+            let detail = error.code();
             return app
                 .refuse_attributed(
                     &headers,

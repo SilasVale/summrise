@@ -32,7 +32,7 @@ JS_TESTS=(
 # Exactly the 16 crates named by ci.yml's clippy step.
 CRATES=(
   summrise-core summrise-protocol summrise-record summrise-bus summrise-plugin-host
-  summrise-console-page summrise-device summrise-launch summrise-mesh summrise-release
+  summrise-console-page summrise-device summrise-control summrise-launch summrise-mesh summrise-release
   summrise-console summrise-ui summrise-winsec summrise-winsys summrise-shell summrise-xtask
 )
 GATE_IDS=(js-syntax js-behavior fmt clippy http-tests console-npm electron-npm landing-check landing-layout landing-fingerprint)

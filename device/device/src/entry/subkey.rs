@@ -27,6 +27,7 @@ pub(crate) const ENTRY_SUBKEY_MIN_EPOCH_FLAG: &str = "SUMMRISE_ENTRY_SUBKEY_MIN_
 /// fact shape follow the B5 page-subkey precedent (`page-subkey.json` beside the page it
 /// vouches for); here the directory is the entry's data directory and the certificate vouches
 /// for the assertions the page's sign-in cookie carries.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const ENTRY_SUBKEY_FILE: &str = "entry-subkey.json";
 
 /// The revocation floor as one pure decision: a decimal epoch, else 0 (nothing revoked).
@@ -50,6 +51,7 @@ pub(crate) fn min_epoch_from(value: Option<&str>) -> u64 {
 /// checked. The epoch match is trivial at this point by construction - the certificate is
 /// verified against its own epoch - because the assertion's workspace epoch is the verifier's
 /// pin check, not the subkey rotation counter.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn load_pinned(
     data: &std::path::Path,
     root: Option<VerifyingKey>,

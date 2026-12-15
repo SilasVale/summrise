@@ -67,7 +67,6 @@ impl ChannelRegistry {
             minted_traces: Mutex::new(VecDeque::new()),
             directory: Mutex::new(ServiceDirectory::new()),
             local: WorkspaceId::mint(),
-            entry: Mutex::new(None),
             entry_stream: Mutex::new(None),
             entry_stream_up: Mutex::new(None),
         }

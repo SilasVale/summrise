@@ -213,7 +213,7 @@ fn the_endpoint_loads_the_registration_file_and_builds_the_channel_url() {
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
 
     let loaded = ConsoleEndpoint::from_config(&config)

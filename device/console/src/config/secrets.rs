@@ -296,3 +296,33 @@ pub(crate) fn check_private_file(_name: &'static str, _path: &Path) -> Result<()
     // job; the process still refuses a file it cannot read, and never prints it.
     Ok(())
 }
+
+/// The moved control stores return the shared `summrise_control::config::StartupError`; the
+/// console's own startup refusal keeps its variant set, so the two are mapped one-for-one.
+impl From<summrise_control::config::StartupError> for StartupError {
+    fn from(error: summrise_control::config::StartupError) -> Self {
+        use summrise_control::config::StartupError as Control;
+        match error {
+            Control::Unreadable { flag, path, source } => {
+                StartupError::Unreadable { flag, path, source }
+            }
+            Control::BadSecret {
+                flag,
+                path,
+                expected,
+            } => StartupError::BadSecret {
+                flag,
+                path,
+                expected,
+            },
+            Control::InsecurePermissions { name, path, mode } => {
+                StartupError::InsecurePermissions { name, path, mode }
+            }
+            Control::DataDirectory { path, source } => StartupError::DataDirectory { path, source },
+            Control::Registry { path, reason } => StartupError::Registry { path, reason },
+            Control::EnrollmentCodes { path, reason } => {
+                StartupError::EnrollmentCodes { path, reason }
+            }
+        }
+    }
+}

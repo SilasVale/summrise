@@ -4,6 +4,10 @@
 //! the frame plane cannot drift apart; the device console page flag reads the same literal way.
 //! The routes stay in [`crate::http`].
 
+// The local panel ops doors that read these flags are unmounted (Ops workspace retired);
+// the literal readers stay for the entry stream lane and the page flag. TODO(S5): fold or remove.
+#![allow(dead_code)]
+
 /// The device-side reading of `SUMMRISE_OPS_STREAM`. One parser drives both decisions so the
 /// rollout classes cannot drift apart: `on` opens the additive wire keys and the frame plane;
 /// `local` opens only the frame plane (mounting the web workspace is the console lane's choice);

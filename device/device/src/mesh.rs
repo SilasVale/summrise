@@ -305,7 +305,7 @@ impl MeshLink {
 ///
 /// The pin rules are the mesh crate's ([`BrokerTrust::from_hex`]): 64 hex naming an Ed25519
 /// key, at most two distinct pins, and a next pin only with a current one.
-fn broker_trust(config: &Config) -> Result<BrokerTrust, MeshError> {
+pub(crate) fn broker_trust(config: &Config) -> Result<BrokerTrust, MeshError> {
     if config.mesh_broker_pin.is_none() && config.mesh_broker_pin_next.is_some() {
         return Err(MeshError::BadPin(MESH_BROKER_PIN_NEXT_FLAG));
     }

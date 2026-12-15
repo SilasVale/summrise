@@ -9,16 +9,13 @@
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
 use crate::capabilities::browser;
-use crate::http::{
-    error_response, now_ms, page_api_binding, page_api_binding_body, panel_call_begin,
-    panel_call_end, AppState,
-};
+use crate::http::{error_response, now_ms, panel_call_begin, panel_call_end, AppState};
 
 use super::{panel_session_known, work_session_id};
 
@@ -39,18 +36,6 @@ struct PanelBrowserNavigate {
 pub(crate) struct PanelBrowserTarget {
     target: Option<String>,
     session: Option<String>,
-}
-
-/// The Browser gate is deliberately identical to Terminal's: the listener is loopback, and a
-/// request that reached this handler another way still needs this boot's panel token or a
-/// verified C1 principal bound to this request.
-fn panel_browser_allowed(
-    app: &AppState,
-    peer: SocketAddr,
-    headers: &HeaderMap,
-    request: &crate::principal::RequestBinding<'_>,
-) -> bool {
-    peer.ip().is_loopback() && app.panel_authorized_or_principal(headers, request)
 }
 
 fn panel_browser_value(value: Option<&str>) -> Option<&str> {
@@ -218,16 +203,9 @@ fn panel_browser_screenshot_json(
 
 pub(crate) async fn panel_browser(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Query(query): Query<PanelBrowserTarget>,
 ) -> Response {
-    let binding = page_api_binding(&method, &uri);
-    if !panel_browser_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let session = match panel_browser_scope(&app, query.session.as_deref()) {
         Ok(session) => session,
         Err(response) => return *response,
@@ -243,10 +221,7 @@ pub(crate) async fn panel_browser(
 
 pub(crate) async fn panel_browser_open(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     let body: PanelBrowserOpen = match serde_json::from_value(raw_body.clone()) {
@@ -259,10 +234,6 @@ pub(crate) async fn panel_browser_open(
             )
         }
     };
-    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
-    if !panel_browser_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(url) = panel_browser_value(body.url.as_deref()) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_url", None);
     };
@@ -292,10 +263,7 @@ pub(crate) async fn panel_browser_open(
 
 pub(crate) async fn panel_browser_navigate(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     let body: PanelBrowserNavigate = match serde_json::from_value(raw_body.clone()) {
@@ -308,10 +276,6 @@ pub(crate) async fn panel_browser_navigate(
             )
         }
     };
-    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
-    if !panel_browser_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(target) = panel_browser_value(body.target.as_deref()) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
     };
@@ -348,10 +312,7 @@ pub(crate) async fn panel_browser_navigate(
 
 pub(crate) async fn panel_browser_close(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     let body: PanelBrowserTarget = match serde_json::from_value(raw_body.clone()) {
@@ -364,10 +325,6 @@ pub(crate) async fn panel_browser_close(
             )
         }
     };
-    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
-    if !panel_browser_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(target) = panel_browser_value(body.target.as_deref()) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
     };
@@ -396,15 +353,8 @@ pub(crate) async fn panel_browser_close(
 
 pub(crate) async fn panel_browser_stop(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
 ) -> Response {
-    let binding = page_api_binding(&method, &uri);
-    if !panel_browser_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let call = match panel_call_begin(&app, "browser.shutdown", None).await {
         Ok(call) => call,
         Err(error) => return error.response(),
@@ -416,16 +366,9 @@ pub(crate) async fn panel_browser_stop(
 
 pub(crate) async fn panel_browser_cast(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Query(query): Query<PanelBrowserTarget>,
 ) -> Response {
-    let binding = page_api_binding(&method, &uri);
-    if !panel_browser_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(target) = panel_browser_value(query.target.as_deref()) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
     };
@@ -444,16 +387,9 @@ pub(crate) async fn panel_browser_cast(
 
 pub(crate) async fn panel_browser_screenshot(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Query(query): Query<PanelBrowserTarget>,
 ) -> Response {
-    let binding = page_api_binding(&method, &uri);
-    if !panel_browser_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(target) = panel_browser_value(query.target.as_deref()) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
     };
@@ -477,10 +413,7 @@ pub(crate) async fn panel_browser_screenshot(
 
 pub(crate) async fn panel_browser_cast_stop(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     let body: PanelBrowserTarget = match serde_json::from_value(raw_body.clone()) {
@@ -493,10 +426,6 @@ pub(crate) async fn panel_browser_cast_stop(
             )
         }
     };
-    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
-    if !panel_browser_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(target) = panel_browser_value(body.target.as_deref()) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
     };
@@ -683,7 +612,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn panel_browser_api_requires_panel_token_and_loopback_peer() {
+    async fn panel_browser_api_refuses_remote_peers_foreign_hosts_and_cross_origin() {
         let fixture = BrowserApiFixture::new("panel-browser-api-auth").await;
         let routes = [
             ("GET", "/api/panel/browser", None),
@@ -713,21 +642,46 @@ mod tests {
         ];
 
         for (method, path, body) in routes {
+            // A remote peer is refused before any handler (even with a loopback Host).
             let (status, value) = send(
                 fixture.app.clone(),
-                fixture.request(method, path, body.clone(), None, false),
+                fixture.request(method, path, body.clone(), Some(&fixture.token), true),
             )
             .await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
-            assert_eq!(value["error"], "panel_only", "{method} {path}: {value}");
+            assert_eq!(value["error"], "loopback_only", "{method} {path}: {value}");
 
-            let (status, value) = send(
-                fixture.app.clone(),
-                fixture.request(method, path, body, Some(&fixture.token), true),
-            )
-            .await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
-            assert_eq!(value["error"], "panel_only", "{method} {path}: {value}");
+            // A public Host forwarding to the local port is refused (421).
+            let mut request = fixture.request(method, path, body.clone(), None, false);
+            request.headers_mut().insert(
+                header::HOST,
+                "console.example".parse().expect("a foreign host"),
+            );
+            let (status, value) = send(fixture.app.clone(), request).await;
+            assert_eq!(
+                status,
+                StatusCode::MISDIRECTED_REQUEST,
+                "{method} {path}: {value}"
+            );
+            assert_eq!(
+                value["error"], "host_not_allowed",
+                "{method} {path}: {value}"
+            );
+
+            // A state-changing browser call from another origin is refused.
+            if method != "GET" {
+                let mut request = fixture.request(method, path, body, None, false);
+                request.headers_mut().insert(
+                    header::ORIGIN,
+                    "http://evil.example".parse().expect("a foreign origin"),
+                );
+                let (status, value) = send(fixture.app.clone(), request).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
+                assert_eq!(
+                    value["error"], "origin_not_allowed",
+                    "{method} {path}: {value}"
+                );
+            }
         }
     }
 

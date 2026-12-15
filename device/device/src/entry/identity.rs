@@ -1,13 +1,12 @@
-//! The signed identity document: what binds this TLS session to the device's mesh identity.
+//! The signed identity document: what binds this entry's origin to the device's mesh identity.
 //!
-//! A browser cannot validate the mesh's self-signed pin, so the door separates the two things it
-//! can prove: the TLS certificate is the host's (operator-provisioned, CA-trusted or not), and the
-//! Ed25519 document is the device's. A CA compromise can MITM the TLS leg but cannot forge the
-//! signature; a first visit is still trust-on-first-use, which is why the nonce is caller-chosen.
+//! The hub entry speaks loopback HTTP behind the deployment's TLS reverse proxy, so the entry
+//! itself has no TLS certificate to attest: the document is proxy mode only (`spki_sha256` is
+//! null) and proves the signed `device_id` the page pins. A CA compromise of the reverse proxy
+//! can MITM the TLS leg but cannot forge the document's signature; a first visit is still
+//! trust-on-first-use, which is why the nonce is caller-chosen.
 
-use std::net::SocketAddr;
-
-use axum::extract::{ConnectInfo, RawQuery, State};
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -64,8 +63,9 @@ fn nonce(query: Option<&str>) -> Result<String, NonceError> {
 
 /// The exact bytes the device signs (UTF-8, `\n`-joined).
 ///
-/// In proxy mode there is no TLS session at this hop, so `spki_sha256` is empty and the document is
-/// a weaker pin: it proves the device, not the certificate the browser saw.
+/// Entries speak loopback HTTP behind the deployment's reverse proxy, so there is no TLS session
+/// at this hop: `mode` is always `"proxy"`, `spki_sha256` is empty, and the document proves the
+/// device, not the certificate the browser saw.
 pub(crate) fn canonical_message(
     device_id: &str,
     mode: &str,
@@ -89,7 +89,6 @@ pub(crate) fn canonical_message(
 /// `GET /entry/identity?nonce=<32..128 lowercase hex>`: the device's signed document.
 pub(crate) async fn identity_document(
     State(state): State<DoorState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
@@ -105,14 +104,10 @@ pub(crate) async fn identity_document(
     let Some(host) = headers::request_host(&headers) else {
         return super::door::entry_error(StatusCode::MISDIRECTED_REQUEST, "host_not_allowed", None);
     };
-    // Direct when this connection is the browser's TLS leg; proxy when a configured terminator
-    // forwarded it, which is the weaker guarantee the page must be told about.
-    let mode = if state.trusted_proxy == Some(peer.ip()) {
-        "proxy"
-    } else {
-        "direct"
-    };
-    let spki = (mode == "direct").then(|| hex_encode(&state.spki_sha256));
+    // The entry is always behind the deployment's TLS reverse proxy: there is no direct TLS leg
+    // to attest, so the document is proxy mode and carries no key pin.
+    let mode = "proxy";
+    let spki: Option<String> = None;
     let device_id = state.identity.public_hex();
     let issued_at_ms = crate::http::now_ms().max(0) as u64;
     let canonical = canonical_message(

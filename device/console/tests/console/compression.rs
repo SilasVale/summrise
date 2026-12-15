@@ -2,7 +2,7 @@
 
 use crate::common::{
     aggregate_request, aggregate_token_for, answer, bearer, connected_device, get, next_json,
-    raw_get, signing_key, tool_result, Fixture, TestServer, BODY_LIMIT,
+    raw_get, seed_audit_file, signing_key, tool_result, Fixture, TestServer, BODY_LIMIT, START_MS,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -70,15 +70,31 @@ fn gunzip(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Seed a JSON answer bigger than the compression floor (the audit read is a console JSON route;
+/// the `/tools` catalogue moved to the control role with C3).
+fn seed_big_audit(fixture: &Fixture) {
+    let lines: Vec<Value> = (0..40)
+        .map(|index| {
+            json!({
+                "ts_ms": START_MS + index as u64,
+                "kind": "auth",
+                "status": 200,
+            })
+        })
+        .collect();
+    seed_audit_file(fixture, "audit.jsonl", &lines);
+}
+
 /// The console's JSON API is the payload this lane is about: a client that offers gzip gets gzip,
 /// and what it decodes is byte-for-byte the identity answer.
 #[tokio::test]
 async fn compression_a_json_answer_is_gzipped_when_gzip_is_offered() {
     let fixture = Fixture::new("compression-gzip");
     let session = fixture.authenticate().await;
+    seed_big_audit(&fixture);
     let (status, headers, bytes) = send_raw(
         fixture.app(),
-        get_accepting("/tools", Some(&session), "gzip"),
+        get_accepting("/audit?limit=100", Some(&session), "gzip"),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -91,7 +107,7 @@ async fn compression_a_json_answer_is_gzipped_when_gzip_is_offered() {
         Some("no-store"),
         "compressing does not make the answer cacheable"
     );
-    let (_, _, identity) = send_raw(fixture.app(), get("/tools", Some(&session))).await;
+    let (_, _, identity) = send_raw(fixture.app(), get("/audit?limit=100", Some(&session))).await;
     assert!(
         bytes.len() < identity.len(),
         "the encoding shrank nothing: {} -> {}",
@@ -106,7 +122,7 @@ async fn compression_a_json_answer_is_gzipped_when_gzip_is_offered() {
     let value: Value = serde_json::from_slice(&identity).expect("the answer is JSON");
     assert!(!value
         .as_array()
-        .expect("the catalogue is a list")
+        .expect("the audit page is a list")
         .is_empty());
 }
 
@@ -116,16 +132,17 @@ async fn compression_a_json_answer_is_gzipped_when_gzip_is_offered() {
 async fn compression_a_json_answer_is_gzip_when_the_client_accepts_both() {
     let fixture = Fixture::new("compression-both");
     let session = fixture.authenticate().await;
+    seed_big_audit(&fixture);
     let (status, headers, bytes) = send_raw(
         fixture.app(),
-        get_accepting("/tools", Some(&session), "gzip, br"),
+        get_accepting("/audit?limit=100", Some(&session), "gzip, br"),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(content_encoding(&headers), Some("gzip"));
     assert!(vary_names_accept_encoding(&headers), "{headers:?}");
 
-    let (_, _, identity) = send_raw(fixture.app(), get("/tools", Some(&session))).await;
+    let (_, _, identity) = send_raw(fixture.app(), get("/audit?limit=100", Some(&session))).await;
     assert_eq!(
         gunzip(&bytes),
         identity,
@@ -138,9 +155,10 @@ async fn compression_a_json_answer_is_gzip_when_the_client_accepts_both() {
 async fn compression_a_quality_value_picks_the_coding_and_zero_refuses_it() {
     let fixture = Fixture::new("compression-quality");
     let session = fixture.authenticate().await;
+    seed_big_audit(&fixture);
     let (_, headers, _) = send_raw(
         fixture.app(),
-        get_accepting("/tools", Some(&session), "gzip;q=0.5, br;q=0.9"),
+        get_accepting("/audit?limit=100", Some(&session), "gzip;q=0.5, br;q=0.9"),
     )
     .await;
     assert_eq!(
@@ -151,7 +169,7 @@ async fn compression_a_quality_value_picks_the_coding_and_zero_refuses_it() {
 
     let (status, headers, bytes) = send_raw(
         fixture.app(),
-        get_accepting("/tools", Some(&session), "gzip;q=0, br;q=0"),
+        get_accepting("/audit?limit=100", Some(&session), "gzip;q=0, br;q=0"),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

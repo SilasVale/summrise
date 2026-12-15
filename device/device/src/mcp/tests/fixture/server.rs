@@ -62,7 +62,7 @@ pub(crate) async fn start_with_limits_and_shared(
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
     let store = Store::new(&config.install, &config.data, config.release());
     let (app, browser) = crate::http::router::router_with_limits(&config, store, limits);
@@ -71,7 +71,13 @@ pub(crate) async fn start_with_limits_and_shared(
         .expect("a loopback listener");
     let address = listener.local_addr().expect("the bound address");
     let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        // Production serves the local router with `ConnectInfo`: the local entry's loopback
+        // gate reads the TCP peer, so the fixture must supply it too.
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
 
     Device {
@@ -110,7 +116,7 @@ pub(crate) fn console_server(label: &str) -> (DeviceServer, Config, TempDir) {
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
     let server = DeviceServer::new(&config, terminal::Limits::default());
     (server, config, dir)
@@ -146,7 +152,7 @@ pub(crate) fn restart_server(
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
     let calls = Arc::new(AtomicU64::new(0));
     let recorder = Arc::clone(&calls);

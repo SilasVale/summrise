@@ -1,7 +1,7 @@
 //! The panel's run, transaction and session doors: one run's facts, the working transactions, and
 //! ending a session's record.
 //!
-//! Each door is loopback plus this boot's panel token (or a verified C1 principal); the router in
+//! Each door is behind the local entry's loopback/Host/same-origin gate; the router in
 //! [`crate::http`] mounts them. Session evidence ([`crate::http::panel_session_known`]) and the
 //! unwritable-audit refusal ([`crate::http::panel_not_audited`]) stay beside the other panel routes
 //! because non-run doors answer them too.
@@ -10,22 +10,15 @@ use super::*;
 
 /// `GET /api/runs/:id`: one run's record, for the transcript's click-to-expand.
 ///
-/// Loopback and this boot's panel token: the record carries the full command line, which is more
-/// than the journal's capped summary, so it must not be readable by a page that lacks the token.
+/// Loopback + local Host + same-origin on state-changing methods: the record carries the full
+/// command line, which is more than the journal's capped summary.
 pub(super) async fn panel_run(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    let binding = page_api_binding(&method, &uri);
-    if !app.panel_authorized_or_principal(&headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
     let runs = crate::capabilities::runs::Runs::new(&app.data, &app.data.join("workspace"));
     match runs.get(&id) {
@@ -38,24 +31,19 @@ pub(super) async fn panel_run(
 }
 
 /// `GET /api/panel/txns`: every working transaction, including one whose `txn.begin` row has
-/// rotated out of the bounded audit tail. Loopback and this boot's panel token, because purposes,
-/// sessions and authors are operator details; public health carries only the used/max counts.
-pub(super) async fn panel_txns(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Result<Response, gate::PanelRefusal> {
-    gate::panel_read_gate(&app, peer, &headers)?;
+/// rotated out of the bounded audit tail. Loopback + local Host, because purposes, sessions and
+/// authors are operator details; public health carries only the used/max counts.
+pub(super) async fn panel_txns(State(app): State<AppState>) -> Response {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
         .unwrap_or(0);
-    Ok(Json(serde_json::json!({
+    Json(serde_json::json!({
         "txns_working": app.txns.working_count(),
         "txns_max": MAX_OPEN_TXNS,
         "txns": txn_facts(&app, None, now_ms),
     }))
-    .into_response())
+    .into_response()
 }
 
 /// `POST /api/panel/session/:id/end`: commit the Session's working record, leaving Terminal and
@@ -63,14 +51,10 @@ pub(super) async fn panel_txns(
 pub(super) async fn panel_session_end(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    let binding = page_api_binding(&method, &uri);
-    if !peer.ip().is_loopback() || !app.panel_authorized_or_principal(&headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
     if !panel_session_known(&app, &id) {
         return error_response(StatusCode::NOT_FOUND, "unknown_session", None);

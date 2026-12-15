@@ -5,7 +5,7 @@ The two-runtime architecture
 through the phase-5 cutover: the supervisor, the app, the capability layer, the console and the
 update path. The legacy `agent/` tree is gone.
 
-The workspace has twenty members (`device/Cargo.toml`), six of which own decisions and files:
+The workspace has twenty-one members (`device/Cargo.toml`), six of which own decisions and files:
 
 | crate | what it owns | what it may write |
 |---|---|---|
@@ -17,7 +17,8 @@ The workspace has twenty members (`device/Cargo.toml`), six of which own decisio
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
-and its change feed), `console-page` (the page role), `plugin-host` and `plugin-sdk` (the plugin
+and its change feed), `control` (the hub role's hosted control stores and in-process control
+router), `console-page` (the page role), `plugin-host` and `plugin-sdk` (the plugin
 subsystem), `kiln` (remote compile), `shell` (P1 fallback window/helper; removed in P2),
 `desktop-electron` (the P1 visible surface: Electron tray and hub/local window, helper owner), `ui`
 (the design tokens), `winsec` and `winsys` (the Windows platform), `summrise-shell-policy` and

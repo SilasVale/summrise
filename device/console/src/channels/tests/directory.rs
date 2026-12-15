@@ -1,4 +1,5 @@
 use super::*;
+use crate::channels::presence::MAX_PRESENCE_ROWS;
 
 /// The view is one workspace's: its own devices are rows, another workspace's channel is not
 /// a row at all. An empty workspace is an empty view, not an error or a default row.

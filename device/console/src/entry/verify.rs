@@ -1,11 +1,19 @@
-//! The entry door's assertion verifier: the one root-or-subkey-signature / workspace / window pass the
-//! route arm and the identity-mapping http path share.
+//! The entry door's assertion verifier: the one root-or-subkey-signature / workspace / window pass
+//! the stream arm and the identity-mapping http path share.
 //!
-//! Split from `entry.rs` (third cut). `verify_assertion` checks an assertion envelope only;
-//! `verify_credential` adds the hash-bound holder proof. `check_assertion` is the common pass,
-//! with the route door's current-epoch term as its one switch.
+//! Split from `entry.rs` (third cut). `verify_assertion` checks an assertion envelope only: the
+//! holder proof is checked by the device entry before it forwards, and the route door that also
+//! checked the proof (`verify_credential`) moved to the control role with C4. `check_assertion`
+//! is the common pass, with the route door's current-epoch term as its one switch.
 
-use super::*;
+use ed25519_dalek::Signature;
+use serde_json::Value;
+use summrise_protocol::principal::{AssertionEnvelope, Role};
+
+use super::EntryPrincipal;
+use crate::hex;
+use crate::http::AppState;
+use crate::workspace::{PrincipalId, Role as ConsoleRole};
 
 /// Verify one assertion envelope against this console's own keys.
 ///
@@ -106,72 +114,13 @@ fn check_assertion(
     })
 }
 
-/// One credential the route door verified: both envelopes, kept so the gates below read the
-/// signed facts, never a re-parse.
-pub(crate) struct VerifiedCredential {
-    /// The root- or subkey-signed assertion envelope (D1/D2 passed).
-    pub(crate) assertion: AssertionEnvelope,
-    /// The holder proof envelope (D3/D4 passed).
-    pub(crate) proof: ProofEnvelope,
-}
-
-/// Verify a presented credential for the route door: the root half through
-/// [`check_assertion`] (with the current-epoch term), then the holder half.
-///
-/// Order inside the holder half matters: the proof's `assertion_hash` is compared to the
-/// hash of this assertion's canonical message and root signature hex first - so a proof made
-/// for another assertion of the same holder dies here - and only then is the holder's
-/// signature over the proof checked against the holder key the assertion names. A proof
-/// older than one clock skew from now is refused with the same code. The proof's nonce is
-/// not stored (no replay ledger on this door yet) and its `request_hash` is not compared:
-/// there is no MCP request at this door to bind it to.
-pub(crate) fn verify_credential(
-    app: &AppState,
-    assertion: &AssertionEnvelope,
-    proof: &ProofEnvelope,
-    now_ms: u64,
-) -> Result<VerifiedCredential, &'static str> {
-    let _principal = check_assertion(app, assertion, now_ms, true)?;
-    let claims = &assertion.assertion;
-    let signed = &proof.proof;
-
-    let mut hasher = Sha256::new();
-    hasher.update(claims.canonical_message().as_bytes());
-    hasher.update(b"\n");
-    hasher.update(assertion.signature.as_bytes());
-    if signed.assertion_hash != hex::encode(&hasher.finalize()) {
-        return Err("bad_proof");
-    }
-    let holder_bytes = hex::decode_32(&claims.holder).ok_or("bad_proof")?;
-    let holder_key = VerifyingKey::from_bytes(&holder_bytes).map_err(|_| "bad_proof")?;
-    let proof_signature = hex::decode_64(&proof.signature).ok_or("bad_proof")?;
-    holder_key
-        .verify_strict(
-            signed.canonical_message().as_bytes(),
-            &Signature::from_bytes(&proof_signature),
-        )
-        .map_err(|_| "bad_proof")?;
-
-    let skew = summrise_core::grant::CLOCK_SKEW_MS as u64;
-    if signed.issued_at_ms.abs_diff(now_ms) > skew {
-        return Err("bad_proof");
-    }
-
-    Ok(VerifiedCredential {
-        assertion: assertion.clone(),
-        proof: proof.clone(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{verify_assertion, verify_credential};
+    use super::verify_assertion;
 
     use ed25519_dalek::{Signer, SigningKey};
-    use sha2::{Digest, Sha256};
     use summrise_protocol::{
-        AssertionEnvelope, Audience, HolderProof, Policy, PrincipalAssertion, ProofEnvelope, Role,
-        ASSERTION_VERSION, PROOF_VERSION,
+        AssertionEnvelope, Audience, Policy, PrincipalAssertion, Role, ASSERTION_VERSION,
     };
 
     use crate::entry::tests::{console, console_with_subkey_and_broker, NOW, SUBKEY_SEED};
@@ -254,29 +203,6 @@ mod tests {
         )
     }
 
-    /// The holder proof `verify_credential` expects for one assertion, at `NOW`.
-    fn proof_for(assertion: &AssertionEnvelope) -> ProofEnvelope {
-        let claims = &assertion.assertion;
-        let mut hasher = Sha256::new();
-        hasher.update(claims.canonical_message().as_bytes());
-        hasher.update(b"\n");
-        hasher.update(assertion.signature.as_bytes());
-        let proof = HolderProof {
-            v: PROOF_VERSION,
-            assertion_hash: crate::hex::encode(&hasher.finalize()),
-            nonce: "bb".repeat(16),
-            issued_at_ms: NOW,
-            target: "mcp:console-entry".to_owned(),
-            request_hash: "00".repeat(32),
-        };
-        let signature = crate::hex::encode(
-            &holder_key()
-                .sign(proof.canonical_message().as_bytes())
-                .to_bytes(),
-        );
-        ProofEnvelope { proof, signature }
-    }
-
     fn verify_text(
         app: &AppState,
         envelope: &AssertionEnvelope,
@@ -299,11 +225,6 @@ mod tests {
         assert!(
             verify_text(&app, &envelope, NOW).is_ok(),
             "the configured subkey's assertion, through its chained certificate"
-        );
-        let proof = proof_for(&envelope);
-        assert!(
-            verify_credential(&app, &envelope, &proof, NOW).is_ok(),
-            "and the route door's credential half with it"
         );
     }
 

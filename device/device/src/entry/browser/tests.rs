@@ -7,12 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::{Signer, SigningKey};
 
-use axum::body::Bytes;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::routing::post;
-use axum::Json;
-use axum::Router;
 use serde_json::json;
 use serde_json::Value;
 

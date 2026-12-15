@@ -5044,6 +5044,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "summrise-console-page",
+ "summrise-control",
  "summrise-core",
  "summrise-mesh",
  "summrise-protocol",
@@ -5068,6 +5069,23 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "summrise-ui",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "summrise-control"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "ed25519-dalek",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "summrise-core",
+ "summrise-mesh",
+ "summrise-protocol",
  "tokio",
  "tower",
 ]
@@ -5108,6 +5126,7 @@ dependencies = [
  "sha2 0.10.9",
  "summrise-bus",
  "summrise-console-page",
+ "summrise-control",
  "summrise-core",
  "summrise-launch",
  "summrise-mesh",

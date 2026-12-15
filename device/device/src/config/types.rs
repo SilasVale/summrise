@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use summrise_release::Channel;
 
-use crate::entry::EntryConfig;
+use super::role_file::RoleConfig;
 
 /// Everything the app needs to start: where it lives, where it writes, and where the token is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +76,7 @@ pub struct Config {
     pub mesh_broker_pin_next: Option<String>,
     /// Whether plaintext HTTP to a non-local broker was explicitly allowed.
     pub mesh_broker_allow_insecure: bool,
-    /// The public entry door's facts. The default is the door off.
-    pub entry: EntryConfig,
+    /// The role facts: node (default) or hub, with the hub entry and control deployment facts
+    /// when this process is the hub. Resolved from `<data>/role.json` and the dev/test flags.
+    pub role: RoleConfig,
 }

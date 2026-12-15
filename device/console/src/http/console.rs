@@ -77,11 +77,7 @@ impl Console {
         );
         let devices = DeviceRegistry::load(&config.data)?;
         let tokens = Tokens::load(&config.data)?;
-        let connections = connections::Connections::load(&config.data)?;
-        let codes = EnrollmentCodes::load(&config.data)?;
         let joins = JoinCodes::load(&config.data)?;
-        let p3_principals =
-            std::env::var_os("SUMMRISE_P3_PRINCIPALS").is_some_and(|value| value == "1");
         let c1_assertions =
             std::env::var_os("SUMMRISE_C1_ASSERTIONS").is_some_and(|value| value == "1");
         let allowed_origins = parse_allowed_origins(
@@ -120,15 +116,11 @@ impl Console {
                 grant_key,
                 subkey,
                 workspace: Mutex::new(workspace),
-                workspace_write: tokio::sync::Mutex::new(()),
                 sessions: Mutex::new(crate::auth::load_sessions(&config.data, (now)())),
                 devices: Mutex::new(devices),
                 tokens: Mutex::new(tokens),
-                connections: Mutex::new(connections),
                 captures: crate::captures::Captures::new(),
-                codes: Mutex::new(codes),
                 joins: Mutex::new(joins),
-                p3_principals,
                 c1_assertions,
                 allowed_origins,
                 secure_cookie,
@@ -145,8 +137,6 @@ impl Console {
                 revocations,
                 trusted_proxy: config.trusted_proxy,
                 ops_policy: config.ops_policy.clone(),
-                mesh_broker: config.mesh_broker.clone(),
-                mesh_broker_trust: config.mesh_broker_trust.clone(),
                 txns: TxnBook::default(),
                 ops: ops::OpsHub::new(ops_mode),
                 ops_frames: ops::frames::FeedRegistry::new(ops::frames::FrameFeedSettings::new(
@@ -227,19 +217,22 @@ impl Console {
         )
     }
 
-    /// The control router's route table, in registration order: the one place the paths and
+    /// The console's remaining route table, in registration order: the one place the paths and
     /// their method routers are named together. [`Console::router`] builds the served router
     /// by folding this table, and [`Console::registered_route_paths`] reads the same table, so
     /// the registered-paths list a contract compares against the route document is the list
     /// that was actually mounted — there is no second copy to drift.
     ///
-    /// `include_mint` mounts the C1 mint entry: `router()` passes the live flag, the registry
-    /// passes `true` (the mint is a real registered route whenever its flag is on, and the
-    /// document's row plus the runtime probes cover both flag states).
-    fn control_route_table(
-        include_mint: bool,
-    ) -> Vec<(&'static str, axum::routing::MethodRouter<AppState>)> {
-        let mut table: Vec<(&'static str, axum::routing::MethodRouter<AppState>)> = vec![
+    /// C3b of C5b M3b removed the 34 control pairs (30 paths) this table used to carry: enrollment,
+    /// registration, grants, tokens, fleet, tools, workspace, members, peer resolution, mesh and
+    /// the principal-assertion mint moved to `summrise-control` (or were retired/replaced there).
+    /// What remains is the page role's seven routes (merged below) plus the console rows still
+    /// owned by later slices: `/auth`, `/session`, `/logout`, `/next` (C5c-5), the device channel
+    /// and live tool catalogue (S5), `/join` (C5c-5), `/mcp*` (S4/S5), the terminal stream (S3),
+    /// `/audit*`, `/journal*`, `/denials`, `/activity/shot` (S4b/S5), `/ops/*` (S5) and the
+    /// installer rows (C5e).
+    fn control_route_table() -> Vec<(&'static str, axum::routing::MethodRouter<AppState>)> {
+        vec![
             ("/health", get(health)),
             ("/auth", post(authenticate)),
             // The one `/next` route that survives: `--login-link` prints a URL whose `code`
@@ -249,94 +242,18 @@ impl Console {
             ("/next", get(login_link)),
             ("/session", get(session_probe)),
             ("/logout", post(logout)),
-            ("/enroll", post(enroll)),
-            ("/enroll/status", get(enroll_status)),
-            // Two namespaces, because two audiences with different gates. `/devices…` is what a
-            // DEVICE calls: it registers and then holds a channel, and Cloudflare Access must let it
-            // through without an email login (the `console.saisi.online/devices` bypass application).
-            // `/fleet…` is what the OPERATOR calls, and it must never share that prefix: a bypassed
-            // request carries no `Cf-Access-Jwt-Assertion`, so an operator route under `/devices`
-            // answers 401 to a page that Access just signed in — which is exactly what happened
-            // (2026-10-24: the list loaded, then the page bounced to the token box).
-            ("/devices", post(register_device)),
+            // The device channel is what a registered machine holds. Registration itself
+            // (`POST /devices`) moved to the control role's pre-auth router; this row stays with
+            // the channel until S5 deletes it.
             ("/devices/:id/channel", get(device_channel)),
-            ("/mesh", get(mesh_status)),
-            ("/fleet/:id/mesh", get(device_mesh_readiness)),
-            ("/fleet", get(list_devices)),
-            ("/fleet/:id/name", post(rename_device)),
-            (
-                "/fleet/:id/connections",
-                get(list_connections).post(save_connection),
-            ),
-            (
-                "/fleet/:id/connections/:connection",
-                axum::routing::delete(remove_connection),
-            ),
             // The page's live catalogue: the selected device's own `tools/list`, read over the same
             // channel and operator scope `/mcp` uses. The console keeps no copy and no cache; a
-            // device that cannot answer is an offline state, never a fabricated list.
+            // device that cannot answer is an offline state, never a fabricated list. The static
+            // `/tools` catalogue and `GET /fleet/:id/tools`'s retirement are S5/C3's.
             ("/fleet/:id/tools", get(live_tool_catalogue)),
-            ("/fleet/:id", axum::routing::delete(remove_device)),
-            // The tool catalogue the grant form reads. It is the device's own registry — the console
-            // depends on `summrise-core`, so there is one list, not a copy in the page and another in
-            // the device. The page still falls back to its embedded list if this route fails, but the
-            // route is what makes that fallback a fallback.
-            ("/tools", get(tool_catalogue)),
-            ("/grants", post(create_grant)),
-            // Permanent tokens an AI client can keep in a fixed configuration. The create response
-            // is the only time the secret is visible; the list is metadata only.
-            ("/tokens", get(list_tokens).post(create_token)),
-            ("/tokens/:id", axum::routing::delete(revoke_token)),
-            ("/tokens/:id/rotate", post(rotate_token)),
-            // The workspace's trust profile: one read for any member, two admin-only writes. The
-            // profile never widens a token's own allow-list; it narrows what a workspace member may
-            // reach (see the aggregate MCP door).
-            ("/workspace", get(workspace::read_workspace)),
-            ("/workspace/policy", post(workspace::set_workspace_policy)),
-            ("/workspace/grants", post(workspace::grant_workspace_device)),
-            (
-                "/workspace/grants/revoke",
-                post(workspace::revoke_workspace_device),
-            ),
-            // The service ACL narrows the same-workspace default, and a share is the only
-            // cross-workspace path: four admin writes, each one audit row.
-            (
-                "/workspace/services",
-                post(workspace::grant_workspace_service),
-            ),
-            (
-                "/workspace/services/revoke",
-                post(workspace::revoke_workspace_service),
-            ),
-            (
-                "/workspace/shares",
-                post(workspace::share_workspace_service),
-            ),
-            (
-                "/workspace/shares/revoke",
-                post(workspace::revoke_workspace_share),
-            ),
-            // The peer door: one node asks to reach a service another node registered. One
-            // authentication, one tenancy decision, one audit row.
-            ("/peer/resolve", post(workspace::resolve_peer)),
-            // T4: the one mesh broker record a workspace provisions to its devices. Any operator
-            // reads it; an admin sets or clears it (the audited `workspace_policy_denied` shape).
-            (
-                "/workspace/mesh",
-                get(workspace::read_workspace_mesh)
-                    .post(workspace::set_workspace_mesh)
-                    .delete(workspace::clear_workspace_mesh),
-            ),
-            // P3-5 principals: one read for any member, admin-only member writes, and a join code
-            // that needs no prior session. The flag off answers 404, as if none were registered.
-            ("/members", get(workspace::list_members)),
-            (
-                "/members/join-codes",
-                post(workspace::issue_member_join_code),
-            ),
-            ("/join", post(workspace::join_workspace)),
-            ("/members/:id/role", post(workspace::set_member_role)),
-            ("/members/:id/remove", post(workspace::remove_member)),
+            // The one workspace-named route that stays with the console's own sessions until
+            // C5c-5 retires it; it spends a join code and mints a session, no control handler.
+            ("/join", post(join_workspace)),
             ("/mcp", post(proxy_mcp)),
             ("/mcp/all", post(aggregate_mcp)),
             ("/mcp/:id", post(standard_mcp)),
@@ -409,23 +326,15 @@ impl Console {
             ("/ops/frames/pack", get(ops::frames_pack::handle)),
             ("/ops/health", get(ops::health::handle)),
             ("/ops/takeover", post(ops::takeover::handle)),
-        ];
-        // C1-2: the mint is mounted only under its flag — flag off is today's router, not a
-        // registered route that answers 404. The path is the module's constant, so this table,
-        // the served router and the registry all spell it from the one definition.
-        if include_mint {
-            table.push((assertion::MINT_PATH, post(mint_assertion)));
-        }
-        table
+        ]
     }
 
-    /// Every path the assembled router registers, in registration order: the control table
-    /// above (with the flag-gated mint included, see [`Console::control_route_table`]) plus
-    /// the page role's paths from `summrise_console_page::route_paths`, which reads the same
-    /// tables its routers are built from. This is the list the routes-document contract
-    /// compares against `docs/CONSOLE-ROUTES.md`.
+    /// Every path the assembled router registers, in registration order: the remaining control
+    /// table above plus the page role's paths from `summrise_console_page::route_paths`, which
+    /// reads the same tables its routers are built from. This is the list the routes-document
+    /// contract compares against `docs/CONSOLE-ROUTES.md`.
     pub fn registered_route_paths() -> Vec<&'static str> {
-        let mut paths: Vec<&'static str> = Self::control_route_table(true)
+        let mut paths: Vec<&'static str> = Self::control_route_table()
             .into_iter()
             .map(|(path, _route)| path)
             .collect();
@@ -448,7 +357,7 @@ impl Console {
             .all(|route| ops::is_ops_path(route.path)));
         let page = self.inner.page.clone();
         let mut control: Router<AppState> = Router::new();
-        for (path, route) in Self::control_route_table(self.inner.c1_assertions) {
+        for (path, route) in Self::control_route_table() {
             control = control.route(path, route);
         }
         let control: Router = control.fallback(not_found).with_state(self.inner.clone());

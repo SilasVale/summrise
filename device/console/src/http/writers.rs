@@ -11,12 +11,15 @@ use serde_json::{json, Value};
 use crate::audit::Caller;
 use crate::denials::CredentialFacts;
 
-use super::api_error::ApiError;
+use super::ApiError;
 use super::{AuditFacts, Inner, LiveCall, RunningCall};
 
 impl Inner {
     /// Write one audit line for an action that succeeded.
-    pub(super) async fn record(
+    ///
+    /// `pub(crate)` so the transitional test seeding seam (`crate::testing`) records the same
+    /// audit facts the removed control handlers recorded.
+    pub(crate) async fn record(
         &self,
         kind: &'static str,
         device_id: Option<&str>,
@@ -236,8 +239,8 @@ impl Inner {
         self.record_facts(AuditFacts {
             kind: "denied",
             device_id,
-            status: error.status,
-            detail: Some(error.code),
+            status: error.status(),
+            detail: Some(error.code()),
             tool: None,
             token_id: None,
             caller,
@@ -254,7 +257,7 @@ impl Inner {
     /// These never reach `audit.jsonl`: a caller with no credential must not be able to rotate the
     /// operator's audit history away, so the denial log is a separate, rate-limited file.
     pub(super) async fn refuse(&self, device_id: Option<&str>, error: ApiError) -> ApiError {
-        let detail = error.code;
+        let detail = error.code();
         self.refuse_as(device_id, error, detail).await
     }
 
@@ -311,7 +314,7 @@ impl Inner {
                     ts_ms: (self.now)(),
                     kind: "denied",
                     device_id,
-                    status: error.status.as_u16(),
+                    status: error.status().as_u16(),
                     detail: Some(detail),
                     tool: None,
                     token_id: None,

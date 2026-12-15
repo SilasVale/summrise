@@ -1,42 +1,34 @@
-//! The public router and its TLS listener.
+//! The hub entry's public router and its loopback HTTP listener.
 //!
 //! The router is the static page, `/entry/identity`, the two entry-local probes and the matrix
 //! demultiplexer - and, unless `SUMMRISE_P5_ENTRY=0` disables it, the browser call door
 //! `/entry/mcp`.
-//! Nothing else: no loopback route is ever merged into it. The listener accepts TLS, then hands
-//! each connection to hyper with the router; a plaintext connection fails the handshake and is
-//! dropped without an HTTP answer.
+//! Nothing else: no loopback route is ever merged into it. The listener binds loopback only; TLS
+//! is the deployment's reverse proxy's, so the entry speaks plain HTTP to the proxy and never
+//! reads a certificate or key.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, Extension, Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::extract::{ConnectInfo, Extension};
+use axum::http::{header, HeaderValue, Request, StatusCode};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use base64::Engine as _;
-use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use rustls::ServerConfig;
-use serde_json::{json, Value};
+use serde_json::Value;
 use summrise_console_page::{static_router, StaticPage};
 use summrise_mesh::Identity;
-use summrise_protocol::{EntryCall, ENTRY_OP_HTTP_REQUEST, MAX_ENTRY_HTTP_REPLY_BYTES};
-use tokio_rustls::TlsAcceptor;
-use tower::ServiceExt as _;
+use tokio::net::TcpListener;
 
-use super::auth::{self, assertion_text, random_hex, CookieJar, EntryAuth};
+use super::auth::{self, EntryAuth};
 use super::identity;
 use super::routes::{self, RouteClass, RouteError, RouteId};
-use super::upstream::{self, UpstreamError};
 use super::EntryError;
-
-/// How long a client may take to finish the TLS handshake.
-const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::config::Role;
 
 /// How long a client may take to send its request head: a peer that opens a connection and
 /// says nothing must not hold a task for ever.
@@ -49,8 +41,8 @@ pub struct DoorState {
     pub page: Arc<StaticPage>,
     /// This device's mesh identity, the signer of `/entry/identity`.
     pub identity: Arc<Identity>,
-    /// SHA-256 of the leaf certificate's SubjectPublicKeyInfo.
-    pub spki_sha256: [u8; 32],
+    /// The hub role this entry serves (`role: "hub"`, `scope: "hub"` in `/health`).
+    pub role: Role,
     /// The `Host` values the door answers.
     pub allowed_hosts: Arc<Vec<String>>,
     /// The one peer whose forwarded identity headers are believed.
@@ -69,6 +61,9 @@ pub struct DoorState {
     pub auth: Option<Arc<EntryAuth>>,
     /// The audit log the C3-4 relay writes its one ingress row per upstream attempt to.
     pub audit: Arc<crate::mcp::Audit>,
+    /// The opened control state when this entry is the hub: the control router and the page's
+    /// `/health` facts (`devices`, `features`) read it. `None` only in a direct test fixture.
+    pub control: Option<summrise_control::serve::ControlState>,
     /// The C3_6 streaming feeds, keyed by route plus instance parameters (N5).
     pub feeds: Arc<StreamRegistry>,
     /// The process-wide viewer cap every feed shares (N3 stream's `ViewerCaps`).
@@ -220,6 +215,19 @@ pub(crate) fn public_router(state: DoorState) -> Router {
     if let Some(auth) = &state.auth {
         router = router.merge(auth::auth_router(Arc::clone(auth)));
     }
+    // The hub entry's in-process control mount: the operator rows behind the assertion/CSRF
+    // gate and the one pre-assertion row (`POST /devices`) outside it. A local/node entry
+    // never has a control state, so no control row is ever mounted there.
+    if let Some(control) = state.control.clone() {
+        if let Some(auth) = state.auth.clone() {
+            let _ = auth;
+            router = router.merge(super::mount::operator_router(
+                state.clone(),
+                control.clone(),
+            ));
+        }
+        router = router.merge(super::mount::preauth_router(state.clone(), control));
+    }
     // C3_6 streaming frame (N5): mounted beside the matrix like the browser door; a row whose
     // handler slice has not landed answers the same closed 501 the fallback answers today.
     router = router.merge(stream_router(state.clone()));
@@ -267,7 +275,7 @@ fn local_router(state: DoorState) -> Router {
 /// 逐路由编译期开关: true=已挂真 handler (N6-N9 切片逐行翻转并同步摘其 501 测试行),
 /// false=占位 501. 实际读取点在 [`stream_router`] 逐行 if; 常量本身不切分支.
 /// 一片只翻一行且同片替换该行 true 分支 handler.
-const C36_MOUNTED: [bool; 4] = [true, true, true, true];
+const C36_MOUNTED: [bool; 3] = [true, true, true];
 
 /// 矩阵行 id 取值口: `RouteId::new` 仅 routes 模块可见, door 侧禁自造字面 id, 以 MATRIX 行为准.
 pub(crate) fn c36_route_id(name: &'static str) -> RouteId {
@@ -330,160 +338,51 @@ fn stream_router(state: DoorState) -> Router {
             }),
         )
     };
-    // 索引 3 activity.shot (Target): GET /activity/shot/:device/:id.
-    let id = c36_route_id("activity.shot");
-    router = if C36_MOUNTED[3] {
-        // N9: the real unary relay; the placeholder arm below stays as the rollback face.
-        router.route("/activity/shot/:device/:id", get(activity_shot_handler))
-    } else {
-        router.route(
-            "/activity/shot/:device/:id",
-            get(move |_: axum::extract::State<DoorState>| async move {
-                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
-            }),
-        )
-    };
     router.with_state(state)
 }
 
-/// `GET /health`: the entry's own health, with the upstream facts joining in C3-4.
+/// `GET /health` at the hub entry: the entry's own health plus the role/scope facts the
+/// deployment and the page read. Control-fact fields (`devices`, `features`, capacity) join
+/// when the control role is wired; this function never reports a fact the hub does not serve.
 async fn health(axum::extract::State(state): axum::extract::State<DoorState>) -> Response {
+    let facts = match state.control.as_ref() {
+        Some(control) => summrise_control::serve::health_facts(control),
+        None => summrise_control::serve::HealthFacts::absent(),
+    };
     axum::Json(serde_json::json!({
         "status": "ok",
         "entry": true,
         "version": state.version.as_ref(),
         "uptime_s": state.started.elapsed().as_secs(),
-        "control_plane": { "configured": false },
+        "role": state.role.as_str(),
+        "scope": "hub",
+        "devices": facts.devices,
+        "online": facts.online,
+        "control_pending": facts.control_pending,
+        "control_stuck": facts.control_stuck,
+        "features": facts.features,
     }))
     .into_response()
 }
 
-/// `GET /session`: unauthenticated at the entry until C3-3 (the shape the page already reads,
-/// `api.ts:4-12`).
+/// `GET /session` when the entry has no auth state: the signed-out shape with the hub scope.
 async fn session() -> Response {
     axum::Json(serde_json::json!({
         "authenticated": false,
         "via": "entry",
+        "scope": "hub",
         "access": { "configured": false, "header": false },
     }))
     .into_response()
 }
 
-/// `GET /activity/shot/:device/:id`: relay one unary screen capture through `http.request`.
-///
-/// The gate order is the entry's: no auth state is the closed 501 (an unconfigured door never
-/// relays), an instance segment that could smuggle a separator is the closed 400, a missing or
-/// bad assertion is the closed 401 - all before any upstream call. The one upstream call carries
-/// the ten-field `entry.request.v1` body and forwards no browser header: the assertion travels in
-/// its own field, and a shot is a read.
-async fn activity_shot_handler(
-    State(state): State<DoorState>,
-    Path((device, id)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let route = c36_route_id("activity.shot");
-    let Some(auth) = state.auth.clone() else {
-        return entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(route));
-    };
-    if !path_segment_ok(&device) || !path_segment_ok(&id) {
-        return entry_error(StatusCode::BAD_REQUEST, "entry_path_invalid", Some(route));
-    }
-    let Some(cookie) = CookieJar::from_headers(&headers).assertion else {
-        return entry_error(StatusCode::UNAUTHORIZED, "entry_auth_required", Some(route));
-    };
-    // The assertion binds the concrete instance path, never the matrix template.
-    let path = format!("/activity/shot/{device}/{id}");
-    if let Err(error) = auth.verify(&cookie, "GET", &path, None) {
-        return super::auth::auth_error(error);
-    }
-    let Ok(assertion) = assertion_text(&cookie) else {
-        return entry_error(StatusCode::UNAUTHORIZED, "entry_auth_required", Some(route));
-    };
-    let inner = json!({
-        "schema": "entry.request.v1", "method": "GET", "route": route.as_str(),
-        "path": path, "query": Value::Null, "headers": {},
-        "body_b64": Value::Null, "assertion": assertion,
-        "entry_device": state.identity.public_hex(),
-        "request_id": random_hex(16),
-    });
-    let call = EntryCall::new(ENTRY_OP_HTTP_REQUEST, inner);
-    let (status, code) = match upstream::http_request(auth.control.as_ref(), call.body).await {
-        Ok(reply) if reply.ok => {
-            return match shot_reply(&reply.body) {
-                Ok(answer) => answer,
-                Err(code) => entry_error(StatusCode::BAD_GATEWAY, code, Some(route)),
-            }
-        }
-        Ok(_) => (StatusCode::BAD_GATEWAY, "entry_upstream_refused"),
-        Err(UpstreamError::Unavailable) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "entry_upstream_unavailable",
-        ),
-        Err(UpstreamError::Timeout) => (StatusCode::GATEWAY_TIMEOUT, "entry_upstream_timeout"),
-        Err(UpstreamError::Refused(_)) => (StatusCode::BAD_GATEWAY, "entry_upstream_refused"),
-        Err(UpstreamError::Malformed) => (StatusCode::BAD_GATEWAY, "entry_upstream_malformed"),
-    };
-    entry_error(status, code, Some(route))
-}
-
-/// Whether one instance segment is a plain path segment.
-///
-/// The mounted route bypasses the matrix's strict path rule, so the two `:param` segments are
-/// held to its core shape here: non-empty, no separator (a decoded `%2F` is one), no control byte.
-fn path_segment_ok(segment: &str) -> bool {
-    !segment.is_empty() && !segment.contains('/') && !segment.chars().any(char::is_control)
-}
-
-/// Parse one `entry.reply.v1` into the browser answer, or the closed code that refuses it whole.
-///
-/// A truncated answer is refused, never delivered: half a PNG is not a picture.
-fn shot_reply(reply: &Value) -> Result<Response, &'static str> {
-    const MALFORMED: &str = "entry_upstream_malformed";
-    let object = reply
-        .as_object()
-        .filter(|o| o.len() == 5 && o["schema"] == "entry.reply.v1" && o["truncated"].is_boolean())
-        .ok_or(MALFORMED)?;
-    let code = object["status"].as_u64().ok_or(MALFORMED)?;
-    let status =
-        StatusCode::from_u16(u16::try_from(code).map_err(|_| MALFORMED)?).map_err(|_| MALFORMED)?;
-    let headers = object["headers"].as_object().ok_or(MALFORMED)?;
-    let encoded = object["body_b64"].as_str().ok_or(MALFORMED)?;
-    let body = crate::mcp::BASE64.decode(encoded).map_err(|_| MALFORMED)?;
-    let carried = headers.get("content-length");
-    let length = carried.and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()));
-    if body.len() > MAX_ENTRY_HTTP_REPLY_BYTES
-        || (carried.is_some() && length != Some(body.len() as u64))
-    {
-        return Err(MALFORMED);
-    }
-    if object["truncated"].as_bool() == Some(true) {
-        return Err("entry_upstream_truncated");
-    }
-    let value = |name: &str| headers.get(name).and_then(Value::as_str);
-    let mut answer = Response::builder()
-        .status(status)
-        .header(header::CONTENT_LENGTH, body.len());
-    answer = answer.header(
-        header::CONTENT_TYPE,
-        value("content-type").unwrap_or("application/octet-stream"),
-    );
-    if let Some(cache_control) = value("cache-control") {
-        answer = answer.header(header::CACHE_CONTROL, cache_control);
-    }
-    let answer = answer.body(axum::body::Body::from(body));
-    answer.map_err(|_| MALFORMED)
-}
-
 /// The matrix's one demultiplexer: classify, then answer the row's closed disposition.
 ///
-/// Control rows in slice C3-4 relay through [`super::proxy`] to the control plane's door —
-/// behind the `ControlPlane` seam, whose transport the matrix does not name (the console
-/// channel in the M3a transition; the mesh control door when the console handlers retire,
-/// C5b M3b) — when this door has an auth state: the classification gate, with the auth gate
-/// right behind it (`auth=None` keeps the closed 501, so no unauthenticated relay is ever
-/// possible; T6). Every other row answers byte-identically to before C3-4: Target and
-/// later-slice Control rows 501, the refused row 403, a local row that reaches the fallback
-/// (mount and matrix disagreeing) 501.
+/// Control rows are mounted by the hub entry's control router (in-process, behind the entry's
+/// cookie/assertion gate); until that mount arms a row the fallback answers the closed 501 the
+/// matrix names. Target rows either have a mounted hub-entry handler (the two MCP target doors
+/// today) or keep the closed 501. No Control/Target row is ever relayed to a console link or a
+/// mesh control door: the entry is never a proxy to another device's control plane.
 async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
@@ -493,28 +392,11 @@ async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> 
         }
         Err(RouteError::Unknown) => entry_error(StatusCode::NOT_FOUND, "entry_route_unknown", None),
         Ok(classified)
-            if classified.class.is_control() && classified.slice == routes::Slice::C3_4 =>
-        {
-            match &state.auth {
-                Some(auth) => {
-                    let entry_device = state.identity.public_hex();
-                    super::proxy::handle(auth, &state.audit, &entry_device, classified.id, request)
-                        .await
-                }
-                None => entry_error(
-                    StatusCode::NOT_IMPLEMENTED,
-                    "entry_not_routed",
-                    Some(classified.id),
-                ),
-            }
-        }
-        Ok(classified)
             if classified.class == RouteClass::Target
                 && matches!(classified.id.as_str(), "mcp.proxy" | "mcp.device") =>
         {
-            // The two MCP rows run entry -> mesh -> target through the same relay state the
-            // browser door uses. Without that state (the browser-entry facts are not armed)
-            // the row keeps its closed 501: a half-armed relay is worse than none.
+            // The two MCP target rows run entry -> mesh -> target through the same relay state
+            // the browser door uses. Without that state the row keeps its closed 501.
             match &state.browser {
                 Some(entry) => super::browser::target_handle(entry, classified.id, request).await,
                 None => entry_error(
@@ -525,7 +407,7 @@ async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> 
             }
         }
         Ok(classified) => match classified.class {
-            RouteClass::Control | RouteClass::Target => entry_error(
+            RouteClass::Control | RouteClass::Target | RouteClass::Enroll => entry_error(
                 StatusCode::NOT_IMPLEMENTED,
                 "entry_not_routed",
                 Some(classified.id),
@@ -599,19 +481,12 @@ async fn security_headers(request: Request<axum::body::Body>, next: middleware::
     response
 }
 
-/// `cache-control: no-store` on every public answer except the shot relay's own.
-///
-/// Only `/activity/shot/` may keep a cache policy it set (the console's `private, max-age=60`);
-/// every other answer - the page's icon included, which asks for a public max-age - stays
-/// no-store, exactly as before.
+/// `cache-control: no-store` on every public answer, the page's icon included.
 async fn no_store(request: Request<axum::body::Body>, next: middleware::Next) -> Response {
-    let shot = request.uri().path().starts_with("/activity/shot/");
     let mut response = next.run(request).await;
-    if !shot || !response.headers().contains_key(header::CACHE_CONTROL) {
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
@@ -634,13 +509,14 @@ impl Drop for EntryDoor {
     }
 }
 
-/// Bind and serve the TLS door, returning the address and the accept task.
-pub(crate) async fn serve(
-    bind: SocketAddr,
-    tls: Arc<ServerConfig>,
-    router: Router,
-) -> Result<EntryDoor, EntryError> {
-    let listener = tokio::net::TcpListener::bind(bind)
+/// Bind and serve the loopback HTTP hub entry, returning the address and the accept task.
+///
+/// The listener binds the configured loopback address only (the config refuses a non-loopback
+/// value before this point; the defense-in-depth check above repeats it). Each accepted
+/// connection is handed to hyper with the router and the per-connection peer address; TLS is the
+/// deployment's reverse proxy's, never the entry's.
+pub(crate) async fn serve(bind: SocketAddr, router: Router) -> Result<EntryDoor, EntryError> {
+    let listener = TcpListener::bind(bind)
         .await
         .map_err(|source| EntryError::Bind {
             address: bind,
@@ -650,8 +526,7 @@ pub(crate) async fn serve(
         address: bind,
         source,
     })?;
-    let acceptor = TlsAcceptor::from(tls);
-    eprintln!("summrise-device: entry door listening on https://{address}");
+    eprintln!("summrise-device: hub entry listening on http://{address}");
     let task = tokio::spawn(async move {
         loop {
             let (tcp, peer) = match listener.accept().await {
@@ -659,34 +534,22 @@ pub(crate) async fn serve(
                 Err(error) => {
                     // A transient accept error (a file-descriptor limit, a reset) is not a reason
                     // to stop being a door; a permanent one keeps failing and keeps logging.
-                    eprintln!("summrise-device: entry accept error: {error}");
+                    eprintln!("summrise-device: hub entry accept error: {error}");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     continue;
                 }
             };
-            let acceptor = acceptor.clone();
             // The peer address is per connection, so the extension is layered per connection; a
             // request can never name its own address.
-            let service = router
-                .clone()
-                .layer(Extension(ConnectInfo(peer)))
-                .map_request(|request: Request<Incoming>| request.map(axum::body::Body::new));
+            let service = router.clone().layer(Extension(ConnectInfo(peer)));
             tokio::spawn(async move {
-                let Ok(Ok(tls)) =
-                    tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await
-                else {
-                    // Plaintext, a wrong protocol, a client that gave up or one that never
-                    // finished the handshake: there is no HTTP answer to give on a connection
-                    // that never became TLS.
-                    return;
-                };
                 let connection = hyper::server::conn::http1::Builder::new()
                     .timer(TokioTimer::new())
                     .header_read_timeout(HEADER_READ_TIMEOUT)
-                    .serve_connection(TokioIo::new(tls), TowerToHyperService::new(service))
+                    .serve_connection(TokioIo::new(tcp), TowerToHyperService::new(service))
                     .with_upgrades();
                 if let Err(error) = connection.await {
-                    eprintln!("summrise-device: entry connection error: {error}");
+                    eprintln!("summrise-device: hub entry connection error: {error}");
                 }
             });
         }

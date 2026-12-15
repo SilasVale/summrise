@@ -122,3 +122,101 @@ pub(super) async fn health(State(app): State<AppState>) -> Json<Health> {
         },
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::ops_http_tests::real_console;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    async fn health_body() -> Value {
+        let console = real_console();
+        let response = console
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("a bounded body");
+        serde_json::from_slice(&bytes).expect("health is JSON")
+    }
+
+    /// C4-6: the two bounds an operator reads from `/health` are the code's own numbers, and the
+    /// counts are aggregates: `online` is a subset of `devices`, never a list, and an idle console
+    /// owes no epoch fact and has none stuck.
+    #[tokio::test]
+    async fn health_counts_are_aggregate_and_presence_window_is_bounded() {
+        let body = health_body().await;
+        assert_eq!(
+            body["presence_window_ms"],
+            json!(150_000),
+            "a frame inside 150 s is presence: {body}"
+        );
+        assert_eq!(
+            body["max_epoch_credential_age_ms"],
+            json!(600_000),
+            "an epoch-bearing credential may not outlive 10 min: {body}"
+        );
+        assert_eq!(
+            body["control_pending"],
+            json!(0),
+            "an idle console owes no epoch fact: {body}"
+        );
+        assert_eq!(
+            body["control_stuck"],
+            json!(0),
+            "nothing has waited past the 60 s gate: {body}"
+        );
+        assert_eq!(body["features"]["presence_view"], json!(1), "{body}");
+        assert_eq!(body["features"]["control_ack"], json!(1), "{body}");
+        let devices = body["devices"].as_u64().expect("a count");
+        let online = body["online"].as_u64().expect("a count");
+        assert!(
+            online <= devices,
+            "online is a subset of the known devices: {body}"
+        );
+    }
+
+    /// C4-6: the new `/health` members are additive. A page written against the old answer still
+    /// reads every field it knew, under the same name and type; serde ignores the members it does
+    /// not name.
+    #[tokio::test]
+    async fn the_health_members_are_additive_so_an_old_page_ignores_them() {
+        #[derive(serde::Deserialize)]
+        struct OldFeatures {
+            service_uri: u32,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)] // The old page's whole struct: parsing it is the proof, not using each field.
+        struct OldHealth {
+            status: String,
+            devices: usize,
+            online: usize,
+            uptime_s: u64,
+            access_configured: bool,
+            max_queued_frames: usize,
+            version: String,
+            features: OldFeatures,
+        }
+
+        let body = health_body().await;
+        let old: OldHealth =
+            serde_json::from_value(body.clone()).expect("an old page reads the answer it knew");
+        assert_eq!(old.status, "ok");
+        assert_eq!(old.features.service_uri, 1);
+        assert!(
+            body.get("presence_window_ms").is_some()
+                && body.get("max_epoch_credential_age_ms").is_some(),
+            "the new members are present, not replacements: {body}"
+        );
+    }
+}

@@ -1,13 +1,15 @@
-//! The operator-side console: one service that authenticates the operator, keeps the device
-//! registry, signs the grants a device verifies offline, and forwards an operator's MCP exchange
-//! over the device's own outbound channel.
+//! The operator-side console: one service that authenticates the operator, keeps the console
+//! session, forwards an operator's MCP exchange over the device's own outbound channel, and hosts
+//! the page.
 //!
-//! The console is deliberately small. It is a broker, not a data path (design §5.2): it holds the
-//! grant key, so a compromised console can mint grants, and the only thing that keeps that key
-//! meaningful is that this service stays the operator's own. Storage is the atomic JSON files
-//! (`devices.json`, `codes.json`, `tokens.json`, `connections.json` and the short-lived `login.code`)
-//! plus two append-only SQLite records (`audit.db` for authenticated actions and `denials.db` for
-//! failed authentication); a legacy `audit.jsonl`/`denials.jsonl` is imported once on first open.
+//! The control plane (hosted workspace stores, enrollment, the device registry, grants, tokens,
+//! workspace/member routes, mesh status and the principal-assertion mint) lives in
+//! `summrise-control` since C5b M3b; this crate keeps only the console rows the later slices still
+//! own (C5c sessions, S3 terminal, S4/S5 MCP, S4b/S5 audit/journal/denials, S5 ops/channel/live
+//! tools, C5e installer) until C5d retires the console. Storage is the atomic JSON files
+//! (`login.code`, `sessions.json`) plus the append-only records (`audit.db` for authenticated
+//! actions and `denials.db` for failed authentication); a legacy `audit.jsonl`/`denials.jsonl` is
+//! imported once on first open.
 //!
 //! It also serves one embedded page at `/` (the React page in `device/console-page/web`, built by Vite
 //! into `dist/index.html` and embedded at compile time): the operator's face on the same routes. The
@@ -19,42 +21,43 @@
 
 mod access;
 mod activity;
-mod assertion;
 mod audit;
 mod auth;
 mod captures;
 mod channels;
-mod codes;
 mod config;
-mod connections;
-mod control_plane;
 pub mod cutover;
 mod denials;
-mod devices;
-mod directory;
 mod entry;
-mod grants;
 mod hash;
 mod hex;
 mod http;
-mod joins;
 mod jsonl;
 mod mcp;
 mod migration;
-mod revocations;
-pub mod router;
 mod running;
 mod setup;
 mod store;
-mod tokens;
-pub(crate) mod workspace;
+
+// Test-only, transitional: kept-route integration tests seed the moved stores through this seam
+// instead of the removed HTTP routes. No production caller, no route, no route-document row; it
+// retires with the console (C5d/C5e) and the kept routes' own handoff. See its module docs.
+#[doc(hidden)]
+pub mod testing;
+
+// Domain state moved to the control crate; the console keeps these module names for its
+// remaining live routes until C5d. No control handler, router or token module is re-exported:
+// the list is domain-only (`summrise_control::{serve, preauth, token, identity}` are not named
+// here or anywhere else in the console).
+pub use summrise_control::{
+    assertion, codes, devices, directory, grants, joins, revocations, router, tokens, workspace,
+};
 
 pub use access::{Access, AccessError, ACCESS_HEADER};
 pub use config::{
     AccessConfig, Config, ConfigError, OpsPolicy, StartupError, SubkeyConfig, BIND_FLAG,
     DEFAULT_BIND, DEFAULT_PORT,
 };
-pub use control_plane::verify as verify_enrollment;
 pub use devices::Device;
 pub use grants::{
     canonical_message, Grant, GrantEnvelope, MAX_GRANT_LIFETIME_S, MIN_GRANT_LIFETIME_S,

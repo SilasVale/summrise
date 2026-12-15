@@ -9,10 +9,7 @@ use super::*;
 
 pub(super) async fn panel_terminal_create(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     let body: PanelTerminalCreate = match serde_json::from_value(raw_body.clone()) {
@@ -25,10 +22,6 @@ pub(super) async fn panel_terminal_create(
             )
         }
     };
-    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
-    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let kind = match terminal::Kind::parse(&body.kind) {
         Ok(kind) => kind,
         Err(error) => {
@@ -95,10 +88,7 @@ pub(super) async fn panel_terminal_create(
 
 pub(super) async fn panel_terminal_write(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
@@ -112,10 +102,6 @@ pub(super) async fn panel_terminal_write(
             )
         }
     };
-    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
-    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(id) = terminal::SessionId::parse(&id) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session", None);
     };
@@ -142,10 +128,7 @@ pub(super) async fn panel_terminal_write(
 /// `POST /api/terminal/:id/resize`: the browser's grid, so a full-screen program draws correctly.
 pub(super) async fn panel_terminal_resize(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
@@ -159,10 +142,6 @@ pub(super) async fn panel_terminal_resize(
             )
         }
     };
-    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
-    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(id) = terminal::SessionId::parse(&id) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session", None);
     };
@@ -207,17 +186,10 @@ fn panel_read_answer(answer: &terminal::ReadAnswer) -> serde_json::Value {
 
 pub(super) async fn panel_terminal_read(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Query(query): Query<PanelTerminalRead>,
 ) -> Response {
-    let binding = page_api_binding(&method, &uri);
-    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(id) = terminal::SessionId::parse(&id) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session", None);
     };
@@ -248,16 +220,9 @@ pub(super) async fn panel_terminal_read(
 
 pub(super) async fn panel_terminal_close(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    let binding = page_api_binding(&method, &uri);
-    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
-    }
     let Some(id) = terminal::SessionId::parse(&id) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session", None);
     };

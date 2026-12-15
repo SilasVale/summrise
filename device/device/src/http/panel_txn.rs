@@ -1,14 +1,14 @@
 //! The panel's transaction doors: the abort page and the working-transaction snapshot.
 //!
 //! [`panel_txn_abort`] ends a working transaction from the panel's abort page and answers HTML
-//! either way; [`panel_snapshot`] is the JSON projection the panel polls. Both are loopback plus
-//! this boot's panel token (or a verified C1 principal), and the router in [`crate::http`] mounts
-//! them. The form decoding and the abort error page live here because no other door uses them.
+//! either way; [`panel_snapshot`] is the JSON projection the panel polls. Both sit behind the
+//! local entry's loopback/Host/same-origin gate, and the router in [`crate::http`] mounts them.
+//! The form decoding and the abort error page live here because no other door uses them.
 
 use super::*;
 
 /// The `name=value` fields of a panel form body, in order. Values are not percent-decoded: these
-/// forms send a hex token and fixed words, so decoding could only change a value the endpoint
+/// forms send fixed words (`confirm=yes`), so decoding could only change a value the endpoint
 /// would refuse.
 fn form_fields(body: &[u8]) -> Vec<(&str, &str)> {
     std::str::from_utf8(body)
@@ -31,8 +31,8 @@ fn abort_error_page(status: StatusCode, heading: &str, message: &str, next: &str
                 &[],
                 None,
                 &[
-                    ("/console-app#activity", "Back to Activity"),
-                    ("/console-app", "Open the device page"),
+                    ("/#activity", "Back to Activity"),
+                    ("/", "Open the device page"),
                 ],
             )
             .into_string(),
@@ -49,9 +49,6 @@ fn abort_error_page(status: StatusCode, heading: &str, message: &str, next: &str
 pub(super) async fn panel_txn_abort(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
     body: Bytes,
 ) -> Response {
@@ -65,36 +62,10 @@ pub(super) async fn panel_txn_abort(
             .map(|(name, value)| ((*name).to_owned(), serde_json::json!(*value)))
             .collect(),
     );
-    // One reading of the form for both the action and the principal binding: a duplicated
-    // field collapses to the same value in both (the last one), so a proof cannot be signed
-    // over one value while the action uses another.
-    let form_token = form_value
-        .get("panel_token")
-        .and_then(serde_json::Value::as_str);
     let confirmed = form_value
         .get("confirm")
         .and_then(serde_json::Value::as_str)
         == Some("yes");
-    let binding = page_api_binding_body(&method, &uri, Some(&form_value));
-    let authorized = app.panel_authorized(&headers)
-        || form_token.is_some_and(|presented| app.panel_token_matches(presented))
-        || app.panel_principal_admitted(&headers, &binding);
-    if !authorized {
-        return abort_error_page(
-            StatusCode::FORBIDDEN,
-            "This panel is not authorized",
-            "The request did not carry this boot's panel token.",
-            "Reload the panel: a device restart rotates the token and the open page becomes stale.",
-        );
-    }
-    // The token the confirmation form must carry: whichever one authorized this request.
-    let presented = form_token.map(str::to_owned).unwrap_or_else(|| {
-        headers
-            .get(PANEL_TOKEN_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned()
-    });
 
     let id = TxnId::new(id);
     let Some(txn) = app.txns.get(&id) else {
@@ -126,10 +97,10 @@ pub(super) async fn panel_txn_abort(
                     ("Purpose", purpose),
                     ("State", "working".to_owned()),
                 ],
-                Some(panel::abort_confirm_form(id.as_str(), &presented)),
+                Some(panel::abort_confirm_form(id.as_str())),
                 &[
-                    ("/console-app#activity", "Keep it running"),
-                    ("/console-app", "Open the device page"),
+                    ("/#activity", "Keep it running"),
+                    ("/", "Open the device page"),
                 ],
             )
             .into_string(),
@@ -216,7 +187,7 @@ pub(super) async fn panel_txn_abort(
                         ),
                     ],
                     None,
-                    &[("/console-app#activity", "Back to Activity"), ("/console-app", "Open the device page")],
+                    &[("/#activity", "Back to Activity"), ("/", "Open the device page")],
                 )
                 .into_string(),
             )
@@ -267,15 +238,16 @@ pub(super) async fn panel_txn_abort(
 
 /// `GET /api/panel`: what this machine is doing, for a caller standing on it.
 ///
-/// Loopback and this boot's panel token. The shape is deliberately small and read-only: identity, build,
+/// Loopback + local Host. The shape is deliberately small and read-only: identity, build,
 /// how long it has been up, whether the console link is live, and the last few events — the questions
 /// `CONTEXT.md` says only the device can answer.
 pub(super) async fn panel_snapshot(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Result<Response, gate::PanelRefusal> {
-    gate::panel_read_gate(&app, peer, &headers)?;
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
     let state = app.store.load().ok();
     // The same tail `state.get` answers, and the same reading of a failure: null says the device
     // could not read its log, which is not the same claim as "nothing was recorded".
@@ -298,7 +270,7 @@ pub(super) async fn panel_snapshot(
     // The local connect facts (panel-retirement G7): endpoint, token *file* and its read
     // command — the same derivations the panel facts carry, never the token itself.
     let (token_file, token_command) = panel::token_facts(&app.data.display().to_string());
-    Ok(Json(serde_json::json!({
+    Json(serde_json::json!({
         "version": app.release.version,
         "channel": app.release.channel,
         "sha256": app.release.sha256,
@@ -316,5 +288,5 @@ pub(super) async fn panel_snapshot(
         // machine, which is where an operator looks when the console says "offline".
         "console_attempt": crate::console::last_attempt(),
     }))
-    .into_response())
+    .into_response()
 }

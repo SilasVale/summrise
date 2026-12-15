@@ -195,7 +195,7 @@ async fn operator_from_credentials(
 /// The console's local workspace for a sign-in. Task 8 adds `workspace` to `AppState`; until then
 /// the callers below resolve it from `workspace.json` at mint time, never from a cached id.
 pub(crate) fn local_workspace(app: &AppState) -> Result<Workspace, StartupError> {
-    Workspace::local(&app.data)
+    Workspace::local(&app.data).map_err(Into::into)
 }
 
 /// Mint a session, persist it, and write the audit line that says how it was bought.
