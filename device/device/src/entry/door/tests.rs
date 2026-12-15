@@ -755,7 +755,10 @@ fn registry_keys_do_not_cross_sessions() {
             device: "dev2".to_owned(),
             session: "sess1".to_owned(),
         },
-        FeedKey::OpsFrames,
+        FeedKey::Terminal {
+            device: "dev2".to_owned(),
+            session: "sess2".to_owned(),
+        },
         FeedKey::OpsFrames,
     ];
     let unique: HashSet<&FeedKey> = keys.iter().collect();
@@ -805,14 +808,18 @@ fn registry_resubscribe_distinguishes_ended_vs_full() {
         viewers_per_feed: 1,
         ..RelayLimits::default()
     };
-    let (full, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, small);
+    let full_key = FeedKey::Terminal {
+        device: "dev-full".to_owned(),
+        session: "sess-full".to_owned(),
+    };
+    let (full, opener) = registry.get_or_create_or_open(full_key.clone(), small);
     assert!(opener);
-    registry.finish_open(&FeedKey::OpsFrames);
+    registry.finish_open(&full_key);
     let held = full.subscribe(&caps).expect("the first viewer");
     assert!(full.subscribe(&caps).is_none());
     assert!(!full.is_ended(), "a full feed is not a terminal one");
     let used = caps.used();
-    let (same, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, small);
+    let (same, opener) = registry.get_or_create_or_open(full_key, small);
     assert!(!opener);
     assert!(Arc::ptr_eq(&full, &same));
     assert_eq!(caps.used(), used, "the held viewer was not evicted");

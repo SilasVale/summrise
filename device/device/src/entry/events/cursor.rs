@@ -32,11 +32,13 @@ impl FleetCursor {
     }
 
     /// Whether no device has a delivered sequence yet.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
 
     /// The last delivered sequence for `device`, when the cursor names it.
+    #[cfg(test)]
     pub(crate) fn get(&self, device: &str) -> Option<u64> {
         self.map.get(device).copied()
     }
@@ -53,6 +55,7 @@ impl FleetCursor {
     }
 
     /// The entries, in device order.
+    #[cfg(test)]
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, u64)> {
         self.map.iter().map(|(device, seq)| (device.as_str(), *seq))
     }
