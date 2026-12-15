@@ -1,10 +1,10 @@
 //! the web surface: sign-in, sessions, access headers and served pages.
 
 use crate::common::{
-    answer, answer_error, audit_lines, c1_assertions, connected_device, from_peer, get,
-    get_with_cookie, hex, next_json, post_json, post_json_bearer, post_token, router_env, send,
-    send_bytes, send_text, send_with_headers, sign_in_cookie, signing_key, Fixture, TestServer,
-    ACCESS_AUDIENCE, ACCESS_ISSUER, MINUTE_MS, OPERATOR_TOKEN,
+    answer, answer_error, audit_lines, c1_assertions, connected_device, get, get_with_cookie,
+    hex, next_json, post_json, post_json_bearer, post_token, router_env, send, send_bytes,
+    send_text, send_with_headers, sign_in_cookie, signing_key, Fixture, TestServer, MINUTE_MS,
+    OPERATOR_TOKEN,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -15,153 +15,169 @@ use serde_json::Value;
 use sha2::Digest;
 use sha2::Sha256;
 use std::fs;
-use std::net::Ipv4Addr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
-use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 use summrise_console::LoginCode;
-use summrise_console::ACCESS_HEADER;
 
-const ACCESS_KEY_PEM: &str = include_str!("../fixtures/access-test-key.pem");
-
-/// The header a configured reverse proxy sets after it authenticated the operator.
-fn forwarded_user(request: Request<Body>, login: &str) -> Request<Body> {
-    let (mut parts, body) = request.into_parts();
-    parts.headers.insert(
-        "x-forwarded-user",
-        login.parse().expect("the login is a header value"),
-    );
-    Request::from_parts(parts, body)
+/// C5c-4: silent Access and trusted-proxy operator identity retire. The flags that configured
+/// them are gone, so naming one is an unknown argument (not a silently ignored value).
+#[test]
+fn retired_access_and_trusted_proxy_flags_are_unknown() {
+    let base = [
+        "--operator-token-file",
+        "op.token",
+        "--grant-key-file",
+        "grant.key",
+        "--data",
+        "data",
+    ];
+    for (flag, value) in [
+        ("--access-jwks", "jwks.json"),
+        ("--access-aud", "aud"),
+        ("--access-issuer", "https://team.cloudflareaccess.com"),
+        ("--trusted-proxy", "100.85.163.159"),
+    ] {
+        let mut values = base.to_vec();
+        values.extend([flag, value]);
+        let parsed = summrise_console::Config::parse(values.iter().map(Into::into));
+        assert!(
+            matches!(
+                parsed,
+                Err(summrise_console::ConfigError::UnknownArgument(ref argument))
+                    if argument == flag
+            ),
+            "{flag} must no longer be a console flag"
+        );
+    }
 }
 
+/// C5c-4: the silent Access/trusted-proxy operator retired. Neither `/session` report nor
+/// `/logout` names an edge session, and a browser sign-out answers the empty object.
 #[tokio::test]
-async fn the_session_probe_says_what_it_made_of_the_access_header() {
-    let fixture = Fixture::new("session-access-report");
+async fn session_probe_has_no_access_report_and_logout_answers_empty() {
+    let fixture = Fixture::new("no-access-report");
 
     let (status, body) = send(fixture.app(), get("/session", None)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["authenticated"], false);
-    assert_eq!(body["access"]["configured"], false);
-    assert_eq!(body["access"]["header"], false);
+    assert!(
+        body.get("access").is_none(),
+        "/session carries no Access report: {body}"
+    );
 
-    // A header that is present but cannot be verified must not read as "no header": the page's
-    // sentence differs, and so does the thing the operator should do about it.
-    let request = Request::builder()
-        .method("GET")
-        .uri("/session")
-        .header("cf-access-jwt-assertion", "not-a-jwt")
-        .body(Body::empty())
-        .expect("the request builds");
-    let (status, body) = send(fixture.app(), request).await;
+    let cookie = sign_in_cookie(&fixture).await;
+    let (status, _headers, body) = send_with_headers(
+        fixture.app(),
+        Request::builder()
+            .method("GET")
+            .uri("/session")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .expect("the request builds"),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["access"]["configured"], false);
-    assert_eq!(body["access"]["header"], true);
+    assert_eq!(body["authenticated"], true);
+    assert_eq!(body["via"], "session");
+    assert!(body.get("access").is_none(), "{body}");
+
+    let (status, headers, body) = send_with_headers(
+        fixture.app(),
+        Request::builder()
+            .method("POST")
+            .uri("/logout")
+            .header(header::COOKIE, &cookie)
+            .header(header::HOST, "console.test")
+            .header(header::ORIGIN, "http://console.test")
+            .body(Body::empty())
+            .expect("the request builds"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({}), "/logout answers an empty object");
+    assert!(
+        body.get("access_logout").is_none(),
+        "no edge logout URL is named: {body}"
+    );
+    assert!(
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|value| value
+                .to_str()
+                .is_ok_and(|cookie| cookie.starts_with("summrise_session=;"))),
+        "the session cookie is still cleared"
+    );
 }
 
-/// Signing out behind Access has to end the edge's session too: the page cannot, so a request that
-/// carried an Access assertion is answered with the edge's logout URL. A token-or-cookie-only
-/// sign-out gets `null` even on an Access-configured console: the edge never owned that session, and
-/// Cloudflare's logout would be a dead end. Without Access there is no edge session at all.
+/// C5c-4 retired-behavior pin: a request carrying an Access assertion or the old trusted-proxy
+/// header is just a request. It names no operator, mints no session and is audited as no Access
+/// refusal — the only way in is an explicit credential presented to `/auth` or `/join`.
 #[tokio::test]
-async fn signing_out_names_the_edge_logout_only_when_the_request_carried_access() {
-    let with_edge = Fixture::with_access("sign-out-edge");
-    let cookie = sign_in_cookie(&with_edge).await;
-    let request = Request::builder()
-        .method("POST")
-        .uri("/logout")
-        .header(header::COOKIE, &cookie)
-        .header(header::HOST, "console.test")
-        .header(header::ORIGIN, "http://console.test")
-        .header(ACCESS_HEADER, access_token(60))
-        .body(Body::empty())
-        .expect("the request builds");
-    let (status, _, body) = send_text(with_edge.app(), request).await;
+async fn an_access_header_or_forwarded_user_never_becomes_an_operator() {
+    let fixture = Fixture::new("retired-edge-headers");
+    let with_edge_headers = |request: Request<Body>| {
+        let (mut parts, body) = request.into_parts();
+        parts.headers.insert(
+            "cf-access-jwt-assertion",
+            "eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6ImV2aWxAZXhhbXBsZS5jb20ifQ.x"
+                .parse()
+                .expect("a header value"),
+        );
+        parts.headers.insert(
+            "x-forwarded-user",
+            "operator@example.com".parse().expect("a header value"),
+        );
+        Request::from_parts(parts, body)
+    };
+
+    let (status, body) = send(fixture.app(), with_edge_headers(get("/session", None))).await;
     assert_eq!(status, StatusCode::OK);
-    let body: Value = serde_json::from_str(&body).expect("the answer is JSON");
-    let url = body["access_logout"]
-        .as_str()
-        .expect("the edge logout is named");
-    assert!(url.ends_with("/cdn-cgi/access/logout"), "{url}");
-
-    // The same console, the same Access configuration, but this sign-out carries a session alone: it
-    // never came through the edge, so the answer must not name an edge session to end.
-    let cookie = sign_in_cookie(&with_edge).await;
-    let request = Request::builder()
-        .method("POST")
-        .uri("/logout")
-        .header(header::COOKIE, &cookie)
-        .header(header::HOST, "console.test")
-        .header(header::ORIGIN, "http://console.test")
-        .body(Body::empty())
-        .expect("the request builds");
-    let (status, _, body) = send_text(with_edge.app(), request).await;
-    assert_eq!(status, StatusCode::OK);
-    let body: Value = serde_json::from_str(&body).expect("the answer is JSON");
-    assert!(body["access_logout"].is_null(), "{body}");
-
-    let plain = Fixture::new("sign-out-plain");
-    let cookie = sign_in_cookie(&plain).await;
-    let request = Request::builder()
-        .method("POST")
-        .uri("/logout")
-        .header(header::COOKIE, &cookie)
-        .header(header::HOST, "console.test")
-        .header(header::ORIGIN, "http://console.test")
-        .body(Body::empty())
-        .expect("the request builds");
-    let (status, _, body) = send_text(plain.app(), request).await;
-    assert_eq!(status, StatusCode::OK);
-    let body: Value = serde_json::from_str(&body).expect("the answer is JSON");
-    assert!(body["access_logout"].is_null(), "{body}");
-}
-
-/// The Access auto-sign-in never minted on a POST, and the console serves no `/next` page any more:
-/// a POST carrying a verified Access header and no `Origin` is refused by the origin gate before
-/// routing, and mints nothing; with a matching origin it would reach the closed 404.
-#[tokio::test]
-async fn a_post_carrying_only_an_access_header_mints_nothing() {
-    let fixture = Fixture::with_access("access-post");
-    let request = Request::builder()
-        .method("POST")
-        .uri("/next")
-        .header(ACCESS_HEADER, access_token(60))
-        .body(Body::empty())
-        .expect("the request builds");
-
-    let (status, headers, _) = send_text(fixture.app(), request).await;
-
     assert_eq!(
-        status,
-        StatusCode::FORBIDDEN,
-        "an ambient write with no Origin is refused before routing"
+        body["authenticated"],
+        false,
+        "an edge header is not an identity: {body}"
     );
+    assert!(body.get("access").is_none(), "{body}");
+
+    let (status, _) = send(fixture.app(), with_edge_headers(get("/audit", None))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, headers, _) =
+        send_text(fixture.app(), with_edge_headers(get("/next", None))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers.get(header::SET_COOKIE).is_none());
+    assert!(headers.get(header::LOCATION).is_none());
+
+    let (status, headers, _) = send_text(
+        fixture.app(),
+        with_edge_headers(post_json("/auth", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(
         headers.get(header::SET_COOKIE).is_none(),
-        "a POST must not mint a session"
+        "a header-only request mints no session"
+    );
+
+    let lines = audit_lines(&fixture);
+    assert!(
+        lines.iter().all(|line| line["detail"] != "access refused"),
+        "the retired Access refusal is never audited: {lines:?}"
     );
 }
 
-/// A header that does not verify is not an identity: the request lands on the closed 404, and
-/// nothing is minted for whoever sent it.
+/// C5c-4: `/health` no longer reports whether an Access trust was configured.
 #[tokio::test]
-async fn an_access_header_that_does_not_verify_signs_nothing_in() {
-    let fixture = Fixture::with_access("access-refused");
-    let request = Request::builder()
-        .method("GET")
-        .uri("/next")
-        .header(ACCESS_HEADER, "not-a-jwt")
-        .body(Body::empty())
-        .expect("the request builds");
-
-    let (status, headers, _) = send_text(fixture.app(), request).await;
-
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(headers.get(header::LOCATION).is_none());
+async fn health_reports_no_access_configured_field() {
+    let fixture = Fixture::new("health-no-access");
+    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    assert_eq!(status, StatusCode::OK);
     assert!(
-        headers.get(header::SET_COOKIE).is_none(),
-        "a refused identity mints nothing"
+        body.get("access_configured").is_none(),
+        "/health names no Access fact: {body}"
     );
 }
 
@@ -274,21 +290,6 @@ async fn each_way_in_writes_an_auth_line() {
     assert!(!text.contains(&hex(&OPERATOR_TOKEN)), "{text}");
 }
 
-/// `/health` is what a supervisor and a human check first; whether Access is configured is the fact
-/// that explains why the page behaves the way it does, and it is not a secret.
-#[tokio::test]
-async fn health_says_whether_access_is_configured() {
-    let plain = Fixture::new("health-no-access");
-    let (status, body) = send(plain.app(), get("/health", None)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["access_configured"], false);
-
-    let trusted = Fixture::with_access("health-access");
-    let (status, body) = send(trusted.app(), get("/health", None)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["access_configured"], true);
-}
-
 /// The page reads `features.service_uri` from this answer to decide whether the aggregate `device`
 /// argument accepts `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). It is a versioned
 /// capability number, not a boolean: `1` is the first version, and a page ignores a number it does
@@ -331,7 +332,6 @@ async fn health_advertises_the_service_uri_capability() {
         "devices",
         "online",
         "uptime_s",
-        "access_configured",
         "max_queued_frames",
         "version",
     ] {
@@ -527,27 +527,6 @@ async fn no_console_answer_is_cacheable() {
             "{uri} is an answer for one request"
         );
     }
-}
-
-/// A real Access assertion for the fixture team, expiring `seconds` from now. Signed with the same
-/// throwaway key the pinned JWKS publishes, so `Access::verify` is what accepts it.
-fn access_token(seconds: u64) -> String {
-    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
-    header.kid = Some("test-key".to_owned());
-    let key = jsonwebtoken::EncodingKey::from_rsa_pem(ACCESS_KEY_PEM.as_bytes())
-        .expect("the fixture key loads");
-    let exp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("a clock after the epoch")
-        .as_secs()
-        + seconds;
-    let claims = json!({
-        "aud": ACCESS_AUDIENCE,
-        "iss": ACCESS_ISSUER,
-        "exp": exp,
-        "email": "operator@example.test",
-    });
-    jsonwebtoken::encode(&header, &claims, &key).expect("the token is signed")
 }
 
 /// The JSON sign-in is the page's door too: it sets the same page cookie, and a request carrying only
@@ -835,28 +814,6 @@ async fn a_destructive_call_without_token_consent_is_refused_immediately() {
     );
 }
 
-/// A refused Access token leaves a line. "Was the edge's header there, and did the console accept
-/// it?" must be answerable from the audit. The console's Access sign-in still reads `/next`, which
-/// is now a closed 404; the line it writes stays until C5c-4 retires the Access auto-operator.
-#[tokio::test]
-async fn a_refused_access_token_is_audited() {
-    let fixture = Fixture::with_access("access-refusal-audited");
-    let mut request = get("/next", None);
-    request.headers_mut().insert(
-        "cf-access-jwt-assertion",
-        "not-a-jwt".parse().expect("a header value"),
-    );
-    let (status, _, _) = send_text(fixture.app(), request).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    let lines = audit_lines(&fixture);
-    let refused = lines
-        .iter()
-        .find(|line| line["kind"] == "auth" && line["status"] == 401)
-        .unwrap_or_else(|| panic!("a refusal line: {lines:#?}"));
-    assert_eq!(refused["detail"], "access refused");
-}
-
 #[tokio::test]
 async fn a_session_survives_a_console_restart() {
     // Every deploy used to sign the operator out, because sessions were memory only. A session is
@@ -901,116 +858,6 @@ async fn a_session_expires_after_its_lifetime() {
     let (_, _, body) = send_text(fixture.app(), get_with_cookie("/session", &cookie)).await;
     let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
     assert_eq!(probe["authenticated"], json!(false), "{body}");
-}
-
-/// A tailnet deployment trusts one address to say who the operator is. The same header from any
-/// other peer is only a string, and the token is still the way in: the flag removes a password,
-/// not the identity check.
-#[tokio::test]
-async fn a_trusted_proxy_names_the_operator_and_only_from_its_own_address() {
-    const PROXY: Ipv4Addr = Ipv4Addr::new(100, 85, 163, 159);
-    const ELSEWHERE: Ipv4Addr = Ipv4Addr::new(100, 79, 123, 140);
-    let fixture = Fixture::with_trusted_proxy("proxy-identity", PROXY);
-
-    // Through the proxy: no token, and the page is already signed in as the name it sent.
-    let (status, body) = send(
-        fixture.app(),
-        from_peer(
-            forwarded_user(get("/session", None), "operator@example.com"),
-            PROXY,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["authenticated"], json!(true));
-    assert_eq!(body["via"], json!("proxy"));
-    assert_eq!(body["email"], json!("operator@example.com"));
-
-    // A real route opens on the same word, not only the probe the page asks first.
-    let (status, answer) = send(
-        fixture.app(),
-        from_peer(
-            forwarded_user(get("/audit", None), "operator@example.com"),
-            PROXY,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        answer.as_array().map(Vec::is_empty),
-        Some(true),
-        "the proxy's identity passed the extractor, not just the probe"
-    );
-
-    // The same header from another peer proves nothing, even on a console that trusts a proxy.
-    let (status, body) = send(
-        fixture.app(),
-        from_peer(
-            forwarded_user(get("/session", None), "operator@example.com"),
-            ELSEWHERE,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["authenticated"],
-        json!(false),
-        "the address is what makes the claim, not the header"
-    );
-
-    let (status, _) = send(
-        fixture.app(),
-        from_peer(
-            forwarded_user(get("/audit", None), "operator@example.com"),
-            ELSEWHERE,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-/// Without the flag the header is an ordinary string: a console that was never told to trust one
-/// cannot be talked into trusting one.
-#[tokio::test]
-async fn a_console_without_a_trusted_proxy_does_not_believe_the_header() {
-    const PROXY: Ipv4Addr = Ipv4Addr::new(100, 85, 163, 159);
-    let fixture = Fixture::new("proxy-unconfigured");
-
-    let (status, body) = send(
-        fixture.app(),
-        from_peer(
-            forwarded_user(get("/session", None), "operator@example.com"),
-            PROXY,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["authenticated"], json!(false));
-
-    let (status, _) = send(
-        fixture.app(),
-        from_peer(
-            forwarded_user(get("/audit", None), "operator@example.com"),
-            PROXY,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-/// An empty name is not a person: a proxy that authenticated nobody says so by sending nothing.
-#[tokio::test]
-async fn an_empty_forwarded_user_is_not_an_identity() {
-    const PROXY: Ipv4Addr = Ipv4Addr::new(100, 85, 163, 159);
-    let fixture = Fixture::with_trusted_proxy("proxy-empty", PROXY);
-
-    let (status, body) = send(
-        fixture.app(),
-        from_peer(forwarded_user(get("/session", None), "   "), PROXY),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["authenticated"], json!(false));
 }
 
 // ---- the release installer the console was given ---------------------------------------------

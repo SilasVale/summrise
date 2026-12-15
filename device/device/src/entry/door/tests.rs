@@ -466,6 +466,53 @@ async fn forwarded_identity_is_believed_only_from_the_trusted_proxy() {
     assert!(answer.contains("x-forwarded-user=None"), "{answer}");
 }
 
+/// C5c-4: header hygiene is not an identity. Even when the loopback peer is the configured
+/// trusted proxy (so `x-forwarded-user` survives the strip as a header), the hub entry signs in
+/// nobody from it and `cf-access-jwt-assertion` is never a credential. The only way in is the
+/// explicit `/auth` exchange.
+#[tokio::test]
+async fn access_and_forwarded_headers_do_not_sign_in_at_the_hub_entry() {
+    let mut auth_door = test_support::auth_door();
+    auth_door.state.trusted_proxy = Some("127.0.0.1".parse().expect("an address"));
+    let door = crate::entry::door::serve(
+        "127.0.0.1:0".parse().expect("an address"),
+        crate::entry::door::public_router(auth_door.state.clone()),
+    )
+    .await
+    .expect("the door binds");
+
+    let headers = "x-forwarded-user: operator@example.com\r\n\
+                   cf-access-jwt-assertion: not-a-jwt\r\n";
+    let answer = test_support::http(
+        door.address,
+        &format!("GET /session HTTP/1.1\r\nHost: localhost\r\n{headers}Connection: close\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(status_code(&answer), 200);
+    let session = json_body(&answer);
+    assert_eq!(
+        session["authenticated"], false,
+        "an edge header is not an identity: {session}"
+    );
+    assert!(session.get("access").is_none(), "{session}");
+    assert!(
+        test_support::header(&answer, "set-cookie")
+            .is_some_and(|value| value.contains("Max-Age=0")),
+        "the signed-out probe only clears cookies: {answer}"
+    );
+
+    let page = test_support::http(
+        door.address,
+        &format!("GET / HTTP/1.1\r\nHost: localhost\r\n{headers}Connection: close\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(status_code(&page), 200);
+    assert!(
+        test_support::header(&page, "set-cookie").is_none(),
+        "loading the page with edge headers mints no session: {page}"
+    );
+}
+
 /// The status code of a raw HTTP answer.
 fn status_code(answer: &str) -> u16 {
     test_support::status(answer)
@@ -687,8 +734,10 @@ async fn the_local_route_set_is_exactly_the_matrix_local_rows() {
     assert_eq!(session["authenticated"], false);
     assert_eq!(session["via"], "entry");
     assert_eq!(session["scope"], "hub");
-    assert_eq!(session["access"]["configured"], false);
-    assert_eq!(session["access"]["header"], false);
+    assert!(
+        session.get("access").is_none(),
+        "the signed-out session carries no Access report: {session}"
+    );
 }
 
 /// **THE MCP PATH AT THE ENTRY IS THE HUB MCP DOOR, NOT THE LOOPBACK MCP SERVICE.** A direct

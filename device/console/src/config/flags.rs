@@ -29,12 +29,6 @@ pub fn default_version() -> String {
         .trim()
         .to_owned()
 }
-/// The flag naming the team's pinned certificate set, which turns on Access trust.
-pub const ACCESS_JWKS_FLAG: &str = "--access-jwks";
-/// The flag naming the Access application's audience tag.
-pub const ACCESS_AUD_FLAG: &str = "--access-aud";
-/// The flag naming the Access team's issuer.
-pub const ACCESS_ISSUER_FLAG: &str = "--access-issuer";
 /// The flag naming the listening port.
 pub const PORT_FLAG: &str = "--port";
 
@@ -56,14 +50,6 @@ pub const MESH_BROKER_PIN_NEXT_FLAG: &str = "--mesh-broker-pin-next";
 
 /// The flag explicitly allowing plaintext HTTP to a non-local broker.
 pub const MESH_BROKER_ALLOW_INSECURE_FLAG: &str = "--mesh-broker-allow-insecure";
-
-/// The flag naming the reverse proxy whose `X-Forwarded-User` this console believes.
-///
-/// Optional, and off by default. When set, a request whose peer address is exactly this proxy is the
-/// operator the header names — the fact that lets a tailnet-only deployment open straight into the
-/// page instead of asking for a 64-character secret. Every other peer is still asked for the token:
-/// the header is a claim, and only the configured address may make it.
-pub const TRUSTED_PROXY_FLAG: &str = "--trusted-proxy";
 
 /// Whether an authenticated operator may take the unredacted `/ops` view. On by default; the
 /// redacted read is always available.

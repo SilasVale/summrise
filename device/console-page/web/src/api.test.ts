@@ -257,6 +257,13 @@ describe("the endpoints", () => {
     expect(headers(init)).toEqual({});
   });
 
+  it("logout resolves void and ignores any extra fields in the answer", async () => {
+    fetchMock.mockResolvedValue(
+      answer({ json: { ignored: "https://edge.example/cdn-cgi/access/logout" } })
+    );
+    await expect(api.logout()).resolves.toBeUndefined();
+  });
+
   it("devices reads /fleet, not /devices", async () => {
     await request(() => api.devices(), "/fleet");
   });

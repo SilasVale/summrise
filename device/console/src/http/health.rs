@@ -36,9 +36,6 @@ pub(super) struct Health {
     /// connected device is not applying its workspace's epoch, and it is never silently dropped.
     control_stuck: usize,
     uptime_s: u64,
-    /// Whether Cloudflare Access is configured as an operator identity. The first thing to check when
-    /// the sign-in asks for a token: with this false, it always will.
-    access_configured: bool,
     /// The deepest any per-device outbound queue has been since the console started. It is a bound
     /// an operator can see, not a secret.
     max_queued_frames: usize,
@@ -83,8 +80,8 @@ pub(super) struct HealthFeatures {
 /// `GET /health`: unauthenticated, and deliberately so — a supervisor and a human need one route
 /// that answers before any credential has been presented. It reads only counts, never a secret.
 ///
-/// It is control, not page: it reports the registry's count, each channel's liveness, the peak
-/// outbound queue and whether Access is configured — facts the page role must not hold.
+/// It is control, not page: it reports the registry's count, each channel's liveness and the peak
+/// outbound queue — facts the page role must not hold.
 pub(super) async fn health(State(app): State<AppState>) -> Json<Health> {
     let devices = lock(&app.devices);
     let online = devices
@@ -102,7 +99,6 @@ pub(super) async fn health(State(app): State<AppState>) -> Json<Health> {
         control_pending: app.channels.control_pending(),
         control_stuck: app.channels.control_stuck((app.now)()),
         uptime_s: app.started.elapsed().as_secs(),
-        access_configured: app.access.is_some(),
         max_queued_frames: app.channels.peak_queued_frames(),
         version: app.version.clone(),
         features: HealthFeatures {
@@ -202,7 +198,6 @@ mod tests {
             devices: usize,
             online: usize,
             uptime_s: u64,
-            access_configured: bool,
             max_queued_frames: usize,
             version: String,
             features: OldFeatures,
@@ -217,6 +212,10 @@ mod tests {
             body.get("presence_window_ms").is_some()
                 && body.get("max_epoch_credential_age_ms").is_some(),
             "the new members are present, not replacements: {body}"
+        );
+        assert!(
+            body.get("access_configured").is_none(),
+            "the retired Access fact is gone: {body}"
         );
     }
 }

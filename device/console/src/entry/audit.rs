@@ -8,14 +8,11 @@ use crate::http::AppState;
 
 /// Whether one inner request header may be forwarded (ruling Q4). The stripped names are the
 /// ones that could let the entry device present a *different* identity than the verified
-/// assertion: Access outranks the entry identity, so a forwarded `authorization` or `cookie`
-/// would let the device's claim become the highest-priority identity on the request.
-/// `accept-encoding` is stripped for a second reason, accounted at the match below: it is the
-/// one deliberate addition to Q4's literal list, and Q2's closed reply allowlist is why.
+/// assertion: a forwarded `authorization` or `cookie` would let the device's claim become an
+/// identity on the request. `accept-encoding` is stripped for a second reason, accounted at the
+/// match below: it is the one deliberate addition to Q4's literal list, and Q2's closed reply
+/// allowlist is why.
 pub(super) fn http_header_forwarded(name: &str) -> bool {
-    // The Access assertion header rides with `authorization`: it outranks the entry
-    // identity in `identity_from`, so forwarding it would let the device's claim become
-    // the highest-priority (owner) identity instead of the verified assertion's.
     // `accept-encoding`: the entry dispatch runs this same router, whose outermost
     // CompressionLayer takes the forwarded offer up on a JSON answer over its size
     // floor - and the reply allowlist (ruling Q2) has no `content-encoding` to name
@@ -23,11 +20,10 @@ pub(super) fn http_header_forwarded(name: &str) -> bool {
     // identity. Stripping the offer keeps both rulings true at once: the inner answer
     // stays identity and its absent coding header stays honest. Direct requests never
     // pass through here, so their CompressionLayer offers are untouched.
-    name != crate::access::ACCESS_HEADER
-        && !matches!(
-            name,
-            "authorization" | "cookie" | "host" | "content-length" | "accept-encoding"
-        )
+    !matches!(
+        name,
+        "authorization" | "cookie" | "host" | "content-length" | "accept-encoding"
+    )
         && !name.starts_with("x-forwarded-")
 }
 

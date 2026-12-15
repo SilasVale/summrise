@@ -66,10 +66,10 @@ use registration::device_channel;
 use reply::{error_code, error_message, reply_detail, tool_failure, TOOL_REFUSED_STATUS};
 use runs::{merge_run_evidence, run_detail, run_verdict, NO_ERROR_KIND};
 use session::{authenticate, logout, session_probe};
-pub(crate) use session::{cookie_session, local_workspace, new_session, SESSION_COOKIE};
+pub(crate) use session::{new_session, SESSION_COOKIE};
 use support::{
     Now, ALLOWED_ORIGINS_ENV, BUSY_RETRY_AFTER_MS, MAX_SESSIONS, MAX_STANDARD_MCP_BODY_BYTES,
-    PROXY_IDENTITY_HEADER, RETRY_AFTER_MS, SECURE_COOKIE_ENV,
+    RETRY_AFTER_MS, SECURE_COOKIE_ENV,
 };
 use tools::live_tool_catalogue;
 
@@ -85,7 +85,7 @@ use self::mcp_wire::{
     TokenRefusal,
 };
 use self::operator::{Operator, OperatorSession};
-use self::proxy::{access_sign_in, origin_gate, proxy_reply};
+use self::proxy::{origin_gate, proxy_reply};
 use self::transport::{failure_for, LinkRefusal};
 pub(crate) use summrise_control::ApiError;
 
@@ -135,7 +135,7 @@ mod registration;
 // router the single registration owner without adding a crate-root module another task might edit.
 #[path = "ops/mod.rs"]
 mod ops;
-/// The proxy path (`proxy_operator` .. `proxy_reply`): `http/proxy.rs`.
+/// The proxy path (`origin_gate` .. `proxy_reply`): `http/proxy.rs`.
 mod proxy;
 /// Reading a device's answer: the tool result, its text, the error detail and the refusal status.
 mod reply;

@@ -102,9 +102,8 @@ async fn logout_ends_only_the_session_that_presented_its_token() {
 
     let (status, body) = send(fixture.app(), post("/logout", Some(&first))).await;
     assert_eq!(status, StatusCode::OK);
-    // The console cookie is ours; without Access there is no edge session to end, and the answer
-    // says so instead of inventing a URL.
-    assert!(body["access_logout"].is_null(), "{body}");
+    // No edge session exists to end, so the answer is the empty object: nothing to follow.
+    assert_eq!(body, json!({}), "{body}");
 
     let (status, body) = send(fixture.app(), get("/audit", Some(&first))).await;
     assert_eq!(

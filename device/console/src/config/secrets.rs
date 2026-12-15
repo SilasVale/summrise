@@ -10,8 +10,8 @@ use ed25519_dalek::SigningKey;
 use crate::hex;
 
 use super::{
-    ACCESS_JWKS_FLAG, DATA_FLAG, GRANT_KEY_FLAG, OPERATOR_TOKEN_FLAG, OPS_DEVICE_TOKEN_FLAG,
-    SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG,
+    DATA_FLAG, GRANT_KEY_FLAG, OPERATOR_TOKEN_FLAG, OPS_DEVICE_TOKEN_FLAG, SUBKEY_CERTIFICATE_FLAG,
+    SUBKEY_KEY_FLAG,
 };
 
 /// Why the service could not start.
@@ -21,8 +21,6 @@ use super::{
 /// service exists to prevent.
 #[derive(Debug)]
 pub enum StartupError {
-    /// The Access certificates named by `--access-jwks` could not be used.
-    Access(String),
     /// A secret file could not be read.
     Unreadable {
         /// The flag that named the file.
@@ -89,7 +87,6 @@ pub enum StartupError {
 impl fmt::Display for StartupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            StartupError::Access(detail) => write!(f, "{ACCESS_JWKS_FLAG}: {detail}"),
             StartupError::Unreadable { flag, path, source } => {
                 write!(f, "{flag}: cannot read {}: {source}", path.display())
             }
