@@ -61,6 +61,9 @@ workspace, are separate from the console page.
   open a pty in a real Chromium, read the marker back, count the token rows. The page's `npm ci`
   installs no browser: install the locked tooling and a Chromium first, as CI does
   (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`).
+- `npm run gate:destructive` (in `device/console-page/web`) — the six destructive operator journeys (end a process, remove a machine,
+  save a file, the plugin lifecycle, the workspace policy and its device grant, restart the app) through the built page in a
+  real Chromium against a loopback fixture; local only for now (no CI step runs it), needing the same built page and Chromium as `gate:browser` above.
 - `node device/console-page/web/scripts/screenshot.mjs <tag>` — the rendered gallery in
   `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in light and dark
   (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). The script captures each page
