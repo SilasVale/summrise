@@ -7,7 +7,7 @@
 //! the file itself stays `JsonLines`' budget in the parent's constructor.
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::{Audit, AuditDenied, DEVICE_EVENT_REPLAY_CAPACITY};
 use crate::workspace::{WorkspaceId, WS_AUDIT_DENIED};
@@ -120,6 +120,23 @@ impl Audit {
             events.push_back(value.clone());
         }
         let _ = self.live.send(value);
+    }
+
+    /// Publish the invalidation of the fleet the page holds: a channel boundary or a fleet write
+    /// (a registration, a rename, a removal) changed what `/fleet` answers.
+    ///
+    /// The payload is the fact, never the rows: `/fleet` stays the one shape of the list, and the
+    /// page rereads it instead of being handed a second definition. It rides the same lossy
+    /// broadcast as every live event, which is enough: a reconnect already rereads, and this only
+    /// shrinks the window between two reads.
+    pub(crate) fn publish_fleet_changed(&self) {
+        self.publish(json!({ "fleet": true }));
+    }
+
+    /// Publish the invalidation of the token names the page holds: a token was minted, rotated or
+    /// revoked.
+    pub(crate) fn publish_tokens_changed(&self) {
+        self.publish(json!({ "token": true }));
     }
 
     /// Record which workspace owns a device's journal before any cursor is served.
