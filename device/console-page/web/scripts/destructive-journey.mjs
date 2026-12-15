@@ -252,7 +252,8 @@ function mcpReply(name, args) {
   }
 }
 
-const liveTools = [
+// The console's static tool registry, as `GET /tools` serves it (D1/O21): the page's one catalogue.
+const TOOLS = [
   ['system.process_list', 'List the machine processes', false],
   ['system.process_kill', 'End one process', true],
   ['host.restart', 'Restart the app through its launcher', true],
@@ -338,10 +339,8 @@ function apiReply(request, url) {
       rows: [], more: false, read_at_ms: NOW, unknown: false });
   }
   if (method === 'GET' && pathname === '/tools') {
-    return json(liveTools.map(({ name, destructive, description }) => ({ name, destructive, description })));
+    return json(TOOLS.map(({ name, destructive, description }) => ({ name, destructive, description })));
   }
-  const toolsRoute = /^\/fleet\/([^/]+)\/tools$/.exec(pathname);
-  if (method === 'GET' && toolsRoute) return json({ tools: liveTools });
   const removeRoute = /^\/fleet\/([^/]+)$/.exec(pathname);
   if (method === 'DELETE' && removeRoute) {
     const id = decodeURIComponent(removeRoute[1]);

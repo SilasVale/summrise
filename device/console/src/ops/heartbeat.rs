@@ -1,7 +1,7 @@
 //! `POST /ops/heartbeat` — the host pushes intent into the console (source b).
 //!
-//! The Bearer is verified by the ops gate as an operator principal (session, Access identity or
-//! trusted proxy) before this handler runs; a missing or unknown credential is a 401. This build
+//! The Bearer is verified by the ops gate as an operator principal (session or entry identity)
+//! before this handler runs; a missing or unknown credential is a 401. This build
 //! still accepts a plaintext loopback/relay hop and reports `tls_required: false`: TLS termination
 //! and host-grant crypto are the M3 door. The row is scrubbed *before* it is published, carries
 //! `lifecycle: reported`, and is never allowed to invent a step number.

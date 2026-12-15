@@ -11,39 +11,18 @@ fn csrf_pure_origin_comparison_rules() {
     let allowed = [CSRF_GOOD_ORIGIN.to_owned()];
     let pass = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", "https://console.test/")]);
     assert!(
-        csrf_origin_ok(
-            &csrf_verb("POST"),
-            &pass,
-            false,
-            Some(&allowed),
-            false,
-            false
-        ),
+        csrf_origin_ok(&csrf_verb("POST"), &pass, false, Some(&allowed)),
         "G-U5: a trailing slash on Origin is ignored"
     );
     let pass = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", "HTTPS://CONSOLE.TEST")]);
     assert!(
-        csrf_origin_ok(
-            &csrf_verb("POST"),
-            &pass,
-            false,
-            Some(&allowed),
-            false,
-            false
-        ),
+        csrf_origin_ok(&csrf_verb("POST"), &pass, false, Some(&allowed)),
         "G-U6: comparison ignores ASCII case"
     );
     let ported = ["https://console.test:7738".to_owned()];
     let headers = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", CSRF_GOOD_ORIGIN)]);
     assert!(
-        !csrf_origin_ok(
-            &csrf_verb("POST"),
-            &headers,
-            false,
-            Some(&ported),
-            false,
-            false
-        ),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, Some(&ported)),
         "G-U7: ports compare literally; no default-port normalisation"
     );
     let headers = csrf_map(&[
@@ -52,14 +31,7 @@ fn csrf_pure_origin_comparison_rules() {
         ("origin", "http://console.test"),
     ]);
     assert!(
-        !csrf_origin_ok(
-            &csrf_verb("POST"),
-            &headers,
-            false,
-            Some(&allowed),
-            false,
-            false
-        ),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, Some(&allowed)),
         "G-U16: the derived origin is not consulted when an env list is set"
     );
 }
@@ -74,7 +46,7 @@ fn csrf_pure_host_derivation() {
         ("origin", "https://h:8443"),
     ]);
     assert!(
-        csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
+        csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
         "G-U17: derived https://h:8443 matches the Origin"
     );
     let headers = csrf_map(&[
@@ -83,7 +55,7 @@ fn csrf_pure_host_derivation() {
         ("origin", "https://h:8443"),
     ]);
     assert!(
-        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
         "without the https signal the derived scheme is http, so https Origin refuses"
     );
 }

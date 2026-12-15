@@ -239,18 +239,6 @@ const DEVICES = [
   }
 ];
 
-function liveToolsFor(deviceId) {
-  const names = deviceId === DEVICE.studio ? [] : TOOL_NAMES;
-  return names.map((name) => ({
-    name,
-    description: `${name} on this machine`,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    source: 'builtin',
-    capability: name.split('.')[0],
-    destructive: DESTRUCTIVE.has(name)
-  }));
-}
-
 const PLUGINS = [
   {
     id: 'com.example.hello',
@@ -508,25 +496,19 @@ function replyFor(request, url) {
     return { status: 200, sse: `event: snapshot\ndata: ${JSON.stringify({ lines })}\n\n` };
   }
   if (method === 'GET' && pathname === '/denials') return json([]);
-  // The static registry carries each tool's destructive flag. The fleet token form has no live
-  // catalogue to read, so these are the flags it counts.
+  // The console's static registry: the page's one catalogue (D1/O21), carrying each tool's
+  // description and destructive flag. Every token form counts this answer.
   if (method === 'GET' && pathname === '/tools')
-    return json(TOOL_NAMES.map((name) => ({ name, destructive: DESTRUCTIVE.has(name) })));
+    return json(
+      TOOL_NAMES.map((name) => ({
+        name,
+        description: `${name} on this machine`,
+        destructive: DESTRUCTIVE.has(name)
+      }))
+    );
   if (method === 'GET' && pathname === '/mesh') return json(MESH);
   if (pathname === '/tokens' && method === 'GET') return json(TOKENS);
   if (/^\/tokens\/[^/]+$/.test(pathname) && method === 'DELETE') return { status: 204 };
-
-  const liveTools = /^\/fleet\/([^/]+)\/tools$/.exec(pathname);
-  if (liveTools && method === 'GET') {
-    const id = decodeURIComponent(liveTools[1]);
-    if (id === DEVICE.studio) {
-      return json(
-        { error: 'device_offline', message: 'this machine is not connected' },
-        503
-      );
-    }
-    return json({ tools: liveToolsFor(id) });
-  }
 
   const fleet = /^\/fleet\/([^/]+)(?:\/(name|connections|mesh))?$/.exec(pathname);
   if (fleet) {
@@ -636,6 +618,11 @@ function replyFor(request, url) {
     if (name === 'plugins.list') {
       const plugins = deviceId === DEVICE.workshop ? PLUGINS : [];
       return json({ result: { content: [{ type: 'text', text: JSON.stringify(plugins) }] } });
+    }
+    if (name === 'forward.list') {
+      // The Machine tab reads the forward rules whenever the machine is online; the fixture has
+      // none configured.
+      return json({ result: { content: [{ type: 'text', text: '[]' }] } });
     }
     return null;
   }

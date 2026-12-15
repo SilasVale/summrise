@@ -302,21 +302,17 @@ function apiReply(request, url) {
   }
   if (method === 'GET' && pathname === '/fleet') return json([DEVICE]);
   if (method === 'GET' && pathname === '/installer') return json(INSTALLER);
-  if (method === 'GET' && /^\/fleet\/[^/]+\/tools$/.test(pathname)) {
-    return json({
-      tools: TOOL_NAMES.map((name) => ({
+  if (method === 'GET' && /^\/fleet\/[^/]+\/connections$/.test(pathname)) return json([]);
+  // The console's static registry: the page's one catalogue (D1/O21), descriptions and flags
+  // included. `/fleet/:id/tools` is retired; an unexpected request lands in fixture.unhandled.
+  if (method === 'GET' && pathname === '/tools') {
+    return json(
+      TOOL_NAMES.map((name) => ({
         name,
         description: `${name} on the gate machine`,
-        inputSchema: { type: 'object', properties: {} },
-        source: 'builtin',
-        capability: name.split('.')[0],
         destructive: DESTRUCTIVE_TOOLS.has(name)
       }))
-    });
-  }
-  if (method === 'GET' && /^\/fleet\/[^/]+\/connections$/.test(pathname)) return json([]);
-  if (method === 'GET' && pathname === '/tools') {
-    return json(TOOL_NAMES.map((name) => ({ name, destructive: DESTRUCTIVE_TOOLS.has(name) })));
+    );
   }
   if (method === 'GET' && pathname === '/tokens') return json(fixture.tokens);
   if (method === 'POST' && pathname === '/tokens') {

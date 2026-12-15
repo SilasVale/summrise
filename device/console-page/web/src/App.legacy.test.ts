@@ -150,6 +150,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "be05538f86a4d749d45a470aae1e3d2b2ac471366a22047bfa8f34f4a454de2e",
     why: "transplant/connect-single-path: Connect is a sheet only and AccessPage owns the credential registry (Connect a client door and the Access skeleton kept); the sheet opens on the credential half - 8e3689c0 (77a8401b transplanted) merged into integration/stage1 (stage4 17/18)",
   },
+  {
+    sha: "2bea3719279fa50f352fc9bc04a7a876d34b09a6d6793e74673d8188e1267632",
+    why: "C5c-4 Access hub-only: local scope omits Access from the navigation and direct #access draws the hub-only card instead of mounting AccessPage - feat/c5c-4-access",
+  },
 ];
 
 describe("flag-off legacy page", () => {

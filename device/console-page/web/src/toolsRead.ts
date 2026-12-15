@@ -1,22 +1,22 @@
-import type { LiveToolsState } from "./useLiveTools";
+import type { ToolCatalogueState } from "./useToolCatalogue";
 import { toolsReadStateDecision } from "./logic";
 
 /**
- * The tools read has three states, and every surface that draws a count or a list branches on this
- * instead of on `tools.length`.
+ * The catalogue read has three states, and every surface that draws a count or a list branches on
+ * this instead of on `tools.length`.
  *
- * A list in hand is `ready` even while a refresh is in flight: the numbers on screen are a fact the
- * console read. An empty list is `reading` until the read answers, `failed` when it did not, and
- * `ready` when it answered with no tools — that last zero is the machine's own truth, not a
- * placeholder. A zero must never be drawn from a read that has not answered.
+ * A list in hand is `ready` even while a read is in flight: the names on screen are a fact the
+ * page holds (the served registry or the embedded fallback). An empty list is `reading` until the
+ * registry answers and `failed` when it did not — the fallback names then arrive as a list in
+ * hand, so a failure is never drawn as an empty catalogue.
  *
  * The decision is Rust's (`tools_read_state_json` in device/console-logic, via `./logic`); this
- * seam hands it the count and flags it already holds.
+ * seam hands it the static catalogue's count and flags it already holds.
  */
 export type ToolsReadState = "reading" | "failed" | "ready";
 
 export function toolsReadState(
-  live: Pick<LiveToolsState, "tools" | "loading" | "error">
+  read: Pick<ToolCatalogueState, "tools" | "loading" | "error">
 ): ToolsReadState {
-  return toolsReadStateDecision(live.tools.length, live.loading, live.error === null) as ToolsReadState;
+  return toolsReadStateDecision(read.tools.length, read.loading, read.error === null) as ToolsReadState;
 }

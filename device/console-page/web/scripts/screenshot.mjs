@@ -198,9 +198,6 @@ const TOOL_NAMES = [
   'plugins.logs'
 ];
 
-// What a plugin exposes once it is running: two friendly tools, and the screenshot of a hub with
-// something a built-in cannot do.
-const PLUGIN_TOOL_NAMES = ['hello.greet', 'hello.echo'];
 const DESTRUCTIVE_TOOLS = new Set([
   'files.write',
   'terminal.create',
@@ -214,43 +211,6 @@ const DESTRUCTIVE_TOOLS = new Set([
   'plugins.remove',
   'plugins.restart'
 ]);
-
-/// The live catalogue for one device. `legacy` is an older build: its list has no `plugins.*`, which
-/// is exactly how the page detects the "newer Summrise" state.
-function liveToolsFor(deviceId) {
-  const names =
-    deviceId === DEVICE.legacy
-      ? TOOL_NAMES.filter((name) => !name.startsWith('plugins.'))
-      : TOOL_NAMES;
-  const tools = names.map((name) => ({
-    name,
-    description: `${name} on this machine`,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    source: 'builtin',
-    capability: name.split('.')[0],
-    destructive: DESTRUCTIVE_TOOLS.has(name)
-  }));
-  if (deviceId === DEVICE.workshop) {
-    for (const name of PLUGIN_TOOL_NAMES) {
-      tools.push({
-        name,
-        description: `${name} from the Hello plugin`,
-        inputSchema: {
-          type: 'object',
-          properties:
-            name === 'hello.greet'
-              ? { name: { type: 'string', description: 'Who to greet' } }
-              : { text: { type: 'string', description: 'Text to echo' } },
-          required: name === 'hello.echo' ? ['text'] : []
-        },
-        source: 'plugin:hello',
-        capability: 'hello',
-        destructive: false
-      });
-    }
-  }
-  return tools;
-}
 
 const PLUGINS = [
   {
@@ -833,7 +793,14 @@ function replyFor(request, url) {
     return { status: 200, sse: `event: snapshot\ndata: ${JSON.stringify({ lines })}\n\n` };
   }
   if (method === 'GET' && pathname === '/denials') return json(DENIALS);
-  if (method === 'GET' && pathname === '/tools') return json(TOOL_NAMES.map((name) => ({ name })));
+  if (method === 'GET' && pathname === '/tools')
+    return json(
+      TOOL_NAMES.map((name) => ({
+        name,
+        description: `${name} on this machine`,
+        destructive: DESTRUCTIVE_TOOLS.has(name)
+      }))
+    );
   if (method === 'GET' && pathname === '/mesh') return json(MESH);
   if (method === 'POST' && pathname === '/auth') {
     return json({ token: 'srm_screenshot_stub', expires_at_ms: NOW + HOUR });
@@ -903,6 +870,14 @@ function replyFor(request, url) {
     }
     if (name === 'plugins.list') {
       const deviceId = body?.device_id;
+      if (deviceId === DEVICE.legacy) {
+        // An older build refuses the plugin tools by name; that refusal is how the plugin section
+        // shows "This machine needs a newer Summrise to host plugins." now that the catalogue is the
+        // console's static registry.
+        return json({
+          result: { isError: true, content: [{ type: 'text', text: 'unknown tool: plugins.list' }] }
+        });
+      }
       const plugins = deviceId === DEVICE.workshop ? PLUGINS : [];
       return json({ result: { content: [{ type: 'text', text: JSON.stringify(plugins) }] } });
     }
@@ -1044,15 +1019,6 @@ function replyFor(request, url) {
 
   if (method === 'GET' && pathname === '/fleet') return json(DEVICES);
 
-  const liveTools = /^\/fleet\/([^/]+)\/tools$/.exec(pathname);
-  if (liveTools && method === 'GET') {
-    const id = decodeURIComponent(liveTools[1]);
-    if (id === DEVICE.stale) {
-      return json({ error: 'tools_unavailable', message: "the console could not read this machine's tools" }, 500);
-    }
-    return json({ tools: liveToolsFor(id) });
-  }
-
   const fleet = /^\/fleet\/([^/]+)(?:\/(name|connections|mesh))?$/.exec(pathname);
   if (fleet) {
     const deviceId = decodeURIComponent(fleet[1]);
@@ -1152,7 +1118,7 @@ const PAGES = [
     tab: 'Tools',
     heading: 'Tools',
     state:
-      'the machine\'s one answer: the exec form first, then the live tool catalogue and the plugin list'
+      'the machine\'s one answer: the exec form first, then the console\'s tool registry and the plugin list'
   },
   {
     id: 'activity',
@@ -1640,7 +1606,7 @@ async function capturePage(page, state, meta, pass) {
     // Empty search: the sentence and the one action that undoes it.
     const search = page.getByLabel('Search tools');
     await search.fill('zzz-no-such-tool');
-    await page.getByText('No tool matches "zzz-no-such-tool".').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.getByText('No tool matches “zzz-no-such-tool”.').waitFor({ state: 'visible', timeout: 5_000 });
     const emptySearch = `tools-empty-search${pass.suffix}.png`;
     await page.screenshot({ path: path.join(OUT, emptySearch), animations: 'disabled', fullPage: false });
     captures.push({
@@ -1719,12 +1685,11 @@ async function capturePage(page, state, meta, pass) {
   }
 
   if (meta.id === 'home') {
-    // Home is two states: the fleet (no machine in context) and the fleet with one machine
-    // selected. Selection is the topbar menu's job; the selected row is highlighted and the
-    // summary keeps only the capability counts and the two doors (audit-43 F1/F2). The machine's
-    // own live page is Device → Overview, captured as its own page.
+    // Home is the dashboard: the fleet verdict, the machine work cards and the attention rows.
+    // Selection is the topbar menu's job; the selected machine's card is highlighted and says so.
+    // The machine's own live page is Device → Overview, captured as its own page.
     await chooseMachine(page, state, 'workshop');
-    await page.locator('.machine-summary').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.locator('.machine-work-card.is-current').waitFor({ state: 'visible', timeout: 5_000 });
     await settle(page, state, 350);
     const selectedFile = `home-selected${pass.suffix}.png`;
     await page.screenshot({ path: path.join(OUT, selectedFile), animations: 'disabled', fullPage: false });
@@ -1732,7 +1697,7 @@ async function capturePage(page, state, meta, pass) {
       pass: pass.key,
       page: 'home-selected',
       file: selectedFile,
-      note: 'the fleet with a machine selected: verdict, attention, the highlighted row and the capability summary'
+      note: 'the fleet with a machine selected: verdict, attention and the highlighted work card'
     });
     console.log(`  ${pass.key.padEnd(6)} ${selectedFile}`);
 
@@ -1752,9 +1717,8 @@ async function capturePage(page, state, meta, pass) {
     console.log(`  ${pass.key.padEnd(6)} ${endpointFile}`);
 
     await connect.getByRole('tab', { name: 'Clients and tokens' }).click();
-    // The credentials section opens on the token list; the mint form is the door behind New token.
-    await connect.getByRole('heading', { name: 'Existing tokens' }).waitFor({ state: 'visible', timeout: 5_000 });
-    await connect.getByRole('button', { name: 'New token', exact: true }).click();
+    // The credentials section holds the protocol template and the mint form; the token registry
+    // itself is Access's, not this sheet's.
     await connect.getByRole('heading', { name: 'Create a token' }).waitFor({ state: 'visible', timeout: 5_000 });
     await settle(page, state, 250);
     const tokensFile = `connect-tokens${pass.suffix}.png`;
@@ -1763,53 +1727,30 @@ async function capturePage(page, state, meta, pass) {
       pass: pass.key,
       page: 'connect-tokens',
       file: tokensFile,
-      note: 'Connect: one credential list with its scope column, and the mint form above it'
+      note: 'Connect: the client template, the mint form and its scope controls; the registry is Access\'s'
     });
     console.log(`  ${pass.key.padEnd(6)} ${tokensFile}`);
     await page.locator('.sheet-close').click();
     await connect.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => undefined);
 
     await chooseMachine(page, state, 'studio');
-    // The offline machine's highlighted row says it is away; the summary does not repeat that
-    // state or an age, it only says the counts are not invented. Its own page (Device → Overview)
-    // is where the Retry and the advice live.
-    // The dashboard's summary states the selected machine's presence; the fleet table is the
-    // Machines destination, not Home.
-    await page
-      .locator('.machine-summary .machine-summary-presence')
-      .filter({ hasText: 'offline' })
-      .waitFor({ state: 'visible', timeout: 5_000 });
-    await page
-      .locator('.machine-summary')
-      .getByText('Tool counts are unavailable while the machine is offline.')
-      .waitFor({ state: 'visible', timeout: 5_000 });
+    // The offline machine's card says so; Home's catalogue-free cards invent no tool counts.
+    // Its own page (Device → Overview) is where the Retry and the advice live.
+    const offlineCard = page.locator('.machine-work-card.is-current');
+    await offlineCard.waitFor({ state: 'visible', timeout: 5_000 });
+    await offlineCard.locator('.machine-work-presence').filter({ hasText: /^offline/ }).waitFor({ state: 'visible', timeout: 5_000 });
     const offlineFile = `home-offline${pass.suffix}.png`;
     await page.screenshot({ path: path.join(OUT, offlineFile), animations: 'disabled', fullPage: false });
     captures.push({
       pass: pass.key,
       page: 'home-offline',
       file: offlineFile,
-      note: 'Home with an offline machine selected: the row says so, the summary invents no counts'
+      note: 'Home with an offline machine selected: its card is highlighted and states its last-seen presence'
     });
     console.log(`  ${pass.key.padEnd(6)} ${offlineFile}`);
 
-    await chooseMachine(page, state, 'stale');
-    await page
-      .locator('.machine-summary')
-      .getByText("Tool counts are unavailable until the console can read the machine's list.")
-      .waitFor({ state: 'visible', timeout: 5_000 });
-    const staleFile = `home-stale${pass.suffix}.png`;
-    await page.screenshot({ path: path.join(OUT, staleFile), animations: 'disabled', fullPage: false });
-    captures.push({
-      pass: pass.key,
-      page: 'home-stale',
-      file: staleFile,
-      note: 'Home with a catalogue it could not read: the summary labels the counts, never zero'
-    });
-    console.log(`  ${pass.key.padEnd(6)} ${staleFile}`);
-
     await chooseMachine(page, state, 'workshop');
-    await page.locator('.machine-summary').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.locator('.machine-work-card.is-current').waitFor({ state: 'visible', timeout: 5_000 });
   }
 
   if (meta.id === 'activity') {

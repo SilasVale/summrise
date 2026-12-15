@@ -1,20 +1,19 @@
 //! The operator's own session routes (`/auth`, `/session`, `/logout`): the credentials a request
 //! may carry, the session they open, and the cookie the page keeps.
 //!
-//! Split from `http.rs` as one contiguous section: the session probe and its report, the credential
-//! extraction, session creation and hashing, the logout that ends one, and the cookie lookup.
+//! Split from `http.rs` as one contiguous section: the session probe, the credential extraction,
+//! session creation and hashing, the logout that ends one, and the cookie lookup.
 //! The router in `http.rs` still owns the path registration; this module owns the handler bodies
 //! and the shapes on their wire. Its reach into the parent is the shared seams every operator
 //! route uses: `AppState`/`Inner`, the forwarded identity and the cookie helpers.
 
 use super::*;
 
-/// `POST /auth`: exchange the operator token for a session token.
-/// `GET /session`: whether this request already carries an operator identity — an Access
-/// assertion, a bearer session, or the page's own cookie.
+/// `POST /auth`: exchange the operator token or a one-time code for a session token.
+/// `GET /session`: whether this request already carries an operator identity — an entry principal,
+/// a bearer session, or the page's own cookie.
 ///
-/// The page calls it on load: when Access verified the request, there is no token to type, and the
-/// answer says so. It never returns a credential — only whether one is needed.
+/// The page calls it on load. It never returns a credential — only whether one is needed.
 #[derive(serde::Serialize)]
 pub(crate) struct SessionProbe {
     authenticated: bool,
@@ -22,55 +21,24 @@ pub(crate) struct SessionProbe {
     email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     via: Option<&'static str>,
-    /// What the console made of the Access identity. The page shows this when it has to draw the
-    /// login box, so "Access did not sign me in" stops being indistinguishable from "the session
-    /// expired an hour ago and this tab never noticed".
-    access: AccessReport,
-}
-
-/// The three facts that explain a login box that appeared while Access was supposed to be the
-/// identity: whether the trust is configured, whether the header arrived, and why it was refused.
-#[derive(Serialize)]
-pub(crate) struct AccessReport {
-    pub(super) configured: bool,
-    pub(super) header: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) error: Option<String>,
 }
 
 pub(crate) async fn session_probe(
     State(app): State<AppState>,
     headers: HeaderMap,
-    peer: Option<ConnectInfo<SocketAddr>>,
     entry: Option<Extension<crate::entry::EntryPrincipal>>,
 ) -> Json<SessionProbe> {
-    let (operator, access) = app.identity_from(
-        &headers,
-        peer.map(|ConnectInfo(address)| address.ip()),
-        entry.as_ref().map(|Extension(entry)| entry),
-    );
-    // A page session travels in the cookie, and the probe can be asked with one: `identity` reads
-    // the bearer, so the cookie is the fallback that makes `via: "session"` mean what it says.
-    let operator = operator.or_else(|| {
-        cookie_session(&app, &headers).map(|session| Operator {
-            email: None,
-            via: "session",
-            role: session.role,
-            principal: session.principal,
-        })
-    });
+    let operator = app.operator_from(&headers, entry.as_ref().map(|Extension(entry)| entry));
     match operator {
         Some(operator) => Json(SessionProbe {
             authenticated: true,
             email: operator.email,
             via: Some(operator.via),
-            access,
         }),
         None => Json(SessionProbe {
             authenticated: false,
             email: None,
             via: None,
-            access,
         }),
     }
 }
@@ -98,11 +66,9 @@ pub(crate) fn end_session(app: &AppState, token_hash: &[u8; 32]) -> Result<(), S
 ///
 /// The session list is memory, like the session itself, so removing the matching token is the whole
 /// of logout. The token compared is the one the request presents, so another operator's session is
-/// untouched. It answers 200 with `{"access_logout": <url or null>}`: an Access identity has no
-/// in-memory token (the identity provider owns that session), so the URL is how the page ends the
-/// edge's session; a request that arrived with a token or a cookie alone gets `null`, because there
-/// is no edge session to end. The page clears regardless of the answer. No audit line on purpose —
-/// session lifecycle is not a device action.
+/// untouched. It answers 200 with `{}`: no edge session exists to end, so there is no logout URL to
+/// follow. The page clears regardless of the answer. No audit line on purpose — session lifecycle is
+/// not a device action.
 pub(crate) async fn logout(
     State(app): State<AppState>,
     _: OperatorSession,
@@ -119,19 +85,7 @@ pub(crate) async fn logout(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
-    // The cookie is ours; the identity is the edge's. Behind Access, clearing only ours is undone by
-    // the next request the edge authenticates, so the answer names the edge's logout for the page to
-    // follow — but only for a request that actually carried an assertion. A token-only operator on an
-    // Access-configured console never had an edge session, and sending them to Cloudflare's logout
-    // would be a dead end (this is what `/next/logout` did with a redirect before the maud pages were
-    // deleted).
-    let access_logout = match &app.access {
-        Some(access) if crate::access::Access::carried(&headers) => access
-            .issuer()
-            .map(|issuer| format!("{}/cdn-cgi/access/logout", issuer.trim_end_matches('/'))),
-        _ => None,
-    };
-    let mut response = Json(json!({ "access_logout": access_logout })).into_response();
+    let mut response = Json(json!({})).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
         clear_session_cookie(secure_cookie(&app, &headers)),
@@ -200,8 +154,8 @@ pub(crate) fn local_workspace(app: &AppState) -> Result<Workspace, StartupError>
 
 /// Mint a session, persist it, and write the audit line that says how it was bought.
 ///
-/// `via` is one of `access`, `token`, `login-link`. The line is written here rather than at each
-/// caller so no future way in can forget it: the audit is where "did the edge deliver the header?"
+/// `via` is one of `token`, `login-link`, `join`. The line is written here rather than at each
+/// caller so no future way in can forget it: the audit is where "how did this credential enter?"
 /// gets answered, and an answer with holes is not an answer.
 pub(crate) async fn new_session(
     app: &AppState,
@@ -217,7 +171,7 @@ pub(crate) async fn new_session(
         expires_at_ms: now.saturating_add(SESSION_LIFETIME_MS),
         csrf: random_32(),
         workspace: *workspace,
-        // The operator token, the login code and the edge identities are the owner's way in; a
+        // The typed operator token and the one-time login code are the owner's explicit way in; a
         // join passes the role its code carried and a freshly minted principal id.
         role,
         principal,

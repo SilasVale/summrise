@@ -21,12 +21,6 @@ pub struct Config {
     pub bind: IpAddr,
     /// The TCP port to listen on.
     pub port: u16,
-    /// When set, a Cloudflare Access JWT is accepted as the operator: the page skips the token box.
-    pub access: Option<AccessConfig>,
-    /// The reverse proxy allowed to name the operator, as its exact peer address.
-    ///
-    /// `None` means no header is believed, and the operator token stays the only way in.
-    pub trusted_proxy: Option<IpAddr>,
     /// The mesh broker this console asks about a device, as a canonical `http://host:port`.
     ///
     /// `None` means the console has no mesh view at all; the readiness route reports that rather than
@@ -77,22 +71,10 @@ pub struct SubkeyConfig {
     pub min_epoch: u64,
 }
 
-/// The three facts that make an Access JWT trustworthy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccessConfig {
-    /// The team's certificate set (JWKS), pinned in a file.
-    pub jwks: PathBuf,
-    /// The Access application's audience tag.
-    pub audience: String,
-    /// The team's issuer URL.
-    pub issuer: String,
-}
-
 /// What an authenticated operator may do in the `/ops` namespace.
 ///
-/// The policy is the server's, never the request's: the `x-summrise-ops-*` headers are believed only
-/// from a configured [`TRUSTED_PROXY_FLAG`] peer. The redacted read is always available; `view` adds
-/// the unredacted read and `takeover` the takeover action.
+/// The policy is the server's, never the request's: a request header never widens it. The redacted
+/// read is always available; `view` adds the unredacted read and `takeover` the takeover action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpsPolicy {
     /// The unredacted view grant (`ops:view`). Off leaves only the redacted read.

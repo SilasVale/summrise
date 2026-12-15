@@ -436,52 +436,6 @@ fn a_bad_port_is_an_error_not_a_default() {
     assert!(matches!(error, ConfigError::Invalid { option, .. } if option == PORT_FLAG));
 }
 
-#[test]
-fn the_trusted_proxy_is_optional_and_must_name_one_address() {
-    let base = [
-        OPERATOR_TOKEN_FLAG,
-        "op.token",
-        GRANT_KEY_FLAG,
-        "grant.key",
-        DATA_FLAG,
-        "data",
-    ];
-
-    let plain = Config::parse(args(&base)).expect("the three required flags are enough");
-    assert_eq!(
-        plain.trusted_proxy, None,
-        "without the flag no header is believed"
-    );
-
-    let mut trusted = base.to_vec();
-    trusted.extend([TRUSTED_PROXY_FLAG, "100.85.163.159"]);
-    let config = Config::parse(args(&trusted)).expect("one proxy address is accepted");
-    assert_eq!(
-        config.trusted_proxy,
-        Some(IpAddr::V4(Ipv4Addr::new(100, 85, 163, 159))),
-        "the address is what the peer comparison will use"
-    );
-
-    for wildcard in ["0.0.0.0", "::"] {
-        let mut bad = base.to_vec();
-        bad.extend([TRUSTED_PROXY_FLAG, wildcard]);
-        assert!(
-            matches!(
-                Config::parse(args(&bad)),
-                Err(ConfigError::Invalid { option, .. }) if option == TRUSTED_PROXY_FLAG
-            ),
-            "a wildcard would mean believing every peer that can connect"
-        );
-    }
-
-    let mut bad = base.to_vec();
-    bad.extend([TRUSTED_PROXY_FLAG, "not-an-address"]);
-    assert!(matches!(
-        Config::parse(args(&bad)),
-        Err(ConfigError::Invalid { option, .. }) if option == TRUSTED_PROXY_FLAG
-    ));
-}
-
 /// N4: the panel door's argument is a device id, spelled bare or as `panel://<id>`.
 /// The authority is id-shaped only; a bare id keeps its old meaning byte for byte.
 #[test]

@@ -26,8 +26,7 @@ pub(super) async fn ops_capability_gate(
     }
     let (mut parts, body) = request.into_parts();
     let path = parts.uri.path().to_owned();
-    // The peer address is what makes a proxy's claim believable; a request cannot carry it in a
-    // header.
+    // The peer address is what a refusal is attributed to; a request cannot carry it in a header.
     let peer = parts
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
@@ -39,16 +38,11 @@ pub(super) async fn ops_capability_gate(
         .is_some_and(|value| value.starts_with("Bearer ") && value.len() > 7);
     // One authentication read serves both the 401 below and the viewer: the capability set is
     // derived from this principal, never from a header it sent.
-    let operator = app.operator_from(&parts.headers, peer, None);
+    let operator = app.operator_from(&parts.headers, None);
     // The audit's actor is the authenticated principal alone, in the bounded `Operator::label`
-    // vocabulary (`session` / `access:<email>` / `proxy:<login>`). It is computed here, from the
-    // verified identity, so no request header or body can choose it.
+    // vocabulary (`entry` / `session`). It is computed here, from the verified identity, so no
+    // request header or body can choose it.
     let actor = ops::Actor(operator.as_ref().map(Operator::label));
-    // Migration only: the configured trusted proxy is the one peer allowed to assert the legacy
-    // ops headers (it is expected to strip the client's copies). Without the flag they are inert.
-    let trusted_headers = app
-        .trusted_proxy
-        .is_some_and(|trusted| peer == Some(trusted));
     let now_ms = (app.now)();
     // A host push authenticates with the same principal as every other ops route. Its viewer is
     // derived from that verified identity, never from the Bearer's mere presence or a viewer
@@ -77,8 +71,6 @@ pub(super) async fn ops_capability_gate(
             id: operator.label(),
             grants: vec![ops::Viewer::HEARTBEAT.to_owned()],
         }
-    } else if trusted_headers {
-        ops::Viewer::from_headers(&parts.headers)
     } else if let Some(operator) = &operator {
         ops::Viewer::from_principal(operator, &app.ops_policy)
     } else {

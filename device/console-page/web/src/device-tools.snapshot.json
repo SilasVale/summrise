@@ -1,8 +1,8 @@
 {
-  "source": "console /fleet/<device>/tools, device 4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687",
+  "source": "console /fleet/<device>/tools (route retired 2026-12-16), device 4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687",
   "release": "0.3.292",
   "measured_at": "2026-11-12",
-  "note": "Measured from the FLEET, not from the source tree. Refresh with scripts/device-tools-snapshot.sh.",
+  "note": "Measured from the FLEET on 2026-11-12, not from the source tree. FROZEN (S5 P1 / D1 / O21): /fleet/<id>/tools is retired and the refresh script refuses to run; this census stays as the measured 0.3.292 record.",
   "tools": [
     {
       "name": "browser.cast",

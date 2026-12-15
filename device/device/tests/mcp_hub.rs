@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! O23 joint hub-origin proof: the real hub entry, the real control store and a real target node.
 //! Includes the O18 page-door credential bridge proof: a real page-shape credential (`page:<32
 //! hex>` target, `PageApi` binding over the wrapper, subkey-signed assertion) reaches remote and

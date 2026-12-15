@@ -358,62 +358,46 @@ async fn takeover_header_without_the_policy_is_refused() {
     assert_eq!(denied["actor"], json!("session"));
 }
 
-/// The legacy headers are believed only from the peer `--trusted-proxy` names; the same header
-/// from anywhere else changes nothing.
+/// C5c-4: the legacy ops headers are inert. No trusted-proxy configuration exists to believe
+/// them, so a caller asserting a viewer name or capability grants still reads as the verified
+/// session and never widens its grants, from any peer.
 #[tokio::test]
-async fn ops_headers_are_believed_only_from_the_trusted_proxy() {
+async fn ops_headers_never_change_the_viewer_or_its_grants() {
     let mut console = real_console();
-    let trusted: IpAddr = "10.9.8.7".parse().unwrap();
     {
         let inner =
             Arc::get_mut(&mut console.inner).expect("the test owns the only console handle");
         inner.ops.mode = ops::OpsMode::Local;
-        inner.trusted_proxy = Some(trusted);
     }
     let router = console.router();
     let operator = session_bearer(&console).await;
-    let capability = |peer: Option<IpAddr>| {
-        let mut request = Request::builder()
-            .method("POST")
-            .uri("/ops/capability")
-            .header("authorization", operator.clone())
-            .header("x-summrise-ops-viewer", "evil")
-            .header("x-summrise-ops-capability", "ops:takeover ops:view")
-            .body(Body::empty())
-            .unwrap();
-        if let Some(peer) = peer {
-            request
-                .extensions_mut()
-                .insert(ConnectInfo(SocketAddr::from((peer, 4567))));
-        }
-        request
-    };
-    let json_body = |response: Response| async move {
-        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-            .await
-            .unwrap();
-        serde_json::from_slice::<Value>(&bytes).unwrap()
-    };
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/ops/capability")
+        .header("authorization", operator)
+        .header("x-summrise-ops-viewer", "evil")
+        .header("x-summrise-ops-capability", "ops:takeover ops:view")
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4567))));
 
-    let proxied = router
-        .clone()
-        .oneshot(capability(Some(trusted)))
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
-    assert_eq!(proxied.status(), StatusCode::OK);
-    let proxied = json_body(proxied).await;
-    assert_eq!(proxied["viewer"], "evil");
-    assert!(proxied["grants"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("ops:takeover")));
-
-    let direct = router.oneshot(capability(None)).await.unwrap();
-    assert_eq!(direct.status(), StatusCode::OK);
-    let direct = json_body(direct).await;
-    assert_eq!(direct["viewer"], "session");
-    assert!(!direct["grants"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("ops:takeover")));
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body["viewer"], "session",
+        "a header never names the viewer: {body}"
+    );
+    assert!(
+        !body["grants"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ops:takeover")),
+        "a header never grants takeover: {body}"
+    );
 }

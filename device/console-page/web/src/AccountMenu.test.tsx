@@ -3,6 +3,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { AccountMenu } from "./AccountMenu";
 import { Sheet } from "./Sheet";
+import type { Session } from "./api";
 
 function draw() {
   const actions = { onSignOut: vi.fn(), onConnect: vi.fn(), onTokens: vi.fn(), onNotice: vi.fn() };
@@ -70,5 +71,42 @@ describe("AccountMenu dismissal", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(summary.closest("details")).not.toHaveAttribute("open");
     expect(summary).toHaveFocus();
+  });
+});
+
+describe("AccountMenu identity", () => {
+  const open = (session: Session) => {
+    render(
+      <AccountMenu
+        session={session}
+        consoleVersion="0.3.42"
+        onSignOut={vi.fn()}
+        onConnect={vi.fn()}
+        onTokens={vi.fn()}
+        onNotice={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByLabelText("Account menu"));
+  };
+
+  it("names the verified email when there is one", () => {
+    open({ authenticated: true, via: "entry", email: "owner@example.com" });
+    expect(screen.getByText("owner@example.com")).toBeInTheDocument();
+  });
+
+  it("names the hub entry for an entry identity", () => {
+    open({ authenticated: true, via: "entry" });
+    expect(screen.getByText("signed in at the hub entry")).toBeInTheDocument();
+  });
+
+  it("names the device for a local-scope session", () => {
+    open({ authenticated: true, via: "local", scope: "local" });
+    expect(screen.getByText("signed in on this device")).toBeInTheDocument();
+  });
+
+  it("keeps the operator-token wording and never claims an Access identity", () => {
+    open({ authenticated: true, via: "token" });
+    expect(screen.getByText("signed in with the operator token")).toBeInTheDocument();
+    expect(screen.queryByText(/Access/i)).toBeNull();
   });
 });

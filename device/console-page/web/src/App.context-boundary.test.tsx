@@ -7,7 +7,7 @@ import { resetFleetRecord } from "./useFleetRecord";
 import { resetJoinMarks } from "./useJoinMarks";
 import { resetMachineDays } from "./useMachineDay";
 import { resetMachineRows } from "./useMachineRows";
-import { resetLiveToolsCache } from "./useLiveTools";
+import { resetToolCatalogueCache } from "./useToolCatalogue";
 
 // App, TerminalWorkspace, api, callTool and all terminal queues/feeds are real. Only xterm's
 // renderer and the HTTP boundary are supplied: the assertions inspect real outgoing MCP authority.
@@ -77,7 +77,7 @@ beforeEach(() => {
   respond = async (call) => answer(call);
   localStorage.clear(); localStorage.setItem("summrise.selected.device", A.id);
   window.history.replaceState(null, "", "#device/terminal");
-  resetFleetRecord(); resetJoinMarks(); resetMachineDays(); resetMachineRows(); resetLiveToolsCache();
+  resetFleetRecord(); resetJoinMarks(); resetMachineDays(); resetMachineRows(); resetToolCatalogueCache();
   vi.stubGlobal("EventSource", undefined);
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), window.location.origin);
