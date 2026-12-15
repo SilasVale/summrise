@@ -25,7 +25,7 @@ use crate::workspace::MeshTrust;
 
 use super::serve::error::ApiError;
 use super::serve::state::ControlState;
-use super::serve::wire::{audit_device_id, RegisterDevice, RegisterResponse};
+use super::serve::wire::{RegisterDevice, RegisterResponse};
 use super::{hex, serve::routes::ControlRoute};
 
 /// How far a device's registration clock may differ from the hub's: five minutes.
@@ -59,7 +59,6 @@ pub async fn register_device(
     Json(request): Json<RegisterDevice>,
 ) -> Result<Json<RegisterResponse>, ApiError> {
     let now = state.now_ms();
-    let presented_id = audit_device_id(&request.id);
 
     let verifying = match verifying_key(&request.public_key) {
         Some(verifying) => verifying,
@@ -159,7 +158,6 @@ pub async fn register_device(
         .map_err(|_| ApiError::internal())?;
     let mesh = state.workspace().mesh.as_ref().map(MeshTrust::stored);
 
-    let _ = presented_id;
     Ok(Json(RegisterResponse {
         device,
         token: hex::encode(&token),
