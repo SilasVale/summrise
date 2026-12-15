@@ -67,7 +67,7 @@ use bridge::relay_duplex;
 pub use error::RelayTlsError;
 #[cfg(test)]
 use session::AsyncStream;
-pub use session::{RelayTlsRole, RelayTlsSession};
+pub use session::{RelayRecvHalf, RelaySendHalf, RelayTlsRole, RelayTlsSession};
 
 #[cfg(test)]
 mod tests;

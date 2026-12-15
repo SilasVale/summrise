@@ -100,6 +100,22 @@ impl axum::extract::FromRequestParts<AppState> for PeerCaller {
 #[serde(deny_unknown_fields)]
 pub(crate) struct PeerResolve {
     service: String,
+    /// The one device the caller named, in the 64-lowercase-hex peer id space a signed route's
+    /// target lives in. Absent on a service-only ask (the one-holder rule decides, as before);
+    /// present, the door answers for that device alone and never falls back to another holder.
+    /// An ill-shaped value is not its own error: it collapses to the same bare refusal an
+    /// unknown device gets, so this door stays no enumeration oracle.
+    #[serde(default)]
+    device: Option<String>,
+}
+
+/// Whether a named device is a canonical mesh peer id: 64 lowercase hex characters, the same
+/// spelling `http::fleet` checks before treating a path id as a peer id.
+fn is_canonical_peer_id(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 /// `POST /peer/resolve`: one node asks to reach a service another node registered.
@@ -133,11 +149,24 @@ pub(crate) async fn resolve_peer(
     } else if !tool_allows {
         Err(("tool_not_permitted", "tool_not_permitted"))
     } else {
-        match app
-            .channels
-            .resolve_peer(&workspace.id, &service, |device_id| {
-                workspace.admits_service(&caller.workspace, device_id, service.as_str())
-            }) {
+        // A named device is resolved by its own row alone: no holder scan, no ambiguity, no
+        // fallback to another holder. An ill-shaped name never reaches the directory and
+        // answers exactly like an unknown device below.
+        let resolution = match request.device.as_deref() {
+            Some(device) if is_canonical_peer_id(device) => {
+                app.channels
+                    .resolve_peer_device(&workspace.id, device, &service, |device_id| {
+                        workspace.admits_service(&caller.workspace, device_id, service.as_str())
+                    })
+            }
+            Some(_) => D2dResolution::Unknown,
+            None => app
+                .channels
+                .resolve_peer(&workspace.id, &service, |device_id| {
+                    workspace.admits_service(&caller.workspace, device_id, service.as_str())
+                }),
+        };
+        match resolution {
             // A revoked identity is no route at all: same wire answer as an unknown name, its
             // own denial detail, and no device id or RouteGrant leaves this door.
             D2dResolution::Resolved(device_id) if app.revocations().is_revoked(&device_id) => {

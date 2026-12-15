@@ -28,6 +28,12 @@ pub(crate) struct RouteRequest<'a> {
     /// The assertion's signed workspace claim; the router decides whether it admits it.
     #[allow(dead_code)]
     pub workspace: &'a str,
+    /// The device the caller already named: the target rows (`/mcp`, `/mcp/:id`) and the S3
+    /// terminal path give `Some`, a service-only call (`/entry/mcp`) gives `None`. When it is
+    /// `Some`, the answer must be for exactly that device - another holder's route is never an
+    /// answer to this ask. The id is a 64-lowercase-hex peer/node id, the space the signed
+    /// route's target lives in.
+    pub device: Option<&'a str>,
 }
 
 /// Why no route was issued. Closed, fieldless, and no variant carries a device id or a label.
@@ -125,15 +131,21 @@ pub(crate) struct ConsoleRoute {
 #[axum::async_trait]
 impl RouteSource for ConsoleRoute {
     async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal> {
-        // Only what the router needs: the service. The browser's credential and workspace stay at
-        // the entry - the console authenticates this node by its own token, and the entry already
-        // refused a foreign workspace before asking.
+        // Only what the router needs: the service, plus the device when the caller already
+        // named one (its id rides beside the service; with no device named the body is exactly
+        // the service-only ask). The browser's credential and workspace stay at the entry - the
+        // console authenticates this node by its own token, and the entry already refused a
+        // foreign workspace before asking.
+        let mut body = json!({ "service": request.service.as_str() });
+        if let Some(device) = request.device {
+            body["device"] = json!(device);
+        }
         let answer = self
             .client
             .post(format!("{}/peer/resolve", self.origin))
             .bearer_auth(&self.token)
             .header("content-type", "application/json")
-            .body(json!({ "service": request.service.as_str() }).to_string())
+            .body(body.to_string())
             .send()
             .await
             .map_err(|_| RouteRefusal::Unavailable)?;
@@ -208,8 +220,9 @@ pub(crate) fn http_origin(console_url: &str) -> Option<String> {
 /// The router leg when this process cannot ask the console.
 ///
 /// The entry directory decides only the refusal spelling: no known offerer in this
-/// workspace is the closed `Unknown` (the same answer the console router gives an
-/// unresolved name), and a known offerer is `Unavailable` - the entry cannot mint a
+/// workspace - for a named device, no offer from that device itself - is the closed
+/// `Unknown` (the same answer the console router gives an unresolved name), and a known
+/// offerer is `Unavailable` - the entry cannot mint a
 /// signed route (the signing key never travels to it), so a directory fact alone
 /// never dials. A plaintext broker lookup is not a routing fact either.
 pub(crate) struct DirectoryRoute {
@@ -226,10 +239,19 @@ impl RouteSource for DirectoryRoute {
         let answer = self
             .directory
             .query(request.workspace, request.service.clone(), 1);
-        if answer.candidates.is_empty() {
-            Err(RouteRefusal::Unknown)
-        } else {
+        // A named device is known only when the named device itself offers the service: another
+        // device's offer does not count as knowing it (and never becomes its route).
+        let known = match request.device {
+            Some(device) => answer
+                .candidates
+                .iter()
+                .any(|candidate| candidate.node_id == device),
+            None => !answer.candidates.is_empty(),
+        };
+        if known {
             Err(RouteRefusal::Unavailable)
+        } else {
+            Err(RouteRefusal::Unknown)
         }
     }
 }

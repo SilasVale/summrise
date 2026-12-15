@@ -221,6 +221,69 @@ impl RelayTlsSession {
     pub async fn recv_frame(&mut self) -> Result<Frame, RelayTlsError> {
         frame::read(&mut self.stream).await.map_err(Into::into)
     }
+
+    /// Split this session into independent send and receive halves (C5a-S3).
+    ///
+    /// A bidirectional stream (frames ups for `Kind::Stream` callers) needs both
+    /// directions concurrently: the reader loop and the writer cannot share one
+    /// `&mut`. [`tokio::io::split`] shares the one TLS stream behind a poll-time
+    /// lock that is taken per `poll_read`/`poll_write` and released between
+    /// polls, so a pending read never blocks a write (and vice versa) — the lock
+    /// is not held across an `.await` point of either caller.
+    pub fn into_split(self) -> (RelaySendHalf, RelayRecvHalf) {
+        let (read, write) = tokio::io::split(self.stream);
+        (
+            RelaySendHalf {
+                inner: write,
+                peer: self.peer,
+            },
+            RelayRecvHalf {
+                inner: read,
+                peer: self.peer,
+            },
+        )
+    }
+}
+
+/// The write half of a split [`RelayTlsSession`]: one frame at a time, owned jointly
+/// with its [`RelayRecvHalf`] sibling over the same TLS stream.
+pub struct RelaySendHalf {
+    inner: tokio::io::WriteHalf<Box<dyn AsyncStream>>,
+    peer: PublicKey,
+}
+
+impl RelaySendHalf {
+    /// The peer's pinned public key.
+    pub fn peer(&self) -> PublicKey {
+        self.peer
+    }
+
+    /// Send one frame over the TLS stream.
+    pub async fn send_frame(&mut self, frame: &Frame) -> Result<(), RelayTlsError> {
+        crate::frame::write(&mut self.inner, frame)
+            .await
+            .map_err(Into::into)
+    }
+}
+
+/// The read half of a split [`RelayTlsSession`].
+pub struct RelayRecvHalf {
+    inner: tokio::io::ReadHalf<Box<dyn AsyncStream>>,
+    peer: PublicKey,
+}
+
+impl RelayRecvHalf {
+    /// The peer's pinned public key.
+    pub fn peer(&self) -> PublicKey {
+        self.peer
+    }
+
+    /// Read one frame from the TLS stream.
+    pub async fn recv_frame(&mut self) -> Result<Frame, RelayTlsError> {
+        crate::frame::read(&mut self.inner)
+            .await
+            .map_err(Into::into)
+    }
 }
 
 /// Close a connection whose hello failed, with a TLS close-notify the peer can

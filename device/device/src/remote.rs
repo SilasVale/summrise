@@ -30,9 +30,9 @@ pub(crate) use admission::{
 pub(crate) use doors::{admit_principal, Admitted, PeerDoor, PrincipalDoor};
 pub(crate) use helpers::{jsonrpc_error, requested_tool};
 pub(crate) use nonce::NonceLog;
-pub(crate) use pass::{admit_with_principal, Transport};
+pub(crate) use pass::{admit_grant_with_tool, admit_with_principal, Transport};
 pub(crate) use refusal::GrantRefusal;
-pub(crate) use route::{admit_mesh, RouteDoor};
+pub(crate) use route::{admit_mesh, admit_mesh_stream, RouteDoor, StreamAdmitted};
 
 #[cfg(test)]
 pub(crate) mod tests {

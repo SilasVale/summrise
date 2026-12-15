@@ -177,6 +177,7 @@ async fn the_directory_route_answers_unknown_then_unavailable_without_a_router_l
                 credential: &credential,
                 service: &service,
                 workspace: &workspace,
+                device: None,
             })
             .await,
         Err(RouteRefusal::Unknown)
@@ -198,10 +199,172 @@ async fn the_directory_route_answers_unknown_then_unavailable_without_a_router_l
                 credential: &credential,
                 service: &service,
                 workspace: &workspace,
+                device: None,
             })
             .await,
         Err(RouteRefusal::Unavailable)
     );
+}
+
+/// **S2a spelling: a named device the directory does not know is `Unknown`, the known one is
+/// `Unavailable`, and no device is `Unavailable` - the `unknown` code is the one spelling the
+/// S3 terminal stream shares, so both legs refuse a no-holder ask identically.
+#[tokio::test]
+async fn the_directory_route_spells_a_named_device_it_does_not_know_as_unknown() {
+    use summrise_protocol::directory::DirectoryRegistration;
+
+    let store = Arc::new(DirectoryStore::new());
+    let route = DirectoryRoute {
+        directory: store.clone(),
+    };
+    let request_value = call_request(12);
+    let credential = credential_for(&target_peer(), &request_value);
+    let workspace = workspace();
+    let service = ServiceName::parse("state.get").expect("a service name");
+    // Only `target_peer` offers the service; `other` names a device that does not.
+    let registration = DirectoryRegistration::new(
+        &workspace,
+        &target_peer(),
+        service.clone(),
+        &target_peer(),
+        1,
+    )
+    .expect("a registration");
+    assert!(store.insert(registration));
+    let other = "aa".repeat(32);
+
+    fn ask<'a>(
+        credential: &'a summrise_protocol::PrincipalCredential,
+        service: &'a ServiceName,
+        workspace: &'a str,
+        device: Option<&'a str>,
+    ) -> RouteRequest<'a> {
+        RouteRequest {
+            credential,
+            service,
+            workspace,
+            device,
+        }
+    }
+    assert_eq!(
+        route
+            .route(ask(&credential, &service, &workspace, Some(&other)))
+            .await,
+        Err(RouteRefusal::Unknown),
+        "another device's offer does not count as knowing the named one"
+    );
+    assert_eq!(
+        RouteRefusal::Unknown.code(),
+        "unknown",
+        "the shared no-holder spelling (S3's stream leg refuses the same way)"
+    );
+    assert_eq!(
+        route
+            .route(ask(&credential, &service, &workspace, Some(&target_peer())))
+            .await,
+        Err(RouteRefusal::Unavailable),
+        "the named device is known: a service exists that nobody here can sign for"
+    );
+    assert_eq!(
+        route
+            .route(ask(&credential, &service, &workspace, None))
+            .await,
+        Err(RouteRefusal::Unavailable),
+        "a service-only ask keeps its spelling: a known offerer exists"
+    );
+}
+
+/// The router leg a relay test decides: it records the device each ask named.
+struct DeviceRecordingRoute {
+    answer: Result<BelievedRoute, RouteRefusal>,
+    seen: Mutex<Vec<Option<String>>>,
+}
+
+#[axum::async_trait]
+impl RouteSource for DeviceRecordingRoute {
+    async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal> {
+        self.seen
+            .lock()
+            .expect("the route record")
+            .push(request.device.map(str::to_owned));
+        self.answer.clone()
+    }
+}
+
+/// A browser entry over a recording router leg answering one signed route to `target_peer`.
+fn entry_with_device_recording_route() -> (
+    Arc<BrowserEntry>,
+    Arc<DeviceRecordingRoute>,
+    Arc<RecordingCall>,
+    crate::test_support::TempDir,
+) {
+    let dir = crate::test_support::TempDir::new("entry-browser-device");
+    let routes = Arc::new(DeviceRecordingRoute {
+        answer: Ok(BelievedRoute {
+            grant: route_to(&target_peer()),
+            certificate: None,
+        }),
+        seen: Mutex::new(Vec::new()),
+    });
+    let calls = Arc::new(RecordingCall::default());
+    let entry = Arc::new(BrowserEntry {
+        subkey: trust(),
+        pin: Some(pin()),
+        peer_id: entry_peer(),
+        routes: routes.clone(),
+        calls: calls.clone(),
+        data: dir.join("data"),
+        replay: crate::principal::ReplayLog::new(),
+        directory: Arc::new(DirectoryStore::new()),
+    });
+    (entry, routes, calls, dir)
+}
+
+/// **S2a: relay fills the ask's device from the device the caller named.** The target rows
+/// (`/mcp`, `/mcp/:id`) hand `relay` an `expected_device`; the route ask must carry exactly
+/// that fact, so the issuer answers for that device - the post-route comparison in `relay`
+/// stays as defense in depth behind it. The device-addressed call still writes the entry's one
+/// ingress row, never an extra decision row.
+#[tokio::test]
+async fn relay_asks_for_the_device_the_caller_named() {
+    let (entry, routes, calls, dir) = entry_with_device_recording_route();
+    let mcp = call_request(31);
+    let credential = credential_for(&target_peer(), &mcp);
+    let response = relay(&entry, credential, None, mcp, Some(&target_peer())).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        routes.seen.lock().expect("the route record").as_slice(),
+        [Some(target_peer())],
+        "the one ask named exactly the caller's device"
+    );
+    assert_eq!(calls.seen.lock().expect("the call record").len(), 1);
+    let contents = std::fs::read_to_string(dir.join("data").join("events.jsonl"))
+        .expect("the ingress row is written");
+    let lines: Vec<Value> = contents
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one entry ingress row: {lines:?}");
+    assert_eq!(lines[0]["event"], "begin");
+    assert_eq!(lines[0]["tool"], "mesh.dial");
+    assert_eq!(lines[0]["peer"], target_peer());
+}
+
+/// **S2a: a service-only call still asks by service alone.** `/entry/mcp` passes no device,
+/// so the ask's device stays `None` and the console's one-holder rule decides, unchanged.
+#[tokio::test]
+async fn relay_without_a_named_device_asks_by_service_only() {
+    let (entry, routes, calls, _dir) = entry_with_device_recording_route();
+    let mcp = call_request(32);
+    let credential = credential_for(&target_peer(), &mcp);
+    let response = relay(&entry, credential, None, mcp, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        routes.seen.lock().expect("the route record").as_slice(),
+        [None],
+        "no device was named, so the ask names none"
+    );
+    assert_eq!(calls.seen.lock().expect("the call record").len(), 1);
 }
 
 // -------------------------------------------------------------------------------------------

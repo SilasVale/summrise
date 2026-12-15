@@ -66,6 +66,13 @@ pub struct DoorState {
     pub feeds: Arc<StreamRegistry>,
     /// The process-wide viewer cap every feed shares (N3 stream's `ViewerCaps`).
     pub viewer_caps: Arc<super::stream::ViewerCaps>,
+    /// The terminal stream's mesh opener (C5a-S3), when a wiring provides one.
+    ///
+    /// `None` is the transition default: the terminal handler falls back to the
+    /// console `stream_open` byte-for-byte. Production construction waits on S2
+    /// (device-addressed route lookup + dial credential material); until then
+    /// this seam stays unwired in the real door and exercised by fixtures.
+    pub terminal_streams: Option<Arc<dyn super::upstream::TerminalStreamOpener>>,
 }
 
 /// One feed's registry key: the matrix row plus its instance parameters.

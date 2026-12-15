@@ -112,3 +112,153 @@ async fn no_cookie_refused_and_auth_none_stays_501() {
     assert_eq!(body["error"], "entry_not_routed");
     assert_eq!(body["route"], "terminal.stream");
 }
+
+// ---- C5a-S3: the mesh opener seam ----
+
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use summrise_protocol::{EntryCall, EntryStreamFrame, StreamKind, ENTRY_CALL_VERSION};
+
+use crate::entry::upstream::{
+    MeshStreamSource, TerminalStreamOpener, UpstreamError, UpstreamFuture,
+};
+
+/// A scripted mesh opener: records the expected device and the open call it was
+/// handed, then serves the queued stream frames — or refuses outright.
+struct ScriptedMeshOpener {
+    seen: Arc<Mutex<Vec<String>>>,
+    frames: Vec<EntryStreamFrame>,
+    refuse: Option<UpstreamError>,
+}
+
+impl TerminalStreamOpener for ScriptedMeshOpener {
+    fn open_terminal<'a>(
+        &'a self,
+        call: EntryCall,
+        expected_device: &'a str,
+    ) -> UpstreamFuture<'a, Result<MeshStreamSource, UpstreamError>> {
+        let path = call
+            .body
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        self.seen
+            .lock()
+            .expect("the recording lock")
+            .push(format!("{expected_device}|{}|{path}", call.op));
+        let refuse = self.refuse.clone();
+        let frames = self.frames.clone();
+        Box::pin(async move {
+            if let Some(error) = refuse {
+                return Err(error);
+            }
+            let (tx, rx) = tokio::sync::mpsc::channel(frames.len().max(1));
+            for frame in frames {
+                let _ = tx.send(Ok(frame)).await;
+            }
+            Ok(MeshStreamSource::from_receiver(
+                "terminal.stream".to_owned(),
+                rx,
+            ))
+        })
+    }
+}
+
+fn mesh_frame(seq: u64, kind: StreamKind, body: &[u8]) -> EntryStreamFrame {
+    EntryStreamFrame {
+        v: ENTRY_CALL_VERSION,
+        kind,
+        seq,
+        body_b64: Some(crate::mcp::BASE64.encode(body)),
+        code: None,
+    }
+}
+
+/// **WITH A MESH OPENER WIRED, THE HANDLER OPENS OVER THE MESH**: the device the
+/// path names reaches the opener as the expected device, the marker bytes reach
+/// the viewer, and the console control plane is never asked (no `stream_open`
+/// fallback ran).
+#[tokio::test]
+async fn a_wired_mesh_opener_serves_the_terminal_stream() {
+    let mut door = test_support::auth_door();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    door.state.terminal_streams = Some(Arc::new(ScriptedMeshOpener {
+        seen: Arc::clone(&seen),
+        frames: vec![
+            mesh_frame(
+                0,
+                StreamKind::Chunk,
+                b"event: output\ndata: {\"data\":\"marker-handler\",\"cursor\":1}\n\n",
+            ),
+            EntryStreamFrame {
+                v: ENTRY_CALL_VERSION,
+                kind: StreamKind::End,
+                seq: 1,
+                body_b64: None,
+                code: None,
+            },
+        ],
+        refuse: None,
+    }));
+    let cookie = door.live_cookie();
+    let request = Request::builder()
+        .uri("/terminal/dev1/sess1/stream")
+        .header("host", "localhost")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("a request");
+    let answer = door
+        .router()
+        .oneshot(with_peer(request))
+        .await
+        .expect("the router");
+    assert_eq!(answer.status(), StatusCode::OK);
+    let body = to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .expect("the body");
+    let text = String::from_utf8(body.to_vec()).expect("SSE is UTF-8");
+    assert!(
+        text.contains("marker-handler"),
+        "the marker crosses: {text}"
+    );
+    assert_eq!(
+        seen.lock().expect("the recording lock").as_slice(),
+        ["dev1|stream.request|/terminal/dev1/sess1/stream"],
+        "the opener was handed the path's device as expected"
+    );
+    assert_eq!(
+        door.control.seen().len(),
+        0,
+        "the console link was never asked: the mesh opener replaced stream_open"
+    );
+}
+
+/// **A REFUSED MESH OPEN IS THE UPSTREAM REFUSAL, NEVER A SILENT CONSOLE RETRY**:
+/// the handler answers the closed 503 and the console fallback does not run.
+#[tokio::test]
+async fn a_refused_mesh_open_answers_the_upstream_refusal() {
+    let mut door = test_support::auth_door();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    door.state.terminal_streams = Some(Arc::new(ScriptedMeshOpener {
+        seen: Arc::clone(&seen),
+        frames: Vec::new(),
+        refuse: Some(UpstreamError::Unavailable),
+    }));
+    let cookie = door.live_cookie();
+    let (status, _retry, body) = ask_terminal(&door, &cookie, "/terminal/dev1/sess1/stream").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "entry_upstream_unavailable");
+    assert_eq!(body["route"], "terminal.stream");
+    assert_eq!(
+        seen.lock().expect("the recording lock").len(),
+        1,
+        "the mesh opener was asked exactly once"
+    );
+    assert_eq!(
+        door.control.seen().len(),
+        0,
+        "no silent console fallback after a mesh refusal"
+    );
+}

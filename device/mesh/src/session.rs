@@ -148,7 +148,7 @@ mod candidates;
 
 mod channel;
 
-pub use channel::{Channel, DialHandle, ServeHalf};
+pub use channel::{Channel, ChannelRecvHalf, ChannelSendHalf, DialHandle, ServeHalf};
 
 mod connect;
 mod direct;

@@ -192,6 +192,9 @@ pub(crate) async fn serve_entry(
         // The C3_6 streaming state (N5): one process-wide registry and viewer cap, empty at boot.
         feeds: Arc::new(door::StreamRegistry::default()),
         viewer_caps: Arc::new(stream::ViewerCaps::new(stream::MAX_VIEWERS_TOTAL)),
+        // No mesh terminal opener is wired in production yet (S2 pending): the
+        // terminal handler's console fallback is the live path (C5a-S3 seam).
+        terminal_streams: None,
     };
     let router = door::public_router(state);
     door::serve(entry.bind, router).await.map(Some)

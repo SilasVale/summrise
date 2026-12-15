@@ -242,25 +242,221 @@ impl Drop for ConsoleStreamSource {
     }
 }
 
+/// Decode one downstream stream frame into the fanout shape both stream sources
+/// share: chunk bytes, clean end, or failure. An undecodable chunk payload is a
+/// failure, never a silent skip.
+fn stream_frame_chunk(frame: EntryStreamFrame) -> Option<Result<Arc<[u8]>, ()>> {
+    match frame.kind {
+        StreamKind::Chunk => match frame
+            .body_b64
+            .as_deref()
+            .map(|text| crate::mcp::BASE64.decode(text))
+        {
+            Some(Ok(bytes)) => Some(Ok(Arc::from(bytes))),
+            _ => Some(Err(())),
+        },
+        StreamKind::End => None,
+        StreamKind::Error => Some(Err(())),
+    }
+}
+
 impl StreamSource for ConsoleStreamSource {
     async fn next_chunk(&mut self) -> Option<Result<Arc<[u8]>, ()>> {
         match self.rx.recv().await {
-            Some(Ok(frame)) => match frame.kind {
-                StreamKind::Chunk => match frame
-                    .body_b64
-                    .as_deref()
-                    .map(|text| crate::mcp::BASE64.decode(text))
-                {
-                    Some(Ok(bytes)) => Some(Ok(Arc::from(bytes))),
-                    _ => Some(Err(())),
-                },
-                StreamKind::End => None,
-                StreamKind::Error => Some(Err(())),
-            },
+            Some(Ok(frame)) => stream_frame_chunk(frame),
             // A close with no terminal frame is a broken link, never a clean end.
             Some(Err(StreamFail::Closed)) | None => Some(Err(())),
         }
     }
+}
+
+/// The seq discipline of one mesh stream, transplanted from the console link's
+/// `route_stream` registry rule: the first frame is seq 0, each next exactly one
+/// more; a skipped, repeated or backward sequence — or an invalid frame — fails
+/// the stream as an error terminal and is never delivered; frames after a
+/// terminal frame are dropped.
+#[derive(Default)]
+#[cfg_attr(not(test), allow(dead_code))] // the source's reader uses it; the console route does not
+pub(crate) struct MeshSeqGuard {
+    expected: u64,
+    finished: bool,
+}
+
+/// What the reader task does with one arrived stream frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum MeshSeqDecision {
+    /// Deliver it, in order.
+    Deliver,
+    /// Fail the stream (invalid shape or broken seq): deliver the failure.
+    Fail,
+    /// Drop it silently (already finished).
+    Drop,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl MeshSeqGuard {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn decide(&mut self, frame: &EntryStreamFrame) -> MeshSeqDecision {
+        if self.finished {
+            return MeshSeqDecision::Drop;
+        }
+        if frame.validate().is_err() || frame.seq != self.expected {
+            self.finished = true;
+            return MeshSeqDecision::Fail;
+        }
+        self.expected = self.expected.saturating_add(1);
+        if !matches!(frame.kind, StreamKind::Chunk) {
+            self.finished = true;
+        }
+        MeshSeqDecision::Deliver
+    }
+}
+
+/// The entry's mesh [`StreamSource`] (C5a-S3): the receiving half of one
+/// `Kind::Stream` channel to a target, through the same bounded delivery
+/// channel and seq discipline as the console link's source.
+///
+/// A reader task owns the channel's recv half: it validates each
+/// `entry_stream` frame (`validate()` + seq continuity, `route_stream`'s rule)
+/// and `try_send`s it into a [`STREAM_CHANNEL_SLOTS`]-bounded channel — a full
+/// channel deregisters the stream (the reader stops, the source drains what
+/// was queued and then fails, GU-N3-3's transplant). A pre-open refusal
+/// arrives as a `Kind::Res` error frame and reads as the same failure. The
+/// send half is kept alive for the source's life: dropping it would half-close
+/// the channel's entry→target direction and end the stream at the target. The
+/// terminal route writes nothing upstream (frames relay/upstream is retired
+/// with the Ops surface, final-architecture 2026-12-15 §1.3).
+pub(crate) struct MeshStreamSource {
+    #[allow(dead_code)]
+    route: String,
+    rx: tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
+    /// Kept alive only; see the type docs.
+    #[allow(dead_code)]
+    send: Option<summrise_mesh::ChannelSendHalf>,
+    reader: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // entry wiring lands with S2; the terminal seam is tested
+impl MeshStreamSource {
+    /// The source over one opened mesh stream's split channel.
+    pub(crate) fn from_channel(
+        route: String,
+        send: summrise_mesh::ChannelSendHalf,
+        mut recv: summrise_mesh::ChannelRecvHalf,
+    ) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::channel(crate::console_entry::STREAM_CHANNEL_SLOTS);
+        let reader = tokio::spawn(async move {
+            let mut guard = MeshSeqGuard::new();
+            'frames: loop {
+                match recv.recv_frame().await {
+                    Ok(frame) if frame.kind == summrise_mesh::Kind::Stream => {
+                        let parsed = frame
+                            .payload
+                            .get("entry_stream")
+                            .and_then(|value| serde_json::from_value(value.clone()).ok());
+                        match parsed {
+                            Some(entry_frame) => match guard.decide(&entry_frame) {
+                                MeshSeqDecision::Deliver => {
+                                    let terminal = !matches!(entry_frame.kind, StreamKind::Chunk);
+                                    if tx.try_send(Ok(entry_frame)).is_err() {
+                                        break 'frames;
+                                    }
+                                    if terminal {
+                                        break 'frames;
+                                    }
+                                }
+                                MeshSeqDecision::Fail => {
+                                    let _ = tx.try_send(Err(StreamFail::Closed));
+                                    break 'frames;
+                                }
+                                MeshSeqDecision::Drop => {}
+                            },
+                            None => {
+                                let _ = tx.try_send(Err(StreamFail::Closed));
+                                break 'frames;
+                            }
+                        }
+                    }
+                    // A `Res` here is the pre-open refusal (the unary answer's
+                    // shape): no chunk was ever admitted, so it is a failure.
+                    Ok(frame) if frame.kind == summrise_mesh::Kind::Res => {
+                        let _ = tx.try_send(Err(StreamFail::Closed));
+                        break 'frames;
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        let _ = tx.try_send(Err(StreamFail::Closed));
+                        break 'frames;
+                    }
+                }
+            }
+        });
+        Self {
+            route,
+            rx,
+            send: Some(send),
+            reader: Some(reader),
+        }
+    }
+
+    /// [`Self::from_channel`] over a dialed stream: the production seam.
+    pub(crate) fn from_dialed(route: String, dialed: crate::mesh::DialedStream) -> Self {
+        Self::from_channel(route, dialed.send, dialed.recv)
+    }
+
+    /// A source over a bare receiver, for tests of the decode mapping.
+    #[cfg(test)]
+    pub(crate) fn from_receiver(
+        route: String,
+        rx: tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
+    ) -> Self {
+        Self {
+            route,
+            rx,
+            send: None,
+            reader: None,
+        }
+    }
+}
+
+impl Drop for MeshStreamSource {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+        }
+    }
+}
+
+impl StreamSource for MeshStreamSource {
+    async fn next_chunk(&mut self) -> Option<Result<Arc<[u8]>, ()>> {
+        match self.rx.recv().await {
+            Some(Ok(frame)) => stream_frame_chunk(frame),
+            Some(Err(StreamFail::Closed)) | None => Some(Err(())),
+        }
+    }
+}
+
+/// The terminal handler's mesh seam (C5a-S3): open one terminal stream over the
+/// mesh instead of the console link, given the assembled `stream.request` call
+/// and the device the path names.
+///
+/// `None` in the door state is the transition default: the handler falls back to
+/// the console `stream_open`, byte-for-byte the pre-S3 path. Production
+/// construction of an opener waits on S2 (device-addressed route lookup and the
+/// credential material a dial needs); this lane leaves the interface, the dial
+/// leg ([`crate::entry::browser::MeshStreamDial`]) and the source, and hard-wires
+/// nothing.
+pub(crate) trait TerminalStreamOpener: Send + Sync {
+    /// Open the stream the call names, or say why the upstream could not.
+    fn open_terminal<'a>(
+        &'a self,
+        call: EntryCall,
+        expected_device: &'a str,
+    ) -> UpstreamFuture<'a, Result<MeshStreamSource, UpstreamError>>;
 }
 
 #[cfg(test)]
@@ -471,5 +667,79 @@ mod tests {
         );
         drop(tx);
         assert_eq!(source.next_chunk().await, Some(Err(())));
+    }
+
+    // ---- C5a-S3: the mesh stream source's seq discipline and decode mapping ----
+
+    /// The seq guard delivers 0,1,2… in order and drops everything after a
+    /// terminal frame (the console link's `route_stream` rule, transplanted).
+    #[test]
+    fn the_seq_guard_delivers_in_order_and_drops_after_the_terminal_frame() {
+        let mut guard = MeshSeqGuard::new();
+        assert_eq!(guard.decide(&chunk(0, b"a")), MeshSeqDecision::Deliver);
+        assert_eq!(guard.decide(&chunk(1, b"b")), MeshSeqDecision::Deliver);
+        assert_eq!(guard.decide(&end(2)), MeshSeqDecision::Deliver);
+        assert_eq!(guard.decide(&chunk(3, b"late")), MeshSeqDecision::Drop);
+        assert_eq!(guard.decide(&end(4)), MeshSeqDecision::Drop);
+    }
+
+    /// A skipped or repeated seq, or an invalid frame shape, fails the stream
+    /// as its error terminal — never delivered — and everything after is dropped.
+    #[test]
+    fn the_seq_guard_fails_a_skip_a_duplicate_and_an_invalid_frame() {
+        let mut skipped = MeshSeqGuard::new();
+        assert_eq!(skipped.decide(&chunk(0, b"a")), MeshSeqDecision::Deliver);
+        assert_eq!(skipped.decide(&chunk(2, b"c")), MeshSeqDecision::Fail);
+        assert_eq!(skipped.decide(&chunk(3, b"d")), MeshSeqDecision::Drop);
+
+        let mut repeated = MeshSeqGuard::new();
+        assert_eq!(repeated.decide(&chunk(0, b"a")), MeshSeqDecision::Deliver);
+        assert_eq!(repeated.decide(&chunk(0, b"a")), MeshSeqDecision::Fail);
+
+        let mut invalid = MeshSeqGuard::new();
+        let mut bad_version = chunk(0, b"a");
+        bad_version.v = ENTRY_CALL_VERSION + 1;
+        assert_eq!(invalid.decide(&bad_version), MeshSeqDecision::Fail);
+        assert_eq!(invalid.decide(&chunk(1, b"b")), MeshSeqDecision::Drop);
+
+        let mut errored = MeshSeqGuard::new();
+        assert_eq!(errored.decide(&error(0)), MeshSeqDecision::Deliver);
+        assert_eq!(errored.decide(&chunk(1, b"late")), MeshSeqDecision::Drop);
+    }
+
+    /// The mesh source over a bare receiver maps like the console source: chunk
+    /// bytes, clean end only on an `end` frame, failure on error/closed — a
+    /// channel that closes with no terminal frame is a failure, never a
+    /// clean end (the mid-stream disconnect rule).
+    #[tokio::test]
+    async fn the_mesh_source_maps_frames_and_a_bare_close_fails() {
+        let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_SLOTS);
+        let mut source = MeshStreamSource::from_receiver("terminal.stream".to_owned(), rx);
+        tx.send(Ok(chunk(0, b"hi"))).await.expect("queued");
+        assert_eq!(
+            source.next_chunk().await,
+            Some(Ok(Arc::from(b"hi".as_slice())))
+        );
+        tx.send(Ok(end(1))).await.expect("queued");
+        assert_eq!(source.next_chunk().await, None);
+
+        let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_SLOTS);
+        let mut source = MeshStreamSource::from_receiver("terminal.stream".to_owned(), rx);
+        tx.send(Ok(error(0))).await.expect("queued");
+        assert_eq!(source.next_chunk().await, Some(Err(())));
+
+        let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_SLOTS);
+        let mut source = MeshStreamSource::from_receiver("terminal.stream".to_owned(), rx);
+        tx.send(Ok(chunk(0, b"hi"))).await.expect("queued");
+        assert_eq!(
+            source.next_chunk().await,
+            Some(Ok(Arc::from(b"hi".as_slice())))
+        );
+        drop(tx);
+        assert_eq!(
+            source.next_chunk().await,
+            Some(Err(())),
+            "a close with no terminal frame is a failure, not a clean end"
+        );
     }
 }
