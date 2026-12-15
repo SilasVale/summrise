@@ -15,15 +15,19 @@
 //   CONSOLE_GATE_ROOT                   where the profile and artifacts go; default is the roomiest
 //                                       tmpfs (/dev/shm) when it has room, else the system tmpdir
 //   CONSOLE_GATE_HTML_SHA256             optional fingerprint of dist/index.html to pin before launch
+//   CONSOLE_GATE_WAIT_SCALE              default 1: multiply every wait budget (fixed sleeps and
+//                                       Playwright timeouts) on a loaded host; assertions never move
+//   CONSOLE_GATE_BOOT_TIMEOUT_MS         default 30000: the boot `/entry/identity` read's own
+//                                       timeout, which CONSOLE_GATE_WAIT_SCALE then scales
 //   CONSOLE_GATE_AX=1                    r48 AX pilot: +5 ax: legs + $OUT/ax evidence; unset = no CDP session, zero change
 
 import { chromium } from 'playwright';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statfsSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { homedir, tmpdir } from 'node:os';
+import { cpus, freemem, homedir, loadavg, tmpdir, uptime } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +56,20 @@ const DEVICE_TAB_COUNT = CONTRACT_DESTINATIONS.filter((entry) => entry.nav.devic
 // weakening one assertion. Default 1 keeps CI's budgets exactly as written.
 const WAIT_SCALE = Number(process.env.CONSOLE_GATE_WAIT_SCALE ?? '1');
 const waitBudget = (ms) => Math.round(ms * WAIT_SCALE);
+// R1: the boot `/entry/identity` read is the one wait that decides whether the page loaded at all,
+// so it has its own configurable timeout (still scaled by CONSOLE_GATE_WAIT_SCALE).
+const BOOT_IDENTITY_TIMEOUT_MS = (() => {
+  const value = Number(process.env.CONSOLE_GATE_BOOT_TIMEOUT_MS ?? 30_000);
+  return Number.isFinite(value) && value > 0 ? value : 30_000;
+})();
+
+// R8: record the host a run happened on. The load analysis had 17 of 22 failures with UNKNOWN load;
+// these facts go into `inputs.json`/`rendered.json` and the log header so attribution never has to
+// rely on a second-hand table.
+function hostFacts() {
+  return { loadavg: loadavg(), cpus: cpus().length, freeMem: freemem(), uptime: uptime() };
+}
+const formatLoad = (values) => values.map((value) => value.toFixed(2)).join(' ');
 
 // THE PROFILE BELONGS WHERE THE DISK IS NOT THE BOTTLENECK. Chrome writes thousands of small cache
 // files while it starts; on an IO-starved host that is minutes of wall time per launch. So an
@@ -133,6 +151,8 @@ const htmlHash = createHash('sha256').update(indexHtml).digest('hex');
 if (process.env.CONSOLE_GATE_HTML_SHA256 && process.env.CONSOLE_GATE_HTML_SHA256 !== htmlHash) {
   throw new Error(`browser-gate: HTML changed before launch: ${htmlHash}`);
 }
+const startedAt = new Date().toISOString();
+const hostAtStart = hostFacts();
 const inputs = {
   fixture: 'HTTP/MCP echo; no real PTY or native capture',
   html: DIST_INDEX,
@@ -142,8 +162,70 @@ const inputs = {
   playwright: require.resolve('playwright'),
   playwrightVersion: require('playwright/package.json').version,
   executable: EXECUTABLE,
-  pid: process.pid
+  pid: process.pid,
+  startedAt,
+  loadavg: hostAtStart.loadavg,
+  cpus: hostAtStart.cpus,
+  freeMem: hostAtStart.freeMem,
+  uptime: hostAtStart.uptime
 };
+// R8: the end of the run is recorded beside its start, once, on every path (normal, catch, and the
+// uncaught handlers).
+let inputsFinalized = false;
+function finalizeInputs() {
+  if (inputsFinalized) return;
+  inputsFinalized = true;
+  inputs.endedAt = new Date().toISOString();
+  inputs.endLoadavg = loadavg();
+}
+console.log(
+  `browser-gate: start ${inputs.startedAt} — loadavg ${formatLoad(inputs.loadavg)} on ${inputs.cpus} ` +
+    `cpus, ${Math.round(inputs.freeMem / 1048576)} MiB free, uptime ${Math.round(inputs.uptime)} s, ` +
+    `WAIT_SCALE ${WAIT_SCALE}, pid ${inputs.pid}`
+);
+
+// These measurements come from active production-built DOM. They do not inspect CSS source or
+// silently count an empty/failed page as coverage. Every caller first waits for its own ready content.
+const rendered = [];
+// R1: a failure summary is written into rendered.json when the catch (or an uncaught handler) wins,
+// so the evidence says WHY the run stopped instead of only that it did. `artifactsWritten` keeps a
+// late rejection during teardown from overwriting a complete rendered.json. The handlers are
+// installed before the browser launches so even a launch timeout leaves rendered.json behind (the
+// old uncaught path wrote none).
+let failureSummary = null;
+let artifactsWritten = false;
+function writeUncaughtFailure(source, error) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (artifactsWritten) {
+    console.error(`browser-gate: UNCAUGHT (${source}) after artifacts were written — ${message}`);
+    process.exit(1);
+  }
+  failureSummary ??= {
+    source,
+    message,
+    stack: error instanceof Error ? (error.stack ?? null) : null,
+    at: new Date().toISOString()
+  };
+  console.error(`browser-gate: UNCAUGHT (${source}) — ${message}`);
+  try {
+    finalizeInputs();
+    mkdirSync(OUT, { recursive: true });
+    writeFileSync(
+      path.join(OUT, 'rendered.json'),
+      JSON.stringify(
+        { inputs, passed: false, checks: rendered, failure: { ...failureSummary, uncaught: true, source } },
+        null,
+        2
+      ) + '\n'
+    );
+    writeFileSync(path.join(OUT, 'inputs.json'), JSON.stringify(inputs, null, 2) + '\n');
+  } catch (writeError) {
+    console.error(`browser-gate: could not write rendered.json after ${source}: ${writeError.message}`);
+  }
+  process.exit(1);
+}
+process.on('uncaughtException', (error) => writeUncaughtFailure('uncaughtException', error));
+process.on('unhandledRejection', (reason) => writeUncaughtFailure('unhandledRejection', reason));
 
 // **THE CLOCK IS PINNED TO NOON, BECAUSE THE FIXTURE IS REASONED ABOUT IN LOCAL DAYS.** Found by running
 // this gate at 00:09: the 75 historic lines sit ONE SECOND INTO the local day, and the `Last hour` leg
@@ -524,6 +606,8 @@ const state = {
   signedIn: false,
   /** Whether the page is expected to draw a refused sign-in: its 401 is under test, not a fault. */
   refuseSignIn: false,
+  /** R4: whether the browser has logged that deliberate 401's resource error yet (waited for, not slept for). */
+  refusedSignInLogged: false,
   opened: false,
   writes: '',
   echoed: false,
@@ -1319,6 +1403,11 @@ console.log(`browser-gate: page at ${base} (echo MCP, not a shell)`);
 // the touch-target rules and the census are written for. A desktop narrowed to 390 is not a phone.
 const context = await chromium.launchPersistentContext(path.join(OUT, 'profile'), { executablePath: EXECUTABLE, headless: true, hasTouch: true, colorScheme: 'light', forcedColors: 'none', reducedMotion: 'no-preference', viewport: { width: 1280, height: 900 }, ignoreDefaultArgs: ['--disable-dev-shm-usage'], timeout: 600_000 }).catch((error) => { server.close(); throw error; });
 const page = context.pages()[0];
+// R3/R5: waits written without an explicit `timeout`, and every navigation, rely on Playwright's
+// 30 s defaults. Routing the defaults through the same budget makes WAIT_SCALE cover them too;
+// at WAIT_SCALE=1 these are exactly Playwright's own 30 000 ms defaults (CI unchanged).
+page.setDefaultTimeout(waitBudget(30_000));
+page.setDefaultNavigationTimeout(waitBudget(30_000));
 // r48 AX pilot: lazy client; no CDP session exists unless CONSOLE_GATE_AX=1 and a leg snapshots.
 const ax = AX_ENABLED ? createAxClient(page, OUT, EXECUTABLE) : null;
 // **AND THE BROWSER AGREES WITH THE FIXTURE.** `NOW` is pinned; the page's clock is pinned to the SAME
@@ -1338,7 +1427,11 @@ page.on('console', (message) => {
   if (state.offlineToolsFails && message.text().includes('503')) return;
   // And for the deliberately refused sign-in: the browser logs `/auth`'s 401 as a resource error,
   // while the panel's alert is what that leg measures.
-  if (state.refuseSignIn && message.text().includes('401')) return;
+  if (state.refuseSignIn && message.text().includes('401')) {
+    // R4: the sign-in leg waits for this flag instead of sleeping 300 ms for the line to arrive.
+    state.refusedSignInLogged = true;
+    return;
+  }
   // The last two legs answer `/fleet` and `/enroll` with 500 on purpose: the failure state is
   // what they measure, not a page fault.
   if ((state.failFleet || state.failEnroll) && message.text().includes('500')) return;
@@ -1391,6 +1484,53 @@ function step(name) {
 }
 
 /**
+ * R4: poll a Node-side condition until it holds, on a budget that scales with the host like every
+ * other wait. Returns true when it held and false when the budget ran out; the assertion that
+ * follows still decides whether the state is right, so waiting never turns a failure into a pass.
+ */
+async function waitForCondition(check, { timeout = 10_000, interval = 50 } = {}) {
+  const deadline = Date.now() + waitBudget(timeout);
+  for (;;) {
+    try {
+      if (await check()) return true;
+    } catch {
+      /* a read during a re-render is retried until the budget runs out */
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await page.waitForTimeout(Math.min(interval, remaining));
+  }
+}
+
+/**
+ * R4: wait for the finite animations/transitions inside `root` (the whole document when omitted) to
+ * finish, so a geometry read or a screenshot sees the settled layout instead of a frame of the
+ * sheet's 180 ms entrance. Infinite decorative animations (the live-dot pulse) are ignored. The
+ * budget scales with the host; if it runs out the caller's assertion still owns the verdict.
+ */
+async function waitForAnimationsSettled({ root = null, timeout = 5_000 } = {}) {
+  try {
+    await page.waitForFunction(
+      (selector) => {
+        const scope = selector ? document.querySelector(selector) : document;
+        if (!scope) return true;
+        return !document.getAnimations().some((animation) => {
+          if (animation.playState !== 'running') return false;
+          const timing = animation.effect?.getTiming?.();
+          if (timing && timing.iterations === Infinity) return false;
+          const target = animation.effect?.target;
+          return !target || scope === document || scope.contains(target);
+        });
+      },
+      root,
+      { timeout: waitBudget(timeout) }
+    );
+  } catch {
+    /* the caller's assertion still owns the verdict */
+  }
+}
+
+/**
  * Make the page look at the fleet again after this script changed the fixture, and wait until it
  * actually did: the fleet read is event-driven (a channel boundary, or the tab coming back), with
  * one minute-long fallback, so a leg that needs the new answer without a reload asks for it the
@@ -1399,19 +1539,12 @@ function step(name) {
 const rereadFleet = async () => {
   const before = countOf('/fleet');
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (countOf('/fleet') > before) {
-      await page.waitForTimeout(150);
-      return;
-    }
-    await page.waitForTimeout(50);
+  if (!(await waitForCondition(() => countOf('/fleet') > before, { timeout: 10_000 }))) {
+    throw new Error('the page did not reread /fleet after the focus event');
   }
-  throw new Error('the page did not reread /fleet after the focus event');
+  await page.waitForTimeout(waitBudget(150));
 };
 
-// These measurements come from active production-built DOM. They do not inspect CSS source or
-// silently count an empty/failed page as coverage. Every caller first waits for its own ready content.
-const rendered = [];
 // A3 keeps four global destinations and a separate selected-machine workspace.
 async function clickWorkspace(label) {
   const nav = page.getByRole('navigation', { name: 'Destinations', exact: true });
@@ -1552,7 +1685,7 @@ async function assertTouchTargets(rootSelector, label, opts = {}) {
 }
 async function renderedAcceptance(label, surface, density, { overlay = false, selector = null, forcedColors = false, cssZoom = 1, expectedMachine = DEVICE.name, requiredText = null } = {}) {
   await page.mouse.move(0, 0);
-  await page.waitForTimeout(200); // Finish the existing interaction/sheet transition before reading its paint.
+  await page.waitForTimeout(waitBudget(200)); // Finish the existing interaction/sheet transition before reading its paint.
   const focusRoot = selector || (overlay ? '[role="dialog"]' : 'main#main, .login-wrap');
   const first = page.locator(focusRoot).last().locator('button:enabled:visible, input:not([disabled]):not([type="checkbox"]):visible, summary:visible').first();
   // CSS zoom can move an already-active native control below the fold. Establish keyboard mode
@@ -2716,12 +2849,74 @@ try {
   // 303 to `/#entry/identity`) reaches the browser as 200 HTML, becomes `entry_identity_invalid`,
   // and `main.tsx` replaces the whole App with the identity warning — so the assertion below
   // names the actual break instead of leaving a bare "heading never appeared" timeout.
-  const entryIdentityRead = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === '/entry/identity',
-    { timeout: waitBudget(30_000) }
+  //
+  // R1: this was the gate's most fragile wait (7 of 16 timeouts, 4 of them uncaught crashes with no
+  // rendered.json). Every `/entry/identity` response is recorded as it happens (when, what status);
+  // each wait's rejection handler is attached the moment it is created, so a navigation that outlives
+  // the timeout can never become an unhandled rejection; and a timed-out first load is retried once
+  // with a fresh `page.reload()` before the gate fails with what actually happened.
+  const entryIdentityResponses = [];
+  page.on('response', (response) => {
+    try {
+      if (new URL(response.url()).pathname === '/entry/identity') {
+        entryIdentityResponses.push({ at: new Date().toISOString(), ms: Date.now(), status: response.status() });
+      }
+    } catch {
+      /* a malformed URL is not an entry identity read */
+    }
+  });
+  const seenEntryIdentityResponses = () =>
+    entryIdentityResponses.length === 0
+      ? 'none'
+      : entryIdentityResponses.map((entry) => `${entry.at} → HTTP ${entry.status}`).join('; ');
+  const bootEntryIdentity = async (navigate) => {
+    // Attach the rejection handler at creation: if the navigation outlives the wait, the rejected
+    // promise is consumed here and cannot surface as an uncaught unhandledRejection.
+    const read = page
+      .waitForResponse((response) => new URL(response.url()).pathname === '/entry/identity', {
+        timeout: waitBudget(BOOT_IDENTITY_TIMEOUT_MS)
+      })
+      .then(
+        (response) => ({ response }),
+        (error) => ({ error })
+      );
+    try {
+      await navigate();
+    } catch (error) {
+      return { error: `navigation failed: ${error?.message ?? error}` };
+    }
+    const outcome = await read;
+    return outcome.response
+      ? outcome
+      : { error: `/entry/identity wait failed: ${outcome.error?.message ?? outcome.error}` };
+  };
+  let entryIdentityAnswer;
+  const firstBoot = await bootEntryIdentity(() =>
+    page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: waitBudget(30_000) })
   );
-  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
-  const entryIdentityAnswer = await entryIdentityRead;
+  if (firstBoot.response) {
+    entryIdentityAnswer = firstBoot.response;
+  } else {
+    console.log(
+      `browser-gate: the first boot did not answer /entry/identity (${firstBoot.error}); reloading once ` +
+        `[responses seen: ${seenEntryIdentityResponses()}]`
+    );
+    const retryBoot = await bootEntryIdentity(() =>
+      page.reload({ waitUntil: 'domcontentloaded', timeout: waitBudget(30_000) })
+    );
+    if (!retryBoot.response) {
+      throw new Error(
+        `the console page never answered /entry/identity within ${waitBudget(BOOT_IDENTITY_TIMEOUT_MS)} ms: ` +
+          `first attempt (${firstBoot.error}); retry after page.reload() (${retryBoot.error}); ` +
+          `/entry/identity responses seen: ${seenEntryIdentityResponses()}`
+      );
+    }
+    entryIdentityAnswer = retryBoot.response;
+    console.log(
+      `browser-gate: the reload answered /entry/identity ${entryIdentityAnswer.status()} ` +
+        `[responses seen: ${seenEntryIdentityResponses()}]`
+    );
+  }
   const entryIdentityUrl = new URL(entryIdentityAnswer.url());
   if (entryIdentityAnswer.status() !== 404) {
     throw new Error(
@@ -2757,6 +2952,7 @@ try {
   // The real token is typed right after.
   await page.getByLabel('Operator token').fill('wrong-token');
   state.refuseSignIn = true;
+  state.refusedSignInLogged = false;
   await page.getByRole('button', { name: 'Sign in' }).click();
   const signInAlert = page.getByRole('alert');
   await signInAlert.waitFor({ timeout: waitBudget(10_000) });
@@ -2769,7 +2965,9 @@ try {
     throw new Error(`the refusal's cause was ${JSON.stringify(signInCause)}`);
   }
   // The browser's own resource-error line for the 401 arrives with the response, a beat later.
-  await page.waitForTimeout(300);
+  // R4: wait for that line (the console listener above sets the flag) instead of sleeping 300 ms.
+  // A line that never comes still continues, exactly as the sleep did.
+  await waitForCondition(() => state.refusedSignInLogged, { timeout: 5_000 });
   state.refuseSignIn = false;
   step('a refused sign-in is an alert, its sentence capitalized, its cause in the title');
   // r48 AX1/AX2 (flag-gated): alert node by role+name; Tab focus order via focused prop.
@@ -2859,9 +3057,11 @@ try {
   // THE INSTALLER IS AN ACCOUNT FACT, NOT A LIVE NUMBER: one read per visit, never a poll. The
   // counter can also catch Home's own mount read just before this navigation, so the assertion is
   // "the count stops moving", not an exact delta.
-  await page.waitForTimeout(800);
+  // Both waits are observation windows (the claim is that nothing more happens), so they scale with
+  // the host: a loaded machine gets a longer settle and a longer quiet window, not a shorter one.
+  await page.waitForTimeout(waitBudget(800));
   const installerReads = state.installerRequests;
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(waitBudget(1200));
   if (state.installerRequests !== installerReads) {
     throw new Error(`the installer read polled: ${installerReads} -> ${state.installerRequests}`);
   }
@@ -3011,7 +3211,9 @@ try {
     .locator('[data-testid="first-run"] a[href="/installer/download"]')
     .waitFor({ timeout: waitBudget(10_000) })
     .catch(() => {});
-  await page.waitForTimeout(600);
+  // R4: the door is drawn; wait for its entrance/layout transitions to settle instead of sleeping
+  // 600 ms before reading the card's geometry.
+  await waitForAnimationsSettled();
   const firstRun = await page.evaluate(() => {
     const card = document.querySelector('[data-testid="first-run"]');
     const strip = document.querySelector('.installer.installer-strip');
@@ -3062,7 +3264,15 @@ try {
   );
   state.emptyFleet = false;
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(2200);
+  // R4: the reloaded Overview draws a work card per machine once /fleet answers. Wait for that
+  // card (the fleet the picker below reads), not for a stopwatch; a fleet that never loads still
+  // fails the picker's row assertion below with its own sentence.
+  await page
+    .locator('.machine-work-grid .machine-work-card')
+    .first()
+    .waitFor({ state: 'visible', timeout: waitBudget(10_000) })
+    .catch(() => {});
+  await waitForAnimationsSettled();
 
   step(
     `a failed installer read says so and offers the retry: "${failedInstaller.text.slice(0, 80)}"`
@@ -3156,10 +3366,10 @@ try {
   // a `min-height: 0` used to suppress the chip floor and leave a ~19px target (under WCAG 2.5.8).
   // It is measured at 390, where the touch medium is in force, then the desktop view is restored.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   await assertTouchTargets('.picker', 'Phone machine picker', { strict: ['.picker-service'] });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
 
@@ -3220,7 +3430,7 @@ try {
   // `last_outage` is from an earlier absence. The row must read the open close at the desktop width,
   // and the attention sentence must state the same age.
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(waitBudget(200));
   await clickWorkspace('Machines');
   await page.getByRole('heading', { name: 'Machines', level: 1, exact: true }).waitFor({ timeout: waitBudget(10_000) });
   const offlineRow1440 = page.locator('tr.fleet-row', {
@@ -3560,7 +3770,7 @@ try {
   step('Machines search/status/no-match/clear preserve the real four-machine inventory');
   await clickWorkspace('Overview');
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(waitBudget(200));
 
   // **THE ATTENTION DOOR OPENS THE MACHINE (audit-43 F1).** The measured `Open machine` selected
   // the machine and left #home, so the one action the block exists for did nothing where the
@@ -3869,7 +4079,7 @@ try {
   // controls, and exactly one `.primary`. The elements are the page's own regions and its real
   // controls, so a card that grows a second button or an aside that comes back is a failure here.
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(waitBudget(200));
   const budget = await page.evaluate(() => {
     const vh = innerHeight, vw = innerWidth;
     const rect = (el) => el.getBoundingClientRect();
@@ -3900,7 +4110,7 @@ try {
   if (budget.primary !== 1) throw new Error(`Home's first screen draws ${budget.primary} primary actions: ${JSON.stringify(budget.primaryNames)}`);
   step(`Home's first screen at 1280x800: ${budget.blocks.length} blocks (${budget.blocks.join(', ')}), ${budget.interactions} interactions, ${budget.primary} primary ("${budget.primaryNames.join(' / ')}")`);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(waitBudget(150));
 
   const homeScale = await scalePass('Home at 1440');
   step(
@@ -3955,7 +4165,7 @@ try {
   const allMachines = page.getByRole('button', { name: 'All machines', exact: true });
   if ((await allMachines.count()) > 0) {
     await allMachines.first().click();
-    await page.waitForTimeout(1600);
+    await page.waitForTimeout(waitBudget(1600));
   }
   // **TWO COUNTS, TWO INTERVALS, COMPARED AS NUMBERS (the forty-fifth list).** The day's line and the
   // window's count each carry `data-interval-from` / `data-interval-to`. This leg reads them and
@@ -4110,7 +4320,7 @@ try {
   // The phone draws the same families: the container queries change the SHAPE of a row, never the
   // scale a value is drawn from.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(waitBudget(500));
   // **THE PHONE'S PAGE IS THE CONTRACT'S TOO (the forty-second list).** Two overrides drew it at
   // 16 px padding and 16 px gap (`var(--sp-4)`), and a third drew `18px 16px 32px` — a THIRD phone
   // padding, after the frame's 24. The narrower surface cannot hold a larger rhythm than the wider
@@ -4149,7 +4359,7 @@ try {
       `${homeScale390.spacingCount} spacing values`
   );
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(waitBudget(500));
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
 
@@ -4270,7 +4480,7 @@ try {
   // interactions are the ones a finger could reach without scrolling.
   const terminalFirstScreen = async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(waitBudget(300));
     const measured = await page.evaluate(() => {
       const root = document.querySelector('.terminal-workspace');
       if (!root) return null;
@@ -4309,7 +4519,7 @@ try {
       return { blocks, interactions, primary, duplicateTitle };
     });
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(waitBudget(200));
     return measured;
   };
   const firstScreen = await terminalFirstScreen();
@@ -4454,7 +4664,7 @@ try {
   if (terminalRailBranches.size !== 2) throw new Error('The terminal rail did not exercise both container layout branches');
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(waitBudget(500));
   const stage390 = await page.locator('.terminal-screens').boundingBox();
   const rail390 = await rail.boundingBox();
   if (!stage390 || !rail390 || rail390.y < stage390.y + stage390.height - 1) {
@@ -4499,7 +4709,7 @@ try {
       const stage = document.querySelector('.terminal-stage');
       if (stage) stage.scrollTop = stage.scrollHeight;
     });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(waitBudget(300));
     // A3's phone workspace has two real scroll owners. The stage scroll reaches its last row;
     // a native wheel over the layout's edge then brings that row through the outer viewport.
     const layout390 = await page.locator('.terminal-layout').boundingBox();
@@ -4582,7 +4792,7 @@ try {
     }, footerState390);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(waitBudget(200));
 
   await page.screenshot({ path: path.join(OUT, '03-terminal-marker.png') });
 
@@ -4658,7 +4868,7 @@ try {
   });
   // The dialog's entrance and the tab strip's segment wash are transitions, and the screenshot is
   // the evidence: let them settle rather than photographing half a highlight.
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(waitBudget(250));
   await page.screenshot({ path: path.join(OUT, 'round11-terminal-new-ssh.png') });
   await page.keyboard.press('Escape');
   await page
@@ -4696,7 +4906,7 @@ try {
   });
   // The tab strip's segment wash and the Screen view's segment are transitions; settle before the
   // evidence is taken so neither is photographed mid-highlight.
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(waitBudget(250));
   await page.screenshot({ path: path.join(OUT, 'round11-browser-open.png') });
   step(
     'a browser deep link selected Screen → Browser and prefilled https://example.test/a, ' +
@@ -5212,7 +5422,7 @@ try {
   // The phone keeps the record: no sideways scroll, the age still on the second line, the verb at
   // the same scale token (14 px).
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   const activity390 = await page.evaluate(() => {
     const recordViewport = document.querySelector('main#main')?.getBoundingClientRect() ?? null;
     const firstRow = document.querySelector('.timeline-row')?.getBoundingClientRect() ?? null;
@@ -5278,7 +5488,7 @@ try {
     throw new Error('Activity at 390 hid the age from the second line');
   }
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   step(
     `Activity at 390 has no sideways scroll (${activity390.viewport}/${activity390.scrollWidth}), ` +
       `keeps the 14px verb and the age, draws ${activity390.machineChips} live machine chips and no ` +
@@ -5293,7 +5503,7 @@ try {
   // leg types a no-match search and refuses a count that carries the read's span while the list is
   // narrowed, or that fails to say which set it counted.
   await page.locator('.timeline-search input').fill('zzzz-no-such-call');
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(waitBudget(600));
   const narrowedNumbers = await page.evaluate(() => {
     const count = document.querySelector('#timeline-clients-window')?.textContent ?? '';
     const empty = [...document.querySelectorAll('main p, main span')]
@@ -5318,7 +5528,7 @@ try {
       `"${narrowedNumbers.empty}", with the day still "${narrowedNumbers.head}"`
   );
   await page.locator('.timeline-search input').fill('');
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(waitBudget(600));
 
   step(
     `the header counted ${TODAY_CLIENT} client calls, Activity kept all ${allActivityRows} rows ` +
@@ -5439,7 +5649,7 @@ try {
   // audit measured (679 px), with a 57 px row. This is measured before the phone resize so a rule
   // that leaked upward cannot pass.
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   const runs1440 = await page.evaluate(() => {
     const head = document.querySelector('.runs-history thead');
     const row = document.querySelector('.runs-row');
@@ -5528,7 +5738,7 @@ try {
   // wrapping, then exit, duration, started and the output sizes as labelled lines, with the header
   // gone and no sideways scroll — while the row's one control stays its command button.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(waitBudget(400));
   const runs390 = await page.evaluate(() => {
     const scroller = document.querySelector('.runs-history');
     const head = document.querySelector('.runs-history thead');
@@ -5688,7 +5898,7 @@ try {
   // The screenshot is the evidence; scroll the cards into the frame (the measured record above is
   // open and taller than the phone).
   await page.locator('.runs-history').scrollIntoViewIfNeeded();
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(waitBudget(200));
   await page.screenshot({ path: path.join(OUT, '04b-runs-390.png') });
   step(
     `at 390 the Runs history is ${runs390.rows.length} cards: commands ` +
@@ -5824,7 +6034,7 @@ try {
   };
   const expandRecord = async (where) => {
     await page.getByRole('button', { name: 'Show full command' }).click();
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(waitBudget(150));
     const expanded = await recordMetrics(LONG_RUN.started_at_ms);
     if (expanded.command?.text !== LONG_LINE) {
       throw new Error(
@@ -5843,7 +6053,7 @@ try {
       throw new Error(`${where}: the full command is not after the facts in the DOM`);
     }
     await page.getByRole('button', { name: 'Hide full command' }).click();
-    await page.waitForTimeout(100);
+    await page.waitForTimeout(waitBudget(100));
   };
 
   const longOpener = page
@@ -5853,7 +6063,7 @@ try {
   await longOpener.click();
   await page.getByRole('button', { name: 'Show full command' }).waitFor({ timeout: waitBudget(10_000) });
   await page.evaluate(() => document.querySelector('.runs-detail')?.scrollIntoView({ block: 'start' }));
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   const record390 = await recordMetrics(LONG_RUN.started_at_ms);
   checkRecord('390', record390);
   await page.screenshot({ path: path.join(OUT, '04c-runs-record-390.png') });
@@ -5862,7 +6072,7 @@ try {
   // seconds apart. Refresh re-reads the history and re-renders the record (so the age is read
   // again); the `<time>`'s text, dateTime and title must be exactly what they were.
   await page.getByRole('button', { name: 'Refresh history' }).click();
-  await page.waitForTimeout(1_200);
+  await page.waitForTimeout(waitBudget(1_200));
   const record390Again = await recordMetrics(LONG_RUN.started_at_ms);
   if (JSON.stringify(record390Again.started) !== JSON.stringify(record390.started)) {
     throw new Error(
@@ -5879,9 +6089,9 @@ try {
   await expandRecord('390');
 
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(waitBudget(400));
   await page.evaluate(() => document.querySelector('.runs-detail')?.scrollIntoView({ block: 'start' }));
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(waitBudget(250));
   const record1440 = await recordMetrics(LONG_RUN.started_at_ms);
   checkRecord('1440', record1440);
   await page.screenshot({ path: path.join(OUT, '04d-runs-record-1440.png') });
@@ -5898,7 +6108,7 @@ try {
   );
 
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
 
   // RECOVERY CASE (Task 9, Runs leg). The uncertain runs.exec answer from the Overview leg is not
   // re-run here: the operator presses "Check status" once, and the bounded read answers `unknown`.
@@ -6023,7 +6233,7 @@ try {
   // still cut SHORTER than their text and fails if the one-line shape returns.
   const catalogueClamp = async (width) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(waitBudget(400));
     return page.evaluate(() => {
       const folded = [...document.querySelectorAll('.tool-description')];
       const cutToOne = folded.filter(
@@ -6047,7 +6257,7 @@ try {
     );
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   // The gate's own catalogue has eight short descriptions, so this leg proves the SHAPE (nothing is
   // cut to one line) rather than the count; the count is measured on the operator's 46-tool page in
   // the live check, where the long sentences actually live.
@@ -6136,10 +6346,10 @@ try {
   // The row menu is the process table's most repeated control, so the census reads it at the phone
   // width as well: a `⋯` that is 40x40 there is not a target, however tidy the desktop is.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   await assertTouchTargets('.system-table', 'Phone process table', { strict: ['.row-menu > summary'] });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
 
   const machinePageText = await page.locator('.system-page').innerText();
   // THE OLD SENTENCE, NOT ANY "BUILD". `build 0.3.42 · online` was the repeated status; the repair
@@ -6332,7 +6542,7 @@ try {
   // label/value row per fact; at 390 the rows wrap rather than pushing the page sideways. These are
   // the two pictures the F3 brief asks for.
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   const card1440 = await page.evaluate(() => {
     const card = document.querySelector('.system-update');
     const first = card?.querySelector('dl > div');
@@ -6355,7 +6565,7 @@ try {
   console.log(`browser-gate: update card at 1440: ${JSON.stringify(card1440)}`);
   await page.screenshot({ path: path.join(OUT, 'machine-1440.png') });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   const machine390 = await page.evaluate(() => ({
     viewport: document.documentElement.clientWidth,
     scrollWidth: document.documentElement.scrollWidth,
@@ -6434,7 +6644,15 @@ try {
     .waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   await page.locator('.device-layout .device-nav').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   await page.locator('.system-update').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
-  await page.waitForTimeout(400);
+  // R4: wait for the route's own state — the Machine tab selected — and for any finite animation
+  // to settle, instead of sleeping 400 ms before measuring the strip. A wrong tab still fails the
+  // assertion below with exactly what it read.
+  await page
+    .locator('.device-layout .device-nav [aria-current="page"]')
+    .filter({ hasText: 'Machine' })
+    .waitFor({ state: 'visible', timeout: waitBudget(10_000) })
+    .catch(() => {});
+  await waitForAnimationsSettled();
   const stripLoaded = await stripFacts();
   await page.locator('.device-connect button').click();
   const connectPhone = page.getByRole('dialog', { name: 'Connect a client' });
@@ -6442,7 +6660,9 @@ try {
   // The sheet opens on the credential half (the first-connect task); the endpoint layout this
   // block measures is the Endpoint tab's, so open it explicitly.
   await connectPhone.getByRole('tab', { name: 'Endpoint', exact: true }).click();
-  await page.waitForTimeout(300);
+  // R4: the sheet's 180 ms entrance is an animation; wait for it to finish before measuring the
+  // sheet's geometry instead of sleeping 300 ms.
+  await waitForAnimationsSettled({ root: '.sheet' });
   const sheetFacts = await page.evaluate(() => {
     const box = (element) => {
       const rect = element?.getBoundingClientRect();
@@ -6480,7 +6700,8 @@ try {
   });
   await page.keyboard.press('Escape');
   await connectPhone.waitFor({ state: 'hidden', timeout: waitBudget(5_000) });
-  await page.waitForTimeout(200);
+  // R4: let any finite transition from closing the sheet settle instead of sleeping 200 ms.
+  await waitForAnimationsSettled();
 
   const phoneProblems = [];
   for (const [where, facts] of [
@@ -6625,7 +6846,7 @@ try {
   );
   await page.screenshot({ path: path.join(OUT, 'machine-390.png') });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(waitBudget(200));
   step(
     `the update card keeps its ${machine390.rows} labelled rows at 390 with no sideways scroll ` +
       `(${machine390.viewport}/${machine390.scrollWidth})`
@@ -6790,7 +7011,7 @@ try {
   });
   await page.locator('.files-filter input').waitFor({ timeout: waitBudget(10_000) });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   const files390 = await page.evaluate(() => {
     const tools = document.querySelector('.files-tools');
     const filter = document.querySelector('.files-filter');
@@ -6837,7 +7058,7 @@ try {
   // head's right edge) is still the desktop door, named for the sheet it opens. The phone leg below
   // measures the same button at 390, where the old rule removed it.
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   const deviceConnect1440 = await page.evaluate(() => {
     const host = document.querySelector('.device-connect');
     const button = host?.querySelector('button');
@@ -6873,7 +7094,7 @@ try {
       `Connect button (right ${deviceConnect1440.right} px) named "Connect a client"`
   );
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
 
   // THE SHEET MINTS; ACCESS OWNS THE REGISTRY. The Connect sheet has no token list to check;
   // `GET /tokens` is the Access destination's, so the list leg runs there after the sheet's.
@@ -6996,7 +7217,7 @@ try {
 
   // ITEM 5, MEASURED AT 1280. The token row is measured against its own scroller: the old sixth
   // column put Revoke past the sheet's right edge when the registry lived in a 600 px sheet.
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(waitBudget(400));
   const scroller1280 = await access.locator('.token-table-scroll').boundingBox();
   // **ONE LINE, NOT 156 PX (the twenty-sixth list, item 3).** Measured before this change on the
   // operator's page: seven rows of 156-164 px each repeating `39 tools · destructive allowed ·
@@ -7024,9 +7245,9 @@ try {
   // The phone half measures the Device shell, so go back to the machine destination first.
   await page.evaluate(() => { location.hash = '#device/machine'; });
   await page.locator('main[data-ui-surface="machine"]').waitFor({ timeout: waitBudget(10_000) });
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(waitBudget(250));
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(waitBudget(400));
   // **THE PHONE KEEPS THE BUILD.** The topbar used to hide its whole meta span below 640 px, so an
   // offline Device page at 390 named its version nowhere (the 14R's `v0.3.275` existed only on
   // Home). The version has its own element now; the status word is what the phone drops.
@@ -7115,7 +7336,8 @@ try {
       `the 390 Connect sheet opened ${JSON.stringify(endpoint390)}, not this machine's endpoint`
     );
   }
-  await page.waitForTimeout(250);
+  // R4: the sheet's entrance is an animation; let it settle before the evidence screenshot.
+  await waitForAnimationsSettled({ root: '.sheet' });
   await page.screenshot({ path: path.join(OUT, '06e-device-connect-sheet-390.png') });
   await page.locator('.sheet-close').first().click();
   await connect390.waitFor({ state: 'hidden', timeout: waitBudget(5_000) });
@@ -7256,7 +7478,7 @@ try {
   // file is so a person can see what those numbers describe without rebuilding the fixture. The
   // fleet sits below the attention block at 390, so the picture starts at the table itself.
   await page.locator('table.fleet-table').scrollIntoViewIfNeeded();
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(waitBudget(150));
   await page.screenshot({ path: path.join(OUT, '07c-fleet-390.png') });
   // **THE PHONE SHOWS MACHINES, NOT PROBLEMS.** Four machines and five problems are four rows at
   // 390; one door each, so the same machine's action is not offered twice (audit-40 F6).
@@ -7366,7 +7588,7 @@ try {
   // row was 414 px tall. Below 640 px the card is one column: the name takes the whole card, the
   // scope sentence wraps under it, then the tools, the action row and the dates. The 1440 card is
   // untouched (the rule is a viewport query), and the name must be whole at both widths.
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(waitBudget(200));
   const tokenCard390 = await access390.evaluate((access) => {
     const scroller = access.querySelector('.token-table-scroll');
     const box = (element) => {
@@ -7477,8 +7699,8 @@ try {
       `${tokenCard390.rows.map((card) => `${card.nameBox?.width}px`).join(', ')} wide on one line, ` +
       `scope under each, actions kept, no sideways scroll`
   );
-  // The sheet's entrance is 180 ms; the screenshot is the evidence, so let it settle.
-  await page.waitForTimeout(250);
+  // The sheet's entrance is 180 ms; the screenshot is the evidence, so wait for it to settle.
+  await waitForAnimationsSettled({ root: '.sheet' });
   await page.screenshot({ path: path.join(OUT, '06b-fleet-tokens-390.png') });
   // The three cards are the measured evidence: the name whole, the scope sentence under it.
   await page.locator('.token-table').screenshot({
@@ -7671,7 +7893,7 @@ try {
   const disclosure390 = firstAuditRow.locator('button.audit-disclosure');
   if ((await disclosure390.getAttribute('aria-expanded')) === 'true') {
     await disclosure390.click();
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(waitBudget(150));
   }
   await disclosure390.click();
   const recordInspectorId390 = await disclosure390.getAttribute('aria-controls');
@@ -7879,7 +8101,12 @@ try {
   }
   await page.screenshot({ path: path.join(OUT, '07f-export-refusal-390.png') });
   await page.getByRole('button', { name: 'Clear' }).first().click();
-  await page.waitForTimeout(800);
+  // R4: wait for the refusal alert the Clear answers to leave the DOM; the assertion below still
+  // decides whether the refusal ended with its range, exactly as the 800 ms sleep did.
+  await waitForCondition(
+    () => page.evaluate(() => document.querySelectorAll('.alert-inline[role="alert"]').length === 0),
+    { timeout: 10_000 }
+  );
   if ((await page.locator('.alert-inline[role="alert"]').count()) !== 0) {
     throw new Error('the refusal alert survived the range it answered for');
   }
@@ -7904,7 +8131,7 @@ try {
   // leg counts the ones that are not. It runs with a coarse pointer, because that is when the rule
   // is meant to apply — a desktop narrowed to 390 px is not a phone.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(waitBudget(400));
   const phoneTouch = await page.evaluate(() => {
     const targets = [
       ...document.querySelectorAll('main button, main a[href], main summary, main input')
@@ -7959,7 +8186,7 @@ try {
   // `null` for a point outside the viewport, which read as "the tap missed" on a page whose table
   // simply started below the fold (the legend row), so the card is scrolled into view first.
   await page.locator('.fleet-table tbody tr').first().scrollIntoViewIfNeeded();
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(waitBudget(400));
   const measureFleetCard = (row) => {
     const card = row.getBoundingClientRect();
     const door = row.querySelector('button.fleet-open');
@@ -8058,7 +8285,7 @@ try {
   // words as its second row: five rows, four choices. The summary names the machine in force, so a
   // row is a machine you could switch TO.
   await page.locator('.machine-menu').click();
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(waitBudget(400));
   const machineMenu = await page.evaluate(() => {
     const menu = document.querySelector('.machine-menu');
     const summary = menu.querySelector('summary');
@@ -8088,7 +8315,7 @@ try {
   // The topbar's machine menu is a touch surface too; its rows are reported, not pinned.
   await assertTouchTargets('.machine-pop', 'Phone machine menu');
   await page.keyboard.press('Escape');
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(waitBudget(200));
 
   // **THE OFFLINE TOKEN FORM DOES NOT CLAIM THE CONSOLE'S COUNT.** `/fleet/<id>/tools` is 503 for
   // this machine, so the count comes from `/tools`. The form must name that catalogue, cover the
@@ -8163,7 +8390,7 @@ try {
   await page.getByRole('heading', { name: 'Activity', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   // The machine chips are part of the wide record header; the phone keeps a narrower row.
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(waitBudget(300));
   // The Activity page opens on the fleet's window; the machine's chip is the scope that reads its
   // own 1000-line window, which is where the measured 974 rows are drawn. The view may have been
   // left on the Table by an earlier leg, so the timeline is chosen first.
@@ -8212,7 +8439,7 @@ try {
   await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: waitBudget(10_000) });
   const tokenRow390 = page.locator('.access-page .token-table tbody tr').first();
   await tokenRow390.waitFor({ timeout: waitBudget(10_000) });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(waitBudget(400));
   const page390 = await page.locator('.access-page').boundingBox();
   const revoke390 = await tokenRow390.getByRole('button', { name: 'Revoke' }).boundingBox();
   if (!page390 || !revoke390) throw new Error('the phone Access page or its Revoke has no box');
@@ -9447,13 +9674,16 @@ try {
   const allMachinesForRealtime = page.getByRole('button', { name: 'All machines', exact: true });
   if ((await allMachinesForRealtime.count()) > 0) {
     await allMachinesForRealtime.first().click();
-    await page.waitForTimeout(1_500);
+    await page.waitForTimeout(waitBudget(1_500));
   }
   const watched = ['/fleet', '/audit', '/audit/day', '/audit/source', '/tokens'];
   const before = Object.fromEntries(watched.map((path) => [path, countOf(path)]));
   // A reload would replace the document (and silently make every count below meaningless), so the
   // document's own time origin is read before and after the wait. `navigation` timing entries are
   // not used: this browser context reports none.
+  // R4 residual, deliberately NOT scaled: this is an 11 s observation window proving the stream-owned
+  // page does not poll, not a wait for readiness. Scaling it would only lengthen the proof; the step
+  // sentence below still states 11 s, and the assertion is unchanged at every WAIT_SCALE.
   const timeOrigin = await page.evaluate(() => performance.timeOrigin);
   await page.waitForTimeout(11_000);
   const after = Object.fromEntries(watched.map((path) => [path, countOf(path)]));
@@ -9481,7 +9711,7 @@ try {
   });
   await page.getByText(marker).first().waitFor({ timeout: waitBudget(10_000) });
   // The day is the one companion read a pushed line owes; it is debounced, not immediate.
-  await page.waitForTimeout(1_500);
+  await page.waitForTimeout(waitBudget(1_500));
   if (countOf('/audit') !== auditBefore) {
     throw new Error(`a pushed line reread the window (${auditBefore}→${countOf('/audit')})`);
   }
@@ -9527,6 +9757,12 @@ try {
   console.log(`browser-gate: screenshots in ${OUT}`);
   process.exitCode = 0;
 } catch (error) {
+  failureSummary = {
+    source: 'gate',
+    message: error?.message ?? String(error),
+    stack: error?.stack ?? null,
+    at: new Date().toISOString()
+  };
   console.error('browser-gate: FAIL —', error.message);
   try {
     await page.screenshot({ path: path.join(OUT, 'failure.png') });
@@ -9537,7 +9773,23 @@ try {
 } finally {
   try {
     if (ax) { try { await ax.flushSummary(); } catch {} try { await ax.close(); } catch {} }
-    await writeFile(path.join(OUT, 'rendered.json'), JSON.stringify({ inputs, passed: process.exitCode === 0, checks: rendered }, null, 2) + '\n');
+    // R8: close the inputs once and log the end beside the start header.
+    finalizeInputs();
+    const passed = process.exitCode === 0;
+    console.log(
+      `browser-gate: end ${inputs.endedAt} — loadavg ${formatLoad(inputs.endLoadavg)}, ` +
+        `${Math.round(freemem() / 1048576)} MiB free, ${passed ? 'PASS' : 'FAIL'} (exit ${passed ? 0 : 1}), ` +
+        `WAIT_SCALE ${WAIT_SCALE}`
+    );
+    const artifact = {
+      inputs,
+      passed,
+      checks: rendered,
+      ...(failureSummary ? { failure: failureSummary } : {})
+    };
+    await writeFile(path.join(OUT, 'rendered.json'), JSON.stringify(artifact, null, 2) + '\n');
+    await writeFile(path.join(OUT, 'inputs.json'), JSON.stringify(inputs, null, 2) + '\n');
+    artifactsWritten = true;
   } finally {
     try { await context.close(); } finally {
       server.closeAllConnections();
