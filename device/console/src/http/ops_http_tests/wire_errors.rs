@@ -217,12 +217,11 @@ async fn ops_refusal_bodies_share_one_wire_contract() {
     );
 }
 
-/// The doors outside `/ops/*` keep their refusals on the wire too: the MCP transport names
-/// its door and asks for a bearer, and the page's own doors keep their shapes (the legacy
-/// stream is the bare JSON 401; a sign-in link the store does not accept is the page's
-/// plain-text sentence, because it is a browser navigation).
+/// The doors outside `/ops/*` keep their refusals on the wire too: the MCP transport names its
+/// door and asks for a bearer, and the console's former page-shaped paths are closed 404s the ops
+/// gate leaves untouched (C5c-3: the entry serves the page and owns `/events` and `/next`).
 #[tokio::test]
-async fn mcp_and_page_door_refusals_keep_their_wire_shape() {
+async fn mcp_and_closed_page_paths_keep_their_wire_shape() {
     let console = real_console();
     let router = console.router();
     let answer = |response: Response| async move {
@@ -301,7 +300,8 @@ async fn mcp_and_page_door_refusals_keep_their_wire_shape() {
         json!({ "error": "not_acceptable" })
     );
 
-    // The page door's legacy stream is the bare JSON 401.
+    // The console serves no page stream any more: `/events` is a closed 404 with no body, not a
+    // JSON refusal from the ops gate.
     let (status, _, text) = answer(
         router
             .clone()
@@ -315,48 +315,26 @@ async fn mcp_and_page_door_refusals_keep_their_wire_shape() {
             .unwrap(),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        serde_json::from_str::<Value>(&text).unwrap(),
-        json!({ "error": "unauthorized" })
-    );
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(text.is_empty(), "{text}");
 
-    // A sign-in link the store does not accept is the page's own sentence, not JSON.
-    let (status, _, text) = answer(
-        router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/next?code=not-a-code")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
+    // `/next` is the entry's login-code route now: the console answers the closed 404 for both a
+    // plain and a cross-site fetch of the old link, and spends no code either way.
+    for request in [
+        Request::builder()
+            .uri("/next?code=not-a-code")
+            .body(Body::empty())
             .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(text, "That sign-in link was not accepted.");
-
-    // A cross-site fetch of that link is refused before the code is spent, as JSON.
-    let (status, _, text) = answer(
-        router
-            .oneshot(
-                Request::builder()
-                    .uri("/next?code=not-a-code")
-                    .header("sec-fetch-site", "cross-site")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
+        Request::builder()
+            .uri("/next?code=not-a-code")
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::empty())
             .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(
-        serde_json::from_str::<Value>(&text).unwrap(),
-        json!({ "error": "csrf_origin_refused" })
-    );
+    ] {
+        let (status, _, text) = answer(router.clone().oneshot(request).await.unwrap()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(text.is_empty(), "{text}");
+    }
 }
 
 /// The page's own JSON APIs keep one refusal shape too: the operator gate's 401, the named

@@ -21,16 +21,16 @@ function run(command, argv, env, name) {
   });
 }
 const targetDir = "/home/zss/build/helper-fixture-r27";
-await run("/home/zss/.cargo/bin/cargo", ["xwin", "rustc", "--manifest-path", "device/Cargo.toml", "-p", "summrise-shell", "--example", "helper-lifecycle", "--target", "x86_64-pc-windows-msvc", "--", "--cfg", "test"], { PATH: `/home/zss/.cargo/bin:${process.env.PATH}`, CARGO_TARGET_DIR: targetDir, RUSTFLAGS: "-C target-feature=+crt-static" }, "helper-fixture-xwin");
+await run("/home/zss/.cargo/bin/cargo", ["xwin", "rustc", "--manifest-path", "device/Cargo.toml", "-p", "summrise-helper", "--example", "helper-lifecycle", "--target", "x86_64-pc-windows-msvc", "--", "--cfg", "test"], { PATH: `/home/zss/.cargo/bin:${process.env.PATH}`, CARGO_TARGET_DIR: targetDir, RUSTFLAGS: "-C target-feature=+crt-static" }, "helper-fixture-xwin");
 const artifact = join(targetDir, "x86_64-pc-windows-msvc/debug/examples/helper-lifecycle.exe");
 await copyFile(artifact, join(out, "helper-lifecycle.exe"));
 
-// The NSIS harness is owned by the installer task: its source and the shared
+// The NSIS harness lives with the helper fixture: its source and the shared
 // device/installer/runtime-stop.nsh arrive together. Stage the compiled harness
 // when both exist; otherwise stage the harness source and record why the
 // compiled form is unavailable, so this task's gate stays honest and usable
 // before the installer task lands.
-const nsiSource = "device/shell/tests/fixtures/runtime-stop-fixture.nsi";
+const nsiSource = "device/helper/tests/fixtures/runtime-stop-fixture.nsi";
 const sharedStop = "device/installer/runtime-stop.nsh";
 const nsiHere = await exists(join(repo, nsiSource));
 const stopHere = await exists(join(repo, sharedStop));
@@ -41,7 +41,7 @@ const nsisStatus = {
     ? "compiled against the shared installer/runtime-stop.nsh"
     : nsiHere
       ? "shared device/installer/runtime-stop.nsh absent (installer task owns it); harness source staged only"
-      : "device/shell/tests/fixtures/runtime-stop-fixture.nsi absent (installer task owns it)",
+      : "device/helper/tests/fixtures/runtime-stop-fixture.nsi absent (installer task owns it)",
 };
 if (nsisStatus.compiled) {
   const nsis = "/home/zss/tools/nsis/usr/bin/makensis";
@@ -50,7 +50,7 @@ if (nsisStatus.compiled) {
   await copyFile(join(repo, nsiSource), join(out, "runtime-stop-fixture.nsi"));
 }
 await writeFile(join(out, "nsis-harness.json"), JSON.stringify(nsisStatus, null, 2) + "\n");
-await copyFile(join(repo, "device/shell/tests/fixtures/run-helper-fixture.ps1"), join(out, "run-helper-fixture.ps1"));
+await copyFile(join(repo, "device/helper/tests/fixtures/run-helper-fixture.ps1"), join(out, "run-helper-fixture.ps1"));
 
 const staged = ["helper-lifecycle.exe", "run-helper-fixture.ps1", "nsis-harness.json"];
 if (nsisStatus.compiled) staged.push("runtime-stop-fixture.exe");

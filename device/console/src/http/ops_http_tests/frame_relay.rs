@@ -80,8 +80,8 @@ async fn real_router_resumes_only_the_requested_device() {
         .unwrap();
     assert_eq!(stub.status(), StatusCode::NOT_IMPLEMENTED);
 
-    // The legacy SSE route keeps its own gate: 401 from the operator gate, never a capability
-    // refusal from the ops-only layer.
+    // `/events` is the entry's stream now: the console answers a closed empty 404, and the ops
+    // gate never turns it into a capability refusal.
     let legacy = router
         .oneshot(
             Request::builder()
@@ -91,11 +91,14 @@ async fn real_router_resumes_only_the_requested_device() {
         )
         .await
         .unwrap();
-    assert_eq!(legacy.status(), StatusCode::UNAUTHORIZED);
-    let legacy = body(legacy).await;
-    assert!(legacy
-        .get("error")
-        .is_none_or(|e| e.as_str() != Some("capability_refused")));
+    assert_eq!(legacy.status(), StatusCode::NOT_FOUND);
+    let legacy = axum::body::to_bytes(legacy.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(
+        legacy.is_empty(),
+        "a closed 404 carries no capability refusal: {legacy:?}"
+    );
 }
 
 /// `/ops/replay` through the real router sits behind the same ops gate as query/events:

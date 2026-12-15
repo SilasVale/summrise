@@ -1,5 +1,5 @@
 /// A GUI-subsystem process has no console, so a failure that would otherwise be an `eprintln!` goes
-/// to a file beside the browser profile: the tray is either there or it is not, and this says which.
+/// to a file beside the browser profile: the helper is either there or it is not, and this says which.
 pub fn note(line: &str) {
     let Some(base) = std::env::var_os("LOCALAPPDATA") else {
         return;
@@ -9,8 +9,8 @@ pub fn note(line: &str) {
     append_note(&directory.join("shell.log"), line);
 }
 
-/// The shell can run for months, and its log is the support artifact. Keep one previous file at
-/// [`MAX_LOG_BYTES`] so a chatty tray cannot fill a disk; the old file is removed for the rename
+/// The helper can run for months, and its log is the support artifact. Keep one previous file at
+/// [`MAX_LOG_BYTES`] so a chatty helper cannot fill a disk; the old file is removed for the rename
 /// because Windows refuses to replace it in one call.
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
@@ -40,7 +40,7 @@ mod tests {
     #[test]
     fn a_log_is_rotated_before_it_can_fill_the_profile() {
         let directory =
-            std::env::temp_dir().join(format!("summrise-shell-log-{}", std::process::id()));
+            std::env::temp_dir().join(format!("summrise-helper-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("the temp directory is writable");
         let path = directory.join("shell.log");

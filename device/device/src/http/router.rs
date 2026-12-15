@@ -205,9 +205,26 @@ pub(super) fn router_with_browser(
     // runs before every handler; the per-handler loopback checks remain defense in depth. No
     // panel token and no principal sign-in exist on the local entry: the loopback listener and
     // the local-workspace trust boundary are the proof.
+    //
+    // S3b: `/events` on the local entry is the same engine as the hub entry, self-only. Its
+    // viewer cap is this listener's own 16 tabs (the hub entry's cap covers its own listener;
+    // a browser tab reaches one or the other).
+    let events_caps = Arc::new(crate::entry::stream::ViewerCaps::new(
+        crate::entry::stream::MAX_VIEWERS_TOTAL,
+    ));
     let browser_routes = Router::new()
         // This boot's journal window (local scope: this device's rows only).
         .route("/journal/read", get(journal_read_api))
+        // The live activity journal, self scope (S3b): SSE in the page's preserved wire.
+        .route(
+            "/events",
+            get(
+                move |state: axum::extract::State<AppState>, request: axum::extract::Request| {
+                    let caps = Arc::clone(&events_caps);
+                    async move { events_local::events_local_stream(state, request, caps).await }
+                },
+            ),
+        )
         // The page's manual update check: a same-origin form POST; it writes a request file the
         // scheduler consumes and does not contact the mirror itself.
         .route("/api/panel/update", post(panel_update))

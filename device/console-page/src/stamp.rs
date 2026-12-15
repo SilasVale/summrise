@@ -2,10 +2,10 @@
 
 use std::sync::OnceLock;
 
-/// The React console page, embedded as one self-contained file.
+/// The React page, embedded as one self-contained file.
 ///
-/// `/` and `/app` both serve it. The build is committed and gated, so a stale page cannot compile
-/// and ship.
+/// The device entry serves it at `/` and `/app`. The build is committed and gated, so a stale page
+/// cannot compile and ship.
 const REACT_PAGE: &str = include_str!("../web/dist/index.html");
 
 /// **THE PAGE KNOWS WHICH BUILD IT IS (the hundred-and-ninety-ninth list).** A tab left open across a deploy kept calling the routes of
@@ -16,7 +16,7 @@ pub(super) fn stamped_page() -> &'static str {
     static STAMPED: OnceLock<String> = OnceLock::new();
     STAMPED.get_or_init(|| {
         let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
-        // A console built without a version (a test binary) serves the page with an empty
+        // A device built without a version (a test binary) serves the page with an empty
         // `<meta>`: a placeholder there is not a claim.
         stamp_page(REACT_PAGE, version)
     })
@@ -26,7 +26,7 @@ pub(super) fn stamped_page() -> &'static str {
 ///
 /// The page's JS also compares the meta content with the placeholder literal to tell "no claim"
 /// from a real value. A replace over the whole document rewrites that guard as well, so the value
-/// the console delivers looks unclaimed. Only the `content` attribute of the matching `<meta>` is
+/// the entry delivers looks unclaimed. Only the `content` attribute of the matching `<meta>` is
 /// a claim; every other occurrence of the placeholder stays as it is.
 pub(super) fn stamp_page(page: &str, version: &str) -> String {
     stamp_meta(page, "console-version", "__CONSOLE_VERSION__", version)
@@ -162,7 +162,7 @@ fn stamp_tag(tag: &str, name: &str, placeholder: &str, value: &str) -> String {
 /// The build this process serves; set once, when the page is constructed.
 pub(super) static PAGE_VERSION: OnceLock<String> = OnceLock::new();
 
-/// Stamp the page with the build the console is serving.
+/// Stamp the page with the build the device entry is serving.
 ///
 /// Called at load: the page's copy of the version is fixed before the first request, and a later
 /// call is a no-op rather than a second claim.
@@ -197,7 +197,7 @@ mod tests {
         );
     }
 
-    /// The same proof against the committed page the console actually serves, not a fixture.
+    /// The same proof against the committed page the entry actually serves, not a fixture.
     #[test]
     fn the_embedded_page_stamps_its_meta_and_keeps_its_guards() {
         let stamped = stamp_page(REACT_PAGE, "2.0.50");

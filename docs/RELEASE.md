@@ -6,23 +6,129 @@ Three version streams ship from this repository and none of them is deployed by 
 |---|---|---|
 | **device runtime** | `summrise-launch` + `summrise-device`, the Windows service | the installer, or the device's own update check against the mirror |
 | **console** | `summrise-console`, the operator's surface | built here, fetched by the host and swapped by `scripts/stage-console-deploy.bash` (see `docs/console-deploy.md`) |
-| **console page** | React 19, built into one HTML file and embedded in the console binary | inside the console binary — no separate deploy, no Node at runtime |
+| **console page** | React 19, built into one HTML file and embedded in the signed runtime binaries (device local page + console hub page; console until C5e) | inside the device/console binaries — no separate deploy, no Node at runtime |
 
 They share a version number because they are released together, but a *device* release does not redeploy a
 *console*, and a console deploy does not touch a device.
 
 Three library crates ship inside those binaries rather than as artifacts of their own: `summrise-bus` (the
 journal and its sequence), `summrise-plugin-host` (the supervised plugin host) and `summrise-console-page` (the
-page role). The workspace's unit-test and clippy jobs name every crate, and the installer builds the five exes
-— `summrise-launch`, `summrise-device`, `summrise-console`, `summrise-shell`, `summrise-helper` — with an
-existence check before `makensis` runs. From P1 it also builds and packages the Electron desktop payload
-(`SummriseDesktop.exe` + `resources\app.asar`), which is the Run/shortcut target; `summrise-shell.exe`
-remains only the P1 `--panel` fallback. `verify-release.sh` is the tool that keeps those facts straight
-(see "Proving it landed").
+page role). The workspace's unit-test and clippy jobs name every crate, and the installer builds the four exes
+— `summrise-launch`, `summrise-device`, `summrise-console`, `summrise-helper` — with an existence check before
+`makensis` runs. It also builds and packages the Electron desktop payload (`SummriseDesktop.exe` +
+`resources\app.asar`, owned by `device/desktop-electron`), which is the Run/shortcut target and the only
+desktop shell; no Rust tray binary ships (P2 retired the old role; the installer and uninstaller still delete
+a stale `summrise-shell.exe` from an older release). `verify-release.sh` and `scripts/verify-release.py` keep
+those facts straight (see "Proving it landed"). The P2 interim release asset set is **4 roles / 14 assets**
+(`launch`, `device`, `console`, `setup` plus the six fixed documents); the console role remains until C5e.
 
 > **2026-12-12 前瞻注记（L3047）**：下一版 release 记录的 known limits 若沿用 2.0.46 节句式，须写明：`runs_exit` 的 `:863` refusal-marker flake 已在 main 修复（`05442aba`），不再适用 rerun-once 条款；`finalize_check_cli` 的 stdin EPIPE flake 已修复（`4f155a4b`）。以当版 release notes 的 known limits 为准。（2.0.46 节原文为发布时记录，不回写。）
 
-## P1 — the Electron desktop surface (branch `feat/electron-p1`; canary pending)
+## P2 — the Electron-only desktop surface (branch `feat/electron-p2`; canary pending)
+
+> **Status: implemented and locally gated; real Windows acceptance and the P2 canary are pending.**
+> This section is the P2 handoff record, not a published-release record. The branch is
+> `feat/electron-p2` rebased onto `main` `73defa9f` (P1 landed plus M5 P6). Evidence:
+> `/mnt/build/lanes24/electron-p2-exec.md`; logs `/mnt/build/lanes24/electron-p2-logs/`. Draft
+> release notes: [P2 canary release notes draft](release-notes-p2-electron.md). The P1 section
+> below remains the P1 handoff record; this section supersedes its fallback, shell-payload and
+> asset notes.
+
+**One desktop shell, one helper owner.**
+
+- `device/shell` is gone. The helper family moved to `device/helper` (`summrise-helper.exe`,
+  Electron-only: it finds `root\desktop\SummriseDesktop.exe` before registering, then takes the
+  `Local\SummriseShell` lease so a stale old tray is excluded). The launcher `--start-shell` starts
+  only `desktop\SummriseDesktop.exe`; it starts no helper.
+- `SummriseShellStart` opens the surface once after install and is deleted on every path; the
+  durable `HKLM\Software\Microsoft\Windows\CurrentVersion\Run\SummriseShell` value and both
+  common shortcuts target `<install>\desktop\SummriseDesktop.exe` with **zero arguments**; the
+  old `SummriseDesktop` task/Run value is removed at install (a failed delete aborts as a refusal
+  to install a second owner); `SummriseAgent` stays a manual legacy task. Uninstall stops
+  `SummriseDesktop.exe` and `summrise-helper.exe`, removes `desktop\`, the flat binaries (including
+  a stale `summrise-shell.exe`), the Run values and the installer tasks, and keeps the data
+  directory on a silent uninstall.
+- Install and uninstall both defensively delete a stale flat `summrise-shell.exe`; no release
+  ships one.
+
+**Installer, WebView2 and smoke.**
+
+- `summrise.nsi` no longer copies, registers or guards a Rust shell. WebView2 is informational
+  only (no bundled bootstrapper, no requirement; the host ships Chromium). The installer's smoke
+  is Electron-only: `SummriseDesktop.exe --check-window` (session 0 refuses by name with exit 2; an
+  interactive session builds the local-entry window and logs `window and view built`).
+- `--self-check` items include `install-root`, `app-payload`, `executable`, `hub-origin`,
+  `local-entry`, `entry-target`, the hub tripwire items (required only when a hub origin is
+  configured), `helper-payload` and `session`. `shell-payload` is gone; `--fallback` is ignored
+  (the Electron host never spawns a Rust shell; it focuses the main window or applies
+  `--browser`/`--harness`).
+- The tray has no fallback row; the data-folder row is **Open desktop data folder**
+  (`%LOCALAPPDATA%\Summrise`, which holds `desktop-window.json` and the helper's note log
+  `shell.log`). The Electron host writes no `shell.log` of its own; diagnostics are
+  `SummriseDesktop.exe --self-check` on stdout plus the tray's **Copy shell diagnostics** and
+  **About Summrise** rows (no credentials). `--check-window` remains local-entry only.
+
+**Release roles and assets (interim P2 set).**
+
+- The shell role retired: `scripts/stage-release-bundle.py`, `scripts/finalize-release.py`,
+  `scripts/verify-release.py` (`DEFAULT_EXPECTED_COUNT=14`), the Rust release-bundle
+  model/consts/stage CLI/asset names, the finalize-check and release-bundle fixtures, and the role
+  contract cover **`launch`, `device`, `console`, `setup`** (14 assets; the six fixed documents are
+  unchanged). `builtin-2042` still expects its historical 16-asset set.
+- The **console role/assets remain** in the P2 interim set (Lead ruling: keep the pre-M4/M4 state;
+  console removal is not part of P2). C5e removes the console role and assets; see the handoff
+  below. `scripts/deploy/*` and nginx retain their shell forbidden/legacy rollback allowlists
+  (final-deploy lane).
+- Policy crates `device/summrise-shell-policy` and `device/summrise-url-policy` remain workspace
+  members. The Electron tree ships the committed wasm/glue built from these crates and its Node
+  pin tests check the loaded surface; the Rust tests are the exercised record of the decisions.
+  There is no in-tree build/freshness gate (D10 accepted): a policy Rust change must rebuild the
+  wasm and commit it with the updated pins (recover the old build script from `3502c9a4` if
+  needed).
+- Version injection is unchanged: electron-builder `extraMetadata` injects `$VERSION` into the
+  packaged asar `package.json`, and `pe-face.mjs` writes PE `FileVersion`/`ProductVersion`
+  `$VERSION.0` and the brand icon; the PE is signed only after the face. The installer default
+  port remains unchanged; Electron resolves the device port from `device.port`.
+
+**Rollback.** Target the previous signed 2.0.x release (the last published signed release plus its
+installer and assets, kept on the mirror). Before pointer promotion: stop the hub, restore the
+previous console/state, and reinstall the previous signed Setup. After promotion: fix forward or
+manually reinstall the previous signed release per `final-deploy` §6 phase 7/§8.2. Stop
+`SummriseDesktop.exe`/`summrise-helper.exe` before running an older Setup that does not know the
+Electron payload (or uninstall P2 first), so no second desktop owner remains. Data is preserved.
+
+**C5e handoff (console/asset removal; exact P2 touch points).**
+
+- `device/installer/summrise.nsi`: flat `summrise-console.exe` copy/guards, console asset
+  (`/CONSOLE=`/`/CODE=`) auto-enrol and finish-page console copy/text, uninstall delete, console
+  service handling; the test `the_finish_page_names_both_console_and_local_enrollment_next_steps`.
+- `.github/workflows/installer.yml`: `-p summrise-console` runtime build and existence/sign loops,
+  console build-web check, release-stage `--console`, console assertions, and the asset-count
+  assertion (`test "$names" = 14` → the post-C5e count).
+- `scripts/publish-canary.bash`: console build/sign and release-document console fields;
+  `scripts/stage-release-bundle.py` `ROLES`, `device/release/src/release_bundle/{consts,model}.rs`,
+  `device/release/src/bin/summrise-stage/release_bundle.rs`,
+  `device/release/src/finalize_validate/assets.rs`, `scripts/finalize-release.py` role names,
+  `scripts/verify-release.py` default count and `--forbid-retired-roles` list (add
+  `summrise-console*`); the release-bundle and finalize-check fixtures/generators and the
+  role-contract test (`EXPECTED_ROLES`, `COUNT`, `RETIRED`); docs (`RELEASE.md`,
+  `RELEASE-FINALIZE.md`) counts and role lists.
+- `device/console/**`, `device/console-page/**`, `scripts/console-deploy.sh`, `scripts/deploy/*`
+  and nginx console handling; `/api/host`'s `shell` fact (`device/device/src/host/facts.rs`)
+  currently reports `shell.present: false` after P2 and belongs to the same device/console
+  cleanup, as does the stale `summrise-shell` prose in `device/device/src/helper.rs`.
+- `scripts/deploy/candidate-check.py` still forbids `summrise-shell*` and `summrise-console*`
+  assets; after C5e the console entry belongs in the final-deploy allowlist cleanup.
+
+**Known limits / not run in P2 local gates.** Real Windows acceptance
+(`electron-windows-acceptance.md` §C: fresh/upgrade/uninstall/autostart/tray/helper lease/rollback)
+was not run; it needs real Windows machines/operators and is the final-deploy phase-8 precondition.
+The installer CI job and `device-windows` job have not run on this branch; the NSIS fixture compile
+here is compile-only on Linux. `scripts/test-helper-producers.mjs` remains the pre-P1 five-PE
+harness (only its producer list was updated; not in CI). The helper `shell.log` remains the helper's
+note log (logging.rs unchanged), and `%LOCALAPPDATA%\Summrise` also holds `desktop-window.json`.
+
+## P1 — the Electron desktop surface (historical handoff record; branch `feat/electron-p1`)
 
 > **Status: implemented and locally gated; real Windows acceptance and the P1 canary are pending.**
 > This section is the P1 handoff record, not a published-release record. The branch is
@@ -692,11 +798,11 @@ baseline\         current            <- no `previous`, which is what a seed mean
 
 Two facts worth keeping:
 
-- **the uninstaller does not kill the running shell**; only the installer's `.onInit` does. A shell started
-  from an image that the uninstall has since deleted keeps running and keeps the single-instance mutex, so
-  the install's "start the shell" step exits quietly ("another instance owns the tray; exiting") and the
-  operator is left with the old icon. Kill `summrise-shell.exe` after an uninstall/install cycle before
-  starting the new one.
+- **the uninstaller stops the Electron desktop host and helper** (`StopDesktopHelper`), and the
+  installer's `.onInit` also stops them (plus a stale `summrise-shell.exe` from an older release)
+  before replacing `desktop\`. A surface started from an image the uninstall has since deleted can
+  still keep running until it is stopped; `SummriseDesktop.exe` is the P2 tray, not the retired Rust
+  shell, so stop it after an uninstall/install cycle before starting the new one.
 - **`baseline/previous` absent is the signature of a seed.** A replace always rotates the old generation
   into `previous`; a first generation has nothing to rotate.
 
@@ -797,11 +903,11 @@ ghost — restart Explorer. If there is none, check the session is connected bef
 
 ## Retiring the legacy runtime on a machine
 
-> **P1 update (see the P1 section above):** the P1 setup removes the `SummriseDesktop` scheduled
+> **P2 update (see the P2 section above):** the setup removes the `SummriseDesktop` scheduled
 > task and Run value itself (a failed delete aborts as a refusal to install a second owner) and
-> starts the new Electron surface from `HKLM\...\Run\SummriseShell`. `SummriseAgent` remains a
+> starts the Electron surface from `HKLM\...\Run\SummriseShell`. `SummriseAgent` remains a
 > manual legacy task. The procedure below is the historical manual cleanup for machines that
-> predate the P1 installer.
+> predate the installer.
 
 An older laptop can carry both runtimes at once: `summrise-device` (the new one, as a service) and the
 legacy `SummriseDesktop` / `SummriseAgent` pair, which live as **scheduled tasks**, not services. Two
@@ -829,12 +935,13 @@ The new runtime is untouched by this (its service is `SummriseLaunch`, which run
 its child), and the new tray starts at logon from `HKLM\...\Run\SummriseShell`. Reversing it is one
 command per task: `schtasks /change /tn SummriseDesktop /enable` (and the same for `SummriseAgent`).
 
-If the new tray is not running in a session, start it there — a process started from a SYSTEM shell
-puts no icon on anyone's taskbar:
+If the desktop surface is not running in a session, start it there — a process started from a SYSTEM
+shell puts no icon on anyone's taskbar. At logon `HKLM\...\Run\SummriseShell` starts
+`<install>\desktop\SummriseDesktop.exe` with zero arguments; to start it by hand in the user's own
+session:
 
-```bat
-schtasks /create /tn SummriseShell /tr C:\<install>\summrise-shell.exe /sc once /st 00:00 /ru <user> /it /f
-schtasks /run /tn SummriseShell
+```powershell
+Start-Process "<install>\desktop\SummriseDesktop.exe"
 ```
 
 On 2026-10-28 all three canaries ended with only the new runtime serving, the new tray running in the
@@ -842,34 +949,31 @@ logged-in session, and every device answering `0.3.129` on the console's fleet p
 
 ## The tray is installer-owned
 
-> **P1 update (see the P1 section above):** the installer-owned visible surface is now
-> `<install>\desktop\SummriseDesktop.exe` (zero-argument Run value and shortcuts); the P1
-> `summrise-shell.exe` is only the `--panel` fallback. The update path still carries neither: both
-> are replaced only by running a newer installer. The paragraphs below describe the pre-P1 Rust
-> shell and remain as history.
+`<install>\desktop\SummriseDesktop.exe` — the tray and the main window — is the one piece the canary
+update does **not** carry. The update path stages and swaps `summrise-device.exe`; the Electron
+desktop payload and `summrise-helper.exe` are installed by `SummriseSetup`, started at logon from
+`HKLM\Software\Microsoft\Windows\CurrentVersion\Run\SummriseShell` (zero arguments) and replaced
+only by running a newer installer. A desktop change therefore reaches a machine through the
+installer, never through a canary document; `verify-release.sh` reports whether the publish even has
+one, because a publish without NSIS (`makensis`) can update the app and silently leave every desktop
+behind.
 
-`summrise-shell.exe` — the tray and the window — is the one piece the canary update does **not** carry.
-The update path stages and swaps `summrise-device.exe`; the shell is installed by `SummriseSetup`, started
-at logon from `HKLM\...\Run\SummriseShell`, and replaced only by running a newer installer. A shell change
-therefore reaches a machine through the installer, never through a canary document; `verify-release.sh`
-reports whether the publish even has one, because a publish without NSIS (`makensis`) can update the app
-and silently leave every tray behind.
+Repairing the tray is running a newer signed installer (`SummriseSetup-<version>-<channel>.exe
+/S /D=<install>`): its `.onInit` stops `SummriseDesktop.exe` and `summrise-helper.exe` (and a stale
+`summrise-shell.exe` from an older release), proves both images were released, replaces `desktop\` as
+a whole, refreshes the Run value and both shortcuts, and removes the old `SummriseDesktop` task/Run
+value (a failed delete aborts as a refusal to install a second owner). `SummriseShellStart` is the
+one-shot task that opens the surface after install and is deleted on every path. `SummriseAgent`
+remains a manual legacy task. The `--panel` fallback and its hand repair from a mirror retired with
+the Rust tray.
 
-Repairing a tray by hand, when an install cannot be run right now (the exact procedure this was learned
-with, on DESKTOP-14RJCR8 in October 2026):
-
-```bat
-:: from an elevated prompt, with the console's operator token and a mirror that serves the shell
-copy /Y C:\<install>\summrise-shell.exe C:\<install>\summrise-shell.exe.bak-old
-curl -f -o C:\<install>\summrise-shell.exe.new http://<mirror>/summrise-shell-<version>.exe
-certutil -hashfile C:\<install>\summrise-shell.exe.new SHA256   :: compare with the build's digest
-move /Y C:\<install>\summrise-shell.exe.new C:\<install>\summrise-shell.exe
-```
-
-A shell started by a service or a scheduled task with `/IT` runs in the user's session, which is where the
-tray belongs; starting it from a SYSTEM shell does not put an icon on anyone's taskbar. After a start, read
-`%LOCALAPPDATA%\Summrise\shell.log`: it records `starting`, `event loop built`, `menu built`, `tray built`,
-and a 15 s watchdog turns "never built" into a logged non-zero exit rather than a ghost process.
+What follows for support: start `<install>\desktop\SummriseDesktop.exe` in the logged-in user's
+session; a process started from a SYSTEM shell puts no icon on anyone's taskbar. The Electron host
+writes no log file (`%LOCALAPPDATA%\Summrise` holds `desktop-window.json` and the helper's
+`shell.log`); diagnose it with `SummriseDesktop.exe --self-check` on stdout or `--check-window` for
+the window smoke. A pre-P2 mix of the old flat binaries can be removed with a current installer,
+which stops the desktop host/helper and deletes a stale `summrise-shell.exe`; an uninstall does the
+same.
 
 ## Before anything
 
@@ -920,17 +1024,21 @@ This is Chrome for Testing (Chrome-branded) for the internal canary; a public di
 replace it with a redistributable Chromium build. The runtime contract is the same: a headless
 Chromium with CDP under `browser/current`.
 
-The page is React 19 built to one `dist/index.html` and embedded in the console binary, so there is
-no separate page artifact at runtime; `scripts/build-web.sh --check` refuses a stale committed
-bundle before a build. What the publish still checks is the version it signs and the mirror it names.
+The page is React 19 built to one `dist/index.html` and embedded in the signed runtime binaries (the
+device's local page and, until C5e removes the console role, the console binary), so there is no
+separate page artifact at runtime; `scripts/build-web.sh --check` refuses a stale committed bundle
+before a build. What the publish still checks is the version it signs and the mirror it names.
 
 What it produces:
 
 * `summrise-device-<version>.exe` and `release-<version>.json` — the signed document naming the artifact
   URL and its sha256;
-* `SummriseSetup-<version>.exe` — the installer, which carries the Rust tray (`summrise-shell.exe`) and
-  registers it under `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` so each interactive login
-  shows the device's status dot. The service is headless; the tray is the visible half;
+* `SummriseSetup-<version>-<channel>.exe` — the installer, which carries the Electron desktop payload
+  (`desktop\SummriseDesktop.exe` + `resources\app.asar`), `summrise-helper.exe` and the runtime
+  binaries, and registers `<install>\desktop\SummriseDesktop.exe` (zero arguments) under
+  `HKLM\Software\Microsoft\Windows\CurrentVersion\Run\SummriseShell` so each interactive login
+  shows the desktop surface. The service is headless; the Electron desktop shell is the visible half.
+  No Rust tray ships;
 * `release-<channel>.json` — the **channel pointer**, the file a device's `update.json` names, always the
   newest document for that channel;
 

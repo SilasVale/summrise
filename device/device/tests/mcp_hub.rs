@@ -1,0 +1,893 @@
+//! O23 joint hub-origin proof: the real hub entry, the real control store and a real target node.
+//!
+//! Two `summrise-device` processes (a hub and node B) joined through the in-process mesh broker,
+//! driven over plain loopback HTTP against the hub entry. No console process or console channel
+//! exists in this fixture; the hub entry's MCP doors are served by the hub itself, and node B's
+//! workspace pin boots from its seeded enrollment credential (a dead loopback URL).
+//!
+//! The fixture root pin is embedded at build time (`SUMMRISE_CONSOLE_GRANT_KEY`). See
+//! `tests/common/mod.rs` for the exact build/run command, the root public key and the S4b reuse
+//! seam; `Fixture::start` fails with that instruction when the binary's pin does not match.
+//!
+//! Every forward attempt is checked one-to-one:
+//! - one `entry_route` row in `<hub data>/events.jsonl` (route, target peer, trace, status, bytes),
+//! - exactly one target audit pair (`begin` with `call == trace` + matching `end`) in the target's
+//!   `events.jsonl` (node B for remote calls, the hub itself for self calls),
+//! - no row at all for pre-dial refusals.
+
+mod common;
+
+use std::collections::BTreeSet;
+
+use serde_json::{json, Value};
+
+use common::*;
+
+const ALL: &str = "/mcp/all";
+
+fn device_door(id: &str) -> String {
+    format!("/mcp/{id}")
+}
+
+/// The wrapper for `/mcp` with a JSON-RPC ping inside.
+fn raw_ping(id: u64) -> Value {
+    jsonrpc("ping", Some(id), Value::Null)
+}
+
+/// Wait until exactly one new ingress row exists and return it.
+async fn next_ingress(fx: &Fixture, before: usize) -> Value {
+    wait_until("one new ingress row", || {
+        ingress_rows(&fx.hub_events()).len() > before
+    })
+    .await;
+    let rows = ingress_rows(&fx.hub_events());
+    assert_eq!(
+        rows.len(),
+        before + 1,
+        "exactly one new ingress row: {rows:?}"
+    );
+    rows.last().expect("an ingress row").clone()
+}
+
+/// Wait until the target wrote exactly one begin for `trace`, then return its id.
+async fn wait_target_begin(what: &str, events: impl Fn() -> Vec<Value>, trace: &str) -> u64 {
+    wait_until(&format!("{what} begin for {trace}"), || {
+        !begin_for_trace(&events(), trace).is_empty()
+    })
+    .await;
+    let events = events();
+    let begins = begin_for_trace(&events, trace);
+    assert_eq!(
+        begins.len(),
+        1,
+        "{what}: exactly one target begin for trace {trace}: {begins:?}"
+    );
+    begins[0]["id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{what}: target begin id is a u64: {}", begins[0]))
+}
+
+/// Wait until the target wrote the matching end for `id`.
+async fn wait_target_end(what: &str, events: impl Fn() -> Vec<Value>, id: u64, trace: &str) {
+    wait_until(&format!("{what} end for {trace}"), || {
+        !end_for_id(&events(), id).is_empty()
+    })
+    .await;
+    let events = events();
+    let ends = end_for_id(&events, id);
+    assert_eq!(
+        ends.len(),
+        1,
+        "{what}: exactly one target end for id {id} (trace {trace}): {ends:?}"
+    );
+}
+
+/// Wait for one target audit pair on the node for `trace` and assert its peer is the hub.
+async fn wait_node_pair(fx: &Fixture, trace: &str, expected_peer: Option<&str>) -> (Value, Value) {
+    let id = wait_target_begin("node B", || fx.node_events(), trace).await;
+    wait_target_end("node B", || fx.node_events(), id, trace).await;
+    let events = fx.node_events();
+    let (begin, end, _) = assert_target_pair(&events, trace, expected_peer);
+    (begin.clone(), end.clone())
+}
+
+/// Wait for one target audit pair on the hub itself (self execution) for `trace`.
+async fn wait_hub_pair(fx: &Fixture, trace: &str, expected_peer: Option<&str>) -> (Value, Value) {
+    let id = wait_target_begin("hub self", || fx.hub_events(), trace).await;
+    wait_target_end("hub self", || fx.hub_events(), id, trace).await;
+    let events = fx.hub_events();
+    let (begin, end, _) = assert_target_pair(&events, trace, expected_peer);
+    (begin.clone(), end.clone())
+}
+
+/// Snapshot the counts that must not move on a pre-dial refusal.
+#[derive(Debug, PartialEq, Eq)]
+struct RowCounts {
+    ingress: usize,
+    hub_begins: usize,
+    node_begins: usize,
+}
+
+fn row_counts(fx: &Fixture) -> RowCounts {
+    RowCounts {
+        ingress: ingress_rows(&fx.hub_events()).len(),
+        hub_begins: begins(&fx.hub_events()).len(),
+        node_begins: begins(&fx.node_events()).len(),
+    }
+}
+
+async fn assert_no_new_rows(label: &str, fx: &Fixture, before: &RowCounts) {
+    settle().await;
+    assert_eq!(
+        &row_counts(fx),
+        before,
+        "{label}: no ingress row and no target pair may be written"
+    );
+}
+
+/// A fixture driving exactly one `/mcp/all` tools/call to node B, returning the trace.
+async fn aggregate_call_to_node(fx: &Fixture, id: u64) -> (HttpResponse, String) {
+    let before = ingress_rows(&fx.hub_events()).len();
+    let before_pairs = begins(&fx.node_events()).len();
+    let body = tools_call(id, "state.get", json!({"device": fx.node_id}));
+    let response = fx
+        .mcp(ALL, Some(&fx.fleet_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(fx, before).await;
+    let trace = ingress["trace"]
+        .as_str()
+        .unwrap_or_else(|| panic!("ingress trace is a string: {ingress}"))
+        .to_owned();
+    let (begin, end) = wait_node_pair(fx, &trace, Some(&fx.hub_id)).await;
+    assert_eq!(
+        begins(&fx.node_events()).len(),
+        before_pairs + 1,
+        "one target pair only"
+    );
+    assert_eq!(begin["tool"], "state.get");
+    assert!(end["ok"] == true);
+    (response, trace)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 1. Local answers: the hub's own initialize/ping/unknown-method, no target, no ingress.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initialize_ping_and_unknown_method_are_local_with_no_rows() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+
+    // `/mcp/all` initialize is answered by the entry itself under its own name.
+    let response = fx
+        .mcp(
+            ALL,
+            Some(&fx.fleet_token),
+            &[],
+            jsonrpc("initialize", Some(41), json!({})).to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    let body = response.json();
+    assert_eq!(body["id"], 41);
+    assert_eq!(body["result"]["serverInfo"]["name"], "summrise-entry");
+    assert!(body["result"].get("instructions").is_some());
+
+    // Ping, a JSON-RPC notification (202 empty) and an unknown method stay local.
+    let response = fx
+        .mcp(
+            ALL,
+            Some(&fx.fleet_token),
+            &[],
+            jsonrpc("ping", Some(42), Value::Null).to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json(),
+        json!({"jsonrpc":"2.0","id":42,"result":{}})
+    );
+
+    let response = fx
+        .mcp(
+            ALL,
+            Some(&fx.fleet_token),
+            &[],
+            jsonrpc("ping", None, Value::Null).to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 202);
+    assert!(response.body.is_empty(), "a notification answers empty 202");
+
+    let response = fx
+        .mcp(
+            ALL,
+            Some(&fx.fleet_token),
+            &[],
+            jsonrpc("resources/list", Some(43), json!({})).to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json()["id"], 43);
+    assert_eq!(response.json()["error"]["code"], -32601);
+
+    // `/mcp/:device` initialize is local too, with the device's own door name and no target call.
+    let response = fx
+        .mcp(
+            &device_door(&fx.node_id),
+            Some(&fx.node_token),
+            &[],
+            jsonrpc("initialize", Some(44), json!({})).to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    let body = response.json();
+    assert_eq!(body["id"], 44);
+    assert_eq!(body["result"]["serverInfo"]["name"], "summrise-entry");
+    assert!(
+        body["result"]["instructions"]
+            .as_str()
+            .is_some_and(|text| text.contains(&fx.node_id)),
+        "device initialize names the reached device: {body}"
+    );
+
+    assert_no_new_rows("local answers", &fx, &before).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2. Presence: production has NoPresence, so `/mcp/all` tools/list is the closed 503 + Retry-After.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn fleet_tools_list_without_presence_is_closed_503_with_retry_after() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let body = jsonrpc("tools/list", Some(1), json!({}));
+    let response = fx
+        .mcp(ALL, Some(&fx.fleet_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 503, "{}", response.text());
+    let json = response.json();
+    assert_eq!(json["error"], "devices not connected");
+    assert!(
+        json["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("connected")),
+        "the closed refusal says no machine is connected: {json}"
+    );
+    let retry = response
+        .header("retry-after")
+        .expect("the closed aggregate tools/list carries Retry-After");
+    assert!(
+        retry.parse::<u64>().is_ok_and(|seconds| seconds >= 1),
+        "Retry-After is a positive integer: {retry:?}"
+    );
+    assert_no_new_rows("presence closed", &fx, &before).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 3. Token `/mcp/all` tools/call: one ingress row, exactly one target pair, trace/bytes/status.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn fleet_tools_call_reaches_node_b_with_one_ingress_and_one_pair() {
+    let fx = Fixture::start().await;
+    let before_hub_begins = begins(&fx.hub_events()).len();
+    let (response, trace) = aggregate_call_to_node(&fx, 1).await;
+    assert_state_ok(&response);
+
+    let hub_events = fx.hub_events();
+    let ingress = single_ingress(&hub_events, &trace, "mcp.aggregate", &fx.node_id, 200);
+    assert_eq!(
+        ingress["bytes"].as_u64(),
+        Some(response.body.len() as u64),
+        "the ingress row's bytes equal the response body length"
+    );
+    assert_eq!(
+        begins(&hub_events).len(),
+        before_hub_begins,
+        "a remote target call writes no hub target pair"
+    );
+    assert!(
+        begin_for_trace(&hub_events, &trace).is_empty(),
+        "the hub is the ingress, not the target"
+    );
+    assert_eq!(
+        ingress_rows(&hub_events).len(),
+        1,
+        "exactly one ingress row for the one forward"
+    );
+
+    let node_events = fx.node_events();
+    let (begin, end, _) = assert_target_pair(&node_events, &trace, Some(&fx.hub_id));
+    assert_eq!(begin["tool"], "state.get");
+    assert_eq!(end["ok"], true);
+    assert_eq!(
+        begins(&node_events).len(),
+        1,
+        "exactly one target audit pair on node B"
+    );
+    assert_eq!(
+        node_events
+            .iter()
+            .filter(|row| row["event"] == "end")
+            .count(),
+        1,
+        "no stray target end row"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 4. Device token `/mcp/:device` tools/list: filtered, no injected device arg, no aliases, no pair.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn device_tools_list_is_filtered_without_device_argument_or_aliases() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let door = device_door(&fx.node_id);
+    let body = jsonrpc("tools/list", Some(7), json!({}));
+    let response = fx
+        .mcp(&door, Some(&fx.node_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    let json = response.json();
+    let tools = json["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tools/list returns tools: {json}"));
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a tool name"))
+        .collect();
+    // A tool list is always admitted for the three transaction control-plane verbs; the
+    // token's own two tools are the rest of the filtered list.
+    let mut expected: BTreeSet<&str> = TOOLS.iter().copied().collect();
+    expected.extend(["txn.begin", "txn.commit", "txn.abort"]);
+    let got: BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(
+        got, expected,
+        "the token's tools plus the control-plane verbs are the whole list: {names:?}"
+    );
+    assert_eq!(names.len(), 5, "no duplicate or alias row: {names:?}");
+    for tool in tools {
+        assert!(
+            tool["inputSchema"]
+                .get("properties")
+                .and_then(|p| p.get("device"))
+                .is_none(),
+            "no injected device argument on /mcp/:device: {tool}"
+        );
+        let name = tool["name"].as_str().expect("a name");
+        assert!(
+            TOOLS.contains(&name) || matches!(name, "txn.begin" | "txn.commit" | "txn.abort"),
+            "no renamed alias is advertised: {name}"
+        );
+    }
+
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    let hub_events = fx.hub_events();
+    let row = single_ingress(&hub_events, &trace, "mcp.device", &fx.node_id, 200);
+    assert_eq!(
+        row["bytes"].as_u64(),
+        Some(response.body.len() as u64),
+        "filtered tools/list bytes are the relayed body's length"
+    );
+    settle().await;
+    assert!(
+        begin_for_trace(&fx.node_events(), &trace).is_empty(),
+        "tools/list writes no target audit pair"
+    );
+    assert_eq!(row_counts(&fx).node_begins, before.node_begins);
+    assert_eq!(row_counts(&fx).hub_begins, before.hub_begins);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 5. Device token `/mcp/:device` tools/call: one ingress, one target pair, result text.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn device_tools_call_forwards_and_writes_one_pair() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let door = device_door(&fx.node_id);
+    let body = tools_call(1, "state.get", json!({}));
+    let response = fx
+        .mcp(&door, Some(&fx.node_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    let (begin, end) = wait_node_pair(&fx, &trace, Some(&fx.hub_id)).await;
+    assert_eq!(begin["tool"], "state.get");
+    assert_eq!(end["ok"], true);
+
+    let hub_events = fx.hub_events();
+    let row = single_ingress(&hub_events, &trace, "mcp.device", &fx.node_id, 200);
+    assert_eq!(row["bytes"].as_u64(), Some(response.body.len() as u64));
+    assert_eq!(begins(&hub_events).len(), before.hub_begins);
+    assert_eq!(begins(&fx.node_events()).len(), before.node_begins + 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 6. Principal `/mcp`: one mcp.proxy ingress, one target pair, console caller, poll ignored.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn principal_proxy_tools_call_reaches_node_and_poll_is_ignored() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+
+    // Plain wrapper.
+    let wrapper = proxy_wrapper(&fx.node_id, tools_call(1, "state.get", json!({})));
+    let header = fx.principal_header(&fx.node_id, &wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    let (begin, end) = wait_node_pair(&fx, &trace, None).await;
+    assert_eq!(begin["tool"], "state.get");
+    assert_eq!(end["ok"], true);
+    let hub_events = fx.hub_events();
+    let row = single_ingress(&hub_events, &trace, "mcp.proxy", &fx.node_id, 200);
+    assert_eq!(row["bytes"].as_u64(), Some(response.body.len() as u64));
+    assert!(
+        begin.get("token_id").is_none(),
+        "a principal call carries no API token id: {begin}"
+    );
+    assert_eq!(begins(&hub_events).len(), before.hub_begins);
+
+    // `poll: true` is accepted and ignored: still one ingress row and one target pair.
+    let before_poll = row_counts(&fx);
+    let mut wrapper = proxy_wrapper(&fx.node_id, tools_call(2, "state.get", json!({})));
+    wrapper["poll"] = json!(true);
+    let header = fx.principal_header(&fx.node_id, &wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(
+        response.status(),
+        200,
+        "poll:true is accepted: {}",
+        response.text()
+    );
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before_poll.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    wait_node_pair(&fx, &trace, None).await;
+    let hub_events = fx.hub_events();
+    single_ingress(&hub_events, &trace, "mcp.proxy", &fx.node_id, 200);
+    assert_eq!(begins(&fx.node_events()).len(), before_poll.node_begins + 1);
+    assert_eq!(begins(&hub_events).len(), before_poll.hub_begins);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 7. Grant bearer on `/mcp/:device`: presented grant reaches the target, no token id anywhere.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn grant_bearer_reaches_target_without_token_id() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let door = device_door(&fx.node_id);
+    let body = tools_call(1, "state.get", json!({}));
+    let response = fx
+        .mcp(&door, Some(&fx.grant_bearer), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    let (begin, end) = wait_node_pair(&fx, &trace, Some(&fx.hub_id)).await;
+    assert_eq!(begin["tool"], "state.get");
+    assert_eq!(end["ok"], true);
+    assert!(
+        begin.get("token_id").is_none(),
+        "a presented grant has no token record: {begin}"
+    );
+    assert!(
+        end.get("token_id").is_none(),
+        "the target end names no token id: {end}"
+    );
+    let hub_events = fx.hub_events();
+    let row = single_ingress(&hub_events, &trace, "mcp.device", &fx.node_id, 200);
+    assert_eq!(row["bytes"].as_u64(), Some(response.body.len() as u64));
+    assert!(
+        row.get("token_id").is_none(),
+        "the entry_route row has no token id: {row}"
+    );
+    assert_eq!(row_counts(&fx).hub_begins, before.hub_begins);
+    assert_eq!(row_counts(&fx).node_begins, before.node_begins + 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 8. Self targets on all three doors: one ingress + one hub pair each, no dial to node B.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn self_targets_on_all_three_doors_run_on_the_hub_without_dialing() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+
+    // (a) `/mcp/all` with an explicit device id naming the hub.
+    let body = tools_call(1, "state.get", json!({"device": fx.hub_id}));
+    let response = fx
+        .mcp(ALL, Some(&fx.fleet_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    let (_begin, end) = wait_hub_pair(&fx, &trace, Some(&fx.hub_id)).await;
+    assert_eq!(end["ok"], true);
+    single_ingress(&fx.hub_events(), &trace, "mcp.aggregate", &fx.hub_id, 200);
+    assert_eq!(
+        begins(&fx.node_events()).len(),
+        before.node_begins,
+        "a self call never reaches node B"
+    );
+
+    // (b) `/mcp/:device` with a device token scoped to the hub.
+    let before = row_counts(&fx);
+    let door = device_door(&fx.hub_id);
+    let body = tools_call(2, "state.get", json!({}));
+    let response = fx
+        .mcp(&door, Some(&fx.hub_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    wait_hub_pair(&fx, &trace, Some(&fx.hub_id)).await;
+    single_ingress(&fx.hub_events(), &trace, "mcp.device", &fx.hub_id, 200);
+    assert_eq!(begins(&fx.node_events()).len(), before.node_begins);
+
+    // (c) `/mcp` principal naming the hub.
+    let before = row_counts(&fx);
+    let wrapper = proxy_wrapper(&fx.hub_id, tools_call(3, "state.get", json!({})));
+    let header = fx.principal_header(&fx.hub_id, &wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_state_ok(&response);
+    let ingress = next_ingress(&fx, before.ingress).await;
+    let trace = ingress["trace"].as_str().expect("trace").to_owned();
+    wait_hub_pair(&fx, &trace, None).await;
+    single_ingress(&fx.hub_events(), &trace, "mcp.proxy", &fx.hub_id, 200);
+    assert_eq!(begins(&fx.node_events()).len(), before.node_begins);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 9. Token refusals: 401 family, zero ingress, zero target pairs.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn token_refusals_are_401_with_zero_ingress_and_zero_pairs() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let node_door = device_door(&fx.node_id);
+    let list_body = jsonrpc("tools/list", Some(1), json!({})).to_string();
+    let cases: Vec<(&str, &str, &str)> = vec![
+        ("unknown token", &node_door, &fx.unknown_token),
+        ("expired token", &node_door, &fx.expired_token),
+        ("stale token", &node_door, &fx.stale_token),
+        ("member token", &node_door, &fx.member_token),
+        ("fleet token on a device door", &node_door, &fx.fleet_token),
+        ("device token on the aggregate door", ALL, &fx.node_token),
+        ("another device's token", &node_door, &fx.hub_token),
+    ];
+    for (label, path, token) in cases {
+        let response = fx.mcp(path, Some(token), &[], list_body.clone()).await;
+        assert_eq!(response.status(), 401, "{label}: {}", response.text());
+        assert_eq!(
+            response.json()["error"],
+            "unauthorized",
+            "{label}: {}",
+            response.text()
+        );
+        assert_no_new_rows(label, &fx, &before).await;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 10. Unknown device 404, out-of-scope bytes equal unknown bytes, zero rows.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn unknown_device_is_404_and_out_of_scope_bytes_equal_unknown_bytes() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+
+    // The ghost token is valid, its device row was removed: 404 unknown_device.
+    let ghost_door = device_door(&fx.ghost_id);
+    let body = jsonrpc("tools/list", Some(1), json!({}));
+    let response = fx
+        .mcp(&ghost_door, Some(&fx.ghost_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 404, "{}", response.text());
+    assert_eq!(response.json()["error"], "unknown_device");
+    assert_no_new_rows("ghost device", &fx, &before).await;
+
+    // The fleet B-only token calling the hub (registered, out of scope) and a nonexistent id
+    // (unknown) answer the same closed 404 shape and refusal template: the only difference is
+    // the requested id the caller itself sent, echoed in `data.device` and the sentence. The
+    // anti-oracle invariant is that no other fact differs; normalize the echoed id and compare.
+    let out_of_scope = tools_call(2, "state.get", json!({"device": fx.hub_id}));
+    let response_out = fx
+        .mcp(ALL, Some(&fx.fleet_b_only), &[], out_of_scope.to_string())
+        .await;
+    let nonexistent = "ff".repeat(32);
+    let unknown = tools_call(2, "state.get", json!({"device": nonexistent}));
+    let response_unknown = fx
+        .mcp(ALL, Some(&fx.fleet_b_only), &[], unknown.to_string())
+        .await;
+    assert_eq!(response_out.status(), 404, "{}", response_out.text());
+    assert_eq!(
+        response_unknown.status(),
+        404,
+        "{}",
+        response_unknown.text()
+    );
+    let out_json = response_out.json();
+    let unknown_json = response_unknown.json();
+    assert_eq!(out_json["error"]["code"], -32602);
+    assert_eq!(unknown_json["error"]["code"], -32602);
+    assert_eq!(out_json["error"]["data"]["device"], fx.hub_id);
+    assert_eq!(unknown_json["error"]["data"]["device"], nonexistent);
+    let normalize = |body: &[u8], id: &str| {
+        String::from_utf8_lossy(body)
+            .replace(id, "<requested>")
+            .into_bytes()
+    };
+    assert_eq!(
+        normalize(&response_out.body, &fx.hub_id),
+        normalize(&response_unknown.body, &nonexistent),
+        "out-of-scope and unknown differ only in the echoed requested id"
+    );
+    assert_no_new_rows("out of scope / unknown", &fx, &before).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 11. Principal 403s on `/mcp`: another workspace is unknown, a bad proof is unauthorized.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn principal_workspace_mismatch_is_403_unknown_and_tamper_is_403_unauthorized() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let wrapper = proxy_wrapper(&fx.node_id, tools_call(1, "state.get", json!({})));
+
+    let foreign = fx.foreign_workspace_principal_header(&fx.node_id, &wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", foreign.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json()["error"], "unknown");
+    assert_no_new_rows("foreign workspace principal", &fx, &before).await;
+
+    let tampered = fx.tampered_principal_header(&fx.node_id, &wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", tampered.as_str())],
+            wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json()["error"], "unauthorized");
+    assert_no_new_rows("tampered principal", &fx, &before).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 12. Grant-bearer refusals: closed 403 codes, zero ingress/pairs.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn grant_bearer_refusals_are_403_with_zero_ingress_and_zero_pairs() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let node_door = device_door(&fx.node_id);
+    let body = jsonrpc("tools/list", Some(1), json!({})).to_string();
+
+    // Corrupted signature: invalid_grant_signature.
+    let response = fx
+        .mcp(&node_door, Some(&fx.grant_bad_signature), &[], body.clone())
+        .await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json(), json!({"error":"invalid_grant_signature"}));
+    assert_no_new_rows("bad grant signature", &fx, &before).await;
+
+    // A valid grant for node B presented on the hub device door: grant_device_mismatch.
+    let hub_door = device_door(&fx.hub_id);
+    let response = fx.mcp(&hub_door, Some(&fx.grant_bearer), &[], body).await;
+    assert_eq!(response.status(), 403, "{}", response.text());
+    assert_eq!(response.json(), json!({"error":"grant_device_mismatch"}));
+    assert_no_new_rows("grant device mismatch", &fx, &before).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 13. Wire gates, body caps and pre-dial budget: closed codes with zero rows, never a dial.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn wire_gates_and_budgets_refuse_before_any_row_or_dial() {
+    let fx = Fixture::start().await;
+    let before = row_counts(&fx);
+    let node_door = device_door(&fx.node_id);
+    let raw = raw_ping(1).to_string();
+    let authorization = format!("Bearer {}", fx.node_token);
+
+    // No content type: 415 before auth.
+    let response = fx
+        .post_raw(
+            &node_door,
+            &[("authorization", authorization.as_str())],
+            raw.clone(),
+        )
+        .await;
+    assert_eq!(response.status(), 415, "{}", response.text());
+    assert_eq!(response.json()["error"], "unsupported_media_type");
+    assert_no_new_rows("415", &fx, &before).await;
+
+    // Accept only SSE: 406.
+    let response = fx
+        .post_raw(
+            &node_door,
+            &[
+                ("content-type", "application/json"),
+                ("accept", "text/event-stream"),
+                ("authorization", authorization.as_str()),
+            ],
+            raw.clone(),
+        )
+        .await;
+    assert_eq!(response.status(), 406, "{}", response.text());
+    assert_eq!(response.json()["error"], "not_acceptable");
+    assert_no_new_rows("406", &fx, &before).await;
+
+    // Malformed JSON: 400 -32700, no row.
+    let response = fx
+        .mcp(
+            &node_door,
+            Some(&fx.node_token),
+            &[],
+            "{not json".to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 400, "{}", response.text());
+    assert_eq!(response.json()["error"]["code"], -32700);
+    assert_no_new_rows("parse error", &fx, &before).await;
+
+    // `/mcp` with no principal: 401 with no WWW-Authenticate; a bearer alone is not an authority.
+    let wrapper = proxy_wrapper(&fx.node_id, raw_ping(2));
+    let response = fx.mcp("/mcp", None, &[], wrapper.to_string()).await;
+    assert_eq!(response.status(), 401, "{}", response.text());
+    assert_eq!(response.json()["error"], "unauthorized");
+    assert_eq!(
+        response.header("www-authenticate"),
+        None,
+        "a missing principal is not an HTTP bearer challenge"
+    );
+    assert_no_new_rows("/mcp no principal", &fx, &before).await;
+
+    let response = fx
+        .mcp("/mcp", Some(&fx.node_token), &[], wrapper.to_string())
+        .await;
+    assert_eq!(response.status(), 401, "{}", response.text());
+    assert_eq!(response.json()["error"], "unauthorized");
+    assert_eq!(response.header("www-authenticate"), None);
+    assert_no_new_rows("/mcp bearer-only", &fx, &before).await;
+
+    // `/mcp` wrapper carrying a grant: 400 unsupported_authority.
+    let mut grant_wrapper = proxy_wrapper(&fx.node_id, raw_ping(3));
+    grant_wrapper["grant"] = json!({"whatever": true});
+    let header = fx.principal_header(&fx.node_id, &grant_wrapper);
+    let response = fx
+        .mcp(
+            "/mcp",
+            None,
+            &[("x-summrise-principal-credential", header.as_str())],
+            grant_wrapper.to_string(),
+        )
+        .await;
+    assert_eq!(response.status(), 400, "{}", response.text());
+    assert_eq!(response.json()["error"], "unsupported_authority");
+    assert_no_new_rows("/mcp wrapper grant", &fx, &before).await;
+
+    // Exact-frame budget (> 1 MiB): 413, no dial, no row.
+    let huge = "x".repeat(1024 * 1024 + 1024);
+    let body = tools_call(4, "state.get", json!({"pad": huge}));
+    let response = fx
+        .mcp(&node_door, Some(&fx.node_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 413, "{}", response.text());
+    assert_eq!(response.json()["error"], "payload_too_large");
+    assert_no_new_rows("frame budget", &fx, &before).await;
+
+    // The 8 MiB body cap: 413, no dial, no row.
+    let huge = "x".repeat(8 * 1024 * 1024 + 1024);
+    let body = json!({"jsonrpc":"2.0","id":5,"method":"ping","pad": huge});
+    let response = fx
+        .mcp(&node_door, Some(&fx.node_token), &[], body.to_string())
+        .await;
+    assert_eq!(response.status(), 413, "{}", response.text());
+    assert_eq!(response.json()["error"], "payload_too_large");
+    assert_no_new_rows("body cap", &fx, &before).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 14. S4b reuse seam: events.jsonl readers + trace join, and the default NoAudit sink shape.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn s4b_style_reader_joins_events_and_trace_and_sees_no_duplicate_rows() {
+    let fx = Fixture::start().await;
+    let (response, trace) = aggregate_call_to_node(&fx, 9).await;
+    assert_state_ok(&response);
+    assert_eq!(trace.len(), 32, "the trace is the 32-hex join key");
+
+    // This is the read an S4b `journal_fanout` test performs: read both event logs, locate the
+    // ingress row by trace, and join the target pair on `call` / `id`.
+    let hub_events = read_events(fx.hub_data());
+    let node_events = read_events(fx.node_data());
+    let ingress = ingress_rows(&hub_events);
+    assert_eq!(ingress.len(), 1, "one ingress row for the one forward");
+    let row = single_ingress(&hub_events, &trace, "mcp.aggregate", &fx.node_id, 200);
+    assert_eq!(row["bytes"].as_u64(), Some(response.body.len() as u64));
+
+    let (begin, end, id) = assert_target_pair(&node_events, &trace, Some(&fx.hub_id));
+    assert_eq!(begin["call"], trace);
+    assert_eq!(end["id"], id);
+    assert_eq!(begin["tool"], "state.get");
+    assert_eq!(end["ok"], true);
+
+    // One-to-one and no second authorization row: one ingress row, one target pair, no hub pair,
+    // and no `mcp`/`denied` S4 audit rows (production keeps the NoAudit default until S4b).
+    assert!(
+        begins(&hub_events).is_empty(),
+        "no hub target pair for a remote call"
+    );
+    assert_eq!(begins(&node_events).len(), 1);
+    assert_eq!(
+        node_events.iter().filter(|r| r["event"] == "end").count(),
+        1
+    );
+    assert!(
+        hub_events.iter().all(|row| row["kind"] != "mcp"),
+        "the hub's default sink publishes no S4 audit rows: {hub_events:?}"
+    );
+
+    // The event readers and trace join are exported from `common` for S4b's file to reuse.
+    assert_eq!(ingress_for_trace(&hub_events, &trace).len(), 1);
+    assert_eq!(begin_for_trace(&node_events, &trace).len(), 1);
+    assert_eq!(end_for_id(&node_events, id).len(), 1);
+    assert_no_rows_for_trace(&hub_events, &node_events, &"00".repeat(16));
+}

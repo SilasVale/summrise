@@ -90,13 +90,14 @@ impl McpState {
     ///
     /// A non-hub process never reaches auth, body, control, audit or dial; a hub without control
     /// answers the closed `unavailable` and likewise touches none of them.
+    #[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
     pub(crate) fn gate(&self) -> Result<&Arc<dyn McpControl>, Response> {
         if self.role != crate::config::Role::Hub {
             return Err(WireError::forbidden("hub_only").into_response());
         }
-        self.control.as_ref().ok_or_else(|| {
-            WireError::unavailable("unavailable").into_response()
-        })
+        self.control
+            .as_ref()
+            .ok_or_else(|| WireError::unavailable("unavailable").into_response())
     }
 
     /// The current clock in Unix milliseconds.
@@ -112,9 +113,9 @@ impl McpState {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use super::super::audit::NoAudit;
     use super::super::audit::tests::RecordedAudit;
+    use super::super::audit::NoAudit;
+    use super::*;
     use crate::test_support::TempDir;
     use axum::body::to_bytes;
     use axum::http::StatusCode;
@@ -147,7 +148,12 @@ mod tests {
 
     #[axum::async_trait]
     impl McpControl for PanicControl {
-        fn authenticate_token(&self, _: &str, _: u64) -> Result<super::super::control::TokenFacts, super::super::control::TokenRefusal> {
+        fn authenticate_token(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<super::super::control::TokenFacts, super::super::control::TokenRefusal>
+        {
             panic!("gate must refuse before control is called")
         }
         fn opens_device(&self, _: &super::super::control::TokenFacts) -> bool {
@@ -156,25 +162,64 @@ mod tests {
         fn opens_aggregate(&self, _: &super::super::control::TokenFacts) -> bool {
             panic!("gate must refuse before control is called")
         }
-        fn scoped_devices(&self, _: &super::super::control::TokenFacts, _: u64) -> Vec<super::super::control::DeviceRef> {
+        fn scoped_devices(
+            &self,
+            _: &super::super::control::TokenFacts,
+            _: u64,
+        ) -> Vec<super::super::control::DeviceRef> {
             panic!("gate must refuse before control is called")
         }
-        fn online_target(&self, _: &super::super::control::TokenFacts, _: u64) -> Option<super::super::control::DeviceRef> {
+        fn online_target(
+            &self,
+            _: &super::super::control::TokenFacts,
+            _: u64,
+        ) -> Option<super::super::control::DeviceRef> {
             panic!("gate must refuse before control is called")
         }
-        fn resolve(&self, _: &super::super::control::TokenFacts, _: &str, _: u64) -> super::super::control::Resolution {
+        fn resolve(
+            &self,
+            _: &super::super::control::TokenFacts,
+            _: &str,
+            _: u64,
+        ) -> super::super::control::Resolution {
             panic!("gate must refuse before control is called")
         }
-        fn resolve_wire_device(&self, _: &str, _: u64) -> Result<super::super::control::DeviceRef, super::super::control::WireRefusal> {
+        fn resolve_wire_device(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<super::super::control::DeviceRef, super::super::control::WireRefusal> {
             panic!("gate must refuse before control is called")
         }
-        fn verify_grant_bearer(&self, _: &str, _: &str, _: u64) -> Result<(summrise_protocol::GrantEnvelope, Option<summrise_protocol::SubkeyCertificate>), super::super::control::GrantRefusalCode> {
+        fn verify_grant_bearer(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> Result<
+            (
+                summrise_protocol::GrantEnvelope,
+                Option<summrise_protocol::SubkeyCertificate>,
+            ),
+            super::super::control::GrantRefusalCode,
+        > {
             panic!("gate must refuse before control is called")
         }
-        async fn prepare(&self, _: &super::super::control::TokenFacts, _: &super::super::control::DeviceRef, _: u64) -> Result<super::super::control::Prepared, super::super::control::PrepareRefusal> {
+        async fn prepare(
+            &self,
+            _: &super::super::control::TokenFacts,
+            _: &super::super::control::DeviceRef,
+            _: u64,
+        ) -> Result<super::super::control::Prepared, super::super::control::PrepareRefusal>
+        {
             panic!("gate must refuse before control is called")
         }
-        async fn issue_route_for_browser(&self, _: &super::super::control::DeviceRef, _: u64) -> Result<super::super::control::IssuedRoute, super::super::control::PrepareRefusal> {
+        async fn issue_route_for_browser(
+            &self,
+            _: &super::super::control::DeviceRef,
+            _: u64,
+        ) -> Result<super::super::control::IssuedRoute, super::super::control::PrepareRefusal>
+        {
             panic!("gate must refuse before control is called")
         }
         fn record_used(&self, _: &str, _: u64) {
@@ -197,7 +242,10 @@ mod tests {
     #[tokio::test]
     async fn a_node_gate_is_403_hub_only_before_control() {
         let state = state(crate::config::Role::Node, Some(control()));
-        let response = match state.gate() { Ok(_) => panic!("gate must refuse"), Err(response) => response };
+        let response = match state.gate() {
+            Ok(_) => panic!("gate must refuse"),
+            Err(response) => response,
+        };
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(body_json(response).await, json!({"error":"hub_only"}));
     }
@@ -205,7 +253,10 @@ mod tests {
     #[tokio::test]
     async fn a_node_gate_is_hub_only_even_without_control() {
         let state = state(crate::config::Role::Node, None);
-        let response = match state.gate() { Ok(_) => panic!("gate must refuse"), Err(response) => response };
+        let response = match state.gate() {
+            Ok(_) => panic!("gate must refuse"),
+            Err(response) => response,
+        };
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(body_json(response).await, json!({"error":"hub_only"}));
     }
@@ -213,7 +264,10 @@ mod tests {
     #[tokio::test]
     async fn a_hub_without_control_is_503_unavailable_and_calls_nothing() {
         let state = state(crate::config::Role::Hub, None);
-        let response = match state.gate() { Ok(_) => panic!("gate must refuse"), Err(response) => response };
+        let response = match state.gate() {
+            Ok(_) => panic!("gate must refuse"),
+            Err(response) => response,
+        };
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body_json(response).await, json!({"error":"unavailable"}));
     }

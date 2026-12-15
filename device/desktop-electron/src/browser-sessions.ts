@@ -2,8 +2,8 @@
 // `main.ts`'s browser-session section, moved out whole: the three operations an AI drives over IPC or
 // the loopback control server (`browserOpen`, `browserClose`, `browserList`), the session table they
 // read and write, and the shutdown sweep that closes it. What those operations DECIDE is not here, and
-// never was: the reuse/evict plan is `agent/summrise-shell-policy`'s (`planBrowserOpen`), the window id
-// is its `browserId`, the CDP endpoint they advertise is its `cdpEndpoint`, and the cap is its
+// never was: the reuse/evict plan is `device/summrise-shell-policy`'s (`planBrowserOpen`), the window
+// id is its `browserId`, the CDP endpoint they advertise is its `cdpEndpoint`, and the cap is its
 // `MAX_BROWSER_WINDOWS`. This file applies those answers to real `BrowserWindow`s.
 //
 // ── WHY THIS IS A FILE OF ITS OWN, AND THE THREE THINGS IT DOES NOT OWN ────────────────────────
@@ -34,8 +34,8 @@ import { browserId, cdpEndpoint, planBrowserOpen, shellConstants } from "./summr
 
 /** The CDP port every session window is advertised on. Read from the SAME boot table `main.ts` parses,
  *  rather than bound: it is a policy constant, not host state — `main.ts` does not own 9333, it passes
- *  it to `--remote-debugging-port` and `agent/summrise-shell-policy`'s `boot.rs` defines it. Bound state
- *  is for what the host OWNS; a second reader of the crate's table is not a second decision. */
+ *  it to `--remote-debugging-port` and `device/summrise-shell-policy`'s `boot.rs` defines it. Bound
+ *  state is for what the host OWNS; a second reader of the crate's table is not a second decision. */
 const CDP_PORT: number = (JSON.parse(shellConstants()) as { CDP_PORT: number }).CDP_PORT;
 
 import { windowChrome } from "./window-chrome";

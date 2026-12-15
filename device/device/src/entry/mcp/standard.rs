@@ -21,7 +21,8 @@ use super::audit::Caller;
 use super::control::{McpControl, WireRefusal};
 use super::credentials::{
     bearer_from_headers, bearer_problem, bearer_unauthorized, bearer_value, device_door,
-    device_token_mismatch, device_token_unauthorized, device_wrong_endpoint, token_door, BearerKind,
+    device_token_mismatch, device_token_unauthorized, device_wrong_endpoint, token_door,
+    BearerKind,
 };
 use super::forward::{
     forward_grant, forward_grant_with, forward_principal, mint_trace, prepare_target,
@@ -100,6 +101,7 @@ async fn handle_bearer(
 }
 
 /// Read the 8 MiB bounded body; `None` means the closed 413 response.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 async fn read_body(request: Request<Body>) -> Result<Bytes, Response> {
     axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES)
         .await
@@ -112,7 +114,10 @@ fn local_answer(state: &McpState, device_id: &str, method: &str, id: Value) -> O
         "initialize" => Some(
             (
                 StatusCode::OK,
-                Json(jsonrpc_result(id, initialize_result(device_id, state.version()))),
+                Json(jsonrpc_result(
+                    id,
+                    initialize_result(device_id, state.version()),
+                )),
             )
                 .into_response(),
         ),
@@ -141,12 +146,16 @@ async fn handle_token(
     };
     if control.opens_aggregate(&facts) || !control.opens_device(&facts) {
         let trace = mint_trace();
-        control.record_denied(&trace, Some(&facts.id), "api_token_wrong_endpoint").await;
+        control
+            .record_denied(&trace, Some(&facts.id), "api_token_wrong_endpoint")
+            .await;
         return device_wrong_endpoint(door).into_response();
     }
     if facts.device_id != device_id {
         let trace = mint_trace();
-        control.record_denied(&trace, Some(&facts.id), "api_token_device_mismatch").await;
+        control
+            .record_denied(&trace, Some(&facts.id), "api_token_device_mismatch")
+            .await;
         return device_token_mismatch(door, &token_door(&facts)).into_response();
     }
     control.record_used(&facts.id, now);
@@ -155,12 +164,16 @@ async fn handle_token(
         Ok(target) => target,
         Err(WireRefusal::Unknown) => {
             let trace = mint_trace();
-            control.record_denied(&trace, Some(&facts.id), "unknown_device").await;
+            control
+                .record_denied(&trace, Some(&facts.id), "unknown_device")
+                .await;
             return unknown_device_wire(device_id).into_response();
         }
         Err(WireRefusal::PolicyDenied) => {
             let trace = mint_trace();
-            control.record_denied(&trace, Some(&facts.id), "workspace_policy_denied").await;
+            control
+                .record_denied(&trace, Some(&facts.id), "workspace_policy_denied")
+                .await;
             return workspace_policy_wire().into_response();
         }
     };
@@ -275,7 +288,9 @@ async fn handle_grant(
         }
         Err(WireRefusal::PolicyDenied) => {
             let trace = mint_trace();
-            control.record_denied(&trace, None, "workspace_policy_denied").await;
+            control
+                .record_denied(&trace, None, "workspace_policy_denied")
+                .await;
             return workspace_policy_wire().into_response();
         }
     };
@@ -371,7 +386,9 @@ async fn handle_principal(
     };
     let mcp: Value = match serde_json::from_slice(&body) {
         Ok(mcp) => mcp,
-        Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({"error":"malformed"}))).into_response(),
+        Err(_) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error":"malformed"}))).into_response()
+        }
     };
     if call_id(&mcp).is_none() || requested_service(&mcp).is_none() {
         return (StatusCode::BAD_REQUEST, Json(json!({"error":"malformed"}))).into_response();

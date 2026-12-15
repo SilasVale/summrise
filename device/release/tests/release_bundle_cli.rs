@@ -20,7 +20,7 @@ const VERSION: &str = "2.0.987";
 const CHANNEL: &str = "canary";
 const SOURCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MIRROR: &str = "https://example.invalid/releases";
-const ROLES: [&str; 5] = ["launch", "device", "console", "shell", "setup"];
+const ROLES: [&str; 4] = ["launch", "device", "console", "setup"];
 const SOURCE_FILES: [&str; 5] = [
     "src/verify.rs",
     "src/lib.rs",

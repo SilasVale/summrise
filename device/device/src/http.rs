@@ -38,6 +38,7 @@ use crate::store::{Store, EVENT_TAIL};
 use crate::watchdog;
 
 mod app_state;
+mod events_local;
 mod gate;
 mod journal_read;
 mod local_entry;
@@ -4769,5 +4770,92 @@ mod tests {
                 "{value:?} must stay off through the mode"
             );
         }
+    }
+
+    /// **THE LOCAL ENTRY'S `/events` FOLLOWS ONLY THIS DEVICE'S JOURNAL, NO SIGN-IN NEEDED.**
+    /// The SSE response opens with the preserved snapshot and streams this boot's rows under the
+    /// local gate, with this device's own id.
+    #[tokio::test]
+    async fn local_events_streams_the_devices_own_journal_without_a_sign_in() {
+        use futures_util::StreamExt as _;
+
+        let fixture = fixture("local-events", None);
+        let bus = Arc::new(
+            summrise_bus::Bus::open(&fixture.config.data).expect("the local journal opens"),
+        );
+        let _ = bus
+            .publish("session.opened", json!({ "n": 1 }))
+            .expect("a journal row");
+        let self_device = crate::identity::load_or_mint(&fixture.config.data)
+            .expect("the local identity")
+            .public_hex();
+        let app = fixture.app_with_bus(Some(bus));
+        let answer = app
+            .oneshot(
+                Request::builder()
+                    .uri("/events")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("the router");
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(
+            answer
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/event-stream")
+        );
+        let mut body = answer.into_body().into_data_stream();
+        let mut text = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !text.contains("\"session.opened\"") {
+            let chunk = tokio::time::timeout_at(deadline, body.next())
+                .await
+                .expect("a chunk before the deadline")
+                .expect("the local feed stays open")
+                .expect("a readable chunk");
+            text.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        assert!(
+            text.starts_with("event: snapshot\ndata: {\"lines\":[],\"running\":[]}\n\n"),
+            "the snapshot opens the local stream: {text}"
+        );
+        assert!(text.contains("event: device\n"), "{text}");
+        assert!(
+            text.contains(&format!("\"device\":\"{self_device}\"")),
+            "the local row names this device: {text}"
+        );
+        assert!(
+            text.contains("id: ev1."),
+            "the row carries a composite id: {text}"
+        );
+        assert!(!text.contains("event: activity"), "{text}");
+        assert!(!text.contains("event: token"), "{text}");
+        drop(body);
+    }
+
+    /// **THE LOCAL ENTRY'S `/events` WITHOUT A JOURNAL IS THE CLOSED 503**, before any SSE byte
+    /// and never a console fallback.
+    #[tokio::test]
+    async fn local_events_without_a_journal_is_closed_503() {
+        let fixture = fixture("local-events-none", None);
+        let app = fixture.app_with_bus(None);
+        let answer = app
+            .oneshot(
+                Request::builder()
+                    .uri("/events")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("the router");
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .expect("the closed body");
+        let body: Value = serde_json::from_slice(&body).expect("closed JSON");
+        assert_eq!(body["error"], "entry_upstream_unavailable");
     }
 }

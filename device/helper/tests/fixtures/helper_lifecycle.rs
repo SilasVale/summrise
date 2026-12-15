@@ -177,28 +177,8 @@ mod fixture {
             let creation = process_record(std::process::id(), &exe)?["created"]
                 .as_u64()
                 .ok_or("own creation")?;
-            check(
-                helper_role::PinnedShell::discover(&expected, session, creation).is_ok(),
-                "actual shell identity refused",
-            )?;
-            check(
-                helper_role::PinnedShell::discover(&expected, 0, creation).is_err(),
-                "session0 shell admitted",
-            )?;
-            check(
-                helper_role::PinnedShell::discover(&expected, session + 1, creation).is_err(),
-                "wrong session admitted",
-            )?;
-            check(
-                helper_role::PinnedShell::discover(&expected, session, 0).is_err(),
-                "recycled/newer shell admitted",
-            )?;
-            check(
-                helper_role::PinnedShell::discover(&exe, session, creation).is_err(),
-                "wrong image admitted",
-            )?;
-            // The Electron owner path uses the same identity matrix with the creator parent as the
-            // pinned image: the probe's parent is the in-session shell image passed as `expected`.
+            // The ONLY owner path: the creator parent is the pinned image. The probe's parent is
+            // the in-session `desktop\SummriseDesktop.exe` passed as `expected`.
             check(
                 helper_role::PinnedParent::discover(&expected, session, creation).is_ok(),
                 "actual parent identity refused",
@@ -326,12 +306,19 @@ mod fixture {
             )?;
             return Ok(());
         }
+        // The isolated interactive driver is staged where the installed surface lives:
+        // `desktop\SummriseDesktop.exe` under the private root. Its owner children are copies of
+        // the same driver under `desktop\` (or `summrise-helper.exe` for the shared role).
         check(
             args.is_empty()
                 && exe
                     .file_name()
                     .unwrap()
-                    .eq_ignore_ascii_case("summrise-shell.exe"),
+                    .eq_ignore_ascii_case("SummriseDesktop.exe")
+                && exe
+                    .parent()
+                    .and_then(|parent| parent.file_name())
+                    .is_some_and(|name| name == "desktop"),
             "unknown fixture command",
         )?;
         check(
@@ -346,29 +333,14 @@ mod fixture {
         )?;
         Ok(())
     }
+    /// Stage the installed layout: the helper and its ONLY owner, `desktop\SummriseDesktop.exe`.
+    /// A case whose owner is missing is staged separately and must refuse with 77.
     fn layout(exe: &Path, root: &Path, label: &str, addr: &str) -> Result<PathBuf> {
-        layout_with_owner(exe, root, label, addr, false)
-    }
-    /// Stage a case owned by the Rust fallback (`summrise-shell.exe`) or, when `electron`, by
-    /// `desktop\SummriseDesktop.exe`. The helper reads the installed tree, so the staged layout
-    /// itself selects the owner mode: desktop present = Electron parent pin + lease; absent =
-    /// in-session shell pin.
-    fn layout_with_owner(
-        exe: &Path,
-        root: &Path,
-        label: &str,
-        addr: &str,
-        electron: bool,
-    ) -> Result<PathBuf> {
         let dir = root.join(label);
         fs::create_dir(&dir)?;
-        let owner = if electron {
-            let desktop = dir.join("desktop");
-            fs::create_dir(&desktop)?;
-            desktop.join("SummriseDesktop.exe")
-        } else {
-            dir.join("summrise-shell.exe")
-        };
+        let desktop = dir.join("desktop");
+        fs::create_dir(&desktop)?;
+        let owner = desktop.join("SummriseDesktop.exe");
         fs::copy(exe, owner)?;
         for path in [
             dir.join("summrise-helper.exe"),
@@ -407,16 +379,19 @@ mod fixture {
         }
     }
     fn strict_cases(exe: &Path, root: &Path, results: &mut Vec<String>) -> Result {
+        // Desktop payload present, but the helper's parent is this driver (`summrise-helper.exe`'s
+        // parent is the fixture process, not `desktop\SummriseDesktop.exe`): no admissible owner,
+        // so the matrix refuses 77 for no args and 64 for bad args before lease/registration.
         let dir = layout(exe, root, "strict", "127.0.0.1:9")?;
         fs::remove_file(dir.join("token.fixture"))?;
-        for args in [vec!["--panel"], vec!["--unknown"], vec!["--helper"], vec![]] {
+        for args in [vec!["--unknown"], vec!["--helper"], vec![]] {
             let mut child = cmd(&dir.join("summrise-helper.exe"), &dir)
                 .args(&args)
                 .spawn()?;
             let expected = if args.is_empty() { 77 } else { 64 };
             check(
                 wait(&mut child, Duration::from_secs(5))? == expected,
-                "strict helper argv/session/shell refusal",
+                "strict helper argv/foreign-parent refusal",
             )?;
         }
         check(
@@ -427,42 +402,64 @@ mod fixture {
             !dir.join("profile").exists(),
             "refusal created a UI/browser profile",
         )?;
-        // Electron mode: `desktop\SummriseDesktop.exe` selects the parent-pinned owner. This
-        // process is the helper's parent, not the desktop image, so the same argv matrix must
-        // refuse (77 for no owner, 64 for bad args) BEFORE taking the lease or registering: the
-        // per-run lease is still free afterwards, and no token/profile/listener was created.
-        let electron = layout_with_owner(exe, root, "strict-electron", "127.0.0.1:9", true)?;
-        fs::remove_file(electron.join("token.fixture"))?;
-        for args in [vec!["--panel"], vec!["--unknown"], vec!["--helper"], vec![]] {
-            let mut child = cmd(&electron.join("summrise-helper.exe"), &electron)
-                .args(&args)
-                .spawn()?;
-            let expected = if args.is_empty() { 77 } else { 64 };
-            check(
-                wait(&mut child, Duration::from_secs(5))? == expected,
-                "strict Electron helper argv/parent refusal",
-            )?;
-        }
-        let run_id = format!("r27-{}-strict-electron", std::process::id());
+        let run_id = format!("r27-{}-strict", std::process::id());
         let lease_name: Vec<u16> = format!("Local\\SummriseHelperFixture.{run_id}.Shell")
             .encode_utf16()
             .chain(Some(0))
             .collect();
         check(
             RoleLease::acquire(&lease_name, Duration::ZERO)?.is_some(),
-            "refused Electron helper took or leaked the per-run lease",
+            "refused helper with a foreign parent took or leaked the per-run lease",
+        )?;
+        // No Electron owner at all (stale layout: helper without `desktop\`): the old Rust-fallback
+        // admission path is gone, so this is the same 77 refusal, not a shell pin.
+        let no_owner = root.join("strict-no-owner");
+        fs::create_dir(&no_owner)?;
+        for path in [
+            no_owner.join("summrise-helper.exe"),
+            no_owner.join("fixture-control.exe"),
+            no_owner.join("sentinel.exe"),
+        ] {
+            fs::copy(exe, path)?;
+        }
+        fs::write(
+            no_owner.join("fixture-inputs.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "run_id": format!("r27-{}-strict-no-owner", std::process::id()),
+                "device_addr": "127.0.0.1:9"
+            }))?,
+        )?;
+        for args in [vec!["--unknown"], vec!["--helper"], vec![]] {
+            let mut child = cmd(&no_owner.join("summrise-helper.exe"), &no_owner)
+                .args(&args)
+                .spawn()?;
+            let expected = if args.is_empty() { 77 } else { 64 };
+            check(
+                wait(&mut child, Duration::from_secs(5))? == expected,
+                "strict helper argv/no-owner refusal",
+            )?;
+        }
+        let no_owner_run_id = format!("r27-{}-strict-no-owner", std::process::id());
+        let no_owner_lease: Vec<u16> =
+            format!("Local\\SummriseHelperFixture.{no_owner_run_id}.Shell")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+        check(
+            RoleLease::acquire(&no_owner_lease, Duration::ZERO)?.is_some(),
+            "no-owner helper took or leaked the per-run lease",
         )?;
         check(
-            !electron.join("token.fixture").exists(),
-            "Electron refusal touched private credential",
+            !no_owner.join("token.fixture").exists(),
+            "no-owner refusal touched private credential",
         )?;
         check(
-            !electron.join("profile").exists(),
-            "Electron refusal created a UI/browser profile",
+            !no_owner.join("profile").exists(),
+            "no-owner refusal created a UI/browser profile",
         )?;
-        // Wrong image is also tested interactively: no shell image is in session here.
+        // Wrong image is also tested interactively and in `helper_role`'s unit tests.
         results.push(
-            "strict argv64 and session0/no-shell77 for Rust fallback and Electron parent modes: passed; no token/profile/listener/lease admission"
+            "strict argv64 and foreign-parent/no-owner 77 for the Electron-only helper: passed; no token/profile/listener/lease admission"
                 .into(),
         );
         Ok(())
@@ -491,7 +488,7 @@ mod fixture {
             )?;
             return Ok(());
         }
-        // This owner is the real canonical private shell image; its OS child is the shared role.
+        // This owner is the real canonical private Electron image; its OS child is the shared role.
         ready(&mut child)?;
         fs::write(root.join("helper.pid"), child.id().to_string())?;
         if mode == "eof" {
@@ -660,14 +657,11 @@ mod fixture {
             wait(&mut identity, Duration::from_secs(5))? == 0,
             "native identity matrix",
         )?;
-        results.push("actual shell image/session/creation-order matrix passed".into());
-        for (label, mode, electron) in [
-            ("eof", "eof", false),
-            ("parent", "parent", false),
-            ("inflight", "inflight", false),
-            ("electron-eof", "eof", true),
-            ("electron-parent", "parent", true),
-            ("electron-inflight", "inflight", true),
+        results.push("actual desktop-parent image/session/creation-order matrix passed".into());
+        for (label, mode) in [
+            ("eof", "eof"),
+            ("parent", "parent"),
+            ("inflight", "inflight"),
         ] {
             let (listener, address) = registrar()?;
             let (tx, rx) = mpsc::channel();
@@ -695,16 +689,12 @@ mod fixture {
                     }
                 }
             });
-            let dir = layout_with_owner(exe, root, label, &address, electron)?;
+            let dir = layout(exe, root, label, &address)?;
             let mut unrelated = cmd(&dir.join("sentinel.exe"), &dir)
                 .arg("--sentinel")
                 .spawn()?;
             let mut browser_handle = None;
-            let owner_image = if electron {
-                dir.join("desktop/SummriseDesktop.exe")
-            } else {
-                dir.join("summrise-shell.exe")
-            };
+            let owner_image = dir.join("desktop/SummriseDesktop.exe");
             let mut owner = cmd(&owner_image, &dir)
                 .args(["--owner", if mode == "eof" { "eof" } else { "wait" }])
                 .spawn()?;
@@ -791,7 +781,7 @@ mod fixture {
                 check(
                     unsafe { WaitForSingleObject(handle, 5000) } != WAIT_TIMEOUT
                         && before.elapsed() < Duration::from_secs(5),
-                    "shell exit helper deadline",
+                    "owner exit helper deadline",
                 )?;
                 // SAFETY: `handle` is the same identity-verified owned handle, closed exactly once here after the wait above and never used afterward.
                 unsafe {
@@ -799,7 +789,7 @@ mod fixture {
                 }
                 check(
                     TcpStream::connect(("127.0.0.1", port)).is_err(),
-                    "helper listener survived shell exit",
+                    "helper listener survived owner exit",
                 )?;
                 if let Some(request) = inflight.as_mut() {
                     // Asserted while the POST is still pending, immediately after the
@@ -859,7 +849,7 @@ mod fixture {
             RoleLease::acquire(&name, Duration::from_millis(100))?.is_none(),
             "unowned mutex admits a competing owner",
         )?;
-        let mut conflict = cmd(&dir.join("summrise-shell.exe"), &dir)
+        let mut conflict = cmd(&dir.join("desktop/SummriseDesktop.exe"), &dir)
             .args(["--owner", "conflict"])
             .spawn()?;
         let conflict_start = Instant::now();
@@ -868,7 +858,7 @@ mod fixture {
                 && conflict_start.elapsed() >= Duration::from_secs(8),
             "native eight-second live conflict",
         )?;
-        let mut owner = cmd(&dir.join("summrise-shell.exe"), &dir)
+        let mut owner = cmd(&dir.join("desktop/SummriseDesktop.exe"), &dir)
             .args(["--owner", "eof"])
             .spawn()?;
         std::thread::sleep(Duration::from_millis(300));
@@ -878,11 +868,11 @@ mod fixture {
             "rapid lease handoff",
         )?;
         results.push("isolated old-style lease exclusion and rapid handoff passed".into());
-        // G3 Electron mode: the installed desktop payload selects the creator-parent owner AND the
-        // per-run lease is taken before `ready`. With the lease already held, the desktop's helper
-        // refuses with 73 after the bounded eight-second wait and does not register; after the
-        // lease is released, a fresh desktop-owned helper starts and exits cleanly with its owner.
-        let electron_dir = layout_with_owner(exe, root, "electron-lease", &lease_address, true)?;
+        // G3: the installed desktop payload is the creator-parent owner AND the per-run lease is
+        // taken before `ready`. With the lease already held, the desktop's helper refuses with 73
+        // after the bounded eight-second wait and does not register; after the lease is released, a
+        // fresh desktop-owned helper starts and exits cleanly with its owner.
+        let electron_dir = layout(exe, root, "electron-lease", &lease_address)?;
         let electron_inputs = inputs(&electron_dir)?;
         let electron_name: Vec<u16> = format!(
             "Local\\SummriseHelperFixture.{}.Shell",
@@ -925,15 +915,20 @@ mod fixture {
             "Electron parent-owned lease exclusion, pre-registration admission and handoff passed"
                 .into(),
         );
-        results.push("real cross-session/PID reuse/full-tray/panel/lock/reconnect/visible-browser cases UNEXECUTED".into());
+        results.push("real cross-session/PID reuse/full-tray/lock/reconnect/visible-browser cases UNEXECUTED".into());
         Ok(())
     }
     #[derive(Clone, Copy)]
     enum NsisLayout {
+        /// The installed layout: `desktop\SummriseDesktop.exe` and `summrise-helper.exe` present.
         Present,
+        /// Upgrade from a pre-P2 tree that has the desktop payload but lost the helper image.
         MissingHelperDesktopPresent,
+        /// Fresh root with neither image.
         BothMissing,
-        MissingDesktopParent,
+        /// A stale pre-Electron install: the root helper with no desktop payload (the P1 fallback
+        /// layout); cleanup must still handle it, the helper never treats it as an owner.
+        StaleNoDesktopPayload,
     }
     impl NsisLayout {
         fn helper_present(self) -> bool {
@@ -960,7 +955,7 @@ mod fixture {
     fn nsis_layout(exe: &Path, root: &Path, case: &NsisCase) -> Result<PathBuf> {
         let dir = root.join(&case.name);
         fs::create_dir(&dir)?;
-        if !matches!(case.layout, NsisLayout::MissingDesktopParent) {
+        if !matches!(case.layout, NsisLayout::StaleNoDesktopPayload) {
             fs::create_dir(dir.join("desktop"))?;
         }
         // Only copy images which genuinely exist in this scenario. The missing branches never
@@ -1252,7 +1247,7 @@ mod fixture {
                 "guard":guard,"install_exit":install_status,
                 "uninstall_exit":uninstall_status,"final_exit":final_status,"total_elapsed_ms":elapsed_ms,
                 "helper_before_present":before_helper.is_some(),"desktop_before_present":before_desktop.is_some(),
-                "desktop_parent_before_present":!matches!(case.layout,NsisLayout::MissingDesktopParent),
+                "desktop_payload_before_present":!matches!(case.layout,NsisLayout::StaleNoDesktopPayload),
                 "helper_after_present":after_helper.is_some(),"helper_preserved":helper_preserved,
                 "desktop_preserved":desktop_preserved,"marker_after_present":after_marker.is_some(),
                 "marker_preserved":marker_preserved,"permitted_mutation_observed":mutated,
@@ -1311,8 +1306,8 @@ mod fixture {
             ),
             ("fresh_both_images_missing", NsisLayout::BothMissing, false),
             (
-                "fresh_missing_desktop_parent",
-                NsisLayout::MissingDesktopParent,
+                "stale_no_desktop_payload",
+                NsisLayout::StaleNoDesktopPayload,
                 false,
             ),
         ] {

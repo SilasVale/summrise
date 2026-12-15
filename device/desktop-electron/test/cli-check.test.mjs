@@ -1,9 +1,9 @@
 // THE INSTALLER'S CLI CHECKS AS PURE DECISIONS.
 //
 // `cli-check.ts` owns the argument decision, the session refusal, the check items and the exit
-// code. None of it needs Electron, a display or a device: this suite pins the contract the Rust
-// shell's `--check-window` already has (flag name, named refusal lines, exit codes 0/1/2) and the
-// shape of the JSON document `--self-check` prints.
+// code. None of it needs Electron, a display or a device: this suite pins the installer smoke
+// contract (flag name, named refusal lines, exit codes 0/1/2) and the shape of the JSON document
+// `--self-check` prints.
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -36,8 +36,6 @@ const goodFacts = () => ({
   dshPort: 18081,
   helperPath: "C:\\Program Files\\Summrise\\summrise-helper.exe",
   helperExists: true,
-  shellPath: "C:\\Program Files\\Summrise\\summrise-shell.exe",
-  shellExists: true,
 });
 
 const byName = (items, name) => items.find((item) => item.name === name);
@@ -47,10 +45,10 @@ test("check_mode_decides_before_any_other_flag", () => {
   assert.equal(checkMode(["SummriseDesktop.exe", "--show"]), null);
   assert.equal(checkMode(["--self-check"]), "self-check");
   assert.equal(checkMode(["--check-window"]), "check-window");
-  // The Rust shell decides `--check-window` before every other flag; the Electron parser keeps
-  // that precedence when both diagnostics are asked for.
+  // `--check-window` wins over every other flag; the parser keeps that precedence when both
+  // diagnostics are asked for.
   assert.equal(checkMode(["--self-check", "--check-window"]), "check-window");
-  assert.equal(checkMode(["--check-window", "--panel", "--browser-session"]), "check-window");
+  assert.equal(checkMode(["--check-window", "--browser-session"]), "check-window");
 });
 
 test("session_zero_is_refused_by_name_with_exit_2", () => {
@@ -77,10 +75,11 @@ test("self_check_passes_a_healthy_install_and_reports_every_decision", () => {
     "tripwire-rejects-foreign-page", "tripwire-rejects-lookalike-host",
     "tripwire-rejects-userinfo", "hub-origin", "local-entry", "entry-target",
     "hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike",
-    "hub-tripwire-rejects-foreign", "helper-payload", "shell-payload", "session",
+    "hub-tripwire-rejects-foreign", "helper-payload", "session",
   ]) {
     assert.ok(byName(items, name), `missing item ${name}`);
   }
+  assert.equal(byName(items, "shell-payload"), undefined, "P2 retired the shell payload item");
   // The lookalike really is a different origin: a prefix match would have admitted it.
   assert.match(byName(items, "tripwire-rejects-lookalike-host").detail, /evil\.example/);
   assert.match(byName(items, "tripwire-rejects-userinfo").detail, /evil/);
@@ -202,7 +201,7 @@ test("the_report_is_one_document_whose_verdict_matches_the_exit_code", () => {
   assert.equal(window.extra, "carried");
 });
 
-test("the_window_lines_keep_the_rust_shell_wording", () => {
+test("the_window_lines_keep_the_installer_wording", () => {
   // The installer's matcher reads these exact strings; changing one is a contract change.
   assert.equal(CHECK_WINDOW_LINES.opening("http://127.0.0.1:7737/"),
     "check-window: opening http://127.0.0.1:7737/");

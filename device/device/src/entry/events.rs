@@ -1,56 +1,83 @@
-//! C3_6 N6: `GET /events` as server-sent events, and [`upstream_cursor`]'s first production caller.
+//! S3b: `GET /events` as the page's preserved server-sent events, per viewer and console-free.
 //!
-//! The handler is the cookie gate, then the one events feed, then one viewer writing frames as
-//! they arrive: the first viewer of a feed opens the one upstream stream and drives it with
-//! [`fanout`], every later viewer only subscribes. Upstream chunks are relayed byte for byte -
-//! the entry neither parses nor rewrites the page's event shapes (U-C36-6) - and the one frame
-//! the entry itself writes for a viewer that fell behind is the `lagged` marker the page already
-//! understands (U-C36-11).
+//! The handler is the cookie gate (one verify at open, no re-verify per frame), then the viewer's
+//! own feed: the hub's own journal followed in-process plus one `events.follow` per online node,
+//! merged into the page's existing event names. There is no console link, no console process and
+//! no shared upstream feed: every viewer connection owns its cursor, tail/replay, snapshot and
+//! node follows, and the process-wide viewer cap bounds tabs to 16.
 //!
-//! Cursor: the browser's reconnect cursor reaches the upstream as the stream call's `cursor`,
-//! which the protocol accepts only as a `u64` payload byte offset. [`upstream_cursor`] forwards
-//! the `Last-Event-ID` text verbatim; a text that is not a `u64` cannot become that cursor and is
-//! not copied into it - the header itself still travels upstream unchanged, so the console can
-//! apply its own id grammar. The ruled query form `?from=N` (U-C36-5 option B) is read first.
+//! The wire is the page's preserved vocabulary (`snapshot`, `device`, `reset`, `lagged`): the
+//! snapshot is `{"lines":[],"running":[]}` (no id), each `device` frame carries the journal
+//! envelope verbatim inside `device_event`, each `reset` names the lost range, and each `device`
+//! and `reset` carries `id: ev1.<per-device cursor map>`. `activity`, `started`, `finished`,
+//! `fleet` and `token` are no longer emitted; the page simply never receives them. `?from=` is
+//! dropped: only `Last-Event-ID` (the composite map, or the console's `device:<d>:<seq>`) names
+//! a cursor.
+//!
+//! The local entry mounts the same engine with only its own journal (`http/events_local.rs`),
+//! behind the local gate and with no sign-in at all.
 
-use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
 
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use serde_json::{json, Map, Value};
-use summrise_protocol::{EntryCall, ENTRY_OP_STREAM_REQUEST};
 
-use super::auth::{assertion_text, random_hex, AuthError, CookieJar};
-use super::door::{c36_route_id, entry_error, DoorState, FeedKey};
-use super::routes::RouteId;
-use super::stream::{fanout, upstream_cursor, FeedEvent, RelayLimits, StreamEnd, Viewer};
-use super::upstream::UpstreamError;
-use crate::console_entry::stream_open;
+use super::auth::{assertion_text, CookieJar};
+use super::door::{c36_route_id, entry_error, DoorState};
+use super::stream::{fanout, Feed, RelayLimits, ViewerCaps};
+
+pub(crate) mod cursor;
+pub(crate) use cursor::FleetCursor;
+
+pub(crate) mod dial;
+pub(crate) mod fleet;
+pub(crate) use fleet::{EventFleet, EventViewer};
+
+pub(crate) mod frames;
+pub(crate) mod hub;
 
 mod refusals;
-
 pub(crate) use refusals::*;
 
-mod cursor;
+pub(crate) mod wire;
 
-pub(crate) use cursor::*;
+/// Why one viewer connection was not opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EventsRefusal {
+    /// The process-wide viewer cap (16 tabs) is full: the caller answers the closed capacity
+    /// refusal with `Retry-After: 2`, before any follow opens.
+    Capacity,
+}
 
-mod request;
+/// Serve one viewer's merged `/events` feed on an already-verified connection.
+///
+/// Acquires one process-wide viewer slot (the entry's [`ViewerCaps`], shared with the terminal
+/// streams), creates this viewer's own feed, spawns the coordinator behind it and returns the SSE
+/// response. The feed is not shared: closing this viewer ends its follows and releases the slot.
+pub(crate) fn serve_viewer(
+    fleet: Arc<dyn EventFleet>,
+    viewer: EventViewer,
+    cursor: FleetCursor,
+    caps: &Arc<ViewerCaps>,
+) -> Result<Response, EventsRefusal> {
+    let limits = RelayLimits::default();
+    let feed = Feed::new(limits);
+    let Some(viewer_handle) = feed.subscribe(caps) else {
+        return Err(EventsRefusal::Capacity);
+    };
+    let source = fleet::spawn_source(fleet, viewer, cursor);
+    let relay_feed = Arc::clone(&feed);
+    tokio::spawn(async move {
+        let mut source = source;
+        fanout(&relay_feed, &mut source).await;
+    });
+    Ok(frames::sse_response(viewer_handle))
+}
 
-pub(crate) use request::*;
-
-mod frames;
-
-pub(crate) use frames::*;
-
-/// A comment frame written when the upstream is quiet, so a proxy does not drop a live stream.
-const KEEP_ALIVE: Duration = Duration::from_secs(15);
-
-/// `GET /events`: relay the audit's server-sent events to one browser viewer.
+/// `GET /events` on the hub entry: verify the browser assertion once at open and serve the
+/// per-viewer merged feed.
 pub(crate) async fn events_stream_handler(
     State(state): State<DoorState>,
     request: Request<Body>,
@@ -64,7 +91,6 @@ pub(crate) async fn events_stream_handler(
     let method = request.method().as_str().to_owned();
     let uri = request.uri().clone();
     let path = uri.path().to_owned();
-    let query = uri.query().map(str::to_owned);
     let headers = request.headers().clone();
 
     // Cookie gate first: an absent or bad assertion is the closed auth refusal, never a 501.
@@ -74,83 +100,37 @@ pub(crate) async fn events_stream_handler(
     };
     // One verify at open (U-C36-12); a long stream is not re-verified per frame, and a GET has no
     // body to bind.
-    if let Err(error) = auth.verify(&cookie, &method, &path, None) {
-        return auth_refusal(&error, route);
-    }
+    let verified = match auth.verify(&cookie, &method, &path, None) {
+        Ok(verified) => verified,
+        Err(error) => return auth_refusal(&error, route),
+    };
     let assertion = match assertion_text(&cookie) {
         Ok(text) => text,
         Err(error) => return auth_refusal(&error, route),
     };
 
-    let cursor = match cursor_from(&headers, query.as_deref()) {
-        Ok(cursor) => cursor,
-        // A query `from` the caller wrote and the protocol cannot carry is the caller's mistake,
-        // answered closed - never silently dropped.
-        Err(()) => return entry_error(StatusCode::BAD_REQUEST, "bad_request", Some(route)),
+    // Reconnect cursor: the composite per-device map the page echoes from the last `id:` it saw
+    // (or the console-era `device:<d>:<seq>`). `?from=` is dropped.
+    let cursor = FleetCursor::from_last_event_id(
+        headers
+            .get("last-event-id")
+            .and_then(|value| value.to_str().ok()),
+    );
+
+    // No fleet source wired (no local journal): closed 503 before any SSE byte, never a console
+    // fallback.
+    let Some(fleet) = state.events.clone() else {
+        return entry_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "entry_upstream_unavailable",
+            Some(route),
+        );
     };
-    let inner = stream_request_body(&state, &headers, &path, query, assertion, cursor);
-    let call = EntryCall::new(ENTRY_OP_STREAM_REQUEST, inner);
-    if call.validate().is_err() {
-        return entry_error(StatusCode::BAD_REQUEST, "bad_request", Some(route));
+    let viewer = EventViewer::hub(assertion, verified.workspace, verified.role);
+    match serve_viewer(fleet, viewer, cursor, &state.viewer_caps) {
+        Ok(response) => response,
+        Err(EventsRefusal::Capacity) => capacity_refusal(route),
     }
-
-    // The one events feed (U-C36-3 A): a viewer subscribes before any upstream opens, so a
-    // just-spawned `fanout` can never see the feed closed with zero viewers.
-    let key = FeedKey::Events;
-    let limits = RelayLimits::default();
-    let (mut feed, mut is_opener) = state.feeds.get_or_create_or_open(key.clone(), limits);
-    let viewer = match feed.subscribe(&state.viewer_caps) {
-        Some(viewer) => viewer,
-        None if feed.is_ended() => {
-            // Terminal: the registry may replace it exactly once. The opening flag is the
-            // opener's to clear; without that the re-call would hand back the ended feed.
-            if is_opener {
-                state.feeds.finish_open(&key);
-            }
-            (feed, is_opener) = state.feeds.get_or_create_or_open(key.clone(), limits);
-            match feed.subscribe(&state.viewer_caps) {
-                Some(viewer) => viewer,
-                None => {
-                    if is_opener {
-                        state.feeds.finish_open(&key);
-                    }
-                    return capacity_refusal(route);
-                }
-            }
-        }
-        None => {
-            // Full (per feed, process-wide, or both) - indistinguishable here, and never a
-            // reason to evict: live viewers would be killed. Refuse and let the page retry.
-            if is_opener {
-                state.feeds.finish_open(&key);
-            }
-            return capacity_refusal(route);
-        }
-    };
-
-    if is_opener {
-        match stream_open(call).await {
-            Ok(mut source) => {
-                let relay_feed = Arc::clone(&feed);
-                let relay_key = key.clone();
-                let registry = Arc::clone(&state.feeds);
-                tokio::spawn(async move {
-                    fanout(&relay_feed, &mut source).await;
-                    // The opener owns the registry row's cleanup, and only after its relay
-                    // returns: the ptr-eq guard never removes a feed replaced under the lock.
-                    registry.evict_if_same(&relay_key, &relay_feed);
-                });
-                state.feeds.finish_open(&key);
-            }
-            Err(error) => {
-                state.feeds.finish_open(&key);
-                state.feeds.evict_if_same(&key, &feed);
-                return upstream_refusal(&error, route);
-            }
-        }
-    }
-
-    sse_response(viewer)
 }
 
 #[cfg(test)]

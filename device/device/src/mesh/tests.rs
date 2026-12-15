@@ -24,6 +24,7 @@ use crate::test_support::TempDir;
 mod caller_dial;
 mod config;
 mod dial_slot;
+mod events;
 mod grants;
 mod principal;
 mod revocation;

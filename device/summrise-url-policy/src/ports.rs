@@ -7,6 +7,9 @@
 //! and its accessors on one side, the decisions that read them on the other.
 //! The thread-local (rather than process-wide) shape is the crate root's to
 //! explain; this module only holds the values and the rules for setting them.
+//! The Electron tree ships the committed wasm/glue built from this crate and
+//! pins the loaded surface (`device/desktop-electron/test/url-policy-wasm.test.mjs`);
+//! `cargo test -p summrise-url-policy` is the decisions' Rust-side record.
 
 use std::cell::{Cell, RefCell};
 

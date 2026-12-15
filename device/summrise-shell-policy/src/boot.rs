@@ -20,7 +20,7 @@ pub const TOKEN_CACHE_MS: f64 = 60_000.0;
 
 /// `Number.isInteger(port) && port > 0 && port < 65536`, on an `f64` because that is what JavaScript
 /// passes. `Number.isInteger` is NOT "a number": it is finite, integral and not NaN — and the same test
-/// is what `agent/summrise-url-policy` applies in its own setters, which is why it is written here in
+/// is what `device/summrise-url-policy` applies in its own setters, which is why it is written here in
 /// the same shape rather than imported through a `pub(crate)`.
 pub fn valid_port(port: f64) -> Option<u16> {
     if port.is_finite() && port.fract() == 0.0 && port > 0.0 && port < 65536.0 {

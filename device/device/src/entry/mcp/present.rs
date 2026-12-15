@@ -356,7 +356,10 @@ pub(crate) fn take_tool_groups(request: &mut Value) -> Result<Option<Vec<String>
 }
 
 /// Keep only the tools whose capability group was asked for, or say which groups exist.
-pub(crate) fn filter_tools_by_groups(response: &mut Value, groups: &[String]) -> Result<(), String> {
+pub(crate) fn filter_tools_by_groups(
+    response: &mut Value,
+    groups: &[String],
+) -> Result<(), String> {
     let Some(tools) = response
         .get_mut("result")
         .and_then(|result| result.get_mut("tools"))
@@ -415,19 +418,35 @@ mod tests {
         assert_eq!(result["capabilities"]["tools"]["listChanged"], false);
         assert_eq!(result["serverInfo"]["name"], "summrise-entry");
         assert_eq!(result["serverInfo"]["version"], "9.9.9");
-        assert!(result["instructions"].as_str().unwrap().contains("device-a"));
+        assert!(result["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("device-a"));
     }
 
     #[test]
     fn aggregate_initialize_lists_scope_and_optional_argument_for_one_device() {
         let one = aggregate_initialize_result(&[device("a", Some("Alpha"))], "1.2.3");
         assert_eq!(one["serverInfo"]["name"], "summrise-entry");
-        assert!(one["instructions"].as_str().unwrap().contains("1 Summrise device(s): a (Alpha)"));
-        assert!(one["instructions"].as_str().unwrap().contains("may be omitted"));
-        let several = aggregate_initialize_result(&[device("a", Some("Alpha")), device("b", None)], "1.2.3");
-        assert!(several["instructions"].as_str().unwrap().contains("required `device` argument"));
+        assert!(one["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("1 Summrise device(s): a (Alpha)"));
+        assert!(one["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("may be omitted"));
+        let several =
+            aggregate_initialize_result(&[device("a", Some("Alpha")), device("b", None)], "1.2.3");
+        assert!(several["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("required `device` argument"));
         let none = aggregate_initialize_result(&[], "1.2.3");
-        assert!(none["instructions"].as_str().unwrap().contains("no devices are currently registered"));
+        assert!(none["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("no devices are currently registered"));
     }
 
     #[test]
@@ -444,19 +463,29 @@ mod tests {
     fn device_argument_is_required_with_zero_or_several_devices_and_optional_with_one() {
         let mut one = tools(&["files.read"]);
         add_device_argument(&mut one, &[device("a", None)]);
-        assert_eq!(one["result"]["tools"][0]["inputSchema"]["required"], json!(null));
-        assert!(one["result"]["tools"][0]["inputSchema"]["properties"]["device"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("Optional here"));
+        assert_eq!(
+            one["result"]["tools"][0]["inputSchema"]["required"],
+            json!(null)
+        );
+        assert!(
+            one["result"]["tools"][0]["inputSchema"]["properties"]["device"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Optional here")
+        );
 
         let mut two = tools(&["files.read"]);
         add_device_argument(&mut two, &[device("a", None), device("b", Some("Bee"))]);
-        assert_eq!(two["result"]["tools"][0]["inputSchema"]["required"], json!(["device"]));
-        assert!(two["result"]["tools"][0]["inputSchema"]["properties"]["device"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("a, b (Bee)"));
+        assert_eq!(
+            two["result"]["tools"][0]["inputSchema"]["required"],
+            json!(["device"])
+        );
+        assert!(
+            two["result"]["tools"][0]["inputSchema"]["properties"]["device"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("a, b (Bee)")
+        );
     }
 
     #[test]
@@ -491,7 +520,10 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, vec!["runs.exec", "files.read", "runs_exec", "files_read"]);
+        assert_eq!(
+            names,
+            vec!["runs.exec", "files.read", "runs_exec", "files_read"]
+        );
         let mut alone = tools(&["runs.exec"]);
         add_tool_aliases(&mut alone);
         assert_eq!(alone["result"]["tools"][1]["name"], "runs_exec");
@@ -505,7 +537,10 @@ mod tests {
     fn alias_rewrite_only_rewrites_unpermitted_unique_aliases() {
         let allowed = vec!["runs.exec".to_owned()];
         let mut call = json!({"method":"tools/call","params":{"name":"runs_exec","arguments":{}}});
-        assert_eq!(resolve_tool_alias(&mut call, &allowed).as_deref(), Some("runs.exec"));
+        assert_eq!(
+            resolve_tool_alias(&mut call, &allowed).as_deref(),
+            Some("runs.exec")
+        );
         assert_eq!(call["params"]["name"], "runs.exec");
 
         let mut exact = json!({"method":"tools/call","params":{"name":"runs.exec"}});
@@ -530,7 +565,12 @@ mod tests {
         ]}});
         filter_tools_for(
             &mut response,
-            &["files.read".to_owned(), "files.write".to_owned(), "runs.exec".to_owned(), "memory.read".to_owned()],
+            &[
+                "files.read".to_owned(),
+                "files.write".to_owned(),
+                "runs.exec".to_owned(),
+                "memory.read".to_owned(),
+            ],
             &own,
         );
         let names: Vec<&str> = response["result"]["tools"]
@@ -546,18 +586,27 @@ mod tests {
     fn tool_groups_take_both_spellings_drop_duplicates_and_remove_the_members() {
         let mut request = json!({"method":"tools/list","params":{"capability":"runs","capabilities":["files.runs","runs"],"cursor":"x"}});
         let groups = take_tool_groups(&mut request).unwrap();
-        assert_eq!(groups, Some(vec!["runs".to_owned(), "files.runs".to_owned()]));
+        assert_eq!(
+            groups,
+            Some(vec!["runs".to_owned(), "files.runs".to_owned()])
+        );
         assert_eq!(request["params"], json!({"cursor":"x"}));
     }
 
     #[test]
     fn malformed_group_filters_are_errors_not_silent_full_lists() {
         let mut bad_type = json!({"method":"tools/list","params":{"capability":1}});
-        assert!(take_tool_groups(&mut bad_type).unwrap_err().contains("non-empty string"));
+        assert!(take_tool_groups(&mut bad_type)
+            .unwrap_err()
+            .contains("non-empty string"));
         let mut bad_list = json!({"method":"tools/list","params":{"capabilities":"runs"}});
-        assert!(take_tool_groups(&mut bad_list).unwrap_err().contains("array of capability names"));
+        assert!(take_tool_groups(&mut bad_list)
+            .unwrap_err()
+            .contains("array of capability names"));
         let mut bad_element = json!({"method":"tools/list","params":{"capabilities":[1]}});
-        assert!(take_tool_groups(&mut bad_element).unwrap_err().contains("non-empty strings"));
+        assert!(take_tool_groups(&mut bad_element)
+            .unwrap_err()
+            .contains("non-empty strings"));
     }
 
     #[test]
@@ -581,8 +630,14 @@ mod tests {
         let long_action = "a".repeat(NEXT_ACTION_MAX_CHARS + 20);
         let long_hint = "é".repeat(NEXT_HINT_MAX_CHARS + 20);
         let step = next_step(&long_action, &long_hint);
-        assert_eq!(step["action"].as_str().unwrap().chars().count(), NEXT_ACTION_MAX_CHARS);
-        assert_eq!(step["hint"].as_str().unwrap().chars().count(), NEXT_HINT_MAX_CHARS);
+        assert_eq!(
+            step["action"].as_str().unwrap().chars().count(),
+            NEXT_ACTION_MAX_CHARS
+        );
+        assert_eq!(
+            step["hint"].as_str().unwrap().chars().count(),
+            NEXT_HINT_MAX_CHARS
+        );
     }
 
     #[test]
@@ -593,9 +648,11 @@ mod tests {
         over.push(device("b", None));
         assert!(!scope_within_cap(&over));
 
-        let tools_at_cap: Value = json!({"result":{"tools": vec![json!({"name":"x.y"}); MAX_TARGET_TOOLS]}});
+        let tools_at_cap: Value =
+            json!({"result":{"tools": vec![json!({"name":"x.y"}); MAX_TARGET_TOOLS]}});
         assert!(target_tools_within_cap(&tools_at_cap));
-        let tools_over: Value = json!({"result":{"tools": vec![json!({"name":"x.y"}); MAX_TARGET_TOOLS + 1]}});
+        let tools_over: Value =
+            json!({"result":{"tools": vec![json!({"name":"x.y"}); MAX_TARGET_TOOLS + 1]}});
         assert!(!target_tools_within_cap(&tools_over));
         assert!(target_tools_within_cap(&json!({"error": {"code": -1}})));
     }

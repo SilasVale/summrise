@@ -757,8 +757,9 @@ fn the_repair_task_is_registered_before_the_steps_that_can_end_the_setup() {
 }
 
 /// **THE INSTALLER SHIPS THE ELECTRON DESKTOP PAYLOAD.** The desktop app is the login/Run/shortcut
-/// surface; the flat Rust shell and helper stay as the P1 fallback and helper payload. Because
-/// NSIS cannot run on this host, the script text itself is what the test holds.
+/// surface; the flat Rust shell is retired, the helper is its native child, and a stale old
+/// `summrise-shell.exe` must be removed on upgrade. Because NSIS cannot run on this host, the
+/// script text itself is what the test holds.
 #[test]
 fn the_installer_ships_the_desktop_payload_with_the_run_value_and_shortcuts() {
     assert!(
@@ -899,9 +900,9 @@ fn the_installer_removes_the_legacy_desktop_autostart_and_keeps_the_handoff_task
     );
 }
 
-/// **NO WEBVIEW2 BOOTSTRAPPER.** Electron carries its own Chromium; WebView2 is only the Rust
-/// fallback's renderer, and the setup records its state instead of bundling an installer. The
-/// surface is the Electron desktop payload (not the retired Rust-only setup).
+/// **NO WEBVIEW2 BOOTSTRAPPER OR REQUIREMENT.** Electron carries its own Chromium; the setup
+/// records the machine's WebView2 state informationally (and remembers the old fallback's runtime)
+/// instead of bundling or requiring an installer. The surface is the Electron desktop payload.
 #[test]
 fn the_installer_does_not_bundle_the_webview2_bootstrapper() {
     for forbidden in ["WEBVIEW2_SOURCE", "MicrosoftEdgeWebview2Setup.exe"] {
@@ -916,7 +917,7 @@ fn the_installer_does_not_bundle_the_webview2_bootstrapper() {
     }
     assert!(
         NSI.contains(r#"WOW6432Node\Microsoft\EdgeUpdate\Clients"#),
-        "the setup still reads the WebView2 runtime state for the Rust fallback"
+        "the setup still records the WebView2 runtime state informationally"
     );
     assert!(
         NSI.contains("webview2 runtime:"),
@@ -928,13 +929,25 @@ fn the_installer_does_not_bundle_the_webview2_bootstrapper() {
     );
 }
 
-/// **THE RUST FALLBACK AND HELPER STILL SHIP.** P1 keeps `summrise-shell.exe` (a window-only
-/// fallback) and copies `summrise-helper.exe`; the `--start-shell` hand-off script still exists.
+/// **THE HELPER SHIPS; THE RUST SHELL DOES NOT — BUT A STALE COPY IS CLEANED.** P2 removes the
+/// `summrise-shell.exe` payload and its presence guard/log, copies `summrise-helper.exe`, keeps the
+/// `--start-shell` hand-off, and defensively deletes a stale `summrise-shell.exe` on install and
+/// uninstall so an upgrade from a pre-P2 install leaves no old shell image (nor a second tray).
 #[test]
-fn the_installer_keeps_the_rust_fallback_and_helper_payload() {
-    assert!(NSI.contains("File /oname=summrise-shell.exe"));
+fn the_installer_ships_the_helper_and_cleans_up_a_stale_rust_shell() {
+    assert!(
+        !NSI.contains("File /oname=summrise-shell.exe"),
+        "the installer must not package the retired Rust shell"
+    );
+    assert!(
+        !NSI.contains(r#"${FileExists} "$INSTDIR\summrise-shell.exe""#),
+        "the installer must not guard the retired Rust shell's presence"
+    );
+    assert!(
+        !NSI.contains("shell: summrise-shell.exe"),
+        "the installer must not log a Rust shell payload"
+    );
     assert!(NSI.contains("File /oname=summrise-helper.exe"));
-    assert!(NSI.contains(r#"${FileExists} "$INSTDIR\summrise-shell.exe""#));
     assert!(NSI.contains(r#"${FileExists} "$INSTDIR\summrise-helper.exe""#));
     assert!(
         NSI.contains("--start-shell --install"),
@@ -944,6 +957,33 @@ fn the_installer_keeps_the_rust_fallback_and_helper_payload() {
         STOP.contains("taskkill /F /IM summrise-helper.exe"),
         "the runtime stop retains helper cleanup"
     );
+    assert!(
+        STOP.contains("taskkill /F /IM summrise-shell.exe"),
+        "the runtime stop still kills a stale old Rust shell from an upgraded install"
+    );
+    let stop = NSI
+        .find("Call StopRuntime")
+        .expect("the setup calls the runtime stop");
+    let stale_delete = NSI
+        .find(r#"Delete "$INSTDIR\summrise-shell.exe""#)
+        .expect("the setup deletes a stale pre-P2 Rust shell image");
+    assert!(
+        stale_delete > stop,
+        "the stale Rust shell image is deleted after its running process is stopped"
+    );
+    let uninstall = &NSI[NSI
+        .find("Section \"Uninstall\"")
+        .expect("uninstaller section")..];
+    assert!(
+        uninstall.contains(r#"Delete "$INSTDIR\summrise-shell.exe""#),
+        "the uninstaller keeps the defensive delete of a stale Rust shell image"
+    );
+    for retired in ["--panel", "Open panel", "fallback shell"] {
+        assert!(
+            !NSI.contains(retired),
+            "the installer must not mention the retired Rust shell surface: {retired}"
+        );
+    }
 }
 
 /// **THE ONE-SHOT TASK IS DELETED ON EVERY PATH.** A failed create/run must not leave an onstart
@@ -1006,6 +1046,14 @@ fn the_installer_uninstall_clears_desktop_artifacts_and_run_values() {
     assert!(
         uninstall.contains("Call un.StopDesktopHelper"),
         "the uninstaller stops the desktop/helper owner before deleting payloads"
+    );
+    assert!(
+        uninstall.contains("taskkill /F /IM summrise-shell.exe"),
+        "uninstall kills a stale old Rust tray from an upgraded install"
+    );
+    assert!(
+        uninstall.contains(r#"Delete "$INSTDIR\summrise-shell.exe""#),
+        "uninstall removes a stale old Rust shell image"
     );
 }
 
@@ -1219,10 +1267,11 @@ fn the_finish_page_names_both_console_and_local_enrollment_next_steps() {
         "the finish page must name the Console enrollment route: {finish}"
     );
 
-    // Local route: tray -> Open panel -> Enroll this machine (ASCII only; no Unicode arrows).
+    // Local route: tray -> Open local page (this machine) -> Enroll this machine (ASCII only; no
+    // Unicode arrows). The P1 Rust panel row is gone; the Electron tray names the local page.
     assert!(
-        finish.contains("Open panel") && finish.contains("Enroll this machine"),
-        "the finish page must name the local panel enrollment route: {finish}"
+        finish.contains("Open local page (this machine)") && finish.contains("Enroll this machine"),
+        "the finish page must name the local page enrollment route: {finish}"
     );
 
     assert!(

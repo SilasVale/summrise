@@ -16,8 +16,8 @@ pub(crate) mod control;
 pub(crate) mod credentials;
 pub(crate) mod forward;
 pub(crate) mod present;
-pub(crate) mod production;
 pub(crate) mod principal_gate;
+pub(crate) mod production;
 pub(crate) mod proxy;
 pub(crate) mod resolve;
 pub(crate) mod self_device;
@@ -25,8 +25,8 @@ pub(crate) mod standard;
 pub(crate) mod state;
 #[cfg(test)]
 pub(crate) mod tests;
-pub(crate) mod wiring;
 pub(crate) mod wire;
+pub(crate) mod wiring;
 
 pub(crate) use state::McpState;
 pub(crate) use wiring::{build_state, McpWiring};

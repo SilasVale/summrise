@@ -201,7 +201,7 @@ class FinalizerTests(unittest.TestCase):
         self.assertEqual(result['state'], 'PUBLISHED_DELIVERED_AND_POINTER_VERIFIED')
         self.assertTrue(result['pointer_last'])
         pins = f.receipt('result')['files']
-        self.assertEqual(len(pins), 16)
+        self.assertEqual(len(pins), 14)
         self.assertEqual(f.receipt('mirror-stage')['files'], pins)
         self.assertEqual(set(f.receipt('same-host-files')), set(pins))
         self.assertEqual(f.receipt('same-host-revocations')['status'], 404)
@@ -283,7 +283,7 @@ class CandidatePhaseTests(unittest.TestCase):
         result = f.run(phase='candidate', candidate_dir=self.candidate)
         self.assertEqual(result['state'], 'CANDIDATE_VERIFIED')
         self.assertFalse(result['published'])
-        self.assertEqual(result['assets'], 16)
+        self.assertEqual(result['assets'], 14)
         self.assertEqual(result['candidate_dir'], str(self.candidate))
         self.assertIs(result['pointer_unchanged'], True)
         self.assertEqual(f.events, [
@@ -306,7 +306,7 @@ class CandidatePhaseTests(unittest.TestCase):
         receipt = f.receipt('candidate-verified')
         self.assertEqual(receipt['state'], 'CANDIDATE_VERIFIED')
         self.assertFalse(receipt['published'])
-        self.assertEqual(receipt['assets'], 16)
+        self.assertEqual(receipt['assets'], 14)
         self.assertEqual(receipt['candidate_dir'], str(self.candidate))
         self.assertIs(receipt['pointer_unchanged'], True)
         self.assertEqual(receipt['pointer_previous'], finalizer.pin(f.pointer))
@@ -403,7 +403,7 @@ class CandidatePhaseTests(unittest.TestCase):
             ('snapshot', 'public'), ('promote',), ('pointer proof',),
         ])
         self.assertEqual(f.pointer.read_bytes(), f.files['release-2.0.987-canary.json'])
-        self.assertEqual(len(f.receipt('result')['files']), 16)
+        self.assertEqual(len(f.receipt('result')['files']), 14)
         self.assertTrue(result['pointer_last'])
 
     def test_candidate_works_without_mapping_by_deriving_pointer_url(self):
@@ -520,7 +520,7 @@ class AuthorityPrecheckTests(unittest.TestCase):
         download = mock.Mock(side_effect=original)
         f.download_asset = download
         self.assertEqual(f.run(phase='draft')['state'], 'DRAFT_VERIFIED')
-        self.assertEqual(download.call_count, 16)
+        self.assertEqual(download.call_count, 14)
         self.assertEqual(f.events, [('snapshot', 'draft'), ('verify', 'draft'),
                                     ('snapshot', 'draft')])
 
@@ -543,7 +543,7 @@ class AuthorityPrecheckTests(unittest.TestCase):
         f.download_asset = download
         self.assertEqual(f.run(phase='draft', skip_authority_precheck=True)['state'],
                          'DRAFT_VERIFIED')
-        self.assertEqual(download.call_count, 16)
+        self.assertEqual(download.call_count, 14)
 
     def test_skip_precheck_still_enforces_live_authority_gate(self):
         f = self.fixture

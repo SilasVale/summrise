@@ -171,7 +171,7 @@ async fn flag_off_keeps_legacy_bytes_and_refuses_ops_after_auth() {
         )
         .await
         .unwrap();
-    assert_eq!(legacy_events.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(legacy_events.status(), StatusCode::NOT_FOUND);
 }
 
 /// `/health` reports the staged cutover: the requested stage and the plane a call takes. With

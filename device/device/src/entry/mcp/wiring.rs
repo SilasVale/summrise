@@ -40,7 +40,11 @@ pub(crate) struct ProductionDialer {
 
 impl ProductionDialer {
     /// Build one dialer over `link`; the revocation pin is the process's shared pin for `data`.
-    pub(crate) fn new(link: crate::mesh::MeshLink, trust: SubkeyTrust, data: &std::path::Path) -> Self {
+    pub(crate) fn new(
+        link: crate::mesh::MeshLink,
+        trust: SubkeyTrust,
+        data: &std::path::Path,
+    ) -> Self {
         ProductionDialer {
             dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(
                 link,
@@ -124,12 +128,7 @@ pub(crate) fn build_state(
     own_peer: &str,
 ) -> McpState {
     let workspace_pin = facts.workspace_pin.clone().or_else(|| {
-        control.map(|state| {
-            (
-                state.workspace_id().as_hex(),
-                state.role().grant_epoch(),
-            )
-        })
+        control.map(|state| (state.workspace_id().as_hex(), state.role().grant_epoch()))
     });
     let workspace_hex: Arc<str> = workspace_pin
         .as_ref()
@@ -152,11 +151,13 @@ pub(crate) fn build_state(
             facts.root_key,
             own_peer,
             own_peer,
+            workspace_pin.as_ref().map(|(workspace, epoch)| {
+                crate::node::WorkspacePin::from_credential(workspace, *epoch)
+            }),
         )) as Arc<dyn SelfExecutor>
     });
-    let control: Option<Arc<dyn McpControl>> = control.map(|state| {
-        Arc::new(ProductionControl::new(state.clone())) as Arc<dyn McpControl>
-    });
+    let control: Option<Arc<dyn McpControl>> =
+        control.map(|state| Arc::new(ProductionControl::new(state.clone())) as Arc<dyn McpControl>);
     let release = config.release();
     let version: Arc<str> = Arc::from(release.version.as_str());
     let now = Arc::new(|| crate::http::now_ms().max(0) as u64);

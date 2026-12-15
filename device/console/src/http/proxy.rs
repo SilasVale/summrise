@@ -43,8 +43,8 @@ impl Inner {
 /// entry-principal extension, asks the predicate, and turns a refusal into
 /// the console's standard 403 shape plus a denial-log row. It writes no CORS
 /// header: a cross-origin page learns nothing but the refusal. Safe methods
-/// never reach the predicate's origin half, so `/next` and friends keep
-/// today's answers (the login-link source check lives in `login_link`).
+/// never reach the predicate's origin half, so safe readers keep today's
+/// answers.
 pub(super) async fn origin_gate(
     State(app): State<AppState>,
     request: axum::extract::Request,
@@ -78,14 +78,10 @@ pub(super) async fn origin_gate(
 
 /// Sign the operator in when Cloudflare Access already identified them.
 ///
-/// The React page reads the Access header on `/session` directly, but `/next` still benefits: an
-/// old bookmark arrives at the login-link shim already identified, and this mints the same cookie
-/// the shim would otherwise make the browser earn again. The answer sets the cookie for the next
-/// request; injecting it rather than redirecting keeps a browser that refuses cookies from
-/// looping between the cookie and the page.
-///
-/// GET `/next` only: a cross-site form POST that the edge happens to authenticate must not be able
-/// to mint a session, and the API's bearer tokens are not cookies.
+/// GET `/next` was this layer's only trigger. C5c-3 unmounted the console `/next` row (the entry
+/// serves the page and owns `/next`), so the layer is unreachable on a mounted route now; it is
+/// left in place for C5c-4 to retire with the rest of the silent Access auto-operator rather than
+/// duplicated here. A POST that the edge happens to authenticate still mints nothing.
 pub(super) async fn access_sign_in(
     State(app): State<AppState>,
     mut request: axum::extract::Request,

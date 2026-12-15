@@ -1,17 +1,15 @@
 //! C4: `POST /mcp/:device` handler goldens: token branch, grant branch and S1 principal compat.
 
 use axum::body::Body;
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, Request};
 use serde_json::{json, Value};
 
-use super::super::control::{
-    DeviceRef, GrantRefusalCode, Resolution, TokenFacts, TokenRefusal, WireRefusal,
-};
+use super::super::control::{DeviceRef, GrantRefusalCode, TokenFacts, TokenRefusal, WireRefusal};
 use super::super::credentials::device_door;
 use super::super::standard;
 use super::{
-    device, device_facts, fleet_facts, hex_encode, json_body, principal_header, read_response,
-    request, request_with_principal, token_string, with_bearer, Env,
+    device, device_facts, fleet_facts, hex_encode, principal_header, read_response, request,
+    request_with_principal, token_string, with_bearer, Env,
 };
 use summrise_protocol::{GrantEnvelope, PrincipalCredential};
 
@@ -33,7 +31,10 @@ async fn reply(
 
 async fn reply_json(env: &Env, device_id: &str, request: Request<Body>) -> (u16, Value) {
     let (status, _, bytes) = reply(env, device_id, request).await;
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn tool_list(tools: &[&str]) -> Value {
@@ -64,7 +65,11 @@ fn fleet_token(env: &Env, tag: &str, tools: &[&str]) -> String {
     let token = token_string(tag);
     env.control.token(
         &token,
-        fleet_facts("tok-fleet", env.control.scoped.lock().unwrap().clone(), tools),
+        fleet_facts(
+            "tok-fleet",
+            env.control.scoped.lock().unwrap().clone(),
+            tools,
+        ),
     );
     token
 }
@@ -76,8 +81,16 @@ fn grant_bearer(env: &Env, facts: &TokenFacts) -> (String, GrantEnvelope) {
     (raw, grant)
 }
 
-fn register_grant(env: &Env, raw: &str, result: Result<(GrantEnvelope, Option<summrise_protocol::SubkeyCertificate>), GrantRefusalCode>) {
-    env.control.grants.lock().unwrap().insert(raw.to_owned(), result);
+fn register_grant(
+    env: &Env,
+    raw: &str,
+    result: Result<(GrantEnvelope, Option<summrise_protocol::SubkeyCertificate>), GrantRefusalCode>,
+) {
+    env.control
+        .grants
+        .lock()
+        .unwrap()
+        .insert(raw.to_owned(), result);
 }
 
 /// A second device token target, for mismatch tests.
@@ -97,7 +110,10 @@ async fn hub_gate_and_multiple_authorities_refuse_before_any_control_call() {
     ))
     .await;
     assert_eq!(status, 403);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"hub_only"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"hub_only"})
+    );
     assert!(env.control.calls().is_empty());
 
     let mut no_control = env.state.clone();
@@ -109,7 +125,10 @@ async fn hub_gate_and_multiple_authorities_refuse_before_any_control_call() {
     ))
     .await;
     assert_eq!(status, 503);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"unavailable"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"unavailable"})
+    );
 
     // Both authorities present: 400 multiple_authorities, no control/body/row.
     let both = with_bearer(
@@ -137,7 +156,10 @@ async fn content_negotiation_is_415_406_before_auth_on_the_bearer_paths() {
         .unwrap();
     let (status, _, bytes) = reply(&env, &env.target.wire_id, bare).await;
     assert_eq!(status, 415);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"unsupported_media_type"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"unsupported_media_type"})
+    );
 
     let sse = Request::builder()
         .method("POST")
@@ -149,7 +171,10 @@ async fn content_negotiation_is_415_406_before_auth_on_the_bearer_paths() {
         .unwrap();
     let (status, _, bytes) = reply(&env, &env.target.wire_id, sse).await;
     assert_eq!(status, 406);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"not_acceptable"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"not_acceptable"})
+    );
     assert!(env.control.calls().is_empty());
 }
 
@@ -255,7 +280,10 @@ async fn fleet_token_on_a_device_door_is_wrong_endpoint_401() {
     );
     assert_eq!(
         env.control.denied(),
-        vec![(Some("tok-fleet".to_owned()), "api_token_wrong_endpoint".to_owned())]
+        vec![(
+            Some("tok-fleet".to_owned()),
+            "api_token_wrong_endpoint".to_owned()
+        )]
     );
     assert!(env.control.used().is_empty());
     assert!(env.ingress_rows().is_empty());
@@ -268,7 +296,8 @@ async fn a_device_token_for_another_machine_is_401_mismatch_naming_its_own_door(
     let door = door_of(&env);
     let other_door = device_door(&other.wire_id);
     let token = token_string("d1");
-    env.control.token(&token, device_facts("tok-other", &other, &["files.read"]));
+    env.control
+        .token(&token, device_facts("tok-other", &other, &["files.read"]));
     let (status, headers, bytes) = reply(
         &env,
         &env.target.wire_id,
@@ -289,7 +318,10 @@ async fn a_device_token_for_another_machine_is_401_mismatch_naming_its_own_door(
     );
     assert_eq!(
         env.control.denied(),
-        vec![(Some("tok-other".to_owned()), "api_token_device_mismatch".to_owned())]
+        vec![(
+            Some("tok-other".to_owned()),
+            "api_token_device_mismatch".to_owned()
+        )]
     );
     assert!(env.control.used().is_empty());
     assert!(env.ingress_rows().is_empty());
@@ -344,7 +376,10 @@ async fn token_unknown_device_is_404_and_policy_is_403_after_a_recorded_use() {
     );
     assert_eq!(
         env.control.denied(),
-        vec![(Some("tok-dev".to_owned()), "workspace_policy_denied".to_owned())]
+        vec![(
+            Some("tok-dev".to_owned()),
+            "workspace_policy_denied".to_owned()
+        )]
     );
     assert!(env.dialer.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
@@ -360,7 +395,10 @@ async fn token_local_answers_are_the_entry_initialize_ping_notification_and_meth
         &env,
         &env.target.wire_id,
         with_bearer(
-            request(&path, Some(json!({"jsonrpc":"2.0","id":42,"method":"initialize","params":{}}))),
+            request(
+                &path,
+                Some(json!({"jsonrpc":"2.0","id":42,"method":"initialize","params":{}})),
+            ),
             &token,
         ),
     )
@@ -377,17 +415,26 @@ async fn token_local_answers_are_the_entry_initialize_ping_notification_and_meth
         &env,
         &env.target.wire_id,
         with_bearer(
-            request(&path, Some(json!({"jsonrpc":"2.0","id":"p","method":"ping"}))),
+            request(
+                &path,
+                Some(json!({"jsonrpc":"2.0","id":"p","method":"ping"})),
+            ),
             &token,
         ),
     )
     .await;
-    assert_eq!((status, body), (200, json!({"jsonrpc":"2.0","id":"p","result":{}})));
+    assert_eq!(
+        (status, body),
+        (200, json!({"jsonrpc":"2.0","id":"p","result":{}}))
+    );
 
     let (status, _, bytes) = reply(
         &env,
         &env.target.wire_id,
-        with_bearer(request(&path, Some(json!({"jsonrpc":"2.0","method":"ping"}))), &token),
+        with_bearer(
+            request(&path, Some(json!({"jsonrpc":"2.0","method":"ping"}))),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, 202);
@@ -397,14 +444,20 @@ async fn token_local_answers_are_the_entry_initialize_ping_notification_and_meth
         &env,
         &env.target.wire_id,
         with_bearer(
-            request(&path, Some(json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}))),
+            request(
+                &path,
+                Some(json!({"jsonrpc":"2.0","id":3,"method":"resources/list"})),
+            ),
             &token,
         ),
     )
     .await;
     assert_eq!(
         (status, body),
-        (200, json!({"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"method not found"}}))
+        (
+            200,
+            json!({"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"method not found"}})
+        )
     );
 
     let raw = Request::builder()
@@ -455,13 +508,19 @@ async fn token_tools_list_forwards_filters_by_tools_and_workspace_without_device
         .collect();
     assert_eq!(names, vec!["files.read", "runs.exec", "txn.begin"]);
     for tool in body["result"]["tools"].as_array().unwrap() {
-        assert!(tool["inputSchema"].get("properties").is_none(), "no injected device argument on /mcp/:device");
+        assert!(
+            tool["inputSchema"].get("properties").is_none(),
+            "no injected device argument on /mcp/:device"
+        );
     }
     let calls = env.dialer.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].target, env.target.peer_id);
     assert_eq!(calls[0].caller, "grant");
-    assert_eq!(calls[0].mcp["params"]["capability"], "runs", "entry-only shaping is not applied on this door");
+    assert_eq!(
+        calls[0].mcp["params"]["capability"], "runs",
+        "entry-only shaping is not applied on this door"
+    );
     assert_eq!(calls[0].mcp["method"], "tools/list");
     let ingress = env.ingress_rows();
     assert_eq!(ingress.len(), 1);
@@ -489,26 +548,36 @@ async fn token_tools_list_over_1024_tools_is_502_and_target_error_passes_through
         &env,
         &env.target.wire_id,
         with_bearer(
-            request(&path_of(&env), Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))),
+            request(
+                &path_of(&env),
+                Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})),
+            ),
             &token,
         ),
     )
     .await;
     assert_eq!(status, 502);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"bad_gateway"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"bad_gateway"})
+    );
     assert_eq!(env.ingress_rows().len(), 1);
     assert_eq!(env.ingress_rows()[0]["status"], 502);
     assert_eq!(env.mcp_rows().len(), 1);
 
     let env = Env::new();
-    env.dialer
-        .set_reply(Ok(json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}})));
+    env.dialer.set_reply(Ok(
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}),
+    ));
     let token = device_token(&env, "h2", &["files.read"]);
     let (status, body) = reply_json(
         &env,
         &env.target.wire_id,
         with_bearer(
-            request(&path_of(&env), Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))),
+            request(
+                &path_of(&env),
+                Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})),
+            ),
             &token,
         ),
     )
@@ -565,7 +634,10 @@ async fn token_tools_call_rewrites_alias_forwards_and_writes_one_pair() {
     )
     .await;
     assert_eq!(status, 502);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"unreachable"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"unreachable"})
+    );
     let ingress = env.ingress_rows();
     assert_eq!(ingress.len(), 1);
     assert_eq!(ingress[0]["status"], 502);
@@ -583,8 +655,10 @@ async fn token_tools_call_self_executes_without_dial_or_route() {
     };
     // The token is for the hub device itself.
     let token = token_string("j1");
-    env.control
-        .token(&token, device_facts("tok-hub", &hub_device, &["files.read"]));
+    env.control.token(
+        &token,
+        device_facts("tok-hub", &hub_device, &["files.read"]),
+    );
     env.control
         .wire_devices
         .lock()
@@ -596,7 +670,13 @@ async fn token_tools_call_self_executes_without_dial_or_route() {
     let (status, body) = reply_json(
         &env,
         &hub_device.wire_id,
-        with_bearer(request(&format!("/mcp/{}", hub_device.wire_id), Some(mcp_call("files.read"))), &token),
+        with_bearer(
+            request(
+                &format!("/mcp/{}", hub_device.wire_id),
+                Some(mcp_call("files.read")),
+            ),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, 200);
@@ -634,7 +714,10 @@ async fn token_over_budget_is_413_with_no_row_and_no_dial() {
     )
     .await;
     assert_eq!(status, 413);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"payload_too_large"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"payload_too_large"})
+    );
     assert!(env.dialer.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
     assert!(env.mcp_rows().is_empty());
@@ -669,7 +752,10 @@ async fn grant_bearer_refusals_are_403_codes_with_one_sink_denied_row_each() {
         assert_eq!(denied[0]["detail"], code.code());
         assert_eq!(denied[0]["status"], 403);
         assert_eq!(denied[0]["caller"], "client");
-        assert!(env.control.denied().is_empty(), "grant-bearer failures go to the sink, not control");
+        assert!(
+            env.control.denied().is_empty(),
+            "grant-bearer failures go to the sink, not control"
+        );
         assert!(env.dialer.calls().is_empty());
         assert!(env.ingress_rows().is_empty());
     }
@@ -681,12 +767,20 @@ async fn grant_valid_list_forwards_presented_grant_unchanged_without_child_grant
     let facts = fleet_facts("unused", vec![], &["files.read", "runs.exec"]);
     let (raw, grant) = grant_bearer(&env, &facts);
     register_grant(&env, &raw, Ok((grant.clone(), None)));
-    env.dialer.set_reply(Ok(tool_list(&["files.read", "files.write", "runs.exec", "txn.begin"])));
+    env.dialer.set_reply(Ok(tool_list(&[
+        "files.read",
+        "files.write",
+        "runs.exec",
+        "txn.begin",
+    ])));
     let (status, body) = reply_json(
         &env,
         &env.target.wire_id,
         with_bearer(
-            request(&path_of(&env), Some(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}))),
+            request(
+                &path_of(&env),
+                Some(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})),
+            ),
             &raw,
         ),
     )
@@ -699,8 +793,16 @@ async fn grant_valid_list_forwards_presented_grant_unchanged_without_child_grant
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, vec!["files.read", "runs.exec", "txn.begin"]);
-    assert!(env.control.calls().iter().any(|call| call == "verify_grant_bearer"));
-    assert!(env.control.calls().iter().any(|call| call == "issue_route_for_browser"));
+    assert!(env
+        .control
+        .calls()
+        .iter()
+        .any(|call| call == "verify_grant_bearer"));
+    assert!(env
+        .control
+        .calls()
+        .iter()
+        .any(|call| call == "issue_route_for_browser"));
     assert!(
         !env.control.calls().iter().any(|call| call == "prepare"),
         "grant bearer gets a route only, never a child grant"
@@ -708,7 +810,11 @@ async fn grant_valid_list_forwards_presented_grant_unchanged_without_child_grant
     let calls = env.dialer.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].caller, "grant");
-    assert_eq!(calls[0].grant.as_ref(), Some(&grant), "presented grant forwarded unchanged");
+    assert_eq!(
+        calls[0].grant.as_ref(),
+        Some(&grant),
+        "presented grant forwarded unchanged"
+    );
     assert_eq!(calls[0].target, env.target.peer_id);
     assert_eq!(calls[0].mcp["method"], "tools/list");
     let ingress = env.ingress_rows();
@@ -718,7 +824,10 @@ async fn grant_valid_list_forwards_presented_grant_unchanged_without_child_grant
     let rows = env.mcp_rows();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["caller"], "client");
-    assert!(rows[0].get("token_id").is_none(), "a grant call has no token id");
+    assert!(
+        rows[0].get("token_id").is_none(),
+        "a grant call has no token id"
+    );
     assert_eq!(rows[0]["device_id"], env.target.wire_id);
     assert_eq!(rows[0]["trace"], calls[0].trace);
 }
@@ -762,7 +871,13 @@ async fn grant_tools_call_forwards_presented_grant_and_self_uses_self_execution(
     let (status, body) = reply_json(
         &env,
         &hub_device.wire_id,
-        with_bearer(request(&format!("/mcp/{}", hub_device.wire_id), Some(mcp_call("files.read"))), &raw),
+        with_bearer(
+            request(
+                &format!("/mcp/{}", hub_device.wire_id),
+                Some(mcp_call("files.read")),
+            ),
+            &raw,
+        ),
     )
     .await;
     assert_eq!(status, 200);
@@ -784,7 +899,10 @@ async fn grant_local_answers_and_unknown_device_policy_paths() {
         &env,
         &env.target.wire_id,
         with_bearer(
-            request(&path, Some(json!({"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}))),
+            request(
+                &path,
+                Some(json!({"jsonrpc":"2.0","id":8,"method":"initialize","params":{}})),
+            ),
             &raw,
         ),
     )
@@ -795,15 +913,24 @@ async fn grant_local_answers_and_unknown_device_policy_paths() {
     let (status, body) = reply_json(
         &env,
         &env.target.wire_id,
-        with_bearer(request(&path, Some(json!({"jsonrpc":"2.0","id":9,"method":"ping"}))), &raw),
+        with_bearer(
+            request(&path, Some(json!({"jsonrpc":"2.0","id":9,"method":"ping"}))),
+            &raw,
+        ),
     )
     .await;
-    assert_eq!((status, body), (200, json!({"jsonrpc":"2.0","id":9,"result":{}})));
+    assert_eq!(
+        (status, body),
+        (200, json!({"jsonrpc":"2.0","id":9,"result":{}}))
+    );
 
     let (status, _, bytes) = reply(
         &env,
         &env.target.wire_id,
-        with_bearer(request(&path, Some(json!({"jsonrpc":"2.0","method":"ping"}))), &raw),
+        with_bearer(
+            request(&path, Some(json!({"jsonrpc":"2.0","method":"ping"}))),
+            &raw,
+        ),
     )
     .await;
     assert_eq!(status, 202);
@@ -813,7 +940,10 @@ async fn grant_local_answers_and_unknown_device_policy_paths() {
         &env,
         &env.target.wire_id,
         with_bearer(
-            request(&path, Some(json!({"jsonrpc":"2.0","id":4,"method":"resources/list"}))),
+            request(
+                &path,
+                Some(json!({"jsonrpc":"2.0","id":4,"method":"resources/list"})),
+            ),
             &raw,
         ),
     )
@@ -908,7 +1038,10 @@ async fn principal_compat_forwards_the_presented_credential_with_one_mcp_device_
     assert_eq!(rows[0]["device_id"], env.target.wire_id);
     assert!(rows[0].get("token_id").is_none());
     assert_eq!(rows[0]["trace"], calls[0].trace);
-    assert!(env.control.calls().iter().all(|call| call != "prepare"), "no child grant on the principal path");
+    assert!(
+        env.control.calls().iter().all(|call| call != "prepare"),
+        "no child grant on the principal path"
+    );
 }
 
 #[tokio::test]
@@ -924,7 +1057,10 @@ async fn principal_compat_keeps_s1_refusals_and_never_answers_locally() {
     )
     .await;
     assert_eq!(status, 400);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"malformed"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"malformed"})
+    );
     assert!(env.control.calls().is_empty());
 
     // Missing call_id → 400 malformed.
@@ -938,7 +1074,10 @@ async fn principal_compat_keeps_s1_refusals_and_never_answers_locally() {
     )
     .await;
     assert_eq!(status, 400);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"malformed"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"malformed"})
+    );
 
     // Missing requested_service → 400 malformed.
     let no_service = json!({"jsonrpc":"2.0","id":1,"method":"ping","params":{}});
@@ -951,7 +1090,10 @@ async fn principal_compat_keeps_s1_refusals_and_never_answers_locally() {
     )
     .await;
     assert_eq!(status, 400);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"malformed"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"malformed"})
+    );
 
     // Unknown/foreign path device → 403 unknown, closed.
     let env = Env::new();
@@ -970,7 +1112,10 @@ async fn principal_compat_keeps_s1_refusals_and_never_answers_locally() {
     )
     .await;
     assert_eq!(status, 403);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"unknown"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"unknown"})
+    );
 
     // A valid principal but a workspace pin that names another workspace → 403 unknown.
     let env = Env::new();
@@ -986,7 +1131,10 @@ async fn principal_compat_keeps_s1_refusals_and_never_answers_locally() {
     ))
     .await;
     assert_eq!(status, 403);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"unknown"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"unknown"})
+    );
 
     // Tampered proof → 403 unauthorized.
     let env = Env::new();
@@ -1004,7 +1152,10 @@ async fn principal_compat_keeps_s1_refusals_and_never_answers_locally() {
     )
     .await;
     assert_eq!(status, 403);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"unauthorized"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"unauthorized"})
+    );
     assert!(env.dialer.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
 }
@@ -1017,7 +1168,8 @@ async fn principal_compat_has_no_415_406_and_forwards_non_tool_requests() {
     let mcp = json!({"jsonrpc":"2.0","id":3,"method":"ping","params":{"name":"files.read"}});
     let binding = crate::principal::RequestBinding::Mcp(&mcp);
     let header = principal_header(&env, &env.target, &binding);
-    env.dialer.set_reply(Ok(json!({"jsonrpc":"2.0","id":3,"result":{"pong":true}})));
+    env.dialer
+        .set_reply(Ok(json!({"jsonrpc":"2.0","id":3,"result":{"pong":true}})));
     let request = Request::builder()
         .method("POST")
         .uri(path_of(&env))
@@ -1028,7 +1180,11 @@ async fn principal_compat_has_no_415_406_and_forwards_non_tool_requests() {
     let (status, body) = reply_json(&env, &env.target.wire_id, request).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!({"jsonrpc":"2.0","id":3,"result":{"pong":true}}));
-    assert_eq!(env.dialer.calls().len(), 1, "no local ping answer on the principal path");
+    assert_eq!(
+        env.dialer.calls().len(),
+        1,
+        "no local ping answer on the principal path"
+    );
     assert_eq!(env.ingress_rows().len(), 1);
 }
 
@@ -1081,7 +1237,10 @@ async fn bearer_body_over_8_mib_and_principal_over_8_mib_are_413_after_credentia
         .unwrap();
     let (status, _, bytes) = reply(&env, &env.target.wire_id, raw).await;
     assert_eq!(status, 413);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"payload_too_large"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"payload_too_large"})
+    );
     assert_eq!(env.control.used(), vec!["tok-dev".to_owned()]);
     assert!(env.ingress_rows().is_empty());
 
@@ -1098,6 +1257,9 @@ async fn bearer_body_over_8_mib_and_principal_over_8_mib_are_413_after_credentia
         .unwrap();
     let (status, _, bytes) = reply(&env, &env.target.wire_id, raw).await;
     assert_eq!(status, 413);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"payload_too_large"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"payload_too_large"})
+    );
     assert!(env.ingress_rows().is_empty());
 }

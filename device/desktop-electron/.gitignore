@@ -7,7 +7,6 @@ dist/
 /src/preload.js
 /src/browser-sessions.js
 /src/embedded-slot.js
-/src/fallback-shell.js
 /src/helper-host.js
 /src/window-chrome.js
 /src/cli-check.js
