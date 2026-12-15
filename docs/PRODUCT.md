@@ -7,7 +7,7 @@
 
 ## One sentence
 
-> **Summrise is the capability hub for AI on a real machine: one MCP endpoint with hands that work on
+> **Summrise is the capability hub for AI on a real machine: one MCP door with hands that work on
 > install, plugins when one is missing, and a console that shows every call and lets its owner take
 > the keyboard back.**
 
@@ -33,15 +33,16 @@ Capability ── declares ──▶ Tool ── called by ──▶ Call ──
      built-in (Rust) or plugin (MCP server)      on a Device, reached through Reachability
 ```
 
-The four nouns are kept; **Capability** is the object the hub organizes.
+The original four nouns are kept (Device, Session, Record, Reachability); **Capability** is the
+object the hub organizes.
 
 | noun | what it is | the failure when it is wrong |
 |---|---|---|
-| **Capability** | a named group of tools with one job: `terminal`, `files`, `browser`, `runs`, or a plugin's namespace | a catalogue nobody can explain, or a plugin that is a second product |
+| **Capability** | a named group of tools with one job: e.g. `terminal`, `files`, `screen`, `browser`, `runs`, `host`, or a plugin's namespace | a catalogue nobody can explain, or a plugin that is a second product |
 | **Device** | a real Windows machine: `summrise-launch` supervises `summrise-device` | an update that cannot be recalled, or a machine that cannot repair itself |
 | **Session** | the live object a stateful tool returns: a terminal, an SSH or serial link, a browser page, a run | "it said it ran it" with no evidence |
 | **Record** | the audit row every call leaves, and the token scope that allowed it | an action nobody can attribute, or a permission nobody can revoke |
-| **Reachability** | how the operator gets to the device: the console from anywhere, the panel on the machine | a device unreachable exactly when it is wanted |
+| **Reachability** | how the operator gets to the device: the console from anywhere, the device's own local page on the machine | a device unreachable exactly when it is wanted |
 
 A **grant** is an internal wire format between the console and the device, not a noun the operator
 manages. The consent the operator gives is the **token**: which tools, which device, destructive or
@@ -55,9 +56,10 @@ Five promises, in the order an operator feels them. Each names the code that kee
 1. **Hands — the agent operates the real machine.** Terminal, SSH, serial, Chrome on the device's own
    network and profile, files under a declared root. Not a lookalike. *(device/device capabilities;
    the tool catalogue the device serves.)*
-2. **One door — the hub is extendable without a fork.** One MCP endpoint; the built-ins come first;
-   a missing capability is a plugin away, and its tools appear behind the same door, under the same
-   token, in the same record. *(the MCP surface; the plugin host; `plugins.*`.)*
+2. **One door — the hub is extendable without a fork.** One MCP door (a per-device path and a fleet
+   path); the built-ins come first; a missing capability is a plugin away, and its tools appear
+   behind the same door, under the same token, in the same record. *(the MCP surface; the plugin
+   host; `plugins.*`.)*
 3. **Record and brake — handing it over stays reversible.** Every call is an audit row; a token names
    its tools and whether destructive calls are allowed, and is revoked in one action. The operator
    opens the same machine's terminal or screen and takes the keyboard back; the workspace is the
@@ -67,8 +69,9 @@ Five promises, in the order an operator feels them. Each names the code that kee
    repairs what is missing, swaps only against a signed release document. A bad network is a design
    input. *(summrise-launch; release signatures; the repair path.)*
 5. **Distance — the operator can be anywhere.** The device dials out; nothing listens inbound by
-   default. One console sees the fleet. The panel at `127.0.0.1` still works when the console does not,
-   and it is the only surface that can say why the console cannot. *(the console channel; the panel.)*
+   default. One console sees the fleet. The device's local page at `127.0.0.1` still works when the
+   console does not, and it is the only surface that can say why the console cannot. *(the console
+   channel; the local React page.)*
 
 ## The five surfaces
 
@@ -76,21 +79,27 @@ The console is one hub per machine, not a control panel of features:
 
 **Overview · Machines · Activity · Access · Device**
 
-- **Overview** (the `#home` address) is the hub at a glance: the machine's running state, today's
-  record, the one action that connects a client. Before a machine is chosen it is the fleet.
+- **Overview** (the `#home` address) is the hub at a glance: the fleet's numbers and the selected
+  machine's live pulse, today's failures when there are any, recent activity, and the doors to
+  Access and Add a machine. Before a machine is chosen it is the fleet.
 - **Machines** is the fleet list, machine selection and **Add a machine**.
 - **Activity** is the record: every call, its sentence, its token, its device and its result, with the
   evidence behind the row.
-- **Access** is **Endpoint**, **Clients** and **Tokens**: how a client connects and what its
-  credentials may do.
-- **Device** is the operator's hands, and the machine's own answer: Terminal · Screen · Files · Runs ·
-  **Tools** · Machine. **Tools** is every tool the device advertises — built-in and plugin, grouped by
-  capability — with the plugin list as a section of the same answer.
+- **Access** is **Endpoint**, **Clients and tokens**, and the workspace access policy: how a client
+  connects, what its credentials may do, and who in this workspace may reach which machines.
+- **Device** is the operator's hands, and the machine's own answer: eight tabs today, **Overview ·
+  Terminal · Screen · Files · Runs · Tools · Memory · Machine**, landing on Terminal (the
+  integration branch in flight reduces this to six — Terminal · Screen · Files · Runs · Tools ·
+  Machine — once it lands). **Tools** is every tool the device
+  advertises — built-in and plugin, grouped by capability — with the plugin list as a section of the
+  same answer.
 
 **Connect is a sheet, not a surface**: a verb with a focused job (endpoint, client config, tokens).
-The fleet is Home's zero state; Settings and About live in the account menu. A capability the AI
-reaches through MCP does not earn a permanent rail seat, and a sixth destination needs a deletion in
-the same change.
+The fifth destination is **Device**, and the **Machine** tab inside it is the selected machine's own
+page, not a second destination. The fleet is Home's zero state; the account menu holds the identity,
+the console version, Connect a client, Tokens, Copy console URL, Documentation and Sign out (Settings
+and About do not earn a destination). A capability the AI reaches through MCP does not earn a
+permanent rail seat, and a sixth destination needs a deletion in the same change.
 
 ## What the product is not
 
@@ -104,9 +113,10 @@ the same change.
 - **Not an Electron/npm runtime.** One launcher, one app, one console, one shell. The console
   page is React 19 built at build time into one HTML file and embedded in the Rust binary; there
   is no Node at runtime and no cloud IDE. The desktop shell is `device/shell` (Rust): a tray and
-  window over the device's own pages (`/activity`, `/panel`) and the console. The legacy Electron
-  host was retired without migration of its unique surfaces (the 9444 control door, CDP panes,
-  preload bridges); nothing in the shipped product is Electron.
+  window over the console and, when the console is unreachable, the device's local page at `/`.
+  The legacy Electron host was retired (CDP panes, preload bridges); the 9444 control-door policy
+  is Rust now (`device/summrise-shell-policy`), and `device/shell` is a client of the loopback
+  route the host used to bind, not its listener. Nothing in the shipped product is Electron.
 
 ## The design rules
 
@@ -115,28 +125,49 @@ is a constraint on a change, not a mood.
 
 1. **The product is the subject.** A screen shows the machine, the capability or the call before it
    explains anything about itself. Chrome recedes.
-2. **One primary action, one accent.** The accent marks the action you want taken. If two things are
-   orange, one of them is wrong. Destructive actions are never the accent fill.
-3. **One type scale, one spacing rhythm.** Seven sizes, 13px body; space comes from a named scale, so
-   two screens built at different times still line up.
+2. **One primary action, one accent.** The accent marks the action you want taken. If two things
+   carry the accent, one of them is wrong. Destructive actions are never the accent fill.
+3. **One type scale, one spacing rhythm.** The `--fs-*` scale, 14px body; space comes from a named
+   scale, so two screens built at different times still line up.
 4. **Progressive disclosure.** Fleet → hub → capability → tool → call. A first visit shows the
    machines; the catalogue appears once a machine is chosen; a tool's form appears when asked for.
+   Disclosure starts from an answer, not a menu: at 1280×800 the first screen already holds the
+   current state and the one next action, in at most four blocks, without scrolling.
 5. **States are visible without hovering.** Focus, hover, current, disabled, empty, loading, waiting,
-   offline, failed. Every state has words and a next action.
+   offline, failed. Every state has words and a next action; an empty state teaches the first step.
 6. **Motion explains change, and nothing else.** 120–180 ms; with `prefers-reduced-motion`, the
    product is still complete.
 7. **Copy is the interface.** Verb-first buttons, sentence case, no jargon before it is defined, no
-   policy language. An error names the next action; an empty state teaches the first step.
+   policy language. An error names the next action.
 8. **The keyboard is a first-class surface.** Every action reachable by Tab, a visible focus ring,
    Escape closes a sheet, the first Tab stop is Skip to content.
 9. **Trust is stated, not implied.** "Installing a plugin runs its code with this machine's
    privileges" appears where the install happens.
 10. **Deletion is part of the design.** Every addition names what it replaces. The default answer to
     "and also" is no.
-11. **Measured, not argued.** Contrast and type are a Rust test; the panel and landing are
-    `scripts/layout-gate.mjs`, and the console page is compared at 360/390/800/1280 in light and
-    dark by `device/console-page/web/scripts/screenshot.mjs`. A change that moves a page nobody meant to
-    touch is a finding.
+11. **Measured, not argued.** Contrast and type are a Rust test; landing is
+    `scripts/layout-gate.mjs`; the console page is compared at 360/390/800/1280 in light and dark
+    by `device/console-page/web/scripts/screenshot.mjs`; and the destinations are pinned by
+    `device/console-page/web/src/layoutContract.test.ts`. A change that moves a page nobody
+    meant to touch is a finding.
+12. **One destination, one question.** A destination answers exactly one question its operator
+    arrived with, and its name is that question: Overview asks what the hub is doing, Machines
+    which machine this is, Activity what happened, Access who may connect, Device what to do on
+    the selected machine. A destination that needs two sentences is two destinations, the count
+    does not grow without a deletion (rule 10), and the Device workspace holds eight tabs today,
+    from Overview through Machine (the integration branch in flight reduces this to six once it
+    lands). The list, the questions and the tab count are pinned in
+    `docs/superpowers/specs/layout-contract.json` and checked by
+    `device/console-page/web/src/layoutContract.test.ts`.
+13. **A common task is three steps.** From the destination where a common task starts to the
+    result the operator wanted, the count is at most three actions: one to open, one to choose,
+    one to confirm. Typing is not a step but submitting is, a sheet is the step that opened it,
+    and a jump to another destination is a step.
+14. **One intention, one path.** A task has exactly one way in, and the path is one of three
+    shapes: finish in place, expand in place (sheet, drawer, inline), or jump to a destination
+    that offers a one-click return. A second path to the same task is deleted, not documented; a
+    legacy address may resolve to the canonical one, but it is never a second control on screen.
+    `device/console-page/web/src/surfaceLinkWasm.test.ts` holds the canonical address round-trip.
 
 ## How we know it works
 
@@ -158,8 +189,8 @@ The free path stays free, and no process listens on a non-loopback socket on a d
 - `docs/design/capability-hub-2026-11-02.md` — the plan of record: the IA, the screen specs, the
   plugin contract and the acceptance lines.
 - `docs/superpowers/plans/2026-11-02-capability-hub-v1.md` — the task map that implements it.
-- `landing/` — the public page; English in `index.html`, Chinese in `assets/lang-zh.js`, both checked
-  by `landing/check.mjs`.
+- `landing/` — the public page; English in `landing/public/index.html`, Chinese in the hashed
+  `assets/lang-zh.js` under `landing/public/assets/`, both checked by `landing/check.mjs`.
 - `README.md`, `docs/QUICKSTART.md`, `docs/CONNECT-MCP.md`, `docs/PLUGINS.md` — how to install,
   connect and write a plugin.
 - `device/console-page/web/` — the React page; `device/console/` — the Rust console that embeds it.

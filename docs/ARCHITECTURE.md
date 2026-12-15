@@ -427,7 +427,7 @@ contract, not a deployed enablement.
 - `docs/superpowers/specs/` — the designs and decisions, including the ones that were reversed.
 - `device/console-page/web/` — the React page and its screenshot harness; the built `dist/index.html` is
   committed and embedded in the console binary.
-- `device/device/src/panel.rs` — the device's own panel, rendered in Rust from the same design tokens.
+- `device/device/src/panel.rs` — the device's panel vocabulary and standalone action pages; the rendered page retired in panel-retirement S4, and the local surface is the React page at `/`.
 - `docs/OPERATIONS.md` — build, test, install, update and onboarding commands.
 
 ## The mesh trust root (C2)

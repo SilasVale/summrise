@@ -5,7 +5,7 @@ landing page, gates and tools live beside them (`device/console-page/web`, `land
 `tools/`) — see `device/README.md` for the runtime map.
 
 **THE PRODUCT STATEMENT IS `docs/PRODUCT.md`** — the one sentence, the model (Capability, Device,
-Session, Record, Reachability), the five surfaces and the eleven design rules. A UI change that has
+Session, Record, Reachability), the five surfaces and the fourteen design rules. A UI change that has
 not read it is a guess. The plan of record is `docs/design/capability-hub-2026-11-02.md` (named in
 the `docs/PRODUCT.md` header); the build/run map is `docs/OPERATIONS.md`, not the README (the README
 is the product front page). This file carries only the rules that are not reliably discoverable from
@@ -49,8 +49,8 @@ console is the React page at `/` and `/app`; `/next` survives only as the one ro
 `--login-link` code and lands on `/` (`login_link` in `device/console/src/http.rs`). The maud pages
 behind it were deleted on 2026-11-04 (`docs/OPERATIONS.md`); do not resurrect them — the flag-gated
 server-rendered shell that briefly sat behind `SUMMRISE_CONSOLE_RUST_PAGE=1` was removed when the
-React page became the only operator surface. The device's own pages (the panel, the gated Ops
-workspace) are separate.
+React page became the only operator surface. The device's own local page at `/`, and the gated Ops
+workspace, are separate from the console page.
 
 **THE PAGE'S LOOK IS TESTED, NOT ARGUED.** A styling change that skips these is a guess:
 
@@ -63,8 +63,9 @@ workspace) are separate.
   (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`).
 - `node device/console-page/web/scripts/screenshot.mjs <tag>` — the rendered gallery in
   `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in light and dark
-  (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). Look at it; a change that moves a
-  page nobody meant to touch is the finding.
+  (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). The script captures each page
+  twice, once in each theme. Look at it; a change that moves a page nobody meant to touch is
+  the finding.
 - `scripts/build-web.sh --check` — the committed page is the source; the binary cannot ship
   yesterday's UI silently. It *verifies* the committed wasm through the Rust xtask first (a stale
   `LOGIC_SOURCE.sha256` fails the check); rebuilding it is `./device/console-logic/build.sh`.
@@ -87,13 +88,18 @@ workspace) are separate.
 (`docs/PRODUCT.md`, "The five surfaces"; labels in `device/console-page/web/src/Rail.tsx`). There is no
 status strip on the hub shell and no sixth destination without a deletion in the same change. The
 rail is a labelled sidebar at wide widths, an icon rail in the mid band, and a bottom tab bar below
-640 px carrying the four global pages (Device stays reachable through the sidebar/drawer on a phone);
-the exact widths and breakpoints live in `device/console-page/web/src/app.css` (see also the layout notes
-in `Rail.tsx`) — do not restate the numbers here. Device holds Terminal, Screen, Files,
-Runs, Tools and Machine as one tab bar (with its Overview landing tab; `Rail.tsx` also carries a
-Memory tab). The selected machine is its own rail group beside the workspace destinations, so a
-destination click never loses the machine, and exactly one destination/tab carries `aria-current` at a
-time — there is no second navigation rail inside the page. Connect is a sheet, not a destination
-(`docs/PRODUCT.md`). The gated Ops workspace (`opsStreamEnabled` in
-`device/console-page/web/src/App.tsx`) is an alternate tree with its own status bar; do not generalise it
-into the hub shell.
+640 px carrying the four global pages (Home · Machines · Activity · Access; Device stays reachable
+through the sidebar/drawer on a phone). The exact widths and breakpoints live in
+`device/console-page/web/src/app.css` (see also the layout notes in `Rail.tsx`) — do not restate the
+numbers here. Device holds eight tabs as one tab bar: Overview, Terminal, Screen, Files, Runs, Tools,
+Memory and Machine (eight in the current tree; the integration branch in flight reduces this to six
+once it lands, and this count must be updated then); the rail door lands on Terminal and a fleet row
+opens the Machine tab. The selected machine is its
+own rail group beside the workspace destinations, so a destination click never loses the machine,
+and exactly one destination/tab carries `aria-current` at a time — there is no second navigation
+rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail still
+labels the fifth destination **Machine**; the product statement calls it **Device**, and the label
+should read Device (code change pending). The gated Ops workspace (`opsStreamEnabled` in
+`device/console-page/web/src/opsFlag.ts`, used by
+`device/console-page/web/src/App.tsx`) is an alternate tree with its own status bar; do not
+generalise it into the hub shell.

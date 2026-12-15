@@ -47,7 +47,7 @@ The console shows the fleet, every call and its evidence, and opens the same mac
 <td width="50%" valign="top">
 
 **Reach it anywhere**<br>
-The device dials out - nothing listens inbound by default - and the panel at `127.0.0.1` still works when the console does not.
+The device dials out - nothing listens inbound by default - and the device's local page at `127.0.0.1` still works when the console does not.
 
 </td>
 </tr>
