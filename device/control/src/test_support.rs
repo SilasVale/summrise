@@ -22,10 +22,6 @@ impl TempDir {
         std::fs::create_dir_all(&path).expect("temp dir");
         TempDir { path }
     }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
 }
 
 impl std::ops::Deref for TempDir {
