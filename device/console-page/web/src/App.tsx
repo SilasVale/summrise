@@ -2730,7 +2730,17 @@ function NavigationDrawer({ panel, layer, onClose }: {
   close.current = onClose;
   useDialogIsolation(layer, top);
   useEffect(() => {
-    panel.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
+    const element = panel.current;
+    if (!element) return;
+    // **A DEVICE PAGE HAS NO CURRENT MARKER IN THE RAIL.** Rail.tsx gives the one `aria-current`
+    // to the machine's own tab in the main content, so on `#device/...` the drawer found nothing
+    // and focus stayed on the trigger behind the dialog. Fall back to the machine workspace's
+    // group button (the closest thing to "where am I"), and then to the drawer's first stop.
+    const target =
+      element.querySelector<HTMLElement>('[aria-current="page"]') ??
+      element.querySelector<HTMLElement>(".rail-context .rail-btn") ??
+      getSequentialFocusable(element)[0];
+    target?.focus();
   }, [panel]);
   useEffect(() => {
     if (!top) return;

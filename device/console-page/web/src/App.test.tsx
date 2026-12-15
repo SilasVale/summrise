@@ -739,6 +739,22 @@ describe("A3 global navigation", () => {
     expect(await within(main).findByLabelText("Allow a machine")).toBeInTheDocument();
   });
 
+  it("puts drawer focus on the machine workspace of a device page, where no rail button is current", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 639px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    await openWorkspace();
+    selectDevice("workshop");
+    const trigger = screen.getByRole("button", { name: "Navigation" });
+    fireEvent.click(trigger);
+    fireEvent.click(railMachine());
+    expect(screen.getByRole("heading", { name: "Machine", level: 1 })).toBeInTheDocument();
+    // The device page's one aria-current marker is its machine tab in the main content, so the
+    // drawer has none; opening it must still move focus into the dialog.
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Workspace navigation" });
+    expect(within(dialog).getByRole("button", { name: "Machine" })).toHaveFocus();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
   it("opens the phone navigation drawer and returns focus on Escape", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 639px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     await openWorkspace();

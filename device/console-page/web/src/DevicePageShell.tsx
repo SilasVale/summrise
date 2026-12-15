@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from "react";
 import type { Device } from "./api";
 import { deviceJournalIndexes, sentenceNamesKind } from "./logic";
 import { ConnectionState } from "./ConnectionState";
@@ -47,6 +48,32 @@ export function DevicePageShell({
 }) {
   const grant = grantFor(chosen);
   const journal = chosen ? deviceJournal(journalLines ?? [], chosen.id) : [];
+  // **THE STRIP IS A TAB BAR TO THE EYE, SO THE ARROW KEYS MOVE ALONG IT (audit: keyboard).**
+  // It is a nav of buttons, not an ARIA tablist (the sections share one content region, not one
+  // panel each), so Tab remains the way through it and Enter/Space remains the way to choose.
+  // But at 390 the six tabs are six Tab stops before the page's content, and a keyboard user
+  // who can see the strip expects Left/Right to move within it. Focus only: moving must not
+  // navigate, or arrowing past a tab would fire its reads. Home/End reach the two ends.
+  const onTabKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"];
+    if (!keys.includes(event.key)) return;
+    const buttons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>(".device-tab:not([disabled])")
+    );
+    const current = buttons.indexOf(event.target as HTMLButtonElement);
+    if (current < 0) return;
+    event.preventDefault();
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? buttons.length - 1
+          : (current +
+              (event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1) +
+              buttons.length) %
+            buttons.length;
+    buttons[next]?.focus();
+  };
   return (
     <div className="page device-page" hidden={hidden}>
       <PageHeading
@@ -71,7 +98,7 @@ export function DevicePageShell({
         <div className="device-layout">
           <div className="device-tabs-wrap">
             <div className="device-tab-strip">
-              <nav className="device-tabs device-nav" aria-label="Machine sections">
+              <nav className="device-tabs device-nav" aria-label="Machine sections" onKeyDown={onTabKeyDown}>
                 {DEVICE_TABS.map((entry) => (
                   <button key={entry} type="button" className="device-tab" data-destination={`device/${entry}`} aria-current={entry === tab ? "page" : undefined}
                     onClick={() => onTab(entry)}>

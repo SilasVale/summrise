@@ -142,6 +142,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "dcc5de5f6bd65f5e9893ddd239900134c6a2b098489510c938af3b016f67636f",
     why: "Access page skeleton on the activity+device stack (refactor/access-anatomy eb98078a): PageHeading carries the policy status slot and the Allow a machine primary, WorkspaceAdmin reports its policy and opens the grant form on ask, onTokensChanged and AccessSetupCard kept - prep/access-anatomy",
   },
+  {
+    sha: "fea81be7763bbd24154c4fbc0b6736846b1d4be9316c10507e26bba3d236b9e4",
+    why: "transplant/keyboard-nav: the phone drawer focuses the machine workspace when the rail has no current marker on a device page - 286366ab (fix/keyboard-nav) merged into integration/stage1 (stage4 16/18)",
+  },
 ];
 
 describe("flag-off legacy page", () => {
