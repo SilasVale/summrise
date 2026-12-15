@@ -131,6 +131,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "6944eb0a7ad9a318e304724dcfc913039dbde04271558c8542bafed1a11ab3eb",
     why: "integration/stage3: terminal-a11y merged over the Stage 2 page (the bottom bar keeps PRIMARY_PAGES and drops its marker while the drawer covers it; screenReaderMode and the dialog fixes land on the surviving tree) - fix/terminal-a11y b22b7ec1",
   },
+  {
+    sha: "3f5833268bb17fc0dfa0c16a4b9dcf136b28c36fd81e615a1b5bf55ff8fc329d",
+    why: "Connect single carrier transplanted onto integration/stage1 (19e0574a): AccessPage owns the token registry and the sheet opens on the credential half - 77a8401b, replayed",
+  },
 ];
 
 describe("flag-off legacy page", () => {
