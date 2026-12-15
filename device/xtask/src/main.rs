@@ -2,6 +2,7 @@ mod activity_contract;
 mod architecture;
 mod c6;
 mod console_logic;
+mod payload_contract;
 mod run_limits;
 
 use std::io::Write;
@@ -9,16 +10,17 @@ use std::path::{Path, PathBuf};
 
 /// Every subcommand the binary will ever dispatch, in display order (Slice 1 spec §1.2).
 /// Handlers land one slice at a time; until then a known name exits 2 (§1.3.5).
-const SUBCOMMANDS: [&str; 5] = [
+const SUBCOMMANDS: [&str; 6] = [
     "architecture",
     "activity-contract",
     "console-logic",
+    "payload-contract",
     "c6-contract",
     "run-limits",
 ];
 
 const USAGE: &str = "usage: summrise-xtask [--root <path>] <subcommand> [args...]\n\
-    subcommands: architecture, activity-contract, console-logic, c6-contract, run-limits\n";
+    subcommands: architecture, activity-contract, console-logic, payload-contract, c6-contract, run-limits\n";
 
 fn main() {
     let argv: Vec<String> = std::env::args_os()
@@ -65,6 +67,7 @@ fn dispatch(argv: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
     let args: &[String] = &rest[1..];
     match subcommand.as_str() {
         "console-logic" => console_logic::run(&root, args, stdout, stderr),
+        "payload-contract" => payload_contract::run(&root, args, stdout, stderr),
         "c6-contract" => c6::run(&root, args, stdout, stderr),
         "run-limits" => run_limits::run(&root, args, stdout, stderr),
         "architecture" => architecture::run(&root, args, stdout, stderr),
@@ -184,7 +187,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(stderr).unwrap(),
             "summrise-xtask: unknown subcommand 'bogus' \
-             (use: architecture, activity-contract, console-logic, c6-contract, run-limits)\n"
+             (use: architecture, activity-contract, console-logic, payload-contract, c6-contract, run-limits)\n"
         );
     }
 

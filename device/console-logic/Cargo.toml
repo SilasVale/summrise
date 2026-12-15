@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [workspace]
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 # Pinned to the CLI on PATH (`wasm-bindgen --version` -> 0.2.129). wasm-pack refuses a mismatch, and
 # an unpinned crate makes it fetch a matching CLI from GitHub releases — the download that never
 # finishes on this box.
