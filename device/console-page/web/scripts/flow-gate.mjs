@@ -146,8 +146,6 @@ const TOOL_NAMES = [
   'forward.list'
 ];
 const DESTRUCTIVE_TOOLS = new Set(['terminal.create', 'terminal.write']);
-const CAPABILITY_COUNT = new Set(TOOL_NAMES.map((name) => name.split('.')[0])).size;
-
 const INSTALLER = {
   available: true,
   filename: 'SummriseSetup-0.3.280.exe',
@@ -457,6 +455,12 @@ function apiReply(request, url) {
     if (name === 'terminal.close') {
       return json({ result: { content: [{ type: 'text', text: '{}' }] } });
     }
+    // Memory is a Tools section since the Memory tab retired, so opening Tools reads the
+    // machine's memory. The slim fixture answers an empty store: this walk reads the catalogue
+    // and the plugin list, not a memory record.
+    if (name === 'memory.list' || name === 'memory.search') {
+      return json({ result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, results: [] }) }] } });
+    }
     if (name === 'plugins.list') {
       return json({ result: { content: [{ type: 'text', text: '[]' }] } });
     }
@@ -677,23 +681,24 @@ const TASKS = [
     title: 'First connection to a machine: obtain a usable client configuration',
     common: true,
     budget: 3,
-    audit: { name: '第一次连接一台机器（拿到可用客户端配置）', steps: 6, counted: 5, c2: 'FAIL', evidence: 'flow-audit.md §1' },
+    // Stage4's connect single path rewrote the defect the audit measured: Home's Connect a client
+    // opens the Credentials half, and the mint result is ONE ready-to-paste configuration
+    // (`Copy client config`) carrying the real token, device-scope included. The audit keeps its
+    // original measurement; `fixed` records the redesign that closed the known failure.
+    audit: {
+      name: '第一次连接一台机器（拿到可用客户端配置）', steps: 6, counted: 5, c2: 'FAIL', evidence: 'flow-audit.md §1',
+      fixed: 'Stage4 connect-single-path (2026-12-15): the sheet opens on the credential half and the result offers one config copy carrying the minted token; Home now measures 3 actions.'
+    },
     variants: [
       {
         id: 'home',
-        expect: 'fail-now',
-        why: 'Five counted actions today (six as the audit counted them, including the Name typing), ' +
-          'and the device-scope result renders no usable config: the config with the real token is ' +
-          'gated on createdFleet (ConnectSheet.tsx:891), so the operator joins a token and a ' +
-          '<token> placeholder by hand.',
+        expect: 'pass',
         start: { hash: '#home', storage: { 'summrise.selected.device': DEVICE.id }, ready: [heading('Overview')] },
         steps: [
           { do: 'click', role: 'button', name: 'Connect a client' },
-          { do: 'click', role: 'tab', name: 'Clients and tokens' },
           { do: 'fill', label: 'Name', value: 'flow-gate-token' },
           { do: 'click', role: 'button', name: 'Create token' },
-          { do: 'click', role: 'button', name: 'Copy token' },
-          { do: 'click', role: 'button', name: 'Copy configuration' }
+          { do: 'click', role: 'button', name: 'Copy client config' }
         ],
         success: async () => {
           const copied = await until('no copied configuration reached the clipboard', async () => {
@@ -710,7 +715,7 @@ const TASKS = [
         expect: 'pass',
         start: { hash: '#access', ready: [heading('Access')] },
         steps: [
-          { do: 'click', role: 'tab', name: 'Clients and tokens' },
+          { do: 'click', role: 'button', name: 'Connect a client' },
           { do: 'fill', label: 'Name', value: 'flow-gate-token' },
           { do: 'click', role: 'button', name: 'Create token' },
           { do: 'click', role: 'button', name: 'Copy client config' }
@@ -731,19 +736,27 @@ const TASKS = [
     title: 'From Home, open a machine terminal and run one command',
     common: true,
     budget: 3,
-    audit: { name: '首页 → 打开某机器终端 → 执行一条命令', steps: 5, counted: 5, c2: 'FAIL', evidence: 'flow-audit.md §2' },
+    // Stage4's terminal quick-open closed the two defects the audit measured: Home's Open
+    // workspace lands on Device → Terminal, and New session opens the default pty directly
+    // instead of confirming its own default in a dialog. The walk is Open workspace, New
+    // session, Enter: 3 actions. The audit keeps its original measurement; `fixed` records the
+    // redesign that closed the known failure.
+    audit: {
+      name: '首页 → 打开某机器终端 → 执行一条命令', steps: 5, counted: 5, c2: 'FAIL', evidence: 'flow-audit.md §2',
+      fixed: 'Stage4 terminal-quick-open (2026-12-15): Open workspace lands on Device → Terminal and New session calls terminal.create directly (no pty confirmation dialog); Home now measures 3 actions.'
+    },
     variants: [
       {
         id: 'home',
-        expect: 'fail-now',
-        why: 'Four clicks to a pty plus the Enter: the pty dialog only confirms its default, and Home ' +
-          'has no one-click door to a terminal (flow-audit.md §2).',
+        expect: 'pass',
         start: { hash: '#home', ready: [heading('Overview')] },
         steps: [
           { do: 'click', role: 'button', name: `Open ${DEVICE.name}` },
-          { do: 'click', role: 'button', name: 'Terminal' },
           { do: 'click', role: 'button', name: 'New session' },
-          { do: 'click', role: 'button', name: 'Open', scope: '[role="dialog"]' },
+          // A wait for the shell to be attached, not an action: typing into a terminal that has
+          // not rendered yet would lose the command. Focus is still the page's own job — if the
+          // terminal did not take it, the marker never reaches the device and success fails.
+          { do: 'expect', selector: '.term-host .xterm-rows' },
           { do: 'type', text: COMMAND },
           { do: 'press', key: 'Enter' }
         ],
@@ -846,12 +859,13 @@ const TASKS = [
         expect: 'pass',
         start: { hash: '#access', tokens: [EXISTING_TOKEN], ready: [heading('Access')] },
         steps: [
-          { do: 'click', role: 'tab', name: 'Clients and tokens' },
           { do: 'click', role: 'button', name: 'Revoke', exact: true },
           { do: 'click', role: 'button', name: 'Revoke token', scope: '[role="dialog"]' }
         ],
         success: async (page) => {
-          const region = page.locator('section[aria-label="Existing tokens"]');
+          // Access owns the token registry directly now (the sheet only mints and hands over):
+          // the section's name is the registry's heading, not the old sheet section.
+          const region = page.locator('section[aria-label="Clients and tokens"]');
           await region.waitFor({ state: 'visible', timeout: 10_000 });
           await until('the revoked token is still listed', async () => {
             const text = (await region.textContent()) ?? '';
@@ -867,12 +881,14 @@ const TASKS = [
         expect: 'pass',
         start: { hash: '#home', storage: { 'summrise.selected.device': DEVICE.id }, tokens: [EXISTING_TOKEN], ready: [heading('Overview')] },
         steps: [
-          { do: 'click', role: 'button', name: 'Connect a client' },
+          // Home's Connect a client only mints; the registry (and its Revoke) is Access's, and
+          // Home's Tokens action is the one door from the dashboard to it.
+          { do: 'click', role: 'button', name: 'Tokens' },
           { do: 'click', role: 'button', name: 'Revoke', exact: true },
           { do: 'click', role: 'button', name: 'Revoke token', scope: '[role="dialog"]' }
         ],
         success: async (page) => {
-          const region = page.locator('section[aria-label="Existing tokens"]');
+          const region = page.locator('section[aria-label="Clients and tokens"]');
           await region.waitFor({ state: 'visible', timeout: 10_000 });
           await until('the revoked token is still listed', async () => {
             const text = (await region.textContent()) ?? '';
@@ -897,7 +913,11 @@ const TASKS = [
         expect: 'pass',
         start: { hash: '#home', storage: { 'summrise.selected.device': DEVICE.id }, ready: [heading('Overview')] },
         steps: [
-          { do: 'click', role: 'button', name: `${TOOL_NAMES.length} tools · ${CAPABILITY_COUNT} capabilities` }
+          // Home's machine card has one door (Open workspace) since the home-first-screen lane,
+          // so the two-action path to the catalogue is the machine's workspace and its Tools
+          // tab; the old `N tools · M capabilities` summary button no longer exists on Home.
+          { do: 'click', role: 'button', name: `Open ${DEVICE.name}` },
+          { do: 'click', role: 'button', name: 'Tools' }
         ],
         success: async (page) => {
           const tab = page.getByRole('button', { name: 'Tools', exact: true });
