@@ -28,6 +28,26 @@ device does not serve; shipping it means building the SPA and adding a compatibi
 mapping each page onto the device's capabilities). Until then the window shows the device's own
 local page at `/`, and the tray/health facts come from the device.
 
+## Shortcut menu and tray (G8)
+
+The desktop chrome has the Rust shell's ten-row shortcut table (`src/app-menu.ts`): Session — New
+Terminal `Ctrl+Shift+T`, New SSH Connection `Ctrl+Shift+S`, New Serial Connection `Ctrl+Shift+P`,
+New Browser Session `Ctrl+Shift+B`; Window — Close Window `Ctrl+W`, Reload Window `Ctrl+R`, Zoom In
+`Ctrl+=`, Zoom Out `Ctrl+-`, Reset Zoom to 100% `Ctrl+0`, Open Developer Tools `Ctrl+Shift+I`. It is a
+real application menu (`Menu.setApplicationMenu`), never a system-wide `globalShortcut`, and every
+window hides the menu bar until Alt asks for it (`autoHideMenuBar` in `src/window-chrome.ts`).
+Accelerators target the focused shell window — main or host; a focused browser-session window is
+never a shortcut target. `Close Window` calls `close()` on that window: the main and host windows
+hide to the tray and never quit the app. Window zoom is the window's own 0.5–2.0 ten-percent range,
+deliberately separate from the embedded views' policy-wasm range.
+
+The tray carries the four Session rows first (same order as the menu: New Terminal, New SSH
+Connection…, New Serial Connection…, New Browser Session…), then a separator and the existing rows:
+`Open local page`, `Open console`, `Browser`, `Harness`, `Open fallback shell (window only)`,
+version/update, health, diagnostics/About/log folder and `Quit Summrise`. `Open console` stays the
+degraded remote-console probe (system browser, local fallback): **there is no console window and no
+console-window code path** — the console's home is P1/G7.
+
 ## Window state (G9)
 
 The main (device page) window and the host (Browser/Harness) window each remember their own place,

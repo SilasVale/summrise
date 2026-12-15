@@ -34,6 +34,10 @@ import * as fs from "fs";
 import * as http from "http";
 import { startHelperHost, HelperHost } from "./helper-host";
 import { windowChrome, chromeMode } from "./window-chrome";
+// THE SHORTCUT MENU (G8-A): the Rust shell's ten Session/Window rows as one table, consumed by the
+// application menu below and (for the four Session rows) the tray. Application accelerators only —
+// no system-wide hotkey; see `app-menu.ts` for why and for the window zoom clamp.
+import { buildAppMenu, steppedZoom, ZOOM_STEP, type MenuAction, type SessionAction } from "./app-menu";
 // WINDOW STATE (G9): where the two shell windows remember their DIP geometry, maximized/fullscreen
 // state and page zoom. The pure rules live in the hand-written `src/window-state.js` (+ `.d.ts`
 // twin), which owns the state file format. The file is `%LOCALAPPDATA%\Summrise\desktop-window.json`
@@ -441,6 +445,67 @@ function focusMain(): void {
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+}
+
+/** Deliver one Session row's deep link (G8-B). The tray's Session rows and the application menu's
+ *  Session rows both call this; the real delivery lands in the G8-B commit next in this stack. */
+function deliverSessionLink(action: SessionAction): void {
+  if (phase !== "running") return;
+  console.log(`[summrise] session link: ${action} -> pending`);
+}
+
+/** Do what an application-menu row (or its accelerator) says (G8-A). The target is the FOCUSED shell
+ *  window (the main window or the host window); a focused browser-session window is NEVER a shortcut
+ *  target — those are AI-driven arbitrary web pages, not an operator surface, so `Ctrl+W` there must
+ *  not destroy the AI's window and it must not fall back to the main window. With no shell window
+ *  focused the main window is the default; with no shell window alive the press is only logged.
+ *
+ *  `close-window` calls `close()` on the target: the main window and the host window both prevent
+ *  the close and hide to the tray while the app is not quitting, so a shortcut can never quit the
+ *  product. Zoom uses the window zoom table (`steppedZoom`, 0.5–2.0), separate from the embedded
+ *  views' policy wasm range. */
+function dispatchMenu(action: MenuAction): void {
+  if (phase !== "running") return;
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && focused !== win && focused !== hostWin) {
+    console.log("[summrise] shortcut ignored: focused window is a browser session");
+    return;
+  }
+  let target: BrowserWindow | null;
+  if (focused === win || focused === hostWin) target = focused;
+  else if (win && !win.isDestroyed()) target = win;
+  else if (hostWin && !hostWin.isDestroyed()) target = hostWin;
+  else target = null;
+  if (!target) {
+    console.log("[summrise] shortcut ignored: no shell window");
+    return;
+  }
+  switch (action) {
+    case "new-pty":
+    case "new-ssh":
+    case "new-serial":
+    case "new-browser":
+      deliverSessionLink(action);
+      return;
+    case "close-window":
+      target.close();
+      return;
+    case "reload":
+      target.webContents.reload();
+      return;
+    case "zoom-in":
+      try { target.webContents.setZoomFactor(steppedZoom(target.webContents.getZoomFactor(), ZOOM_STEP)); } catch { /* gone */ }
+      return;
+    case "zoom-out":
+      try { target.webContents.setZoomFactor(steppedZoom(target.webContents.getZoomFactor(), -ZOOM_STEP)); } catch { /* gone */ }
+      return;
+    case "zoom-reset":
+      try { target.webContents.setZoomFactor(1); } catch { /* gone */ }
+      return;
+    case "toggle-devtools":
+      target.webContents.toggleDevTools();
+      return;
+  }
 }
 
 /** Open the shell log folder: `%LOCALAPPDATA%\Summrise`, where the FALLBACK Rust shell writes
@@ -967,9 +1032,11 @@ if (gotTheLock) {
       void hostWin.loadFile(hostPageFile, { query: { tab: hostTab } }).catch(() => { /* the local host page */ });
     }
 
-    // NO NATIVE APPLICATION MENU. Removing the old menu template alone would leave Electron's default
-    // File/Edit/View/Window/Help menu; the tray's context menu is separate (`Menu.buildFromTemplate`).
-    Menu.setApplicationMenu(null);
+    // THE APPLICATION MENU IS THE SHORTCUT TABLE (G8-A), installed ONCE after admission. Removing the
+    // old menu template alone would leave Electron's default File/Edit/View/Window/Help menu; this
+    // replaces it with the Rust shell's Session/Window rows, and `autoHideMenuBar` (window-chrome.ts)
+    // keeps the bar out of the way until Alt asks for it. The tray's context menu is separate.
+    Menu.setApplicationMenu(Menu.buildFromTemplate(buildAppMenu(dispatchMenu)));
 
     // review #7: with no handler Electron AUTO-GRANTS every permission request (media/geolocation/
     // clipboard) — deny by default for all windows, especially the remote-browser ones.
@@ -1288,6 +1355,10 @@ if (gotTheLock) {
       tray!.setContextMenu(Menu.buildFromTemplate(rows.map((row) => {
         if (row.type === "separator") return { type: "separator" as const };
         switch (row.action) {
+          case "new-pty": return { label: row.label, click: () => deliverSessionLink("new-pty") };
+          case "new-ssh": return { label: row.label, click: () => deliverSessionLink("new-ssh") };
+          case "new-serial": return { label: row.label, click: () => deliverSessionLink("new-serial") };
+          case "new-browser": return { label: row.label, click: () => deliverSessionLink("new-browser") };
           case "local": return { label: row.label, click: () => openDevicePage("local") };
           case "console": return { label: row.label, click: () => { void openConsolePage(); } };
           case "browser": return { label: row.label, click: () => openHost("browser") };

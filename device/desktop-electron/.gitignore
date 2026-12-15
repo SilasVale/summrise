@@ -11,3 +11,4 @@ dist/
 /src/helper-host.js
 /src/window-chrome.js
 /src/cli-check.js
+/src/app-menu.js

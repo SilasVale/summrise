@@ -33,7 +33,16 @@ async function start(t, config = {}) {
   });
   await until(es => es.some(e => e.kind === "loaded") || child.exitCode !== null);
   assert.equal(child.exitCode, null, errors);
-  return { events, child, send, until, output: () => output, closed, root };
+  // Console lines (the `[summrise] …` notes) arrive on the same stdout as the CLI check answers; the
+  // shortcut-ignore paths are asserted on them, so wait for a pattern rather than sleeping.
+  const untilOutput = async (re) => {
+    const end = Date.now() + 20000;
+    while (!re.test(output)) {
+      assert.ok(Date.now() < end, `main stdout deadline: ${JSON.stringify(output)}\n${errors}`);
+      await delay(15);
+    }
+  };
+  return { events, child, send, until, untilOutput, output: () => output, closed, root };
 }
 const ui = events => events.filter(e => ["window", "tray", "fallback", "show", "dialog", "listen"].includes(e.kind));
 
@@ -344,4 +353,87 @@ test("the_window_state_kill_switch_writes_nothing", async t => {
   g.send("quit");
   await g.until(es => es.some(e => e.kind === "allowed-exit"));
   assert.equal(readFileSync(statePath(g.root), "utf8"), before, "with the kill switch set the state file is left byte-for-byte untouched");
+});
+
+// ── THE SHORTCUT MENU (G8-A) ─────────────────────────────────────────────────────────────────────
+// The application menu is the Rust shell's ten-row table. Accelerators are application-level (not
+// `globalShortcut`), so these tests click the installed template's rows in the forked main process and
+// assert what each one dispatches. `close-window` hides the focused shell window and never quits; a
+// focused browser-session window is never a shortcut target at all.
+test("the shortcut menu is installed once and its window rows reach their dispatch", async t => {
+  const f = await start(t);
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const installed = f.events.filter(e => e.kind === "application-menu");
+  assert.equal(installed.length, 1, "the application menu is installed exactly once");
+  const template = installed[0].template;
+  assert.deepEqual(template.map(section => section.label), ["Session", "Window"], "the installed menu is the two-section shortcut table");
+  assert.equal(template.reduce((n, section) => n + section.submenu.length, 0), 10, "all ten rows are installed");
+  const main = windowOptions(f, "Summrise");
+  assert.ok(main, "the main window is created");
+
+  f.send("menu-click", { id: "reload" });
+  await f.until(es => es.some(e => e.kind === "reload" && e.id === main.id));
+  f.send("menu-click", { id: "zoom-in" });
+  await f.until(es => es.some(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === 1.1));
+  f.send("menu-click", { id: "zoom-out" });
+  await f.until(es => es.some(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === 1));
+  f.send("menu-click", { id: "zoom-in" });
+  await f.until(es => es.filter(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === 1.1).length >= 2);
+  f.send("menu-click", { id: "zoom-reset" });
+  await f.until(es => es.filter(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === 1).length >= 2);
+  f.send("menu-click", { id: "toggle-devtools" });
+  await f.until(es => es.some(e => e.kind === "devtools" && e.id === main.id));
+  f.send("menu-click", { id: "close-window" });
+  await f.until(es => es.some(e => e.kind === "hide" && e.id === main.id));
+  assert.equal(f.events.some(e => e.kind === "quit"), false, "close-window on the main window hides it and never quits");
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("close-window hides the focused shell window and never quits", async t => {
+  const f = await start(t);
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  const host = windowOptions(f, "Summrise Browser");
+  assert.ok(main && host, "both shell windows exist");
+  // The host is focused: the shortcut hides the host and leaves the main window alone.
+  f.send("focus-window", { title: "Summrise Browser" });
+  await f.until(es => es.some(e => e.kind === "focus" && e.id === host.id));
+  f.send("menu-click", { id: "close-window" });
+  await f.until(es => es.some(e => e.kind === "hide" && e.id === host.id));
+  assert.equal(f.events.some(e => e.kind === "hide" && e.id === main.id), false, "the unfocused main window is untouched");
+  // The main window is focused now: the shortcut hides only the main window; the app never quits.
+  f.send("focus-window", { title: "Summrise" });
+  await f.until(es => es.some(e => e.kind === "focus" && e.id === main.id && es.filter(f2 => f2.kind === "focus" && f2.id === main.id).length >= 1));
+  f.send("menu-click", { id: "close-window" });
+  await f.until(es => es.some(e => e.kind === "hide" && e.id === main.id));
+  assert.equal(f.events.some(e => e.kind === "quit"), false, "a window shortcut never quits the app");
+  assert.equal(f.events.filter(e => e.kind === "window").length, 2, "both shell windows still exist (hidden to the tray)");
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("a focused browser session is not a shortcut target", async t => {
+  const f = await start(t);
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  // Open a real browser-session window through the 9444 control handler, then give it focus.
+  f.send("http", { url: "/api/browser-session/open", method: "POST" });
+  await f.until(es => es.some(e => e.kind === "window" && String(e.options?.title || "").startsWith("Summrise Browser — ")));
+  const session = f.events.find(e => e.kind === "window" && String(e.options?.title || "").startsWith("Summrise Browser — "));
+  f.send("focus-window", { prefix: "Summrise Browser — " });
+  await f.until(es => es.some(e => e.kind === "focus" && e.id === session.id));
+  const before = f.events.length;
+  for (const id of ["close-window", "reload", "zoom-in", "toggle-devtools", "new-ssh"]) f.send("menu-click", { id });
+  await f.until(es => es.filter(e => e.kind === "menu-clicked").length >= 5);
+  await f.untilOutput(/shortcut ignored: focused window is a browser session/);
+  const after = f.events.slice(before);
+  for (const kind of ["hide", "reload", "set-zoom-factor", "devtools", "hash", "destroy"]) {
+    assert.equal(after.some(e => e.kind === kind), false, `a shortcut fired on a focused browser session must not emit ${kind}`);
+  }
+  assert.equal(f.events.filter(e => e.kind === "window").length, 3, "the browser session window is still there (main + host + session)");
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });

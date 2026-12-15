@@ -40,18 +40,23 @@ export function windowChrome(kind: ChromeKind): BrowserWindowConstructorOptions 
   if (process.platform === "darwin") {
     return { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 16, y: 12 } };
   }
+  // THE APPLICATION MENU IS THE SHORTCUT TABLE (G8-A). Windows and Linux draw a menu bar per window;
+  // `autoHideMenuBar` keeps it out of the chrome until Alt asks for it, in ONE declaration shared by
+  // every window role below. macOS has no per-window menu bar to hide, so its inset branch is unchanged.
+  const menuBar: BrowserWindowConstructorOptions = { autoHideMenuBar: true };
   if (process.platform === "win32") {
     if (process.env.SUMMRISE_CUSTOM_CAPTION !== "1" && win11()) {
       return {
+        ...menuBar,
         titleBarStyle: "hidden",
         titleBarOverlay: { color: CANVAS, symbolColor: INK, height: 36 },
       };
     }
     // Only the preload-bearing host can drive DOM caption buttons. A frameless device page or a page
     // loaded from the internet would have no way to close at all.
-    return kind === "host" ? { frame: false } : {};
+    return kind === "host" ? { ...menuBar, frame: false } : menuBar;
   }
-  return {};
+  return menuBar;
 }
 
 /** What the renderer needs to lay out the header: OS and whether our caption cluster is live. */

@@ -13,6 +13,8 @@ const windows = [];
 const ipcHandlers = new Map();
 let controlHandler;
 let trayMenu = [];
+let appMenu;
+let focusedWindow = null;
 let resolveReady;
 let nativeReady = false;
 let helper;
@@ -49,7 +51,10 @@ class Contents extends EventEmitter {
   loadURL(url) { this.url = url; record("view-load", { url }); return Promise.resolve(); }
   send() {} canGoBack() { return false; } canGoForward() { return false; }
   setZoomFactor(factor) { this.zoom = factor; record("set-zoom-factor", { id: this.id, factor }); }
-  getZoomFactor() { return this.zoom; }
+  getZoomFactor() { record("get-zoom-factor", { id: this.id, factor: this.zoom }); return this.zoom; }
+  reload() { record("reload", { id: this.id }); }
+  toggleDevTools() { record("devtools", { id: this.id }); }
+  executeJavaScript(script) { record("hash", { id: this.id, script }); return Promise.resolve(); }
 }
 class Window extends EventEmitter {
   webContents = new Contents();
@@ -71,10 +76,20 @@ class Window extends EventEmitter {
     record("load", { id: this.id, url });
     return config.loadFails ? Promise.reject(new Error("fixture load failure")) : Promise.resolve();
   }
+  static getFocusedWindow() { return focusedWindow; }
   isDestroyed() { return this.dead; } isMinimized() { return false; }
   setTitle() {} restore() {} show() { record("show", { id: this.id }); }
-  focus() { record("focus", { id: this.id }); } hide() { record("hide", { id: this.id }); }
-  destroy() { this.dead = true; record("destroy", { id: this.id }); }
+  focus() { record("focus", { id: this.id }); focusedWindow = this; }
+  hide() { record("hide", { id: this.id }); if (focusedWindow === this) focusedWindow = null; }
+  destroy() { this.dead = true; if (focusedWindow === this) focusedWindow = null; record("destroy", { id: this.id }); }
+  // `close()` is the real window close path the menu's `close-window` row calls: it emits `close`
+  // with a vetoable event; the main and host close handlers prevent it and hide to the tray, so an
+  // un-vetoed `close()` (a window with no handler) falls through to destroy like Electron's.
+  close() {
+    let prevented = false;
+    this.emit("close", { preventDefault() { prevented = true; record("close-prevented", { id: this.id }); } });
+    if (!prevented) this.destroy();
+  }
   getBounds() { return { x: 0, y: 0, width: 1200, height: 800 }; }
   // Window-state fixture: the normal (restore-to) bounds are the constructed bounds unless a test
   // pins a recognisable rectangle with MAIN_FIXTURE.normalBounds. `maximize`/`setFullScreen` only
@@ -105,7 +120,13 @@ const displays = (config.displays || [{ x: 0, y: 0, width: 1920, height: 1040, s
 });
 const electron = { app, BrowserWindow: Window, WebContentsView: View, Tray,
   screen: { getPrimaryDisplay: () => displays[0], getAllDisplays: () => displays },
-  Menu: { setApplicationMenu() {}, buildFromTemplate: rows => rows },
+  Menu: {
+    // `main.ts` builds the application menu from `buildAppMenu(...)` and the tray context menu from
+    // `tray-menu.js`; both arrive here. The template is recorded (functions are dropped by the IPC
+    // serialization) and `setApplicationMenu` above keeps the installed one so a message can click a row.
+    setApplicationMenu(menu) { appMenu = menu; record("application-menu", { template: menu }); },
+    buildFromTemplate(rows) { record("menu-template", { template: rows }); return rows; },
+  },
   nativeImage: { createEmpty() { return {}; }, createFromPath() { return { getSize: () => ({ width: 32, height: 32 }), isEmpty: () => false }; } },
   ipcMain: { handle(channel, handler) { ipcHandlers.set(channel, handler); } }, Notification: class { show() { record("notification"); } },
   session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
@@ -155,7 +176,37 @@ process.on("message", message => {
   if (message.action === "quit") app.quit();
   if (message.action === "paint") for (const win of windows) win.emit("ready-to-show");
   if (message.action === "finish-load") for (const win of windows) win.webContents.emit("did-finish-load");
-  if (message.action === "close") for (const win of windows) win.emit("close", { preventDefault() { record("close-prevented", { id: win.id }); } });
+  if (message.action === "close") for (const win of windows) win.close();
+  // Click an installed application-menu row by its id or label: the template's click handlers only
+  // exist in this child, so the test drives them by name.
+  if (message.action === "menu-click") {
+    let found = null;
+    for (const section of appMenu || []) {
+      for (const row of section.submenu || []) {
+        if ((message.id && row.id === message.id) || (message.label && row.label === message.label)) { found = row; break; }
+      }
+      if (found) break;
+    }
+    if (!found) record("menu-missing", { id: message.id, label: message.label });
+    else { found.click(); record("menu-clicked", { id: found.id, label: found.label }); }
+  }
+  // Focus a shell/session window by exact title or title prefix, or clear focus: the fixture's
+  // `BrowserWindow.getFocusedWindow()` answers whoever was focused last.
+  if (message.action === "focus-window") {
+    const target = windows.find(w => (message.title && w.options?.title === message.title) ||
+      (message.prefix && String(w.options?.title || "").startsWith(message.prefix)));
+    if (target) target.focus(); else record("focus-missing", { title: message.title, prefix: message.prefix });
+  }
+  if (message.action === "focus-none") { focusedWindow = null; record("focus-none"); }
+  // Drive the 9444 loopback control server without a real socket: the same handler a localhost POST hits.
+  if (message.action === "http") {
+    let status;
+    const res = {
+      setHeader() {}, writeHead(code) { status = code; },
+      end(body) { record("http", { url: message.url, method: message.method || "POST", status, body: typeof body === "string" ? body : "" }); },
+    };
+    controlHandler?.({ url: message.url, method: message.method || "POST", headers: {} }, res);
+  }
   if (message.action === "late-tray") { for (const row of trayMenu) if (row.label !== "Quit") row.click?.(); }
   if (message.action === "late-ipc") {
     const host = windows.find(w => w.webContents.url.includes("host.html"));

@@ -6,12 +6,17 @@ const require = createRequire(import.meta.url);
 const { trayMenuRows } = require("../src/tray-menu.js");
 const { fallbackShellPath, launchFallbackShell } = require("../src/fallback-shell.js");
 
-test("the tray menu carries the local page, the console probe, the two panes, the fallback, diagnostics and quit", () => {
+test("the tray menu carries the four session rows, the local page, the console probe, the two panes, the fallback, diagnostics and quit", () => {
   const rows = trayMenuRows({ version: "2.0.3", health: "running" });
   const labels = rows.map((row) => row.label).filter(Boolean);
-  for (const label of ["Open local page", "Open console", "Browser", "Harness", "Open fallback shell (window only)", "Check for updates…", "Copy shell diagnostics", "About Summrise", "Open shell log folder", "Quit Summrise"]) {
+  for (const label of ["New Terminal", "New SSH Connection…", "New Serial Connection…", "New Browser Session…", "Open local page", "Open console", "Browser", "Harness", "Open fallback shell (window only)", "Check for updates…", "Copy shell diagnostics", "About Summrise", "Open shell log folder", "Quit Summrise"]) {
     assert.ok(labels.includes(label), `${label} missing — labels: ${labels.join(", ")}`);
   }
+  // The four Session rows sit at the top, in the Rust shell's order, then one separator before the
+  // existing rows. The `console` row stays: it is the degraded remote-console probe, not a window.
+  assert.deepEqual(labels.slice(0, 4), ["New Terminal", "New SSH Connection…", "New Serial Connection…", "New Browser Session…"]);
+  assert.equal(rows[4].type, "separator", "the Session block is separated from the existing rows");
+  assert.ok(labels.includes("Open console"), "the console probe row stays until P1/G7");
   // The rows the deleted surfaces used to own are GONE, not merely unused.
   assert.ok(!labels.includes("Open"), "there is no generic 'Open' row — the tray icon's click focuses the main window");
   assert.ok(!labels.includes("Open terminal"), "the terminal died with the SPA");
@@ -22,22 +27,22 @@ test("the tray menu carries the local page, the console probe, the two panes, th
   assert.equal(version.enabled, false, "the version row is a fact, not a button");
 });
 
-test("a tray with no version says so, and an empty health line leaves three separators", () => {
+test("a tray with no version says so, and an empty health line leaves four separators", () => {
   const rows = trayMenuRows({ version: "", health: "" });
   const version = rows.find((row) => /^Version/.test(row.label));
   assert.equal(version.label, "Version (not reported)");
   assert.equal(
     rows.filter((row) => row.type === "separator").length,
-    3,
-    "an empty health line and its neighbours must collapse (never two in a row, never one at an end): fallback/version, update/diagnostics and logs/quit seams remain",
+    4,
+    "an empty health line and its neighbours must collapse (never two in a row, never one at an end): the session/local, fallback/version, update/diagnostics and logs/quit seams remain",
   );
 });
 
-test("the actions the shell must implement are exactly these ten", () => {
+test("the actions the shell must implement are exactly these fourteen", () => {
   const actions = trayMenuRows({ version: "2.0.3", health: "running" })
     .map((row) => row.action)
     .filter(Boolean);
-  assert.deepEqual(actions, ["local", "console", "browser", "harness", "fallback", "update", "diagnostics", "about", "logs", "quit"]);
+  assert.deepEqual(actions, ["new-pty", "new-ssh", "new-serial", "new-browser", "local", "console", "browser", "harness", "fallback", "update", "diagnostics", "about", "logs", "quit"]);
 
   // The installed shell is a sibling of the `desktop` directory that holds SummriseDesktop.exe.
   const execPath = "C:\\Program Files\\Summrise\\desktop\\SummriseDesktop.exe";

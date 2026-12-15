@@ -51,13 +51,17 @@ const TS_AS_JS = ts.transpileModule(TS, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
+// The application menu (G8-A) hides the menu bar on every non-macOS window until Alt asks for it;
+// one `autoHideMenuBar: true` declaration in window-chrome.ts covers every role and platform branch.
+const MENU_BAR = { autoHideMenuBar: true };
 const WCO = {
+  ...MENU_BAR,
   titleBarStyle: "hidden",
   titleBarOverlay: { color: "#f3f0e8", symbolColor: "#1d1c1a", height: 36 },
 };
 const INSET = { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 16, y: 12 } };
-const NATIVE = {};
-const FRAMELESS_HOST = { frame: false };
+const NATIVE = MENU_BAR;
+const FRAMELESS_HOST = { ...MENU_BAR, frame: false };
 const ROLES = ["host", "device", "session"];
 
 /** Every combination the shell can actually face, with its expected C1 answer. */
@@ -112,8 +116,8 @@ test("Win11 WCO pins the S5 sheet colours and 36px; the frameless fallback is ho
     { x: 16, y: 12 });
   for (const c of MATRIX.filter((m) => m.platform === "win32" && m.expected === FRAMELESS_HOST)) {
     const mod = loadChrome(JS, c);
-    assert.deepEqual(mod.windowChrome("device"), {}, `${c.name}: bridgeless device page keeps a native frame`);
-    assert.deepEqual(mod.windowChrome("session"), {}, `${c.name}: arbitrary pages stay closable by the OS`);
+    assert.deepEqual(mod.windowChrome("device"), NATIVE, `${c.name}: bridgeless device page keeps a native frame (plus the hidden menu bar)`);
+    assert.deepEqual(mod.windowChrome("session"), NATIVE, `${c.name}: arbitrary pages stay closable by the OS (plus the hidden menu bar)`);
   }
   for (const source of [JS, TS, TS_AS_JS]) {
     assert.doesNotMatch(source, /preload\s*:/, "chrome options never inject a preload");

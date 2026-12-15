@@ -25,7 +25,10 @@ function chrome({ platform, release = "10.0.22631", env = {} }) {
   return exports;
 }
 
-const WCO = { titleBarStyle: "hidden", titleBarOverlay: { color: "#f3f0e8", symbolColor: "#1d1c1a", height: 36 } };
+// The application menu (G8-A) installs accelerators; every non-macOS window hides the menu bar until
+// Alt asks for it. One `autoHideMenuBar: true` declaration in window-chrome.ts covers every role.
+const MENU_BAR = { autoHideMenuBar: true };
+const WCO = { ...MENU_BAR, titleBarStyle: "hidden", titleBarOverlay: { color: "#f3f0e8", symbolColor: "#1d1c1a", height: 36 } };
 const INSET = { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 16, y: 12 } };
 
 test("macOS uses hiddenInset with inset traffic lights on every window", () => {
@@ -50,30 +53,30 @@ test("Windows 11 uses hidden + WCO in sheet colours, keeping the native system m
 test("Windows 10 falls back to a frameless HOST only; bridgeless windows keep their native frame", () => {
   for (const release of ["10.0.19045", "6.3.9600"]) {
     const mod = chrome({ platform: "win32", release });
-    assert.deepEqual(mod.windowChrome("host"), { frame: false });
+    assert.deepEqual(mod.windowChrome("host"), { ...MENU_BAR, frame: false });
     assert.equal(mod.customCaption("host"), true);
     assert.equal(mod.customCaption("device"), false, "a device page has no preload to drive buttons");
-    assert.deepEqual(mod.windowChrome("device"), {});
-    assert.deepEqual(mod.windowChrome("session"), {}, "arbitrary web pages must be closable by the OS");
+    assert.deepEqual(mod.windowChrome("device"), MENU_BAR);
+    assert.deepEqual(mod.windowChrome("session"), MENU_BAR, "arbitrary web pages must be closable by the OS");
     assert.deepEqual(mod.chromeMode("host"), { platform: "win32", frameless: true });
   }
 });
 
 test("SUMMRISE_CUSTOM_CAPTION=1 forces the host fallback even on Windows 11", () => {
   const mod = chrome({ platform: "win32", release: "10.0.22631", env: { SUMMRISE_CUSTOM_CAPTION: "1" } });
-  assert.deepEqual(mod.windowChrome("host"), { frame: false });
-  assert.deepEqual(mod.windowChrome("session"), {});
+  assert.deepEqual(mod.windowChrome("host"), { ...MENU_BAR, frame: false });
+  assert.deepEqual(mod.windowChrome("session"), MENU_BAR);
 });
 
 test("Linux keeps its native frame", () => {
   const mod = chrome({ platform: "linux" });
-  for (const kind of ["host", "device", "session"]) assert.deepEqual(mod.windowChrome(kind), {});
+  for (const kind of ["host", "device", "session"]) assert.deepEqual(mod.windowChrome(kind), MENU_BAR, "the native frame stays; the application menu bar hides until Alt");
   assert.deepEqual(mod.chromeMode("host"), { platform: "linux", frameless: false });
 });
 
 test("the typed twin carries the same platform decisions and weakens no security setting", () => {
   for (const token of ["hiddenInset", "trafficLightPosition", "titleBarStyle: \"hidden\"", "titleBarOverlay",
-    "color: CANVAS", "symbolColor: INK", "height: 36", "frame: false", "#f3f0e8", "#1d1c1a"]) {
+    "color: CANVAS", "symbolColor: INK", "height: 36", "frame: false", "#f3f0e8", "#1d1c1a", "autoHideMenuBar: true"]) {
     assert.ok(TS.includes(token), `window-chrome.ts must carry ${token}`);
   }
   for (const source of [TS, JS]) {
