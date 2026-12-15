@@ -8214,6 +8214,114 @@ try {
   await page.screenshot({ path: path.join(OUT, '08-tokens-390.png') });
   step('at 390 the first token\'s Revoke is inside Access, under the token\'s name');
 
+  // **FIRST-SCREEN FACTS: RULE 1 AND RULE 4 SHARE ONE MEASUREMENT.** The product is the subject
+  // (rule 1) and disclosure is progressive (rule 4) are both statements about the page as a
+  // person first meets it: where the subject sits, how much of the screen chrome takes, how many
+  // interactive things and blocks are visible before scrolling. So this reads the open page once
+  // and both rules consume the same facts. It is REPORT MODE (P0 calibration): the baseline is
+  // recorded to $OUT/first-screen-facts.json and a violation is printed, never thrown, until the
+  // measured values have been reviewed and turned into caps.
+  //
+  // `data-block` coverage is the input that makes "first-screen blocks" countable, and it is
+  // declared page by page. DONE: home (fleet-summary, machines, fleet-inventory, recent,
+  // attention, enroll). TODO, in this order: machines view extras; activity
+  // (filterbar, records, inspector); access (endpoint, clients and tokens, workspace access);
+  // the six Device tabs (terminal, screen, files, runs, tools, machine — DEVICE_TABS in
+  // Rail.tsx; Overview merged into Machine and Memory into Tools by fix/device-shell); the
+  // Connect sheet and the other overlays. Until a page is declared, its wrapper is reported as
+  // `unclassified` in the baseline instead of silently counting as zero.
+  const firstScreens = [];
+  const writeFirstScreenFacts = async () => writeFile(
+    path.join(OUT, 'first-screen-facts.json'),
+    JSON.stringify({
+      inputs: {
+        fixture: inputs.fixture,
+        htmlSha256: htmlHash,
+        viewport: '1280x800 for the 1280 pass (C3); each scene\'s own A3 height otherwise'
+      },
+      scenes: firstScreens
+    }, null, 2) + '\n'
+  );
+  // The terminal-first-screen budget above owns the name `firstScreen`; this report-mode reader
+  // for the generic first-screen facts is its own helper and takes a distinct name.
+  const recordFirstScreen = async (label, surface, width) => {
+    // C3's first screen is 1280x800 while the A3 matrix runs 1280 at 960, so the height is
+    // borrowed for the read and given back: a reflow, not a navigation.
+    const ephemeral = width === 1280;
+    if (ephemeral) await page.setViewportSize({ width: 1280, height: 800 });
+    const facts = await page.evaluate(() => {
+      const vw = innerWidth, vh = innerHeight;
+      const visible = (el) => !!el && el.getClientRects().length > 0 &&
+        el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+        !el.closest('[hidden], [aria-hidden="true"]');
+      const inView = (el) => {
+        const rect = el.getBoundingClientRect();
+        return visible(el) && rect.top < vh && rect.bottom > 0;
+      };
+      const main = document.querySelector('main#main');
+      if (!main) throw new Error('first-screen: the active surface has no main#main');
+      const interactive = 'button, summary, input, select, textarea, a[href], [role="button"], [role="tab"]';
+      const h1 = main.querySelector('h1');
+      const h1Rect = h1 ? h1.getBoundingClientRect() : null;
+      const explanation = [...main.querySelectorAll('.page-description, .hint')].find(visible);
+      // Horizontal chrome is what takes height above the content. The rail is vertical chrome, the
+      // Device tab strip is a column beside the content, and a phone's bottom bar sits at the
+      // bottom: all three count as controls, none of them shortens the content's height.
+      const topChrome = ['.topbar', '.device-heading']
+        .map((selector) => document.querySelector(selector)).filter(visible);
+      const chrome = [
+        ...topChrome,
+        document.querySelector('.workspace-sidebar nav.rail'),
+        document.querySelector('.mobile-tabbar'),
+        document.querySelector('.device-tabs-wrap')
+      ].filter(visible);
+      const accent = (el) => {
+        const background = getComputedStyle(el).backgroundColor;
+        return background === 'rgb(29, 29, 31)' || el.matches('.primary, .accent-solid');
+      };
+      const chromeControls = chrome.flatMap((region) => [...region.querySelectorAll(interactive)]).filter(inView);
+      const mainControls = [...main.querySelectorAll(interactive)].filter(inView);
+      const blocks = [...main.querySelectorAll('[data-block]')].filter(inView);
+      const unclassified = [...main.children].filter((el) => inView(el) &&
+        !el.matches('[data-block], [data-chrome]') &&
+        !el.querySelector('[data-block], [data-chrome]'))
+        .map((el) => (typeof el.className === 'string' && el.className ? el.className : el.tagName).trim().slice(0, 60));
+      const ratio = (value) => Math.round(value * 1000) / 1000;
+      const deviceContent = main.querySelector('.device-content');
+      return {
+        vw, vh,
+        h1TopRatio: h1Rect ? ratio(h1Rect.top / vh) : null,
+        h1BeforeExplanation: !explanation || !h1Rect || h1Rect.bottom <= explanation.getBoundingClientRect().top,
+        mainWidthRatio: ratio(main.getBoundingClientRect().width / vw),
+        // The Device tab column lives inside main: this is the width the product actually gets.
+        deviceContentWidthRatio: deviceContent ? ratio(deviceContent.getBoundingClientRect().width / vw) : null,
+        chromeHeightRatio: ratio(Math.max(0, ...topChrome.map((el) => el.getBoundingClientRect().bottom)) / vh),
+        chromeControls: chromeControls.length,
+        chromeAccents: chromeControls.filter(accent).length,
+        mainControls: mainControls.length,
+        blocks: blocks.length,
+        blockNames: blocks.map((el) => el.getAttribute('data-block')).filter(Boolean),
+        unclassified,
+        accentControls: [...main.querySelectorAll('button, a.btn, [role="button"]')]
+          .filter((el) => inView(el) && !el.disabled && accent(el))
+          .map((el) => (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 40))
+      };
+    });
+    if (ephemeral) await page.setViewportSize({ width: 1280, height: 960 });
+    const entry = { kind: 'page', label, surface, width, ...facts };
+    firstScreens.push(entry);
+    await writeFirstScreenFacts();
+    const notes = [];
+    if (facts.h1TopRatio === null || facts.h1TopRatio > 0.25) notes.push(`h1.top ${facts.h1TopRatio} > 0.25 vh`);
+    const wantedWidth = facts.vw >= 1101 ? 0.75 : facts.vw >= 640 ? 0.85 : 0.99;
+    if (facts.mainWidthRatio < wantedWidth) notes.push(`main width ${facts.mainWidthRatio} < ${wantedWidth}`);
+    if (facts.chromeAccents > 0) notes.push(`${facts.chromeAccents} accent control(s) in chrome`);
+    if (facts.blocks > 4) notes.push(`${facts.blocks} first-screen blocks > 4`);
+    if (facts.unclassified.length) notes.push(`undeclared first-screen block(s) ${JSON.stringify(facts.unclassified)}`);
+    if (notes.length) console.log(`browser-gate: first-screen report ${label}: ${notes.join('; ')}`);
+    return entry;
+  };
+
   // Fill the missing views once, then reuse them for rendered acceptance. Business regression
   // legs above remain the authority for requests/cursors/auth/retention; this matrix measures UI.
   const originalSessions = DEVICE.host.sessions;
@@ -8319,6 +8427,63 @@ try {
     if (entry.name !== 'terminal' && await page.locator('.terminal-panel').isVisible()) throw new Error(`${entry.name}: hidden terminal became visible`);
   };
   try {
+    // **THE DISCLOSURE LADDER (rule 4), REPORT MODE.** The next layer appears only after the
+    // previous one is chosen: with no machine, Device is a picker and nothing else; with one, the
+    // catalogue is there but a tool's form waits to be asked for. Recorded, not thrown, until the
+    // baseline is reviewed.
+    const ladder = { kind: 'ladder', steps: [], violations: [], error: null };
+    // Clearing the topbar's machine choice is a UI action, not a reload: a reload would replace
+    // the live feed with the console's bounded snapshot and could drop rows later legs click.
+    const chooseAllMachines = async () => {
+      await page.locator('.machine-menu > summary').click();
+      await page.locator('.machine-pop').getByRole('button', { name: 'All machines', exact: true }).click();
+      await page.locator('.machine-pop').waitFor({ state: 'detached', timeout: 5_000 }).catch(() => {});
+    };
+    try {
+      await chooseAllMachines();
+      await page.evaluate(() => { location.hash = '#device/tools'; });
+      await page.locator('.picker li').first().waitFor({ timeout: 30_000 });
+      const hidden = {};
+      for (const selector of ['.device-tabs', '.tool-row', '[aria-label="Input schema"]', '.term-host:not([hidden])']) {
+        hidden[selector] = await page.locator(selector).count();
+      }
+      ladder.steps.push({ id: 'L0-no-machine', counts: hidden });
+      for (const [selector, count] of Object.entries(hidden)) {
+        if (count) ladder.violations.push(`L0: ${selector} appeared before a machine was chosen (${count})`);
+      }
+      await page.locator('.picker li').first().getByRole('button', { name: /^Open / }).click();
+      await page.evaluate(() => { location.hash = '#device/tools'; });
+      await page.locator('.tool-row').first().waitFor({ timeout: 10_000 });
+      const formBefore = await page.locator('[aria-label="Input schema"]').count();
+      ladder.steps.push({ id: 'L1-catalogue', form: formBefore });
+      if (formBefore) ladder.violations.push('L1: the tool form is already open before a tool is chosen');
+      await page.locator('.tool-row').first().click();
+      await page.locator('[aria-label="Input schema"]').first().waitFor({ timeout: 10_000 });
+      ladder.steps.push({ id: 'L1-form-open', form: await page.locator('[aria-label="Input schema"]').count() });
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('[aria-label="Input schema"]'), null, { timeout: 3_000 })
+        .catch(() => {});
+      const formAfter = await page.locator('[aria-label="Input schema"]').count();
+      ladder.steps.push({ id: 'L1-form-escape', form: formAfter });
+      if (formAfter) ladder.violations.push(`L1: the tool form survived Escape (${formAfter})`);
+    } catch (error) {
+      ladder.error = error instanceof Error ? error.message : String(error);
+      ladder.state = await page.evaluate(() => ({
+        hash: location.hash,
+        surface: document.querySelector('main#main')?.dataset.uiSurface ?? null,
+        pickerRows: document.querySelectorAll('.picker li').length,
+        text: (document.querySelector('main#main')?.innerText ?? '').trim().slice(0, 240)
+      })).catch(() => null);
+    } finally {
+      // Give the matrix the clean state it boots from: the ladder chose a machine, and a hash-only
+      // goto would keep that choice in React state (two "Open DESKTOP-…" doors on Home).
+      await chooseAllMachines().catch(() => {});
+    }
+    firstScreens.push(ladder);
+    await writeFirstScreenFacts();
+    console.log(`browser-gate: first-screen ladder (report): ${ladder.violations.length} violation(s)${ladder.error ? `, could not finish: ${ladder.error}` : ''}`);
+    for (const violation of ladder.violations) console.log(`browser-gate: ladder report: ${violation}`);
+
     // Boot from the existing Home door so the selected machine and every route's grant are real.
     await page.evaluate(() => localStorage.removeItem('summrise.selected.device'));
     await page.goto(base + '/#home', { waitUntil: 'domcontentloaded' });
@@ -8331,6 +8496,7 @@ try {
       for (const entry of surfaces) {
         await openSurface(entry);
         await collectRenderedAcceptance(`${entry.name}-${width}`, entry.surface, entry.density);
+        await recordFirstScreen(`${entry.name}-${width}`, entry.surface, width);
         if (entry.name === 'activity') await inspectActivity(`activity-evidence-${width}`);
         // The terminal's tab strip is the workspace's main navigation: at 390 the tab, its close,
         // and the session tools are measured as one surface.

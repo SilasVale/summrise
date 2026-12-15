@@ -199,7 +199,7 @@ function AttentionBlock(props: {
 }) {
   if (props.problems.length === 0) {
     return (
-      <section className="card attention attention-clear" aria-label="Needs attention">
+      <section className="card attention attention-clear" aria-label="Needs attention" data-block="attention">
         <p className="attention-clear-line">
           <span className="dot dot-ok" aria-hidden="true" />
           Nothing needs attention.
@@ -221,7 +221,7 @@ function AttentionBlock(props: {
   // the fact rather than a pointer to it.
   const behind = props.release !== null && props.problems.some((problem) => problem.tone === "behind");
   return (
-    <section className="card attention" aria-label="Needs attention">
+    <section className="card attention" aria-label="Needs attention" data-block="attention">
       {/* **AN EYEBROW IS NOT AN `h2` (the hundred-and-fifth list).** Measured 2026-11-11: this card drew an `h2` at
           **10 / 600, uppercase** — exactly the `section.eyebrow` atom's numbers — while the atom says `h2` is
           **17 / 600**. **The tag and the size disagreed, and the tag is what a screen reader hears**: the document
@@ -336,7 +336,7 @@ function FleetInventory({ props, problems, ready }: {
       (effectiveStatus === "Offline" && !device.online) || (effectiveStatus === "Needs attention" && attention.has(device.id)));
   });
   return (
-    <section className="card fleet-inventory" aria-label="Machine inventory" data-slot="content">
+    <section className="card fleet-inventory" aria-label="Machine inventory" data-slot="content" data-block="fleet-inventory">
       <div className="fleet-toolbar">
         <label className="fleet-search">
           <span className="field-label">Search machines</span>
@@ -583,7 +583,7 @@ function FleetHome(props: HomePageProps) {
           (fleetFacts) now read as one verdict line, the page's S2 status, visible without
           hover; the actions follow it, so the page's one primary action is the first thing
           after the answer, not a second answer beside it. */}
-      <section className="home-fleet-summary" aria-label="Fleet summary">
+      <section className="home-fleet-summary" aria-label="Fleet summary" data-block="fleet-summary">
         <p className="page-sub home-verdict-line" data-slot="status">
           {!ready ? (
             fleet.state === "reading" ? "Reading the fleet…" : "The machine list could not be read."
@@ -621,7 +621,7 @@ function FleetHome(props: HomePageProps) {
       ) : (
         <div className="dashboard-grid" data-slot="content">
           <div className="dashboard-main">
-            <section className="home-machines" aria-labelledby="home-machines-heading">
+            <section className="home-machines" aria-labelledby="home-machines-heading" data-block="machines">
               <div className="section-heading home-section-heading">
                 <h2 id="home-machines-heading">Your machines</h2>
               </div>
@@ -645,7 +645,7 @@ function FleetHome(props: HomePageProps) {
               </div>
               {firstRun}
             </section>
-            <section className="card home-recent-context" aria-label="Recent fleet activity">
+            <section className="card home-recent-context" aria-label="Recent fleet activity" data-block="recent">
               <div className="section-heading home-section-heading">
                 <h2>Recent activity</h2><a className="btn" href="#activity">View activity <span aria-hidden="true">→</span></a>
               </div>
@@ -742,7 +742,7 @@ function FleetHome(props: HomePageProps) {
         </div>
       )}
       {props.code && (
-        <section className="card enroll" aria-labelledby="enroll-title">
+        <section className="card enroll" aria-labelledby="enroll-title" data-block="enroll">
           <header className="enroll-head">
             <h2 id="enroll-title" ref={enrollTitle} tabIndex={-1}>
               Enrollment command

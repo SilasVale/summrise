@@ -1,0 +1,21 @@
+{
+  "$comment": "UI inventory caps for design rule 10 (deletion is part of the design). Values only ever move DOWN: a cap may be lowered after a deletion without ceremony, never raised without an unlocks[] entry whose replaces field names what was deleted or why the addition is not a second thing. Read by designRatchet.test.ts, which measures the live source tree.",
+  "version": 1,
+  "destinations": 5,
+  "deviceTabs": 6,
+  "railGroups": 2,
+  "tsxFiles": 63,
+  "maxTsxLines": 3065,
+  "unlocks": [
+    {
+      "metric": "tsxFiles",
+      "reason": "Re-measured on the finished stage4 tree (17 prep/transplant branches merged onto integration/stage1): the non-test .tsx inventory is 63, up from the 59 measured at 19e0574a. The four additions are ui/Skeleton.tsx (the loading atom), ConnectionState.tsx (the shared connection-state vocabulary), and AccessPage.tsx + CreatedToken.tsx (Access owns the credential registry, Connect is a sheet only). The rules-automation branch itself adds no .tsx file or line.",
+      "replaces": "Not a second surface for any of the four: Skeleton replaces the hand-copied skeleton blocks at ten reading points, ConnectionState replaces the inline chip copy in DevicePageShell, and AccessPage/CreatedToken replace ConnectSheet's page presentation and its inline one-time-token block, so each addition removes a duplicate rendering rather than adding a parallel one."
+    },
+    {
+      "metric": "maxTsxLines",
+      "reason": "Re-measured on the finished stage4 tree: TerminalWorkspace.tsx is the largest .tsx at 3065 lines (App.tsx next at 2796). It measured 3008 at 19e0574a and grew by 57 through the already-merged terminal-quick-open branch (direct default-shell open, Connect… entries, search debounce). The rules-automation branch itself adds no .tsx file or line.",
+      "replaces": "Nothing added here: the growth above the old 3008 cap landed on stage1 — 83 lines between 5a9ae480 and 19e0574a (49 from device-shell/home plus 34 from fix/terminal-a11y) and 57 from terminal-quick-open on the finished stage4 chain."
+    }
+  ]
+}
