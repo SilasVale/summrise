@@ -9,6 +9,7 @@ import {
 } from "./browserNotify";
 import { readMonitors, type MonitorTarget } from "./monitorApi";
 import type { Grant } from "./terminal";
+import { monitorAggregate } from "./logic";
 
 /**
  * **THE GLOBAL MONITOR CHIP (L3043).**
@@ -29,13 +30,7 @@ export type MonitorAggregate = { total: number; up: number; down: number; unknow
 
 /** Count by the newest probe's verdict. `upNow: null` (never probed) is its own bucket, never down. */
 export function aggregateMonitors(targets: readonly MonitorTarget[]): MonitorAggregate {
-  const aggregate: MonitorAggregate = { total: targets.length, up: 0, down: 0, unknown: 0 };
-  for (const target of targets) {
-    if (target.summary.upNow === true) aggregate.up += 1;
-    else if (target.summary.upNow === false) aggregate.down += 1;
-    else aggregate.unknown += 1;
-  }
-  return aggregate;
+  return monitorAggregate(targets);
 }
 
 const targetName = (target: MonitorTarget): string =>

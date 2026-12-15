@@ -8,13 +8,17 @@ import {
   type ForwardHealthRead,
   type ForwardRow
 } from "./forwardApi";
-import { spanText } from "./age";
 import { useLiveTools } from "./useLiveTools";
 import { useRequestGate } from "./requests";
 import type { Grant } from "./terminal";
 import { EmptyState } from "./ui/EmptyState";
 import { ErrorLine } from "./ui/ErrorLine";
 import { Notice } from "./ui/Notice";
+import {
+  forwardCarriedSentence as carriedSentence,
+  forwardListenSentence as listenSentence,
+  forwardRuleState as stateOf
+} from "./logic";
 
 /**
  * The machine's forward rules: what is listening, what it carries, and the two acts that change it.
@@ -38,41 +42,6 @@ import { Notice } from "./ui/Notice";
  * `not listening · 3 bind attempts · last error: …` while another reads `listening for 2 h · 41 carried`
  * — and the first is the one that needs a person.
  */
-
-/** How a rule's state is labelled. A chip carries a WORD, never a colour alone. */
-function stateOf(rule: ForwardRow): { label: string; className: string } {
-  if (rule.listening) return { label: "Listening", className: "chip chip-ok" };
-  if (rule.last_error !== null) return { label: "Not listening", className: "chip chip-bad" };
-  return { label: "Starting", className: "chip chip-warn" };
-}
-
-/**
- * How long this rule has been bound, measured AGAINST THE MOMENT THE LIST WAS READ.
- *
- * **`since_ms` IS THE DEVICE'S CLOCK AND `Date.now()` IS THE BROWSER'S.** Subtracting one from the
- * other is a number that looks like an age and is not one: a device two minutes ahead makes every
- * rule read "bound 2 m" the instant it binds, and one two minutes behind makes it read "bound 0 s"
- * for two minutes. The read's own moment — taken when the console asked, on the console's clock —
- * removes the skew for every row of one read at once.
- */
-function listenSentence(rule: ForwardRow, readAtMs: number): string {
-  if (!rule.listening || rule.since_ms === null) {
-    return rule.attempts === 0 ? "binding now" : `${rule.attempts} bind attempts`;
-  }
-  // A device clock AHEAD of the console's yields a negative age, and a negative span is not a
-  // measurement: it is the two clocks disagreeing, so the sentence says the one thing it knows.
-  const span = readAtMs - rule.since_ms;
-  if (span < 0) return "bound (this machine's clock is ahead of the console's)";
-  return `bound ${spanText(span)}`;
-}
-
-function carriedSentence(count: number): string {
-  // **"CARRIED", NOT "CONNECTIONS".** The device's own doc says the count is both directions ended
-  // without an error — a connection that was accepted and refused is a log line, not a count. A
-  // page that said "connections" would make the number mean "arrived" while the device means "worked".
-  return `${count} ${count === 1 ? "connection" : "connections"} carried`;
-}
-
 
 export function ForwardRules({
   grant,

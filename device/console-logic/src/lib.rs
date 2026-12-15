@@ -36,6 +36,7 @@ use wasm_bindgen::prelude::*;
 
 mod fleet_record;
 mod ops_time;
+mod page_helpers;
 mod payload;
 mod run_link;
 mod terminal_tabs;
@@ -43,6 +44,12 @@ mod token_fact;
 mod tools_read;
 mod window_sentences;
 pub use ops_time::ops_lease_text_json;
+pub use page_helpers::{
+    bounded_machines_json, device_journal_indexes_json, forward_carried_sentence,
+    forward_listen_sentence_json, forward_rule_state_json, machine_label_json,
+    monitor_aggregate_json, ops_health_json, plugin_failure_text, plugin_state_class,
+    plugin_tools_text, sentence_names_kind,
+};
 pub use run_link::{run_link_hash_json, run_parse_link_json};
 pub use terminal_tabs::{
     terminal_rename_decision_json, terminal_tab_label_json, terminal_title_from_input_json,

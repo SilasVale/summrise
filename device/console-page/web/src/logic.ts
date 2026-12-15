@@ -179,6 +179,18 @@ import init, {
   fleet_day_note_json,
   fleet_plan_json,
   fleet_sentence_json,
+  forward_rule_state_json,
+  forward_listen_sentence_json,
+  forward_carried_sentence,
+  plugin_state_class,
+  plugin_tools_text,
+  plugin_failure_text,
+  device_journal_indexes_json,
+  sentence_names_kind,
+  machine_label_json,
+  bounded_machines_json,
+  monitor_aggregate_json,
+  ops_health_json,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 import { decodeMany } from "./contract/decode";
@@ -2430,4 +2442,131 @@ export function tokenScopeLabelDecision(
 /** The registry merged and primary-sorted (newest first); the caller applies the tie-break. */
 export function tokenMergeRowsDecision(sources: readonly unknown[]): unknown[] {
   return json(token_merge_rows_json(JSON.stringify(sources)));
+}
+
+// ── The first page-helper batch ──────────────────────────────────────────────────────────────
+//
+// ForwardRules · PluginList · DevicePageShell · DevicePicker · MonitorChip · OpsStatusBar.
+// Each decision used to sit in its tsx file; the component keeps its JSX, its hook and its
+// public signature, and only the decision crosses the seam. The structural copies below are
+// the boundary's shape, the same pattern the older families use.
+
+/** One forward rule as the chip and the two sentences read it (structural copy of `ForwardRow`). */
+export interface ForwardRuleData {
+  listening: boolean;
+  since_ms: number | null;
+  attempts: number;
+  connections: number;
+  last_error: string | null;
+}
+
+/** A rule's chip: a word and the class that colours it (never a colour alone). */
+export interface ForwardRuleStateData {
+  label: string;
+  className: string;
+}
+
+/** The word and class for a rule's state. */
+export function forwardRuleState(rule: ForwardRuleData): ForwardRuleStateData {
+  return json(forward_rule_state_json(JSON.stringify(rule)));
+}
+
+/** How long a rule has been bound, measured against the moment the list was read. */
+export function forwardListenSentence(rule: ForwardRuleData, readAtMs: number): string {
+  return forward_listen_sentence_json(JSON.stringify(rule), readAtMs);
+}
+
+/** How many connections a rule carried: both directions ended without an error. */
+export function forwardCarriedSentence(count: number): string {
+  return forward_carried_sentence(count);
+}
+
+/** The chip class for a plugin's state; `stopped` has no tone. */
+export function pluginStateClass(state: string): string {
+  return plugin_state_class(state);
+}
+
+/** `2 tools`, `1 tool`: a count and its noun. */
+export function pluginToolsText(count: number): string {
+  return plugin_tools_text(count);
+}
+
+/** A validation failure as a sentence: a bare code gets its explanation, a real message stays. */
+export function pluginFailureText(failure: { code: string | null; message: string }): string {
+  return plugin_failure_text(failure.code ?? undefined, failure.message);
+}
+
+/** The indexes of this machine's watched session rows, newest first, at most twenty. */
+export function deviceJournalIndexes(
+  lines: readonly LiveLineData[],
+  deviceId: string | null | undefined,
+): number[] {
+  // Only the four fields the decision reads cross the boundary: a LiveLine carries whole
+  // evidence/goal/receipt objects, and App calls this on every render.
+  const rows = lines.map((line) => ({
+    ts_ms: line.ts_ms,
+    kind: line.kind,
+    device_id: line.device_id,
+    live: line.live,
+  }));
+  return json(device_journal_indexes_json(JSON.stringify(rows), deviceId ?? undefined));
+}
+
+/** Whether a sentence already names the row's kind (`session.idle on …`). */
+export function sentenceNamesKind(sentence: string, kind: string): boolean {
+  return sentence_names_kind(sentence, kind);
+}
+
+/** One machine as the label decision reads it (structural copy of the `Device` pick). */
+export interface PickerMachineData {
+  id: string;
+  name: string | null;
+}
+
+/** A machine's display label: its name, else the fleet's short id. */
+export function pickerMachineLabel(device: PickerMachineData): string {
+  return machine_label_json(JSON.stringify(device));
+}
+
+/** A refusal list bounded the way the console bounds its own: ten names, then a count. */
+export function pickerBoundedMachines(devices: readonly PickerMachineData[]): string {
+  return bounded_machines_json(JSON.stringify(devices));
+}
+
+/** One monitor aggregate (structural copy of `MonitorAggregate`). */
+export interface MonitorAggregateData {
+  total: number;
+  up: number;
+  down: number;
+  unknown: number;
+}
+
+/** Count monitor watches by the newest probe's verdict; never probed is its own bucket. */
+export function monitorAggregate(
+  targets: readonly { summary: { upNow: boolean | null } }[],
+): MonitorAggregateData {
+  return json(monitor_aggregate_json(JSON.stringify(targets)));
+}
+
+/** The Ops strip's health (structural copy of `OpsHealthState`). */
+export interface OpsHealthStateData {
+  state: "Online" | "Degraded" | "Offline" | "Unknown";
+  reason?: string;
+}
+
+/** Health from what the Ops workspace knows; Unknown is never a green default. */
+export function opsHealth(input: {
+  wired: boolean;
+  sourceStates?: {
+    device?: "up" | "down";
+    relay?: "up" | "down";
+    host?: "up" | "unavailable" | "stale";
+  };
+}): OpsHealthStateData {
+  return json(
+    ops_health_json(
+      input.wired,
+      input.sourceStates == null ? undefined : JSON.stringify(input.sourceStates),
+    ),
+  );
 }

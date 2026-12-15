@@ -14,6 +14,11 @@ import {
   type PluginSummary
 } from "./pluginApi";
 import { Sheet } from "./Sheet";
+import {
+  pluginFailureText,
+  pluginStateClass as stateClass,
+  pluginToolsText as toolsText
+} from "./logic";
 import { toolsReadState } from "./toolsRead";
 import { EmptyState } from "./ui/EmptyState";
 import { ErrorLine } from "./ui/ErrorLine";
@@ -29,36 +34,6 @@ const STATE_LABEL: Record<PluginRecord["state"], string> = {
   stopped: "Stopped",
   failed: "Failed"
 };
-
-function stateClass(state: PluginRecord["state"]): string {
-  if (state === "running") return "chip-ok";
-  if (state === "starting") return "chip-warn";
-  if (state === "failed") return "chip-bad";
-  return "";
-}
-
-function toolsText(count: number): string {
-  return `${count} tool${count === 1 ? "" : "s"}`;
-}
-
-/**
- * A validation failure as a sentence, never as its wire code.
- *
- * The device answers `{ code, message, action }`, and some paths fill `message` with the code itself
- * (`NO_MANIFEST`), which the operator then reads as the whole explanation. A known code whose
- * message is only that code gets the sentence that says what is wrong and what to do; anything the
- * device actually explained is kept verbatim, and the code stays in the element's `title`.
- */
-const FAILURE_SENTENCE: Record<string, string> = {
-  NO_MANIFEST: "No plugin.json in that folder. Choose the folder that contains plugin.json."
-};
-
-function pluginFailureText(failure: PluginFailure): string {
-  if (failure.code !== null && failure.message === failure.code) {
-    return FAILURE_SENTENCE[failure.code] ?? failure.message;
-  }
-  return failure.message;
-}
 
 /// The plugin list for one machine, read through the operator's own `/mcp` session.
 function usePlugins(deviceId: string | null, enabled: boolean) {

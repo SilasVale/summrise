@@ -1,4 +1,5 @@
 import type { Device } from "./api";
+import { deviceJournalIndexes, sentenceNamesKind } from "./logic";
 import { clockTime, exactMoment, lastHeardMs, shortId } from "./format";
 import type { FleetRead } from "./HomePage";
 import type { LiveLine } from "./liveActivity";
@@ -116,37 +117,16 @@ export function DevicePageShell({
 }
 
 /**
- * The machine's own journal: how many watched session rows the strip keeps.
+ * This machine's watched journal rows, newest first, at most twenty.
  *
- * The live feed holds two hundred lines, most of them calls; a Device strip is a glance, not the
- * record. Twenty rows is the newest work on this machine, and the list scrolls rather than growing.
- */
-const JOURNAL_LIMIT = 20;
-
-/**
- * This machine's watched journal rows, newest first.
- *
- * `useLiveActivity` records a device event as a `session` line with `live: true`; a snapshot line
- * was read back from the audit and has no `live`, so it belongs to the record, not this strip. A
- * call is a line too, and an `mcp` one — the machine's own call is Activity's row, not a session
- * this strip watches — which is why the kind matters as much as the machine.
+ * The filter, the order and the bound are the wasm decision (`device_journal_indexes_json`);
+ * this maps its indexes back so the caller keeps its own row objects.
  */
 export function deviceJournal(
   lines: readonly LiveLine[],
   deviceId: string | null | undefined
 ): LiveLine[] {
-  if (!deviceId) return [];
-  return lines
-    .filter(
-      (line) => line.live === true && line.kind === "session" && line.device_id === deviceId
-    )
-    .sort((a, b) => b.ts_ms - a.ts_ms)
-    .slice(0, JOURNAL_LIMIT);
-}
-
-/** Whether the console's sentence already names the row's kind (`session.idle on …`). */
-function sentenceNamesKind(sentence: string, kind: string): boolean {
-  return sentence.toLowerCase().includes(kind.toLowerCase());
+  return deviceJournalIndexes(lines, deviceId).map((index) => lines[index]);
 }
 
 function grantFor(chosen: Device | null): Grant | null {
