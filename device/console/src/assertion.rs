@@ -149,33 +149,12 @@ pub(crate) struct Minted {
 
 /// The epoch subkey a mint may sign with instead of the root: the key, the root-signed
 /// certificate that chains it to the root, and the verifier's revocation floor.
-pub(crate) struct SubkeyMint<'a> {
-    pub(crate) key: &'a SigningKey,
-    pub(crate) certificate: &'a SubkeyCertificate,
-    pub(crate) min_epoch: u64,
-}
-
-/// A configured epoch subkey: the signing key, its root-signed certificate and the floor.
 ///
-/// Owned because it lives for the process in the console state; [`SubkeyMint`] is the
-/// per-mint borrow of it.
-#[derive(Clone)]
-pub(crate) struct Subkey {
-    pub(crate) key: SigningKey,
-    pub(crate) certificate: SubkeyCertificate,
-    pub(crate) min_epoch: u64,
-}
-
-impl Subkey {
-    /// The mint view of this subkey.
-    pub(crate) fn mint(&self) -> SubkeyMint<'_> {
-        SubkeyMint {
-            key: &self.key,
-            certificate: &self.certificate,
-            min_epoch: self.min_epoch,
-        }
-    }
-}
+/// These types live in the protocol crate beside the producer that signs the certificate;
+/// the device control role (C5b M3) mints with the same spelling, so there is one
+/// definition, not a console copy and a device copy. This re-export is the transition
+/// spelling every console caller already names.
+pub(crate) use summrise_protocol::subkey::{Subkey, SubkeyMint};
 
 /// The key one mint signs with, and the certificate to carry beside the document: the
 /// configured subkey's when there is one, else the root's.
@@ -192,22 +171,21 @@ pub(crate) fn subkey_signing_key<'a>(
     signed_epoch: u64,
     now_ms: u64,
 ) -> Result<(&'a SigningKey, Option<SubkeyCertificate>), MintRefusal> {
+    // The chain check itself lives in the protocol crate (C5b M3 sink): it takes the root's
+    // public half, which is all a subkey-only minter holds. This wrapper keeps the console's
+    // two adaptations — the root path when no subkey is configured, and the one closed
+    // `SubkeyInvalid` refusal for every chain failure.
     match subkey {
         None => Ok((grant_key, None)),
         Some(subkey) => {
-            let chained = subkey
-                .certificate
-                .verify_chain(
-                    &grant_key.verifying_key(),
-                    subkey.min_epoch,
-                    signed_epoch,
-                    now_ms,
-                )
-                .map_err(|_| MintRefusal::SubkeyInvalid)?;
-            if chained != subkey.key.verifying_key() {
-                return Err(MintRefusal::SubkeyInvalid);
-            }
-            Ok((subkey.key, Some(subkey.certificate.clone())))
+            let (key, certificate) = summrise_protocol::subkey::subkey_signing_key(
+                &grant_key.verifying_key(),
+                subkey,
+                signed_epoch,
+                now_ms,
+            )
+            .map_err(|_| MintRefusal::SubkeyInvalid)?;
+            Ok((key, Some(certificate)))
         }
     }
 }

@@ -24,6 +24,7 @@ mod check_record;
 mod config;
 mod console;
 mod console_entry;
+mod control;
 mod enroll;
 mod entry;
 mod event_log;

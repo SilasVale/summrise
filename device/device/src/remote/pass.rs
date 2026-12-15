@@ -4,7 +4,7 @@
 //! decision lives here, in one function: the signature against the console key, the device the
 //! grant names, its expiry with the clock-skew allowance, and the tool a `tools/call` asks for.
 
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{Signature, VerifyingKey};
 
 use summrise_core::grant::{self, CLOCK_SKEW_MS};
 
@@ -36,6 +36,60 @@ pub(crate) fn admit<'a>(
     nonces: &NonceLog,
 ) -> Result<Admitted<'a>, GrantRefusal> {
     admit_with_principal(frame, device_id, key, now_ms, transport, nonces, None)
+}
+
+/// Whether a control-state fact's signature verifies under `key` (its 128-hex
+/// signature over the canonical message), the console channel's decode.
+fn control_signature_valid(
+    control: &summrise_protocol::ControlStateV1,
+    key: &VerifyingKey,
+) -> bool {
+    if control.signature.len() != 128 {
+        return false;
+    }
+    let mut raw = [0u8; 64];
+    for (index, pair) in control
+        .signature
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        let text = std::str::from_utf8(pair)
+            .ok()
+            .and_then(|text| u8::from_str_radix(text, 16).ok());
+        let Some(byte) = text else {
+            return false;
+        };
+        raw[index] = byte;
+    }
+    key.verify_strict(
+        control.canonical_message().as_bytes(),
+        &Signature::from_bytes(&raw),
+    )
+    .is_ok()
+}
+
+/// Whether the frame is a control-only frame: a control-state fact and nothing else - no
+/// call, no subscription, no authority, no trace, no revocation snapshot, no entry relay.
+/// The console's control rule drops a frame carrying a fact beside any other member whole;
+/// this pass keeps the same boundary on the mesh, reading the call's authority instead of
+/// pulling a fact out of a frame that also carries a call.
+fn control_only(frame: &RemoteFrame) -> bool {
+    frame.control.is_some()
+        && frame.mcp.is_none()
+        && frame.subscribe.is_none()
+        && frame.events.is_none()
+        && frame.unsubscribe.is_none()
+        && frame.grant.is_none()
+        && frame.token.is_none()
+        && frame.principal.is_none()
+        && frame.trace.is_none()
+        && frame.revocations.is_none()
+        && frame.entry.is_none()
+        && frame.entry_stream.is_none()
+        && frame.entry_stream_up.is_none()
 }
 
 /// The same one admission, with the optional C1 door facts.
@@ -96,6 +150,45 @@ pub(crate) fn admit_with_principal<'a>(
             }
         }
         return Ok(Admitted::Token(scope));
+    }
+    // The control authority (C5b M3): a control-only frame — the epoch statement a control
+    // device broadcasts when it bumps the epoch, carrying no call and no other member — is
+    // admitted the way the grant branch below admits a grant: the signature is checked
+    // with the key the frame's certificate chain names (the pinned root with no
+    // certificate, else the epoch subkey, never both, and a present-but-broken chain is
+    // the one closed `BadSignature` refusal, never a silent fallback to the root), and a
+    // verified fact confirms the epoch pin for its workspace, the console channel's
+    // `handle_control` decision on this pass. A control-only frame carries no call, so
+    // after the confirmation it still has no authority to admit one: it falls through to
+    // the `NoGrant` below, exactly as a fact-free frame does today. A fact beside a call,
+    // a grant, a principal or any other member is not this branch's business: the
+    // console's control rule drops such a frame whole, and the token/grant/principal arms
+    // keep their own paths, unchanged.
+    if control_only(frame) {
+        if let Some(root) = key {
+            let control = frame.control.as_ref().expect("control_only checked a fact");
+            let verifying = grant_key_from_process(
+                root,
+                frame.subkey.as_ref(),
+                control.grant_epoch,
+                now_ms.max(0) as u64,
+            )?;
+            if !control_signature_valid(control, &verifying) {
+                return Err(GrantRefusal::BadSignature);
+            }
+            // A fact naming another workspace confirms nothing here, by the console
+            // channel's rule; the frame is still refused for call purposes below.
+            if crate::node::current_pin()
+                .map(|pin| pin.workspace() == control.workspace)
+                .unwrap_or(true)
+            {
+                crate::node::confirm_pin(
+                    &control.workspace,
+                    control.grant_epoch,
+                    now_ms.max(0) as u64,
+                );
+            }
+        }
     }
     let envelope = frame.grant.as_ref().ok_or(GrantRefusal::NoGrant)?;
     // The channel itself is authenticated by this device's registration token; the pinned key adds
@@ -174,7 +267,7 @@ mod tests {
     };
     use super::*;
 
-    use ed25519_dalek::SigningKey;
+    use ed25519_dalek::{Signer as _, SigningKey};
     use serde_json::{json, Value};
 
     use summrise_core::grant::Grant;
@@ -1575,5 +1668,252 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&frame).expect("a frame value"))
                 .expect("a well-shaped certificate parses");
         assert_eq!(parsed.subkey, Some(certificate));
+    }
+    // -------------------------------------------------------------------------------------------
+    // The control authority (C5b M3): a control-state fact carried alone is chain-checked
+    // and confirmed like the console channel confirms it, then refused for call purposes
+    // (NoGrant) — it authorizes no call. A present-but-broken chain is BadSignature and
+    // confirms nothing; a fact beside a grant is not this branch's business.
+    // -------------------------------------------------------------------------------------------
+
+    const CONTROL_SUBKEY_SEED: [u8; 32] = [0x64; 32];
+
+    fn control_subkey() -> SigningKey {
+        SigningKey::from_bytes(&CONTROL_SUBKEY_SEED)
+    }
+
+    fn signed_control_fact(
+        signer: &SigningKey,
+        epoch: u64,
+        workspace_id: &str,
+    ) -> summrise_protocol::ControlStateV1 {
+        let mut control =
+            summrise_protocol::ControlStateV1::new(workspace_id, epoch, DOOR_NOW, &"00".repeat(64))
+                .expect("a fact");
+        let signature = signer.sign(control.canonical_message().as_bytes());
+        control.signature = {
+            let mut hex = String::with_capacity(128);
+            for byte in signature.to_bytes() {
+                hex.push_str(&format!("{byte:02x}"));
+            }
+            hex
+        };
+        control
+    }
+
+    fn control_frame(
+        fact: summrise_protocol::ControlStateV1,
+        certificate: Option<summrise_protocol::SubkeyCertificate>,
+    ) -> RemoteFrame {
+        let mut frame = door_frame(call("state.get"), None);
+        // A control frame carries no call: the same shape the console channel's c4
+        // broadcast sends and `handle_control` accepts.
+        frame.mcp = None;
+        frame.control = Some(fact);
+        frame.subkey = certificate;
+        frame
+    }
+
+    /// A frame that hides a control fact beside a call: the console's control rule drops
+    /// this whole, so the pass must not read the fact out of it either.
+    fn control_frame_with_call(
+        fact: summrise_protocol::ControlStateV1,
+        certificate: Option<summrise_protocol::SubkeyCertificate>,
+    ) -> RemoteFrame {
+        let mut frame = door_frame(call("state.get"), None);
+        frame.control = Some(fact);
+        frame.subkey = certificate;
+        frame
+    }
+
+    fn admit_control_frame(frame: &RemoteFrame) -> Result<Admitted<'_>, GrantRefusal> {
+        admit(
+            frame,
+            &device_id(),
+            Some(&signing().verifying_key()),
+            DOOR_NOW as i64,
+            Transport::Mesh,
+            &NonceLog::new(),
+        )
+    }
+
+    #[test]
+    fn a_verified_control_fact_confirms_the_pin_and_admits_no_call() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 1));
+        let frame = control_frame(signed_control_fact(&signing(), 2, &workspace()), None);
+        assert_eq!(
+            admit_control_frame(&frame).err(),
+            Some(GrantRefusal::NoGrant),
+            "a fact alone authorizes no call"
+        );
+        let pin = crate::node::current_pin().expect("seeded");
+        assert_eq!(
+            pin.grant_epoch(),
+            2,
+            "the verified fact raised and confirmed the pin"
+        );
+        assert!(pin.is_confirmed());
+    }
+
+    #[test]
+    fn a_control_fact_beside_a_call_confirms_nothing() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 1));
+        let frame = control_frame_with_call(signed_control_fact(&signing(), 2, &workspace()), None);
+        assert_eq!(
+            admit_control_frame(&frame).err(),
+            Some(GrantRefusal::NoGrant),
+            "a frame hiding a control section beside a call is read as a call, not a fact"
+        );
+        let pin = crate::node::current_pin().expect("seeded");
+        assert_eq!(
+            pin.grant_epoch(),
+            1,
+            "the fact beside the call confirmed nothing, as the console's control rule drops it whole"
+        );
+        assert!(!pin.is_confirmed());
+    }
+
+    #[test]
+    fn a_subkey_signed_control_fact_without_its_certificate_is_refused() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 1));
+        let frame = control_frame(
+            signed_control_fact(&control_subkey(), 2, &workspace()),
+            None,
+        );
+        assert_eq!(
+            admit_control_frame(&frame).err(),
+            Some(GrantRefusal::BadSignature),
+            "no certificate is the root path, and the root did not sign this fact"
+        );
+        assert_eq!(
+            crate::node::current_pin().expect("seeded").grant_epoch(),
+            1,
+            "the refused fact confirms nothing"
+        );
+    }
+
+    #[test]
+    fn a_control_fact_for_another_workspace_confirms_nothing() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 1));
+        let other = "08".repeat(16);
+        assert_ne!(other, workspace());
+        let frame = control_frame(signed_control_fact(&signing(), 2, &other), None);
+        assert_eq!(
+            admit_control_frame(&frame).err(),
+            Some(GrantRefusal::NoGrant),
+            "a fact for another workspace authorizes no call here"
+        );
+        assert_eq!(
+            crate::node::current_pin().expect("seeded").grant_epoch(),
+            1,
+            "a stranger's fact does not move this device's pin"
+        );
+    }
+
+    #[test]
+    fn a_chained_control_fact_confirms_and_a_forged_chain_confirms_nothing() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 1));
+        let certificate = summrise_protocol::sign_subkey(
+            &signing(),
+            2,
+            &control_subkey().verifying_key(),
+            DOOR_NOW - 1_000,
+        );
+        let frame = control_frame(
+            signed_control_fact(&control_subkey(), 2, &workspace()),
+            Some(certificate.clone()),
+        );
+        assert_eq!(
+            admit_control_frame(&frame).err(),
+            Some(GrantRefusal::NoGrant)
+        );
+        assert_eq!(crate::node::current_pin().expect("seeded").grant_epoch(), 2);
+
+        // The same fact under a certificate the attacker signed: refused whole, and
+        // the pin stays where the good fact left it.
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 1));
+        let attacker = SigningKey::from_bytes(&[0x65; 32]);
+        let forged_cert = summrise_protocol::sign_subkey(
+            &attacker,
+            2,
+            &control_subkey().verifying_key(),
+            DOOR_NOW - 1_000,
+        );
+        let forged = control_frame(
+            signed_control_fact(&control_subkey(), 2, &workspace()),
+            Some(forged_cert),
+        );
+        assert_eq!(
+            admit_control_frame(&forged).err(),
+            Some(GrantRefusal::BadSignature),
+            "a frame claiming a chain is bound by it"
+        );
+        assert_eq!(crate::node::current_pin().expect("seeded").grant_epoch(), 1);
+
+        // A root-signed fact beside a true certificate: the signature is checked
+        // under the chained subkey and fails — exclusive selection, no root retry.
+        let mixed = control_frame(
+            signed_control_fact(&signing(), 2, &workspace()),
+            Some(certificate),
+        );
+        assert_eq!(
+            admit_control_frame(&mixed).err(),
+            Some(GrantRefusal::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_control_fact_beside_a_grant_leaves_the_grant_path_unchanged() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 1));
+        let grant = grant_for(&device_id(), &["state.get"], DOOR_NOW + 60_000);
+        let mut frame = remote_frame(call("state.get"), Some(grant.clone()));
+        frame.control = Some(signed_control_fact(&signing(), 1, &workspace()));
+        assert_eq!(
+            admit_control_frame(&frame),
+            Ok(Admitted::Grant(&grant)),
+            "the grant authority admits as it always did; the fact is not this branch's"
+        );
+    }
+
+    #[test]
+    fn the_control_roles_signed_frame_confirms_the_pin_through_the_control_authority() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 1));
+        let root = signing();
+        let certificate = summrise_protocol::sign_subkey(
+            &root,
+            2,
+            &control_subkey().verifying_key(),
+            DOOR_NOW - 1_000,
+        );
+        let role_subkey = summrise_protocol::subkey::Subkey {
+            key: control_subkey(),
+            certificate,
+            min_epoch: 2,
+        };
+        let text = crate::control::revocations::signed_control_frame(
+            &root.verifying_key(),
+            &role_subkey,
+            &workspace(),
+            2,
+            DOOR_NOW,
+        )
+        .expect("the control role signs the frame");
+        let frame: RemoteFrame = serde_json::from_str(&text).expect("the wire frame parses");
+        assert!(frame.mcp.is_none(), "a control frame carries no call");
+        assert_eq!(
+            admit_control_frame(&frame).err(),
+            Some(GrantRefusal::NoGrant),
+            "the control role's fact confirms the pin and authorizes no call"
+        );
+        let pin = crate::node::current_pin().expect("seeded");
+        assert_eq!(pin.grant_epoch(), 2);
+        assert!(pin.is_confirmed());
     }
 }
