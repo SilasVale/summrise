@@ -595,10 +595,10 @@ th {
 }
 td { text-align: left; padding: var(--sp-1-5) var(--sp-2); border-bottom: 1px solid var(--line); }
 tr:last-child td { border-bottom: 0; }
-.code {
+.code, .config {
   margin: var(--sp-2) 0 0; padding: var(--sp-2-5) var(--sp-3); border-radius: var(--radius-xs);
   background: var(--surface-recessed); border: 1px solid var(--line); font-family: var(--font-mono);
-  font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: var(--fs-sm); max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .offline-notice {
   margin: 0; padding: var(--sp-2) var(--sp-3);
@@ -1620,7 +1620,8 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
 .runs-stream pre {
   margin: var(--sp-1) 0 0; padding: var(--sp-2-5) var(--sp-3); max-height: 22rem; overflow: auto;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-xs);
-  font-family: var(--font-mono); font-size: var(--fs-sm); white-space: pre; tab-size: 4;
+  font-family: var(--font-mono); font-size: var(--fs-sm); white-space: pre-wrap;
+  overflow-wrap: anywhere; tab-size: 4;
 }
 .runs-history { max-height: 22rem; background: var(--surface-recessed); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .runs-detail-command { display: grid; gap: var(--sp-1); }
@@ -1702,7 +1703,7 @@ button.files-name:hover { background: transparent; color: var(--accent); text-de
   width: 100%; min-height: 18rem; padding: var(--sp-2) var(--sp-2-5); resize: vertical;
   border: 1px solid var(--line-strong); border-radius: var(--radius-sm2); background: var(--surface);
   color: var(--ink); font-family: var(--font-mono); font-size: var(--fs-sm); line-height: var(--lh-body);
-  white-space: pre; overflow: auto; tab-size: 4;
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; overflow-x: hidden; tab-size: 4;
 }
 .files-actions { justify-content: flex-end; display: flex; align-items: center; gap: var(--sp-2); flex: none; }
 .runs-field .field-help { font-size: var(--fs-sm); color: var(--ink-muted); }
@@ -2112,11 +2113,12 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .token-table tr.token-record-row td { padding: var(--sp-2) 0 0; background: transparent; }
   .token-table .token-record { grid-template-columns: 6rem minmax(0, 1fr); }
   .token-id { flex-wrap: wrap; white-space: normal; }
+  .token-facts, .token-expires, .token-created { white-space: normal; overflow-wrap: anywhere; }
+  .token-actions { flex-wrap: wrap; white-space: normal; }
   .token-table tr.is-managed { background: var(--accent-soft); border-radius: var(--radius-xs); }
   .token-table tr.is-managed td { background: transparent; }
 }
 @container fleet-table (max-width: 639px) {
-  .fleet-table-wrap { background: transparent; border: 0; border-radius: 0; overflow: visible; }
   .fleet-table { display: block; }
   .fleet-table tbody { display: block; }
   .fleet-table tr { display: block; }
@@ -2201,6 +2203,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
     position: absolute; inset: 0; margin: 0; align-content: flex-start;
   }
   .fleet-table tbody tr { position: relative; }
+  .fleet-table-wrap { background: transparent; border: 0; border-radius: 0; overflow: visible; }
   .fleet-actions { position: relative; z-index: 1; }
   .fleet-version-cell { position: relative; z-index: 1; }
   .fleet-status-cell { position: relative; z-index: 1; }
@@ -2392,6 +2395,9 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .mobile-tabbar .mobile-tab[aria-current="page"] {
     border-color: var(--ink); color: var(--ink); font-weight: var(--fw-semi);
   }
+  /* The tab bar is one shell row: 4px pad + 48px tab + 8px pad + 1px border = 61px. A toast
+     pinned at 2.6rem covered its lower edge; keep it clear of the bar and the safe area. */
+  .toast { bottom: calc(61px + env(safe-area-inset-bottom, 0px) + var(--sp-2)); }
   .workspace-content { padding-bottom: 0; }
   /* The in-flow tab bar needs no scroll clearance; the native snap margin is enough. */
   .fleet-table tbody tr { scroll-margin-bottom: var(--sp-4); }
@@ -2406,7 +2412,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .metric-card { padding: var(--sp-4); }
   .machine-work-slot { min-height: 332px; }
   .device-layout { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
-  .device-nav { position: relative; flex-direction: row; overflow-x: auto; padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
+  .device-nav { position: relative; flex-direction: row; flex-wrap: wrap; overflow-x: visible; padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
   .device-nav button { white-space: nowrap; flex: 0 0 auto; min-height: 40px; }
   .device-nav a { white-space: nowrap; flex: 0 0 auto; min-height: 40px; }
   button { min-height: 40px; }
@@ -2418,12 +2424,16 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .check { min-height: 40px; }
 }
 /* ux-audit-console.md P0/P1 and ux-responsive-matrix.md: the Device tab strip hid its last
-   destinations behind a hidden scrollbar across the whole phone band (the strip is a single
-   scrolling row up to 639 px), content sat under the fixed bottom rail, and "exit 0" / "42 ms" /
-   "pty" broke one character per line. The strip wraps for the whole band, so no tab is ever
+   destinations behind a hidden scrollbar across the whole phone band, content sat under the
+   fixed bottom rail, and "exit 0" / "42 ms" / "pty" broke one character per line. The strip
+   wraps for the whole 481–767 band too (stage1 wrapped only up to 639), so no tab is ever
    behind a scroll: the chevron mechanism that announced the hidden edges is gone with it. */
-@media (max-width: 639px) {
+@media (max-width: 767px) {
   .device-tabs { flex-wrap: wrap; overflow-x: visible; overflow-y: visible; }
+}
+/* The tab's 50% sizing keeps stage1's ≤639 band: widening the wrap does not resize tabs,
+   and the fix's .device-tabs-nudge rule is not taken (that element no longer exists). */
+@media (max-width: 639px) {
   .device-tab { flex: 1 1 calc(50% - var(--sp-1)); min-width: 0; text-align: center; }
 }
 @media (max-width: 480px) {
