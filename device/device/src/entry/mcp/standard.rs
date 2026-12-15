@@ -135,18 +135,18 @@ async fn handle_token(
         Ok(facts) => facts,
         Err(refusal) => {
             let trace = mint_trace();
-            control.record_denied(&trace, None, refusal.detail());
+            control.record_denied(&trace, None, refusal.detail()).await;
             return device_token_unauthorized(door, refusal).into_response();
         }
     };
     if control.opens_aggregate(&facts) || !control.opens_device(&facts) {
         let trace = mint_trace();
-        control.record_denied(&trace, Some(&facts.id), "api_token_wrong_endpoint");
+        control.record_denied(&trace, Some(&facts.id), "api_token_wrong_endpoint").await;
         return device_wrong_endpoint(door).into_response();
     }
     if facts.device_id != device_id {
         let trace = mint_trace();
-        control.record_denied(&trace, Some(&facts.id), "api_token_device_mismatch");
+        control.record_denied(&trace, Some(&facts.id), "api_token_device_mismatch").await;
         return device_token_mismatch(door, &token_door(&facts)).into_response();
     }
     control.record_used(&facts.id, now);
@@ -155,12 +155,12 @@ async fn handle_token(
         Ok(target) => target,
         Err(WireRefusal::Unknown) => {
             let trace = mint_trace();
-            control.record_denied(&trace, Some(&facts.id), "unknown_device");
+            control.record_denied(&trace, Some(&facts.id), "unknown_device").await;
             return unknown_device_wire(device_id).into_response();
         }
         Err(WireRefusal::PolicyDenied) => {
             let trace = mint_trace();
-            control.record_denied(&trace, Some(&facts.id), "workspace_policy_denied");
+            control.record_denied(&trace, Some(&facts.id), "workspace_policy_denied").await;
             return workspace_policy_wire().into_response();
         }
     };
@@ -185,7 +185,7 @@ async fn handle_token(
     };
     match envelope.method.as_str() {
         "tools/list" => {
-            let prepared = match prepare_target(state, control, &facts, &target, now) {
+            let prepared = match prepare_target(state, control, &facts, &target, now).await {
                 Ok(prepared) => prepared,
                 Err(response) => return response,
             };
@@ -219,7 +219,7 @@ async fn handle_token(
             let mut mcp = mcp;
             resolve_tool_alias(&mut mcp, &facts.tools);
             let tool = crate::remote::requested_tool(&mcp).map(str::to_owned);
-            let prepared = match prepare_target(state, control, &facts, &target, now) {
+            let prepared = match prepare_target(state, control, &facts, &target, now).await {
                 Ok(prepared) => prepared,
                 Err(response) => return response,
             };
@@ -270,12 +270,12 @@ async fn handle_grant(
         Ok(target) => target,
         Err(WireRefusal::Unknown) => {
             let trace = mint_trace();
-            control.record_denied(&trace, None, "unknown_device");
+            control.record_denied(&trace, None, "unknown_device").await;
             return unknown_device_wire(device_id).into_response();
         }
         Err(WireRefusal::PolicyDenied) => {
             let trace = mint_trace();
-            control.record_denied(&trace, None, "workspace_policy_denied");
+            control.record_denied(&trace, None, "workspace_policy_denied").await;
             return workspace_policy_wire().into_response();
         }
     };
@@ -298,7 +298,7 @@ async fn handle_grant(
         Ok(mcp) => mcp,
         Err(_) => return super::wire::parse_error(),
     };
-    let route = match super::forward::issue_route_for_target(state, control, &target, now) {
+    let route = match super::forward::issue_route_for_target(state, control, &target, now).await {
         Ok(route) => route,
         Err(response) => return response,
     };
@@ -392,7 +392,7 @@ async fn handle_principal(
     ) {
         return refusal.into_response();
     }
-    let route = match super::forward::issue_route_for_target(state, control, &target, now) {
+    let route = match super::forward::issue_route_for_target(state, control, &target, now).await {
         Ok(route) => route,
         Err(response) => return response,
     };

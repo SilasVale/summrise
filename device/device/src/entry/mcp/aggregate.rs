@@ -76,13 +76,13 @@ pub(crate) async fn handle(state: &McpState, request: Request<Body>) -> Response
         Ok(facts) => facts,
         Err(refusal) => {
             let trace = mint_trace();
-            control.record_denied(&trace, None, refusal.detail());
+            control.record_denied(&trace, None, refusal.detail()).await;
             return aggregate_token_unauthorized(DOOR, refusal).into_response();
         }
     };
     if !control.opens_aggregate(&facts) {
         let trace = mint_trace();
-        control.record_denied(&trace, Some(&facts.id), "not_an_aggregate_token");
+        control.record_denied(&trace, Some(&facts.id), "not_an_aggregate_token").await;
         return aggregate_wrong_door(DOOR, &token_door(&facts)).into_response();
     }
     control.record_used(&facts.id, now);
@@ -154,7 +154,7 @@ async fn tools_list(
         Ok(groups) => groups,
         Err(message) => return jsonrpc_error(StatusCode::OK, id, -32602, &message, None),
     };
-    let prepared = match prepare_target(state, control, facts, &target, state.now_ms()) {
+    let prepared = match prepare_target(state, control, facts, &target, state.now_ms()).await {
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
@@ -259,14 +259,14 @@ async fn tools_call(
         Err(refusal) => {
             let detail = control_denial_detail(&resolution);
             let trace = mint_trace();
-            control.record_denied(&trace, Some(&facts.id), detail);
+            control.record_denied(&trace, Some(&facts.id), detail).await;
             return refusal.into_response(id);
         }
     };
     // Alias rewrite is shaping, not authorization: exact names are never rewritten.
     super::present::resolve_tool_alias(&mut mcp, &facts.tools);
     let tool = crate::remote::requested_tool(&mcp).map(str::to_owned);
-    let prepared = match prepare_target(state, control, facts, &target, now) {
+    let prepared = match prepare_target(state, control, facts, &target, now).await {
         Ok(prepared) => prepared,
         Err(response) => return response,
     };

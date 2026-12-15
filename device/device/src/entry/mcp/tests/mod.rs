@@ -401,6 +401,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[axum::async_trait]
 impl McpControl for FakeControl {
     fn authenticate_token(&self, secret: &str, _now_ms: u64) -> Result<TokenFacts, TokenRefusal> {
         self.calls.lock().unwrap().push("authenticate_token".to_owned());
@@ -465,7 +466,7 @@ impl McpControl for FakeControl {
             .unwrap_or(Err(GrantRefusalCode::InvalidSignature))
     }
 
-    fn prepare(
+    async fn prepare(
         &self,
         facts: &TokenFacts,
         target: &DeviceRef,
@@ -478,7 +479,7 @@ impl McpControl for FakeControl {
         Ok(self.auto_prepare(facts, target, now_ms))
     }
 
-    fn issue_route_for_browser(
+    async fn issue_route_for_browser(
         &self,
         target: &DeviceRef,
         now_ms: u64,
@@ -497,7 +498,7 @@ impl McpControl for FakeControl {
         self.used.lock().unwrap().push(token_id.to_owned());
     }
 
-    fn record_denied(&self, _trace: &str, token_id: Option<&str>, detail: &str) {
+    async fn record_denied(&self, _trace: &str, token_id: Option<&str>, detail: &str) {
         self.denied
             .lock()
             .unwrap()

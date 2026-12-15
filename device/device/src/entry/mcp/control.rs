@@ -174,6 +174,7 @@ pub(crate) enum PrepareRefusal {
 }
 
 /// The control role S4 asks; the production adapter is in the hub wiring, tests use a fake.
+#[axum::async_trait]
 pub(crate) trait McpControl: Send + Sync {
     /// Hash the presented secret and look up the live token record.
     fn authenticate_token(&self, secret: &str, now_ms: u64) -> Result<TokenFacts, TokenRefusal>;
@@ -197,14 +198,14 @@ pub(crate) trait McpControl: Send + Sync {
         now_ms: u64,
     ) -> Result<(GrantEnvelope, Option<SubkeyCertificate>), GrantRefusalCode>;
     /// Mint the child grant and one-shot route for a token's target; `route = None` for self.
-    fn prepare(
+    async fn prepare(
         &self,
         facts: &TokenFacts,
         target: &DeviceRef,
         now_ms: u64,
     ) -> Result<Prepared, PrepareRefusal>;
     /// Issue a route only (presented grant / principal paths; no second grant).
-    fn issue_route_for_browser(
+    async fn issue_route_for_browser(
         &self,
         target: &DeviceRef,
         now_ms: u64,
@@ -212,5 +213,5 @@ pub(crate) trait McpControl: Send + Sync {
     /// Record that a token was used; best-effort and never a response dependency.
     fn record_used(&self, token_id: &str, now_ms: u64);
     /// Record a control-decided denial; best-effort.
-    fn record_denied(&self, trace: &str, token_id: Option<&str>, detail: &str);
+    async fn record_denied(&self, trace: &str, token_id: Option<&str>, detail: &str);
 }

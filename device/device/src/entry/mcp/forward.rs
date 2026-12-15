@@ -370,7 +370,7 @@ pub(crate) fn prepare_refusal_response(refusal: PrepareRefusal) -> Response {
 
 /// Prepare the child grant and route for one token-door call, check the route as a fact, and
 /// record its directory fact. A refusal writes no ingress row and dials nothing.
-pub(crate) fn prepare_target(
+pub(crate) async fn prepare_target(
     state: &McpState,
     control: &dyn McpControl,
     facts: &TokenFacts,
@@ -379,6 +379,7 @@ pub(crate) fn prepare_target(
 ) -> Result<Prepared, Response> {
     let prepared = control
         .prepare(facts, target, now_ms)
+        .await
         .map_err(prepare_refusal_response)?;
     if let Some(route) = prepared.route.as_ref() {
         check_issued_route(state, &prepared.target, route, now_ms)
@@ -390,7 +391,7 @@ pub(crate) fn prepare_target(
 
 /// Issue the one route for a grant-bearing or principal call (no second grant). `Ok(None)` is the
 /// hub's own device, which needs no route.
-pub(crate) fn issue_route_for_target(
+pub(crate) async fn issue_route_for_target(
     state: &McpState,
     control: &dyn McpControl,
     target: &DeviceRef,
@@ -401,6 +402,7 @@ pub(crate) fn issue_route_for_target(
     }
     let route = control
         .issue_route_for_browser(target, now_ms)
+        .await
         .map_err(prepare_refusal_response)?;
     check_issued_route(state, target, &route, now_ms)
         .map_err(|_| super::wire::WireError::bad_gateway().into_response())?;

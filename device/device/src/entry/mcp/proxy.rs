@@ -117,7 +117,7 @@ pub(crate) async fn handle(state: &McpState, request: Request<Body>) -> Response
     ) {
         return refusal.into_response();
     }
-    let route = match issue_route_for_target(state, control.as_ref(), &target, now) {
+    let route = match issue_route_for_target(state, control.as_ref(), &target, now).await {
         Ok(route) => route,
         Err(response) => return response,
     };

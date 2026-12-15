@@ -145,6 +145,7 @@ mod tests {
     /// refuses.
     struct PanicControl;
 
+    #[axum::async_trait]
     impl McpControl for PanicControl {
         fn authenticate_token(&self, _: &str, _: u64) -> Result<super::super::control::TokenFacts, super::super::control::TokenRefusal> {
             panic!("gate must refuse before control is called")
@@ -170,16 +171,16 @@ mod tests {
         fn verify_grant_bearer(&self, _: &str, _: &str, _: u64) -> Result<(summrise_protocol::GrantEnvelope, Option<summrise_protocol::SubkeyCertificate>), super::super::control::GrantRefusalCode> {
             panic!("gate must refuse before control is called")
         }
-        fn prepare(&self, _: &super::super::control::TokenFacts, _: &super::super::control::DeviceRef, _: u64) -> Result<super::super::control::Prepared, super::super::control::PrepareRefusal> {
+        async fn prepare(&self, _: &super::super::control::TokenFacts, _: &super::super::control::DeviceRef, _: u64) -> Result<super::super::control::Prepared, super::super::control::PrepareRefusal> {
             panic!("gate must refuse before control is called")
         }
-        fn issue_route_for_browser(&self, _: &super::super::control::DeviceRef, _: u64) -> Result<super::super::control::IssuedRoute, super::super::control::PrepareRefusal> {
+        async fn issue_route_for_browser(&self, _: &super::super::control::DeviceRef, _: u64) -> Result<super::super::control::IssuedRoute, super::super::control::PrepareRefusal> {
             panic!("gate must refuse before control is called")
         }
         fn record_used(&self, _: &str, _: u64) {
             panic!("gate must refuse before control is called")
         }
-        fn record_denied(&self, _: &str, _: Option<&str>, _: &str) {
+        async fn record_denied(&self, _: &str, _: Option<&str>, _: &str) {
             panic!("gate must refuse before control is called")
         }
     }
