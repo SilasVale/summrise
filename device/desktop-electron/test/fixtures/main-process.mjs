@@ -30,6 +30,12 @@ Object.assign(app, {
     record("quit", { prevented });
     if (!prevented && !finished) { finished = true; record("allowed-exit"); setTimeout(() => process.exit(0), 70); }
   },
+  // The CLI checks answer through `app.exit(code)`: record the code, then end the child so the test
+  // can observe both the answer and the absence of any surface.
+  exit(code) {
+    record("exit", { code });
+    if (!finished) { finished = true; setTimeout(() => process.exit(code), 80); }
+  },
 });
 class Contents extends EventEmitter {
   session = { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} };
@@ -44,9 +50,17 @@ class Window extends EventEmitter {
   webContents = new Contents();
   contentView = { addChildView() {}, removeChildView() {} };
   dead = false;
-  constructor(options) { super(); this.id = windows.length; windows.push(this); record("window", { id: this.id, options }); }
+  constructor(options) {
+    super();
+    if (config.windowThrows) throw new Error("fixture window failure");
+    this.id = windows.length; windows.push(this); record("window", { id: this.id, options });
+  }
   loadFile(file, options) { this.webContents.url = `file://${file}`; record("file", { id: this.id, file, options }); return Promise.resolve(); }
-  loadURL(url) { this.webContents.url = url; record("load", { id: this.id, url }); return Promise.resolve(); }
+  loadURL(url) {
+    this.webContents.url = url;
+    record("load", { id: this.id, url });
+    return config.loadFails ? Promise.reject(new Error("fixture load failure")) : Promise.resolve();
+  }
   isDestroyed() { return this.dead; } isMinimized() { return false; }
   setTitle() {} restore() {} show() { record("show", { id: this.id }); }
   focus() { record("focus", { id: this.id }); } hide() { record("hide", { id: this.id }); }
@@ -82,7 +96,7 @@ Module._load = function(request, parent, isMain) {
     }
     throw new Error(`Unexpected spawn ${command}`);
   }};
-  if (request === "fs") return { ...require("node:fs"), existsSync(p) { return /summrise-shell\.exe$/i.test(String(p)) || require("node:fs").existsSync(p); } };
+  if (request === "fs") return { ...require("node:fs"), existsSync(p) { return /summrise-shell\.exe$/i.test(String(p)) || /SummriseDesktop\.exe$/i.test(String(p)) || require("node:fs").existsSync(p); } };
   // The HTTP/socket facade represents the external runtime and never binds a product port.
   if (request === "http") return { ...require("node:http"), createServer(handler) { controlHandler = handler; return { listen() { record("listen"); }, close() {} }; }, get(_url, _opts, cb) {
     const req = new EventEmitter(); req.destroy = () => {};
@@ -94,6 +108,10 @@ Module._load = function(request, parent, isMain) {
 globalThis.fetch = async () => ({ ok: true, text: async () => "{}" });
 Object.defineProperty(process, "platform", { value: config.platform || "win32" });
 Object.defineProperty(process, "execPath", { value: "C:\\Private\\desktop\\SummriseDesktop.exe" });
+// The CLI checks read SESSIONNAME as the Node stand-in for the Win32 session id: set it only when
+// the test says which session it is simulating, so an unset value keeps its "unreadable" meaning.
+if (config.sessionName !== undefined) process.env.SESSIONNAME = config.sessionName;
+else delete process.env.SESSIONNAME;
 process.argv = ["SummriseDesktop.exe", ...(config.argv || [])];
 require("../../src/main.js");
 process.on("message", message => {

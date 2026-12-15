@@ -10,3 +10,4 @@ dist/
 /src/fallback-shell.js
 /src/helper-host.js
 /src/window-chrome.js
+/src/cli-check.js

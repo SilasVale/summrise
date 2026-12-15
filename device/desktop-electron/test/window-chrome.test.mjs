@@ -82,11 +82,13 @@ test("the typed twin carries the same platform decisions and weakens no security
   }
 });
 
-test("all three BrowserWindow sites apply windowChrome, and the device window has no preload", () => {
+test("all four BrowserWindow sites apply windowChrome, and the device window has no preload", () => {
   const applied = /windowChrome\)\s*\(\s*"(host|device|session)"\s*\)|windowChrome\(\s*"(host|device|session)"\s*\)/;
   for (const [file, roles] of [
-    ["src/main.ts", ["host", "device"]],
-    ["src/main.js", ["host", "device"]],
+    // main.ts builds the device window, the hidden host window and the CLI window smoke's window;
+    // browser-sessions.ts builds the browser-session windows.
+    ["src/main.ts", ["host", "device", "device"]],
+    ["src/main.js", ["host", "device", "device"]],
     ["src/browser-sessions.ts", ["session"]],
     ["src/browser-sessions.js", ["session"]],
   ]) {

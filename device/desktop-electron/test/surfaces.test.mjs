@@ -54,17 +54,18 @@ test("one_palette_is_declared_once", () => {
   );
 });
 
-/// THE SHELL'S FIRST FRAME IS THE PAGE'S CANVAS, IN BOTH SOURCES. `main.js` is what Electron runs and
-/// `main.ts` is its hand-maintained twin, so a half-edit — one file, or one of the two windows — must
-/// fail here. The chrome files carry none of the five dark literals the light contract deleted.
+/// THE SHELL'S FIRST FRAME IS THE PAGE'S CANVAS, IN EVERY WINDOW AND IN BOTH SOURCES. `main.js` is
+/// what Electron runs and `main.ts` is its hand-maintained twin, so a half-edit — one file, or one
+/// of the windows (device, host, the CLI check's) — must fail here. The chrome files carry none of
+/// the five dark literals the light contract deleted.
 test("the_shell_paints_paper_before_the_page", () => {
   for (const source of ["src/main.ts", "src/main.js"]) {
     const shell = read(source);
     assert.doesNotMatch(shell, /#111/, `${source} paints no ink-black first frame`);
     assert.equal(
       shell.match(/backgroundColor:\s*"#f3f0e8"/g)?.length,
-      2,
-      `${source} paints BOTH windows in the sheet's canvas`,
+      3,
+      `${source} paints EVERY window (device, host, CLI check) in the sheet's canvas`,
     );
   }
 

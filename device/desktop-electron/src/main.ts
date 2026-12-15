@@ -152,6 +152,13 @@ import {
 // THE FALLBACK TRIGGER IS ITS OWN MODULE: the path derivation and the detached `--panel` spawn are
 // testable without Electron, and this file owns only WHEN to call them (a tray row or `--fallback`).
 import { launchFallbackShell } from "./fallback-shell";
+// THE INSTALLER'S CLI CHECKS: the argument decision, the session refusal, the check items and the
+// exit code they imply live in `cli-check.ts` so they are testable without Electron. This file
+// supplies the facts and creates the one window the window smoke needs.
+import {
+  checkMode, sessionRefusal, selfCheckItems, windowCheckItems, checkReport, exitCodeFor,
+  CHECK_WINDOW_LINES, CHECK_WINDOW_TIMEOUT_MS, type CheckMode,
+} from "./cli-check";
 
 function bootAgentPort(): number {
   const fromDevice = readDevicePort();
@@ -381,12 +388,149 @@ function openFallbackShell(): void {
   );
 }
 
+// ── THE INSTALLER'S CLI CHECKS ────────────────────────────────────────────────────────────────
+// One-shot, decided BEFORE the single-instance mutex, the helper, the tray and the 9444 listener:
+// a check answers on its exit code and owns no surface. `cli-check.ts` owns the decisions; this
+// file supplies the facts and the one window the window smoke creates.
+/** The flags and the Windows session name, read once: neither the argv nor the environment changes
+ *  under this process. `--check-window` wins over `--self-check` (see `checkMode`). */
+const CHECK_MODE: CheckMode | null = checkMode(process.argv);
+/** The Node-visible stand-in for the Rust shell's numeric session id (see `sessionRefusal`). */
+const SESSION_NAME = process.env.SESSIONNAME;
+function runCliCheck(mode: CheckMode): void {
+  // The same custom-port resolution the normal boot does before any window or probe: the checks
+  // read the same origin predicates, so they must see the same ports.
+  const agentPort = bootAgentPort();
+  const dshPort = bootDshPort();
+  setAgentPort(agentPort);
+  setDshPort(dshPort);
+  if (mode === "self-check") runSelfCheck(agentPort, dshPort);
+  else runCheckWindow();
+}
+
+/** `--self-check`: no window, every decision reported as one JSON document on stdout, and the exit
+ *  code is the same verdict for a caller that cannot read stdout. */
+function runSelfCheck(agentPort: number, dshPort: number): void {
+  const configPath = path.join(INSTALL_ROOT, "etc", "config.yaml");
+  const helperPath = path.join(INSTALL_ROOT, "summrise-helper.exe");
+  const shellPath = path.join(INSTALL_ROOT, "summrise-shell.exe");
+  let configReadable = false;
+  try {
+    const fd = fs.openSync(configPath, "r");
+    fs.closeSync(fd);
+    configReadable = true;
+  } catch { /* absent or denied: reported, not failed */ }
+  let policyConstantsOk = false;
+  try {
+    JSON.parse(shellConstants());
+    policyConstantsOk = true;
+  } catch { /* the wasm table did not load */ }
+  const devicePage = devicePageUrl();
+  const items = selfCheckItems({
+    platform: process.platform,
+    sessionName: SESSION_NAME,
+    installRoot: INSTALL_ROOT,
+    appPath: app.getAppPath(),
+    appPathExists: fs.existsSync(app.getAppPath()),
+    execPath: process.execPath,
+    execPathExists: fs.existsSync(process.execPath),
+    configPath,
+    configExists: fs.existsSync(configPath),
+    configReadable,
+    agentBase: agentBase(),
+    devicePage,
+    devicePageIsBaseOrigin: isBaseOrigin(devicePage),
+    policyConstantsOk,
+    agentPort,
+    dshPort,
+    helperPath,
+    helperExists: fs.existsSync(helperPath),
+    shellPath,
+    shellExists: fs.existsSync(shellPath),
+  });
+  console.log(checkReport("self-check", items));
+  app.exit(exitCodeFor(items));
+}
+
+/** `--check-window`: the Rust shell's installer smoke, on Electron. Session 0 is refused by name
+ *  with exit 2 before a window is built; an interactive session builds the main window on the
+ *  default device page, pins the tripwire decisions, and exits 0. A window that cannot be built or
+ *  a page that cannot load exits 1. */
+function runCheckWindow(): void {
+  const refusal = sessionRefusal(process.platform, SESSION_NAME);
+  if (refusal) {
+    // No event loop, no window: the answer is the named line and exit 2, exactly the Rust shell's.
+    console.log(refusal.line);
+    app.exit(refusal.code);
+    return;
+  }
+  void app.whenReady().then(async () => {
+    const page = devicePageUrl();
+    console.log(CHECK_WINDOW_LINES.opening(page));
+    let checkWin: BrowserWindow;
+    try {
+      checkWin = new BrowserWindow({
+        width: 1200, height: 800, title: "Summrise",
+        // The Rust diagnostic builds a VISIBLE window: the point is the real window station, and a
+        // hidden one would prove less. Session 0 was refused above.
+        show: true,
+        backgroundColor: "#f3f0e8",
+        ...windowChrome("device"),
+        ...(windowIcon() ? { icon: windowIcon() } : {}),
+        // The same no-preload sandbox the main window has: the smoke must exercise the frame the
+        // operator gets, and a preload would give the page a reach it must not have.
+        webPreferences: {
+          contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false,
+        },
+      });
+    } catch {
+      console.log(CHECK_WINDOW_LINES.noWindow);
+      app.exit(1);
+      return;
+    }
+    let loadOk = false;
+    let error = "";
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      // `loadURL` resolves when the page finished loading and rejects when it failed, so the
+      // smoke's success line means a document was really loaded. The race is the hard stop.
+      await Promise.race([
+        checkWin.loadURL(page),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(CHECK_WINDOW_LINES.timeout(CHECK_WINDOW_TIMEOUT_MS))),
+            CHECK_WINDOW_TIMEOUT_MS,
+          );
+        }),
+      ]);
+      loadOk = true;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    const loadedUrl = loadOk ? checkWin.webContents.getURL() : null;
+    const items = windowCheckItems({ devicePage: page, agentBase: agentBase(), loadedUrl, loadOk });
+    if (loadOk) console.log(CHECK_WINDOW_LINES.built(page));
+    else console.log(CHECK_WINDOW_LINES.loadFailed(page, error));
+    for (const item of items) {
+      if (item.required && !item.ok) console.log(CHECK_WINDOW_LINES.failed(item.name, item.detail));
+    }
+    try { checkWin.destroy(); } catch { /* already gone */ }
+    app.exit(exitCodeFor(items));
+  });
+}
+
+if (CHECK_MODE) runCliCheck(CHECK_MODE);
+
 // stage-m: SINGLE-INSTANCE LOCK — a second Summrise exits, and its argv is routed to the running
 // instance: `--browser`/`--harness` open the host window, anything else focuses the main window.
-const gotTheLock = app.requestSingleInstanceLock();
-if (!gotTheLock) {
+// A CLI check takes no lock: it is not a second surface, and the Rust shell decides its own
+// diagnostics before its mutex for the same reason.
+const gotTheLock = CHECK_MODE ? false : app.requestSingleInstanceLock();
+if (!gotTheLock && !CHECK_MODE) {
   app.quit();
-} else {
+} else if (gotTheLock) {
   app.on("second-instance", (_event, argv) => {
     if (argv.includes("--fallback")) requestIntent("fallback");
     else if (argv.includes("--harness")) requestIntent("harness");
@@ -395,8 +539,9 @@ if (!gotTheLock) {
   });
 }
 
-// CDP must be enabled before app ready — pass it through Chromium switches.
-app.commandLine.appendSwitch("remote-debugging-port", String(K.CDP_PORT));
+// CDP must be enabled before app ready — pass it through Chromium switches. A CLI check opens no
+// CDP target, so it starts no debugging port.
+if (!CHECK_MODE) app.commandLine.appendSwitch("remote-debugging-port", String(K.CDP_PORT));
 // Lab-device self-signed certs (OpenWrt-style ONT defaults): bypass cert errors ONLY on
 // private-network hosts — the public internet keeps full validation. Registered before ready so no
 // navigation can race it.
