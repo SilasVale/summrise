@@ -98,11 +98,14 @@ dropped). The entry writes one `entry_route` ingress row per remote dial attempt
 events.follow`) and never a decision or a target audit pair. The local entry mounts the same
 engine self-only behind the local gate (no cookie, no sign-in, no dials). `activity`, `started`,
 `finished`, `fleet` and `token` are no longer emitted by the entry; the console page-host
-`/events` relay that fed them retires with S5/M2. The fleet seam (`entry/events/fleet.rs`) reads
-the hub control role's registered devices + presence source (`control.presence()`) and mints
-routes through `route_for_browser`; until the presence source and directory are attached to the
-hub runtime (S4b/S5), the production hub entry's fleet is self-only — never a fabricated online
-device and never a console fallback.
+`/events` glue that used to gate them is already gone (C5c-3), and the console's remaining relay
+rows retire with S5/M2. The fleet seam (`entry/events/fleet.rs`) reads the hub control role's
+registered devices + presence source (`control.presence()`) and mints routes through
+`route_for_browser`; S4b's tri-state read presence maps `Online` to a follow and `Unknown` to a
+real dial attempt (never a fabricated online row), and `Offline` to no dial. Until the presence
+source, service directory and route broker are attached to the hub runtime (S4b/S5), the
+production hub entry's fleet is self-only — never a fabricated online device and never a console
+fallback.
 
 **The console process location is staged too (P6-D2).** The live console this release is the
 Windows task `SummriseConsole` on DESKTOP-9VH92BJ. A Linux staging instance
