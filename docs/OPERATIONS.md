@@ -16,7 +16,8 @@ scripts/check.sh --windows    # also cross-compile the Windows target (needs car
 
 Windows is the target: the lifecycle suite only runs there (`ci.yml`'s `device-windows` job), and a
 Linux `cargo test` proves the portable half. `--windows` compiles the Windows-only paths from Linux;
-it proves they build, not that they pass. `ci.yml` also carries a provisional `device-macos` job
+it proves they build, not that they pass. The separate `macos smoke` workflow
+(`.github/workflows/macos-smoke.yml`) also carries a provisional `device-macos` job
 (`continue-on-error: true`): it reports macOS smoke evidence without blocking a merge.
 
 The console page is **React 19** (`device/console-page/web`). Vite builds it into one self-contained HTML

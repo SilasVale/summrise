@@ -33,8 +33,9 @@ the landing checks (`landing/`) and the gate/tooling scripts (`scripts/*.mjs`, `
 **WINDOWS IS THE TARGET.** The lifecycle suite runs on `windows-latest` only (the `device-windows` job
 in `.github/workflows/ci.yml`). `cargo xwin check --workspace --target x86_64-pc-windows-msvc` is the
 Linux-side compile check (see `device/README.md`), not execution proof. Full statement: `ci.yml` header
-and `docs/OPERATIONS.md`. A provisional `device-macos` job (`continue-on-error: true`) reports macOS
-smoke evidence without blocking a merge.
+and `docs/OPERATIONS.md`. A provisional `device-macos` job in the separate `macos smoke` workflow
+(`.github/workflows/macos-smoke.yml`; `continue-on-error: true`) reports macOS smoke evidence
+without blocking a merge.
 
 **THE DISK IS THE CONSTRAINT, NOT THE CPU.** `device/target` grows after a full run; clean it. Owned
 by the `.github/workflows/ci.yml` header.

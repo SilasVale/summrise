@@ -11,10 +11,11 @@
 # `device-windows` job, and `--windows` proves that half compiles rather than that it passes.
 # NOT replayed here, so a green local run is not the whole `device` job: that job's multi-line
 # `run: |` blocks (the console-logic tests block, the real-sshd forward proof, the entry-pair
-# mirror proof) are CI-only; so are the workflow's other jobs (`console-web`, `landing`, the provisional
-# `device-macos`, and `device-windows` beyond the `--windows` compile check). The two
-# wasm-freshness gates near the end of this script are the reverse: local-only, and intentionally
-# not CI steps (see below).
+# mirror proof) are CI-only; so are `ci.yml`'s other jobs (`console-web`, `landing`, and
+# `device-windows` beyond the `--windows` compile check), as is the provisional `device-macos`
+# job in the separate `.github/workflows/macos-smoke.yml` workflow. Near the end of this script,
+# after the replayed steps, the only addition is the opt-in `--windows` `cargo xwin check`; the
+# script then only echoes that every command passed.
 #
 # STEP ENV IS CARRIED when it resolves locally: `github.workspace` becomes this checkout,
 # `runner.temp` a fresh temp dir (created per run, its path printed below), and a
