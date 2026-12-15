@@ -94,10 +94,10 @@ rail is a labelled sidebar at wide widths, an icon rail in the mid band, and a b
 640 px carrying the four global pages (Home · Machines · Activity · Access; Device stays reachable
 through the sidebar/drawer on a phone). The exact widths and breakpoints live in
 `device/console-page/web/src/app.css` (see also the layout notes in `Rail.tsx`) — do not restate the
-numbers here. Device holds eight tabs as one tab bar: Overview, Terminal, Screen, Files, Runs, Tools,
-Memory and Machine (eight in the current tree; the integration branch in flight reduces this to six
-once it lands, and this count must be updated then); the rail door lands on Terminal and a fleet row
-opens the Machine tab. The selected machine is its
+numbers here. Device holds eight tabs as one tab bar on `main`: Overview, Terminal, Screen, Files,
+Runs, Tools, Memory and Machine (`integration/stage1` already has six — Overview and Memory retired —
+and this paragraph must be updated when the integration lands); the rail door lands on Terminal and a
+fleet row opens the Machine tab. The selected machine is its
 own rail group beside the workspace destinations, so a destination click never loses the machine,
 and exactly one destination/tab carries `aria-current` at a time — there is no second navigation
 rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail
@@ -105,4 +105,5 @@ labels the fifth destination **Device**, as the product statement calls it; the 
 inside it keeps its own name. The gated Ops workspace (`opsStreamEnabled` in
 `device/console-page/web/src/opsFlag.ts`, used by
 `device/console-page/web/src/App.tsx`) is an alternate tree with its own status bar; do not
-generalise it into the hub shell.
+generalise it into the hub shell (`integration/stage1` already retired it — delete this paragraph
+when the integration lands).
