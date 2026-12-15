@@ -41,6 +41,7 @@ function baseEnv(overrides = {}) {
     "NODE_OPTIONS",
     "CONSOLE_GATE_LOAD_MAX",
     "GATE_CERTIFY_LOAD1",
+    "GATE_CERTIFY_LOAD1_FILE",
     "GATE_CERTIFY_CORES",
     "GATE_CERTIFY_ARTIFACT_ROOT",
     "GATE_CERTIFY_GUARD",
@@ -144,6 +145,12 @@ function attemptLines(text) {
     .filter((line) => /^gate-certify: attempt \d+ exit=\d+/.test(line));
 }
 
+function skippedLines(text) {
+  return text
+    .split("\n")
+    .filter((line) => /^gate-certify: attempt \d+ skipped=load-guard /.test(line));
+}
+
 function attemptField(line, key) {
   const match = new RegExp(`(?:^| )${key}=(\\S+)`).exec(line);
   return match ? match[1] : undefined;
@@ -192,6 +199,8 @@ test("load guard SKIPs without running the command and exits 3", (t) => {
   assert.equal(fields["html-sha256"], ws.htmlSha);
   assert.equal(fields.load1, "78.6");
   assert.equal(fields["load1-source"], "env");
+  assert.equal(fields["load1-at-start"], "78.6", "a start SKIP records the load that refused it");
+  assert.equal(fields["load1-at-start-source"], "env");
   assert.equal(fields.cores, "6");
   assert.equal(fields["load-max"], "6");
   assert.equal(fields["load-max-source"], "cli");
@@ -227,6 +236,8 @@ test("load guard is off when neither --load-max nor CONSOLE_GATE_LOAD_MAX is set
   assert.match(result.stdout, /ran-without-guard/);
   const fields = summaryFields(readFileSync(summary, "utf8"));
   assert.equal(fields.load1, "999");
+  assert.equal(fields["load1-at-start"], "999", "the actual start load is recorded even with no guard");
+  assert.equal(fields["load1-at-start-source"], "env");
   assert.equal(fields["load-max"], "unset");
   assert.equal(fields["load-max-source"], "unset");
   assert.equal(fields.result, "PASS");
@@ -571,6 +582,8 @@ test("summary records root, HEAD, dist sha256, load, cores, times and the attemp
   assert.equal(fields["html-sha256"], ws.htmlSha);
   assert.equal(fields.load1, "1.25");
   assert.equal(fields["load1-source"], "env");
+  assert.equal(fields["load1-at-start"], "1.25");
+  assert.equal(fields["load1-at-start-source"], "env");
   assert.equal(fields.cores, "6");
   assert.equal(fields["cores-source"], "env");
   assert.match(fields["mem-available-mib"], /^(unavailable|[0-9]+)$/);
@@ -594,6 +607,7 @@ test("summary records root, HEAD, dist sha256, load, cores, times and the attemp
   assert.equal(attempts.length, 1);
   const attempt = attempts[0];
   assert.match(attempt, /attempt 1 exit=0 wait=\d+s run=\d+s duration=\d+s load1-at-start=1\.25 /);
+  assert.equal(attemptField(attempt, "load1-at-start-source"), "env");
   const gateRoot = attemptField(attempt, "console-gate-root");
   const log = attemptField(attempt, "log");
   assert.ok(gateRoot.startsWith(join(fields.artifacts, "attempt-1")), gateRoot);
@@ -606,7 +620,7 @@ test("summary records root, HEAD, dist sha256, load, cores, times and the attemp
   assert.match(logText, /^gate-certify: attempt=1\/1$/m);
   assert.match(logText, /^gate-certify: attempt 1 exit=0 /m);
   assert.ok(existsSync(join(fields.artifacts, "summary.txt")));
-  assert.match(result.stderr, /gate-certify: PASS — label=evidence root=.* exit=0 attempts=1\/1 duration=\d+s load1=1\.25 cores=6 log=/);
+  assert.match(result.stderr, /gate-certify: PASS — label=evidence root=.* exit=0 attempts=1\/1 duration=\d+s load1-at-start=1\.25 load1=1\.25 cores=6 log=/);
 });
 
 test("--root defaults to the cwd and --label to the root basename", (t) => {
@@ -693,6 +707,33 @@ test("usage errors exit 2 before running the command", (t) => {
   assert.match(badLoadMax.stderr, /load max must be a non-negative number/);
 
   assert.equal(existsSync(marker), false);
+});
+
+test("an empty --load-max or CONSOLE_GATE_LOAD_MAX is refused instead of disabling the guard", (t) => {
+  const ws = makeWorkspace(t, { withGit: false });
+  const marker = join(ws.work, "command-ran");
+  const fake = writeFake(t, ws.work, "mark.sh", 'touch "$1"');
+  const args = (extra = []) => [
+    "--root", ws.root,
+    ...extra,
+    "--lock", nextLock(),
+    "--min-mib", "0",
+    "--", "bash", fake, marker,
+  ];
+
+  // `--load-max=` and `--load-max ""` are the same explicit empty value; a script doing
+  // `--load-max "$MAX"` with $MAX unset must be refused, not silently run unguarded.
+  for (const extra of [["--load-max="], ["--load-max", ""]]) {
+    const result = runCertify(args(extra), { env: { GATE_CERTIFY_LOAD1: "0.5" } });
+    assert.equal(result.status, 2, `empty ${JSON.stringify(extra)} must be a usage error: ${result.stderr}`);
+    assert.match(result.stderr, /--load-max must not be empty/);
+  }
+
+  const emptyEnv = runCertify(args(), { env: { CONSOLE_GATE_LOAD_MAX: "", GATE_CERTIFY_LOAD1: "0.5" } });
+  assert.equal(emptyEnv.status, 2, `empty CONSOLE_GATE_LOAD_MAX must be refused: ${emptyEnv.stderr}`);
+  assert.match(emptyEnv.stderr, /CONSOLE_GATE_LOAD_MAX must not be empty/);
+
+  assert.equal(existsSync(marker), false, "no configuration refusal may run the command");
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -801,4 +842,168 @@ test("summary records the wait for a held lock separately from command run time"
   } finally {
     await holderDone;
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The load guard at the actual start and per attempt (review I1)
+// ---------------------------------------------------------------------------------------------
+
+test("the load guard is evaluated at the actual start after the lock wait, not only before queuing", async (t) => {
+  const lock = nextLock();
+  const lockFile = lockFileFor(lock);
+  t.after(() => rmSync(lockFile, { force: true }));
+  const ws = makeWorkspace(t, { withGit: false });
+  // GATE_CERTIFY_LOAD1_FILE is read afresh on every reading, so the same run can queue on a quiet
+  // 0.5 host and reach the lock's other side on a busy 9.
+  const loadFile = join(ws.work, "load1");
+  writeFileSync(loadFile, "0.5\n");
+  const marker = join(ws.work, "command-ran");
+  const fake = writeFake(t, ws.work, "mark.sh", 'touch "$1"');
+  const summary = join(ws.work, "lock-skip.summary");
+  const ready = join(ws.work, "lock-ready");
+  const release = join(ws.work, "lock-release");
+
+  // Hold the guard's lock the way gate-resource-guard.sh does, and write the marker only after the
+  // flock is held so the wrapper cannot race the holder. The holder lets go only when told.
+  const holder = spawn(
+    "bash",
+    [
+      "-c",
+      'exec 9>"$1"; flock -x 9; : > "$2"; for _ in $(seq 1 600); do [[ -f "$3" ]] && exit 0; sleep 0.02; done; exit 1',
+      "_",
+      lockFile,
+      ready,
+      release,
+    ],
+    { stdio: "ignore" }
+  );
+  const holderDone = new Promise((resolve) => holder.on("close", resolve));
+  try {
+    const readyResult = spawnSync(
+      "bash",
+      ["-c", 'for _ in $(seq 1 200); do [[ -f "$1" ]] && exit 0; sleep 0.02; done; exit 1', "_", ready],
+      { encoding: "utf8" }
+    );
+    assert.equal(readyResult.status, 0, "the lock holder did not acquire the lock in time");
+
+    const pending = runCertifyAsync(
+      [
+        "--root", ws.root,
+        "--label", "lock-skip",
+        "--load-max", "6",
+        "--lock", lock,
+        "--min-mib", "0",
+        "--artifacts", ws.artifacts,
+        "--summary", summary,
+        "--", "bash", fake, marker,
+      ],
+      { env: { GATE_CERTIFY_LOAD1_FILE: loadFile, GATE_CERTIFY_CORES: "6" } }
+    );
+    // The wrapper passed its wrapper-start check and wrote attempt 1's log header before entering
+    // the guard; from then on it is queued on the held lock. Only now does the host become busy,
+    // and only then is the lock released.
+    const queued = spawnSync(
+      "bash",
+      ["-c", 'for _ in $(seq 1 500); do ls "$1"/*/attempt-1/attempt.log >/dev/null 2>&1 && exit 0; sleep 0.02; done; exit 1', "_", ws.artifacts],
+      { encoding: "utf8" }
+    );
+    assert.equal(queued.status, 0, "the wrapper never queued on the held lock");
+    writeFileSync(loadFile, "9\n");
+    writeFileSync(release, "go\n");
+
+    const result = await pending;
+    assert.equal(result.status, 3, result.stderr);
+    assert.ok(
+      result.stderr.split("\n").includes("gate-certify: SKIP — host load 9 on 6 cores exceeds 6"),
+      `missing exact at-start SKIP line:\n${result.stderr}`
+    );
+    // The guard pipeline's output is tee'd to the wrapper's stdout (the attempt log); the shim's
+    // refusal is the reason line there, and the wrapper's own SKIP line ends stderr.
+    assert.ok(
+      result.stdout.split("\n").includes("gate-certify: load at start 9 exceeds load-max=6 — not starting the command"),
+      `the start shim's refusal should be logged:\n${result.stdout}\n${result.stderr}`
+    );
+    assert.equal(existsSync(marker), false, "the command must not run when the start load exceeds the limit");
+
+    const text = readFileSync(summary, "utf8");
+    const fields = summaryFields(text);
+    assert.equal(fields.load1, "0.5", "the summary still records the wrapper-start (pre-lock) reading");
+    assert.equal(fields["load1-source"], "file");
+    assert.equal(fields["load1-at-start"], "9", "the certification reading is the load at actual start");
+    assert.equal(fields["load1-at-start-source"], "file");
+    assert.equal(fields["attempts-run"], "0", "the refused attempt never ran the command");
+    assert.equal(fields.reason, "load-guard");
+    assert.equal(fields.result, "SKIP");
+    assert.equal(fields.exit, "3");
+    assert.equal(attemptLines(text).length, 0);
+    const skipped = skippedLines(text);
+    assert.equal(skipped.length, 1);
+    assert.match(skipped[0], /attempt 1 skipped=load-guard load1-at-start=9 load1-at-start-source=file /);
+    assert.ok(existsSync(fields.artifacts), "the queued run's directory exists because it entered the guard");
+  } finally {
+    // Never leave the holder waiting if an assertion above failed.
+    writeFileSync(release, "go\n");
+    await holderDone;
+  }
+});
+
+test("a retry is not started when the load rose above the limit after the previous attempt", (t) => {
+  const lock = nextLock();
+  t.after(() => rmSync(lockFileFor(lock), { force: true }));
+  const ws = makeWorkspace(t, { withGit: false });
+  const loadFile = join(ws.work, "load1");
+  writeFileSync(loadFile, "0.5\n");
+  const state = join(ws.work, "attempt-count");
+  const summary = join(ws.work, "retry-skip.summary");
+  const fake = writeFake(
+    t,
+    ws.work,
+    "busy-retry.sh",
+    `
+state="$1"; load_file="$2"
+printf x >> "$state"
+# The host becomes busy while attempt 1 fails: the retry must not start.
+printf '9\\n' > "$load_file"
+exit 7
+`
+  );
+
+  const result = runCertify(
+    [
+      "--root", ws.root,
+      "--label", "retry-skip",
+      "--attempts", "2",
+      "--load-max", "6",
+      "--lock", lock,
+      "--min-mib", "0",
+      "--artifacts", ws.artifacts,
+      "--summary", summary,
+      "--", "bash", fake, state, loadFile,
+    ],
+    { env: { GATE_CERTIFY_LOAD1_FILE: loadFile, GATE_CERTIFY_CORES: "6" } }
+  );
+
+  assert.equal(result.status, 3, result.stderr);
+  assert.equal(readFileSync(state, "utf8"), "x", "only attempt 1 may run; the retry must not start");
+  assert.ok(
+    result.stderr.split("\n").includes("gate-certify: SKIP — host load 9 on 6 cores exceeds 6"),
+    `missing exact SKIP line:\n${result.stderr}`
+  );
+  assert.match(result.stderr, /attempt 2\/2 not started — load1=9 exceeds load-max=6/);
+
+  const text = readFileSync(summary, "utf8");
+  const fields = summaryFields(text);
+  assert.equal(fields.load1, "0.5");
+  assert.equal(fields["load1-at-start"], "9", "the refused retry's reading is the summary's at-start value");
+  assert.equal(fields["load1-at-start-source"], "file");
+  assert.equal(fields["attempts-run"], "1", "only the attempt whose command ran is counted");
+  assert.equal(fields.reason, "load-guard");
+  assert.equal(fields.result, "SKIP");
+  assert.equal(fields.exit, "3");
+  const attempts = attemptLines(text);
+  assert.equal(attempts.length, 1);
+  assert.match(attempts[0], /attempt 1 exit=7 wait=\d+s run=\d+s duration=\d+s load1-at-start=0\.5 load1-at-start-source=file /);
+  const skipped = skippedLines(text);
+  assert.equal(skipped.length, 1);
+  assert.match(skipped[0], /attempt 2 skipped=load-guard load1-at-start=9 load1-at-start-source=file/);
 });
