@@ -12,6 +12,8 @@ Restores a seed-free rollback kit made by backup-console-host.ps1:
   3. archives an existing non-empty C:\SummriseConsole as C:\SummriseConsole.pre-restore-<TS> unless -Force
      (never deletes the old tree), copies the kit console\ tree back; the real 9VH layout has the state files
      at the console root (run-console.cmd --data C:\SummriseConsole), so --data equal to -ConsoleDir is valid;
+     Parse-RunConsoleCmd expands %VAR% from the kit run-console.cmd's own `set` lines (the real file
+     sets DIR=C:\SummriseConsole and passes --data %DIR%, %DIR%\grant.seed, %DIR%\operator.token);
   4. injects the holder-provided seed (-SeedSource, never inside the kit; contents never read or printed) to
      the seed path named by run-console.cmd, and restricts its ACL; the seed is NOT part of the kit;
   5. -Start runs `schtasks /run /tn SummriseConsole` and polls loopback /health + page meta for 2.0.50.
@@ -58,13 +60,54 @@ function Test-Under([string]$Root, [string]$Path) {
   return ($p.StartsWith($r + '\', [System.StringComparison]::OrdinalIgnoreCase))
 }
 
+function Expand-CmdText([string]$Text) {
+  # Expand %VAR% from the file's own `set VAR=value` / `set "VAR=value"` lines, as cmd.exe does
+  # before the console is launched. Real 9VH run-console.cmd: set DIR=C:\SummriseConsole, then
+  # --data %DIR% (and %DIR%\grant.seed, %DIR%\operator.token). Iterate for nested set values; leave
+  # unknown %VAR% literal so the caller fails clearly instead of resolving to a host env value.
+  $vars = @{}
+  foreach ($line in ($Text -split "`r?`n")) {
+    $m = [regex]::Match($line, '^\s*@?set\s+(?:"([^=]+)=(.*)"|([^=\s/][^=\s]*)=(.*))\s*$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $m.Success) { continue }
+    $name = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[3].Value }
+    $value = if ($m.Groups[1].Success) { $m.Groups[2].Value } else { $m.Groups[4].Value }
+    if ([string]::IsNullOrWhiteSpace($name)) { continue }
+    $vars[$name.Trim().ToLowerInvariant()] = $value.Trim()
+  }
+  $out = $Text
+  for ($pass = 0; $pass -lt 8; $pass++) {
+    $changed = $false
+    $sb = New-Object System.Text.StringBuilder
+    $pos = 0
+    foreach ($m in [regex]::Matches($out, '%([A-Za-z_][A-Za-z0-9_]*)%')) {
+      [void]$sb.Append($out.Substring($pos, $m.Index - $pos))
+      $key = $m.Groups[1].Value.ToLowerInvariant()
+      if ($vars.ContainsKey($key)) { [void]$sb.Append($vars[$key]); $changed = $true }
+      else { [void]$sb.Append($m.Value) }
+      $pos = $m.Index + $m.Length
+    }
+    [void]$sb.Append($out.Substring($pos))
+    $out = $sb.ToString()
+    if (-not $changed) { break }
+  }
+  return $out
+}
+
 function Parse-RunConsoleCmd([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Fail "run-console.cmd not found: $Path" }
   $text = Get-Content -LiteralPath $Path -Raw
+  $text = Expand-CmdText -Text $text
   $flags = @{}
   foreach ($flag in @('--data', '--grant-key-file', '--grant-seed-file', '--operator-token-file')) {
-    $m = [regex]::Match($text, [regex]::Escape($flag) + '\s+"?([^"\r\n]+?)"?(?=\s|$)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-    if ($m.Success) { $flags[$flag] = $m.Groups[1].Value.Trim() }
+    $m = [regex]::Match($text, [regex]::Escape($flag) + '\s+(?:"([^"\r\n]+)"|([^\s"\r\n]+))', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($m.Success) {
+      $flags[$flag] = if ($m.Groups[1].Success) { $m.Groups[1].Value.Trim() } else { $m.Groups[2].Value.Trim() }
+    }
+  }
+  foreach ($flag in @('--data', '--grant-key-file', '--grant-seed-file', '--operator-token-file')) {
+    if ($flags.ContainsKey($flag) -and ([string]$flags[$flag] -match '%[A-Za-z_][A-Za-z0-9_]*%')) {
+      Fail "run-console.cmd $flag value '$($flags[$flag])' still contains an unexpanded %VAR% after expanding set lines; fix the kit's run-console.cmd before restoring"
+    }
   }
   $seedFlag = $null
   if ($flags.ContainsKey('--grant-key-file')) { $seedFlag = '--grant-key-file' }

@@ -69,7 +69,11 @@ Notes on what the script does **not** prove:
 - The audit checks the cert expiry, not the renewal mechanism or TLS protocol/ciphers. Record the
   renewal mechanism (timer/certbot/manual) and cert paths in `cert.txt` (survey B-12); if it is
   unknown at cutover, record that as a known gap and set a follow-up owner/date — do not assume
-  auto-renewal.
+  auto-renewal. **Survey 2026-12-16: the scheduler is ABSENT** (root/zss crontabs empty, no
+  `/etc/cron.d` acme entry, no `~/.acme.sh/*.cron`, no systemd timer; `Le_ReloadCmd`=`sudo -n systemctl
+  reload nginx` fails for zss); cert expires 2027-02-02, next renew 2027-01-02T14:53:56Z. The operator
+  must install a root cron/timer doing acme renewal + reload before cutover (not a deploy-script
+  change), and record owner/date in `cert.txt`.
 - It verifies the *active* config files on `vm2`; it does not scan the public internet or tailnet ACLs.
   Rely on the tailnet-only binds plus a from-outside-tailnet check recorded in `exposure.txt`.
 - The `--tailnet-ip`/port/probe expectations are site values; if the survey finds a different bind
