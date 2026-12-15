@@ -1,5 +1,6 @@
 import type { Device } from "./api";
 import { deviceJournalIndexes, sentenceNamesKind } from "./logic";
+import { ConnectionState } from "./ConnectionState";
 import { clockTime, exactMoment, lastHeardMs, shortId } from "./format";
 import type { FleetRead } from "./HomePage";
 import type { LiveLine } from "./liveActivity";
@@ -60,9 +61,7 @@ export function DevicePageShell({
         slot="header"
         status={chosen && (
           <p className="page-sub device-status" data-slot="status">
-            <span className={"chip " + (chosen.online ? "chip-ok" : "chip-off")}>
-              {chosen.online ? "Online" : "Offline"}
-            </span>{" "}
+            <ConnectionState machine={chosen.online ? "online" : "offline"} about="machine" compact />{" "}
             <strong className="device-status-name">{chosen.name ?? shortId(chosen.id)}</strong>{" "}
             <span className="mono">{shortId(chosen.id)}</span>
           </p>

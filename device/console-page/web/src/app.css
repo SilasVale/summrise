@@ -1816,6 +1816,18 @@ summary:focus-visible { border-radius: var(--radius-xs); outline: 2px solid var(
 .chip-ok { background: var(--bg); border-color: var(--line); color: var(--ok); }
 .chip-warn { background: var(--bg); border-color: var(--line); color: var(--warn); }
 .chip-bad { background: var(--bg); border-color: var(--line); color: var(--error); }
+/* The shared connection verdict (ConnectionState.tsx). The level colours the word and the
+   icon, never a fill, and every level has its own glyph, so the state never rests on colour. */
+.connection-state { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); color: var(--ink-muted); font-size: var(--fs-base); min-width: 0; }
+.connection-state-icon { flex: none; font-weight: var(--fw-bold); line-height: 1; }
+.connection-state-label { color: var(--ink); font-weight: var(--fw-medium); white-space: nowrap; }
+.connection-state-sentence { color: var(--ink-muted); min-width: 0; }
+.connection-state.level-ok .connection-state-icon { color: var(--ok); }
+.connection-state.level-notice .connection-state-icon { color: var(--ink-muted); }
+.connection-state.level-warn .connection-state-icon, .connection-state.level-warn .connection-state-label { color: var(--warn); }
+.connection-state.level-bad .connection-state-icon, .connection-state.level-bad .connection-state-label { color: var(--error); }
+.connection-state.is-compact { gap: var(--sp-1); min-height: var(--control-h); padding: var(--sp-0-5) var(--sp-2); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--bg); white-space: nowrap; }
+.connection-state-retry { min-height: auto; padding: var(--sp-0-5) var(--sp-2); font-size: var(--fs-sm); }
 /* L3043: the global monitor chip (topbar) reuses .chip; the wrap only lays the chip and its
    opt-in Alerts toggle side by side, and the pressed toggle carries the line-strong edge. */
 .monitor-chip-wrap { display: inline-flex; align-items: center; gap: var(--sp-2); }
