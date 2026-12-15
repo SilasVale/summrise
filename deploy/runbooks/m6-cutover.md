@@ -29,13 +29,31 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
    running (non-disruptive), then stop and **quiesce** the console (no process, no `:7736`; `tokens.json`
    drifts while running), then the full backup (refuses while running) or `-StateOnly` for a
    **state-only snapshot kit** (no `console\`, not restorable). The real 9VH data root is
-   `C:\SummriseConsole` itself (`run-console.cmd --data C:\SummriseConsole`), not `...\data`; the
+   `C:\SummriseConsole` itself, not `...\data`: live `run-console.cmd` does `set DIR=C:\SummriseConsole`
+   and passes `--data %DIR%` (also `%DIR%\grant.seed`, `%DIR%\operator.token`); both PS scripts expand
+   `%VAR%` from the file's `set` lines (restore/D0 would misplace the seed otherwise; `-DataDir` is
+   only an override). The
    snapshot copies only present allowlist state files (5/7 on 9VH: absent `join-codes.json`/
    `peer-revocations.json` mean empty/0) plus `sessions.json`/`operator.token`/`console-token.json`/
    `audit.db*`. 9VH has **no Python**: verify with `verify-rollback-kit.py --require-audit` on `vm2`
    over a restricted copy (or `backup-console-host.ps1 -VerifyOnly` natively). `restore-console-host.ps1`
    injects the holder seed (`C:\SummriseConsole\grant.seed`) and archives the old tree; it refuses a
    state-only kit. `console-retire.ps1` is Phase K.
+   - **Audit export is bounded:** default `/audit/export?from=0&to=4102444800000` (`[from,to)` ms);
+     bare `/audit/export` is HTTP 400 `invalid_range`; HTTP 413 `range_too_large` (50,000-line scan
+     bound) → export consecutive narrower ranges and concatenate. The exact route/bounds/sha/lines/
+     headers are recorded in `audit\audit-export.meta.json` and `backup.json`.
+   - **Kit ACL:** the script hardens the kit dir (`icacls ... /inheritance:r /grant:r "SYSTEM:(OI)(CI)F"
+     "BUILTIN\Administrators:(OI)(CI)F"`), verifies recursively, records `acl_secured`/`icacls` in the
+     receipt. **Operator before window:** tighten the parent `C:\SummriseRollback` (survey: inherited
+     Users/Authenticated Users) and verify.
+   - **Snapshot transfer (no SSH/Python on 9VH):** push `snapshot.sha256`, `backup.json`, `snapshot\data\*`
+     with `Invoke-WebRequest -Method Put` + `X-Upload-Token` to `scripts/deploy/snapshot-receiver.py`
+     on vm2 (`100.85.163.159:39444`, one-shot tailnet-only); receiver stops on `POST /done`; vm2 runs
+     `sha256sum -c snapshot.sha256`. See `rollback.md` §2.2/E3.
+   - **Rehearsal evidence:** `C:\SummriseRollback\2.0.50-20261215T1850Z\audit\audit-export.jsonl`
+     = 9,370,928 B, sha256 `295C255C0618F9838445E00318C53FF78157EE71AEB3509E59E636A41C0D1027`,
+     27,518 lines (`/mnt/build/m6-prep/evidence/9vh-audit-export.md`); re-export at the window.
 6. **Exposure/acceptance** are deployment-mode scripts (`exposure-audit.sh`, `hub-acceptance.sh`);
    `--fixture` output is test-only. They assert settled semantics and record the actual JSON/status
    for pending shapes (B-4); `/next`, `/auth` and other C5c/M3b-owned responses are recorded actual.
@@ -71,13 +89,17 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 - [ ] `deploy/interfaces-pending.md` B-1…B-12 re-verified on the landed tree + Phase 0 survey; any
       material contradiction reported to Lead before continuing.
 - [ ] Phase 0 survey completed (2026-12-16): live console exe `bf55e3a4…` (15,832,064 B); `run-console.cmd`
-      flags with `--data C:\SummriseConsole`, `--grant-key-file C:\SummriseConsole\grant.seed`; live
-      nginx vhost upstream `http://100.74.250.98:7736`; cert expires 2027-02-02 (renewal scheduler
-      unverified); state root `C:\SummriseConsole` with **5/7** allowlist files (`workspace.json`
+      `set DIR=C:\SummriseConsole` + flags `--data %DIR%`, `--grant-key-file %DIR%\grant.seed`; live
+      nginx vhost upstream `http://100.74.250.98:7736`; cert expires 2027-02-02, **renewal scheduler
+      ABSENT** (root/zss crontabs empty, no `/etc/cron.d` acme, no systemd timer; `Le_ReloadCmd` fails
+      for zss) → operator must install renewal + reload before cutover/2027-01-02; state root
+      `C:\SummriseConsole` with **5/7** allowlist files (`workspace.json`
       minimal → effective epoch 1; `tokens.json` 14 = 4 live/10 expired; `devices.json` 4; `codes.json`
       `[]` → **0 unspent codes, mint a fresh code for B5**; `connections.json` `[]`; `join-codes.json`/
       `peer-revocations.json` absent → 0/0); node `console.json` has no mesh/broker/pins; local port
-      18090; **no Python on 9VH**. Drift → STOP/reconcile.
+      18090; **no Python and no SSH on 9VH**; `C:\SummriseRollback` ACL loose (operator tightens);
+      vm2 Phase 1 backup includes `tls/key.pem` (root 0600 in 0700 dir) + fullchain; audit-export
+      rehearsal 9,370,928 B/27,518 lines (see delta 5). Drift → STOP/reconcile.
 - [ ] Deploy-tooling self-tests green on the dev host and recorded (not host evidence):
       `bash scripts/deploy/test-shell-tools.sh` → `SHELL_TOOLS_OK`;
       `python3 scripts/deploy/test-python-tools.py -v` → `OK`.
@@ -133,36 +155,48 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 ## Phase E — Cutover window (stop console, migrate, start hub, switch origin)
 
 1. [ ] Announce the window; pause fleet management; note local entries keep working; record UTC start.
-2. [ ] **9VH**: while console is running, export audit to the kit
-       (`backup-console-host.ps1 -KitDir $K -ExportAuditOnly`); then stop it
+2. [ ] **9VH preflight (read-only):** `backup-console-host.ps1 -DryRun -KitDir $K` with the round-4
+       script and no `-DataDir` must PASS: `data root=C:\SummriseConsole`, state plan 10 files
+       (`workspace.json tokens.json devices.json codes.json connections.json sessions.json
+       operator.token audit.db audit.db-shm audit.db-wal`), audit route
+       `GET http://127.0.0.1:7736/audit/export?from=0&to=4102444800000`, ACL plan, quiesce `NO`.
+       Operator has tightened `C:\SummriseRollback`; the round-4 `backup-console-host.ps1` and
+       `restore-console-host.ps1` (+ `console-retire.ps1`) are staged together.
+3. [ ] **9VH**: while console is running, export audit to the kit
+       (`backup-console-host.ps1 -KitDir $K -ExportAuditOnly`; default bounded route; writes
+       `audit\audit-export.jsonl` + `audit\audit-export.meta.json`; ~9.37 MB/27,518 lines at rehearsal);
+       then stop it
        (`schtasks /end /tn SummriseConsole`), confirm no `summrise-console` process and no `:7736`
        listener (quiesce; `tokens.json` drifts until then); run the full backup
        (`backup-console-host.ps1 -KitDir $K`) — refuses while running; it copies the quiesced
-       `console\`, state-only `snapshot\data\`, both manifests and receipt, and validates the kit.
+       `console\`, state-only `snapshot\data\`, both manifests, audit + meta, and receipt; hardens/
+       verifies the kit ACL; validates the kit with its own check.
        (For a migration snapshot without the console tree use `-StateOnly`; it is not restorable.)
-       Record the stop time; copy `snapshot\data` to `vm2`
-       `/var/lib/summrise-hub/import/console-2.0.50-$TS/` (`summrise`, 0700; secret).
-3. [ ] Verify the kit: `verify-rollback-kit.py --kit <kit> --expected-console-sha <live sha>
+       Record the stop time; transfer the snapshot with the tailnet receiver
+       (`scripts/deploy/snapshot-receiver.py`; `rollback.md` §2.2) to `vm2`
+       `/var/lib/summrise-hub/import/console-2.0.50-$TS/` (`summrise`, 0700; secret); vm2 runs
+       `sha256sum -c snapshot.sha256`.
+4. [ ] Verify the kit: `verify-rollback-kit.py --kit <kit> --expected-console-sha <live sha>
        --require-audit --out verify-kit.json` on `vm2` in a restricted copy, then remove (9VH has **no
-       Python**; `backup-console-host.ps1 -VerifyOnly` is the native alternative). Copy
-       `audit-export.jsonl` to evidence.
-4. [ ] **vm2**: `migrate-control-state.py inventory` → check counts vs survey → `import` with
+       Python**; `backup-console-host.ps1 -VerifyOnly` is the native alternative and checks the live
+       ACL + audit meta/route). Copy `audit-export.jsonl` to evidence.
+5. [ ] **vm2**: `migrate-control-state.py inventory` → check counts vs survey → `import` with
        `--designate-hub --device-binary /opt/summrise-hub/summrise-device`,
        `--operator-token-dest /var/lib/summrise-hub/secrets/operator.token`, `--role-json
        /var/lib/summrise-hub/role.json` → `compare` OK. (Details: `control-store-migration.md`.)
        On any diff/refusal: STOP, do not start the hub.
-5. [ ] Start hub: `sudo systemctl enable --now summrise-hub`; wait; loopback
+6. [ ] Start hub: `sudo systemctl enable --now summrise-hub`; wait; loopback
        `curl -sS -H 'Host: console.saisi.online' http://127.0.0.1:7736/health` → 200
        `status=ok, version=2.1.0, role=hub, scope=hub` (the version comes from the unit's
        `--release-version` fact); `ss -ltnp` shows 7736/7737 on 127.0.0.1 only;
        wrong Host → 421; journal has no root-seed load. If it fails → recovery/rollback; do not switch
        origin.
-6. [ ] Switch origin: `hub-nginx-switch.sh --to hub --check`; then apply with
+7. [ ] Switch origin: `hub-nginx-switch.sh --to hub --check`; then apply with
        `--backup-dir /var/backups/summrise-2.0.50-$TS --probe-origin https://console.saisi.online
        --expect-version 2.1.0 --expect-role hub --expect-scope hub`; verify origin `/health` = 2.1.0
        hub, page meta 2.1.0, existing token call 200. Record `T_cutover`. On switch failure, restore
        the backup / `--to console` and stop (no pointer).
-7. [ ] Record evidence: migration reports/compare, loopback health, `ss`, nginx switch evidence,
+8. [ ] Record evidence: migration reports/compare, loopback health, `ss`, nginx switch evidence,
        origin checks, kit verification, audit export, timestamps.
 
 ## Phase F — Legacy session/route checks (read-only)

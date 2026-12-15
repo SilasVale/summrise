@@ -13,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import select
 import shutil
 import stat
 import subprocess
@@ -20,6 +22,8 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +33,8 @@ MIGRATE = DEPLOY / "migrate-control-state.py"
 TOKEN_PROOF = DEPLOY / "hub-token-proof.py"
 KIT_VERIFY = DEPLOY / "verify-rollback-kit.py"
 CANDIDATE = DEPLOY / "candidate-check.py"
+RUN_CONSOLE_FIXTURE = DEPLOY / "tests" / "fixtures" / "run-console-real.cmd"
+RECEIVER = DEPLOY / "snapshot-receiver.py"
 NOW_MS = 1_700_000_000_000
 FUTURE_MS = 2_000_000_000_000
 PAST_MS = 1_000
@@ -765,7 +771,19 @@ def manifest_lines(root: Path, base: str):
 def write_kit(root: Path, expected_sha=None, state_only=False):
     """Write a real-layout seed-free kit (full) or a state-only snapshot kit."""
     (root / "audit").mkdir(parents=True, exist_ok=True)
-    (root / "audit" / "audit-export.jsonl").write_text('{"kind":"audit"}\n', encoding="utf-8")
+    audit_bytes = b'{"kind":"audit"}\n'
+    (root / "audit" / "audit-export.jsonl").write_bytes(audit_bytes)
+    audit_sha = sha(audit_bytes)
+    audit_route = "/audit/export?from=0&to=4102444800000"
+    audit_meta = {
+        "schema": 1, "tool": "backup-console-host.ps1", "kind": "audit-export",
+        "source": "live", "status": "live", "route": audit_route,
+        "from_ms": 0, "to_ms": 4102444800000,
+        "bytes": len(audit_bytes), "sha256": audit_sha, "lines": 1,
+        "headers": {"x-audit-range": "from=0; to=4102444800000"},
+        "acl_secured": True,
+    }
+    (root / "audit" / "audit-export.meta.json").write_text(json.dumps(audit_meta) + "\n")
     state_blobs = {
         "workspace.json": json.dumps({"id": WSID, "name": "Local"}) + "\n",
         "tokens.json": json.dumps([
@@ -781,14 +799,7 @@ def write_kit(root: Path, expected_sha=None, state_only=False):
     if not state_only:
         (root / "console").mkdir(parents=True, exist_ok=True)
         exe.write_bytes(b"MZ-console-live-2.0.50-bytes")
-        (root / "console" / "run-console.cmd").write_text(
-            '@echo off\r\n'
-            '"C:\\SummriseConsole\\summrise-console.exe" ^\r\n'
-            '  --operator-token-file C:\\SummriseConsole\\operator.token ^\r\n'
-            '  --grant-key-file C:\\SummriseConsole\\grant.seed ^\r\n'
-            '  --data C:\\SummriseConsole ^\r\n'
-            '  --bind 0.0.0.0 ^\r\n'
-            '  --port 7736\r\n', encoding="utf-8")
+        (root / "console" / "run-console.cmd").write_bytes(RUN_CONSOLE_FIXTURE.read_bytes())
         (root / "console" / "operator.token").write_text("operator-token-KIT-SECRET\n", encoding="utf-8")
         for name, text in state_blobs.items():
             (root / "console" / name).write_text(text, encoding="utf-8")
@@ -824,7 +835,24 @@ def write_kit(root: Path, expected_sha=None, state_only=False):
             "operator_token_file": "C:\\SummriseConsole\\operator.token",
             "bind": "0.0.0.0", "port": "7736",
         },
-        "audit_export_bytes": 17,
+        "audit_export_status": "pre-exported",
+        "audit_export_source": "pre-exported",
+        "audit_export_path": "audit\\audit-export.jsonl",
+        "audit_export_bytes": len(audit_bytes),
+        "audit_export_route": audit_route,
+        "audit_from_ms": 0,
+        "audit_to_ms": 4102444800000,
+        "audit_export_sha256": audit_sha,
+        "audit_export_lines": 1,
+        "audit_export_headers": {"x-audit-range": "from=0; to=4102444800000"},
+        "audit_export_meta_path": "audit\\audit-export.meta.json",
+        "acl_secured": True,
+        "acl_principals": ["SYSTEM", "BUILTIN\\Administrators"],
+        "acl_allowed_sids": ["S-1-5-18", "S-1-5-32-544"],
+        "acl_icacls_command": 'icacls.exe "<kit>" /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\\Administrators:(OI)(CI)F"',
+        "acl_icacls": ["kit NT AUTHORITY\\SYSTEM:(OI)(CI)(F)", "kit BUILTIN\\Administrators:(OI)(CI)(F)"],
+        "acl_checked_paths": 9,
+        "acl_inheritance_protected": True,
     }
     if not state_only:
         receipt["console_manifest_sha256"] = sha((root / "console.sha256").read_bytes())
@@ -874,6 +902,11 @@ class RollbackKitTests(unittest.TestCase):
         self.assertTrue(checks["manifest"]["ok"])
         self.assertIn("C:\\SummriseConsole", checks["run_console_cmd"]["detail"])
         self.assertIn("--data=C:\\SummriseConsole", checks["run_console_cmd"]["detail"])
+        self.assertIn("--grant-key-file -> grant.seed", checks["run_console_cmd"]["detail"])
+        self.assertIn("--operator-token-file=operator.token", checks["run_console_cmd"]["detail"])
+        self.assertIn("audit/audit-export.jsonl", checks["audit_export"]["detail"])
+        self.assertIn("ACL secured", checks["backup_json"]["detail"])
+        self.assertTrue(doc["summary"]["audit_export_meta_present"])
         combined = proc.stdout + proc.stderr + out.read_text()
         for secret in ("operator-token-KIT-SECRET", "9" * 64, "8" * 64, "s" * 64):
             self.assertNotIn(secret, combined)
@@ -894,6 +927,92 @@ class RollbackKitTests(unittest.TestCase):
         proc, _ = self.verify()
         self.assertEqual(proc.returncode, 1)
         self.assertIn("console/grant.seed", proc.stdout)
+
+    def test_real_cmd_vars_audit_route_meta_and_acl(self):
+        # Real cmd fixture sets DIR=C:\SummriseConsole and EXE=%DIR%\...; %DIR% expands in all flags.
+        cmd_path = self.kit / "console" / "run-console.cmd"
+        original_cmd = cmd_path.read_text()
+        nested = (
+            "@echo off\r\nsetlocal\r\nset BASE=C:\\SummriseConsole\r\nset DIR=%BASE%\r\n"
+            "set EXE=%DIR%\\summrise-console.exe\r\n\"%EXE%\" ^\r\n"
+            "  --operator-token-file %DIR%\\operator.token ^\r\n"
+            "  --grant-key-file %DIR%\\grant.seed ^\r\n"
+            "  --data %DIR% ^\r\n  --bind 0.0.0.0 ^\r\n  --port 7736\r\n"
+        )
+        cmd_path.write_text(nested)
+        # console.sha256 still matches? The cmd changed, so expected manifest/sha mismatch unless
+        # we only assert run_console_cmd; rebuild the manifest/receipt hashes for a clean pass.
+        (self.kit / "console.sha256").write_text("\n".join(manifest_lines(self.kit / "console", "console")) + "\n")
+        rc = json.loads((self.kit / "backup.json").read_text())
+        rc["console_manifest_sha256"] = sha((self.kit / "console.sha256").read_bytes())
+        (self.kit / "backup.json").write_text(json.dumps(rc, indent=2) + "\n")
+        proc, out = self.verify()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        doc = json.loads(out.read_text())
+        cmd_check = next(c for c in doc["checks"] if c["name"] == "run_console_cmd")
+        self.assertIn("--data=C:\\SummriseConsole", cmd_check["detail"])
+        self.assertIn("--grant-key-file -> grant.seed", cmd_check["detail"])
+        # an unknown %VAR% is a failure, not a literal path
+        cmd_path.write_text(original_cmd.replace("--data %DIR%", "--data %MISSING%"))
+        (self.kit / "console.sha256").write_text("\n".join(manifest_lines(self.kit / "console", "console")) + "\n")
+        rc["console_manifest_sha256"] = sha((self.kit / "console.sha256").read_bytes())
+        (self.kit / "backup.json").write_text(json.dumps(rc, indent=2) + "\n")
+        proc, out = self.verify()
+        self.assertEqual(proc.returncode, 1)
+        doc = json.loads(out.read_text())
+        cmd_check = next(c for c in doc["checks"] if c["name"] == "run_console_cmd")
+        self.assertFalse(cmd_check["ok"])
+        self.assertIn("unresolved cmd variable", cmd_check["detail"])
+
+        # restore the real cmd and clean manifest/receipt
+        cmd_path.write_text(original_cmd)
+        (self.kit / "console.sha256").write_text("\n".join(manifest_lines(self.kit / "console", "console")) + "\n")
+        rc = json.loads((self.kit / "backup.json").read_text())
+        rc["console_manifest_sha256"] = sha((self.kit / "console.sha256").read_bytes())
+        (self.kit / "backup.json").write_text(json.dumps(rc, indent=2) + "\n")
+
+        # bare audit route (invalid_range on the console) fails
+        bad = dict(rc)
+        bad["audit_export_route"] = "/audit/export"
+        (self.kit / "backup.json").write_text(json.dumps(bad, indent=2) + "\n")
+        proc, out = self.verify()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("audit_export_route", proc.stdout)
+        # meta route mismatch / sha mismatch fails too
+        (self.kit / "backup.json").write_text(json.dumps(rc, indent=2) + "\n")
+        meta_path = self.kit / "audit" / "audit-export.meta.json"
+        orig_meta = meta_path.read_text()
+        am = json.loads(orig_meta)
+        am["route"] = "/audit/export"
+        meta_path.write_text(json.dumps(am))
+        proc, out = self.verify()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("audit-export.meta.json route", proc.stdout)
+        am = json.loads(orig_meta)
+        am["sha256"] = "0" * 64
+        meta_path.write_text(json.dumps(am))
+        proc, out = self.verify()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("audit-export.meta.json sha256", proc.stdout)
+        meta_path.write_text(orig_meta)
+
+        # tampered audit export body fails (sha/lines vs receipt/meta)
+        audit_path = self.kit / "audit" / "audit-export.jsonl"
+        orig_audit = audit_path.read_bytes()
+        audit_path.write_bytes(orig_audit + b'{"kind":"tampered"}\n')
+        proc, out = self.verify()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("audit sha256 mismatch", proc.stdout)
+        audit_path.write_bytes(orig_audit)
+
+        # ACL receipt must say secured
+        bad = dict(rc)
+        bad["acl_secured"] = False
+        (self.kit / "backup.json").write_text(json.dumps(bad, indent=2) + "\n")
+        proc, out = self.verify()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("acl_secured", proc.stdout)
+        (self.kit / "backup.json").write_text(json.dumps(rc, indent=2) + "\n")
 
     def test_wrong_expected_sha_and_manifest_tampering(self):
         proc = run(KIT_VERIFY, "--kit", self.kit, "--expected-console-sha", "1" * 64)
@@ -1061,6 +1180,194 @@ if sub == "verify-document":
     sys.exit(0)
 die(f"unknown subcommand {sub}")
 """
+
+
+class SnapshotReceiverTests(unittest.TestCase):
+    """Tailnet upload receiver used to move the 9VH snapshot to vm2 (no SSH/Python on 9VH)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="deploy-recv-"))
+        self.token = "0123456789abcdef0123456789abcdef"
+        self.token_file = self.tmp / "upload.token"
+        self.token_file.write_text(self.token + "\n")
+        os.chmod(self.token_file, 0o600)
+        self.dest = self.tmp / "dest"
+        self.proc = None
+        self.port = None
+        self.ready = ""
+
+    def tearDown(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.kill()
+            try:
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
+        for stream in (getattr(self.proc, "stdout", None), getattr(self.proc, "stderr", None)):
+            try:
+                if stream:
+                    stream.close()
+            except Exception:
+                pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _readline(self, timeout=8.0):
+        ready, _, _ = select.select([self.proc.stdout], [], [], timeout)
+        if not ready:
+            rc = self.proc.poll()
+            err = self.proc.stderr.read() if (rc is not None and self.proc.stderr) else ""
+            self.fail(f"receiver produced no line in {timeout}s (rc={rc}): {err}")
+        return self.proc.stdout.readline().strip()
+
+    def start(self, *extra, bind="127.0.0.1", token_file=None, dest=None):
+        args = [sys.executable, str(RECEIVER), "--bind", bind, "--port", "0",
+                "--dest", str(dest or self.dest), "--token-file", str(token_file or self.token_file),
+                "--max-seconds", "30", *[str(x) for x in extra]]
+        self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        line = self._readline()
+        m = re.match(r"RECEIVER_READY bind=.*:(\d+) ", line)
+        if not m:
+            err = self.proc.stderr.read() if self.proc.poll() is not None else ""
+            self.fail(f"unexpected receiver line: {line!r} {err}")
+        self.ready = line
+        self.port = int(m.group(1))
+        return line
+
+    def request(self, method, path, data=None, token=None, headers=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/{path.lstrip('/')}", data=data, method=method)
+        req.add_header("X-Upload-Token", self.token if token is None else token)
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode())
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode()
+            exc.close()
+            try:
+                return exc.code, json.loads(raw)
+            except Exception:
+                return exc.code, {"raw": raw}
+
+    def finish(self):
+        code, obj = self.request("POST", "done", data=b"")
+        self.assertEqual(code, 200, obj)
+        lines = []
+        while True:
+            line = self._readline()
+            if not line:
+                break
+            lines.append(line)
+            if line.startswith("RECEIVER_STOPPED"):
+                break
+        self.assertTrue(lines and lines[-1].startswith("RECEIVER_STOPPED"), lines)
+        rc = self.proc.wait(timeout=10)
+        self.assertEqual(rc, 0)
+        lines.append(self.proc.stdout.read())
+        combined = self.ready + "\n" + "\n".join(lines) + "\n" + self.proc.stderr.read()
+        self.assertNotIn(self.token, combined)
+        return obj, combined
+
+    def test_authorized_upload_allowlist_and_done(self):
+        self.start()
+        self.assertEqual(stat.S_IMODE(self.dest.stat().st_mode), 0o700)
+        # wrong token is refused and writes nothing
+        code, obj = self.request("PUT", "snapshot/data/tokens.json", data=b"[]", token="wrong-token-000000")
+        self.assertEqual(code, 403, obj)
+        self.assertFalse((self.dest / "snapshot/data/tokens.json").exists())
+        # only the snapshot allowlist is writable; no traversal, seed, exe, console tree or audit export
+        for rel in ("snapshot/data/grant.seed", "snapshot/data/../workspace.json",
+                    "snapshot/data/%2e%2e/workspace.json", "console/run-console.cmd",
+                    "snapshot/data/summrise-console.exe", "snapshot/data/unknown.json",
+                    "audit/audit-export.jsonl", "snapshot/data/"):
+            code, obj = self.request("PUT", rel, data=b"x")
+            self.assertEqual(code, 400, (rel, obj))
+        self.assertFalse((self.dest / "snapshot/data/grant.seed").exists())
+        self.assertFalse((self.dest / "snapshot/workspace.json").exists())
+        self.assertFalse((self.dest / "console").exists())
+        # read/GET is not a receiver verb
+        code, _ = self.request("GET", "snapshot.sha256")
+        self.assertEqual(code, 405)
+        payload = b"[]\n"
+        code, obj = self.request("PUT", "snapshot/data/tokens.json", data=payload)
+        self.assertEqual(code, 201, obj)
+        self.assertEqual(obj["bytes"], len(payload))
+        self.assertEqual(obj["sha256"], sha(payload))
+        for name, data in (("audit.db", b"SQLite format 3\x00"), ("audit.db-wal", b"wal"), ("audit.db-shm", b"shm")):
+            code, obj = self.request("PUT", f"snapshot/data/{name}", data=data)
+            self.assertEqual(code, 201, (name, obj))
+        for rel, data in (("snapshot.sha256", b"0" * 64 + b"  snapshot/data/tokens.json\n"),
+                          ("backup.json", b"{}\n")):
+            code, obj = self.request("PUT", rel, data=data)
+            self.assertEqual(code, 201, (rel, obj))
+        self.assertEqual(stat.S_IMODE((self.dest / "snapshot/data/tokens.json").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.dest / "snapshot").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((self.dest / "snapshot/data").stat().st_mode), 0o700)
+        self.assertEqual(list(self.dest.rglob("*.part")), [])
+        code, _ = self.request("POST", "not-done", data=b"")
+        self.assertEqual(code, 404)
+        summary, combined = self.finish()
+        self.assertTrue(summary["done"])
+        self.assertEqual(summary["files"], 6)
+        self.assertIn("DONE files=6", combined)
+        self.assertIn("tokens.json", combined)
+
+    def test_size_caps_and_config_refusals(self):
+        # per-file cap
+        self.dest = self.tmp / "caps"
+        self.start("--max-file-bytes", "8", "--max-total-bytes", "12")
+        code, obj = self.request("PUT", "snapshot/data/tokens.json", data=b"123456789")
+        self.assertEqual(code, 413, obj)
+        self.assertFalse((self.dest / "snapshot/data/tokens.json").exists())
+        code, obj = self.request("PUT", "snapshot/data/tokens.json", data=b"1234567")
+        self.assertEqual(code, 201, obj)
+        # total cap (7 + 7 > 12)
+        code, obj = self.request("PUT", "backup.json", data=b"abcdefg")
+        self.assertEqual(code, 413, obj)
+        self.assertFalse((self.dest / "backup.json").exists())
+        code, obj = self.request("PUT", "snapshot.sha256", data=b"abcd")
+        self.assertEqual(code, 201, obj)
+        summary, combined = self.finish()
+        self.assertEqual(summary["files"], 2)
+        self.assertEqual(summary["bytes"], 11)
+        # token file must be owner-only and long enough
+        loose = self.tmp / "loose.token"
+        loose.write_text("0123456789abcdef0123456789abcdef\n")
+        os.chmod(loose, 0o644)
+        proc = subprocess.run([sys.executable, str(RECEIVER), "--bind", "127.0.0.1", "--port", "0",
+                               "--dest", str(self.tmp / "cfg"), "--token-file", str(loose)],
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("owner-only", proc.stderr)
+        short = self.tmp / "short.token"
+        short.write_text("short\n")
+        os.chmod(short, 0o600)
+        proc = subprocess.run([sys.executable, str(RECEIVER), "--bind", "127.0.0.1", "--port", "0",
+                               "--dest", str(self.tmp / "cfg2"), "--token-file", str(short)],
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("at least", proc.stderr)
+        # wildcard bind refused before any listener starts
+        proc = subprocess.run([sys.executable, str(RECEIVER), "--bind", "0.0.0.0", "--port", "0",
+                               "--dest", str(self.tmp / "cfg3"), "--token-file", str(self.token_file)],
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("wildcard", proc.stderr)
+
+    def test_deadline_stops_receiver(self):
+        self.dest = self.tmp / "deadline"
+        self.start("--max-seconds", "1")
+        lines = []
+        while True:
+            line = self._readline()
+            if not line:
+                break
+            lines.append(line)
+            if line.startswith("RECEIVER_STOPPED"):
+                break
+        self.assertTrue(lines and lines[-1].startswith("RECEIVER_STOPPED"), lines)
+        self.assertEqual(self.proc.wait(timeout=10), 0)
+        self.assertIn("deadline reached", self.proc.stderr.read())
 
 
 def write_candidate(root: Path, version="2.1.0", channel="canary", roles=DEFAULT_ROLES):

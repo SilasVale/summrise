@@ -22,7 +22,8 @@ The kit lives at `C:\SummriseRollback\2.0.50-<TS>\` (outside `C:\SummriseConsole
 
 - `console\` — the **live** console binary (`bf55e3a4…`, not the mirror asset), `run-console.cmd`,
   `operator.token`, the **present state files at the root** (real 9VH layout: `run-console.cmd --data
-  C:\SummriseConsole`; there is no `data\` dir), `.bak-*`; **never** a seed (`grant.seed`/`*.seed`),
+  %DIR%` where `set DIR=C:\SummriseConsole`; there is no `data\` dir), `.bak-*`; **never** a seed
+  (`grant.seed`/`*.seed`),
 - `snapshot\data\` — **state-only** snapshot of the `--data` root: all present allowlist state files
   (`workspace.json`, `tokens.json`, `devices.json`, `codes.json`, and `join-codes.json`/
   `connections.json`/`peer-revocations.json` when present) plus `sessions.json`, `operator.token`,
@@ -30,11 +31,23 @@ The kit lives at `C:\SummriseRollback\2.0.50-<TS>\` (outside `C:\SummriseConsole
   `join-codes.json`/`peer-revocations.json` is normal on 9VH (5/7 state files present; absent means
   empty/0). Treat as secret (token hashes/device keys),
 - `audit\audit-export.jsonl` — console audit export (non-empty; needed for B9/F3),
+- `audit\audit-export.meta.json` — export route, `[from,to)` epoch-ms bounds, bytes, sha256, lines,
+  response headers (`x-audit-range`/`x-audit-since`/`x-audit-bounded`) and ACL facts; no secrets,
 - `console.sha256` — `<sha256>  console/<path>` over `console\`; `snapshot.sha256` —
   `<sha256>  snapshot/data/<path>` over `snapshot\data\`; `backup.json` — receipt (mode, data_dir,
-  hashes of both manifests, parsed flags, excluded seed **names**, state files present/absent;
-  no secrets),
+  hashes of both manifests, parsed flags, excluded seed **names**, state files present/absent, audit
+  route/bounds/sha/lines, ACL command/verification; no secrets),
 - optional `console-console.log` outside `console\` (not in the manifest).
+
+**ACL:** the script hardens each kit dir to owner-only (`icacls.exe "<kit>" /inheritance:r /grant:r
+"SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F"`), verifies every kit path recursively, and
+records the command + `icacls` output + checked-path count in `backup.json` (`acl_secured=true`).
+`-VerifyOnly` re-checks the live ACL. **Operator, before the window:** tighten the parent
+`C:\SummriseRollback` (survey 2026-12-16: inherited Users read + Authenticated Users modify):
+`icacls C:\SummriseRollback /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F"`
+(keep the account that runs the backup; MCP tests ran as SYSTEM), then verify. Also stage the new
+`backup-console-host.ps1`, `restore-console-host.ps1` and `console-retire.ps1` together (restore/retire
+invoke `backup-console-host.ps1 -VerifyOnly` beside them) — restore is fixed for `%DIR%`.
 
 `-StateOnly` writes only `snapshot\data\`, `snapshot.sha256`, `audit\` and `backup.json`
 (`mode=state-only`): the migration snapshot without the 2.67 GB console tree. It is **not** a
@@ -42,20 +55,37 @@ restorable kit — `restore-console-host.ps1` refuses it; use a full kit (defaul
 
 `verify-rollback-kit.py --kit DIR --expected-console-sha HEX --require-audit` checks mode/layout,
 exe hash (or the receipt-recorded live sha for a state-only kit), console + snapshot manifests,
-cmd flags, seed-free scan (including the seed basename named by `run-console.cmd`), operator-token
+cmd flags **expanded from the real `set DIR`/`%DIR%` lines**, seed-free scan (including the seed basename named by `run-console.cmd`), operator-token
 presence/size only, state-only snapshot allowlist + JSON decode + legacy workspace defaults (absent
-`grant_epoch` = 1), audit export and receipt. The PowerShell scripts never print token/seed contents.
+`grant_epoch` = 1), audit export + route/bounds/meta, receipt ACL fields and receipt consistency.
+The PowerShell scripts never print token/seed contents. (The Python verifier runs on vm2 and cannot
+read Windows ACLs: it checks the receipt's `acl_secured` + allowed SIDs; native `-VerifyOnly` checks
+the live ACL on 9VH.)
 
 ### 2.1 Export audit (console RUNNING), then stop, then copy the quiesced tree
 
 Audit export is non-disruptive and runs while the console is live. The state snapshot is **not**:
 `tokens.json` drifts (`last_used_ms`) while the console runs, so stop the console and confirm
 quiescence (no `summrise-console` process, no `:7736` listener) before the full backup / `-StateOnly`
-snapshot; both refuse while it is live.
+snapshot; both refuse while it is live. The default export route is bounded:
+`GET /audit/export?from=0&to=4102444800000` (`[from,to)` epoch ms; the console rejects bare
+`/audit/export` with HTTP 400 `invalid_range`). Rehearsal 2026-12-15: 27,518 rows / 9,370,928 B
+(sha256 `295C255C…`), `x-audit-range: from=0; to=4102444800000`, `x-audit-since: 1794349750039`, not
+bounded. If the range hits the 50,000-line `DAY_SCAN_LIMIT`, the console answers HTTP 413
+`range_too_large`: export consecutive narrower ranges (`-AuditFromMs`/`-AuditToMs`, e.g. `0..mid`,
+`mid..4102444800000`) and concatenate chronologically; record each range.
 
 ```powershell
 $K = "C:\SummriseRollback\2.0.50-$(Get-Date -Format yyyyMMddTHHmmZ)"
+# 0. read-only preflight (no files written, no request sent): default DryRun must PASS on the real
+#    run-console.cmd (%DIR% is expanded from `set DIR=C:\SummriseConsole`); -DataDir is optional
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy\backup-console-host.ps1 -DryRun -KitDir $K
+#    expect: `run-console.cmd: data=C:\SummriseConsole ... seed=--grant-key-file -> grant.seed`;
+#    `data root=C:\SummriseConsole`; state plan 10 files; audit route
+#    `GET http://127.0.0.1:7736/audit/export?from=0&to=4102444800000`; ACL plan (with a WARN if the
+#    parent C:\SummriseRollback is still loose); console-quiesced=NO: summrise-console process running
 # 1. audit export while the console is still running (operator token stays in memory; never printed)
+#    default route: /audit/export?from=0&to=4102444800000; writes audit\audit-export.jsonl + meta
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy\backup-console-host.ps1 -KitDir $K -ExportAuditOnly
 # 2. stop the console and confirm quiescence (record UTC time); a state snapshot MUST be quiesced
 schtasks /end /tn SummriseConsole
@@ -63,14 +93,18 @@ Start-Sleep -Seconds 3
 Get-Process summrise-console -ErrorAction SilentlyContinue
 Get-NetTCPConnection -State Listen -LocalPort 7736 -ErrorAction SilentlyContinue   # must be empty
 # 3. full backup (refuses while the console is running; copies the console tree + state-only snapshot;
-#    uses the pre-exported audit; verifies the kit). For a migration snapshot only, add -StateOnly.
+#    hardens the kit dir ACL; uses the pre-exported audit + meta; verifies the kit). For a migration
+#    snapshot only, add -StateOnly.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy\backup-console-host.ps1 -KitDir $K
 ```
 
 Options: `-DryRun` prints the plan without writing/network; `-VerifyOnly` re-verifies an existing
 full or state-only kit; `-StateOnly` writes a state-only snapshot kit (no `console\`; cannot combine
 with `-ExportAuditOnly`); `-DataDir <path>` overrides the data root parsed from `run-console.cmd
---data` (must equal or be under `-ConsoleDir`; default on 9VH is `C:\SummriseConsole` itself);
+--data` (must equal or be under `-ConsoleDir`; default on 9VH is `C:\SummriseConsole` itself; with
+the `%DIR%` expansion it is only needed for a deliberate override);
+`-AuditFromMs` / `-AuditToMs` set the export bounds (default `0..4102444800000`), `-AuditExportRoute`
+overrides the route but must carry `from=` and `to=` (bare route is refused early);
 `-AuditExportFile <pre-exported file>` copies an audit export made another way;
 `-SkipAuditExport` records the gap (would fail `--require-audit` and is **not** acceptable for the
 drill/acceptance). Do not put the kit or snapshot inside `C:\SummriseConsole`. Seed files found in the
@@ -78,14 +112,64 @@ console tree (`grant.seed`, `grant.key`, `*.seed`, …) are excluded and recorde
 holder keeps the seed (`C:\SummriseConsole\grant.seed` on 9VH) or its sealed backup.
 
 Copy `snapshot\data` to `vm2` `/var/lib/summrise-hub/import/console-2.0.50-<TS>/` (`summrise` owner,
-`0700`; treat as secret) and run the migration per `control-store-migration.md`. Copy `audit\audit-export.jsonl`
-to evidence (B9) and keep the kit on 9VH until the rollback window closes.
+`0700`; treat as secret) — see §2.2 for the no-SSH/no-Python transfer — and run the migration per
+`control-store-migration.md`. Copy `audit\audit-export.jsonl` to evidence (B9) and keep the kit on 9VH
+until the rollback window closes.
+
+### 2.2 Snapshot transfer 9VH → vm2 (no SSH, no Python on 9VH)
+
+9VH has no SSH server (`100.74.250.98:22` refused from vm2) and no Python, and `C:\SummriseRollback`
+is not shared. Push the kit's `snapshot.sha256`, `backup.json` and `snapshot\data\*` with PowerShell
+`Invoke-WebRequest -Method Put` into the one-shot, tailnet-only `scripts/deploy/snapshot-receiver.py`
+on vm2. The receiver refuses wildcards, requires `X-Upload-Token` from a 0600 token file, accepts
+only the snapshot allowlist (state files + sessions/operator.token/console-token/audit.db* +
+snapshot.sha256/backup.json), writes atomically 0600 with 128 MiB/file and 256 MiB total caps, and
+stops on `POST /done`; token/session values are never printed. `snapshot\data` is secret; keep the
+destination 0700.
+
+```bash
+# vm2 (zss): fresh 0700 staging dir (zss-writable; NOT the live path) + 0600 ephemeral token
+TS=$(date -u +%Y%m%dT%H%MZ); T=/mnt/build/m6-prep/transfer-$TS; install -d -m 0700 /mnt/build/m6-prep
+install -d -m 0700 "$T"; (umask 077; openssl rand -hex 16 > "$T.token"); chmod 600 "$T.token"
+python3 scripts/deploy/snapshot-receiver.py --dest "$T" --token-file "$T.token" --max-seconds 900 &
+RPID=$!; sleep 1; ss -ltn | grep 39444   # must be 100.85.163.159:39444 only, never 0.0.0.0
+```
+
+```powershell
+# 9VH (PowerShell 5.1): PUT the exact allowlist, then POST /done; token read into a variable only
+$K = "C:\SummriseRollback\2.0.50-<TS>"; $tok = '<ephemeral token>'; $base = 'http://100.85.163.159:39444'
+$h = @{ 'X-Upload-Token' = $tok }
+$files = @('snapshot.sha256', 'backup.json') + @(Get-ChildItem "$K\snapshot\data" -File | ForEach-Object { 'snapshot/data/' + $_.Name })
+foreach ($rel in $files) { Invoke-WebRequest -UseBasicParsing -Method Put -Uri "$base/$rel" -Headers $h -InFile (Join-Path $K ($rel -replace '/', '\')) -TimeoutSec 120 | Out-Null }
+Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$base/done" -Headers $h -TimeoutSec 30 | Out-Null
+```
+
+```bash
+# vm2: receiver stops itself; verify the manifest in staging
+wait $RPID || true; ss -ltn | grep 39444 || echo UPLOAD_RECEIVER_STOPPED
+(cd "$T" && sha256sum -c snapshot.sha256)   # all snapshot/data files OK
+# operator/root: copy staging snapshot into the import dir (0700, summrise; files 0600)
+install -d -m 0700 -o summrise -g summrise /var/lib/summrise-hub/import/console-2.0.50-$TS
+cp -a "$T/snapshot/data/." /var/lib/summrise-hub/import/console-2.0.50-$TS/
+chown -R summrise:summrise /var/lib/summrise-hub/import/console-2.0.50-$TS; chmod 0600 /var/lib/summrise-hub/import/console-2.0.50-$TS/*
+# remove the staging copy/token after the verified copy (or keep 0700 until closeout)
+python3 scripts/deploy/migrate-control-state.py inventory --source /var/lib/summrise-hub/import/console-2.0.50-$TS --report "$T/inventory-2.0.50-$TS.json"
+```
+
+`backup.json` is transferred for the record/receipt; the migration source is the copied
+`/var/lib/summrise-hub/import/console-2.0.50-$TS` (the state-only snapshot). Verify hashes against
+`snapshot\data` on 9VH (the kit stays there), and remove or lock down the staging copy + token after
+the transfer. If the transfer is interrupted, re-run the receiver on a new port/dir and re-push
+(atomic writes; no partial file is visible under the final name). The 9VH-side kit check remains
+native `backup-console-host.ps1 -VerifyOnly -KitDir $K`.
 
 Verification (F3): 9VH has **no Python** (survey), so either use the native
 `backup-console-host.ps1 -VerifyOnly -KitDir $K` on 9VH or copy the kit to a restricted 0600 area on
 `vm2` and run `verify-rollback-kit.py --kit <copy> --expected-console-sha bf55e3a4… --require-audit
 --out verify-kit.json` there (remove the copy afterwards). `--require-audit` is the acceptance gate;
-without it an absent audit export is a warning. Do this before relying on the kit.
+without it an absent audit export is a warning. `-VerifyOnly` on 9VH also re-checks the live kit ACL
+and the audit meta/route; the vm2 verifier checks the receipt's ACL facts and the meta. Do this
+before relying on the kit.
 
 ## 3. D0 — backup-restore drill (Phase 1, before cutover)
 
@@ -94,6 +178,9 @@ seed and stop the task again. The existing tree is archived, not deleted:
 
 ```powershell
 $K = "C:\SummriseRollback\2.0.50-<TS>"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy\restore-console-host.ps1 -KitDir $K -SeedSource <holder-seed-copy> -DryRun
+# ^ prints `DRY-RUN run-console.cmd: data=C:\SummriseConsole seed=--grant-key-file->C:\SummriseConsole\grant.seed`
+#   (expanded, no literal %DIR%) and the archive target; then the read-only pre-checks:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy\restore-console-host.ps1 -KitDir $K -SeedSource <holder-seed-copy> -VerifyOnly
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy\restore-console-host.ps1 -KitDir $K -SeedSource <holder-seed-copy> -Force -Start
 # verify: /health 2.0.50, page meta 2.0.50, existing token call 200 -> record
@@ -105,7 +192,18 @@ schtasks /end /tn SummriseConsole
 refuses a seed source inside the kit, verifies the kit via `backup-console-host.ps1 -VerifyOnly`,
 archives a non-empty target as `C:\SummriseConsole.pre-restore-<TS>`, copies the kit, injects the seed
 to the path named by `run-console.cmd`, and restricts the seed ACL (warning if `icacls` cannot be
-confirmed). It never touches the Electron/device install. Record stop→restore→start timings.
+confirmed). It expands `%VAR%` from the kit's own `run-console.cmd` `set` lines, so the real
+`set DIR=C:\SummriseConsole` + `--data %DIR%` + `%DIR%\grant.seed` resolves to
+`C:\SummriseConsole\grant.seed` and `--data` equal to `-ConsoleDir` is accepted; an unknown `%VAR%`
+fails clearly instead of writing to a literal `%VAR%` path. It never touches the Electron/device
+install. Record stop→restore→start timings.
+
+Before D0: stage the **round-4** `backup-console-host.ps1` + `restore-console-host.ps1` beside each
+other, and run `restore-console-host.ps1 -KitDir $K -SeedSource <holder-seed-copy> -VerifyOnly` against
+the full kit (reads the kit cmd, expands `%DIR%`, checks seed/data paths and the live ACL; writes
+nothing). `-VerifyOnly` on a state-only kit is refused (not restorable). The full kit must be built by
+the same round (it contains `audit\audit-export.meta.json`, `snapshot.sha256`, `console.sha256`, and
+`acl_secured=true`); a legacy round-3 kit fails verification with a re-run instruction.
 
 ## 3.1 Hub binary and unit rollback (`deploy-hub.sh`, vm2)
 

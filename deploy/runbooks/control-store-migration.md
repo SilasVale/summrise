@@ -3,7 +3,8 @@
 Copy-based, **one-way**, **no live dual-run**. Source is the 9VH console **state-only** snapshot
 (`snapshot\data` from `backup-console-host.ps1`, full or `-StateOnly`) taken while the console is
 stopped and quiesced (taskbook §4, §5.2, Phase E; `tokens.json` drifts while it runs). The real 9VH
-data root is `C:\SummriseConsole` itself (`run-console.cmd --data C:\SummriseConsole`), **not**
+data root is `C:\SummriseConsole` itself (`run-console.cmd` sets `DIR=C:\SummriseConsole` and passes
+`--data %DIR%`, expanded by the PS tools), **not**
 `C:\SummriseConsole\data`; state files sit beside the exe. Destination is `vm2` `/var/lib/summrise-hub/control/`
 (owner `summrise`, dir `0700`, files `0600`). `workspace.hub` is **not** set by the copy: production
 binds the hub in a separate `summrise-device --designate-hub` run while `summrise-hub.service` is
@@ -52,8 +53,13 @@ than inventing data; migration keeps `hub` unset until designate.
 ## 0. Preconditions
 
 - `summrise-console` on 9VH is stopped and quiesced (no process, no `:7736` listener); the snapshot
-  `snapshot\data` was copied to `vm2` `/var/lib/summrise-hub/import/console-2.0.50-<TS>/`, owner
-  `summrise`, mode `0700` (snapshot is secret: token hashes/device keys).
+  `snapshot\data` was transferred to `vm2` `/var/lib/summrise-hub/import/console-2.0.50-<TS>/` (9VH has
+  no SSH/Python: tailnet upload receiver `scripts/deploy/snapshot-receiver.py`, `rollback.md` §2.2;
+  `sha256sum -c snapshot.sha256` on vm2), owner `summrise`, mode `0700` (snapshot is secret: token
+  hashes/device keys). `backup-console-host.ps1` wrote `audit\audit-export.meta.json` for the audit
+  export route/bounds; that file is evidence, not migration input. The real `run-console.cmd` `set
+  DIR=C:\SummriseConsole` + `--data %DIR%` is expanded by the backup/restore scripts; the migration
+  source is the state-only snapshot directory, not the console root.
 - Phase C done: `install-hub.sh` installed the hub binary + unit + `/var/lib/summrise-hub/role.json`
   and created `control/`, `secrets/`, `mesh/`, `import/`, `evidence/`; custody files for epoch `N`
   exist (0600) and `min_epoch` matches; `summrise-hub.service` is **not running** and `control/` is

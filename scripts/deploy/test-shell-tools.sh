@@ -1060,16 +1060,51 @@ test_windows_scripts() {
   fi
   if ! grep -Eq 'ReadAllText\(\$tokenPath\)' "$backup"; then fail "backup should read operator.token in memory via \$tokenPath for the audit auth"; fi
   if grep -Eq 'Get-Content.*(\$tokenPath|operator\.token)' "$backup"; then fail "backup should not read operator.token through pipeline output"; fi
+  # round 4: cmd set-var expansion, bounded audit route/meta, owner-only kit ACL
+  for pat in 'Expand-CmdText' '@?set\s+' '%([A-Za-z_]' 'AuditFromMs' 'AuditToMs' 'AuditExportRoute' \
+             'audit-export.meta.json' 'invalid_range' 'range_too_large' 'icacls.exe' '/inheritance:r' \
+             '/grant:r' 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' 'acl_secured' 'Get-Acl' \
+             'Get-KitAclState' 'Set-KitAcl' 'Write-DryRunAclPlan' 'x-audit-range' 'x-audit-since'; do
+    contains "$backup" "$pat"
+  done
+  contains "$backup" "AuditExportRoute = '/audit/export?from=0&to=4102444800000'"
+  if grep -Eq "AuditExportRoute = '/audit/export'[^?]" "$backup"; then
+    fail "backup default audit route must include from/to bounds (bare /audit/export returns HTTP 400 invalid_range)"
+  fi
 
   # restore: verifies via backup -VerifyOnly, injects holder seed from outside the kit, archives target, no seed content read
   for pat in '-KitDir' '-SeedSource' '-DryRun' '-VerifyOnly' '-Start' '-Force' 'backup-console-host.ps1' '-VerifyOnly -KitDir' \
              'seed source must not be inside the kit' 'icacls.exe' 'schtasks.exe /run /tn SummriseConsole' \
              'pre-restore-' 'restored console exe sha' 'C:\ProgramData\Summrise' 'SummriseLaunch' \
-             'state-only snapshot kit is not restorable' 'the console dir itself, as on 9VH'; do
+             'state-only snapshot kit is not restorable' 'the console dir itself, as on 9VH' \
+             'Expand-CmdText' '@?set\s+' '%([A-Za-z_]' 'unexpanded %VAR%'; do
     contains "$restore" "$pat"
   done
   if grep -Eqi 'Get-Content.*(\$SeedSource|\$seedSrcFull|\$seedFile)' "$restore"; then fail "restore reads the seed file contents (must copy it only)"; fi
   if grep -Eqi 'Write-(Host|Output|Verbose|Debug|Information).*\$(seedContent|seedText|seedData)' "$restore"; then fail "restore prints seed content"; fi
+
+  # backup and restore must share an identical %VAR% expansion function (real run-console.cmd sets
+  # DIR=C:\SummriseConsole and passes --data %DIR%); they are standalone scripts (no shared dot-source).
+  extract_fn() { awk -v fn="$2" 'index($0, "function " fn "(") == 1 {on=1} on {print} on && $0 == "}" {exit}' "$1"; }
+  if ! diff -u <(extract_fn "$backup" Expand-CmdText) <(extract_fn "$restore" Expand-CmdText) >/dev/null; then
+    fail "backup and restore Expand-CmdText functions differ; keep the %VAR% parser identical in both scripts"
+  fi
+  ok "PowerShell backup/restore Expand-CmdText parsers are identical"
+  local realcmd="$DEPLOY/tests/fixtures/run-console-real.cmd"
+  for pat in 'set DIR=C:\SummriseConsole' 'set EXE=%DIR%\summrise-console.exe' '--data %DIR%' \
+             '--grant-key-file %DIR%\grant.seed' '--operator-token-file %DIR%\operator.token'; do
+    contains "$realcmd" "$pat"
+  done
+  ok "run-console-real.cmd fixture carries the real set DIR / %DIR% shape"
+
+  # tailnet-only snapshot receiver (9VH has no SSH/Python): executable, token header, allowlist, caps
+  local recv="$ps/snapshot-receiver.py"
+  [[ -x "$recv" ]] || fail "snapshot-receiver.py missing or not executable: $recv"
+  for pat in 'X-Upload-Token' 'compare_digest' 'refusing wildcard' 'owner-only' 'max-file-bytes' \
+             'max-total-bytes' 'audit.db' 'snapshot.sha256' 'backup.json' 'POST' 'done'; do
+    contains "$recv" "$pat"
+  done
+  ok "snapshot-receiver.py present (tailnet-only upload receiver; behavioural tests in test-python-tools.py)"
 
   # retire: origin hub gate, kit verify, explicit confirmation, task delete, archive outside the live path, preserve device/Electron
   for pat in '-ConfirmRetire' '-DryRun' '-VerifyOnly' '-ArchiveDir' 'ExpectedVersion' "role -ne 'hub'" "scope -ne 'hub'" \

@@ -99,7 +99,7 @@ connection to 7736/7737 refused; A8 unauth `POST /mcp/<id>` 401/403; A9 cert exp
 | A6 | `exposure-audit` | second-tailnet-host probe refused (`exposure.txt`); no staging unit on vm2 |
 | A7 | `exposure-audit` | second-host direct probe; operator browser sign-in through entry assertion exchange (not header login) recorded in `origin-auth.txt` |
 | A8 | `exposure-audit` (`A8-unauth-mcp`), `hub-acceptance` (`A10-mcp-unauth`) | no operator page without sign-in; record actual 401 body |
-| A9 | `exposure-audit` (`A9-cert`) | `cert.txt`: expiry + renewal mechanism/timer/owner (survey; do not assume auto-renewal) |
+| A9 | `exposure-audit` (`A9-cert`) | `cert.txt`: expiry + renewal mechanism/timer/owner; **survey 2026-12-16: scheduler ABSENT — operator must install root cron/timer renewal + nginx reload before cutover/2027-01-02** (cert expires 2027-02-02); do not assume auto-renewal |
 | A10 | `hub-acceptance` (`A10-*`) | real `POST /auth` exchange with the operator sign-in credential (browser/operator script; typed JSON or cookie exchange recorded, no token in evidence); `/next` actual status (C5c pending B-10); console session store absent |
 | A11 | `hub-acceptance` (`A11-journal`, `A11-unit-scan`, `A11-data-separate`; release flags + `--release-sha` matched to expected) | redacted `systemctl cat`/`show -p ExecStart` showing `--release-version 2.1.0 --release-sha <hub sha> --release-channel canary` and no `__RELEASE_*__`; `/var/lib/summrise-hub` not inside mirror; `ps` no console; counts only in `journal-scan.txt` |
 
@@ -115,7 +115,7 @@ connection to 7736/7737 refused; A8 unauth `POST /mcp/<id>` 401/403; A9 cert exp
 | B6 | `hub-acceptance` (`B6-no-root-seed`, `A11-unit-scan`, `A11-journal`) | `custody.txt`: scans on hub/9VH for seed names/content (no printing), holder custody, subkey-only start, missing/bad cert refuses start on a throwaway data dir (C5b-M4/M5 runbook) |
 | B7 | — (C5b-M4/M5 runbook) | `epoch-rotation.txt`: install N+1, bump, restart/reload, mint N+1, call; old N refused at entry/target/panel/local; N+1 works; floor persists; T0 + age-out plan. Do not invent a flag here (B-9) |
 | B8 | `hub-acceptance` (`B8-no-sessions`) | browser fresh sign-in; old console cookie does not authenticate (`sessions.txt`) |
-| B9 | — (M6/M2 fixture + audit export) | `audit-continuity.md`: hub fan-out joined view row-for-row vs central store; export manifest + DB copy hashes; central store not yet deleted; archived `audit-export.jsonl` bytes non-empty |
+| B9 | — (M6/M2 fixture + audit export) | `audit-continuity.md`: hub fan-out joined view row-for-row vs central store; export manifest + DB copy hashes; central store not yet deleted; archived `audit-export.jsonl` bytes non-empty. 9VH audit export: bounded `GET /audit/export?from=0&to=4102444800000` (bare route = 400 `invalid_range`; 413 `range_too_large` → split ranges and concatenate); receipt/meta record route, `[from,to)`, bytes, sha256, lines, `x-audit-range`/`x-audit-since`; rehearsal was 9,370,928 B / 27,518 lines (sha256 `295C255C…`), re-export at window |
 | B10 | `controls` (`revocations` count/epoch in inventory/compare) | `revocations.txt`: read control store revocations + a revoked peer/credential refusal; no revocation lost |
 
 ## 3. C — Mesh infrastructure
@@ -155,7 +155,7 @@ Phase K retirement tool for D5; `backup-console-host.ps1`/`restore-console-host.
 |---|---|---|
 | F1 | `rollback-drill-A.md` | `rollback.md` §4: nginx `--to console`, `restore-console-host.ps1 -Force -Start`, verify 2.0.50, re-cutover `--to hub`, verify 2.1.0; timings/commands/outputs |
 | F2 | `rollback-drill-B.md` | `rollback.md` §5: 9VH 2.1.0 → 2.0.50 Setup → coherent 2.0.50 → 2.1.0 Setup → re-verified |
-| F3 | `backup-restore.md`, `verify-kit.json` | D0 restore; `backup-console-host.ps1` (export audit → stop → backup), `verify-rollback-kit.py --require-audit` (or `-VerifyOnly` if no Python on 9VH); kit location/owner/retention and seed-holder procedure |
+| F3 | `backup-restore.md`, `verify-kit.json` | D0 restore; round-4 `backup-console-host.ps1` (export bounded audit → stop/quiesce → full backup; kit ACL hardened/verified/recorded) and `restore-console-host.ps1` (expands real `set DIR`/`%DIR%` cmd; refuses state-only kits); `verify-rollback-kit.py --require-audit` on vm2 (or native `-VerifyOnly` on 9VH, which also checks live ACL); snapshot transfer via `snapshot-receiver.py`; kit location/owner/retention and seed-holder procedure |
 | F4 | taskbook §8 / `RELEASE.md` corrections | fold any drill findings (paths, tasks, residue, timings) back into the runbook/record |
 
 ## 7. Fixture/self-tests (not acceptance evidence)
