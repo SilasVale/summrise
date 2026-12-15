@@ -99,14 +99,14 @@ test("windows_missing_helper_never_competes_with_a_legacy_owner", async t => {
   nonWindows.send("quit");
 });
 
-test("losing_lock_allocates_no_helper_and_initial_start_stays_hidden", async t => {
+test("losing_lock_allocates_no_helper_and_initial_start_shows_the_window", async t => {
   const f = await start(t, { loseLock: true });
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
   assert.equal(f.events.some(e => e.kind === "helper"), false);
   const winner = await start(t);
   winner.send("ready"); await winner.until(es => es.some(e => e.kind === "tray"));
   winner.send("paint"); await delay(60);
-  assert.equal(winner.events.some(e => e.kind === "show"), false);
+  assert.equal(winner.events.some(e => e.kind === "show"), true, "route-A decision: the window shows at launch (SUMMRISE_START_VISIBLE=0 opts back to tray-first)");
   winner.send("quit"); await winner.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 

@@ -10,8 +10,15 @@ instance, CDP/browser-session host — the app the operator asked for instead of
   `%ProgramData%\SummriseHelper\device.port` (the user-readable copy the device writes), then
   `<data>\device.port`, then falls back to the legacy `SUMMRISE_AGENT_PORT` / `config.yaml` /
   18080 path. The app's liveness probe asks the device's `/api/health`.
-- **It loads `/panel`.** The legacy agent served the panel at `/desktop/`; the device serves its own
-  page at `/panel`. The window opens that page today.
+- **It loads the device-local page at `/`.** The legacy agent served the panel at `/desktop/`; the
+  device served its own documents at `/activity` and `/panel` until 2026-12-14, when the local
+  React page root-flipped to `/` (with `/app` and the `/console-app` alias). The window opens `/`
+  today and shows at launch (`SUMMRISE_START_VISIBLE=0` restores tray-first start).
+- **The tray carries the Rust shell's diagnostics trio, degraded.** "Open console" resolves the
+  configured console (`SUMMRISE_CONSOLE_URL` / `<data>/console.json` / product default), probes it,
+  and opens it in the system browser — or focuses the local page when nothing answers. "Copy shell
+  diagnostics", "About Summrise" and "Open shell log folder" mirror the Rust tray's rows; this host
+  writes no `shell.log` (the folder is where the fallback Rust shell's log lives).
 
 ## What is not done yet
 
@@ -19,7 +26,7 @@ The **legacy panel UI** (`panel-react`) is not wired up. Its pages call the lega
 `/api/sessions`, `/api/settings`, `/api/workspace/*`, `/api/tools/*` and so on, which the 2.0.0
 device does not serve; shipping it means building the SPA and adding a compatibility layer (or
 mapping each page onto the device's capabilities). Until then the window shows the device's own
-panel, and the tray/health facts come from the device.
+local page at `/`, and the tray/health facts come from the device.
 
 ## Commands
 

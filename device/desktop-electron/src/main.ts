@@ -1,13 +1,15 @@
-// Summrise Desktop — the thin Electron host (B2).
+// Summrise Desktop — the thin Electron host (B2), restored route-A (2026-12-15).
 //
 // RUST OWNS THE DEVICE; THIS FILE OWNS WINDOWS, BOUNDS, THE TRAY AND RETRIES. The device pages,
-// data, grouping, counts, tokens and the `/activity`/`/panel` contracts are the Rust shell's. This
-// file is view/host glue only, and it holds no page server, no SPA, no shim and no page translation.
+// data, grouping, counts and tokens are the device's. This file is view/host glue only, and it
+// holds no page server, no SPA, no shim and no page translation.
 //
 // TWO WINDOWS, ONE PRIVILEGED FRAME:
-//   * the MAIN window loads a Rust device page (`/activity` by default, `/panel` from the tray "Open
-//     panel" row) or the static `offline.html` when the device does not answer. It has NO preload, so
-//     a device page — or anything a device page navigates to — cannot reach IPC at all.
+//   * the MAIN window loads the device-local React page at `/` (the `/activity` and `/panel`
+//     documents retired 2026-12-14; the tray's "Open local page" row re-opens `/`) or the static
+//     `offline.html` when the device does not answer. It has NO preload, so a device page — or
+//     anything a device page navigates to — cannot reach IPC at all. The remote console does NOT
+//     load here (degraded probe door: system browser — see `shell-diagnostics.js`).
 //   * the HOST window (`hostWin`) is hidden at boot and loads `src/host.html`. It is the ONLY frame
 //     with `preload.js`, and it hosts the two native `WebContentsView`s: the browser an AI also
 //     drives over CDP :9333, and the harness on this machine's loopback. The tray's "Browser" and
@@ -26,7 +28,7 @@
 // url-policy predicate, THIS file evaluates the predicate and passes its answer in — the two crates
 // must not depend on each other, because each glue compiles its own `.wasm` and the port state would
 // exist twice.
-import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, Notification, session, dialog, shell } from "electron";
+import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, Notification, session, dialog, shell, clipboard } from "electron";
 import * as path from "path";
 import * as fs from "fs";
 import * as http from "http";
@@ -110,12 +112,14 @@ function authHeaders(): Record<string, string> {
 // config.yaml server.port, else the canonical 18080. Resolved once at boot before any probe/window;
 // the Rust URL policy's predicates follow via setAgentPort.
 import { readDevicePort } from "./device-port";
-// TRAY-FIRST: a local app that is already running should not put a window on someone's desktop at
-// login. It starts in the notification area; clicking the icon (or a second launch) opens the device.
-const START_VISIBLE = process.argv.includes("--show") || process.env.SUMMRISE_START_VISIBLE === "1";
+// START-VISIBLE BY DEFAULT (operator route-A decision, 2026-12-15): the window shows at launch.
+// `SUMMRISE_START_VISIBLE=0` restores the old tray-first start; `--show` is still accepted and is
+// now an affirmation, not the trigger. Closing the window still hides to the tray (see below).
+const START_VISIBLE = process.env.SUMMRISE_START_VISIBLE !== "0";
 /** `--browser`/`--harness` open the thin host window on that tab (the tray is hidden by Windows 11 by
- *  default and the deploy needs to photograph the panes). A SECOND instance routes them too. `--panel`
- *  is gone: the default page is `/activity`, and the tray's "Open panel" is the door to `/panel`. */
+ *  default and the deploy needs to photograph the panes). A SECOND instance routes them too. The
+ *  default page is the device-local page at `/`; the tray's "Open local page" row is its door, and
+ *  its "Open console" row is the degraded remote-console probe (system browser, local fallback). */
 type DesktopPhase = "waiting" | "running" | "closing" | "quit-ready";
 type StartupIntent = "main" | "browser" | "harness" | "fallback";
 let phase: DesktopPhase = "waiting";
@@ -137,6 +141,14 @@ function requestIntent(intent: StartupIntent): void {
   else dispatchIntent(intent);
 }
 import { isDevicePage } from "./device-page";
+// THE DIAGNOSTICS TRIO + CONSOLE PROBE ARE THEIR OWN MODULE (hand-written JS, like device-page):
+// configured-console resolution/probe and the diagnostics/About texts, mirroring the Rust shell's
+// `console.rs`/`app/clipboard.rs`/`app/about.rs` cases. This file owns only WHEN they run (tray
+// rows) and what opening/copying does (system browser / clipboard / dialog).
+import {
+  resolveConfiguredConsole, consoleLabel, probeTcp, chooseConsoleTarget,
+  shellLogFolder, diagnosticsText, aboutText,
+} from "./shell-diagnostics";
 // THE FALLBACK TRIGGER IS ITS OWN MODULE: the path derivation and the detached `--panel` spawn are
 // testable without Electron, and this file owns only WHEN to call them (a tray row or `--fallback`).
 import { launchFallbackShell } from "./fallback-shell";
@@ -205,20 +217,21 @@ let hostTab: "browser" | "harness" = "browser";
 /** `ready-to-show` fires once per window; a second open must SHOW, not wait for an event that will
  *  never fire again. */
 let hostReady = false;
-/** The main window's requested device page. The tray's transcript/panel rows set it; the offline
- *  page carries it in its query and the eventual load uses it. */
-type DevicePage = "activity" | "panel";
-let desiredPage: DevicePage = "activity";
+/** The main window's requested device page. The device serves ONE local page now (at `/`), so
+ *  this is a single-value type kept for the load loop's shape: the tray's local-page row sets it,
+ *  the offline page carries it in its query, and the eventual load uses it. */
+type DevicePage = "local";
+let desiredPage: DevicePage = "local";
 const hostPageFile = path.join(__dirname, "host.html");
 const offlinePageFile = path.join(__dirname, "offline.html");
 const offlinePageName = path.basename(offlinePageFile);
 
-/** The device's operations transcript or panel on the agent's actual origin. */
+/** The device-local React page on the agent's actual origin (`/` — root-flipped 2026-12-14). */
 function devicePageUrl(): string {
-  return new URL(`/${desiredPage}`, agentBase()).toString();
+  return new URL("/", agentBase()).toString();
 }
-/** The device's own pages (`/activity`, `/panel`) on the agent's origin — that is, pages this window
- *  may keep. */
+/** The device's own pages (`/`, `/app`, the `/console-app` alias — see `device-page.js`) on the
+ *  agent's origin — that is, pages this window may keep. */
 function onDevicePage(url: string): boolean {
   return isBaseOrigin(url) && isDevicePage(url, agentBase());
 }
@@ -331,6 +344,22 @@ function focusMain(): void {
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+}
+
+/** Open the shell log folder: `%LOCALAPPDATA%\Summrise`, where the FALLBACK Rust shell writes
+ *  `shell.log` (this host writes no log file — the folder is the entry, and it stays truthful
+ *  while `summrise-shell.exe` ships as the `--panel` fallback). A failure is a visible dialog,
+ *  the same door the fallback row uses; the Rust shell's silent no-op is not copied. */
+async function openShellLogFolder(): Promise<void> {
+  const dir = shellLogFolder(process.env, app.getPath("userData"));
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch { /* shell.openPath below reports the failure */ }
+  const failure = await shell.openPath(dir);
+  if (failure) {
+    console.error(`[summrise] shell log folder could not be opened: ${dir}: ${failure}`);
+    dialog.showErrorBox("Summrise", `Could not open the shell log folder:\n\n${dir}\n${failure}`);
+  }
 }
 
 /** Open the installed Rust shell in its WINDOW-ONLY mode (`--panel`): no tray, helper, first-run,
@@ -815,7 +844,7 @@ if (gotTheLock) {
       loadOfflinePage();
       scheduleRetry();
     };
-    /** The tray's transcript/panel rows: remember the requested page, bring the window forward, and
+    /** The tray's local-page row: remember the requested page, bring the window forward, and
      *  probe/reload through the one loop. If the offline page is showing and the requested page
      *  CHANGED, reload that page once so its label names the page that will open — otherwise the
      *  operator reads the old page name until the device answers. */
@@ -830,6 +859,34 @@ if (gotTheLock) {
       }
       void loadDesktop();
     };
+    /** The tray's console row (DEGRADED Rust parity): resolve the configured console exactly as
+     *  the Rust shell does, probe it with one bounded TCP connect, open it in the SYSTEM BROWSER
+     *  when it answers, else focus the local page at `/`. The console never loads into the main
+     *  window — its will-navigate/tripwire admit only the device origin (see the module head). */
+    const openConsolePage = async (): Promise<void> => {
+      if (phase !== "running") return;
+      const configured = resolveConfiguredConsole();
+      const reachable = configured ? await probeTcp(configured) : false;
+      if (phase !== "running") return; // quit during the probe: the click is spent
+      const target = chooseConsoleTarget(configured, reachable, devicePageUrl());
+      console.log(`[summrise] console door: configured=${consoleLabel(configured)} reachable=${reachable} opens=${configured && target === configured ? "console (system browser)" : "local page"}`);
+      if (configured && target === configured) {
+        void shell.openExternal(configured);
+        return;
+      }
+      focusMain();
+      void loadDesktop();
+    };
+    /** The facts every diagnostics surface quotes, resolved fresh at the click (the Rust shell
+     *  re-reads its console configuration per window open for the same reason). */
+    const shellFacts = () => ({
+      version: (typeof app.getVersion === "function" ? app.getVersion() : "") || trayFacts.version || "unknown",
+      electronVersion: process.versions.electron || "",
+      health: trayHealthLabel || "unknown",
+      consoleUrl: resolveConfiguredConsole(),
+      localUrl: devicePageUrl(),
+      logFolder: shellLogFolder(process.env, app.getPath("userData")),
+    });
     // Retry loop: did-fail-load (the device went down mid-load) re-runs loadDesktop; each failure
     // schedules exactly one retry. `shouldRetryLoad` excludes ERR_ABORTED and subframe failures,
     // because a same-URL reload dispatches did-fail-load(-3) on the MAIN frame and subframe failures
@@ -916,6 +973,9 @@ if (gotTheLock) {
      *  observes it. */
     let trayFacts: { version: string; uptime: string; sessions: number; cpu: number | null; mem: number | null } =
       { version: "", uptime: "", sessions: 0, cpu: null, mem: null };
+    /** The last health line the poll computed, kept for the diagnostics copy (the menu rebuild
+     *  already closes over it per poll; the copy row quotes the latest, not a stale poll's). */
+    let trayHealthLabel = "";
     /** WHEN /api/status last ANSWERED (null = it never has since launch) — the tray's tooltip reports
      *  this instead of asserting a state it cannot date. */
     let trayLastAnsweredAt: number | null = null;
@@ -959,6 +1019,7 @@ if (gotTheLock) {
       trayFacts = next.facts;
       trayLastAnsweredAt = next.lastAnsweredAt;
       const health = next.health;
+      trayHealthLabel = health;
       // The agent died WHILE the main window was showing a device page: re-enter the load loop so the
       // window swaps to the offline page (and the automatic retry takes over). One loop guard so
       // repeated tray polls cannot stack retries. The CONJUNCTION is the policy crate's; the ORIGIN
@@ -981,11 +1042,33 @@ if (gotTheLock) {
       tray!.setContextMenu(Menu.buildFromTemplate(rows.map((row) => {
         if (row.type === "separator") return { type: "separator" as const };
         switch (row.action) {
-          case "transcript": return { label: row.label, click: () => openDevicePage("activity") };
-          case "panel": return { label: row.label, click: () => openDevicePage("panel") };
+          case "local": return { label: row.label, click: () => openDevicePage("local") };
+          case "console": return { label: row.label, click: () => { void openConsolePage(); } };
           case "browser": return { label: row.label, click: () => openHost("browser") };
           case "harness": return { label: row.label, click: () => openHost("harness") };
           case "fallback": return { label: row.label, click: () => openFallbackShell() };
+          case "diagnostics": return {
+            label: row.label,
+            click: () => {
+              if (phase !== "running") return;
+              clipboard.writeText(diagnosticsText(shellFacts()));
+              console.log("[summrise] shell diagnostics copied to the clipboard");
+            },
+          };
+          case "about": return {
+            label: row.label,
+            click: () => {
+              if (phase !== "running") return;
+              void win?.focus();
+              dialog.showMessageBox(win ?? undefined as unknown as BrowserWindow, {
+                type: "info",
+                title: "About Summrise",
+                message: aboutText(shellFacts()),
+                buttons: ["OK"],
+              });
+            },
+          };
+          case "logs": return { label: row.label, click: () => { void openShellLogFolder(); } };
           case "update": return {
             label: row.label,
             click: () => {

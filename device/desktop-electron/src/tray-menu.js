@@ -3,9 +3,15 @@
 // launching Electron. `main.ts` maps `action` to the one thing that row does; anything without an
 // action is a label the poll fills in (version, health).
 //
-// TWO SURFACES, TWO WINDOWS: the two device pages (transcript = /activity, panel) and the two panes
+// TWO SURFACES, TWO WINDOWS: the device's local page at `/` (plus the probed remote console row,
+// degraded: system browser, never the main window — see `shell-diagnostics.js`) and the two panes
 // of the thin host window (Browser, Harness). There is no "Open" row: a row that means "focus
-// whatever is already there" is the tray icon's own click, and the terminal is gone with the SPA.
+// whatever is already there" is the tray icon's own click. The retired `/activity` (transcript)
+// and `/panel` documents are gone from the menu with the routes that served them.
+//
+// DIAGNOSTICS ROWS (Copy shell diagnostics / About / log folder) are the Rust shell tray's trio
+// in degraded form: the text is composed in `shell-diagnostics.js`, the copy is one clipboard
+// write, and the log folder is opened, never written by this host.
 //
 // THE VERSION ROW IS THE POINT: a tray that only says "Browser" and "Quit" makes the running build
 // invisible, and "is this the update I installed?" becomes a guessing game. The row is disabled on
@@ -14,19 +20,23 @@ function trayMenuRows(facts) {
   const version = facts && typeof facts.version === "string" ? facts.version : "";
   const health = facts && typeof facts.health === "string" ? facts.health : "";
   const rows = [
-    { label: "Open transcript", action: "transcript" },
-    { label: "Open panel", action: "panel" },
+    { label: "Open local page", action: "local" },
+    { label: "Open console", action: "console" },
     { label: "Browser", action: "browser" },
     { label: "Harness", action: "harness" },
     // The installed Rust shell, window only: one explicit click, never a boot path. It is a FALLBACK
     // beside the panes, not a fifth surface — the label says "window only" so nobody expects the tray
-    // the full shell used to own.
+    // the full shell used to own. Kept while `summrise-shell.exe` ships as the `--panel` fallback.
     { label: "Open fallback shell (window only)", action: "fallback" },
     { type: "separator" },
     { label: version ? "Version " + version : "Version (not reported)", enabled: false },
     { label: "Check for updates\u2026", action: "update" },
     { type: "separator" },
     { label: health, enabled: false },
+    { type: "separator" },
+    { label: "Copy shell diagnostics", action: "diagnostics" },
+    { label: "About Summrise", action: "about" },
+    { label: "Open shell log folder", action: "logs" },
     { type: "separator" },
     { label: "Quit Summrise", action: "quit" },
   ];

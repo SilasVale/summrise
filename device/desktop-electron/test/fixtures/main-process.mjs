@@ -61,7 +61,8 @@ const electron = { app, BrowserWindow: Window, WebContentsView: View, Tray,
   ipcMain: { handle(channel, handler) { ipcHandlers.set(channel, handler); } }, Notification: class { show() { record("notification"); } },
   session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
   dialog: { showErrorBox(title, text) { record("diagnostic", { title, text }); }, showMessageBox() { record("dialog"); return Promise.resolve({ response: 1 }); } },
-  shell: { openExternal() { record("external"); } },
+  shell: { openExternal() { record("external"); }, openPath(p) { record("open-path", { path: p }); return Promise.resolve(""); } },
+  clipboard: { writeText(text) { record("clipboard", { text }); } },
 };
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {

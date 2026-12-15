@@ -6,36 +6,38 @@ const require = createRequire(import.meta.url);
 const { trayMenuRows } = require("../src/tray-menu.js");
 const { fallbackShellPath, launchFallbackShell } = require("../src/fallback-shell.js");
 
-test("the tray menu carries the two device pages, the two panes, the fallback, the version and the update door", () => {
+test("the tray menu carries the local page, the console probe, the two panes, the fallback, diagnostics and quit", () => {
   const rows = trayMenuRows({ version: "2.0.3", health: "running" });
   const labels = rows.map((row) => row.label).filter(Boolean);
-  for (const label of ["Open transcript", "Open panel", "Browser", "Harness", "Open fallback shell (window only)", "Check for updates…"]) {
+  for (const label of ["Open local page", "Open console", "Browser", "Harness", "Open fallback shell (window only)", "Check for updates…", "Copy shell diagnostics", "About Summrise", "Open shell log folder", "Quit Summrise"]) {
     assert.ok(labels.includes(label), `${label} missing — labels: ${labels.join(", ")}`);
   }
   // The rows the deleted surfaces used to own are GONE, not merely unused.
   assert.ok(!labels.includes("Open"), "there is no generic 'Open' row — the tray icon's click focuses the main window");
   assert.ok(!labels.includes("Open terminal"), "the terminal died with the SPA");
+  assert.ok(!labels.includes("Open transcript"), "the /activity document retired 2026-12-14");
+  assert.ok(!labels.includes("Open panel"), "the /panel document retired 2026-12-14");
   const version = rows.find((row) => row.action === undefined && /^Version/.test(row.label));
   assert.equal(version.label, "Version 2.0.3");
   assert.equal(version.enabled, false, "the version row is a fact, not a button");
 });
 
-test("a tray with no version says so, and an empty health line leaves two separators", () => {
+test("a tray with no version says so, and an empty health line leaves three separators", () => {
   const rows = trayMenuRows({ version: "", health: "" });
   const version = rows.find((row) => /^Version/.test(row.label));
   assert.equal(version.label, "Version (not reported)");
   assert.equal(
     rows.filter((row) => row.type === "separator").length,
-    2,
-    "an empty health line and its neighbours must collapse to two separators (never two in a row, never one at an end)",
+    3,
+    "an empty health line and its neighbours must collapse (never two in a row, never one at an end): fallback/version, update/diagnostics and logs/quit seams remain",
   );
 });
 
-test("the actions the shell must implement are exactly these seven", () => {
+test("the actions the shell must implement are exactly these ten", () => {
   const actions = trayMenuRows({ version: "2.0.3", health: "running" })
     .map((row) => row.action)
     .filter(Boolean);
-  assert.deepEqual(actions, ["transcript", "panel", "browser", "harness", "fallback", "update", "quit"]);
+  assert.deepEqual(actions, ["local", "console", "browser", "harness", "fallback", "update", "diagnostics", "about", "logs", "quit"]);
 
   // The installed shell is a sibling of the `desktop` directory that holds SummriseDesktop.exe.
   const execPath = "C:\\Program Files\\Summrise\\desktop\\SummriseDesktop.exe";
