@@ -16,12 +16,12 @@
 mod console_file;
 mod consts;
 mod dial;
-mod entry_file;
 mod error;
 mod flags;
 mod mesh_delivery;
 mod parse;
 mod release;
+mod role_file;
 mod types;
 
 pub use consts::*;
@@ -29,6 +29,9 @@ pub use dial::p5_dial_enabled;
 pub use error::ConfigError;
 pub(crate) use mesh_delivery::{merge_mesh_delivery, MeshDelivery};
 pub use release::Release;
+pub use role_file::Role;
+#[cfg(test)]
+pub use role_file::RoleConfig;
 pub use types::Config;
 
 #[cfg(test)]

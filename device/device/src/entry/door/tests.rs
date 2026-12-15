@@ -5,10 +5,10 @@ use axum::http::{HeaderMap, StatusCode};
 use serde_json::Value;
 
 use super::*;
+use crate::config::{HubEntryConfig, Role, RoleConfig};
 use crate::entry::stream::{RelayLimits, StreamEnd, ViewerCaps};
-use crate::entry::{
-    headers as header_rules, identity, serve_entry, test_support, tls, EntryConfig, EntryError,
-};
+use crate::entry::upstream::fake::FakeControlPlane;
+use crate::entry::{headers as header_rules, identity, serve_entry, test_support, EntryError};
 
 /// A loopback port nothing is listening on right now.
 fn free_port() -> u16 {
@@ -16,74 +16,49 @@ fn free_port() -> u16 {
     listener.local_addr().expect("an address").port()
 }
 
-/// **THE FLAG-OFF PROCESS IS UNCHANGED.** No certificate is read (the path does not exist), no
-/// listener is created: `serve_entry` answers `None`.
+/// **A NODE HAS NO HUB ENTRY.** The role decides: a node reads no entry facts and binds no
+/// listener; `serve_entry` answers `None` without touching the loopback port.
 #[tokio::test]
-async fn an_unconfigured_door_reads_nothing_and_binds_nothing() {
+async fn a_node_never_binds_the_hub_entry() {
     let dir = test_support::temp_dir("off");
     let mut config = test_support::config(&dir);
-    config.entry = EntryConfig {
-        tls_cert_file: Some(dir.join("missing.pem")),
-        ..EntryConfig::default()
-    };
-    let door = serve_entry(&config).await.expect("off is not an error");
-    assert!(door.is_none(), "no public_bind, no door");
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-/// **A HALF-CONFIGURED DOOR IS REFUSED BEFORE IT BINDS.** The operator asked for a public
-/// listener; silently serving only the loopback API would be the wrong half.
-#[tokio::test]
-async fn the_door_does_not_start_without_a_certificate_and_key() {
-    let dir = test_support::temp_dir("half-door");
-    let port = free_port();
-    let mut config = test_support::config(&dir);
-    config.entry.public_bind = Some(SocketAddr::from(([127, 0, 0, 1], port)));
-    let error = serve_entry(&config)
+    config.role = RoleConfig::default();
+    let door = serve_entry(&config, test_support::test_facts(Arc::new(FakeControlPlane::new())))
         .await
-        .expect_err("a half door is refused");
-    assert!(matches!(error, EntryError::MissingCertificate), "{error:?}");
-    // Nothing was bound: the port is still free for a real listener.
-    let probe = std::net::TcpListener::bind(("127.0.0.1", port)).expect("nothing bound the port");
-    drop(probe);
+        .expect("a node is not an error");
+    assert!(door.is_none(), "a node starts no hub entry");
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A door with a certificate and key but no Host allowlist is refused too: without it the
-/// DNS-rebinding guard would be absent.
+/// **A HALF HUB ENTRY IS REFUSED BEFORE IT BINDS.** A hub names at least one allowed Host; without
+/// it the DNS-rebinding guard would be absent.
 #[tokio::test]
-async fn the_door_does_not_start_without_allowed_hosts() {
+async fn the_entry_does_not_start_without_allowed_hosts() {
     let dir = test_support::temp_dir("no-hosts");
-    let (cert, key) = test_support::write_fixtures(&dir);
     let mut config = test_support::config(&dir);
-    config.entry = EntryConfig {
-        public_bind: Some("127.0.0.1:0".parse().expect("an address")),
-        tls_cert_file: Some(cert),
-        tls_key_file: Some(key),
-        ..EntryConfig::default()
+    config.role.hub_entry = HubEntryConfig {
+        bind: "127.0.0.1:0".parse().expect("an address"),
+        ..HubEntryConfig::default()
     };
-    let error = serve_entry(&config)
+    let error = serve_entry(&config, test_support::test_facts(Arc::new(FakeControlPlane::new())))
         .await
-        .expect_err("a door with no Host allowlist is refused");
+        .expect_err("a hub entry with no Host allowlist is refused");
     assert!(matches!(error, EntryError::MissingHosts), "{error:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// The whole configuration path: a `Config` with entry facts starts the real door, and it
-/// answers over TLS.
-/// The key file is a credential: a mode others can read is a startup refusal.
-#[cfg(unix)]
+/// **A NON-LOOPBACK ENTRY BIND IS REFUSED.** TLS is the reverse proxy's; the entry binds loopback
+/// only, and the defense-in-depth check refuses a non-loopback value before anything binds.
 #[tokio::test]
-async fn an_insecure_key_file_is_refused_at_startup() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = test_support::temp_dir("key-mode");
-    let (cert, key) = test_support::write_fixtures(&dir);
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644))
-        .expect("the widened mode");
-    assert!(matches!(
-        tls::load(&cert, &key),
-        Err(tls::TlsError::InsecureKey { .. })
-    ));
+async fn the_entry_does_not_start_on_a_non_loopback_bind() {
+    let dir = test_support::temp_dir("non-loopback");
+    let mut config = test_support::config(&dir);
+    config.role.hub_entry.bind = "0.0.0.0:0".parse().expect("an address");
+    let error = serve_entry(&config, test_support::test_facts(Arc::new(FakeControlPlane::new())))
+        .await
+        .expect_err("a non-loopback entry is refused");
+    assert!(matches!(error, EntryError::NonLoopback(_)), "{error:?}");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Browser hardening rides every answer, refusals included.
@@ -91,7 +66,7 @@ async fn an_insecure_key_file_is_refused_at_startup() {
 async fn every_entry_answer_carries_the_security_headers() {
     let door = test_support::start().await;
     for path in ["/", "/nope"] {
-        let answer = test_support::https(door.address, &test_support::get("localhost", path)).await;
+        let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
             test_support::header(&answer, "x-frame-options"),
             Some("DENY")
@@ -110,25 +85,16 @@ async fn every_entry_answer_carries_the_security_headers() {
     }
 }
 
+/// The embedded page is served at `/` over the loopback HTTP listener (no TLS, no page dir).
 #[tokio::test]
 async fn a_configured_door_starts_and_serves() {
-    let dir = test_support::temp_dir("served");
-    let (cert, key) = test_support::write_fixtures(&dir);
-    let mut config = test_support::config(&dir);
-    config.entry = EntryConfig {
-        public_bind: Some("127.0.0.1:0".parse().expect("an address")),
-        tls_cert_file: Some(cert),
-        tls_key_file: Some(key),
-        allowed_hosts: vec!["localhost".to_owned()],
-        ..EntryConfig::default()
-    };
-    let door = serve_entry(&config)
-        .await
-        .expect("the door starts")
-        .expect("the door is configured");
-    let answer = test_support::https(door.address, &test_support::get("localhost", "/")).await;
+    let door = test_support::start().await;
+    let answer = test_support::http(door.address, &test_support::get("localhost", "/")).await;
     assert_eq!(test_support::status(&answer), "HTTP/1.1 200 OK");
-    std::fs::remove_dir_all(&dir).ok();
+    assert!(
+        test_support::body(&answer).contains("console-version"),
+        "the embedded page is served"
+    );
 }
 
 /// **THE HOST ALLOWLIST IS THE DNS-REBINDING GUARD.** Only an allowed `Host` reaches a
@@ -138,11 +104,11 @@ async fn a_configured_door_starts_and_serves() {
 async fn a_host_outside_the_allowlist_is_refused_with_421() {
     let door = test_support::start().await;
     for host in ["localhost", "LOCALHOST:7738"] {
-        let answer = test_support::https(door.address, &test_support::get(host, "/")).await;
+        let answer = test_support::http(door.address, &test_support::get(host, "/")).await;
         assert_eq!(test_support::status(&answer), "HTTP/1.1 200 OK", "{host}");
     }
-    for host in ["evil.example", "localhost.evil"] {
-        let answer = test_support::https(door.address, &test_support::get(host, "/")).await;
+    for host in ["evil.example", "localhost.evil", "console.saisi.online"] {
+        let answer = test_support::http(door.address, &test_support::get(host, "/")).await;
         assert_eq!(
             test_support::status(&answer),
             "HTTP/1.1 421 Misdirected Request",
@@ -151,13 +117,14 @@ async fn a_host_outside_the_allowlist_is_refused_with_421() {
     }
 }
 
-/// **THE DOCUMENT IS THE DEVICE'S SIGNATURE OVER THE TLS SESSION'S KEY.** The signature
-/// verifies with the device identity and the pinned SPKI digest is the fixture certificate's.
+/// **THE DOCUMENT IS THE DEVICE'S SIGNATURE IN PROXY MODE.** The hub entry speaks loopback HTTP
+/// behind the reverse proxy, so the document reports `mode: "proxy"` and a null key pin; the
+/// signature verifies with the device identity over the proxy-mode canonical message.
 #[tokio::test]
 async fn the_identity_document_verifies_against_the_device_key() {
     let door = test_support::start().await;
     let nonce = "ab".repeat(16);
-    let answer = test_support::https(
+    let answer = test_support::http(
         door.address,
         &test_support::get("localhost", &format!("/entry/identity?nonce={nonce}")),
     )
@@ -170,17 +137,14 @@ async fn the_identity_document_verifies_against_the_device_key() {
         serde_json::from_str(test_support::body(&answer)).expect("the document is JSON");
     assert_eq!(document["schema"], "entry.identity.v1");
     assert_eq!(document["device_id"], door.identity.public_hex());
-    assert_eq!(document["tls"]["mode"], "direct");
-    assert_eq!(
-        document["tls"]["spki_sha256"],
-        test_support::FIXTURE_SPKI_SHA256
-    );
+    assert_eq!(document["tls"]["mode"], "proxy");
+    assert!(document["tls"]["spki_sha256"].is_null(), "{document}");
     assert_eq!(document["host"], "localhost");
     assert_eq!(document["nonce"], nonce);
     let canonical = identity::canonical_message(
         document["device_id"].as_str().expect("device id"),
-        "direct",
-        document["tls"]["spki_sha256"].as_str(),
+        "proxy",
+        None,
         "localhost",
         &nonce,
         document["issued_at_ms"].as_u64().expect("a timestamp"),
@@ -223,7 +187,7 @@ async fn the_identity_document_refuses_a_missing_or_unbounded_nonce() {
     ];
     for (path, code) in cases {
         let answer =
-            test_support::https(door.address, &test_support::get("localhost", &path)).await;
+            test_support::http(door.address, &test_support::get("localhost", &path)).await;
         assert_eq!(
             test_support::status(&answer),
             "HTTP/1.1 400 Bad Request",
@@ -237,112 +201,6 @@ async fn the_identity_document_refuses_a_missing_or_unbounded_nonce() {
     }
 }
 
-/// Sign the page directory at `dir` (which already holds `index.html`) with a throwaway
-/// root → epoch-1 subkey chain, and return the trust a door pins for it.
-fn signed_page_fixture(dir: &std::path::Path) -> summrise_console_page::manifest::PageTrust {
-    use ed25519_dalek::SigningKey;
-    use summrise_console_page::manifest::{
-        sha256_hex, sign_manifest, sign_subkey, ManifestFile, PageTrust,
-    };
-    let root = SigningKey::from_bytes(&[7u8; 32]);
-    let subkey = SigningKey::from_bytes(&[9u8; 32]);
-    let cert = sign_subkey(&root, 1, &subkey.verifying_key());
-    std::fs::write(
-        dir.join(summrise_console_page::manifest::SUBKEY_FILE),
-        serde_json::to_string(&cert).expect("cert json"),
-    )
-    .expect("write subkey cert");
-    let index = std::fs::read(dir.join("index.html")).expect("fixture index");
-    let manifest = sign_manifest(
-        &subkey,
-        "test",
-        1_700_000_000_000,
-        1,
-        vec![ManifestFile {
-            path: "index.html".to_owned(),
-            sha256: sha256_hex(&index),
-        }],
-    );
-    std::fs::write(
-        dir.join(summrise_console_page::manifest::MANIFEST_FILE),
-        serde_json::to_string(&manifest).expect("manifest json"),
-    )
-    .expect("write manifest");
-    PageTrust {
-        root_public_key: root.verifying_key().to_bytes(),
-        min_epoch: 0,
-    }
-}
-
-/// **THE PAGE DIRECTORY OVERRIDE KEEPS ITS CONTRACT — NOW SIGNED (C2/B5).** A configured
-/// directory whose manifest chain verifies is served; an unreadable one is a 500, never a
-/// silent fallback to the embedded page, and a tampered one is refused the same way.
-#[tokio::test]
-async fn a_page_dir_override_is_served_and_an_unreadable_dir_is_an_error() {
-    let dir = test_support::temp_dir("page-dir");
-    std::fs::write(dir.join("index.html"), "CUSTOM-PAGE").expect("the custom page");
-    let trust = signed_page_fixture(&dir);
-    let page = Arc::new(
-        StaticPage::new("")
-            .with_page_dir(Some(dir.clone()))
-            .with_page_trust(Some(trust.clone())),
-    );
-    let answer = static_router(page)
-        .oneshot(
-            Request::builder()
-                .uri("/")
-                .body(axum::body::Body::empty())
-                .expect("a request"),
-        )
-        .await
-        .expect("the static router answers");
-    assert_eq!(answer.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
-        .await
-        .expect("a body");
-    assert_eq!(&body[..], b"CUSTOM-PAGE");
-
-    // Tampering after signing is refused at request time — 500, never the
-    // embedded page and never the tampered bytes.
-    std::fs::write(dir.join("index.html"), "TAMPERED").expect("tamper");
-    let page = Arc::new(
-        StaticPage::new("")
-            .with_page_dir(Some(dir.clone()))
-            .with_page_trust(Some(trust)),
-    );
-    let answer = static_router(page)
-        .oneshot(
-            Request::builder()
-                .uri("/")
-                .body(axum::body::Body::empty())
-                .expect("a request"),
-        )
-        .await
-        .expect("the static router answers");
-    assert_eq!(
-        answer.status(),
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "a tampered directory page is an error, not a fallback"
-    );
-
-    let missing = Arc::new(StaticPage::new("").with_page_dir(Some(dir.join("does-not-exist"))));
-    let answer = static_router(missing)
-        .oneshot(
-            Request::builder()
-                .uri("/")
-                .body(axum::body::Body::empty())
-                .expect("a request"),
-        )
-        .await
-        .expect("the static router answers");
-    assert_eq!(
-        answer.status(),
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "an unreadable directory is an error, not a fallback"
-    );
-    std::fs::remove_dir_all(&dir).ok();
-}
-
 /// **NO DEVICE API IS PUBLIC.** The loopback API's names are not routes on the public door:
 /// unknown ones are the closed 404, and the two that are matrix rows now (`/mcp`,
 /// `/ops/frames`) answer their row's 501 - never a device API answer. The panel token's only
@@ -351,7 +209,7 @@ async fn a_page_dir_override_is_served_and_an_unreadable_dir_is_an_error() {
 async fn the_public_router_serves_no_device_api_route() {
     let door = test_support::start().await;
     for path in ["/api/state", "/api/health", "/api/panel"] {
-        let answer = test_support::https(door.address, &test_support::get("localhost", path)).await;
+        let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
             test_support::status(&answer),
             "HTTP/1.1 404 Not Found",
@@ -365,7 +223,7 @@ async fn the_public_router_serves_no_device_api_route() {
         assert_eq!(status_code(&answer), 501, "{path}");
         assert_eq!(json_body(&answer)["route"], route, "{path}");
     }
-    let page = test_support::https(door.address, &test_support::get("localhost", "/")).await;
+    let page = test_support::http(door.address, &test_support::get("localhost", "/")).await;
     assert!(
         !page.contains(r#"name="summrise-panel""#),
         "the panel token is served only by the loopback page"
@@ -378,7 +236,7 @@ async fn the_public_router_serves_no_device_api_route() {
 #[tokio::test]
 async fn the_public_door_never_reaches_a_loopback_handler() {
     let door = test_support::start().await;
-    let page = test_support::https(door.address, &test_support::get("localhost", "/")).await;
+    let page = test_support::http(door.address, &test_support::get("localhost", "/")).await;
     assert_eq!(test_support::status(&page), "HTTP/1.1 200 OK");
     assert!(
         test_support::body(&page).contains("console-version"),
@@ -389,7 +247,7 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         "never the loopback panel"
     );
     for path in ["/api/panel", "/api/state", "/mcp"] {
-        let answer = test_support::https(door.address, &test_support::get("localhost", path)).await;
+        let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
             test_support::status(&answer),
             "HTTP/1.1 404 Not Found",
@@ -410,9 +268,19 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         .collect();
     assert_eq!(
         shared,
-        vec!["/"],
-        "only / is named by both routers, and the public one serves the page there"
+        vec!["/", "/health", "/session"],
+        "only the page and the two scope probes share a name; each listener answers its own scope"
     );
+    // No local runtime route is served at the hub entry: every local `/api/*`, `/journal/*`,
+    // `/mcp` (local door) and `/helper` path is unknown here and answers the closed 404.
+    for path in ["/api/panel", "/journal/read", "/helper"] {
+        let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
+        assert_eq!(
+            test_support::status(&answer),
+            "HTTP/1.1 404 Not Found",
+            "{path}"
+        );
+    }
 }
 
 /// The probe answers one line per header, so a test can see exactly what the inner service saw.
@@ -541,9 +409,9 @@ fn concrete(pattern: &str) -> String {
         .join("/")
 }
 
-/// One request over TLS against the running door.
+/// One request over loopback HTTP against the running entry.
 async fn ask(door: &test_support::StartedDoor, method: &str, path: &str, body: &str) -> String {
-    test_support::https(
+    test_support::http(
         door.address,
         &test_support::request("localhost", method, path, body),
     )
@@ -593,8 +461,6 @@ async fn known_unrouted_routes_answer_one_closed_code() {
                 && route.id.as_str() != "terminal.stream"
                 // N7 mounted `GET /ops/frames` for the same reason.
                 && route.id.as_str() != "ops.frames"
-                // N9 mounted `GET /activity/shot/:device/:id` for the same reason.
-                && route.id.as_str() != "activity.shot"
     }) {
         let path = concrete(route.path);
         let answer = ask(&door, route.method.as_str(), &path, "").await;
@@ -650,7 +516,7 @@ async fn the_device_channel_is_refused_at_entry_even_with_a_bearer() {
     let door = test_support::start().await;
     let request = "GET /devices/abc/channel HTTP/1.1\r\nHost: localhost\r\n\
                        Authorization: Bearer summrise-secret\r\nConnection: close\r\n\r\n";
-    let answer = test_support::https(door.address, request).await;
+    let answer = test_support::http(door.address, request).await;
     assert_eq!(status_code(&answer), 403);
     let body = json_body(&answer);
     assert_eq!(body["error"], "entry_route_refused");
@@ -683,7 +549,7 @@ async fn the_local_route_set_is_exactly_the_matrix_local_rows() {
         if route.class == RouteClass::Local {
             if matches!(route.path, "/favicon.ico" | "/assets/icon.png") {
                 // Binary assets: the status line is text, the body is not.
-                let answer = test_support::https_raw(
+                let answer = test_support::http_raw(
                     door.address,
                     &test_support::request("localhost", route.method.as_str(), &path, ""),
                 )
@@ -721,11 +587,13 @@ async fn the_local_route_set_is_exactly_the_matrix_local_rows() {
     assert_eq!(health["entry"], true);
     assert!(health["version"].is_string(), "{health}");
     assert!(health["uptime_s"].is_u64(), "{health}");
-    assert_eq!(health["control_plane"]["configured"], false);
+    assert_eq!(health["role"], "hub");
+    assert_eq!(health["scope"], "hub");
 
     let session = json_body(&ask(&door, "GET", "/session", "").await);
     assert_eq!(session["authenticated"], false);
     assert_eq!(session["via"], "entry");
+    assert_eq!(session["scope"], "hub");
     assert_eq!(session["access"]["configured"], false);
     assert_eq!(session["access"]["header"], false);
 }
@@ -759,7 +627,7 @@ async fn an_options_preflight_gets_no_cors_grant() {
                  Access-Control-Request-Method: POST\r\n\
                  Access-Control-Request-Headers: authorization\r\nConnection: close\r\n\r\n"
         );
-        let answer = test_support::https(door.address, &request).await;
+        let answer = test_support::http(door.address, &request).await;
         for header in [
             "access-control-allow-origin",
             "access-control-allow-methods",
@@ -989,383 +857,45 @@ fn registry_open_once_is_atomic() {
     assert!(!Arc::ptr_eq(&feed, &fresh));
 }
 
-// ---- N9: the /activity/shot unary relay ---------------------------------
-
-use summrise_protocol::EntryReply;
-
-/// A small PNG-shaped payload: the signature plus arbitrary bytes the relay must not touch.
-const SHOT_PNG: &[u8] = b"\x89PNG\r\n\x1a\nN9-shot-fixture";
-
-fn shot_b64(bytes: &[u8]) -> String {
-    crate::mcp::BASE64.encode(bytes)
-}
-
-/// One `entry.reply.v1` as the console would assemble it.
-fn shot_reply_ok(
-    status: u16,
-    headers: &[(&str, Value)],
-    body: &[u8],
-    truncated: bool,
-) -> EntryReply {
-    let headers: serde_json::Map<String, Value> = headers
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
-        .collect();
-    EntryReply::ok(json!({
-        "schema": "entry.reply.v1",
-        "status": status,
-        "headers": Value::Object(headers),
-        "body_b64": shot_b64(body),
-        "truncated": truncated,
-    }))
-}
-
-/// One GET through the public router, with a cookie when given.
-fn shot_request(path: &str, cookie: Option<String>) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method("GET")
-        .uri(path)
-        .header("host", "localhost");
-    if let Some(cookie) = cookie {
-        builder = builder.header("cookie", cookie);
-    }
-    builder.body(Body::empty()).expect("a request")
-}
-
-/// One request through an auth door's real router: (status, headers, body).
-async fn ask_auth(
-    door: &test_support::AuthDoor,
-    request: Request<Body>,
-) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut request = request;
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
-    let response = door
-        .router()
-        .oneshot(request)
-        .await
-        .expect("the router answers");
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("a body")
-        .to_vec();
-    (status, headers, body)
-}
-
-fn answer_header(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-}
-
-fn answer_text(body: &[u8]) -> String {
-    String::from_utf8_lossy(body).into_owned()
-}
-
-/// R1: a PNG answer is relayed whole - status, type, the console's cache policy and bytes -
-/// and it is the one upstream call.
+/// **NO-STORE STAYS ON EVERY ANSWER.** The hub entry sets `cache-control: no-store` on the page,
+/// probes and refusals alike (the icon's own public policy does not win).
 #[tokio::test]
-async fn r1_a_png_shot_is_relayed_with_its_headers_and_bytes() {
+async fn no_store_stays_on_every_answer() {
     let door = test_support::auth_door();
-    door.control.answer(vec![Ok(shot_reply_ok(
-        200,
-        &[
-            ("content-type", json!("image/png")),
-            ("cache-control", json!("private, max-age=60")),
-            ("content-length", json!(SHOT_PNG.len())),
-        ],
-        SHOT_PNG,
-        false,
-    ))]);
-    let (status, headers, body) = ask_auth(
-        &door,
-        shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, SHOT_PNG);
-    assert_eq!(
-        answer_header(&headers, "content-type").as_deref(),
-        Some("image/png")
-    );
-    assert_eq!(
-        answer_header(&headers, "cache-control").as_deref(),
-        Some("private, max-age=60")
-    );
-    assert_eq!(door.control.calls(), 1);
-}
-
-/// R2: a truncated answer is refused whole and never delivers half a PNG.
-#[tokio::test]
-async fn r2_a_truncated_shot_is_refused_without_delivering_half_a_png() {
-    let door = test_support::auth_door();
-    door.control.answer(vec![Ok(shot_reply_ok(
-        200,
-        &[("content-type", json!("image/png"))],
-        SHOT_PNG,
-        true,
-    ))]);
-    let (status, _, body) = ask_auth(
-        &door,
-        shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert!(!body.starts_with(b"\x89PNG"), "no PNG prefix is delivered");
-    assert!(answer_text(&body).contains("entry_upstream_truncated"));
-}
-
-/// R3: the reply shape is closed - each broken field is one 502 malformed.
-#[tokio::test]
-async fn r3_a_malformed_reply_is_refused_whole() {
-    let door = test_support::auth_door();
-    let good = json!({
-        "schema": "entry.reply.v1",
-        "status": 200,
-        "headers": {},
-        "body_b64": shot_b64(SHOT_PNG),
-        "truncated": false,
-    });
-    let mut bad_schema = good.clone();
-    bad_schema["schema"] = json!("entry.reply.v2");
-    let mut bad_status = good.clone();
-    bad_status["status"] = json!("200");
-    let mut bad_b64 = good.clone();
-    bad_b64["body_b64"] = json!("!!not-base64!!");
-    let mut bad_length = good.clone();
-    bad_length["headers"] = json!({ "content-length": SHOT_PNG.len() + 1 });
-    for body in [bad_schema, bad_status, bad_b64, bad_length] {
-        door.control.answer(vec![Ok(EntryReply::ok(body))]);
-        let (status, _, answer) = ask_auth(
-            &door,
-            shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
-        assert!(
-            answer_text(&answer).contains("entry_upstream_malformed"),
-            "{}",
-            answer_text(&answer)
+    for path in ["/health", "/assets/icon.png", "/nope"] {
+        let mut request = Request::builder()
+            .method("GET")
+            .uri(path)
+            .header("host", "localhost")
+            .header("connection", "close");
+        request = request.body(Body::empty()).expect("a request");
+        let response = door
+            .router()
+            .layer(Extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234)))))
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store"),
+            "{path}"
         );
     }
 }
 
-/// R3: an upstream that cannot answer keeps its distinct statuses, and a refusal (a closed
-/// upstream code or `ok=false`) is one 502 that never echoes the console's code.
+/// **THE HUB ENTRY'S `POST /devices` IS THE ONE PRE-ASSERTION ROUTE.** Until the control mount
+/// arms it, the row stays the matrix's closed 501; a bad path is still the closed 400.
 #[tokio::test]
-async fn r3_upstream_failures_keep_their_closed_codes() {
-    let door = test_support::auth_door();
-    door.control.answer(vec![
-        Err(UpstreamError::Unavailable),
-        Err(UpstreamError::Timeout),
-        Err(UpstreamError::Refused("bad_assertion".to_owned())),
-        Ok(EntryReply::refused("route_mismatch")),
-    ]);
-    let (status, _, body) = ask_auth(
-        &door,
-        shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(answer_text(&body).contains("entry_upstream_unavailable"));
-    let (status, _, body) = ask_auth(
-        &door,
-        shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
-    assert!(answer_text(&body).contains("entry_upstream_timeout"));
-    for _ in 0..2 {
-        let (status, _, body) = ask_auth(
-            &door,
-            shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
-        let text = answer_text(&body);
-        assert!(text.contains("entry_upstream_refused"), "{text}");
-        assert!(!text.contains("bad_assertion"), "{text}");
-        assert!(!text.contains("route_mismatch"), "{text}");
-    }
-}
-
-/// R4: the gates refuse before any call - an unconfigured door keeps the closed 501
-/// (GU-N9-3 A, the N6/N7/N8 precedent), and no, expired, tampered or other-workspace
-/// cookies are the closed 401.
-#[tokio::test]
-async fn r4_the_auth_gates_refuse_before_any_call() {
-    let unconfigured = test_support::start().await;
-    let answer = ask(&unconfigured, "GET", "/activity/shot/dev1/id1", "").await;
-    assert_eq!(status_code(&answer), 501);
-    let body = json_body(&answer);
-    assert_eq!(body["error"], "entry_not_routed");
-    assert_eq!(body["route"], "activity.shot");
-
-    let door = test_support::auth_door();
-    for cookie in [
-        None,
-        Some(door.expired_cookie()),
-        Some(door.tampered_cookie()),
-        Some(door.foreign_cookie()),
-    ] {
-        let (status, _, body) =
-            ask_auth(&door, shot_request("/activity/shot/dev1/id1", cookie)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert!(answer_text(&body).contains("entry_auth_required"));
-    }
-    assert_eq!(door.control.calls(), 0);
-}
-
-/// R4: a good cookie relays exactly once with the ten-field inner body, and no browser
-/// header is forwarded.
-#[tokio::test]
-async fn r4_the_inner_body_is_the_ten_field_request_with_no_forwarded_header() {
-    let door = test_support::auth_door();
-    door.control.answer(vec![Ok(shot_reply_ok(
-        200,
-        &[("content-type", json!("image/png"))],
-        SHOT_PNG,
-        false,
-    ))]);
-    let cookie = door.live_cookie();
-    let (status, _, _) = ask_auth(
-        &door,
-        shot_request("/activity/shot/dev1/id1", Some(cookie.clone())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(door.control.calls(), 1);
-    let seen = door.control.seen();
-    assert_eq!(seen[0].op, ENTRY_OP_HTTP_REQUEST);
-    let inner = &seen[0].body;
-    assert_eq!(inner["schema"], "entry.request.v1");
-    assert_eq!(inner["method"], "GET");
-    assert_eq!(inner["route"], "activity.shot");
-    assert_eq!(inner["path"], "/activity/shot/dev1/id1");
-    assert_eq!(inner["query"], Value::Null);
-    assert_eq!(inner["headers"], json!({}));
-    assert_eq!(inner["body_b64"], Value::Null);
-    let cookie_value = cookie.split_once('=').expect("name=value").1;
-    assert_eq!(
-        inner["assertion"],
-        assertion_text(cookie_value).expect("the envelope text")
-    );
-    let device = inner["entry_device"].as_str().expect("entry_device");
-    assert_eq!(device.len(), 64);
-    assert!(device
-        .bytes()
-        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
-    let request_id = inner["request_id"].as_str().expect("request_id");
-    assert_eq!(request_id.len(), 32);
-    assert!(request_id
-        .bytes()
-        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
-}
-
-/// R5: an upstream 404 is passed through verbatim - status, body and type.
-#[tokio::test]
-async fn r5_an_upstream_404_passes_through_verbatim() {
-    let door = test_support::auth_door();
-    let payload = br#"{"error":"shot_not_found"}"#;
-    door.control.answer(vec![Ok(shot_reply_ok(
-        404,
-        &[("content-type", json!("application/json"))],
-        payload,
-        false,
-    ))]);
-    let (status, headers, body) = ask_auth(
-        &door,
-        shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body, payload);
-    assert_eq!(
-        answer_header(&headers, "content-type").as_deref(),
-        Some("application/json")
-    );
-}
-
-/// R6: a segment that could smuggle a separator is refused with zero calls; a doubled
-/// slash never reaches the mounted route and keeps the matrix's strict-path answer.
-#[tokio::test]
-async fn r6_a_smuggled_separator_is_refused_before_any_call() {
-    let door = test_support::auth_door();
-    let cookie = door.live_cookie();
-    let (status, _, body) = ask_auth(
-        &door,
-        shot_request("/activity/shot/dev1/id%2F1", Some(cookie.clone())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let answer = answer_text(&body);
-    assert!(answer.contains("entry_path_invalid"), "{answer}");
-    let parsed: Value = serde_json::from_str(&answer).expect("a JSON body");
-    assert_eq!(parsed["route"], "activity.shot", "{answer}");
-    let (status, _, body) =
-        ask_auth(&door, shot_request("/activity/shot//id1", Some(cookie))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(answer_text(&body).contains("entry_path_invalid"));
-    assert_eq!(door.control.calls(), 0);
-}
-
-/// R9: every non-shot answer keeps the door's no-store, the shot answer keeps its own.
-#[tokio::test]
-async fn r9_no_store_stays_on_every_other_answer() {
-    let door = test_support::auth_door();
-    let (status, headers, _) = ask_auth(
-        &door,
-        Request::builder()
-            .uri("/health")
-            .header("host", "localhost")
-            .body(Body::empty())
-            .expect("a request"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        answer_header(&headers, "cache-control").as_deref(),
-        Some("no-store")
-    );
-    // The page icon asks for a public max-age of its own; the entry's no-store still wins.
-    let (status, headers, _) = ask_auth(
-        &door,
-        Request::builder()
-            .uri("/assets/icon.png")
-            .header("host", "localhost")
-            .body(Body::empty())
-            .expect("a request"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        answer_header(&headers, "cache-control").as_deref(),
-        Some("no-store")
-    );
-}
-
-/// R10: a 100KiB PNG (a serialized reply over 64KiB) is relayed whole.
-#[tokio::test]
-async fn r10_a_large_png_passes_the_reply_cap() {
-    let door = test_support::auth_door();
-    let mut big = SHOT_PNG.to_vec();
-    big.resize(100 * 1024, 0x5a);
-    door.control.answer(vec![Ok(shot_reply_ok(
-        200,
-        &[("content-type", json!("image/png"))],
-        &big,
-        false,
-    ))]);
-    let (status, _, body) = ask_auth(
-        &door,
-        shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.len(), big.len());
-    assert_eq!(body, big);
+async fn the_hub_entry_control_rows_are_closed_until_mounted() {
+    let door = test_support::start().await;
+    let answer = ask(&door, "POST", "/devices", "").await;
+    assert_eq!(status_code(&answer), 501, "{answer}");
+    assert_eq!(json_body(&answer)["route"], "devices.register");
+    let answer = ask(&door, "POST", "/devices/abc/channel", "").await;
+    assert_eq!(status_code(&answer), 403, "{answer}");
+    let answer = ask(&door, "GET", "/api/panel", "").await;
+    assert_eq!(status_code(&answer), 404, "{answer}");
 }

@@ -14,19 +14,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::body::Bytes;
 use axum::extract::ws::Message;
 use axum::extract::{ConnectInfo, Form, Query, RawQuery, State, WebSocketUpgrade};
-use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use summrise_core::txn::WorkSessionId;
 use summrise_core::{
     authorize, ApprovalState, Ctx, Decision, DenyReason, Holder, SessionRef, SessionState, Subject,
     ToolCall, Transport, TxnError, TxnId, TxnState, MAX_OPEN_TXNS,
 };
 
-use crate::browse::ops_frames;
 use crate::capabilities::{self, browser, terminal};
 use crate::config::{Config, Release};
 use crate::entry;
@@ -40,17 +40,13 @@ use crate::store::{Store, EVENT_TAIL};
 use crate::watchdog;
 
 mod app_state;
-mod enroll_aux;
 mod gate;
 mod journal_read;
 #[cfg(test)]
 mod loopback;
-mod ops;
 mod ops_stream;
-mod page_api;
 mod panel_audit;
 mod panel_aux;
-mod panel_bootstrap;
 mod panel_browser;
 mod panel_call;
 mod panel_call_error;
@@ -68,18 +64,12 @@ mod status_wire;
 mod token_file;
 mod txn_facts;
 
-use enroll_aux::{enroll_from_panel, enroll_from_panel_form};
 use journal_read::journal_read_api;
 #[cfg(test)]
 pub(crate) use loopback::LOOPBACK_ROUTES;
-use ops::{ops_frame, ops_frames_ws};
-use ops_stream::{device_console_page_enabled, ops_frames_enabled, ops_stream_enabled};
-#[cfg(test)]
-use ops_stream::{device_console_page_enabled_for, ops_frames_enabled_for, OpsStreamMode};
-use page_api::{authorize_page_api, page_api_binding, page_api_binding_body};
+use ops_stream::ops_stream_enabled;
 pub(crate) use panel_audit::panel_call_end;
 use panel_aux::panel_update;
-use panel_bootstrap::{panel_bootstrap_redeem, panel_bootstrap_ticket};
 use panel_call::{panel_call_begin, panel_not_audited, publish_panel_call};
 use panel_call_error::PanelCallError;
 use panel_facts::panel_facts;
@@ -89,7 +79,7 @@ use panel_session::{panel_session_known, work_session_id, PANEL_TXN_ABORT_REASON
 pub use serve::serve;
 use status_wire::{
     error_response, sentence_response, unauthorized, AuthorizeRequest, DecisionDto, DegradedHealth,
-    Health, HelperRegistration, Status,
+    Health, HelperRegistration, LocalHealth, Status,
 };
 #[cfg(test)]
 use token_file::parse_token_file;
@@ -107,6 +97,13 @@ use panel_terminal::{
     panel_terminal_close, panel_terminal_create, panel_terminal_read, panel_terminal_resize,
     panel_terminal_write,
 };
+
+/// The closed local answer for a path the local entry does not mount: the local route table is
+/// closed, so a hub control/fleet/target path and an unknown path get the same 404, no state
+/// change and no mesh dial.
+async fn local_not_found() -> Response {
+    error_response(StatusCode::NOT_FOUND, "not_found", None)
+}
 
 /// The `/mcp` token gate: the same bearer check as the JSON routes, before any MCP handling.
 async fn require_install_token(
@@ -146,6 +143,8 @@ async fn health(State(app): State<AppState>) -> Response {
             version: app.release.version.clone(),
             channel: app.release.channel.clone(),
             pid: std::process::id(),
+            role: app.role.as_str(),
+            scope: "local",
             txns_working: app.txns.working_count(),
             txns_max: MAX_OPEN_TXNS,
             browse,
@@ -163,6 +162,69 @@ async fn health(State(app): State<AppState>) -> Response {
                 .into_response()
         }
     }
+}
+
+/// `GET /health` on the local entry: the page's health shape with the role/scope facts.
+///
+/// The local entry serves no fleet, so `devices` is zero; the page branches on `scope` before
+/// reading a machine row. Readiness follows the state document, like `/api/health`.
+async fn local_health(State(app): State<AppState>) -> Response {
+    match app.store.load() {
+        Ok(_) => Json(LocalHealth {
+            status: "ok",
+            version: app.release.version.clone(),
+            role: app.role.as_str(),
+            scope: "local",
+            uptime_s: app
+                .store
+                .load()
+                .ok()
+                .and_then(|state| uptime_secs(&state.service.started_at))
+                .unwrap_or(0),
+            devices: 0,
+        })
+        .into_response(),
+        Err(error) => {
+            eprintln!("summrise-device: /health is degraded: {error}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(DegradedHealth {
+                    status: "degraded",
+                    reason: format!("state: {error}"),
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// `GET /session` on the local entry: the one scope signal the page reads (`scope: "local"`,
+/// `via: "local"`, `authenticated: true`). There is no sign-in, no cookie and no session store
+/// locally; the loopback listener and the local-workspace trust boundary are the proof.
+///
+/// `device_id` is this device's own node id (the Ed25519 identity's public hex); `hub_origin`
+/// is present only when an origin was recorded at enrollment/install, as a navigation pointer
+/// the local entry never contacts.
+async fn local_session(State(app): State<AppState>) -> Response {
+    let device_id = crate::identity::load_or_mint(&app.data)
+        .ok()
+        .map(|identity| identity.public_hex());
+    let mut body = serde_json::Map::new();
+    body.insert("authenticated".to_owned(), Value::Bool(true));
+    body.insert("email".to_owned(), Value::Null);
+    body.insert("via".to_owned(), Value::String("local".to_owned()));
+    body.insert("scope".to_owned(), Value::String("local".to_owned()));
+    if let Some(device_id) = device_id {
+        body.insert("device_id".to_owned(), Value::String(device_id));
+    }
+    if let Some(origin) = &app.hub_origin {
+        body.insert("hub_origin".to_owned(), Value::String(origin.clone()));
+    }
+    let mut response = Json(Value::Object(body)).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// The document the tray was written against.
@@ -183,6 +245,8 @@ async fn status(State(app): State<AppState>) -> Response {
             version: app.release.version.clone(),
             channel: app.release.channel.clone(),
             pid: std::process::id(),
+            role: app.role.as_str(),
+            scope: "local",
             release: app.release.version.clone(),
             uptime_secs: uptime_secs(&state.service.started_at),
             live_sessions: state
@@ -219,10 +283,6 @@ fn uptime_secs(started_at: &str) -> Option<u64> {
     (now >= started).then(|| ((now - started) / 1000) as u64)
 }
 
-/// The header the panel's script sends the token in. A cross-site page cannot set a custom header
-/// without a CORS preflight, and this API never grants one.
-const PANEL_TOKEN_HEADER: &str = "x-summrise-panel";
-
 /// The AI workspace's optional Session selection and bounded event page.
 #[derive(Deserialize)]
 struct WorkspaceQuery {
@@ -230,28 +290,9 @@ struct WorkspaceQuery {
     limit: Option<u64>,
 }
 
-/// 32 bytes from the operating system's generator, as lowercase hex: the same shape the helper's and
-/// the console's tokens have, and for the same reason — a token that is guessable is not a token.
-fn mint_panel_token() -> String {
-    use rand_core::{OsRng, RngCore};
-
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    let mut text = String::with_capacity(64);
-    for byte in bytes {
-        text.push_str(&format!("{byte:02x}"));
-    }
-
-    text
-}
 
 /// `GET /api/terminal`: the live terminal sessions, read-only, for the panel's list.
-async fn panel_terminal(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Result<Response, gate::PanelRefusal> {
-    gate::panel_read_gate(&app, peer, &headers)?;
+async fn panel_terminal(State(app): State<AppState>) -> Response {
     let sessions: Vec<serde_json::Value> = app
         .terminal
         .list()
@@ -267,7 +308,7 @@ async fn panel_terminal(
             })
         })
         .collect();
-    Ok(Json(serde_json::json!({ "sessions": sessions })).into_response())
+    Json(serde_json::json!({ "sessions": sessions })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -294,18 +335,6 @@ struct PanelTerminalRead {
     cursor: Option<u64>,
     /// How long the read may park waiting for output. The panel asks for 15 s; the device caps it.
     wait_ms: Option<u64>,
-}
-
-/// The one gate every panel terminal operation passes: a loopback peer and this boot's panel
-/// token, or a verified C1 principal bound to this request (see
-/// [`AppState::panel_principal_admitted`]).
-fn panel_terminal_allowed(
-    app: &AppState,
-    peer: SocketAddr,
-    headers: &HeaderMap,
-    request: &crate::principal::RequestBinding<'_>,
-) -> bool {
-    peer.ip().is_loopback() && app.panel_authorized_or_principal(headers, request)
 }
 
 // Per-request, positive test checkpoints; production builds contain neither hooks nor waits.
@@ -573,7 +602,7 @@ mod tests {
             mesh_broker_pin: None,
             mesh_broker_pin_next: None,
             mesh_broker_allow_insecure: false,
-            entry: crate::entry::EntryConfig::default(),
+            role: crate::config::RoleConfig::default(),
         };
         let store = Store::new(&config.install, &config.data, config.release());
         Fixture {

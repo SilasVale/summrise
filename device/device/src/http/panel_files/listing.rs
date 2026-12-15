@@ -13,7 +13,7 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::capabilities::files;
-use crate::http::{error_response, page_api_binding, AppState};
+use crate::http::{error_response, AppState};
 
 /// `GET /api/panel/files?path=<relative path>`: the Files pane's read-only directory listing.
 ///
@@ -28,17 +28,10 @@ use crate::http::{error_response, page_api_binding, AppState};
 pub(crate) async fn panel_files_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    let binding = page_api_binding(&method, &uri);
-    if !app.panel_authorized_or_principal(&headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
     // The only parameter is `path`; an unknown one (the MCP capability's `root`, say) is refused

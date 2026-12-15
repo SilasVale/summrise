@@ -217,7 +217,7 @@ fn fixture(label: &str) -> (DeviceServer, Config, TempDir) {
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
     let server = DeviceServer::new(&config, terminal::Limits::default());
     (server, config, dir)
@@ -484,7 +484,7 @@ fn node_link(label: &str, mint: bool) -> (TempDir, Config, Option<String>) {
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
     (dir, config, node_id)
 }

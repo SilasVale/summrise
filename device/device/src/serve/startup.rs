@@ -82,6 +82,10 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     // capability's root is the device's own directory, created here before anything can call it;
     // otherwise every `files.*` call on a new device is `NotFound` with no MCP tool to fix it.
     ensure_files_root(&config)?;
+    // The hub role opens its control role before anything binds: a node returns `None` without
+    // touching the control store or the entry port, and a hub whose control role cannot open
+    // refuses startup (no partial hub, no fallback to a console link).
+    let hub = crate::control::open(&config)?;
     // I1: a swap can finish while this app keeps serving (a failed candidate rolls back to this
     // build, or an applied build is this one after a restart). The start reads both swap files once;
     // this thread reads them every second so neither a pending stage nor a finished swap stays
@@ -92,16 +96,21 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     // A deployment that cannot pass a code on a command line leaves `<data>/console-bootstrap.json`:
     // one enrolment, at first start, and the file deletes itself as the receipt. It runs before the
     // console link is loaded, because a successful enrolment is what writes that link.
-    if let Some(outcome) = crate::enroll::enroll_from_bootstrap(&config.data, &config.install).await
-    {
-        match outcome {
-            Ok(enrollment) => eprintln!(
-                "summrise-device: enrolled {} from the bootstrap file",
-                enrollment.id
-            ),
-            Err(error) => eprintln!(
-                "summrise-device: the bootstrap enrolment failed ({error}); the file is kept for the next start"
-            ),
+    // A node may carry a bootstrap enrollment file; the hub is a node first and self-enrolls
+    // through its control role, so the one-shot bootstrap client is a node path only.
+    if config.role.role == crate::config::Role::Node {
+        if let Some(outcome) =
+            crate::enroll::enroll_from_bootstrap(&config.data, &config.install).await
+        {
+            match outcome {
+                Ok(enrollment) => eprintln!(
+                    "summrise-device: enrolled {} from the bootstrap file",
+                    enrollment.id
+                ),
+                Err(error) => eprintln!(
+                    "summrise-device: the bootstrap enrolment failed ({error}); the file is kept for the next start"
+                ),
+            }
         }
     }
     let console = crate::console::ConsoleEndpoint::from_config(&config)?;
@@ -195,6 +204,7 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
         store,
         console,
         mesh,
+        hub,
         helper,
         std::sync::Arc::clone(&plugin_host),
         update_check,

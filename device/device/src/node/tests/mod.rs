@@ -41,7 +41,7 @@ fn config(dir: &TempDir, data: std::path::PathBuf, port: u16) -> Config {
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     }
 }
 

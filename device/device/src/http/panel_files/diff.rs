@@ -13,7 +13,7 @@ use axum::Json;
 
 use crate::capabilities::files;
 use crate::files_baseline::{diff_text, DiffError};
-use crate::http::{error_response, page_api_binding, AppState};
+use crate::http::{error_response, AppState};
 
 /// At most this many rendered lines in a diff view. `truncated` says when either this budget or a
 /// 64 KiB side cut the answer; the query never lets a caller raise the cap.
@@ -76,17 +76,10 @@ fn valid_diff_session(session: &str) -> bool {
 pub(crate) async fn panel_files_diff_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    let binding = page_api_binding(&method, &uri);
-    if !app.panel_authorized_or_principal(&headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
     let (path, session) = match panel_files_diff_query(raw.as_deref()) {

@@ -29,7 +29,7 @@ pub(crate) fn action_page(
             }
             body class="app local-workspace" {
                 header class="topbar" {
-                    a class="brand" href="/console-app" {
+                    a class="brand" href="/" {
                         (PreEscaped(BRAND_MARK))
                         span class="brand-name" { "Summrise" }
                     }
@@ -69,10 +69,9 @@ pub(crate) fn action_page(
 
 /// The confirmation form: the same abort endpoint with the explicit yes, so the first press can
 /// only ask and the second press is the one that ends the record.
-pub(crate) fn abort_confirm_form(id: &str, panel_token: &str) -> Markup {
+pub(crate) fn abort_confirm_form(id: &str) -> Markup {
     html! {
         form class="action-form" method="post" action=(format!("/api/panel/txns/{id}/abort")) {
-            input type="hidden" name="panel_token" value=(panel_token);
             input type="hidden" name="confirm" value="yes";
             button type="submit" class="button danger" { "Abort transaction" }
         }
@@ -89,7 +88,7 @@ pub(crate) fn update_error_page(reason: &str) -> Markup {
         Some("The scheduled checks still run. Retry from Updates, or check the update source in Machine details."),
         &[],
         None,
-        &[("/console-app#updates", "Back to Updates"), ("/console-app", "Open the device page")],
+        &[("/#updates", "Back to Updates"), ("/", "Open the device page")],
     )
 }
 

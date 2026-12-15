@@ -13,7 +13,7 @@ use summrise_protocol::{EntryCall, EntryReply, EntryStreamFrame};
 
 use super::stream::{StreamFail, STREAM_CHANNEL_SLOTS};
 use crate::console::Outbound;
-use crate::entry::upstream::{ControlPlane, UpstreamError, UpstreamFuture};
+use crate::entry::upstream::UpstreamError;
 
 /// The most entry calls in flight at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 16;
@@ -213,16 +213,4 @@ pub(crate) fn install(link: EntryLink) {
 pub(crate) async fn entry_call(call: EntryCall) -> Result<EntryReply, UpstreamError> {
     let link = cell().clone().ok_or(UpstreamError::Unavailable)?;
     link.call(call).await
-}
-
-/// The production control plane: the device's one console link.
-pub(crate) struct LinkedControlPlane;
-
-impl ControlPlane for LinkedControlPlane {
-    fn call<'a>(
-        &'a self,
-        call: EntryCall,
-    ) -> UpstreamFuture<'a, Result<EntryReply, UpstreamError>> {
-        Box::pin(async move { entry_call(call).await })
-    }
 }

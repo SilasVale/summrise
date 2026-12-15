@@ -1,44 +1,23 @@
-//! Shared fixtures for the entry door's tests: the committed TLS leaf, a door started on an
-//! ephemeral port, and a small HTTPS client that trusts the fixture.
+//! Shared fixtures for the hub entry's tests: a loopback HTTP door started on an ephemeral port,
+//! and a plain-TCP client that speaks HTTP/1.1 to it.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use rustls::pki_types::ServerName;
-use rustls::RootCertStore;
 use summrise_console_page::StaticPage;
 use summrise_mesh::Identity;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio_rustls::TlsConnector;
+use tokio::net::TcpStream;
 
 use super::auth::{self, EntryAuth};
 use super::door::{self, DoorState, EntryDoor};
 use super::sessions::EntrySessions;
-use super::tls;
 use super::upstream::fake::FakeControlPlane;
 use super::upstream::ControlPlane;
-use super::EntryConfig;
-use crate::config::Config;
-
-/// The committed test leaf, as a chain (leaf first, then its CA).
-pub(crate) const FIXTURE_LEAF: &[u8] = include_bytes!("../../tests/fixtures/entry-tls/leaf.pem");
-/// The committed test key.
-pub(crate) const FIXTURE_KEY: &[u8] = include_bytes!("../../tests/fixtures/entry-tls/leaf-key.pem");
-
-/// SHA-256 of the fixture leaf's SubjectPublicKeyInfo, computed independently:
-/// `openssl x509 -in leaf.pem -pubkey -noout | openssl pkey -pubin -outform der | sha256sum`.
-pub(crate) const FIXTURE_SPKI_SHA256: &str =
-    "d11b1df4d305b0f8f69bc9db1e0bab9ea29fb2c297c2fecd69e25f5c86eb78ee";
-
-/// A private key that does not belong to the fixture leaf (a second P-256 key).
-pub(crate) const OTHER_KEY: &str = "-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg1oB+/A+Jl9ybB3bJ
-LF5i0Lpolovf3tRVbsHv3+gpTkKhRANCAATpYZF7Gzxw32o261DTgYZoY1ntIgg6
-P6DrdlKAMFK7An2s7EUHkbkLYjgyryvGFHrKZ+wDPq5BOEKFMmBpFH1L
------END PRIVATE KEY-----
-";
+use super::HubAuthFacts;
+use crate::config::{Config, HubEntryConfig, Role, RoleConfig};
 
 /// A unique temporary directory for one test.
 pub(crate) fn temp_dir(name: &str) -> PathBuf {
@@ -52,30 +31,25 @@ pub(crate) fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Write the committed chain and key into `dir`, returning both paths.
-pub(crate) fn write_fixtures(dir: &Path) -> (PathBuf, PathBuf) {
-    let cert = dir.join("leaf.pem");
-    let key = dir.join("leaf-key.pem");
-    std::fs::write(&cert, FIXTURE_LEAF).expect("the fixture certificate");
-    std::fs::write(&key, FIXTURE_KEY).expect("the fixture key");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // The key is a credential: the door refuses a file others can read.
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
-            .expect("the fixture key's mode");
+/// The root-signing seed every auth-door fixture mints under (mirrors `auth.rs`'s test root).
+const AUTH_DOOR_ROOT_SEED: [u8; 32] = [0x11; 32];
+/// The auth-door fixture's proof target (`page:<32 hex>`).
+const AUTH_DOOR_TARGET: &str = "page:00112233445566778899aabbccddeeff";
+
+/// The fixture auth facts: a fake control plane, a test root key and the workspace pin.
+pub(crate) fn test_facts(control: Arc<FakeControlPlane>) -> HubAuthFacts {
+    use ed25519_dalek::SigningKey;
+    let root = SigningKey::from_bytes(&AUTH_DOOR_ROOT_SEED);
+    HubAuthFacts {
+        control: control as Arc<dyn ControlPlane>,
+        root_key: Some(root.verifying_key()),
+        subkey: None,
+        workspace_pin: Some(("07".repeat(16), 1)),
     }
-    #[cfg(windows)]
-    {
-        // A fresh temp file inherits the runner user's DACL, which winsec::verify refuses:
-        // only a DACL of SYSTEM + Administrators passes the door's key check on Windows.
-        summrise_winsec::protect_file(&key).expect("the fixture key is protected");
-        summrise_winsec::protect_file(&cert).expect("the fixture certificate is protected");
-    }
-    (cert, key)
 }
 
-/// A complete device configuration for the door tests.
+/// A complete hub configuration for the door tests: hub role, ephemeral loopback entry port and
+/// `localhost` as the allowed Host.
 pub(crate) fn config(data: &Path) -> Config {
     Config {
         install: data.join("install"),
@@ -97,7 +71,15 @@ pub(crate) fn config(data: &Path) -> Config {
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: EntryConfig::default(),
+        role: RoleConfig {
+            role: Role::Hub,
+            hub_entry: HubEntryConfig {
+                bind: "127.0.0.1:0".parse().expect("an address"),
+                allowed_hosts: vec!["localhost".to_owned()],
+                trusted_proxy: None,
+            },
+            control: crate::config::ControlDeployment::default(),
+        },
     }
 }
 
@@ -110,7 +92,7 @@ pub(crate) struct StartedDoor {
 }
 
 /// A served door that also has a real [`EntryAuth`]: the fixture's cookies verify, so a test
-/// can drive the gate of a WS route over a real TLS connection (GU-N7-5).
+/// can drive the gate of a WS route over a real loopback connection (GU-N7-5).
 pub(crate) struct ServedAuthDoor {
     pub(crate) address: SocketAddr,
     pub(crate) auth_door: AuthDoor,
@@ -118,15 +100,11 @@ pub(crate) struct ServedAuthDoor {
     _door: EntryDoor,
 }
 
-/// Start the real public door over [`auth_door`]'s state (auth present, host `localhost`).
+/// Start the real hub entry over [`auth_door`]'s state (auth present, host `localhost`).
 pub(crate) async fn served_auth_door() -> ServedAuthDoor {
     let auth_door = auth_door();
-    let dir = temp_dir("served-auth");
-    let (cert, key) = write_fixtures(&dir);
-    let tls = tls::load(&cert, &key).expect("the fixture TLS");
     let door = door::serve(
         "127.0.0.1:0".parse().expect("an address"),
-        tls.config,
         door::public_router(auth_door.state.clone()),
     )
     .await
@@ -138,31 +116,13 @@ pub(crate) async fn served_auth_door() -> ServedAuthDoor {
     }
 }
 
-/// Start the real public door with the fixture certificate.
+/// Start the real hub entry over the no-auth fixture state (auth present is `auth_door`'s, and
+/// `serve_entry`'s is covered by `entry::mod`'s role/startup tests).
 pub(crate) async fn start() -> StartedDoor {
-    let dir = temp_dir("door");
-    let identity = crate::identity::load_or_mint(&dir).expect("a device identity");
-    let (cert, key) = write_fixtures(&dir);
-    let tls = tls::load(&cert, &key).expect("the fixture TLS");
-    let state = DoorState {
-        page: Arc::new(StaticPage::new("")),
-        identity: Arc::new(identity.clone()),
-        spki_sha256: tls.spki_sha256,
-        allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
-        trusted_proxy: None,
-        version: Arc::from("test"),
-        started: std::time::Instant::now(),
-        browser: None,
-        auth: None,
-        audit: Arc::new(crate::mcp::Audit::new(&dir)),
-        feeds: Arc::new(door::StreamRegistry::default()),
-        viewer_caps: Arc::new(super::stream::ViewerCaps::new(
-            super::stream::MAX_VIEWERS_TOTAL,
-        )),
-    };
+    let state = state();
+    let identity = (*state.identity).clone();
     let door = door::serve(
         "127.0.0.1:0".parse().expect("an address"),
-        tls.config,
         door::public_router(state),
     )
     .await
@@ -181,7 +141,7 @@ pub(crate) fn state() -> DoorState {
     DoorState {
         page: Arc::new(StaticPage::new("")),
         identity: Arc::new(identity),
-        spki_sha256: [0; 32],
+        role: Role::Hub,
         allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
         trusted_proxy: None,
         version: Arc::from("test"),
@@ -196,14 +156,9 @@ pub(crate) fn state() -> DoorState {
     }
 }
 
-/// The root-signing seed every auth-door fixture mints under (mirrors `auth.rs`'s test root).
-const AUTH_DOOR_ROOT_SEED: [u8; 32] = [0x11; 32];
-/// The auth-door fixture's proof target (`page:<32 hex>`).
-const AUTH_DOOR_TARGET: &str = "page:00112233445566778899aabbccddeeff";
-
-/// A door state with a real [`EntryAuth`] over a [`FakeControlPlane`], for the C3-4 relay tests:
-/// the public router a browser request travels, the fake counting upstream calls, and the temp
-/// root the audit rows land in (`dir/events.jsonl`).
+/// A door state with a real [`EntryAuth`] over a [`FakeControlPlane`]: the public router a
+/// browser request travels, the fake counting upstream calls, and the temp root the audit rows
+/// land in (`dir/events.jsonl`).
 pub(crate) struct AuthDoor {
     pub(crate) state: DoorState,
     pub(crate) control: Arc<FakeControlPlane>,
@@ -247,7 +202,7 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
     let state = DoorState {
         page: Arc::new(StaticPage::new("")),
         identity: Arc::new(identity),
-        spki_sha256: [0; 32],
+        role: Role::Hub,
         allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
         trusted_proxy: None,
         version: Arc::from("test"),
@@ -388,62 +343,41 @@ impl AuthDoor {
     }
 }
 
-/// The TLS client configuration: the fixture chain is the only root.
-fn client_config() -> rustls::ClientConfig {
-    let mut roots = RootCertStore::empty();
-    for certificate in rustls_pemfile::certs(&mut &FIXTURE_LEAF[..]) {
-        roots
-            .add(certificate.expect("a fixture certificate"))
-            .expect("a fixture root");
-    }
-    rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth()
+/// One plain TCP connection to the fixture entry.
+pub(crate) async fn tcp_connect(address: SocketAddr) -> TcpStream {
+    TcpStream::connect(address)
+        .await
+        .expect("the entry accepts")
 }
 
-/// One TLS client connection to the fixture door, trusting only the fixture chain.
-pub(crate) async fn tls_connect(
-    address: SocketAddr,
-) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
-    let connector = TlsConnector::from(Arc::new(client_config()));
-    let tcp = tokio::net::TcpStream::connect(address)
-        .await
-        .expect("the door accepts");
-    let server_name = ServerName::try_from("localhost").expect("a DNS name");
-    connector
-        .connect(server_name, tcp)
-        .await
-        .expect("the fixture certificate verifies")
-}
-
-/// One raw HTTPS exchange: send `request`, read until the server closes, as bytes.
+/// One raw HTTP exchange: send `request`, read until the server closes, as bytes.
 ///
 /// Every request the tests send carries `connection: close`, so the read ends with the response.
-pub(crate) async fn https_raw(address: SocketAddr, request: &str) -> Vec<u8> {
-    let mut tls = tls_connect(address).await;
-    tls.write_all(request.as_bytes())
+pub(crate) async fn http_raw(address: SocketAddr, request: &str) -> Vec<u8> {
+    let mut tcp = tcp_connect(address).await;
+    tcp.write_all(request.as_bytes())
         .await
         .expect("the request is written");
     let mut answer = Vec::new();
-    tls.read_to_end(&mut answer)
+    tcp.read_to_end(&mut answer)
         .await
         .expect("the answer is read");
     answer
 }
 
-/// One raw HTTPS exchange whose answer is read until the server closes or goes quiet.
+/// One raw HTTP exchange whose answer is read until the server closes or goes quiet.
 ///
 /// An upgrade attempt keeps the connection alive even when it is refused (the request asked to
 /// upgrade), so the answer's end is the server's silence, not a close.
-pub(crate) async fn https_answer(address: SocketAddr, request: &str) -> String {
-    let mut tls = tls_connect(address).await;
-    tls.write_all(request.as_bytes())
+pub(crate) async fn http_answer(address: SocketAddr, request: &str) -> String {
+    let mut tcp = tcp_connect(address).await;
+    tcp.write_all(request.as_bytes())
         .await
         .expect("the request is written");
     let mut answer = Vec::new();
     let mut buffer = [0u8; 4096];
     loop {
-        match tokio::time::timeout(std::time::Duration::from_millis(500), tls.read(&mut buffer))
+        match tokio::time::timeout(std::time::Duration::from_millis(500), tcp.read(&mut buffer))
             .await
         {
             Ok(Ok(0)) | Err(_) => break,
@@ -454,9 +388,9 @@ pub(crate) async fn https_answer(address: SocketAddr, request: &str) -> String {
     String::from_utf8_lossy(&answer).into_owned()
 }
 
-/// One raw HTTPS exchange, as text. The binary asset routes need [`https_raw`].
-pub(crate) async fn https(address: SocketAddr, request: &str) -> String {
-    String::from_utf8(https_raw(address, request).await).expect("HTTP is ASCII")
+/// One raw HTTP exchange, as text. The binary asset routes need [`http_raw`].
+pub(crate) async fn http(address: SocketAddr, request: &str) -> String {
+    String::from_utf8(http_raw(address, request).await).expect("HTTP is ASCII")
 }
 
 /// A GET request with an explicit `Host`, closing the connection after one answer.

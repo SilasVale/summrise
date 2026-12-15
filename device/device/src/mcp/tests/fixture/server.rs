@@ -62,7 +62,7 @@ pub(crate) async fn start_with_limits_and_shared(
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
     let store = Store::new(&config.install, &config.data, config.release());
     let (app, browser) = crate::http::router::router_with_limits(&config, store, limits);
@@ -110,7 +110,7 @@ pub(crate) fn console_server(label: &str) -> (DeviceServer, Config, TempDir) {
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
     let server = DeviceServer::new(&config, terminal::Limits::default());
     (server, config, dir)
@@ -146,7 +146,7 @@ pub(crate) fn restart_server(
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
     let calls = Arc::new(AtomicU64::new(0));
     let recorder = Arc::clone(&calls);

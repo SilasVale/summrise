@@ -717,6 +717,7 @@ fn authenticated(verified: &Verified) -> Response {
         "authenticated": true,
         "email": null,
         "via": "entry",
+        "scope": "hub",
         "access": { "configured": false, "header": false },
         "principal_id": verified.principal_id,
         "workspace": verified.workspace,
@@ -736,6 +737,7 @@ fn signed_out() -> Response {
         "authenticated": false,
         "email": null,
         "via": "entry",
+        "scope": "hub",
         "access": { "configured": false, "header": false },
     }))
     .into_response();

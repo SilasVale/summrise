@@ -31,6 +31,7 @@ pub async fn serve(
     store: Store,
     console: Option<crate::console::ConsoleEndpoint>,
     mesh: Option<crate::mesh::MeshLink>,
+    hub: Option<crate::control::HubRuntime>,
     helper: Option<Arc<helper::Helper>>,
     plugins: Arc<PluginHost>,
     update_check: Option<Arc<crate::update_check::UpdateChecker>>,
@@ -67,12 +68,15 @@ pub async fn serve(
             }
         }
     }));
-    // The public entry door, when `entry.json` (or the `--entry-*` flags) turns it on. With no
-    // `public_bind` this reads nothing and binds nothing: the loopback surface below is the whole
-    // process. A half-configured or unbindable door is a startup error, never a silent downgrade.
-    let _entry = entry::serve_entry(&config)
-        .await
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    // The hub entry, only when this process is the hub (`role.json` or the `--role` dev
+    // override). A node reads nothing and binds nothing here: the loopback surface below is the
+    // whole process. A hub whose entry cannot bind is a startup error, never a silent downgrade.
+    let _entry = match hub {
+        Some(hub) => entry::serve_entry(&config, hub.auth)
+            .await
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
+        None => None,
+    };
     let listener = bind(&config).await?;
     let address = listener.local_addr()?;
 

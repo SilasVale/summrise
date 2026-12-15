@@ -15,17 +15,10 @@ use super::*;
 pub(super) async fn panel_workspace_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
     Query(query): Query<WorkspaceQuery>,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    let binding = page_api_binding(&method, &uri);
-    if !app.panel_authorized_or_principal(&headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
     let limit = query
@@ -50,17 +43,10 @@ pub(super) async fn panel_workspace_api(
 pub(super) async fn panel_ops_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    let binding = page_api_binding(&method, &uri);
-    if !app.panel_authorized_or_principal(&headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
     let (session, limit) = match panel_ops_query(raw.as_deref()) {

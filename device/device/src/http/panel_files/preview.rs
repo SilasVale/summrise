@@ -13,7 +13,7 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::capabilities::files;
-use crate::http::{error_response, page_api_binding, AppState};
+use crate::http::{error_response, AppState};
 
 /// The largest first-bytes window the panel preview will read. A longer file is shown truncated,
 /// never refused: the caller sees `truncated: true` and knows it is not looking at the whole file.
@@ -31,17 +31,10 @@ pub(crate) const PREVIEW_MAX_BYTES: usize = 64 * 1024;
 pub(crate) async fn panel_files_preview_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
-    }
-    let binding = page_api_binding(&method, &uri);
-    if !app.panel_authorized_or_principal(&headers, &binding) {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
     let path = match super::listing::panel_files_query(raw.as_deref()) {

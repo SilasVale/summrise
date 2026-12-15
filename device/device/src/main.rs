@@ -82,6 +82,23 @@ use serve::{
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // The hub-move designation is a one-shot: it opens the control store, binds it to this hub's
+    // node id, prints the inventory and exits. It never serves and never bumps the epoch.
+    if args
+        .iter()
+        .any(|argument| argument.to_str() == Some(config::DESIGNATE_HUB_FLAG))
+    {
+        return match control::designate_from_args(&args).await {
+            Ok(inventory) => {
+                println!("{inventory}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("summrise-device: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if args.first().and_then(|argument| argument.to_str()) == Some("--stage") {
         return match stage_from_args(&args[1..]) {
             Ok(result) => {

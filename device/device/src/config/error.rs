@@ -39,9 +39,9 @@ pub enum ConfigError {
         /// Why it was refused (an I/O or parse error, an insecure mode, a missing field).
         detail: String,
     },
-    /// The persisted entry door configuration could not be used.
-    EntryFile {
-        /// `<data>/entry.json`.
+    /// The persisted role file could not be used.
+    RoleFile {
+        /// `<data>/role.json`.
         path: PathBuf,
         /// Why it was refused (an I/O or parse error, an insecure mode, an invalid value).
         detail: String,
@@ -68,10 +68,10 @@ impl fmt::Display for ConfigError {
                     path.display()
                 )
             }
-            ConfigError::EntryFile { path, detail } => {
+            ConfigError::RoleFile { path, detail } => {
                 write!(
                     f,
-                    "cannot use the entry door configuration {}: {detail}",
+                    "cannot use the role file {}: {detail}",
                     path.display()
                 )
             }
