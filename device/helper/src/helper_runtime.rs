@@ -1,4 +1,4 @@
-//! Registration ownership shared by the dedicated helper and the full native tray.
+//! Registration ownership for the native helper: one token/listener pair, replaced on token rotation.
 use std::io;
 use std::path::PathBuf;
 use std::sync::{
@@ -103,7 +103,7 @@ impl Registration {
             thread: Some(worker),
         })
     }
-    // The full tray relies on `Drop` at shutdown; the dedicated helper calls `stop` explicitly.
+    // `Drop` releases the registration; a caller that wants the release to be explicit calls `stop`.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn stop(self) {
         drop(self);

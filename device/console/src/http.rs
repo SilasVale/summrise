@@ -1,12 +1,12 @@
 //! The console's remaining HTTP surface: operator session, the device channel, the live tool
-//! catalogue, the MCP doors, the terminal stream, audit/journal reads, `/ops/*`, the installer and
-//! the page host.
+//! catalogue, the MCP doors, the terminal stream, audit/journal reads, `/ops/*` and the installer.
 //!
 //! C3b of C5b M3b removed the control-plane routes this module used to serve (enrollment,
 //! registration, grants, tokens, fleet, static tools, workspace, members, peer resolution, mesh
 //! and the principal-assertion mint): they live in `summrise-control` now. This module keeps the
 //! console rows that the later slices still own (C5c-5 sessions, S3 terminal, S4/S5 MCP, S4b/S5
-//! audit/journal/denials, S5 ops/channel/live-tools, C5e installer) and the page host.
+//! audit/journal/denials, S5 ops/channel/live-tools, C5e installer). The console serves no page
+//! and no brand asset: the device entry is the page origin since C5c-3.
 //!
 //! One router, built once from a loaded [`Console`]. The handlers are thin on purpose: the
 //! decisions live in `auth`, the moved domain stores and the MCP plumbing, and the router only
@@ -23,7 +23,7 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, Extension, MatchedPath, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ed25519_dalek::SigningKey;
@@ -52,7 +52,6 @@ use crate::tokens::{Token, TokenKind, Tokens};
 use crate::workspace::{
     owns, Principal, PrincipalId, Role, Workspace, WorkspaceId, WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
-use summrise_console_page::Page;
 use summrise_core::session_arg;
 use summrise_protocol::{ServiceUri, UriScheme};
 
@@ -61,7 +60,6 @@ use capture::remember_capture;
 use guards::require_operator;
 use health::health;
 use join::join_workspace;
-use login_link::login_link;
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use middleware::{no_store, not_found, ops_capability_gate};
 use registration::device_channel;
@@ -76,8 +74,8 @@ use support::{
 use tools::live_tool_catalogue;
 
 use self::forwarded::{
-    clear_session_cookie, csrf_origin_ok, login_link_cross_site, parse_allowed_origins,
-    parse_secure_cookie, secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
+    clear_session_cookie, csrf_origin_ok, parse_allowed_origins, parse_secure_cookie,
+    secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
 };
 use self::mcp_wire::{
     bearer_unauthorized, bounded_detail, carried_certificate, device_door, ensure_registered,
@@ -122,8 +120,6 @@ mod identity;
 mod installer;
 /// The one surviving workspace-named route (`POST /join`): `http/join.rs`.
 mod join;
-/// The one surviving `/next` route (`GET /next`): `http/login_link.rs`.
-mod login_link;
 /// The MCP transports (`/mcp`, `/mcp/all`, `/mcp/:id`): `http/mcp.rs`.
 mod mcp;
 /// The MCP request/answer plumbing and the door/token vocabulary it refuses with:
@@ -139,8 +135,6 @@ mod registration;
 // router the single registration owner without adding a crate-root module another task might edit.
 #[path = "ops/mod.rs"]
 mod ops;
-/// The page-host role's glue: the reads, the stamp and the `/events` gate.
-mod page_host;
 /// The proxy path (`proxy_operator` .. `proxy_reply`): `http/proxy.rs`.
 mod proxy;
 /// Reading a device's answer: the tool result, its text, the error detail and the refusal status.

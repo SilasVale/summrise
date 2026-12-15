@@ -2,9 +2,9 @@
 //
 // ONE TABLE, TWO CONSUMERS: the application menu below reads these ten rows, and the tray's Session
 // rows read the same labels/actions (see `tray-menu.js` and the tray switch in `main.ts`). The rows
-// are the Rust shell's `device/shell/src/menu.rs:40-111` verbatim — ids, labels, chords and the one
-// action each row performs — because the operator already knows those chords. The old wasm
-// `appMenuJson` command ids are NOT revived: the Rust row ids are this table's ids.
+// are the established desktop shortcut table verbatim — ids, labels, chords and the one action each
+// row performs — because the operator already knows those chords. The old wasm `appMenuJson`
+// command ids are NOT revived: these row ids are this table's ids.
 //
 // THE SHORTCUTS ARE APPLICATION ACCELERATORS, NOT SYSTEM-WIDE HOTKEYS. `main.ts` installs these as
 // `Menu.setApplicationMenu(Menu.buildFromTemplate(...))`, and each window hides the menu bar until
@@ -44,10 +44,10 @@ export interface MenuSection {
   rows: readonly MenuRow[];
 }
 
-// THE WINDOW ZOOM RANGE IS THE RUST SHELL'S WINDOW ZOOM, NOT THE EMBEDDED VIEW'S. Ten-percent steps
-// clamped to 50–200% (`device/shell/src/app/window.rs:16-18` and its `stepped_zoom`), mirroring menu
-// rows that already promised that range. The embedded browser/dsh views keep their policy wasm's own
-// 0.3–3.0 range; `test/app-menu.test.mjs` pins the two apart so nobody "unifies" them.
+// THE WINDOW ZOOM RANGE IS THE WINDOW'S OWN, NOT THE EMBEDDED VIEW'S. Ten-percent steps clamped to
+// 50–200%, matching menu rows that already promised that range. The embedded browser/dsh views keep
+// their policy wasm's own 0.3–3.0 range; `test/app-menu.test.mjs` pins the two apart so nobody
+// "unifies" them.
 export const ZOOM_MIN = 0.5;
 export const ZOOM_MAX = 2.0;
 export const ZOOM_STEP = 0.1;
@@ -85,7 +85,7 @@ export function rows(): readonly MenuRow[] {
   return SECTIONS.flatMap((section) => section.rows);
 }
 
-/** The next window zoom factor: whole ten-percent steps, rounded the Rust shell's way and clamped to
+/** The next window zoom factor: whole ten-percent steps, rounded to the nearest tenth and clamped to
  *  ZOOM_MIN..ZOOM_MAX. `0.55 + 0.1` rounds to `0.7`, not `0.6` (`((current + delta) * 10).round()/10`). */
 export function steppedZoom(current: number, delta: number): number {
   const base = Number.isFinite(current) ? current : 1;

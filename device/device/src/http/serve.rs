@@ -55,7 +55,7 @@ pub async fn serve(
         restart,
         plugins,
         update_check,
-        bus,
+        bus.clone(),
         txn_boot.as_str(),
     );
     // The restart thread bypasses the async shutdown drain, so the pre-exit step closes every still
@@ -84,6 +84,7 @@ pub async fn serve(
                 &config,
                 auth,
                 Some(control_state),
+                bus,
                 entry::mcp::McpWiring {
                     server: Some(server),
                     mesh: mesh_for_entry,

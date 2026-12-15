@@ -4,8 +4,6 @@
 
 mod common;
 
-#[path = "console/activity_stream.rs"]
-mod activity_stream;
 #[path = "console/aggregate_tokens.rs"]
 mod aggregate_tokens;
 #[path = "console/audit_denials.rs"]

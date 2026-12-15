@@ -1,0 +1,43 @@
+[package]
+name = "summrise-helper"
+description = "The Electron desktop shell's native child: screen capture, browser launch and device registration."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "summrise-helper"
+path = "src/main.rs"
+
+[[example]]
+name = "helper-lifecycle"
+path = "tests/fixtures/helper_lifecycle.rs"
+test = false
+bench = false
+
+# Windows-only, like `summrise-winsys` and `summrise-winsec`: on any other target this crate builds a
+# stub binary that says so. The helper is spawned by the Electron host (`SummriseDesktop.exe`) and
+# owns the native capabilities (screen capture, visible browser, registration); it never owns a
+# window, tray or event loop. Only the helper's own dependencies are listed here — the UI crates
+# (`tao`/`wry`/`tray-icon`) retired with the Rust shell.
+[dependencies]
+# The capture verb: PNG because a screen is not JSON, base64 because the answer is JSON.
+png = "0.17"
+base64 = "0.22"
+# Registration answers and browser-open requests are JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# The screen capture itself is Win32 (GDI), so it lives in the crate that already allows unsafe.
+summrise-winsys = { path = "../winsys" }
+# Foundation/threading/toolhelp for parent pin + lease, RemoteDesktop for the session id, and the
+# fixture's window enumeration (it proves the helper creates no native top-level window).
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

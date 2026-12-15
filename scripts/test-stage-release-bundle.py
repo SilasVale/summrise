@@ -67,7 +67,7 @@ def setUpModule():
     print('release tests runtime: ' + str(RUNTIME_ROOT), flush=True)
 VERSION, CHANNEL, SOURCE = '2.0.987', 'canary', 'a' * 40
 MIRROR = 'https://example.invalid/releases'
-ROLES = ('launch', 'device', 'console', 'shell', 'setup')
+ROLES = ('launch', 'device', 'console', 'setup')
 NAMES = {role: (f'SummriseSetup-{VERSION}-{CHANNEL}.exe' if role == 'setup' else
                 f'summrise-{role}-{VERSION}-{CHANNEL}.exe') for role in ROLES}
 DOC = f'release-{VERSION}-{CHANNEL}.json'

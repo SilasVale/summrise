@@ -4,9 +4,9 @@ use crate::common::{
     aggregate_request, aggregate_token_for, answer, answer_already_open, answer_begin,
     answer_refused, answer_tool, audit_lines, audit_text, connected_device, denial_lines,
     drop_token_record, expect_begin, expect_call, frame_arguments, frame_tool, frame_txn,
-    from_peer, next_json, next_json_raw, open_events, ping_request, post_json_bearer,
-    post_standard, post_token, read_until, send, send_with_headers, signing_key, standard_request,
-    stored_token, tool_result, tools_call_answer, DeviceSocket, Fixture, TestServer, START_MS,
+    from_peer, next_json, next_json_raw, ping_request, post_json_bearer, post_standard, post_token,
+    send, send_with_headers, signing_key, standard_request, stored_token, tool_result,
+    tools_call_answer, DeviceSocket, Fixture, TestServer, START_MS,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -755,18 +755,14 @@ async fn a_grant_authenticated_call_is_still_a_client() {
 }
 
 /// The console's own page calls `/mcp` on the operator session. That call is the console's, not the
-/// AI's, and both the line and the live event say so.
+/// AI's, and the audit line says so (the live `/events` stream is the entry's now, C5c-3).
 #[tokio::test]
-async fn a_console_call_names_the_console_on_its_line_and_event() {
+async fn a_console_call_names_the_console_on_its_line() {
     let fixture = Fixture::new("caller-console");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, _token, mut device) =
         connected_device(&fixture, &server, &signing_key(0xb9)).await;
     let session = fixture.authenticate().await;
-
-    let mut socket = open_events(&server, &session).await;
-    let mut seen = String::new();
-    read_until(&mut socket, &mut seen, "event: snapshot").await;
 
     let app = fixture.app();
     let call = tokio::spawn(async move {
@@ -794,23 +790,21 @@ async fn a_console_call_names_the_console_on_its_line_and_event() {
     let (status, _) = call.await.expect("the call finished");
     assert_eq!(status, StatusCode::OK);
 
-    read_until(&mut socket, &mut seen, "\"caller\":\"console\"").await;
-    assert!(
-        seen.contains("\"caller\":\"console\""),
-        "the live event names the console: {seen}"
-    );
-
     let lines = audit_lines(&fixture);
     let line = lines
         .iter()
         .find(|line| line["kind"] == json!("mcp"))
         .expect("the mcp line");
     assert_eq!(line["caller"], json!("console"), "{line}");
+    assert!(
+        line.get("token_id").is_none(),
+        "the console's own call names no token record: {line}"
+    );
 }
 
-/// An AI client's call through `/mcp/:id` is the client's, on the line and on the event.
+/// An AI client's call through `/mcp/:id` is the client's, on the audit line and its token record.
 #[tokio::test]
-async fn a_client_call_names_the_client_on_its_line_and_event() {
+async fn a_client_call_names_the_client_on_its_line() {
     let fixture = Fixture::new("caller-client");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, _token, mut device) =
@@ -822,10 +816,6 @@ async fn a_client_call_names_the_client_on_its_line_and_event() {
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let plaintext = created["token"].as_str().expect("the token").to_owned();
 
-    let mut socket = open_events(&server, &session).await;
-    let mut seen = String::new();
-    read_until(&mut socket, &mut seen, "event: snapshot").await;
-
     let request = json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -843,12 +833,6 @@ async fn a_client_call_names_the_client_on_its_line_and_event() {
     };
     let ((status, body), ()) = tokio::join!(http, device_side);
     assert_eq!(status, StatusCode::OK, "{body}");
-
-    read_until(&mut socket, &mut seen, "\"caller\":\"client\"").await;
-    assert!(
-        seen.contains("\"caller\":\"client\""),
-        "the live event names the client: {seen}"
-    );
 
     let lines = audit_lines(&fixture);
     let line = lines
@@ -856,111 +840,7 @@ async fn a_client_call_names_the_client_on_its_line_and_event() {
         .find(|line| line["kind"] == json!("mcp"))
         .expect("the mcp line");
     assert_eq!(line["caller"], json!("client"), "{line}");
-}
-
-/// The live event names the token record that made a client's call, not only the line read back from
-/// `/audit`: the newest rows are the live ones, so a tokenless event would hide the token behind the
-/// call exactly where the page looks first.
-#[tokio::test]
-async fn a_token_call_publishes_its_token_on_the_live_event() {
-    let fixture = Fixture::new("token-live-event");
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0xc3)).await;
-    let session = fixture.authenticate().await;
-    let (status, created) = fixture
-        .create_token(&session, &device_id, "laptop-dsh", &["files.read"], false)
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let token_id = created["id"]
-        .as_str()
-        .expect("the token's record id")
-        .to_owned();
-    let plaintext = created["token"].as_str().expect("the token").to_owned();
-
-    let mut socket = open_events(&server, &session).await;
-    let mut seen = String::new();
-    read_until(&mut socket, &mut seen, "event: snapshot").await;
-
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": { "name": "files.read", "arguments": { "path": "notes.txt" } },
-    });
-    let http = send(
-        fixture.app(),
-        post_token(&device_id, &plaintext, request.clone()),
-    );
-    let device_side = async {
-        let frame = next_json(&mut device).await;
-        assert_eq!(frame["mcp"], request);
-        answer(&mut device, &frame, tool_result(json!({ "content": "hi" }))).await;
-    };
-    let ((status, body), ()) = tokio::join!(http, device_side);
-    assert_eq!(status, StatusCode::OK, "{body}");
-
-    let needle = format!("\"token_id\":\"{token_id}\"");
-    read_until(&mut socket, &mut seen, &needle).await;
-    assert!(
-        seen.contains(&needle),
-        "the live event carries the token record that made the call: {seen}"
-    );
-    assert!(
-        seen.contains("\"caller\":\"client\""),
-        "the event still names the audience: {seen}"
-    );
-}
-
-/// The operator's own `/mcp` call has no token record, and the live event must not invent one: a
-/// `token_id` on a console row would name a credential that did not make the call.
-#[tokio::test]
-async fn a_console_call_publishes_no_token_on_the_live_event() {
-    let fixture = Fixture::new("console-live-event");
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0xc4)).await;
-    let session = fixture.authenticate().await;
-
-    let mut socket = open_events(&server, &session).await;
-    let mut seen = String::new();
-    read_until(&mut socket, &mut seen, "event: snapshot").await;
-
-    let app = fixture.app();
-    let call = tokio::spawn(async move {
-        send(
-            app,
-            post_json_bearer(
-                "/mcp",
-                &session,
-                json!({
-                    "device_id": device_id,
-                    "request": {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/call",
-                        "params": { "name": "terminal.list", "arguments": {} },
-                    },
-                }),
-            ),
-        )
-        .await
-    });
-
-    let frame = next_json(&mut device).await;
-    answer(&mut device, &frame, tool_result(json!({ "content": [] }))).await;
-    let (status, _) = call.await.expect("the call finished");
-    assert_eq!(status, StatusCode::OK);
-
-    read_until(&mut socket, &mut seen, "\"caller\":\"console\"").await;
-    assert!(
-        seen.contains("\"caller\":\"console\""),
-        "the live event names the console: {seen}"
-    );
-    assert!(
-        !seen.contains("\"token_id\""),
-        "the console's own call carries no token record: {seen}"
-    );
+    assert_eq!(line["token_id"], json!(created["id"]), "{line}");
 }
 
 /// An unknown token, a revoked one and one used against another device are all 401; the live

@@ -3,8 +3,9 @@
 //! Split from `release_bundle.rs`: the constants are unchanged and the parent
 //! re-exports them.
 
-/// The five artifact roles, in the Python layout order.
-pub const ROLES: [&str; 5] = ["launch", "device", "console", "shell", "setup"];
+/// The four artifact roles, in the Python layout order. P2 retires `shell`; `console` remains
+/// until C5e removes it (then three roles: launch, device, setup).
+pub const ROLES: [&str; 4] = ["launch", "device", "console", "setup"];
 /// Release sources whose bytes decide what the verifier accepts (Python `RELEASE_SOURCE_FILES`).
 pub const RELEASE_SOURCE_FILES: [&str; 5] = [
     "src/verify.rs",

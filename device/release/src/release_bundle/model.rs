@@ -46,7 +46,7 @@ pub struct BundleArgs {
 pub struct StageArgs {
     pub bundle: BundleArgs,
     /// Artifact inputs aligned with [`ROLES`].
-    pub inputs: [PathBuf; 5],
+    pub inputs: [PathBuf; 4],
     pub launcher_seed: PathBuf,
     pub release_seed: PathBuf,
 }
