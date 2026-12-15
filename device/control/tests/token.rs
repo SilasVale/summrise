@@ -30,7 +30,7 @@ fn tenant(tag: &str) -> Fixture {
         .enable_all()
         .build()
         .expect("runtime");
-    rt.block_on(Fixture::new(tag, Some("http://broker.invalid:8080")))
+    rt.block_on(Fixture::new(tag, Some("http://127.0.0.1:8080")))
 }
 
 fn facts_for(fixture: &Fixture, device: &str) -> TokenFacts {
@@ -820,10 +820,7 @@ fn prepare_mints_a_sixty_second_child_grant_and_hub_issued_route() {
     // The fake broker was asked once for the target peer.
     assert_eq!(
         fixture.broker.calls(),
-        vec![(
-            "http://broker.invalid:8080".to_owned(),
-            fixture.device_a.clone()
-        )]
+        vec![("http://127.0.0.1:8080".to_owned(), fixture.device_a.clone())]
     );
 
     // A hub-self target gets a grant and no route (the entry serves the hub locally).
@@ -967,7 +964,7 @@ fn record_used_moves_last_used_and_record_denied_writes_one_audit_row() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let fixture = Fixture::new("tok-record", Some("http://broker.invalid:8080")).await;
+        let fixture = Fixture::new("tok-record", Some("http://127.0.0.1:8080")).await;
         let (meta, _secret) = fixture.create_token(
             "tracked",
             TokenScope::Device(fixture.device_a.clone()),

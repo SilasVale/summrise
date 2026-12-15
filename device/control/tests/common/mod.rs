@@ -17,7 +17,9 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use summrise_control::audit::Audit;
 use summrise_control::config::{ControlConfig, SubkeyConfig};
-use summrise_control::role::{ControlRole, OpenMode};
+use summrise_control::role::{
+    ControlFact, ControlFactKind, ControlFactSink, ControlRole, OpenMode,
+};
 use summrise_control::serve::{
     BrokerHealth, Clock, ControlState, DayView, DeviceMeshView, FleetDay, MeshReadiness, Presence,
     PresenceFacts, RouteBroker, RouteBrokerError, VerifiedPrincipal,
@@ -42,6 +44,10 @@ pub struct TempDir {
 }
 
 impl TempDir {
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     pub fn new(tag: &str) -> TempDir {
         let path = std::env::temp_dir().join(format!(
             "summrise-control-test-{}-{}-{}",
@@ -220,6 +226,28 @@ impl FleetDay for TestDay {
     }
 }
 
+/// Control facts published through the role's sink, in order.
+#[derive(Default)]
+pub struct TestFacts {
+    facts: Mutex<Vec<ControlFact>>,
+}
+
+impl TestFacts {
+    pub fn facts(&self) -> Vec<ControlFact> {
+        self.facts.lock().unwrap().clone()
+    }
+
+    pub fn kinds(&self) -> Vec<ControlFactKind> {
+        self.facts.lock().unwrap().iter().map(|f| f.kind).collect()
+    }
+}
+
+impl ControlFactSink for TestFacts {
+    fn publish(&self, fact: ControlFact) {
+        self.facts.lock().unwrap().push(fact);
+    }
+}
+
 /// One open control role plus every seam and test handle.
 pub struct Fixture {
     pub dir: TempDir,
@@ -234,6 +262,7 @@ pub struct Fixture {
     pub mesh: Arc<TestMesh>,
     pub broker: Arc<TestBroker>,
     pub day: Arc<TestDay>,
+    pub facts: Arc<TestFacts>,
     pub root: SigningKey,
     pub subkey: SigningKey,
     pub hub_id: String,
@@ -292,13 +321,16 @@ impl Fixture {
         let mesh = Arc::new(TestMesh::default());
         let broker = Arc::new(TestBroker::default());
         let day = Arc::new(TestDay::default());
+        let facts = Arc::new(TestFacts::default());
+        role.set_fact_sink(facts.clone());
         let state = ControlState::new(Arc::clone(&role))
             .with_audit(audit.clone())
             .with_clock(clock.clone())
             .with_presence(presence.clone())
             .with_mesh_readiness(mesh.clone())
             .with_route_broker(broker.clone())
-            .with_fleet_day(day.clone());
+            .with_fleet_day(day.clone())
+            .with_fact_sink(facts.clone());
         let device_a = public_hex(&SigningKey::from_bytes(&DEVICE_A_SEED));
         let device_b = public_hex(&SigningKey::from_bytes(&DEVICE_B_SEED));
         let device_c = public_hex(&SigningKey::from_bytes(&DEVICE_C_SEED));
@@ -316,6 +348,7 @@ impl Fixture {
             mesh,
             broker,
             day,
+            facts,
             root,
             subkey,
             hub_id,
@@ -328,6 +361,17 @@ impl Fixture {
 
     pub fn root_vk(&self) -> VerifyingKey {
         self.root.verifying_key()
+    }
+
+    /// Install (on disk only) a root-signed subkey certificate for `epoch`, so the next
+    /// `reload_subkey` picks up the N+1 leaf while the in-memory subkey stays the old one.
+    pub fn install_epoch_certificate(&self, epoch: u64) {
+        let cert =
+            summrise_protocol::sign_subkey(&self.root, epoch, &self.subkey.verifying_key(), NOW);
+        write_private(
+            &self.cfg.subkey.certificate_file,
+            &serde_json::to_string(&cert.to_value()).unwrap(),
+        );
     }
 
     pub fn control_dir(&self) -> PathBuf {
@@ -565,6 +609,11 @@ pub fn token_hash(secret: &str) -> String {
 /// The default `Principal` of the admin owner for the fixture workspace.
 pub fn admin_principal(fixture: &Fixture) -> Principal {
     Principal::admin(fixture.workspace_id)
+}
+
+/// One mesh candidate for the route-broker seam.
+pub fn candidate(kind: summrise_mesh::CandidateKind, addr: &str) -> summrise_mesh::Candidate {
+    summrise_mesh::Candidate::new(kind, addr, NOW)
 }
 
 /// Parse service names for the directory seam.
