@@ -31,6 +31,7 @@ class ReleaseFixture:
         self.download_error = None
         self.download_calls = 0
         self.stage_calls = 0
+        self.last_evidence = None
         self.pointer = root / 'pointer.json'
         self.pointer.write_bytes(b'previous pointer')
         self.artifact_root = root / 'mirror'
@@ -150,7 +151,10 @@ class ReleaseFixture:
     def transport(self, method, url, headers, body, limit):
         if method != 'GET':
             raise AssertionError(f'unexpected fixture HTTP method: {method}')
-        if url == self.config['mapping']['pointer_url']:
+        pointer_url = ((self.config.get('mapping') or {}).get('pointer_url')
+                       or 'https://console.saisi.online/installers/release-'
+                       + self.config['channel'] + '.json')
+        if url == pointer_url:
             self.events.append(('pointer proof',))
             raw = self.pointer.read_bytes()
             return 200, {}, b'x' * len(raw) if self.pointer_mismatch else raw
@@ -163,13 +167,19 @@ class ReleaseFixture:
         raw = (self.artifact_root / name).read_bytes()
         return 200, {}, b'x' * len(raw) if self.native_mismatch else raw
 
-    def run(self, phase='finalize', skip_authority_precheck=False):
-        return finalizer.run(self.config, self.root, self, self.mirror, self,
-                             execute=True, phase=phase, transport=self.transport,
-                             skip_authority_precheck=skip_authority_precheck)
+    def run(self, phase='finalize', skip_authority_precheck=False,
+            candidate_dir=None, rollback_manifest=None):
+        result = finalizer.run(self.config, self.root, self, self.mirror, self,
+                               candidate_dir=candidate_dir,
+                               rollback_manifest=rollback_manifest,
+                               execute=True, phase=phase, transport=self.transport,
+                               skip_authority_precheck=skip_authority_precheck)
+        if result.get('evidence'):
+            self.last_evidence = Path(result['evidence'])
+        return result
 
     def receipt(self, name):
-        evidence, = self.root.glob('release-final-*')
+        evidence = self.last_evidence or next(self.root.glob('release-final-*'))
         return json.loads((evidence / (name + '.json')).read_bytes())
 
 
@@ -256,6 +266,225 @@ class FinalizerTests(unittest.TestCase):
         self.assertEqual(list(f.artifact_root.iterdir()), [])
         self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
         self.assertFalse(f.receipt('draft-verified')['published'])
+
+
+class CandidatePhaseTests(unittest.TestCase):
+    """Candidate-before-pointer: verify the draft, prove the pointer is untouched, never stage."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.fixture = ReleaseFixture(self.root)
+        self.candidate = self.root / 'candidate-2.0.987'
+
+    def test_candidate_copies_verified_draft_and_proves_pointer_untouched(self):
+        f = self.fixture
+        result = f.run(phase='candidate', candidate_dir=self.candidate)
+        self.assertEqual(result['state'], 'CANDIDATE_VERIFIED')
+        self.assertFalse(result['published'])
+        self.assertEqual(result['assets'], 16)
+        self.assertEqual(result['candidate_dir'], str(self.candidate))
+        self.assertIs(result['pointer_unchanged'], True)
+        self.assertEqual(f.events, [
+            ('snapshot', 'draft'), ('verify', 'draft'), ('snapshot', 'draft'),
+            ('pointer proof',),
+        ])
+        self.assertNotIn(('stage', 'draft'), f.events)
+        self.assertNotIn(('publish',), f.events)
+        self.assertNotIn(('promote',), f.events)
+        self.assertEqual(f.stage_calls, 0)
+        self.assertFalse(f.published)
+        self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+        self.assertEqual(list(f.artifact_root.iterdir()), [])
+        self.assertEqual(
+            {p.name: p.read_bytes() for p in self.candidate.iterdir()},
+            f.files,
+        )
+        self.assertEqual({p.name: p.stat().st_mode & 0o777 for p in self.candidate.iterdir()},
+                         {name: 0o600 for name in f.files})
+        receipt = f.receipt('candidate-verified')
+        self.assertEqual(receipt['state'], 'CANDIDATE_VERIFIED')
+        self.assertFalse(receipt['published'])
+        self.assertEqual(receipt['assets'], 16)
+        self.assertEqual(receipt['candidate_dir'], str(self.candidate))
+        self.assertIs(receipt['pointer_unchanged'], True)
+        self.assertEqual(receipt['pointer_previous'], finalizer.pin(f.pointer))
+        self.assertEqual(receipt['files'], {name: finalizer.pin(self.candidate / name)
+                                            for name in f.files})
+        self.assertEqual(receipt['pointer']['url'], f.config['mapping']['pointer_url'])
+        self.assertEqual(receipt['pointer']['sha256'], finalizer.pin(f.pointer)['sha256'])
+        self.assertEqual(f.receipt('pointer-unchanged'), receipt['pointer'])
+
+    def test_candidate_is_idempotent_read_only(self):
+        f = self.fixture
+        second = self.root / 'candidate-second'
+        one = f.run(phase='candidate', candidate_dir=self.candidate)
+        events = list(f.events)
+        two = f.run(phase='candidate', candidate_dir=second)
+        self.assertEqual(one['state'], 'CANDIDATE_VERIFIED')
+        self.assertEqual(two['state'], 'CANDIDATE_VERIFIED')
+        self.assertEqual(f.events, events + events)
+        self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+        self.assertEqual(list(f.artifact_root.iterdir()), [])
+        self.assertEqual(f.stage_calls, 0)
+        self.assertFalse(f.published)
+        self.assertEqual({p.name for p in second.iterdir()}, set(f.files))
+        self.assertEqual({p.name: p.read_bytes() for p in second.iterdir()}, f.files)
+
+    def test_candidate_refuses_a_non_empty_candidate_directory(self):
+        f = self.fixture
+        self.candidate.mkdir()
+        (self.candidate / 'keep').write_bytes(b'preexisting')
+        with self.assertRaisesRegex(finalizer.Refusal, 'candidate directory collision'):
+            f.run(phase='candidate', candidate_dir=self.candidate)
+        self.assertEqual((self.candidate / 'keep').read_bytes(), b'preexisting')
+        self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+        self.assertEqual(f.events, [])
+
+    def test_candidate_refuses_when_pointer_moved(self):
+        f = self.fixture
+        f.pointer_mismatch = True
+        with self.assertRaisesRegex(finalizer.Refusal, 'candidate-before-pointer violated'):
+            f.run(phase='candidate', candidate_dir=self.candidate)
+        self.assertFalse(self.candidate.exists())
+        self.assertNotIn(('stage', 'draft'), f.events)
+        self.assertNotIn(('publish',), f.events)
+        self.assertNotIn(('promote',), f.events)
+        self.assertEqual(f.stage_calls, 0)
+        self.assertFalse(f.published)
+        self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+        failure = f.receipt('failure')
+        self.assertEqual(failure['state'], 'STOPPED')
+        self.assertIs(failure['pointer_unchanged'], True)
+        self.assertIn('candidate-before-pointer violated', failure['reason'])
+
+    def test_candidate_refuses_when_pointer_changes_length(self):
+        f = self.fixture
+        f.pointer.write_bytes(b'moved to a longer pointer\n')
+        with self.assertRaisesRegex(finalizer.Refusal, 'candidate-before-pointer violated'):
+            f.run(phase='candidate', candidate_dir=self.candidate)
+        self.assertFalse(self.candidate.exists())
+        self.assertEqual(f.events[-1], ('pointer proof',))
+        self.assertNotIn(('stage', 'draft'), f.events)
+        self.assertNotIn(('publish',), f.events)
+        self.assertNotIn(('promote',), f.events)
+        failure = f.receipt('failure')
+        self.assertIn('candidate-before-pointer violated', failure['reason'])
+        self.assertIs(failure['pointer_unchanged'], True)
+
+    def test_candidate_requires_complete_pointer_previous_pin(self):
+        for bad in (None, {}, {'sha256': 'a' * 64}, {'bytes': 16}):
+            f = ReleaseFixture(Path(tempfile.mkdtemp(dir=self.root)).resolve())
+            if bad is None:
+                f.config.pop('pointer_previous')
+            else:
+                f.config['pointer_previous'] = bad
+            with self.assertRaisesRegex(finalizer.Refusal, 'complete pointer_previous'):
+                f.run(phase='candidate', candidate_dir=self.root / ('candidate-bad-' + str(len(f.events))))
+            self.assertNotIn(('publish',), f.events)
+            self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+
+    def test_candidate_then_finalize_publishes_exactly_once(self):
+        f = self.fixture
+        candidate = f.run(phase='candidate', candidate_dir=self.candidate)
+        self.assertEqual(candidate['state'], 'CANDIDATE_VERIFIED')
+        self.assertEqual(f.stage_calls, 0)
+        self.assertEqual(list(f.artifact_root.iterdir()), [])
+        result = f.run(phase='finalize')
+        self.assertEqual(result['state'], 'PUBLISHED_DELIVERED_AND_POINTER_VERIFIED')
+        self.assertEqual(f.stage_calls, 1)
+        self.assertEqual(f.events, [
+            ('snapshot', 'draft'), ('verify', 'draft'), ('snapshot', 'draft'),
+            ('pointer proof',),
+            ('snapshot', 'draft'), ('verify', 'draft'), ('snapshot', 'draft'),
+            ('stage', 'draft'), ('verify', 'native'), ('revocations proof',),
+            ('snapshot', 'draft'), ('publish',), ('verify', 'public'),
+            ('snapshot', 'public'), ('promote',), ('pointer proof',),
+        ])
+        self.assertEqual(f.pointer.read_bytes(), f.files['release-2.0.987-canary.json'])
+        self.assertEqual(len(f.receipt('result')['files']), 16)
+        self.assertTrue(result['pointer_last'])
+
+    def test_candidate_works_without_mapping_by_deriving_pointer_url(self):
+        f = self.fixture
+        f.config.pop('mapping')
+        result = f.run(phase='candidate', candidate_dir=self.candidate)
+        self.assertEqual(result['state'], 'CANDIDATE_VERIFIED')
+        receipt = f.receipt('candidate-verified')
+        self.assertEqual(receipt['pointer']['url'],
+                         'https://console.saisi.online/installers/release-canary.json')
+        self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+
+    def test_candidate_defaults_to_hold_without_execute_or_go(self):
+        f = self.fixture
+        f.config['go'] = False
+        self.assertEqual(f.run(phase='candidate', candidate_dir=self.candidate),
+                         {'state': 'HOLD', 'executed': False})
+        self.assertEqual(f.events, [])
+        self.assertFalse(self.candidate.exists())
+        f.config['go'] = True
+        result = finalizer.run(f.config, self.root, f, f.mirror, f, candidate_dir=self.candidate,
+                               execute=False, phase='candidate', transport=f.transport)
+        self.assertEqual(result, {'state': 'HOLD', 'executed': False})
+        self.assertFalse(self.candidate.exists())
+
+    def test_candidate_options_are_rejected_on_other_phases(self):
+        f = self.fixture
+        with self.assertRaisesRegex(finalizer.Refusal, 'only apply to --phase candidate'):
+            f.run(phase='draft', candidate_dir=None, rollback_manifest=self.root / 'sums')
+        with self.assertRaisesRegex(finalizer.Refusal, 'only apply to --phase candidate'):
+            f.run(phase='draft', candidate_dir=self.candidate)
+        with self.assertRaisesRegex(finalizer.Refusal, 'candidate phase requires --candidate-out'):
+            f.run(phase='candidate', candidate_dir=None)
+
+    def test_candidate_refuses_candidate_dir_inside_mirror_or_pointer(self):
+        f = self.fixture
+        with self.assertRaisesRegex(finalizer.Refusal, 'outside the mirror artifact root'):
+            f.run(phase='candidate', candidate_dir=f.artifact_root / 'candidate')
+        f.config['mapping']['pointer_path'] = str(self.candidate / 'pointer.json')
+        with self.assertRaisesRegex(finalizer.Refusal, 'outside the pointer path'):
+            f.run(phase='candidate', candidate_dir=self.candidate)
+
+    def test_candidate_refuses_a_missing_parent_directory(self):
+        f = self.fixture
+        with self.assertRaisesRegex(finalizer.Refusal, 'candidate directory parent is missing'):
+            f.run(phase='candidate', candidate_dir=self.root / 'missing' / 'candidate')
+        self.assertEqual(f.events, [])
+        self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+
+    def test_candidate_rollback_manifest_is_pinned_without_fetching(self):
+        f = self.fixture
+        previous = '2.0.50'
+        lines = [f'{finalizer.sha(f"{previous}-{i}".encode()):0>64}  previous-{i}.bin'
+                 for i in range(3)]
+        sums = self.root / 'previous-SHA256SUMS'
+        sums.write_text('\n'.join(lines) + '\n')
+        result = f.run(phase='candidate', candidate_dir=self.candidate,
+                       rollback_manifest=sums)
+        rollback = result['rollback']
+        self.assertEqual(rollback['manifest'], finalizer.pin(sums))
+        self.assertEqual(rollback['assets'], 3)
+        self.assertEqual(rollback['files'], ['previous-0.bin', 'previous-1.bin', 'previous-2.bin'])
+        self.assertEqual(f.receipt('candidate-verified')['rollback'], rollback)
+        self.assertEqual(f.receipt('rollback-manifest'), rollback)
+        self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+        self.assertNotIn(('stage', 'draft'), f.events)
+
+    def test_candidate_refuses_bad_rollback_manifest(self):
+        f = self.fixture
+        for content in (b'', b'not-a-sha  file.exe\n',
+                        (b'a' * 64 + b'  ../escape.exe\n')):
+            bad = self.root / 'bad-SHA256SUMS'
+            bad.write_bytes(content)
+            with self.assertRaises(finalizer.Refusal):
+                f.run(phase='candidate', candidate_dir=self.candidate, rollback_manifest=bad)
+            self.assertFalse(self.candidate.exists())
+            self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+        duplicate = self.root / 'dup-SHA256SUMS'
+        duplicate.write_text(('a' * 64 + '  same.bin\n') * 2)
+        with self.assertRaisesRegex(finalizer.Refusal, 'lists a file twice'):
+            f.run(phase='candidate', candidate_dir=self.candidate, rollback_manifest=duplicate)
 
 
 class AuthorityPrecheckTests(unittest.TestCase):

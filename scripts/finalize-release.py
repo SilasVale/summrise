@@ -7,6 +7,12 @@ helper) both writes the manifest and verifies it, and the frozen task-98 adapter
 a revision-8 subclass that supplies the one argument the helper needs - the release source root.
 The adapter's staging, no-overwrite rename, re-verification, `flock` pointer compare-and-swap and
 both `go=False` defaults stay the frozen ones. Default HOLD.
+
+Phases: `draft` verifies the GitHub draft only; `candidate` verifies the draft, writes the
+verified bytes to `--candidate-out`, and proves the public channel pointer still hashes to
+`pointer_previous` without staging, publishing or moving anything (optional
+`--rollback-manifest` pins the previous version's SHA256SUMS for rollback evidence); `finalize`
+stages, publishes and moves the pointer exactly once.
 """
 import argparse,hashlib,json,os,platform,re,shutil,stat,subprocess,sys,tempfile
 from pathlib import Path
@@ -298,6 +304,40 @@ class SameHostProof:
   need(status in (403,404) and not headers.get('Location',headers.get('location')),'native optional revocations must be genuine absent 403/404')
   return {'url':url,'status':status,'bytes':len(raw),'sha256':sha(raw),'redirects':0}
 
+def rollback_record(path):
+ """Pin the previous version's SHA256SUMS for the candidate's rollback evidence (read-only)."""
+ path=Path(str(path))
+ need(path.is_absolute(),'rollback manifest path must be absolute')
+ need(path.is_file() and not path.is_symlink(),'rollback manifest is not a regular file')
+ raw=path.read_bytes();files={}
+ for line in raw.decode('utf-8','replace').splitlines():
+  line=line.strip()
+  if not line:continue
+  m=re.fullmatch(r'([0-9a-f]{64})\s+\*?(.+)',line)
+  need(m is not None,'rollback manifest line is not <sha256>  <name>')
+  name=m.group(2).strip()
+  need('/' not in name and '\\' not in name and name not in ('.','..'),'rollback manifest names a path, not a file')
+  need(name not in files,'rollback manifest lists a file twice: '+name)
+  files[name]=m.group(1)
+ need(bool(files),'rollback manifest lists no files')
+ return {'manifest':{'sha256':sha(raw),'bytes':len(raw)},'assets':len(files),'files':sorted(files)}
+
+def prove_pointer_unchanged(c,transport=http_transport):
+ """Prove (read-only) the public channel pointer is still the config's previous pointer."""
+ prev=c.get('pointer_previous')
+ need(isinstance(prev,dict) and set(prev)=={'sha256','bytes'} and re.fullmatch(r'[0-9a-f]{64}',str(prev.get('sha256',''))) and type(prev.get('bytes')) is int and prev['bytes']>0,'candidate phase needs a complete pointer_previous {sha256, bytes} pin')
+ expected='https://console.saisi.online/installers/release-'+c['channel']+'.json'
+ url=(c.get('mapping') or {}).get('pointer_url') or expected
+ need(url==expected,'channel pointer URL differs')
+ native_redirect_allowed(ORIGIN,url)
+ try:
+  raw=fetch_public(url,prev['bytes'],transport,native=True)
+ except Refusal as error:
+  raise Refusal('candidate-before-pointer violated: public channel pointer differs ('+str(error)+')') from None
+ actual=sha(raw)
+ need(actual==prev['sha256'],'candidate-before-pointer violated: public channel pointer moved (raw sha '+actual+', expected '+prev['sha256']+')')
+ return {'url':url,'status':200,'redirects':0,'bytes':prev['bytes'],'sha256':prev['sha256']}
+
 class NativeBundleVerifier:
  def __init__(self,c,audit):
   self.c=c;self.audit=audit
@@ -338,12 +378,27 @@ class NativeBundleVerifier:
   self._run(label+'-native',[str(TRUSTED_CLI),'verify-document','--document',str(document),'--public-key',c['release_public_key'],'--version',c['version'],'--channel',c['channel']])
   return {p.name:pin(p) for p in bundle.iterdir()}
 
-def run(c,evidence,api,mirror,verifier,execute=False,phase='finalize',transport=http_transport,skip_authority_precheck=False):
+def run(c,evidence,api,mirror,verifier,candidate_dir=None,rollback_manifest=None,execute=False,phase='finalize',transport=http_transport,skip_authority_precheck=False):
+ need(phase in ('draft','candidate','finalize'),'unknown finalize phase')
  if not execute or c.get('go') is not True:
   if not skip_authority_precheck:precheck_authority(c)
   return {'state':'HOLD','executed':False}
  validate_config(c,skip_authority_precheck)
  if phase=='finalize':validate_mapping(c)
+ if phase!='candidate':
+  need(candidate_dir is None and rollback_manifest is None,'--candidate-out and --rollback-manifest only apply to --phase candidate')
+ else:
+  need(candidate_dir is not None,'candidate phase requires --candidate-out')
+  candidate_dir=Path(str(candidate_dir))
+  need(candidate_dir.is_absolute(),'candidate directory must be absolute')
+  need(candidate_dir.parent.is_dir(),'candidate directory parent is missing')
+  need(not candidate_dir.is_symlink(),'candidate directory must not be a symlink')
+  need(not candidate_dir.exists() or (candidate_dir.is_dir() and not any(candidate_dir.iterdir())),'candidate directory collision; refusing to overwrite')
+  mapping=c.get('mapping') if isinstance(c.get('mapping'),dict) else {}
+  for label,other in (('mirror artifact root',mapping.get('artifact_root')),('pointer path',mapping.get('pointer_path'))):
+   if other:
+    other=Path(str(other))
+    need(other!=candidate_dir and not candidate_dir.is_relative_to(other) and not other.is_relative_to(candidate_dir),'candidate directory must be outside the '+label)
  need(evidence.is_dir() and evidence.resolve()==evidence and not evidence.is_symlink(),'evidence root')
  root=Path(tempfile.mkdtemp(prefix='release-final-',dir=evidence));root.chmod(0o700)
  def save(name,value):
@@ -366,6 +421,34 @@ def run(c,evidence,api,mirror,verifier,execute=False,phase='finalize',transport=
   second=api.snapshot(c);validate_authority(c,second,draft=True);save('authority-after-download.json',second)
   need(asset_map(second['release']['assets'])==asset_map(before['release']['assets']),'second authority asset changes')
   if phase=='draft':save('draft-verified.json',{'state':'DRAFT_VERIFIED','published':False,'inventory':pin(draft/'inventory.json')});return {'state':'DRAFT_VERIFIED','published':False,'evidence':str(root)}
+  if phase=='candidate':
+   pointer=prove_pointer_unchanged(c,transport)
+   rollback=rollback_record(rollback_manifest) if rollback_manifest is not None else None
+   created=False;written=[]
+   try:
+    if not candidate_dir.exists():candidate_dir.mkdir(mode=0o700);created=True
+    for name,info in sorted(draft_pins.items()):
+     target=candidate_dir/name
+     with target.open('xb') as out:out.write((draft/name).read_bytes())
+     os.chmod(target,0o600);written.append(target)
+    copied={p.name:pin(p) for p in candidate_dir.iterdir() if p.is_file()}
+    need(copied==draft_pins,'candidate copy differs from the verified draft')
+   except BaseException:
+    for target in written:
+     try:target.unlink()
+     except OSError:pass
+    if created:
+     try:candidate_dir.rmdir()
+     except OSError:pass
+    raise
+   save('pointer-unchanged.json',pointer)
+   if rollback is not None:save('rollback-manifest.json',rollback)
+   receipt={'state':'CANDIDATE_VERIFIED','published':False,'assets':len(draft_pins),'candidate_dir':str(candidate_dir),'inventory':pin(draft/'inventory.json'),'pointer_previous':c['pointer_previous'],'pointer_unchanged':True,'pointer':pointer,'files':draft_pins}
+   if rollback is not None:receipt['rollback']=rollback
+   save('candidate-verified.json',receipt)
+   result={'state':'CANDIDATE_VERIFIED','published':False,'assets':len(draft_pins),'candidate_dir':str(candidate_dir),'pointer_unchanged':True,'evidence':str(root)}
+   if rollback is not None:result['rollback']=rollback
+   return result
   mirror=mirror(root) if callable(mirror) else mirror
   save('mirror-stage.json',mirror.stage(draft))
   proof=SameHostProof(transport)
@@ -399,17 +482,21 @@ def run(c,evidence,api,mirror,verifier,execute=False,phase='finalize',transport=
   if lock is not None:lock.release()
 
 def main():
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--config',type=Path,required=True);p.add_argument('--config-sha256');p.add_argument('--evidence',type=Path,required=True);p.add_argument('--execute',action='store_true');p.add_argument('--phase',choices=('draft','finalize'),default='draft');p.add_argument('--skip-authority-precheck',action='store_true',help='offline rehearsal only: bypass the authority tuple precheck');a=p.parse_args()
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--config',type=Path,required=True);p.add_argument('--config-sha256');p.add_argument('--evidence',type=Path,required=True);p.add_argument('--execute',action='store_true');p.add_argument('--phase',choices=('draft','candidate','finalize'),default='draft');p.add_argument('--candidate-out',type=Path,help='empty/absent directory that receives the verified candidate bytes (candidate phase only)');p.add_argument('--rollback-manifest',type=Path,help="previous version's SHA256SUMS pinned as rollback evidence (candidate phase only)");p.add_argument('--skip-authority-precheck',action='store_true',help='offline rehearsal only: bypass the authority tuple precheck');a=p.parse_args()
  config_bytes=a.config.read_bytes();c=json.loads(config_bytes)
  if not a.execute or c.get('go') is not True:
   if not a.skip_authority_precheck:precheck_authority(c)
   print(json.dumps({'state':'HOLD','executed':False}));return 0
  need(re.fullmatch(r'[0-9a-f]{64}',a.config_sha256 or '') and sha(config_bytes)==a.config_sha256,'explicit Root config pin differs')
  validate_config(c,a.skip_authority_precheck)
+ if a.phase=='candidate':
+  need(a.candidate_out is not None,'--phase candidate requires --candidate-out')
+ else:
+  need(a.candidate_out is None and a.rollback_manifest is None,'--candidate-out and --rollback-manifest only apply to --phase candidate')
  if a.phase=='finalize':validate_mapping(c)
  token=GitCredentialAuth(c['repository'],c['checkout']).token();api=GitHubAPI(c['repository'],token)
  mirror=(lambda root:MirrorClient(c,root)) if a.phase=='finalize' else None
- print(json.dumps(run(c,a.evidence,api,mirror,lambda root:NativeBundleVerifier(c,root),execute=True,phase=a.phase,skip_authority_precheck=a.skip_authority_precheck),sort_keys=True));return 0
+ print(json.dumps(run(c,a.evidence,api,mirror,lambda root:NativeBundleVerifier(c,root),candidate_dir=a.candidate_out,rollback_manifest=a.rollback_manifest,execute=True,phase=a.phase,skip_authority_precheck=a.skip_authority_precheck),sort_keys=True));return 0
 if __name__=='__main__':
  try:sys.exit(main())
  except Refusal as error:print('release-finalizer: '+str(error),file=sys.stderr);sys.exit(1)
