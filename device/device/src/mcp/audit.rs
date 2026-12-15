@@ -153,10 +153,7 @@ impl Audit {
     /// Append one control-role action row (`enroll`, `token`, `register`, `auth`, ...) to the
     /// same `events.jsonl`. The row is the control crate's `Entry` shape; the control audit
     /// bridge in `hub.rs` owns the call until S4b's audit index reads the hub log.
-    pub(crate) async fn record_control(
-        &self,
-        row: &summrise_control::audit::Entry<'_>,
-    ) -> bool {
+    pub(crate) async fn record_control(&self, row: &summrise_control::audit::Entry<'_>) -> bool {
         self.append_line(row).await
     }
 

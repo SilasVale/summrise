@@ -313,7 +313,8 @@ fn read_role_file(path: &Path) -> Result<Option<RoleFile>, ConfigError> {
     {
         summrise_winsec::verify(path).map_err(|detail| role_error(path, detail))?;
     }
-    let text = std::fs::read_to_string(path).map_err(|error| role_error(path, error.to_string()))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|error| role_error(path, error.to_string()))?;
     let raw: RawRoleFile = serde_json::from_str(&text)
         .map_err(|error| role_error(path, format!("not a valid role document: {error}")))?;
     let role = Role::parse(&raw.role)
@@ -353,10 +354,7 @@ fn parse_entry(path: &Path, raw: RawEntry) -> Result<HubEntryFile, ConfigError> 
         None => None,
         Some(text) => {
             let bind: SocketAddr = text.parse().map_err(|_| {
-                role_error(
-                    path,
-                    format!("entry.bind '{text}' is not an address:port"),
-                )
+                role_error(path, format!("entry.bind '{text}' is not an address:port"))
             })?;
             if !bind.ip().is_loopback() {
                 return Err(role_error(
@@ -429,11 +427,7 @@ fn parse_control(path: &Path, raw: RawControl) -> Result<ControlFile, ConfigErro
     })
 }
 
-fn custody_field(
-    path: &Path,
-    value: Option<String>,
-    field: &str,
-) -> Result<PathBuf, ConfigError> {
+fn custody_field(path: &Path, value: Option<String>, field: &str) -> Result<PathBuf, ConfigError> {
     match value {
         None => Ok(PathBuf::from(match field {
             "control.subkey_key_file" => "control/subkey.seed",
@@ -517,10 +511,7 @@ fn resolve_hub(
     if !entry.bind.ip().is_loopback() {
         return Err(role_error(
             path,
-            format!(
-                "entry.bind '{}' is not a loopback address",
-                entry.bind
-            ),
+            format!("entry.bind '{}' is not a loopback address", entry.bind),
         ));
     }
 
@@ -662,7 +653,10 @@ mod tests {
             config.role.hub_entry.bind,
             "127.0.0.1:7736".parse().unwrap()
         );
-        assert_eq!(config.role.hub_entry.allowed_hosts, vec!["console.saisi.online"]);
+        assert_eq!(
+            config.role.hub_entry.allowed_hosts,
+            vec!["console.saisi.online"]
+        );
         assert_eq!(
             config.role.hub_entry.trusted_proxy,
             Some("127.0.0.1".parse().unwrap())
@@ -704,11 +698,11 @@ mod tests {
             ("bad json", "{"),
             ("unknown role", r#"{"role":"leader"}"#),
             ("no entry", r#"{"role":"hub","control":{}}"#),
-            ("no control", r#"{"role":"hub","entry":{"allowed_hosts":["h"]}}"#),
             (
-                "half entry",
-                r#"{"role":"hub","entry":{},"control":{}}"#,
+                "no control",
+                r#"{"role":"hub","entry":{"allowed_hosts":["h"]}}"#,
             ),
+            ("half entry", r#"{"role":"hub","entry":{},"control":{}}"#),
             (
                 "unknown field",
                 r#"{"role":"hub","entry":{"allowed_hosts":["h"]},"control":{},"extra":1}"#,
@@ -720,7 +714,10 @@ mod tests {
                 &[],
             )
             .expect_err(name);
-            assert!(matches!(error, ConfigError::RoleFile { .. }), "{name}: {error}");
+            assert!(
+                matches!(error, ConfigError::RoleFile { .. }),
+                "{name}: {error}"
+            );
         }
     }
 
@@ -740,7 +737,10 @@ mod tests {
                 &[],
             )
             .expect_err("non-loopback bind");
-            assert!(matches!(error, ConfigError::RoleFile { .. }), "{bind}: {error}");
+            assert!(
+                matches!(error, ConfigError::RoleFile { .. }),
+                "{bind}: {error}"
+            );
             assert!(error.to_string().contains("loopback"), "{bind}: {error}");
         }
         // The dev override refuses a non-loopback value the same way.
@@ -882,7 +882,10 @@ mod tests {
                 &[],
             )
             .expect_err(store_dir);
-            assert!(matches!(error, ConfigError::RoleFile { .. }), "{store_dir}: {error}");
+            assert!(
+                matches!(error, ConfigError::RoleFile { .. }),
+                "{store_dir}: {error}"
+            );
         }
     }
 

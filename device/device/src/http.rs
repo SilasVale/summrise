@@ -12,15 +12,13 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
-use axum::extract::ws::Message;
-use axum::extract::{ConnectInfo, Form, Query, RawQuery, State, WebSocketUpgrade};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::extract::{ConnectInfo, Form, Query, RawQuery, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use summrise_core::txn::WorkSessionId;
 use summrise_core::{
     authorize, ApprovalState, Ctx, Decision, DenyReason, Holder, SessionRef, SessionState, Subject,
@@ -42,6 +40,7 @@ use crate::watchdog;
 mod app_state;
 mod gate;
 mod journal_read;
+mod local_entry;
 #[cfg(test)]
 mod loopback;
 mod ops_stream;
@@ -66,6 +65,7 @@ mod token_file;
 mod txn_facts;
 
 use journal_read::journal_read_api;
+use local_entry::{local_health, local_not_found, local_session};
 #[cfg(test)]
 pub(crate) use loopback::LOOPBACK_ROUTES;
 use ops_stream::ops_stream_enabled;
@@ -79,8 +79,8 @@ use panel_run::{panel_run, panel_session_end, panel_txns};
 use panel_session::{panel_session_known, work_session_id, PANEL_TXN_ABORT_REASON};
 pub use serve::serve;
 use status_wire::{
-    error_response, sentence_response, unauthorized, AuthorizeRequest, DecisionDto, DegradedHealth,
-    Health, HelperRegistration, LocalHealth, Status,
+    error_response, unauthorized, AuthorizeRequest, DecisionDto, DegradedHealth, Health,
+    HelperRegistration, Status,
 };
 #[cfg(test)]
 pub(crate) const PANEL_TOKEN_HEADER: &str = "x-summrise-panel";
@@ -101,13 +101,6 @@ use panel_terminal::{
     panel_terminal_close, panel_terminal_create, panel_terminal_read, panel_terminal_resize,
     panel_terminal_write,
 };
-
-/// The closed local answer for a path the local entry does not mount: the local route table is
-/// closed, so a hub control/fleet/target path and an unknown path get the same 404, no state
-/// change and no mesh dial.
-async fn local_not_found() -> Response {
-    error_response(StatusCode::NOT_FOUND, "not_found", None)
-}
 
 /// The `/mcp` token gate: the same bearer check as the JSON routes, before any MCP handling.
 async fn require_install_token(
@@ -159,62 +152,6 @@ async fn health(State(app): State<AppState>) -> Response {
         browse,
     })
     .into_response()
-}
-
-/// `GET /health` on the local entry: the page's health shape with the role/scope facts.
-///
-/// The local entry serves no fleet, so `devices` is zero; the page branches on `scope` before
-/// reading a machine row. Readiness follows the state document, like `/api/health`.
-async fn local_health(State(app): State<AppState>) -> Response {
-    let state = app.store.load();
-    let state_error = state.as_ref().err().map(|error| error.to_string());
-    let (code, degraded) = readiness(state_error.as_deref(), crate::node::pin_persist_degraded());
-    if let Some(degraded) = degraded {
-        match &state {
-            Err(error) => eprintln!("summrise-device: /health is degraded: {error}"),
-            Ok(_) => eprintln!("summrise-device: /health is degraded: {}", degraded.reason),
-        }
-        return (code, Json(degraded)).into_response();
-    }
-    let state = state.expect("a ready readiness means the store loaded");
-    Json(LocalHealth {
-        status: "ok",
-        version: app.release.version.clone(),
-        role: app.role.as_str(),
-        scope: "local",
-        uptime_s: uptime_secs(&state.service.started_at).unwrap_or(0),
-        devices: 0,
-    })
-    .into_response()
-}
-
-/// `GET /session` on the local entry: the one scope signal the page reads (`scope: "local"`,
-/// `via: "local"`, `authenticated: true`). There is no sign-in, no cookie and no session store
-/// locally; the loopback listener and the local-workspace trust boundary are the proof.
-///
-/// `device_id` is this device's own node id (the Ed25519 identity's public hex); `hub_origin`
-/// is present only when an origin was recorded at enrollment/install, as a navigation pointer
-/// the local entry never contacts.
-async fn local_session(State(app): State<AppState>) -> Response {
-    let device_id = crate::identity::load_or_mint(&app.data)
-        .ok()
-        .map(|identity| identity.public_hex());
-    let mut body = serde_json::Map::new();
-    body.insert("authenticated".to_owned(), Value::Bool(true));
-    body.insert("email".to_owned(), Value::Null);
-    body.insert("via".to_owned(), Value::String("local".to_owned()));
-    body.insert("scope".to_owned(), Value::String("local".to_owned()));
-    if let Some(device_id) = device_id {
-        body.insert("device_id".to_owned(), Value::String(device_id));
-    }
-    if let Some(origin) = &app.hub_origin {
-        body.insert("hub_origin".to_owned(), Value::String(origin.clone()));
-    }
-    let mut response = Json(Value::Object(body)).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }
 
 /// The document the tray was written against.
@@ -280,7 +217,6 @@ struct WorkspaceQuery {
     session: Option<String>,
     limit: Option<u64>,
 }
-
 
 /// `GET /api/terminal`: the live terminal sessions, read-only, for the panel's list.
 async fn panel_terminal(State(app): State<AppState>) -> Response {
@@ -522,8 +458,6 @@ mod tests {
     use crate::http::reads::read_audit_tail;
 
     use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Mutex;
 
     use axum::body::Body;
     use axum::http::{header, Request};
@@ -611,20 +545,22 @@ mod tests {
 
         /// The same router with an event journal attached, for the tests that read its pair back.
         fn app_with_bus(&self, bus: Option<Arc<summrise_bus::Bus>>) -> Router {
-            router::test_gate_compat(router::router_with(
-                &self.config,
-                self.store.clone(),
-                terminal::Limits::default(),
-                None,
-                None,
-                None,
-                restart::none(),
-                Arc::new(PluginHost::load(&self.config.data)),
-                None,
-                bus,
-                "test",
+            router::test_gate_compat(
+                router::router_with(
+                    &self.config,
+                    self.store.clone(),
+                    terminal::Limits::default(),
+                    None,
+                    None,
+                    None,
+                    restart::none(),
+                    Arc::new(PluginHost::load(&self.config.data)),
+                    None,
+                    bus,
+                    "test",
+                )
+                .0,
             )
-            .0)
         }
 
         /// The router and the transaction registry it shares with its MCP service, for the test
@@ -680,31 +616,28 @@ mod tests {
             self.app_with(Some(helper), restart::none())
         }
 
-        /// The same router with a recorded restart hook, for the supervised-enrolment test.
-        fn app_with_restart(&self, restart: crate::restart::Hook) -> Router {
-            self.app_with(None, restart)
-        }
-
         /// The one place the router arguments are listed; a new dependency is one edit.
         fn app_with(
             &self,
             helper: Option<Arc<crate::helper::Helper>>,
             restart: crate::restart::Hook,
         ) -> Router {
-            router::test_gate_compat(router::router_with(
-                &self.config,
-                self.store.clone(),
-                terminal::Limits::default(),
-                None,
-                None,
-                helper,
-                restart,
-                Arc::new(PluginHost::load(&self.config.data)),
-                None,
-                None,
-                "test",
+            router::test_gate_compat(
+                router::router_with(
+                    &self.config,
+                    self.store.clone(),
+                    terminal::Limits::default(),
+                    None,
+                    None,
+                    helper,
+                    restart,
+                    Arc::new(PluginHost::load(&self.config.data)),
+                    None,
+                    None,
+                    "test",
+                )
+                .0,
             )
-            .0)
         }
 
         fn saved_state(&self) -> summrise_core::State {
@@ -1134,11 +1067,8 @@ mod tests {
             assert_abort_confirm_page(&html, &id);
             assert_eq!(fixture.txns.working_count(), 1, "the ask ends nothing");
 
-            let (status, html) = send_raw(
-                fixture.app.clone(),
-                abort_form_with(&id, None, true),
-            )
-            .await;
+            let (status, html) =
+                send_raw(fixture.app.clone(), abort_form_with(&id, None, true)).await;
             assert_eq!(status, StatusCode::OK, "{html}");
             assert_eq!(fixture.txns.working_count(), 0);
         }
@@ -2893,7 +2823,12 @@ mod tests {
                 "console.example".parse().expect("a foreign host"),
             );
             let response = send_raw(fixture.app.clone(), foreign).await;
-            assert_eq!(response.0, StatusCode::MISDIRECTED_REQUEST, "{}", response.1);
+            assert_eq!(
+                response.0,
+                StatusCode::MISDIRECTED_REQUEST,
+                "{}",
+                response.1
+            );
             let value = serde_json::from_str::<Value>(&response.1).unwrap();
             assert_eq!(value["error"], "host_not_allowed");
         }
@@ -3108,7 +3043,6 @@ mod tests {
     pub(crate) async fn boot_token(_app: Router) -> String {
         "0".repeat(64)
     }
-
 
     fn authorize_body(tool: &str) -> Value {
         json!({ "tool": tool })
@@ -4572,7 +4506,11 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert_eq!(answer, json!({ "error": "loopback_only" }));
         // From loopback, the removed enrollment route is the closed local 404 (never a write).
-        let (status, answer) = send(app, post("/api/enroll", None, json!({ "code": "a".repeat(64) }))).await;
+        let (status, answer) = send(
+            app,
+            post("/api/enroll", None, json!({ "code": "a".repeat(64) })),
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
         assert_eq!(answer, json!({ "error": "not_found" }));
         assert!(!fixture.config.data.join("console.json").exists());
@@ -4803,18 +4741,6 @@ mod tests {
 
     // ---- M0-T2: device ops read seam ----
 
-    /// The env gate is process-wide; the tests that flip it hold this async lock for the whole
-    /// window, so no synchronous guard is held across a request's await.
-    static OPS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    struct OpsEnvGuard;
-
-    impl Drop for OpsEnvGuard {
-        fn drop(&mut self) {
-            std::env::remove_var("SUMMRISE_OPS_STREAM");
-        }
-    }
-
     #[test]
     fn the_frame_plane_opens_on_every_rollout_stage_but_not_when_off() {
         for value in ["on", "local", "relay"] {
@@ -4844,6 +4770,4 @@ mod tests {
             );
         }
     }
-
-
 }

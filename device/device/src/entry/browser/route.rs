@@ -8,8 +8,6 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use summrise_control::serve::{
     route_for_browser, store_role, BrowserRouteRefusal, BrowserRouteRequest, ControlState,
 };
@@ -140,6 +138,9 @@ impl RouteSource for ControlRoute {
 /// The old console peer-door answer as a route: test-only now that the hub entry issues routes
 /// in-process. Kept to exercise the route envelope/certificate parsing the call door still uses
 /// for credentials it believes.
+#[cfg(test)]
+use serde_json::Value;
+
 #[cfg(test)]
 pub(crate) fn route_from_answer(
     status: u16,

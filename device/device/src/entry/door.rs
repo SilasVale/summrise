@@ -20,16 +20,15 @@ use axum::Router;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use serde_json::Value;
-use tokio::net::TcpListener;
 use summrise_console_page::{static_router, StaticPage};
 use summrise_mesh::Identity;
-use tower::ServiceExt as _;
+use tokio::net::TcpListener;
 
-use crate::config::Role;
 use super::auth::{self, EntryAuth};
 use super::identity;
 use super::routes::{self, RouteClass, RouteError, RouteId};
 use super::EntryError;
+use crate::config::Role;
 
 /// How long a client may take to send its request head: a peer that opens a connection and
 /// says nothing must not hold a task for ever.
@@ -222,7 +221,10 @@ pub(crate) fn public_router(state: DoorState) -> Router {
     if let Some(control) = state.control.clone() {
         if let Some(auth) = state.auth.clone() {
             let _ = auth;
-            router = router.merge(super::mount::operator_router(state.clone(), control.clone()));
+            router = router.merge(super::mount::operator_router(
+                state.clone(),
+                control.clone(),
+            ));
         }
         router = router.merge(super::mount::preauth_router(state.clone(), control));
     }

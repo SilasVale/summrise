@@ -39,10 +39,12 @@ pub(crate) struct AppState {
     pub(super) audit: std::sync::Arc<crate::mcp::Audit>,
     /// Whether the launcher started this process with a verified digest. Only then may a panel
     /// enrollment or `host.restart` restart it: a standalone app that exits would not come back.
+    #[allow(dead_code)]
     pub(super) supervised: bool,
     /// What to do after a supervised enrollment wrote the console link, and after `host.restart`
     /// was allowed (the real hook exits after a short delay so the answer reaches the caller first;
     /// tests record the call).
+    #[allow(dead_code)]
     pub(super) restart: restart::Hook,
     /// The live terminal sessions, shared with the MCP service: the panel lists the same sessions an
     /// MCP client created, because they are the same machine's terminals.

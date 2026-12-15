@@ -148,8 +148,11 @@ async fn measure_and_record(
         Err(_) => {
             // A control answer past the measurement cap is a local fault; keep the status but
             // do not buffer unbounded memory and do not pretend to know the body length.
-            let mut rebuilt =
-                entry_error(StatusCode::INTERNAL_SERVER_ERROR, "entry_control_response", None);
+            let mut rebuilt = entry_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "entry_control_response",
+                None,
+            );
             *rebuilt.status_mut() = status;
             return rebuilt;
         }
@@ -172,3 +175,6 @@ async fn measure_and_record(
     }
     Response::from_parts(parts, Body::from(bytes))
 }
+
+#[cfg(test)]
+mod tests;

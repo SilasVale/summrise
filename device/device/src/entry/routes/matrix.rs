@@ -50,14 +50,6 @@ pub(crate) enum Slice {
     Never,
 }
 
-impl RouteClass {
-    /// Whether this class is the control-plane class: the one relay target question the
-    /// door asks before it hands a row to the proxy. There is no second spelling.
-    pub(crate) const fn is_control(self) -> bool {
-        matches!(self, RouteClass::Control)
-    }
-}
-
 /// A route's stable name. It is what an error body carries - never the raw request path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RouteId(&'static str);
@@ -173,7 +165,13 @@ pub(crate) const MATRIX: &[Route] = &[
         Control,
         C3_4
     ),
-    route!("workspace.services", POST, "/workspace/services", Control, C3_4),
+    route!(
+        "workspace.services",
+        POST,
+        "/workspace/services",
+        Control,
+        C3_4
+    ),
     route!(
         "workspace.services.revoke",
         POST,
@@ -191,12 +189,30 @@ pub(crate) const MATRIX: &[Route] = &[
     ),
     route!("workspace.mesh.read", GET, "/workspace/mesh", Control, C3_4),
     route!("workspace.mesh.set", POST, "/workspace/mesh", Control, C3_4),
-    route!("workspace.mesh.clear", DELETE, "/workspace/mesh", Control, C3_4),
+    route!(
+        "workspace.mesh.clear",
+        DELETE,
+        "/workspace/mesh",
+        Control,
+        C3_4
+    ),
     route!("members.list", GET, "/members", Control, C3_4),
-    route!("members.join_codes", POST, "/members/join-codes", Control, C3_4),
+    route!(
+        "members.join_codes",
+        POST,
+        "/members/join-codes",
+        Control,
+        C3_4
+    ),
     route!("members.role", POST, "/members/:id/role", Control, C3_4),
     route!("members.remove", POST, "/members/:id/remove", Control, C3_4),
-    route!("assertion.mint", POST, "/principal/assertion", Control, C3_4),
+    route!(
+        "assertion.mint",
+        POST,
+        "/principal/assertion",
+        Control,
+        C3_4
+    ),
     // 27-29: MCP. Two routes name a device (target class), one aggregates at the control plane.
     route!("mcp.proxy", POST, "/mcp", Target, C3_5),
     route!("mcp.aggregate", POST, "/mcp/all", Control, C3_4),

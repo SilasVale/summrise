@@ -206,11 +206,21 @@ mod tests {
         );
         // localhost and ::1 are loopback hosts; a port is ignored.
         assert_eq!(
-            local_gate(local, 7737, &headers(&[("host", "localhost:7737")]), &Method::GET),
+            local_gate(
+                local,
+                7737,
+                &headers(&[("host", "localhost:7737")]),
+                &Method::GET
+            ),
             Ok(())
         );
         assert_eq!(
-            local_gate(local, 7737, &headers(&[("host", "[::1]:7737")]), &Method::GET),
+            local_gate(
+                local,
+                7737,
+                &headers(&[("host", "[::1]:7737")]),
+                &Method::GET
+            ),
             Ok(())
         );
     }
@@ -246,7 +256,11 @@ mod tests {
             ] {
                 let mut own = host.clone();
                 own.insert(header::ORIGIN, HeaderValue::from_str(allowed).unwrap());
-                assert_eq!(local_gate(local, 7737, &own, &method), Ok(()), "{method} {allowed}");
+                assert_eq!(
+                    local_gate(local, 7737, &own, &method),
+                    Ok(()),
+                    "{method} {allowed}"
+                );
             }
             for foreign in [
                 "https://console.saisi.online",

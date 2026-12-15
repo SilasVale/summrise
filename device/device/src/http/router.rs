@@ -306,7 +306,10 @@ pub(super) fn router_with_browser(
     let app = app.fallback(local_not_found);
 
     // The outer local gate: loopback peer and loopback Host on every route and the fallback.
-    let app = app.layer(middleware::from_fn_with_state(state, super::gate::local_entry_gate));
+    let app = app.layer(middleware::from_fn_with_state(
+        state,
+        super::gate::local_entry_gate,
+    ));
 
     (app, browser, txns, runs)
 }

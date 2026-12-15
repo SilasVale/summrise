@@ -4,6 +4,10 @@
 //! over both kinds under one lock (the shared-cap ruling). The process link is installed by the
 //! serve loop as its socket opens and replaced when it reconnects.
 
+// The unary entry relay was retired with C5b M3b (the hub entry serves control in-process);
+// the stream correlation helpers stay for the C5a stream lanes. TODO(S5/C5d): remove the unary
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};

@@ -417,7 +417,8 @@ impl EntryAuth {
             // epoch under the configured floor and expiry, and only a chain that names the
             // configured key is tried.
             Err(crate::principal::PrincipalRefusal::BadSignature) => {
-                let bad = || AuthError::Refused(crate::principal::PrincipalRefusal::BadSignature.code());
+                let bad =
+                    || AuthError::Refused(crate::principal::PrincipalRefusal::BadSignature.code());
                 let (Some(root), Some(subkey), Some(certificate)) = (
                     self.root_key.as_ref(),
                     self.subkey.as_ref(),

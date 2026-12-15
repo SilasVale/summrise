@@ -17,7 +17,8 @@ use super::sessions::EntrySessions;
 use super::upstream::fake::FakeControlPlane;
 use super::upstream::ControlPlane;
 use super::HubAuthFacts;
-use crate::config::{Config, HubEntryConfig, Role, RoleConfig};
+use crate::config::role_file::{ControlDeployment, HubEntryConfig};
+use crate::config::{Config, Role, RoleConfig};
 
 /// A unique temporary directory for one test.
 pub(crate) fn temp_dir(name: &str) -> PathBuf {
@@ -80,7 +81,7 @@ pub(crate) fn config(data: &Path) -> Config {
                 allowed_hosts: vec!["localhost".to_owned()],
                 trusted_proxy: None,
             },
-            control: crate::config::ControlDeployment::default(),
+            control: ControlDeployment::default(),
         },
     }
 }
@@ -167,8 +168,6 @@ pub(crate) struct AuthDoor {
     pub(crate) state: DoorState,
     pub(crate) control: Arc<FakeControlPlane>,
     pub(crate) auth: Arc<EntryAuth>,
-    /// The fixture root: sessions under `sessions/`, the audit log at `events.jsonl`.
-    pub(crate) dir: PathBuf,
     now: Arc<AtomicU64>,
 }
 
@@ -227,7 +226,6 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
         state,
         control,
         auth,
-        dir,
         now,
     }
 }
@@ -254,41 +252,10 @@ impl AuthDoor {
         )
     }
 
-    /// A live assertion cookie minted for another workspace: the door's workspace pin refuses it.
-    pub(crate) fn foreign_cookie(&self) -> String {
-        let now = self.now_ms();
-        self.mint(
-            "08".repeat(16),
-            now,
-            now + 300_000,
-            summrise_protocol::Role::Operator,
-            false,
-        )
-    }
-
     /// A live assertion cookie, minted now.
     pub(crate) fn live_cookie(&self) -> String {
         let now = self.now_ms();
         self.cookie_for(now, now + 300_000)
-    }
-
-    /// An expired assertion cookie.
-    pub(crate) fn expired_cookie(&self) -> String {
-        let now = self.now_ms();
-        self.cookie_for(now.saturating_sub(1_200_000), now.saturating_sub(600_000))
-    }
-
-    /// A tampered assertion cookie: the role raised to admin after signing, so the root
-    /// signature no longer covers the claims.
-    pub(crate) fn tampered_cookie(&self) -> String {
-        let now = self.now_ms();
-        self.mint(
-            "07".repeat(16),
-            now,
-            now + 300_000,
-            summrise_protocol::Role::Admin,
-            true,
-        )
     }
 
     fn mint(
@@ -338,16 +305,6 @@ impl AuthDoor {
             auth::ASSERTION_COOKIE,
             auth::encode_assertion(&envelope)
         )
-    }
-
-    /// Every audit line in the fixture log, parsed. An absent log is zero lines.
-    pub(crate) fn events(&self) -> Vec<serde_json::Value> {
-        let contents = std::fs::read_to_string(self.dir.join("events.jsonl")).unwrap_or_default();
-        contents
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
-            .collect()
     }
 }
 
@@ -433,4 +390,269 @@ pub(crate) fn body(answer: &str) -> &str {
         .split_once("\r\n\r\n")
         .map(|(_, body)| body)
         .unwrap_or("")
+}
+
+/// The root and epoch-1 subkey seeds of the mounted-control fixture (the hub's one control role
+/// and the entry's assertion trust are built from the same pair).
+const CONTROL_ROOT_SEED: [u8; 32] = [0x41; 32];
+const CONTROL_SUBKEY_SEED: [u8; 32] = [0x42; 32];
+
+/// A hub entry started over a real opened control role: the fixture the control-mount tests
+/// drive through the public door (cookie assertion, CSRF/origin, ingress rows, pre-auth).
+pub(crate) struct ControlDoor {
+    pub(crate) address: SocketAddr,
+    pub(crate) workspace: String,
+    pub(crate) epoch: u64,
+    /// The hub's own node id (its registry row + `/fleet` row).
+    pub(crate) hub_node_id: String,
+    /// The entry process's holder public key (64 hex): the assertion's `holder` must name it.
+    pub(crate) holder: String,
+    pub(crate) root: ed25519_dalek::SigningKey,
+    pub(crate) subkey: ed25519_dalek::SigningKey,
+    /// The temp data directory (`events.jsonl` is written here).
+    pub(crate) data: PathBuf,
+    _door: EntryDoor,
+    _dir: crate::test_support::TempDir,
+}
+
+/// Start the real hub entry over an opened hub control role: the fixture opens the control store
+/// (workspace + epoch-1 subkey certificate + hub self-enrollment) and mounts the control and
+/// pre-auth routers exactly as production `serve_entry` does.
+pub(crate) async fn control_door() -> ControlDoor {
+    use std::fs;
+
+    let dir = crate::test_support::TempDir::new("control-door");
+    let data = dir.join("data");
+    let control_dir = data.join("control");
+    fs::create_dir_all(&control_dir).expect("the control dir");
+    let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+    let root = ed25519_dalek::SigningKey::from_bytes(&CONTROL_ROOT_SEED);
+    let subkey = ed25519_dalek::SigningKey::from_bytes(&CONTROL_SUBKEY_SEED);
+    fn write_private(path: &Path, text: &str) {
+        fs::write(path, text).expect("the fixture file is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+        }
+    }
+    write_private(
+        &control_dir.join("subkey.seed"),
+        &format!("{}\n", auth::hex(&CONTROL_SUBKEY_SEED)),
+    );
+    let certificate = summrise_protocol::sign_subkey(
+        &root,
+        1,
+        &subkey.verifying_key(),
+        now.saturating_sub(1_000),
+    );
+    write_private(
+        &control_dir.join("subkey.cert.json"),
+        &serde_json::to_string(&certificate.to_value()).expect("cert json"),
+    );
+    let mut config = config(&data);
+    config.role.control.min_epoch = 1;
+    let runtime = crate::hub::open_with_root(&config, root.verifying_key(), now)
+        .expect("the hub control role opens");
+    let workspace = runtime.control.workspace_id().as_hex();
+    let epoch = runtime.control.grant_epoch();
+    let hub_node_id = runtime.identity.public_hex();
+    let target = format!("page:{}", &hub_node_id[..32]);
+    let control_state = runtime.control_state.clone();
+    let crate::entry::HubAuthFacts {
+        control,
+        root_key,
+        subkey: subkey_key,
+        subkey_certificate,
+        subkey_min_epoch,
+        workspace_pin,
+    } = runtime.auth;
+    let identity = crate::identity::load_or_mint(&data).expect("the device identity");
+    let sessions = super::sessions::EntrySessions::open(&data).expect("the entry sessions");
+    let auth = Arc::new(super::auth::EntryAuth::new(
+        sessions,
+        control,
+        root_key,
+        subkey_key,
+        subkey_certificate,
+        subkey_min_epoch,
+        workspace_pin,
+        target.clone(),
+        Arc::new(vec!["localhost".to_owned()]),
+        Arc::new(|| u64::try_from(crate::http::now_ms()).unwrap_or(0)),
+    ));
+    // The entry process's holder key: an assertion must name it for the proof to verify.
+    let holder = auth.holder_hex();
+    let state = super::door::DoorState {
+        page: Arc::new(summrise_console_page::StaticPage::new("test")),
+        identity: Arc::new(identity),
+        role: Role::Hub,
+        allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
+        trusted_proxy: None,
+        version: Arc::from("test"),
+        started: std::time::Instant::now(),
+        browser: None,
+        auth: Some(auth),
+        audit: Arc::new(crate::mcp::Audit::new(&data)),
+        control: Some(control_state),
+        feeds: Arc::new(door::StreamRegistry::default()),
+        viewer_caps: Arc::new(super::stream::ViewerCaps::new(
+            super::stream::MAX_VIEWERS_TOTAL,
+        )),
+        terminal_streams: None,
+    };
+    let door = door::serve(
+        "127.0.0.1:0".parse().expect("an address"),
+        door::public_router(state),
+    )
+    .await
+    .expect("the hub entry binds");
+    ControlDoor {
+        address: door.address,
+        workspace,
+        epoch,
+        hub_node_id,
+        holder,
+        root,
+        subkey,
+        data,
+        _door: door,
+        _dir: dir,
+    }
+}
+
+impl ControlDoor {
+    /// A live root-signed assertion cookie for `role` at the current epoch.
+    pub(crate) fn cookie(&self, role: summrise_protocol::principal::Role) -> String {
+        let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        self.cookie_with(&self.root, role, self.epoch, now, now + 300_000)
+    }
+
+    /// A live root-signed assertion for another workspace: the entry pin refuses it.
+    pub(crate) fn foreign_cookie(&self, role: summrise_protocol::principal::Role) -> String {
+        let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        self.cookie_for_workspace(
+            &self.root,
+            &"99".repeat(16),
+            role,
+            self.epoch,
+            now,
+            now + 300_000,
+        )
+    }
+
+    /// A live subkey-signed assertion cookie for `role`, carrying `epoch`.
+    pub(crate) fn subkey_cookie(
+        &self,
+        role: summrise_protocol::principal::Role,
+        epoch: u64,
+    ) -> String {
+        let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        self.cookie_with(&self.subkey, role, epoch, now, now + 300_000)
+    }
+
+    /// A root-signed assertion cookie for `role` at `epoch` (window `[issued, expires]`).
+    pub(crate) fn cookie_with(
+        &self,
+        signing: &ed25519_dalek::SigningKey,
+        role: summrise_protocol::principal::Role,
+        epoch: u64,
+        issued_at_ms: u64,
+        expires_at_ms: u64,
+    ) -> String {
+        self.cookie_for_workspace(
+            signing,
+            &self.workspace,
+            role,
+            epoch,
+            issued_at_ms,
+            expires_at_ms,
+        )
+    }
+
+    fn cookie_for_workspace(
+        &self,
+        signing: &ed25519_dalek::SigningKey,
+        workspace: &str,
+        role: summrise_protocol::principal::Role,
+        epoch: u64,
+        issued_at_ms: u64,
+        expires_at_ms: u64,
+    ) -> String {
+        use ed25519_dalek::Signer as _;
+        use summrise_protocol::principal::{
+            Audience, Policy, PrincipalAssertion, ASSERTION_VERSION,
+        };
+        let claims = PrincipalAssertion {
+            v: ASSERTION_VERSION,
+            workspace: workspace.to_owned(),
+            principal: "11".repeat(16),
+            role,
+            services: None,
+            grant_epoch: epoch,
+            issued_at_ms,
+            expires_at_ms,
+            audience: Audience::Workspace,
+            policy: Policy::Open,
+            holder: self.holder.clone(),
+            allow_destructive: false,
+            nonce: auth::random_hex(16),
+        };
+        let signature = signing.sign(claims.canonical_message().as_bytes());
+        let envelope = summrise_protocol::AssertionEnvelope {
+            assertion: claims,
+            signature: auth::hex(&signature.to_bytes()),
+        };
+        auth::encode_assertion(&envelope)
+    }
+
+    /// One raw HTTP request to the door: loopback Host, optional assertion cookie and Origin.
+    pub(crate) fn request(
+        &self,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        body: &str,
+    ) -> String {
+        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
+        if let Some(cookie) = cookie {
+            head.push_str(&format!("Cookie: summrise_entry={cookie}\r\n"));
+        }
+        if let Some(origin) = origin {
+            head.push_str(&format!("Origin: {origin}\r\n"));
+        }
+        if !body.is_empty() {
+            head.push_str("Content-Type: application/json\r\n");
+        }
+        head.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        head
+    }
+
+    /// One control request through the real door with `method`/`path`, a cookie, the same-origin
+    /// header on state-changing methods, and an optional JSON body.
+    pub(crate) async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        body: &str,
+    ) -> String {
+        let origin =
+            matches!(method, "POST" | "PUT" | "DELETE" | "PATCH").then_some("https://localhost");
+        let raw = self.request(method, path, cookie, origin, body);
+        http(self.address, &raw).await
+    }
+
+    /// The parsed `events.jsonl` rows written so far.
+    pub(crate) fn audit_rows(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.data.join("events.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
+            .collect()
+    }
 }

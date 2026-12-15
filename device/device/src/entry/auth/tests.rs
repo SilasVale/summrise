@@ -103,9 +103,8 @@ fn fixture_with_subkey(
     now_ms: u64,
     subkey: Option<VerifyingKey>,
 ) -> Fixture {
-    let certificate = subkey.map(|key| {
-        summrise_protocol::sign_subkey(&root(), 1, &key, now_ms.saturating_sub(1_000))
-    });
+    let certificate = subkey
+        .map(|key| summrise_protocol::sign_subkey(&root(), 1, &key, now_ms.saturating_sub(1_000)));
     fixture_with_trust(control, now_ms, subkey, certificate, 1)
 }
 
@@ -862,7 +861,6 @@ fn a_pinned_epoch_subkey_verifies_its_assertion_beside_the_root() {
     assert!(verify_cookie(&plain.auth, &subkey_signed).is_err());
 }
 
-
 /// The subkey is never trusted bare: its root-signed certificate is re-checked on every request
 /// at the assertion's own epoch, under the floor and within its validity window.
 #[test]
@@ -896,12 +894,8 @@ fn a_subkey_assertion_needs_a_current_chained_certificate() {
     );
 
     // Certificate for another epoch than the assertion names: refused.
-    let wrong_epoch = summrise_protocol::sign_subkey(
-        &root(),
-        2,
-        &subkey().verifying_key(),
-        START - 1_000,
-    );
+    let wrong_epoch =
+        summrise_protocol::sign_subkey(&root(), 2, &subkey().verifying_key(), START - 1_000);
     let epoch_fixture = fixture_with_trust(
         FakeControlPlane::new(),
         START,
@@ -923,12 +917,8 @@ fn a_subkey_assertion_needs_a_current_chained_certificate() {
     );
 
     // Certificate epoch below the floor: refused.
-    let below_floor = summrise_protocol::sign_subkey(
-        &root(),
-        1,
-        &subkey().verifying_key(),
-        START - 1_000,
-    );
+    let below_floor =
+        summrise_protocol::sign_subkey(&root(), 1, &subkey().verifying_key(), START - 1_000);
     let floor_fixture = fixture_with_trust(
         FakeControlPlane::new(),
         START,
@@ -951,7 +941,8 @@ fn a_subkey_assertion_needs_a_current_chained_certificate() {
 
     // Certificate names a different key than the configured one: refused.
     let other = SigningKey::from_bytes(&[0x23; 32]);
-    let mismatch = summrise_protocol::sign_subkey(&root(), 1, &other.verifying_key(), START - 1_000);
+    let mismatch =
+        summrise_protocol::sign_subkey(&root(), 1, &other.verifying_key(), START - 1_000);
     let mismatch_fixture = fixture_with_trust(
         FakeControlPlane::new(),
         START,

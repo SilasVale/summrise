@@ -38,6 +38,7 @@ pub(crate) struct HubRuntime {
     /// The in-process facts the hub entry's browser gate and sign-in calls read.
     pub(crate) auth: HubAuthFacts,
     /// This device's mesh identity: the hub's own node id (and the entry identity document).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) identity: Arc<Identity>,
     /// The opened control role (store lock held for the life of the process).
     pub(crate) control: Arc<ControlRole>,
@@ -45,6 +46,7 @@ pub(crate) struct HubRuntime {
     /// opened role with the hub's audit bridge, mesh route broker and fact sink attached.
     pub(crate) control_state: ControlState,
     /// The pending fact sink attached to the role (delivery over the mesh is M4a P7).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fact_sink: Arc<PendingFactSink>,
 }
 
@@ -59,17 +61,8 @@ impl fmt::Debug for HubRuntime {
 }
 
 impl HubRuntime {
-    /// The in-process control plane for the entry's sign-in calls.
-    pub(crate) fn control_plane(&self) -> Arc<dyn ControlPlane> {
-        Arc::clone(&self.auth.control)
-    }
-
-    /// The control state the hub entry's control router mounts behind the assertion gate.
-    pub(crate) fn control_state(&self) -> ControlState {
-        self.control_state.clone()
-    }
-
     /// The workspace's device count: a real fact read from the opened control store.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn devices(&self) -> usize {
         let role = &self.control;
         let workspace = role.workspace_id();
@@ -156,6 +149,7 @@ impl ControlFactSink for PendingFactSink {
 
 impl PendingFactSink {
     /// How many facts this process's role has published since boot.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn published(&self) -> usize {
         self.facts
             .lock()
@@ -164,6 +158,7 @@ impl PendingFactSink {
     }
 
     /// The kinds of the facts published so far, in publish order.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn kinds(&self) -> Vec<ControlFactKind> {
         self.facts
             .lock()
@@ -193,7 +188,9 @@ fn control_state_for(
 /// The build-pinned workspace root the subkey chain is checked against.
 fn pinned_root() -> Result<VerifyingKey, HubError> {
     crate::console::pinned_console_key().map_err(|error| {
-        HubError::Custody(format!("the workspace root key pin is unavailable: {error}"))
+        HubError::Custody(format!(
+            "the workspace root key pin is unavailable: {error}"
+        ))
     })
 }
 
@@ -261,7 +258,13 @@ pub(crate) fn open_with_root(
     // Publish the boot epoch fact through the attached sink (the frame is signed by the current
     // subkey); M4a P7 replaces the pending sink with the mesh delivery.
     role.publish_epoch_fact(role.grant_epoch(), now_ms);
-    Ok(runtime_from_role(identity, root_key, role, control_state, fact_sink))
+    Ok(runtime_from_role(
+        identity,
+        root_key,
+        role,
+        control_state,
+        fact_sink,
+    ))
 }
 
 /// Assemble the entry facts from an opened control role.
@@ -403,6 +406,28 @@ pub(crate) async fn designate_from_args(args: &[OsString]) -> Result<String, Hub
     designate_with_root(&parsed.data, &role_config, root_key, now).await
 }
 
+/// Whether the invocation names the one-shot `--designate-hub` mode.
+pub(crate) fn is_designate(args: &[OsString]) -> bool {
+    args.iter()
+        .any(|argument| argument.to_str() == Some(crate::config::DESIGNATE_HUB_FLAG))
+}
+
+/// The process entry's one-shot designation dispatch: run [`designate_from_args`], print the
+/// inventory on success and the closed error on failure, and map that to the process exit code.
+/// `main` keeps only the flag check; the inventory/exit-code shape stays beside the one-shot.
+pub(crate) async fn designate_main(args: &[OsString]) -> std::process::ExitCode {
+    match designate_from_args(args).await {
+        Ok(inventory) => {
+            println!("{inventory}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("summrise-device: {error}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
 /// Bind the store to this hub's own node id under an explicit root anchor and clock (the test
 /// seam; the production caller is [`designate_from_args`] with the build pin and the wall clock).
 pub(crate) async fn designate_with_root(
@@ -418,8 +443,9 @@ pub(crate) async fn designate_with_root(
     // certificate is checked under the same floor the serving hub will open with. Read-only: the
     // one-shot installs no process global and writes no pin file (the serving boot installs the
     // saved floor through `node::boot_pin` before `hub::open`).
-    let persisted = crate::node::load_or_seed(data, &identity, None, now_ms)
-        .map_err(|error| HubError::Custody(format!("the persisted pin floor is unusable: {error}")))?;
+    let persisted = crate::node::load_or_seed(data, &identity, None, now_ms).map_err(|error| {
+        HubError::Custody(format!("the persisted pin floor is unusable: {error}"))
+    })?;
     let hub_node_id = identity.public_hex();
     let deployment = &role_config.control;
     let subkey = SubkeyConfig {
@@ -533,12 +559,8 @@ mod tests {
             &control.join("subkey.seed"),
             &format!("{}\n", hex(&SUBKEY_SEED)),
         );
-        let certificate = summrise_protocol::sign_subkey(
-            &root(),
-            1,
-            &subkey().verifying_key(),
-            NOW - 1_000,
-        );
+        let certificate =
+            summrise_protocol::sign_subkey(&root(), 1, &subkey().verifying_key(), NOW - 1_000);
         write_private(
             &control.join("subkey.cert.json"),
             &serde_json::to_string(&certificate.to_value()).expect("cert json"),
@@ -561,7 +583,9 @@ mod tests {
         assert!(config.role.role == Role::Node);
         // `open` (the production entry) checks the role before touching any path: no store,
         // no lock, no control file is created for a node.
-        assert!(crate::hub::open(&config).expect("a node opens no hub role").is_none());
+        assert!(crate::hub::open(&config)
+            .expect("a node opens no hub role")
+            .is_none());
         assert!(
             !data.join("control").exists(),
             "a node never creates <data>/control"
@@ -583,7 +607,11 @@ mod tests {
             "the fresh store binds workspace.hub to this hub's node id"
         );
         assert_eq!(role.grant_epoch(), 1);
-        assert_eq!(runtime.devices(), 1, "the hub self-enrolls its own device row");
+        assert_eq!(
+            runtime.devices(),
+            1,
+            "the hub self-enrolls its own device row"
+        );
         assert_eq!(runtime.auth.root_key, Some(root_key));
         assert_eq!(
             runtime.auth.subkey,
@@ -631,14 +659,24 @@ mod tests {
             NOW,
         ))
         .expect("the designation succeeds");
-        assert!(inventory.contains(&format!("workspace={workspace}")), "{inventory}");
+        assert!(
+            inventory.contains(&format!("workspace={workspace}")),
+            "{inventory}"
+        );
         assert!(inventory.contains(&format!("epoch={epoch}")), "{inventory}");
-        assert!(inventory.contains(&format!("hub={}", b_identity.public_hex())), "{inventory}");
+        assert!(
+            inventory.contains(&format!("hub={}", b_identity.public_hex())),
+            "{inventory}"
+        );
         assert!(inventory.contains("binding=written"), "{inventory}");
 
         let reopened = open_with_root(&config, root_key, NOW).expect("hub B opens the moved store");
         assert_eq!(reopened.control.workspace_id().as_hex(), workspace);
-        assert_eq!(reopened.control.grant_epoch(), epoch, "a designation never bumps the epoch");
+        assert_eq!(
+            reopened.control.grant_epoch(),
+            epoch,
+            "a designation never bumps the epoch"
+        );
         assert_eq!(reopened.control.hub_node_id(), b_identity.public_hex());
     }
 
@@ -669,7 +707,10 @@ mod tests {
         assert!(inventory.contains("epoch=1"), "{inventory}");
         assert!(inventory.contains("devices=1"), "{inventory}");
         let identity = crate::identity::load_or_mint(&config.data).expect("identity");
-        assert!(inventory.contains(&format!("hub={}", identity.public_hex())), "{inventory}");
+        assert!(
+            inventory.contains(&format!("hub={}", identity.public_hex())),
+            "{inventory}"
+        );
 
         // The binding is recorded in the store...
         let stored: serde_json::Value = serde_json::from_slice(
@@ -679,7 +720,10 @@ mod tests {
         assert_eq!(stored["hub"], identity.public_hex());
         // ...and the one audit row carries the deliberate move.
         let log = fs::read_to_string(config.data.join("events.jsonl")).expect("events.jsonl");
-        assert!(log.contains("hub.designate"), "the move row is written: {log}");
+        assert!(
+            log.contains("hub.designate"),
+            "the move row is written: {log}"
+        );
 
         // A second designation on the now-bound store keeps the binding.
         let again = futures_lite_block(designate_with_root(
@@ -710,26 +754,33 @@ mod tests {
             matches!(error, HubError::Usage(_)),
             "the refusal is a usage error: {error}"
         );
-        assert!(error.to_string().contains("requires the hub role"), "{error}");
+        assert!(
+            error.to_string().contains("requires the hub role"),
+            "{error}"
+        );
 
         let missing: Vec<OsString> = vec![OsString::from("--designate-hub")];
-        let error = futures_lite_block(designate_from_args(&missing))
-            .expect_err("--data is required");
+        let error =
+            futures_lite_block(designate_from_args(&missing)).expect_err("--data is required");
         assert!(error.to_string().contains("--data"), "{error}");
     }
 
     #[tokio::test]
-    async fn the_hub_entry_health_reports_the_real_device_count_and_role_scope() {
+    async fn the_hub_entry_health_reports_the_real_device_count_role_scope_and_features() {
         let (_dir, config) = fixture("hub-health");
         let runtime = open_with_root(&config, root().verifying_key(), NOW).expect("hub opens");
-        let door = crate::entry::serve_entry(
-            &config,
-            runtime.auth,
-            Some(runtime.control_state.clone()),
-        )
-        .await
-        .expect("the hub entry binds")
-        .expect("a hub has an entry");
+        // The boot attached the fact sink and published exactly the epoch fact through it.
+        assert_eq!(runtime.fact_sink.published(), 1);
+        assert_eq!(runtime.fact_sink.kinds(), vec![ControlFactKind::Epoch]);
+        assert!(
+            runtime.control_state.fact_sink().is_some(),
+            "the same sink is attached to the role"
+        );
+        let door =
+            crate::entry::serve_entry(&config, runtime.auth, Some(runtime.control_state.clone()))
+                .await
+                .expect("the hub entry binds")
+                .expect("a hub has an entry");
         let answer = crate::entry::test_support::http(
             door.address,
             &crate::entry::test_support::get("localhost", "/health"),
@@ -741,15 +792,133 @@ mod tests {
             "{answer}"
         );
         let body = crate::entry::test_support::body(&answer);
-        let value: serde_json::Value = serde_json::from_str(&body).expect("health is JSON");
+        let value: serde_json::Value = serde_json::from_str(body).expect("health is JSON");
         assert_eq!(value["status"], "ok");
         assert_eq!(value["role"], "hub");
         assert_eq!(value["scope"], "hub");
-        assert_eq!(value["devices"], 1, "the count comes from the opened control store");
+        assert_eq!(
+            value["devices"], 1,
+            "the count comes from the opened control store"
+        );
+        assert_eq!(value["online"], 0, "no presence source is wired in M3b");
+        assert_eq!(value["control_pending"], 0, "{value}");
+        assert_eq!(value["control_stuck"], 0, "{value}");
+        assert_eq!(value["features"]["assertion"], 1, "{value}");
+        assert_eq!(value["features"]["service_uri"], 1, "{value}");
+        assert_eq!(value["features"]["resolve"], 1, "{value}");
+        assert_eq!(value["features"]["data_plane"], 1, "{value}");
+        assert_eq!(
+            value["features"]["presence_view"], 0,
+            "no presence source answers: never advertised"
+        );
+        assert_eq!(value["features"]["control_ack"], 0, "{value}");
         assert!(value["version"].is_string(), "{value}");
         assert!(
             value.get("workspace").is_none() && value.get("hub_node_id").is_none(),
             "health names no workspace or device id: {value}"
+        );
+    }
+
+    /// The real 9VH legacy console state (minimal `workspace.json` `{id,name}`, 14 legacy token
+    /// rows, 4 device rows) is copied read-only into a temp data dir and put through the hub
+    /// designation then open path. The source snapshot is never written.
+    #[test]
+    fn a_real_legacy_console_state_copy_designates_and_opens() {
+        let source = Path::new("/mnt/build/m6-survey/9vh-state");
+        if !source.join("workspace.json").is_file() {
+            eprintln!(
+                "summrise-device: 9VH legacy-state snapshot absent; skipping the real-copy test"
+            );
+            return;
+        }
+        let dir = crate::test_support::TempDir::new("hub-9vh");
+        let data = dir.join("data");
+        let control = data.join("control");
+        fs::create_dir_all(&control).expect("the control dir");
+        for file in [
+            "workspace.json",
+            "tokens.json",
+            "devices.json",
+            "codes.json",
+            "connections.json",
+        ] {
+            let from = source.join(file);
+            if from.is_file() {
+                fs::copy(&from, control.join(file)).expect("the snapshot copy is read-only");
+            }
+        }
+        write_private(
+            &control.join("subkey.seed"),
+            &format!("{}\n", hex(&SUBKEY_SEED)),
+        );
+        let certificate =
+            summrise_protocol::sign_subkey(&root(), 1, &subkey().verifying_key(), NOW - 1_000);
+        write_private(
+            &control.join("subkey.cert.json"),
+            &serde_json::to_string(&certificate.to_value()).expect("cert json"),
+        );
+        let mut config = hub_config(&data);
+        config.role.control.min_epoch = 1;
+        let root_key = root().verifying_key();
+
+        // The existing store has no hub binding yet: Open refuses until the deliberate move.
+        let refused = open_with_root(&config, root_key, NOW)
+            .expect_err("an unbound legacy store refuses a plain open");
+        assert!(
+            refused.to_string().contains("hub"),
+            "the refusal names the missing hub binding: {refused}"
+        );
+
+        // `--designate-hub` binds the existing workspace to this hub, self-enrolls its row,
+        // counts the legacy rows and never bumps the epoch or rewrites the tokens.
+        let inventory = futures_lite_block(designate_with_root(
+            &config.data,
+            &config.role,
+            root_key,
+            NOW,
+        ))
+        .expect("the legacy store designates");
+        assert!(inventory.starts_with("hub designated:"), "{inventory}");
+        assert!(inventory.contains("epoch=1"), "{inventory}");
+        assert!(
+            inventory.contains("devices=5"),
+            "4 legacy + the hub row: {inventory}"
+        );
+        assert!(inventory.contains("tokens=14"), "{inventory}");
+
+        let runtime =
+            open_with_root(&config, root_key, NOW).expect("the designated legacy state opens");
+        let workspace = runtime.control.workspace_id().as_hex();
+        assert_eq!(workspace, "427b2801d9877324791cb743600910d0");
+        assert_eq!(
+            runtime.control.grant_epoch(),
+            1,
+            "a legacy minimal workspace defaults to epoch 1"
+        );
+        let tokens = runtime
+            .control
+            .tokens
+            .lock()
+            .expect("tokens lock")
+            .list_for(&runtime.control.workspace_id());
+        assert_eq!(tokens.len(), 14, "all 14 legacy token rows load");
+        assert_eq!(runtime.devices(), 5, "4 legacy devices + the hub row");
+        assert!(
+            runtime
+                .control
+                .devices
+                .lock()
+                .expect("devices lock")
+                .list_for(&runtime.control.workspace_id())
+                .iter()
+                .any(|device| device.id == runtime.control.hub_node_id()),
+            "the hub row is visible in the fleet"
+        );
+        // The legacy tokens themselves are untouched by open.
+        let before = fs::read_to_string(control.join("tokens.json")).expect("tokens copy");
+        assert!(
+            before.contains("ops-desktop"),
+            "legacy token rows are preserved"
         );
     }
 

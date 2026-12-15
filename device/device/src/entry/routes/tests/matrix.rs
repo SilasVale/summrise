@@ -67,7 +67,7 @@ fn every_matrix_route_has_a_class_and_a_slice() {
             id.starts_with(|c: char| c.is_ascii_lowercase())
                 && id
                     .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.'),
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_'),
             "{id}"
         );
         match route.class {

@@ -96,18 +96,37 @@ mod tests {
     }
 
     fn loopback() -> Vec<String> {
-        vec!["localhost".to_owned(), "127.0.0.1".to_owned(), "[::1]".to_owned()]
+        vec![
+            "localhost".to_owned(),
+            "127.0.0.1".to_owned(),
+            "[::1]".to_owned(),
+        ]
     }
 
     #[test]
     fn a_public_host_keeps_https_only() {
-        assert!(origin_allowed_for("https://console.saisi.online", &public()));
-        assert!(origin_allowed_for("https://CONSOLE.saisi.online/", &public()));
-        assert!(!origin_allowed_for("http://console.saisi.online", &public()));
-        assert!(!origin_allowed_for("https://console.saisi.online:8443", &public()));
+        assert!(origin_allowed_for(
+            "https://console.saisi.online",
+            &public()
+        ));
+        assert!(origin_allowed_for(
+            "https://CONSOLE.saisi.online/",
+            &public()
+        ));
+        assert!(!origin_allowed_for(
+            "http://console.saisi.online",
+            &public()
+        ));
+        assert!(!origin_allowed_for(
+            "https://console.saisi.online:8443",
+            &public()
+        ));
         assert!(!origin_allowed_for("https://evil.example", &public()));
         assert!(!origin_allowed_for("null", &public()));
-        assert!(!origin_allowed_for("http://console.saisi.online@evil.example", &public()));
+        assert!(!origin_allowed_for(
+            "http://console.saisi.online@evil.example",
+            &public()
+        ));
     }
 
     #[test]
@@ -134,9 +153,6 @@ mod tests {
             assert!(!origin_allowed_for(origin, &loopback()), "{origin}");
         }
         // An IPv6 allowlist without brackets matches the bracketed origin authority.
-        assert!(origin_allowed_for(
-            "http://[::1]:7736",
-            &["::1".to_owned()]
-        ));
+        assert!(origin_allowed_for("http://[::1]:7736", &["::1".to_owned()]));
     }
 }
