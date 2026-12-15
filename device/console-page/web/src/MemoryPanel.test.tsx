@@ -139,7 +139,11 @@ describe("MemoryPanel — the machine's memory, read", () => {
   it("says a refused read in the device's own words, and offers the retry", async () => {
     mocked.mockResolvedValueOnce(JSON.stringify({ ok: false, error: "the memory store is unusable" }));
     render(<MemoryPanel grant={GRANT} />);
-    await waitFor(() => expect(screen.getByText("the memory store is unusable")).toBeInTheDocument());
+    const notice = await screen.findByText(
+      "The memory list could not be read. Retry, or check that the machine is online."
+    );
+    // The device's own words are the notice's title, not its sentence.
+    expect(notice.closest(".notice")).toHaveAttribute("title", "the memory store is unusable");
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 

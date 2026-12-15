@@ -17,7 +17,8 @@ import { Notice } from "./ui/Notice";
 export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
   const [targets, setTargets] = useState<MonitorTarget[] | null>(null);
   const [interval, setInterval] = useState<number | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+  // The page's sentence, and the route's own answer kept as the notice's title.
+  const [failed, setFailed] = useState<{ text: string; detail?: string } | null>(null);
   const [reading, setReading] = useState(false);
   const generation = useRef(0);
   const epoch = useRef(0);
@@ -111,7 +112,11 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
       setFailed(null);
     } catch (error) {
       if (generation.current !== mine) return;
-      setFailed(monitorFailure(error));
+      const detail = monitorFailure(error).replace(/^The services could not be read(?: — )?/, "");
+      setFailed({
+        text: "The watch list could not be read. Retry, or check that the machine is online.",
+        detail: detail === "" ? undefined : detail
+      });
       setTargets(null);
     } finally {
       if (generation.current === mine) setReading(false);
@@ -198,9 +203,9 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
         </p>
       )}
       {failed !== null && (
-        <Notice action={<button type="button" disabled={reading || props.online === false} onClick={() => void read()}>
+        <Notice title={failed.detail} action={<button type="button" disabled={reading || props.online === false} onClick={() => void read()}>
           {reading ? "Retrying…" : "Retry"}
-        </button>}>{failed}</Notice>
+        </button>}>{failed.text}</Notice>
       )}
       {reading && targets !== null && props.online !== false && (
         <p className="hint" role="status">Refreshing the watch list. The previous read stays below.</p>

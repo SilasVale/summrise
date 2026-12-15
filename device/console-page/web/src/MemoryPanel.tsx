@@ -21,7 +21,8 @@ import "./styles/records.css";
  */
 export function MemoryPanel(props: { grant: Grant; deviceOnline?: boolean }) {
   const [entries, setEntries] = useState<MemoryEntry[] | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+  // The page's sentence, and the route's own answer kept as the notice's title.
+  const [failed, setFailed] = useState<{ text: string; detail?: string } | null>(null);
   const [query, setQuery] = useState("");
   const [asked, setAsked] = useState("");
   const [reading, setReading] = useState(false);
@@ -44,7 +45,10 @@ export function MemoryPanel(props: { grant: Grant; deviceOnline?: boolean }) {
         const answer = await readMemory(props.grant, question);
         if (gate.stale(ticket)) return;
         if (!answer.ok) {
-          setFailed(answer.error ?? "The memory list could not be read.");
+          setFailed({
+            text: "The memory list could not be read. Retry, or check that the machine is online.",
+            detail: answer.error ?? undefined
+          });
           setEntries(null);
         } else {
           setEntries(answer.entries);
@@ -54,7 +58,11 @@ export function MemoryPanel(props: { grant: Grant; deviceOnline?: boolean }) {
         }
       } catch (error) {
         if (gate.stale(ticket)) return;
-        setFailed(memoryFailure(error).replace(/^The memory list could not be read — /, ""));
+        const detail = memoryFailure(error).replace(/^The memory list could not be read(?: — )?/, "");
+        setFailed({
+          text: "The memory list could not be read. Retry, or check that the machine is online.",
+          detail: detail === "" ? undefined : detail
+        });
         setEntries(null);
       } finally {
         if (!gate.stale(ticket)) setReading(false);
@@ -150,9 +158,9 @@ export function MemoryPanel(props: { grant: Grant; deviceOnline?: boolean }) {
       </form>
 
       {failed !== null && (
-        <Notice action={<button type="button" disabled={reading || offline} onClick={() => void read(wanted.current)}>
+        <Notice title={failed.detail} action={<button type="button" disabled={reading || offline} onClick={() => void read(wanted.current)}>
           {reading ? "Retrying…" : "Retry"}
-        </button>}>{failed}</Notice>
+        </button>}>{failed.text}</Notice>
       )}
       {entries === null && failed === null && !offline && (
         <p className="hint" role="status">Reading the machine's memory…</p>

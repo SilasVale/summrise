@@ -7,7 +7,7 @@ import { clockTime, clockTimeSeconds, exactMoment, isoDate } from "./format";
 import { commandLine, runStateSentence, shortCommand } from "./runFormat";
 import { RUN_LIMITATIONS, RUN_LIMIT_DETAILS, runLimitDetail, runLimitation } from "./runHonesty";
 import { readRunStatus, type StatusRead } from "./runStatus";
-import { callTool, type Grant } from "./terminal";
+import { callTool, ToolError, type Grant } from "./terminal";
 
 vi.mock("./copy", () => ({ copyText: vi.fn().mockResolvedValue(true) }));
 // The page's status control talks to one bounded reader; the reader's own parsing is tested in
@@ -152,6 +152,33 @@ describe("RunsPage", () => {
     await act(async () => { resolveList(JSON.stringify([HELLO])); await pending; });
     expect(screen.queryByRole("button", { name: "echo hello" })).not.toBeInTheDocument();
     expect(screen.getByText("Its run history cannot be read.")).toBeInTheDocument();
+  });
+
+  it("keeps the route's refusal as the title when the history read fails", async () => {
+    mocked.mockRejectedValueOnce(new ToolError("the machine refused runs.list", 200, null, true));
+
+    render(<RunsPage grant={GRANT} />);
+
+    const refusal = await screen.findByRole("alert");
+    expect(refusal).toHaveTextContent(
+      "The run history could not be read. Refresh the history, or check that the machine is online."
+    );
+    expect(refusal).toHaveAttribute("title", "the machine refused runs.list");
+  });
+
+  it("names the run whose record could not be read, keeping the route's words as the title", async () => {
+    mocked.mockImplementation(async (_grant, name) => {
+      if (name === "runs.list") return JSON.stringify([HELLO]);
+      if (name === "runs.get") throw new ToolError("the machine refused runs.get", 200, null, true);
+      throw new Error(`the test did not expect ${name}`);
+    });
+
+    render(<RunsPage grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "echo hello" }));
+
+    const refusal = await screen.findByRole("alert");
+    expect(refusal).toHaveTextContent("Run run-2 could not be read. Choose it again, or refresh the history.");
+    expect(refusal).toHaveAttribute("title", "the machine refused runs.get");
   });
 
   it("waits to consume an offline run link until the machine reconnects", async () => {

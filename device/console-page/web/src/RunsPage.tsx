@@ -25,6 +25,11 @@ import { readRunStatus, type StatusRead } from "./runStatus";
 import { ErrorLine } from "./ui/ErrorLine";
 
 /**
+ * One failure line: the page's sentence, with the route's own answer kept as the line's title.
+ */
+type Failure = { text: string; detail: string };
+
+/**
  * Runs, as a page: the history of the last runs and the record one kept.
  *
  * THE EXEC FORM LIVES UNDER TOOLS NOW. `#device/tools` is where a command is composed; this page is
@@ -52,12 +57,12 @@ export function RunsPage({
   const offline = deviceOnline === false;
   const [history, setHistory] = useState<RunRecord[]>([]);
   const [historyNote, setHistoryNote] = useState("Reading the machine's run history…");
-  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<Failure | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [detail, setDetail] = useState<RunRecord | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<Failure | null>(null);
   // A status check is one separate, bounded question about the open run. Its answer is a
   // `StatusRead`, not a `RunRecord`, so it is never merged into the record above.
   const [status, setStatus] = useState<StatusRead | null>(null);
@@ -121,7 +126,10 @@ export function RunsPage({
     } catch (cause) {
       if (historyGate.stale(ticket)) return;
       if (!listed.current) setHistoryNote("The machine's run history could not be read.");
-      setHistoryError("Could not read the run history: " + message(cause));
+      setHistoryError({
+        text: "The run history could not be read. Refresh the history, or check that the machine is online.",
+        detail: message(cause)
+      });
     } finally {
       if (!historyGate.stale(ticket)) setLoadingHistory(false);
     }
@@ -197,7 +205,10 @@ export function RunsPage({
       } catch (cause) {
         if (detailGate.stale(ticket)) return;
         setDetail(null);
-        setDetailError("Could not read run " + row.id + ": " + message(cause));
+        setDetailError({
+          text: `Run ${row.id} could not be read. Choose it again, or refresh the history.`,
+          detail: message(cause)
+        });
       } finally {
         // A superseded answer cannot release the request that replaced it.
         if (!detailGate.stale(ticket)) {
@@ -302,7 +313,7 @@ export function RunsPage({
           </>
         }
       />
-      {historyError && <ErrorLine>{historyError}</ErrorLine>}
+      {historyError && <ErrorLine title={historyError.detail}>{historyError.text}</ErrorLine>}
       {historyError && listed.current && (
         <p className="hint">Showing the last successful history read; these records have not been refreshed.</p>
       )}
@@ -311,7 +322,7 @@ export function RunsPage({
           Reading run {detailId}…
         </p>
       )}
-      {detailError && <p className="error" role="alert">{detailError}</p>}
+      {detailError && <p className="error" role="alert" title={detailError.detail}>{detailError.text}</p>}
 
       <div className="runs-workarea">
         <section className="runs-history-pane" aria-label="Recent runs">

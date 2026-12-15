@@ -106,9 +106,11 @@ describe("ServicesWatched — what the device probes", () => {
   it("says a refused read in the device's words and offers the retry", async () => {
     mocked.mockResolvedValueOnce(JSON.stringify({ ok: false, error: "the watch list is unreadable" }));
     render(<ServicesWatched grant={GRANT} />);
-    await waitFor(() =>
-      expect(screen.getByText(/the watch list is unreadable/)).toBeInTheDocument()
+    const notice = await screen.findByText(
+      "The watch list could not be read. Retry, or check that the machine is online."
     );
+    // The device's own words are the notice's title, not its sentence.
+    expect(notice.closest(".notice")).toHaveAttribute("title", "the watch list is unreadable");
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 

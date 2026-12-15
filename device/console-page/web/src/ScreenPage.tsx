@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { HostFacts } from "./api";
 import { useRequestGate } from "./requests";
-import { callTool, toolFailure, type Grant } from "./terminal";
+import { callTool, ToolError, toolFailure, type Grant } from "./terminal";
 import { BrowserPane } from "./BrowserPane";
 import { PageHeading } from "./PageHeading";
 import { ErrorLine } from "./ui/ErrorLine";
@@ -84,7 +84,13 @@ export function ScreenPage({
   const blockedHelper =
     !helperMissing && helper !== null && desktopHidden(helper.state) ? helper : null;
   const [shot, setShot] = useState<Shot | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  /**
+   * The page's sentence for a failed capture, with the device's own answer kept as its title.
+   *
+   * A transport failure's sentence already carries the page's part ("outcome unknown", "not
+   * sent"), so it stays the visible line; a device refusal is raw evidence and becomes the title.
+   */
+  const [error, setError] = useState<{ text: string; detail?: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   // The disabled button is the visible guard, but a second click can arrive before the re-render
@@ -122,7 +128,17 @@ export function ScreenPage({
       // A failed capture clears the previous picture: an image with the refusal underneath it would
       // read as the screen the device just failed to take.
       setShot(null);
-      setError(toolFailure(cause));
+      const sentence = toolFailure(cause);
+      const transport =
+        cause instanceof ToolError &&
+        !cause.fromDevice &&
+        (cause.delivery === "outcome_unknown" || cause.delivery === "not_sent");
+      setError({
+        text: transport
+          ? sentence
+          : "The screen could not be captured. Check the helper's session on the Machine tab, then try again.",
+        detail: transport ? undefined : sentence
+      });
     } finally {
       if (!gate.stale(ticket)) {
         capturing.current = false;
@@ -131,7 +147,7 @@ export function ScreenPage({
     }
   };
 
-  const nextStep = error ? refusalHint(error, helperSession) : null;
+  const nextStep = error ? refusalHint(error.detail ?? error.text, helperSession) : null;
 
   return (
     <div className="screen-workspace">
@@ -185,7 +201,7 @@ export function ScreenPage({
                 <span className="chip">{busy ? "Capturing…" : shot ? "Captured image" : "No image"}</span>
               </header>
             <div className="screen-capture-result" aria-busy={busy}>
-              {error && <ErrorLine>{error}</ErrorLine>}
+              {error && <ErrorLine title={error.detail}>{error.text}</ErrorLine>}
               {nextStep && <p className="hint">{nextStep}</p>}
 
               {!shot && !error && !busy && (
