@@ -1105,7 +1105,15 @@ tr:last-child td { border-bottom: 0; }
   padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line);
 }
 .filter-block { display: grid; gap: var(--sp-1-5); min-width: 0; }
-.activity-filters-toggle { display: none; }
+.activity-filters-toggle {
+  display: flex; width: fit-content; align-items: baseline; gap: var(--sp-2); min-height: 32px;
+  margin: 0; padding: 0 var(--sp-2-5); border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm2); background: var(--surface); color: var(--ink); font: inherit;
+  font-size: var(--fs-sm); cursor: pointer;
+}
+.activity-filters-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
+.activity-filters-toggle[aria-expanded="true"] { background: var(--surface-chip); }
+.activity-filters-count { color: var(--ink-muted); font-size: var(--fs-sm); }
 .filter-label {
   font-size: var(--fs-sm); font-weight: var(--fw-semi); text-transform: uppercase;
   letter-spacing: var(--tracking-label); color: var(--ink-muted);
