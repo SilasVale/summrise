@@ -101,6 +101,16 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     // touching the control store or the entry port, and a hub whose control role cannot open
     // refuses startup (no partial hub, no fallback to a console link).
     let hub = crate::hub::open(&config)?;
+    // A hub has no console credential to seed its in-memory pin body; the opened control role is
+    // the authority for its own workspace and epoch, so seed the same boot pin the entry and self
+    // target admission verify against (the persisted floor was preloaded above).
+    if let Some(runtime) = hub.as_ref() {
+        if let Some((workspace, epoch)) = runtime.auth.workspace_pin.clone() {
+            crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
+                &workspace, epoch,
+            ));
+        }
+    }
     // I1: a swap can finish while this app keeps serving (a failed candidate rolls back to this
     // build, or an applied build is this one after a restart). The start reads both swap files once;
     // this thread reads them every second so neither a pending stage nor a finished swap stays

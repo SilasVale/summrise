@@ -19,11 +19,9 @@ import {
   pluginStateClass as stateClass,
   pluginToolsText as toolsText
 } from "./logic";
-import { toolsReadState } from "./toolsRead";
 import { EmptyState } from "./ui/EmptyState";
 import { ErrorLine } from "./ui/ErrorLine";
 import { Notice } from "./ui/Notice";
-import type { LiveToolsState } from "./useLiveTools";
 import { Skeleton } from "./ui/Skeleton";
 
 const LOG_LINES = 200;
@@ -35,6 +33,15 @@ const STATE_LABEL: Record<PluginRecord["state"], string> = {
   stopped: "Stopped",
   failed: "Failed"
 };
+
+/**
+ * A machine running an older build refuses the tool by name: `unknown tool: plugins.list`. That
+ * refusal is the older-build fact — the static console registry always lists `plugins.list`, so it
+ * cannot say whether this machine has it.
+ */
+function olderBuildRefusal(error: string | null): boolean {
+  return error !== null && /unknown tool:\s*plugins\.list\b/i.test(error);
+}
 
 /// The plugin list for one machine, read through the operator's own `/mcp` session.
 function usePlugins(deviceId: string | null, enabled: boolean) {
@@ -96,20 +103,18 @@ function usePlugins(deviceId: string | null, enabled: boolean) {
  */
 export function PluginList({
   device,
-  live,
   offline,
   onMachine
 }: {
   device: Device;
-  live: LiveToolsState;
-  /// The machine's state from the shell (`deviceOnline === false` or the failed read's own answer).
+  /// The machine's state from the shell (`deviceOnline === false`); an offline machine is not read.
   offline: boolean;
   onMachine: () => void;
 }) {
-  const known = !live.loading && live.error === null;
-  const read = toolsReadState(live);
-  const supported = live.tools.some((tool) => tool.name === "plugins.list");
-  const remote = usePlugins(device.id, known && supported);
+  // `plugins.list` is in the static console registry, so there is no catalogue pre-check: the
+  // machine's own refusal is what tells an older build from a failure.
+  const remote = usePlugins(device.id, !offline);
+  const olderBuild = olderBuildRefusal(remote.error);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<PluginRecord | null>(null);
   const [logsFor, setLogsFor] = useState<PluginRecord | null>(null);
@@ -161,13 +166,13 @@ export function PluginList({
   };
 
   const subtitle =
-    known && supported
-      ? remote.loading && remote.plugins.length === 0
+    offline || olderBuild
+      ? "Install, watch and restart the capabilities this machine adds."
+      : remote.loading && remote.plugins.length === 0
         ? "Reading the plugin list…"
         : remote.error !== null && remote.plugins.length === 0
           ? "Plugin list unavailable."
-          : `${remote.plugins.length} plugin${remote.plugins.length === 1 ? "" : "s"}`
-      : "Install, watch and restart the capabilities this machine adds.";
+          : `${remote.plugins.length} plugin${remote.plugins.length === 1 ? "" : "s"}`;
 
   return (
     <div className="plugin-management">
@@ -176,7 +181,7 @@ export function PluginList({
         {/* THE EMPTY LIST IS THE ONE PLACE THE ACTION BELONGS WHEN THERE IS NO LIST: the empty
             state below carries its own Add plugin, and rendering this header control too put two
             identical primary buttons on a page with nothing in it. */}
-        {known && supported && (remote.loading || remote.error !== null || remote.plugins.length > 0) && (
+        {!offline && !olderBuild && (remote.loading || remote.error !== null || remote.plugins.length > 0) && (
           <div className="tools-section-actions">
             <button type="button" className="primary" onClick={() => setAdding(true)}>
               Add plugin
@@ -185,30 +190,20 @@ export function PluginList({
         )}
       </div>
 
-      {read === "reading" ||
-        (live.loading && live.error === null && !offline && remote.error === null && remote.plugins.length === 0) ? (
-        <Skeleton label="Reading the plugin list">
-          {[0, 1, 2].map((row) => (
-            <Skeleton.Row key={row} />
-          ))}
-        </Skeleton>
-      ) : offline && remote.plugins.length === 0 ? (
+      {offline && remote.plugins.length === 0 ? (
         <p className="hint">The console has no plugin list from this machine yet.</p>
-      ) : live.error !== null && remote.plugins.length === 0 ? (
-        // THE TOOLS READ OWNS THE ONE RETRY AND THE ONE FAILURE SENTENCE. This section names only
-        // what the failure costs here and points at that notice, rather than restating the failure
-        // in a second sentence (audit-43 F9).
-        <p className="hint">Plugins need the tool list; Retry above.</p>
-      ) : known && !supported ? (
-        <EmptyState title="Older build" sentence="This machine needs a newer Summrise to host plugins."
-          action={<button type="button" onClick={onMachine}>Open Machine</button>} />
       ) : remote.loading && remote.plugins.length === 0 ? (
         <Skeleton label="Reading the plugin list">
           {[0, 1, 2].map((row) => (
             <Skeleton.Row key={row} />
           ))}
         </Skeleton>
-      ) : remote.error ? (
+      ) : olderBuild ? (
+        // An older build refuses `plugins.list` by name: that is a version sentence, not a failure
+        // with a Retry that cannot succeed.
+        <EmptyState title="Older build" sentence="This machine needs a newer Summrise to host plugins."
+          action={<button type="button" onClick={onMachine}>Open Machine</button>} />
+      ) : remote.error !== null ? (
         <Notice title={remote.error} action={<button type="button" onClick={() => void remote.reload()}>Retry</button>}>
           The plugin list could not be read. Retry, or check that the machine is online.
         </Notice>

@@ -69,8 +69,9 @@ const CALLED_NAMES = scanCalledNames();
 /**
  * **THE INVENTORY IS MEASURED NOW, NOT TYPED (the hundred-and-eighty-third list).** Every name below used to be a literal in this
  * file, added by hand one round at a time — forty chances to mistype a name that only a live device can refute. It is a
- * SNAPSHOT of what a device actually advertises (`device-tools.snapshot.json`, taken from `GET /fleet/<id>/tools`), refreshed by
- * one command: `bash scripts/device-tools-snapshot.sh <device> <release>`.
+ * SNAPSHOT of what a device advertised (`device-tools.snapshot.json`, measured 2026-11-12 from the then-live
+ * `GET /fleet/<id>/tools`). That per-machine route is retired (S5 P1 / D1 / O21, 2026-12-16): the page's catalogue is the
+ * console's static `GET /tools`, and this census is FROZEN — `scripts/device-tools-snapshot.sh` refuses to refresh it.
  *
  * **The snapshot records NAMES AND SCHEMAS, never answer shapes** — the fleet answers older shapes than the source tree, and
  * `docs/superpowers/specs/2026-11-12-device-wire-shapes.md` is the file that holds those.

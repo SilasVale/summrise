@@ -27,6 +27,7 @@ pub(crate) mod events;
 pub(crate) mod frames;
 pub(crate) mod headers;
 pub(crate) mod identity;
+pub(crate) mod mcp;
 pub(crate) mod mount;
 pub(crate) mod origin;
 pub(crate) mod routes;
@@ -142,11 +143,25 @@ impl From<crate::identity::IdentityError> for EntryError {
 /// The hub boot path opens the control role before calling this; a failure there is a startup
 /// refusal before anything binds. This function binds the loopback hub entry (`role.json`
 /// `entry.bind`) and returns the running door.
+#[cfg_attr(not(test), allow(dead_code))] // direct entry fixtures; production calls the _with_mcp form
 pub(crate) async fn serve_entry(
     config: &Config,
     facts: HubAuthFacts,
     control: Option<summrise_control::serve::ControlState>,
     bus: Option<Arc<summrise_bus::Bus>>,
+) -> Result<Option<door::EntryDoor>, EntryError> {
+    serve_entry_with_mcp(config, facts, control, bus, mcp::McpWiring::default()).await
+}
+
+/// [`serve_entry`] with the hub process's self-execution and mesh-dial handles wired into the
+/// three MCP doors. Production (`http::serve`) calls this; direct entry fixtures keep the default
+/// (no server, no mesh: gates and local shapes still answer, forwards are the closed `503`).
+pub(crate) async fn serve_entry_with_mcp(
+    config: &Config,
+    facts: HubAuthFacts,
+    control: Option<summrise_control::serve::ControlState>,
+    bus: Option<Arc<summrise_bus::Bus>>,
+    mcp_wiring: mcp::McpWiring,
 ) -> Result<Option<door::EntryDoor>, EntryError> {
     if config.role.role != Role::Hub {
         return Ok(None);
@@ -170,7 +185,17 @@ pub(crate) async fn serve_entry(
     let root_anchor = facts.root_key;
     let sessions = sessions::EntrySessions::open(&config.data)
         .map_err(|error| EntryError::Auth(error.to_string()))?;
-    let page_id: String = identity.public_hex().chars().take(32).collect();
+    let own_peer = identity.public_hex();
+    let page_id: String = own_peer.chars().take(32).collect();
+    let browser = browser::from_config(config, control.clone(), root_anchor);
+    let mcp_state = mcp::build_state(
+        config,
+        &facts,
+        control.as_ref(),
+        mcp_wiring,
+        browser.as_ref().map(|entry| Arc::clone(&entry.directory)),
+        &own_peer,
+    );
     let now = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -206,7 +231,11 @@ pub(crate) async fn serve_entry(
         started: std::time::Instant::now(),
         // The browser call door is a separate opt-in: without it the entry is the page, the
         // identity document and the sign-in routes only.
-        browser: browser::from_config(config, control.clone(), root_anchor),
+        browser,
+        // The three hub MCP doors (`/mcp`, `/mcp/all`, `/mcp/:device`): always built for a hub,
+        // with the process's control state, self server and mesh dialer when the boot provided
+        // them. A fixture with no control still answers the closed gate, never a shadow path.
+        mcp: Some(Arc::new(mcp_state)),
         auth: Some(auth),
         // The control router's one ingress row goes to the same audit log as every other door
         // row (the data directory `browser.rs`'s ingress row is built from).

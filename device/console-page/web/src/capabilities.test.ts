@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { LiveTool } from "./api";
-import { filterTools, groupByCapability, summariseSchema } from "./capabilities";
+import { filterTools, groupByCapability, summariseSchema, type CapabilityTool } from "./capabilities";
 
-function tool(overrides: Partial<LiveTool> & { name: string }): LiveTool {
+function tool(overrides: Partial<CapabilityTool> & { name: string }): CapabilityTool {
   return {
     description: "",
-    inputSchema: { type: "object", properties: {} },
     source: "builtin",
     capability: overrides.name.split(".")[0],
     destructive: false,
@@ -13,7 +11,7 @@ function tool(overrides: Partial<LiveTool> & { name: string }): LiveTool {
   };
 }
 
-const TOOLS: LiveTool[] = [
+const TOOLS: CapabilityTool[] = [
   tool({ name: "files.write", description: "write a file", destructive: true }),
   tool({ name: "files.read", description: "read a file" }),
   tool({ name: "terminal.create", description: "open a shell", destructive: true }),

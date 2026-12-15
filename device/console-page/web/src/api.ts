@@ -21,10 +21,9 @@ import {
   apiAuditExportError,
   apiAuditExportFilename,
   apiCallDecision,
-  apiEncodeComponent,
   apiQuery
 } from "./logic";
-import { fetchWithTimeout, requestKind } from "./net/timeouts";
+import { fetchWithTimeout, requestKind, type RequestKind } from "./net/timeouts";
 import {
   ExportCancelled,
   readExport,
@@ -164,23 +163,10 @@ export type SavedConnection = {
 };
 
 /**
- * One tool as the device's live `tools/list` advertises it, plus the console's two computed fields.
- * `source` is `"builtin"` or `"plugin:<namespace>"`; `capability` is the built-in group or the
- * plugin's namespace. This is the page's source of truth: the static registry is a fallback only.
- */
-export type LiveTool = {
-  name: string;
-  description: string;
-  inputSchema: unknown;
-  source: string;
-  capability: string;
-  destructive: boolean;
-};
-
-/**
  * One tool as the console's static registry serves it at `/tools`: the built-ins a fleet token can
- * grant, with the registry's own destructive flag. No live device is read for this list, so it is
- * the one catalogue the fleet form (no selected machine) can count truthfully.
+ * grant, with the registry's own destructive flag and description. It is the page's one catalogue
+ * (D1/O21): no live device is read for this list, so the machine forms and the fleet form count
+ * from the same served registry.
  */
 export type ToolInfo = {
   name: string;
@@ -715,23 +701,27 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await callResponse<T>(path, init)).value;
 }
 
-/// [`call`], with the response headers: the mint's epoch subkey certificate rides one.
-async function callResponse<T>(
+/// One request with the page's optional principal credential attached, and its 401 handling.
+///
+/// This is the single transport every page call goes through, including `callTool`'s `/mcp`
+/// proxy (O18): the console's `/mcp` door takes the principal only in the
+/// `x-summrise-principal-credential` header, so a tool call without it is a bearer-less 401.
+/// No holder started is today's cookie path; a stale assertion is re-minted first; a ready one is
+/// proven for exactly this method, path and body. The mint itself carries no credential: it is
+/// asked with the session being upgraded, never with the old assertion.
+///
+/// A 401 ends the page's principal with the session: the key and assertion are wiped, not kept
+/// for a retry the server already refused.
+export async function principalFetch(
   path: string,
-  init: RequestInit = {}
-): Promise<{ value: T; headers: Headers }> {
+  init: RequestInit = {},
+  kind: RequestKind = requestKind(init)
+): Promise<Response> {
   // NO AUTHORIZATION HEADER. The session is the console's HttpOnly cookie, which the browser
   // attaches on its own; a bearer held in a JavaScript variable was lost on every reload and cost
   // the operator the 64-character token again.
   const headers: Record<string, string> = {};
   if (init.body !== undefined) headers["content-type"] = "application/json";
-  // The principal credential is the page's second, optional authority: no holder started is
-  // today's cookie path, a stale assertion is re-minted first, and a ready one is proven for
-  // exactly this method, path and body.
-  //
-  // The mint itself carries no credential: it is asked with the session that is being upgraded,
-  // and presenting a near-expiry assertion to it would prove the old holder instead of asking
-  // for a new one.
   if (path !== MINT_PATH) {
     await refreshIfStale();
     const credential = await credentialFor({
@@ -743,10 +733,17 @@ async function callResponse<T>(
       headers[PRINCIPAL_CREDENTIAL_HEADER] = JSON.stringify(credential.credential);
     }
   }
-  const response = await fetchWithTimeout(path, { ...init, headers }, requestKind(init));
-  // A 401 ends the page's principal with the session: the key and assertion are wiped, not kept
-  // for a retry the server already refused.
+  const response = await fetchWithTimeout(path, { ...init, headers }, kind);
   if (response.status === 401) forgetPrincipal();
+  return response;
+}
+
+/// [`call`], with the response headers: the mint's epoch subkey certificate rides one.
+async function callResponse<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<{ value: T; headers: Headers }> {
+  const response = await principalFetch(path, init, requestKind(init));
   const text = await response.text();
   // What the answer MEANS is the wasm's decision; the shell keeps the generic body parse below.
   const decision = apiCallDecision(response.status, response.ok, response.statusText, text);
@@ -891,11 +888,6 @@ export const api = {
   // `/fleet`, not `/devices`: the device namespace is behind Cloudflare Access's bypass (a
   // device has no email login), and a bypassed request carries no identity for the page to use.
   devices: () => call<Device[]>("/fleet"),
-  // The device's live catalogue. An empty list is a valid answer (an older build advertises no
-  // plugin tools but still has built-ins); 503 means the device is offline, and the body carries the
-  // recovery sentence beside its code.
-  liveTools: (id: string) =>
-    call<{ tools: LiveTool[] }>(`/fleet/${apiEncodeComponent(id)}/tools`),
   // `device` narrows the read on the server, during the scan: the newest `limit` lines for that
   // machine, not the fleet's newest `limit` filtered afterwards. Omitting it keeps the fleet window.
   audit: (limit = 20, device?: string) =>
@@ -1046,8 +1038,8 @@ export const api = {
   // `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). `assertion: 1` = the console mints
   // principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so the page may start its holder key.
   health: () => call<ConsoleHealth>("/health"),
-  // The static registry, with each tool's destructive flag. The console reads it for the grant
-  // form: the fleet scope has no selected machine, so this is the only catalogue it can count.
+  // The static registry, with each tool's destructive flag and description. It is the page's one
+  // catalogue: the Tools tab, the Connect sheet and the token scope count from this read.
   tools: () => call<ToolInfo[]>("/tools"),
   rename: (id: string, name: string | null) =>
     call<{ id: string; name: string | null }>(`/fleet/${id}/name`, {

@@ -1,7 +1,7 @@
 // ux-interaction-a11y.md F3: exactly one aria-current (page/true) marker per document; selection uses aria-pressed/expanded.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Device, LiveTool } from "./api";
+import type { Device } from "./api";
 import { HomePage } from "./HomePage";
 
 const installerApi = vi.hoisted(() => ({ installer: vi.fn() }));
@@ -15,9 +15,6 @@ vi.mock("./monitorApi", () => ({
   monitorFailure: (e: unknown) => String(e)
 }));
 
-const live = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
-vi.mock("./useLiveTools", () => ({ useLiveTools: () => live.value }));
-
 const workshop: Device = {
   id: "dev-workshop",
   name: "workshop",
@@ -25,26 +22,6 @@ const workshop: Device = {
   version: "0.3.246",
   last_seen_ms: 1
 };
-
-function tool(name: string, capability: string): LiveTool {
-  return {
-    name,
-    description: "",
-    inputSchema: { type: "object", properties: {} },
-    source: "builtin",
-    capability,
-    destructive: false
-  };
-}
-
-const tools = [
-  tool("terminal.create", "terminal"),
-  tool("terminal.write", "terminal"),
-  tool("files.list", "files"),
-  tool("files.read", "files"),
-  tool("screen.capture", "screen"),
-  tool("plugins.list", "plugins")
-];
 
 /** The installer facts the console answers with, as a fleet test's `/installer` would. */
 const installerFacts = {
@@ -56,7 +33,6 @@ const installerFacts = {
 };
 
 beforeEach(() => {
-  live.value = { tools, stale: false, error: null, offline: false, loading: false, retry: vi.fn() };
   // A page that always reads the fleet's watches must have an answer in every test that does not care about them.
   monitors.read.mockReset();
   monitors.read.mockResolvedValue({ targets: [], intervalSecs: null });

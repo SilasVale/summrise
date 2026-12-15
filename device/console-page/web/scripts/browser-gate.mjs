@@ -657,14 +657,10 @@ const state = {
   /** Whether the next `/audit/export` is answered as a refusal (the alert's state). */
   refuseExport: false,
   /**
-   * Whether the offline machine's `/fleet/<id>/tools` is answered 503, the measured console's
-   * answer for 14R. Armed for the offline leg, where the token form reads it on purpose. The
-   * request count and the held answer are for the Retry leg: one press must be one read, and the
-   * hold is how the working button is photographed before its 503 lands.
+   * How many times the page asked the retired `/fleet/<id>/tools` live catalogue (D1/O21). The
+   * page's one catalogue is `GET /tools` (and the embedded fallback), so this must stay 0.
    */
-  offlineToolsFails: false,
-  offlineToolsRequests: 0,
-  offlineToolsDelayMs: 0,
+  fleetToolsRequests: 0,
   /** Whether the console's deployment staged an installer, and how often the page asked. */
   installerAvailable: true,
   installerRequests: 0,
@@ -902,25 +898,10 @@ function apiReply(request, url) {
     return json(state.installerAvailable ? INSTALLER : { available: false });
   }
   if (method === 'GET' && /^\/fleet\/[^/]+\/tools$/.test(pathname)) {
-    // The measured console with 14R away: `/fleet/<id>/tools` answers 503 for an offline machine,
-    // while `/tools` still serves the registry. The offline token-form leg below reads this.
-    if (state.offlineToolsFails && pathname.split('/')[2] === OFFLINE_DEVICE.id) {
-      state.offlineToolsRequests += 1;
-      const reply = json({ error: 'device reconnecting', retry_after_ms: 1000 }, 503);
-      return state.offlineToolsDelayMs
-        ? { ...reply, delayMs: state.offlineToolsDelayMs }
-        : reply;
-    }
-    return json({
-      tools: TOOL_NAMES.map((name) => ({
-        name,
-        description: `${name} on the gate machine`,
-        inputSchema: { type: 'object', properties: {} },
-        source: 'builtin',
-        capability: name.split('.')[0],
-        destructive: DESTRUCTIVE_TOOLS.has(name)
-      }))
-    });
+    // D1/O21: `/fleet/:id/tools` is retired; the page's catalogue is `GET /tools` plus the embedded
+    // fallback. A request here is a failure, counted so the end of the gate names it.
+    state.fleetToolsRequests += 1;
+    return json({ error: 'not_found' }, 404);
   }
   if (method === 'GET' && /^\/fleet\/[^/]+\/connections$/.test(pathname)) return json([]);
   // The workspace's trust profile: one read any member makes, two admin writes. The page opens
@@ -1083,10 +1064,16 @@ function apiReply(request, url) {
     });
   }
   if (method === 'GET' && pathname === '/denials') return json([]);
-  // The static registry, with the same destructive flags the live catalogue carries. The fleet
-  // token form reads this one: no machine is selected to ask.
+  // The console's static registry: the page's one catalogue (D1/O21), with each tool's destructive
+  // flag and description. Every form counts this read; no machine is selected or read for it.
   if (method === 'GET' && pathname === '/tools')
-    return json(TOOL_NAMES.map((name) => ({ name, destructive: DESTRUCTIVE_TOOLS.has(name) })));
+    return json(
+      TOOL_NAMES.map((name) => ({
+        name,
+        description: `${name} on the gate machine`,
+        destructive: DESTRUCTIVE_TOOLS.has(name)
+      }))
+    );
 
   if (method === 'POST' && pathname === '/mcp') {
     const call = bodyOf(request)?.request?.params;
@@ -1478,9 +1465,6 @@ page.on('console', (message) => {
   // The gate deliberately answers one export with a 413; the browser logs the refused fetch as a
   // resource error, and that refusal is the state under test, not a page fault.
   if (state.refuseExport && message.text().includes('413')) return;
-  // The same for the offline machine's tools read: its 503 is the measured answer the offline
-  // token-form leg exists to show, not a fault of the page.
-  if (state.offlineToolsFails && message.text().includes('503')) return;
   // And for the deliberately refused sign-in: the browser logs `/auth`'s 401 as a resource error,
   // while the panel's alert is what that leg measures.
   if (state.refuseSignIn && message.text().includes('401')) {
@@ -7238,11 +7222,11 @@ try {
     throw new Error("the Connect sheet drew the token registry; the registry is Access's");
   }
 
-  // **THE MACHINE FORM COUNTS THE LIVE CATALOGUE.** The same seven tools carry two destructive
-  // flags on the gate machine; the sentence under them must state that count, not a blank.
+  // **THE MACHINE FORM COUNTS THE STATIC CATALOGUE.** The registry's eight tools carry two
+  // destructive flags on the gate machine; the sentence under them must state that count, not a blank.
   const machineCount = connect.getByText('8 tools · 2 can change this machine', { exact: true });
   await machineCount.waitFor({ timeout: waitBudget(10_000) });
-  step(`the machine token form counts its live catalogue: "${(await machineCount.innerText()).trim()}"`);
+  step(`the machine token form counts the static catalogue: "${(await machineCount.innerText()).trim()}"`);
   await page.keyboard.press('Escape');
   await connect.waitFor({ state: 'detached' });
 
@@ -8245,11 +8229,9 @@ try {
   state.refuseExport = false;
   step('a refused export draws an alert, and Clear ends it with its range');
 
-  // The offline machine's tools read is the measured 503; the console error listener above
-  // knows that refusal belongs to this leg, and the token form below still needs it. The fleet
-  // row's door opens the machine on the Device's landing tab.
+  // The fleet row's door opens the offline machine on the Device's landing tab. The token form
+  // below reads the console's static catalogue, so the machine's silence no longer causes a read.
   await clickWorkspace('Overview');
-  state.offlineToolsFails = true;
   await page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ }).click();
   await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: waitBudget(10_000) });
   // The legs below measure the Machine tab's controls (the phone minimum, the machine menu), the
@@ -8449,10 +8431,10 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(waitBudget(200));
 
-  // **THE OFFLINE TOKEN FORM DOES NOT CLAIM THE CONSOLE'S COUNT.** `/fleet/<id>/tools` is 503 for
-  // this machine, so the count comes from `/tools`. The form must name that catalogue, cover the
-  // machine with the row's own silence, and draw the static-fallback note on the default preset —
-  // the measured bug hid the note behind Choose tools… and printed 46 as the machine's.
+  // **THE OFFLINE TOKEN FORM COUNTS THE STATIC CATALOGUE AND STILL COVERS THE MACHINE.** D1/O21:
+  // the catalogue is `GET /tools`, independent of reachability, so the offline machine draws the
+  // served count like any other, stays marked and covered by its fleet silence, and gets no
+  // failed-read notice, no Retry, and no static-fallback label.
   await page.locator('.account > summary').click();
   await page.locator('.account').getByRole('button', { name: 'Manage tokens', exact: true }).click();
   // Tokens is the Access destination now; the mint form is the sheet's, one press from the page.
@@ -8460,34 +8442,36 @@ try {
   await page.getByRole('button', { name: 'Connect a client', exact: true }).first().click();
   const offlineTokens = page.getByRole('dialog', { name: 'Connect a client' });
   await offlineTokens.waitFor({ timeout: waitBudget(10_000) });
-  const offlineCount = offlineTokens.getByText(
-    '8 tools (console registry; the machine is offline) · 2 can change this machine',
-    { exact: true }
-  );
+  const offlineCount = offlineTokens.getByText('8 tools · 2 can change this machine', { exact: true });
   await offlineCount.waitFor({ timeout: waitBudget(10_000) });
   step(
-    `the offline token form names the registry: "${(await offlineCount.innerText()).trim()}"`
+    `the offline token form counts the static catalogue: "${(await offlineCount.innerText()).trim()}"`
   );
   const offlineCoverage = offlineTokens.getByText(
     `This token will cover ${OFFLINE_DEVICE.name} (${offlineState390.replace(' · ', ', ')}).`,
     { exact: true }
   );
   await offlineCoverage.waitFor({ timeout: waitBudget(10_000) });
-  const offlineFallback = offlineTokens.getByText(
-    /The machine is offline\. This form counts the static fallback; the console refuses a plugin tool it cannot verify\./
-  );
-  await offlineFallback.waitFor({ timeout: waitBudget(10_000) });
-  // The default preset is All tools; Non-destructive keeps the same note because it is about the
-  // catalogue, not the checklist.
+  if ((await offlineTokens.locator('.notice, [role="status"]').count()) !== 0) {
+    throw new Error('the offline token form drew a failed-read notice for the static catalogue');
+  }
+  if ((await offlineTokens.getByRole('button', { name: 'Retry' }).count()) !== 0) {
+    throw new Error('the offline token form offered a Retry for the static catalogue');
+  }
+  // The default preset is All tools; Non-destructive narrows the same served flags to the six
+  // tools that do not change the machine, with no live-read or fallback wording.
   await offlineTokens.getByRole('button', { name: 'Non-destructive' }).click();
-  await offlineFallback.waitFor({ timeout: waitBudget(10_000) });
+  await offlineTokens.getByText('6 tools · 0 can change this machine', { exact: true }).waitFor({ timeout: waitBudget(10_000) });
+  if ((await offlineTokens.getByText(/static fallback|live list|last tool list/i).count()) !== 0) {
+    throw new Error('the offline token form still claims a fallback or live catalogue');
+  }
   // The Connect sheet is the dialog surface: inputs, selects, the segmented scope controls and the
   // close button are measured together; the icon-only close is pinned on both axes.
   await assertTouchTargets('.sheet[role="dialog"]', 'Phone Connect sheet', { strict: ['.sheet-close', '.seg button'] });
   await page.screenshot({ path: path.join(OUT, '07c-offline-tokens-390.png') });
   step(
     `the offline token form covers "${OFFLINE_DEVICE.name} (${offlineState390.replace(' · ', ', ')})" ` +
-      `and draws the static-fallback note on All tools and Non-destructive`
+      `and counts 6 non-destructive tools with no fallback note`
   );
   await page.locator('.sheet-close').first().click();
   // The sheet opened from the account menu leaves that `<details>` open; collapse it so the next
@@ -8496,7 +8480,6 @@ try {
   // The Tokens door landed on Access; the next leg measures Overview's machine rows.
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
-  state.offlineToolsFails = false;
 
   // **THE RECORD'S ROWS LIVE IN ACTIVITY, NOT ON THE MACHINE'S PAGE.** The end leg opens the
   // machine whose 1000-line window holds the measured 974-row day: 283 client calls, 580 console
@@ -9871,6 +9854,11 @@ try {
   // `/installer` with a 500 on purpose, and the browser reports every 500 as a console error; the
   // audit's job is to catch failures the PRODUCT causes, so the deliberate one is removed by the
   // sentence that describes it. Nothing else is filtered: a real 500 still fails the run.
+  if (state.fleetToolsRequests !== 0) {
+    throw new Error(
+      `the page asked the retired /fleet/:id/tools live read ${state.fleetToolsRequests}x (D1/O21)`
+    );
+  }
   if (unhandledRequests.length) throw new Error('Unhandled fixture requests: ' + unhandledRequests.join(' ;; '));
   const planted = errors.filter((line) => /status of 500 \(Internal Server Error\)/.test(String(line)));
   if (planted.length > 0) {

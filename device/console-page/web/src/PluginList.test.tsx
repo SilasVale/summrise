@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLayoutEffect, useRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Device, LiveTool } from "./api";
+import type { Device } from "./api";
 import type { PluginRecord } from "./pluginApi";
 import { PluginList } from "./PluginList";
-import type { LiveToolsState } from "./useLiveTools";
+import { ToolError } from "./terminal";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -35,31 +35,6 @@ const workshop: Device = {
   last_seen_ms: 1
 };
 
-function supportTool(name = "plugins.list"): LiveTool {
-  return {
-    name,
-    description: "",
-    inputSchema: { type: "object", properties: {} },
-    source: "builtin",
-    capability: "plugins",
-    destructive: false
-  };
-}
-
-function state(tools: LiveTool[] = [supportTool()], overrides: Partial<LiveToolsState> = {}): LiveToolsState {
-  return {
-    tools,
-    stale: false,
-    error: null,
-    offline: false,
-    loading: false,
-    retrying: false,
-    retried: null,
-    retry: vi.fn(),
-    ...overrides
-  };
-}
-
 function plugin(overrides: Partial<PluginRecord> = {}): PluginRecord {
   return {
     id: "com.example.hello",
@@ -77,19 +52,17 @@ function plugin(overrides: Partial<PluginRecord> = {}): PluginRecord {
 
 function draw(
   {
-    live = state(),
     offline = false,
     device = workshop,
     onMachine = vi.fn()
   }: {
-    live?: LiveToolsState;
     offline?: boolean;
     device?: Device;
     onMachine?: () => void;
   } = {}
 ) {
   const view = render(
-    <PluginList device={device} live={live} offline={offline} onMachine={onMachine} />
+    <PluginList device={device} offline={offline} onMachine={onMachine} />
   );
   return { ...view, onMachine };
 }
@@ -120,7 +93,7 @@ function listEachMachine() {
 }
 
 function selectMachine(view: ReturnType<typeof draw>, device: Device) {
-  view.rerender(<PluginList device={device} live={state()} offline={false} onMachine={vi.fn()} />);
+  view.rerender(<PluginList device={device} offline={false} onMachine={vi.fn()} />);
 }
 
 function restartRow(name: string) {
@@ -141,7 +114,7 @@ function CommitObserver({ device, observe }: { device: Device; observe: (host: H
   }, [device.id, observe]);
   return (
     <div ref={host}>
-      <PluginList device={device} live={state()} offline={false} onMachine={vi.fn()} />
+      <PluginList device={device} offline={false} onMachine={vi.fn()} />
     </div>
   );
 }
@@ -170,53 +143,47 @@ describe("PluginList", () => {
     expect(screen.getByRole("dialog", { name: "Add plugin" })).toBeInTheDocument();
   });
 
-  it("renders an older build as a sentence with Open Machine, and shows no Add button", () => {
-    const { onMachine } = draw({ live: state([supportTool("terminal.list")]) });
+  it("maps the device's unknown-tool refusal to the older-build sentence, with no Add button", async () => {
+    // `plugins.list` is always in the static console registry (D1/O21), so an older machine is the
+    // one whose own `unknown tool: plugins.list` refusal says so — not an empty catalogue.
+    mocks.list.mockRejectedValue(new ToolError("unknown tool: plugins.list", 200, null, true));
+    const { onMachine } = draw();
 
-    expect(screen.getByText("This machine needs a newer Summrise to host plugins.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("This machine needs a newer Summrise to host plugins.")
+    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add plugin" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open Machine" }));
     expect(onMachine).toHaveBeenCalledTimes(1);
-    expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.list).toHaveBeenCalledWith("dev-workshop");
+  });
+
+  it("reports any other plugin-list failure as a Notice with one Retry, not an older build", async () => {
+    mocks.list.mockRejectedValue(new Error("the device refused plugins.list"));
+    draw();
+
+    expect(await screen.findByTitle("the device refused plugins.list")).toBeInTheDocument();
+    expect(
+      screen.getByText("The plugin list could not be read. Retry, or check that the machine is online.")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("This machine needs a newer Summrise to host plugins.")
+    ).toBeNull();
+    expect(screen.getByText("Plugin list unavailable.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
   });
 
   it("does not repeat an offline machine's state inside the plugin section", () => {
-    draw({
-      live: state([], {
-        error: "this machine is not connected; connect it, then try again",
-        offline: true
-      }),
-      offline: true,
-      device: { ...workshop, online: false }
-    });
+    draw({ offline: true, device: { ...workshop, online: false } });
 
     expect(screen.getByText("The console has no plugin list from this machine yet.")).toBeInTheDocument();
     expect(screen.queryByText(/not connected/)).toBeNull();
     expect(screen.queryByText("No plugins yet.")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add plugin" })).not.toBeInTheDocument();
-    // The Retry belongs to the tools read, above this section; a second one would be the same read
-    // asked twice.
+    // The shell already says the machine is offline; this section adds no Retry that could not work.
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  });
-
-  it("inherits a failed tools read as one sentence with no second Retry", () => {
-    draw({
-      live: state([], {
-        error: "the console could not read this machine's tools"
-      })
-    });
-
-    // The plugin section points at the tools notice rather than restating the failure; the one
-    // Retry is up there, and this section adds no second one (audit-43 F9).
-    expect(screen.getByText("Plugins need the tool list; Retry above.")).toBeInTheDocument();
-    expect(
-      screen.queryByText("Plugins are unavailable until the console can read the tool list.")
-    ).toBeNull();
-    expect(screen.queryByText(/The console could not read this machine's tools/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(
-      screen.queryByText("No plugins yet. Add one when a built-in cannot do the job.")
-    ).toBeNull();
+    expect(mocks.list).not.toHaveBeenCalled();
   });
 
   it("lists each plugin with its state, tools and source path, and a failed row's reason and Restart", async () => {
@@ -497,7 +464,7 @@ describe("PluginList", () => {
             if (!button.disabled) button.click();
           }
         }, [go]);
-        return <div ref={host}><PluginList device={workshop} live={state()} offline={false} onMachine={vi.fn()} /></div>;
+        return <div ref={host}><PluginList device={workshop} offline={false} onMachine={vi.fn()} /></div>;
       }
       const view = render(<RestartBurst go={false} />);
       await screen.findByText("Workshop plugin");
@@ -513,74 +480,51 @@ describe("PluginList", () => {
     });
   });
 
-  it("keeps cached catalogue loading and activation distinct from an empty plugin list", async () => {
+  it("keeps a pending first plugin list as reading, not as zero plugins", async () => {
+    // The plugin list is no longer gated on the catalogue read: it starts on mount, and its own
+    // pending answer is the reading state, never a zero.
     const answer = deferred<PluginRecord[]>();
     mocks.list.mockReturnValue(answer.promise);
-    const commits: { ready: boolean; reading: boolean; zero: boolean; empty: boolean }[] = [];
-    function CachedCatalogue({ ready }: { ready: boolean }) {
+    const commits: { reading: boolean; zero: boolean; empty: boolean }[] = [];
+    function FirstList() {
       const host = useRef<HTMLDivElement>(null);
       useLayoutEffect(() => {
         if (!host.current) return;
         commits.push({
-          ready,
           reading: within(host.current).queryByRole("status", { name: "Reading the plugin list" }) !== null,
           zero: within(host.current).queryByText("0 plugins") !== null,
           empty: within(host.current).queryByText("No plugins yet. Add one when a built-in cannot do the job.") !== null
         });
-      }, [ready]);
+      }, []);
       return (
         <div ref={host}>
-          <PluginList device={studio} live={state([supportTool()], { loading: !ready })} offline={false} onMachine={vi.fn()} />
+          <PluginList device={studio} offline={false} onMachine={vi.fn()} />
         </div>
       );
     }
-    const view = render(<CachedCatalogue ready={false} />);
-    expect(mocks.list).not.toHaveBeenCalled();
+    render(<FirstList />);
 
-    view.rerender(<CachedCatalogue ready />);
-
-    expect(commits).toEqual([
-      { ready: false, reading: true, zero: false, empty: false },
-      { ready: true, reading: true, zero: false, empty: false }
-    ]);
-    expect(screen.getByRole("status", { name: "Reading the plugin list" })).toBeInTheDocument();
-    await act(async () => answer.resolve([]));
-    expect(screen.getByText("0 plugins")).toBeInTheDocument();
-    expect(screen.getByText("No plugins yet. Add one when a built-in cannot do the job.")).toBeInTheDocument();
-    expect(mocks.list.mock.calls).toEqual([["dev-studio"]]);
-  });
-
-  it("keeps the first list unknown when the same machine's catalogue becomes ready", async () => {
-    const answer = deferred<PluginRecord[]>();
-    mocks.list.mockReturnValue(answer.promise);
-    const commits: { reading: boolean; zero: boolean; empty: boolean }[] = [];
-    function CatalogueActivation({ ready }: { ready: boolean }) {
-      const host = useRef<HTMLDivElement>(null);
-      useLayoutEffect(() => {
-        if (!ready || !host.current) return;
-        commits.push({
-          reading: within(host.current).queryByRole("status", { name: "Reading the plugin list" }) !== null,
-          zero: within(host.current).queryByText("0 plugins") !== null,
-          empty: within(host.current).queryByText("No plugins yet. Add one when a built-in cannot do the job.") !== null
-        });
-      }, [ready]);
-      return (
-        <div ref={host}>
-          <PluginList device={studio} live={ready ? state() : state([], { loading: true })} offline={false} onMachine={vi.fn()} />
-        </div>
-      );
-    }
-    const view = render(<CatalogueActivation ready={false} />);
-    expect(mocks.list).not.toHaveBeenCalled();
-
-    view.rerender(<CatalogueActivation ready />);
-
+    expect(mocks.list).toHaveBeenCalledTimes(1);
     expect(commits).toEqual([{ reading: true, zero: false, empty: false }]);
     expect(screen.getByRole("status", { name: "Reading the plugin list" })).toBeInTheDocument();
     await act(async () => answer.resolve([]));
     expect(screen.getByText("0 plugins")).toBeInTheDocument();
     expect(screen.getByText("No plugins yet. Add one when a built-in cannot do the job.")).toBeInTheDocument();
-    expect(mocks.list.mock.calls).toEqual([["dev-studio"]]);
+  });
+
+  it("draws the older-build sentence on a plugins.list refusal instead of a zero or an empty list", async () => {
+    mocks.list.mockRejectedValue(new ToolError("unknown tool: plugins.list", 200, null, true));
+    render(<PluginList device={studio} offline={false} onMachine={vi.fn()} />);
+
+    expect(
+      await screen.findByText("This machine needs a newer Summrise to host plugins.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("0 plugins")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("No plugins yet. Add one when a built-in cannot do the job.")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(mocks.list).toHaveBeenCalledTimes(1);
   });
 
   it("does not count an unknown or refused first list as zero, then accepts a real empty Retry", async () => {

@@ -154,11 +154,15 @@ the machine is offline the request is refused with `unknown_tool` and "connect t
 the token" — rather than minting a scope that may be a typo. An **aggregate** token stays on the
 static registry in v1: a plugin tool is per-device, so it is refused with a sentence that says so.
 
-The same live read is what the page shows. `GET /fleet/:id/tools` returns the device's `tools/list`
-with `source` (`builtin` or `plugin:<namespace>`), `capability` and `destructive`; Overview's counts,
-**Device → Tools** and the token form share it. An offline device answers `503`, a channel timeout `504`,
-and the page labels a stale catalogue instead of hiding it. The static `GET /tools` registry remains
-the fallback for the built-in flag, not the list the page renders.
+The page no longer reads a per-device catalogue. Its one catalogue is the console's static `GET /tools`
+registry, which answers `{name, destructive, description}` for the built-in tools; the page caches that
+answer for the session, and when the registry cannot be read (an empty answer or a transport failure) it
+keeps the embedded built-in fallback list and never prints a destructive count it did not read.
+**Device → Tools**, the plugin section and the token form all count that static catalogue; an offline
+machine still lists its built-in tools and is named as offline in the token form's coverage. The old
+per-device `GET /fleet/:id/tools` read is retired. A machine's own `tools/list` over MCP remains the live
+per-machine list: a client reads it from the machine, and the tool sheet says so instead of drawing an
+input schema the static registry does not carry.
 
 A token is **permanent by default**. Creation may give it an **expiry** between one hour and 365
 days; the sheet's **Expires** select offers never, 30, 90 and 365 days, and the list's Expires column

@@ -43,12 +43,14 @@ pub async fn serve(
     // this hook. One closure serves both the enrollment and `host.restart`.
     //
     let restart = restart::exit_soon();
+    // The hub entry dials the mesh with the same link the loopback router's mesh service joins.
+    let mesh_for_entry = mesh.clone();
     // M5 P7: the hub's control broadcast reads the serving session's `DialHandle` from this
     // one slot (`mesh::spawn` publishes it and follows re-joins), so no second session is
     // joined under the hub identity.
     let mesh_dial = crate::mesh::DialSlot::new();
     let broadcast_over_mesh = hub.is_some() && mesh.is_some();
-    let (app, browser, _txns, runs) = router::router_with_browser(
+    let (app, browser, _txns, runs, server) = router::router_with_browser(
         &config,
         store,
         terminal::Limits::default(),
@@ -97,9 +99,18 @@ pub async fn serve(
                 control_state,
                 ..
             } = hub;
-            entry::serve_entry(&config, auth, Some(control_state), bus)
-                .await
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+            entry::serve_entry_with_mcp(
+                &config,
+                auth,
+                Some(control_state),
+                bus,
+                entry::mcp::McpWiring {
+                    server: Some(server),
+                    mesh: mesh_for_entry,
+                },
+            )
+            .await
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
         }
         None => None,
     };

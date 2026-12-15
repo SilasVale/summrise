@@ -1,13 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Device, LiveTool } from "./api";
+import type { Device } from "./api";
 import type { PluginRecord } from "./pluginApi";
 import { ToolsTab } from "./ToolsTab";
 import { callTool, ToolError, type Grant } from "./terminal";
+import type { CatalogueTool, ToolCatalogueState } from "./useToolCatalogue";
 
-const live = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
-vi.mock("./useLiveTools", () => ({ useLiveTools: () => live.value }));
+const catalogue = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+vi.mock("./useToolCatalogue", () => ({ useToolCatalogue: () => catalogue.value }));
 
 const mocks = vi.hoisted(() => ({ list: vi.fn() }));
 vi.mock("./pluginApi", async (importOriginal) => {
@@ -65,13 +66,23 @@ const RESULT: RunResult = {
   history_recorded: true
 };
 
-function tool(overrides: Partial<LiveTool> & { name: string }): LiveTool {
+function tool(overrides: Partial<CatalogueTool> & { name: string }): CatalogueTool {
   return {
     description: "",
-    inputSchema: { type: "object", properties: {} },
     source: "builtin",
     capability: overrides.name.split(".")[0],
     destructive: false,
+    ...overrides
+  };
+}
+
+function catalogueState(overrides: Partial<ToolCatalogueState> = {}): ToolCatalogueState {
+  return {
+    tools: [tool({ name: "files.read", description: "read a file" }), tool({ name: "plugins.list" })],
+    source: "registry",
+    loading: false,
+    error: null,
+    retry: vi.fn(),
     ...overrides
   };
 }
@@ -104,16 +115,7 @@ function renderTools(overrides: Partial<ComponentProps<typeof ToolsTab>> = {}) {
 }
 
 beforeEach(() => {
-  live.value = {
-    tools: [tool({ name: "files.read", description: "read a file" }), tool({ name: "plugins.list" })],
-    stale: false,
-    error: null,
-    offline: false,
-    loading: false,
-    retrying: false,
-    retried: null,
-    retry: vi.fn()
-  };
+  catalogue.value = catalogueState();
   mocks.list.mockReset();
   mocks.list.mockResolvedValue([plugin]);
   mocked.mockReset();
@@ -180,85 +182,62 @@ describe("ToolsTab", () => {
     expect(screen.getByRole("dialog", { name: "files.read" })).toBeInTheDocument();
   });
 
-  it("says the tools and plugins are reading, not that the machine has none", () => {
-    live.value = {
-      tools: [],
-      stale: false,
-      error: null,
-      offline: false,
-      loading: true,
-      retrying: false,
-      retried: null,
-      retry: vi.fn()
-    };
+  it("says the registry and plugin list are reading, not that the machine has none", () => {
+    catalogue.value = catalogueState({ tools: [], source: "fallback", loading: true });
+    mocks.list.mockReturnValue(new Promise(() => {}));
     renderTools();
 
-    expect(screen.getByRole("status", { name: "Reading this machine's tool list" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Reading the tool registry" })).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Reading the plugin list" })).toBeInTheDocument();
-    expect(screen.queryByText("No tool list from this machine.")).toBeNull();
+    expect(screen.queryByText("No tools.")).toBeNull();
     expect(
       screen.queryByText("No plugins yet. Add one when a built-in cannot do the job.")
     ).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  it("says a failed tools read once, with one Retry, and the plugin section inherits it", () => {
+  it("says a failed registry read once, with one Retry, while the plugin list keeps working", async () => {
     const retry = vi.fn();
-    live.value = {
-      tools: [],
-      stale: false,
-      error: "the console could not read this machine's tools",
-      offline: false,
-      loading: false,
-      retrying: false,
-      retried: null,
+    catalogue.value = catalogueState({
+      tools: [tool({ name: "files.read", destructive: null })],
+      source: "fallback",
+      error: "the console could not read its tool registry",
       retry
-    };
+    });
     renderTools();
+    expect(await screen.findByText("Hello")).toBeInTheDocument();
 
-    // The measured failure said the same sentence twice, under Tools and under Plugins, with two
-    // Retry buttons for one read; the catalogue's subtitle said it a third time (audit-43 F9).
+    // One failure sentence, one Retry, for the one registry read. The plugin list is the machine's
+    // own `plugins.list` read now and does not inherit or repeat the registry failure.
     const notice = screen.getByRole("status");
-    expect(notice).toHaveTextContent("The console could not read this machine's tools.");
-    expect(notice).toHaveAttribute("title", "the console could not read this machine's tools");
-    expect(screen.queryByText("No tool list from this machine.")).toBeNull();
+    expect(notice).toHaveTextContent(
+      "The console could not read its tool registry; this is the built-in fallback list."
+    );
+    expect(notice).toHaveAttribute("title", "the console could not read its tool registry");
     const retries = screen.getAllByRole("button", { name: "Retry" });
     expect(retries).toHaveLength(1);
     fireEvent.click(retries[0]);
     expect(retry).toHaveBeenCalledTimes(1);
 
-    // The plugin section points at the one notice instead of restating the failure.
-    expect(screen.getByText("Plugins need the tool list; Retry above.")).toBeInTheDocument();
-    expect(
-      screen.queryByText("Plugins are unavailable until the console can read the tool list.")
-    ).toBeNull();
+    expect(screen.queryByText("Plugins need the tool list; Retry above.")).toBeNull();
     expect(
       screen.queryByText("No plugins yet. Add one when a built-in cannot do the job.")
     ).toBeNull();
   });
 
-  it("draws no Retry for an offline tools read, because it could not work", () => {
-    live.value = {
-      tools: [],
-      stale: false,
-      error: "this machine is not connected; connect it, then try again",
-      offline: true,
-      loading: false,
-      retrying: false,
-      retried: null,
-      retry: vi.fn()
-    };
+  it("keeps the static catalogue on an offline machine and draws no Retry for its plugin list", () => {
+    const retry = vi.fn();
+    catalogue.value = catalogueState({ retry });
     renderTools({ deviceOnline: false, device: { ...workshop, online: false } });
 
-    // The shell's one offline notice is above both sections; neither section adds a press that
-    // cannot read anything until the machine returns.
+    // The shell's one offline notice is above both sections; the registry catalogue is still the
+    // console's list (no Retry), and the plugin list makes no read that could not work.
     expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(0);
-    expect(
-      screen.getByText(/The console has no tool list from this machine yet\./)
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /files\.read/ })).toBeInTheDocument();
     expect(
       screen.getByText("The console has no plugin list from this machine yet.")
     ).toBeInTheDocument();
+    expect(mocks.list).not.toHaveBeenCalled();
   });
 });
 
