@@ -295,6 +295,10 @@ impl Console {
             ("/workspace", get(workspace::read_workspace)),
             ("/workspace/policy", post(workspace::set_workspace_policy)),
             ("/workspace/grants", post(workspace::grant_workspace_device)),
+            (
+                "/workspace/grants/revoke",
+                post(workspace::revoke_workspace_device),
+            ),
             // The service ACL narrows the same-workspace default, and a share is the only
             // cross-workspace path: four admin writes, each one audit row.
             (

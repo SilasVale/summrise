@@ -7,7 +7,7 @@ use super::*;
 /// inventory or the one entry-local addition - no row is invented.
 #[test]
 fn every_console_route_appears_once_in_the_matrix() {
-    assert_eq!(INVENTORY.len(), 55, "the inventory is 55 method+path pairs");
+    assert_eq!(INVENTORY.len(), 56, "the inventory is 56 method+path pairs");
     for (method, path) in INVENTORY {
         let rows: Vec<&Route> = MATRIX
             .iter()

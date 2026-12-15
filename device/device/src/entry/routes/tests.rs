@@ -7,7 +7,7 @@ use axum::http::Method;
 
 use super::*;
 
-/// The 55 method+path pairs of `r48-route-inventory.md:26-87`, copied by hand.
+/// The 56 method+path pairs of `r48-route-inventory.md:26-87`, copied by hand.
 ///
 /// The second copy is the point: the matrix and the inventory are written independently, so a
 /// row lost or invented in either shows up as a mismatch.
@@ -38,6 +38,7 @@ const INVENTORY: &[(&str, &str)] = &[
     ("GET", "/workspace"),
     ("POST", "/workspace/policy"),
     ("POST", "/workspace/grants"),
+    ("POST", "/workspace/grants/revoke"),
     ("POST", "/mcp"),
     ("POST", "/mcp/all"),
     ("POST", "/mcp/:id"),

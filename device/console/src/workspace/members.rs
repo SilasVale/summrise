@@ -181,6 +181,54 @@ impl Workspace {
         Ok(true)
     }
 
+    /// Admin-only: remove one device's explicit grant, persist it, and write the audit row.
+    ///
+    /// `POST /workspace/grants/revoke` is the route over this setter. The epoch is not bumped:
+    /// every admission decision reads this list on the call, so the next call already sees the
+    /// removal (the same reason [`Workspace::revoke_service`] does not bump). A revocation that
+    /// cannot be persisted is rolled back whole: the row is restored and no audit row is written.
+    pub(crate) async fn revoke_device(
+        &mut self,
+        principal: &Principal,
+        device_id: &str,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<bool, PolicyError> {
+        if !principal.role.may_administer() || principal.workspace != self.id {
+            return Err(PolicyError::NotAdmin);
+        }
+        if !self.has_grant(device_id) {
+            return Ok(false);
+        }
+        // `retain`, not `position`/`remove`: a hand-edited file may hold the id twice, and one
+        // persist should clear every copy. The clone is the rollback if that persist fails.
+        let before = self.granted.clone();
+        self.granted.retain(|granted| granted != device_id);
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.granted = before;
+            return Err(PolicyError::Persist(source));
+        }
+        let detail = format!("workspace_grant removed; grants={}", self.granted.len());
+        audit
+            .append(&crate::audit::Entry {
+                ts_ms: now_ms,
+                kind: "workspace.grant_revoke",
+                device_id: Some(device_id),
+                status: 200,
+                detail: Some(&detail),
+                tool: None,
+                token_id: None,
+                caller: None,
+                trace: None,
+                txn: None,
+                machine_seq: None,
+                actor: Some(principal.label()),
+            })
+            .await;
+        Ok(true)
+    }
+
     /// Whether the workspace's service ACL records `service` for `device_id`.
     pub(crate) fn has_service_grant(&self, device_id: &str, service: &str) -> bool {
         self.service_grants
@@ -479,6 +527,120 @@ mod tests {
         assert!(
             reloaded.has_grant("dev-1"),
             "the grant is stored with the workspace"
+        );
+        fs::remove_dir_all(&data).ok();
+    }
+
+    /// A grant is a row an admin can take back: strict refuses the device again, a repeat is a
+    /// no-op, and the one audit row names the removal.
+    #[test]
+    fn a_grant_can_be_revoked_and_strict_refuses_the_device_again() {
+        let data = tempdir("grant-revoke");
+        let mut workspace = Workspace::local(&data).expect("a workspace");
+        workspace.principals = 2;
+        let admin = Principal::admin(workspace.id);
+        let audit = audit(&data);
+        block_on(workspace.grant_device(&admin, "dev-1", &data, 1, &audit))
+            .expect("an admin grants");
+        assert!(workspace.permits_device("dev-1"), "the grant admits it");
+        let epoch = workspace.grant_epoch;
+
+        assert!(
+            matches!(
+                block_on(workspace.revoke_device(
+                    &Principal::member(workspace.id),
+                    "dev-1",
+                    &data,
+                    2,
+                    &audit
+                )),
+                Err(PolicyError::NotAdmin)
+            ),
+            "a member cannot revoke"
+        );
+        assert!(
+            matches!(
+                block_on(workspace.revoke_device(
+                    &Principal::admin(Workspace::fixture(9).id),
+                    "dev-1",
+                    &data,
+                    3,
+                    &audit
+                )),
+                Err(PolicyError::NotAdmin)
+            ),
+            "an admin of another workspace cannot revoke"
+        );
+        assert!(
+            workspace.has_grant("dev-1"),
+            "a refused revoke changes nothing"
+        );
+
+        assert!(
+            block_on(workspace.revoke_device(&admin, "dev-1", &data, 4, &audit))
+                .expect("an admin revokes"),
+            "the grant existed and is gone"
+        );
+        assert!(!workspace.has_grant("dev-1"));
+        assert!(
+            !workspace.permits_device("dev-1"),
+            "strict refuses the device again"
+        );
+        assert_eq!(workspace.grant_epoch, epoch, "a revoke does not bump");
+
+        assert!(
+            !block_on(workspace.revoke_device(&admin, "dev-1", &data, 5, &audit))
+                .expect("a repeat"),
+            "a repeated revoke is not a second change"
+        );
+
+        let last = block_on(audit.newest(10))
+            .into_iter()
+            .next()
+            .expect("one audit row");
+        assert_eq!(last["kind"], "workspace.grant_revoke");
+        assert_eq!(last["device_id"], "dev-1");
+        assert_eq!(last["actor"], "session");
+        assert_eq!(last["detail"], "workspace_grant removed; grants=0");
+
+        let reloaded = Workspace::local(&data).expect("reload");
+        assert!(
+            !reloaded.has_grant("dev-1"),
+            "the revoked grant is gone from the file"
+        );
+        assert_eq!(reloaded.grant_epoch, epoch, "the epoch is stored unchanged");
+        fs::remove_dir_all(&data).ok();
+    }
+
+    /// A revoke that cannot be persisted is not in force: the in-memory row is restored and no
+    /// audit row claims a change that did not happen.
+    #[test]
+    fn a_revoke_that_cannot_persist_keeps_the_grant() {
+        let data = tempdir("grant-revoke-persist");
+        let mut workspace = Workspace::local(&data).expect("a workspace");
+        let admin = Principal::admin(workspace.id);
+        let audit = audit(&data);
+        block_on(workspace.grant_device(&admin, "dev-1", &data, 1, &audit))
+            .expect("an admin grants");
+
+        // A data path whose directory does not exist: the persist fails, nothing else does.
+        let unwritable = data.join("missing");
+        assert!(
+            matches!(
+                block_on(workspace.revoke_device(&admin, "dev-1", &unwritable, 2, &audit)),
+                Err(PolicyError::Persist(_))
+            ),
+            "the write failure is reported, not swallowed"
+        );
+        assert!(
+            workspace.has_grant("dev-1"),
+            "the in-memory grant is rolled back"
+        );
+        assert!(
+            !block_on(audit.newest(10))
+                .iter()
+                .any(|row| row["kind"] == "workspace.grant_revoke"),
+            "a change that did not persist is not audited"
         );
         fs::remove_dir_all(&data).ok();
     }

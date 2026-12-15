@@ -149,6 +149,13 @@ pub(crate) const MATRIX: &[Route] = &[
     route!("workspace.read", GET, "/workspace", Control, C3_4),
     route!("workspace.policy", POST, "/workspace/policy", Control, C3_4),
     route!("workspace.grants", POST, "/workspace/grants", Control, C3_4),
+    route!(
+        "workspace.grant.revoke",
+        POST,
+        "/workspace/grants/revoke",
+        Control,
+        C3_4
+    ),
     // 27-29: MCP. Two routes name a device (target class), one aggregates at the control plane.
     route!("mcp.proxy", POST, "/mcp", Target, C3_5),
     route!("mcp.aggregate", POST, "/mcp/all", Control, C3_4),

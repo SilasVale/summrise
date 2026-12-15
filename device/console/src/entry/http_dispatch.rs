@@ -48,6 +48,7 @@ const FORWARDABLE_ROUTES: &[(&str, &str, &str)] = &[
     ("workspace.read", "GET", "/workspace"),
     ("workspace.policy", "POST", "/workspace/policy"),
     ("workspace.grants", "POST", "/workspace/grants"),
+    ("workspace.grant.revoke", "POST", "/workspace/grants/revoke"),
     ("mcp.aggregate", "POST", "/mcp/all"),
     ("audit.list", "GET", "/audit"),
     ("installer.facts", "GET", "/installer"),

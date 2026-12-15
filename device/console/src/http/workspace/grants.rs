@@ -1,8 +1,9 @@
 //! Device grants: the explicit per-device admission rows of this workspace.
 //!
-//! Split from `http/workspace.rs` (its last cut): the one grant route, its request shape, and the
-//! limit check it reads. `http/workspace.rs` re-exports the handler, so the router keeps reading
-//! `workspace::grant_workspace_device`; the admin guard and the workspace view come from its
+//! Split from `http/workspace.rs` (its last cut): the grant and revoke routes, their shared
+//! request shape, and the limit check the grant reads. `http/workspace.rs` re-exports the
+//! handlers, so the router keeps reading `workspace::grant_workspace_device` and
+//! `workspace::revoke_workspace_device`; the admin guard and the workspace view come from its
 //! `workspace/core.rs` facade.
 
 use axum::extract::State;
@@ -15,9 +16,10 @@ use super::super::{audit_device_id, lock, ApiError, AppState, OperatorSession};
 use super::admin_principal;
 use super::core::{workspace_view, WorkspaceView, MAX_WORKSPACE_GRANTS};
 
+/// The one request shape of both grant routes: the device id, and nothing else.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct GrantDevice {
+pub(crate) struct DeviceGrant {
     device_id: String,
 }
 
@@ -26,7 +28,7 @@ pub(crate) struct GrantDevice {
 pub(crate) async fn grant_workspace_device(
     State(app): State<AppState>,
     session: OperatorSession,
-    Json(request): Json<GrantDevice>,
+    Json(request): Json<DeviceGrant>,
 ) -> Result<Json<WorkspaceView>, ApiError> {
     let principal = admin_principal(&app, &session).await?;
     // Strict: canonical lowercase 32-byte hex is the only form the audit may record.
@@ -63,6 +65,44 @@ pub(crate) async fn grant_workspace_device(
             .await),
         Err(PolicyError::Persist(source)) => {
             eprintln!("summrise-console: the workspace grant was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
+    }
+}
+
+/// `POST /workspace/grants/revoke`: an admin removes one device's explicit grant.
+///
+/// No registry lookup: a grant can outlive the machine it names (`DELETE /fleet/:id` forgets the
+/// device but leaves the row), and this route is the cleanup path for that row. The epoch is
+/// deliberately not bumped; the setter's note says why.
+pub(crate) async fn revoke_workspace_device(
+    State(app): State<AppState>,
+    session: OperatorSession,
+    Json(request): Json<DeviceGrant>,
+) -> Result<Json<WorkspaceView>, ApiError> {
+    let principal = admin_principal(&app, &session).await?;
+    let Some(device_id) = audit_device_id(&request.device_id) else {
+        return Err(app
+            .deny(None, ApiError::bad_request("invalid_device_id"))
+            .await);
+    };
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    match workspace
+        .revoke_device(&principal, &device_id, &app.data, (app.now)(), &app.audit)
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            Ok(Json(workspace_view(&workspace)))
+        }
+        Err(PolicyError::NotAdmin) => Err(app
+            .deny(None, ApiError::forbidden("workspace_policy_denied"))
+            .await),
+        Err(PolicyError::Persist(source)) => {
+            eprintln!("summrise-console: the workspace grant revoke was not persisted: {source}");
             Err(app
                 .deny(None, ApiError::internal_code("workspace_persist_failed"))
                 .await)

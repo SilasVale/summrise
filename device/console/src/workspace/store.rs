@@ -27,8 +27,9 @@ pub(crate) struct Workspace {
     pub(crate) principals: usize,
     /// Device ids an admin explicitly granted to workspace members.
     pub(crate) granted: Vec<String>,
-    /// The epoch every token and grant minted now carries. A revocation event increments it, and
-    /// a credential carrying an older one is stale even inside its own expiry.
+    /// The epoch every token and grant minted now carries. A membership or device-removal event
+    /// increments it; removing one ACL row does not, because the decision reads the list on every
+    /// call. A credential carrying an older one is stale even inside its own expiry.
     pub(crate) grant_epoch: u64,
     /// The persisted members. Empty means the legacy single-owner workspace; it is materialised on
     /// the first member write, never on load.

@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 72 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 73 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -152,7 +152,7 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 72, "the doc names 72 method+path pairs");
+    assert_eq!(rows.len(), 73, "the doc names 73 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -581,6 +581,7 @@ fn operator_body(row: &DocRow) -> Option<Value> {
     match row.path.as_str() {
         "/workspace/policy" => Some(json!({ "policy": "open" })),
         "/workspace/grants" => Some(json!({ "device_id": MATRIX_DEVICE })),
+        "/workspace/grants/revoke" => Some(json!({ "device_id": MATRIX_DEVICE })),
         "/grants" => Some(json!({ "device_id": MATRIX_DEVICE, "tools": [], "expires_in_s": 60 })),
         "/mcp" => Some(json!({ "device_id": MATRIX_DEVICE, "request": {} })),
         _ if row.method == "POST" => Some(json!({})),
@@ -815,7 +816,7 @@ async fn verify_c1_mint(
 
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 72 pairs as a set, not just a count.
+/// is registered) this pins the 73 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     let _c1 = c1_assertions(true);
@@ -904,5 +905,5 @@ fn every_registered_route_path_is_documented() {
         registered, documented,
         "the routers and docs/CONSOLE-ROUTES.md name the same paths"
     );
-    assert_eq!(registered.len(), 68, "72 method+path pairs over 68 paths");
+    assert_eq!(registered.len(), 69, "73 method+path pairs over 69 paths");
 }
