@@ -710,26 +710,35 @@ impl ControlRole {
             revocation_epoch: None,
             subkey_reloaded: false,
         };
-        match workspace
+        let bumped = match workspace
             .bump_grant_epoch(&principal, &self.control_dir, now_ms, audit)
             .await
         {
             Ok(epoch) => {
                 *self.workspace.lock().expect("workspace lock") = workspace;
                 outcome.epoch = epoch;
-                self.publish_epoch_fact(epoch, now_ms);
+                Some(epoch)
             }
             Err(error) => {
                 eprintln!("summrise-control: the grant epoch was not bumped after removing {device_id}: {error:?}");
+                None
             }
-        }
+        };
+        // The revocation snapshot is signed at the pre-bump epoch, so it must be appended
+        // while the installed subkey is still the pre-bump one (before any reload).
         match self.revoke_peer(device_id, pre_bump_epoch, now_ms) {
             Ok(epoch) => outcome.revocation_epoch = epoch,
             Err(error) => {
                 eprintln!("summrise-control: the peer revocation was not recorded for {device_id}: {error:?}")
             }
         }
+        // The N+1 subkey is loaded after both pre-bump facts; the epoch fact can only be
+        // signed once that subkey is installed, so publish it after the reload. A failed
+        // reload leaves the old leaf and publishes no epoch fact (no root fallback).
         outcome.subkey_reloaded = self.reload_subkey(now_ms).is_ok();
+        if let Some(epoch) = bumped {
+            self.publish_epoch_fact(epoch, now_ms);
+        }
         Ok(outcome)
     }
 
