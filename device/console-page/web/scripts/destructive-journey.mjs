@@ -557,6 +557,20 @@ async function switchMachine(name) {
   await page.locator('.machine-pop > button').filter({ hasText: name }).first().click();
 }
 
+/**
+ * The Device page's h1 is the destination (`Device`), not the selected machine: the machine is
+ * named in the page's status line and in the topbar's machine menu. Wait until both agree on
+ * `name`, so a switch that only repainted one of them cannot pass.
+ */
+async function deviceShowing(name) {
+  await page.getByRole('heading', { name: 'Device', exact: true, level: 1 }).waitFor();
+  await page.locator('.device-status-name').filter({ hasText: name }).waitFor();
+  const shown = (await page.locator('.device-status-name').innerText()).trim();
+  expect(shown === name, `the Device status line names ${JSON.stringify(shown)}, not ${name}`);
+  const menu = await page.locator('details.machine-menu > summary').getAttribute('aria-label');
+  expect(menu === `Machine: ${name}`, `the topbar machine menu is ${JSON.stringify(menu)}, not "Machine: ${name}"`);
+}
+
 async function screenshot(id, suffix = 'final') {
   const file = path.join(SHOTS, `${id}-${suffix}.png`);
   await page.screenshot({ path: file });
@@ -750,7 +764,8 @@ await runScenario({
   await chooseMachine(MAIN_NAME);
   await switchMachine(SECOND_NAME);
   act('select DESKTOP-SECOND from the machine menu', "details.machine-menu > summary, then '.machine-pop > button'");
-  await page.getByRole('heading', { name: SECOND_NAME, exact: true, level: 1 }).waitFor();
+  await deviceShowing(SECOND_NAME);
+  check('the Device page, status line and machine menu name DESKTOP-SECOND as the selected machine', '.device-status-name + details.machine-menu > summary');
 
   await workspace('Machines');
   act('open the Machines page', "rail button 'Machines'");
@@ -800,7 +815,7 @@ await runScenario({
 
   await page.getByRole('button', { name: new RegExp(`^Open ${esc(MAIN_NAME)}`) }).first().click();
   act('reopen DESKTOP-JOURNEY', `picker button 'Open ${MAIN_NAME}'`);
-  await page.getByRole('heading', { name: MAIN_NAME, exact: true, level: 1 }).waitFor();
+  await deviceShowing(MAIN_NAME);
   return 'Cancel kept the row and sent no DELETE. The confirmed removal deleted the machine, showed the notice, cleared the selection (picker, no tab strip) and the machine menu stopped offering it - all without a reload.';
 });
 
@@ -815,7 +830,7 @@ await runScenario({
   id: 'DF11',
   title: 'Edit and save a file',
   precondition: 'Signed in; DESKTOP-JOURNEY selected; workspace root lists notes.txt and locked.txt',
-  expected: 'Save is disabled while clean and enabled when dirty; a save reports bytes and re-reads the listing; a refused write keeps the draft and names the reason; Close asks before discarding'
+  expected: 'Save is disabled while clean and enabled when dirty; a save reports bytes and re-reads the listing; a refused write keeps the draft and keeps the machine reason on its refusal line; Close asks before discarding'
 }, async ({ act, check }) => {
   await ensureDeviceWorkspace();
   act('open the Machine workspace with DESKTOP-JOURNEY', "rail button 'Device'");
@@ -829,22 +844,25 @@ await runScenario({
   act('open notes.txt', "files list button 'notes.txt'");
   const editor = page.locator('#files-editor');
   await editor.waitFor();
-  expect(await page.getByText('No unsaved changes.').count() === 1, 'a freshly opened file is not reported clean');
+  // The page states the dirty side in words and the clean side by drawing no note: a clean open
+  // shows no "Unsaved changes." and leaves Save disabled.
+  expect(await page.getByText('Unsaved changes.', { exact: true }).count() === 0, 'a freshly opened file is reported dirty');
   const saveButton = page.getByRole('button', { name: 'Save', exact: true });
   expect(await saveButton.isDisabled(), 'Save is enabled on a clean file');
-  check('a clean file says "No unsaved changes." and Save is disabled', '#files-editor + Save');
+  check('a clean file draws no unsaved note and Save is disabled', '#files-editor + Save');
 
   const draft = 'first line\nsecond line\nedited by the destructive journey\n';
   await editor.fill(draft);
   act('edit the file', '#files-editor fill');
-  expect(await page.getByText('Unsaved changes.').count() === 1, 'an edited file is not reported dirty');
+  expect(await page.getByText('Unsaved changes.', { exact: true }).count() === 1, 'an edited file is not reported dirty');
   expect(!(await saveButton.isDisabled()), 'Save is disabled on a dirty file');
   check('the dirty sentence flips and Save enables', '.files-viewer header');
 
   await saveButton.click();
   act('press Save', "button 'Save'");
   await page.getByText(/^Saved \/notes\.txt \(.+\)\.$/).waitFor();
-  await page.getByText('No unsaved changes.').waitFor();
+  await page.getByText('Unsaved changes.', { exact: true }).waitFor({ state: 'detached' });
+  expect(await saveButton.isDisabled(), 'Save stayed enabled after the file was saved');
   const write = findMcp('files.write').at(-1);
   expect(write?.args?.path === 'notes.txt', `the write went to ${write?.args?.path}`);
   expect(write?.args?.content === draft, 'the write did not carry the draft');
@@ -858,11 +876,15 @@ await runScenario({
   act('edit locked.txt', '#files-editor fill');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   act('press Save on the read-only file', "button 'Save'");
-  await page.getByRole('alert').filter({ hasText: 'Could not save /locked.txt' }).waitFor();
-  const refusal = await page.getByRole('alert').filter({ hasText: 'Could not save /locked.txt' }).innerText();
-  expect(refusal.includes('read-only'), `the refusal sentence lost the reason: ${refusal}`);
+  const refusal = page.getByRole('alert').filter({ hasText: 'The file /locked.txt could not be saved' });
+  await refusal.waitFor();
+  const refusalText = await refusal.innerText();
+  const refusalTitle = (await refusal.getAttribute('title')) ?? '';
+  expect(refusalText.includes('/locked.txt'), `the refusal sentence lost the file: ${refusalText}`);
+  expect(refusalText.includes('Your draft is still here'), `the refusal does not say the draft survived: ${refusalText}`);
+  expect(refusalTitle.includes('read-only'), `the refusal line lost the machine's reason: ${JSON.stringify(refusalTitle)}`);
   expect(await editor.inputValue() === 'a draft the device will refuse\n', 'the refused save dropped the draft');
-  check('the refusal is readable and the draft survives it', '.files-editor-area .error[role=alert]');
+  check('the refusal names the file, titles the machine reason and keeps the draft', '.files-editor-area .error[role=alert]');
 
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   act('press Close with a dirty draft', "button 'Close'");
@@ -880,7 +902,7 @@ await runScenario({
   await editor.waitFor({ state: 'detached' });
   expect(state.files.get('locked.txt') === 'the console may not write this\n', 'the discard wrote the file anyway');
   check('Discard closes the editor and wrote nothing', '#files-editor detached');
-  return 'Clean/dirty states were honest; Save wrote the exact draft and updated the note; the read-only refusal was readable and kept the draft; Close asked, Cancel kept it, Discard wrote nothing.';
+  return 'Clean/dirty states were honest; Save wrote the exact draft and updated the note; the read-only refusal named the file and carried the machine reason in its title while keeping the draft; Close asked, Cancel kept it, Discard wrote nothing.';
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -988,59 +1010,78 @@ await runScenario({
   title: 'Workspace policy switch and device grant',
   expectedNetwork: [/\/workspace\/grants$/],
   precondition: 'Signed in; Access page; workspace policy open, no devices granted',
-  expected: 'A policy switch asks first and Cancel keeps the old policy; confirming updates the chip and facts; a grant of a 64-hex id adds it to the granted list; a malformed id cannot be submitted; an unknown device is refused with a readable code'
+  expected: 'A policy switch asks first and Cancel keeps the old policy; confirming updates the header chip and facts; allowing a 64-hex id adds it to the allowed list; a malformed id cannot be submitted; an unknown device is refused with a readable code'
 }, async ({ act, check }) => {
   await workspace('Access');
   act('open the Access page', "rail button 'Access'");
   await page.getByRole('heading', { name: 'Workspace access', exact: true, level: 2 }).waitFor();
-  await page.getByText('Policy in force').waitFor();
-  expect((await page.locator('.workspace-admin .chip').innerText()).trim() === 'Open', 'the initial policy chip is not Open');
-  check('the workspace read answered with the open policy', '.workspace-facts');
+  // The policy in force is the page-head status chip, reported from the workspace read; the facts
+  // panel restates it. Both must answer before the switch is pressed.
+  const policyChip = page.locator('.access-page .page-status .chip');
+  await policyChip.waitFor();
+  expect((await policyChip.innerText()).trim() === 'Open', 'the initial policy chip is not Open');
+  expect((await page.locator('.workspace-facts').innerText()).replace(/\s+/g, ' ').includes('Current setting Open'),
+    'the facts do not state the open policy');
+  check('the workspace read answered with the open policy', '.access-page .page-status .chip + .workspace-facts');
 
   await page.getByRole('group', { name: 'Workspace policy' }).getByRole('button', { name: 'Strict', exact: true }).click();
   act('choose Strict', "group 'Workspace policy' button 'Strict'");
   const switchNotice = page.locator('.workspace-admin .notice').filter({ hasText: 'Switch to Strict?' });
   await switchNotice.waitFor();
-  expect((await switchNotice.innerText()).includes('only the devices granted below'), 'the notice does not say what Strict does');
+  expect((await switchNotice.innerText()).includes('Only the machines you allow below are reachable'), 'the notice does not say what Strict does');
   await switchNotice.getByRole('button', { name: 'Cancel', exact: true }).click();
   act('cancel the switch', "notice button 'Cancel'");
-  expect((await page.locator('.workspace-admin .chip').innerText()).trim() === 'Open', 'Cancel changed the policy chip');
-  check('Cancel kept the open policy', '.workspace-admin .chip');
+  await switchNotice.waitFor({ state: 'hidden' });
+  expect((await policyChip.innerText()).trim() === 'Open', 'Cancel changed the policy chip');
+  expect(findHttp('POST', /^\/workspace\/policy$/).length === 0, 'Cancel still sent POST /workspace/policy');
+  check('Cancel kept the open policy', '.access-page .page-status .chip');
 
   await page.getByRole('group', { name: 'Workspace policy' }).getByRole('button', { name: 'Strict', exact: true }).click();
   act('choose Strict again', "group 'Workspace policy' button 'Strict'");
   await switchNotice.getByRole('button', { name: 'Confirm switch', exact: true }).click();
   act('confirm the switch', "notice button 'Confirm switch'");
   await page.getByText('The workspace policy is now Strict.').waitFor();
-  expect((await page.locator('.workspace-admin .chip').innerText()).trim() === 'Strict', 'the chip did not follow the confirmed policy');
-  check('the chip, the facts and the notice all say Strict', '.workspace-admin .chip');
+  await page.locator('.access-page .page-status .chip', { hasText: 'Strict' }).waitFor();
+  expect((await policyChip.innerText()).trim() === 'Strict', 'the chip did not follow the confirmed policy');
+  expect((await page.locator('.workspace-facts').innerText()).replace(/\s+/g, ' ').includes('Current setting Strict'),
+    'the facts did not follow the confirmed policy');
+  check('the chip, the facts and the notice all say Strict', '.access-page .page-status .chip + .workspace-facts');
 
-  const grantInput = page.getByLabel('Grant a device', { exact: true });
-  await grantInput.fill(MAIN_ID);
-  act('paste a device id', "input 'Grant a device' fill");
-  await page.getByRole('button', { name: 'Grant device', exact: true }).click();
-  act('press Grant device', "button 'Grant device'");
-  await page.getByText(`Granted ${shortId(MAIN_ID)}.`).waitFor();
+  // The page's one primary action opens the allow form; the empty list's full-width button is the
+  // same disclosure. Use the heading's primary, as an operator would from the top of the page.
+  await page.locator('.access-page .page-actions').getByRole('button', { name: 'Allow a machine', exact: true }).click();
+  act('open the allow form from the Access primary', "header primary button 'Allow a machine'");
+  const allowInput = page.getByLabel('Allow a machine', { exact: true });
+  await allowInput.waitFor();
+  await allowInput.fill(MAIN_ID);
+  act('paste a device id', "input 'Allow a machine' fill");
+  const allowButton = page.getByRole('button', { name: 'Allow', exact: true });
+  await allowButton.click();
+  act('press Allow', "button 'Allow'");
+  await page.getByText(`Allowed ${shortId(MAIN_ID)}.`).waitFor();
   await page.locator('.workspace-granted li').filter({ hasText: shortId(MAIN_ID) }).waitFor();
-  check('the granted list drew the device and the notice names it', '.workspace-granted');
+  check('the allowed list drew the machine and the notice names it', '.workspace-granted');
 
-  await grantInput.fill('xyz');
-  act('type a malformed id', "input 'Grant a device' fill 'xyz'");
-  expect(await page.getByRole('button', { name: 'Grant device', exact: true }).isDisabled(), 'a malformed id can still be submitted');
+  await allowInput.fill('xyz');
+  act('type a malformed id', "input 'Allow a machine' fill 'xyz'");
+  expect(await allowButton.isDisabled(), 'a malformed id can still be submitted');
   expect((await page.locator('.workspace-grant-form .hint').innerText()).includes('(3/64)'), 'the hint does not count the typed length');
   check('a malformed id disables the commit and the hint counts 3/64', '.workspace-grant-form .hint');
 
-  await grantInput.fill(UNKNOWN_ID);
-  act('paste an unknown device id', "input 'Grant a device' fill");
-  await page.getByRole('button', { name: 'Grant device', exact: true }).click();
-  act('press Grant device on the unknown device', "button 'Grant device'");
-  const refusal = page.locator('.workspace-admin .error[role=alert]').filter({ hasText: 'Could not grant the device' });
+  await allowInput.fill(UNKNOWN_ID);
+  act('paste an unknown device id', "input 'Allow a machine' fill");
+  await allowButton.click();
+  act('press Allow on the unknown device', "button 'Allow'");
+  const refusal = page.locator('.workspace-admin .error[role=alert]').filter({ hasText: 'Could not allow the machine' });
   await refusal.waitFor();
   const refusalText = await refusal.innerText();
-  expect(refusalText.includes('workspace_grant_denied'), `the refusal lost its code: ${refusalText}`);
-  expect(await page.locator('.workspace-granted li').count() === 1, 'the refused grant changed the granted list');
-  check('the refusal names the stable code and the list is unchanged', '.workspace-admin .error');
-  return 'The switch asked before changing and Cancel kept Open; confirming moved the chip, facts and notice to Strict; the grant added the device; a malformed id was unsubmittable; the unknown device was refused with workspace_grant_denied and no list change.';
+  const refusalCode = await refusal.getAttribute('title');
+  expect(refusalText.includes('Try again, or ask an owner for access'), `the refusal lost its sentence: ${refusalText}`);
+  expect(refusalCode === 'workspace_grant_denied', `the refusal lost its code: ${JSON.stringify(refusalCode)}`);
+  expect(await page.locator('.workspace-granted li').count() === 1, 'the refused allow changed the allowed list');
+  expect(state.workspace.granted.length === 1 && state.workspace.granted[0] === MAIN_ID, 'the fixture recorded a grant the refusal should not have made');
+  check('the refusal titles the stable code and the list is unchanged', '.workspace-admin .error');
+  return 'The switch asked before changing and Cancel kept Open; confirming moved the chip, facts and notice to Strict; the allow form added the device; a malformed id was unsubmittable; the unknown device was refused with workspace_grant_denied (titled on the refusal line) and no list change.';
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1048,7 +1089,7 @@ await runScenario({
 // ---------------------------------------------------------------------------------------------
 await runScenario({
   id: 'DM2',
-  title: 'Restart the device app',
+  title: 'Restart the app',
   precondition: 'Signed in; DESKTOP-JOURNEY selected; Machine tab',
   expected: 'Restart is behind a dialog that names what ends; Cancel sends nothing; confirming reports the restart and disables a second attempt (the launcher allows three consecutive restarts)'
 }, async ({ act, check }) => {
@@ -1061,12 +1102,12 @@ await runScenario({
   const restartButton = page.locator('.machine-app').getByRole('button', { name: 'Restart app', exact: true });
   await restartButton.click();
   act('press Restart app', "button 'Restart app'");
-  const restartDialog = page.getByRole('dialog', { name: 'Restart the device app?' });
+  const restartDialog = page.getByRole('dialog', { name: 'Restart the Summrise app?' });
   await restartDialog.waitFor();
   const restartText = (await restartDialog.innerText()).replace(/\s+/g, ' ');
   expect(restartText.includes('Every open terminal, browser tab and run on this machine ends'), 'the dialog does not say what ends');
   expect(restartText.includes('three consecutive restarts'), 'the dialog does not warn about the launcher budget');
-  check('the dialog names what ends and the launcher budget', "dialog 'Restart the device app?'");
+  check('the dialog names what ends and the launcher budget', "dialog 'Restart the Summrise app?'");
   await restartDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   act('cancel the restart', "dialog button 'Cancel'");
   await restartDialog.waitFor({ state: 'hidden' });
@@ -1079,6 +1120,7 @@ await runScenario({
   await restartDialog.getByRole('button', { name: 'Restart app', exact: true }).click();
   act('confirm the restart', "dialog button 'Restart app'");
   await page.getByText('The app is restarting through its launcher. It will reconnect in a few seconds; terminals, browser tabs and runs on this machine ended.', { exact: true }).waitFor();
+  await page.getByText('This page will not offer another restart: reload it once the machine reconnects.', { exact: true }).waitFor();
   expect(findMcp('host.restart').length === 1, `the restart call ran ${findMcp('host.restart').length} times`);
   expect(await restartButton.isDisabled(), 'the page still offers a second restart');
   check('the page reports the restart and refuses a second one until a reload', '.machine-app');
