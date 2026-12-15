@@ -47,6 +47,12 @@ const PHONE_LABELS = LAYOUT_CONTRACT.navigation.phonePrimary.map(
 );
 const DEVICE_TAB_COUNT = CONTRACT_DESTINATIONS.filter((entry) => entry.nav.deviceTab).length;
 
+// **WAITS SCALE WITH THE HOST; ASSERTIONS DO NOT.** On a loaded machine a correct page is slow,
+// never wrong. Scaling only the wait budgets lets the gate tell "slow" from "broken" without
+// weakening one assertion. Default 1 keeps CI's budgets exactly as written.
+const WAIT_SCALE = Number(process.env.CONSOLE_GATE_WAIT_SCALE ?? '1');
+const waitBudget = (ms) => Math.round(ms * WAIT_SCALE);
+
 // THE PROFILE BELONGS WHERE THE DISK IS NOT THE BOTTLENECK. Chrome writes thousands of small cache
 // files while it starts; on an IO-starved host that is minutes of wall time per launch. So an
 // explicit CONSOLE_GATE_ROOT stays authoritative, and otherwise the roomiest tmpfs is preferred over
@@ -1412,7 +1418,7 @@ async function clickWorkspace(label) {
   if (!await nav.isVisible()) await page.getByRole('button', { name: 'Navigation', exact: true }).click();
   await nav.getByRole('button', { name: label, exact: true }).click();
   const toggle = page.getByRole('button', { name: 'Navigation', exact: true });
-  if (await toggle.count()) await page.waitForFunction(() => document.querySelector('.workspace-nav-toggle')?.getAttribute('aria-expanded') === 'false', null, { timeout: 10_000 });
+  if (await toggle.count()) await page.waitForFunction(() => document.querySelector('.workspace-nav-toggle')?.getAttribute('aria-expanded') === 'false', null, { timeout: waitBudget(10_000) });
 }
 async function assertReadableControls(selector, label) {
   const result = await page.locator(selector).first().evaluate((root) => {
@@ -2712,7 +2718,7 @@ try {
   // names the actual break instead of leaving a bare "heading never appeared" timeout.
   const entryIdentityRead = page.waitForResponse(
     (response) => new URL(response.url()).pathname === '/entry/identity',
-    { timeout: 30_000 }
+    { timeout: waitBudget(30_000) }
   );
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
   const entryIdentityAnswer = await entryIdentityRead;
@@ -2727,7 +2733,7 @@ try {
     throw new Error(`/entry/identity was asked without a 32-hex nonce: ${entryIdentityAnswer.url()}`);
   }
   step('the entry identity read is a real 404, and the sign-in survived it');
-  await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor({ timeout: waitBudget(10_000) });
   step('login form rendered from an unauthenticated /session');
   await renderedAcceptance('signin-1280', 'signin', 'overview');
   await page.screenshot({ path: path.join(OUT, '01-login.png') });
@@ -2753,7 +2759,7 @@ try {
   state.refuseSignIn = true;
   await page.getByRole('button', { name: 'Sign in' }).click();
   const signInAlert = page.getByRole('alert');
-  await signInAlert.waitFor({ timeout: 10_000 });
+  await signInAlert.waitFor({ timeout: waitBudget(10_000) });
   const signInText = (await signInAlert.textContent())?.trim();
   if (signInText !== 'The console could not sign you in. Check the token and try again.') {
     throw new Error(`the refused sign-in read ${JSON.stringify(signInText)}`);
@@ -2780,7 +2786,7 @@ try {
     // Heading is not natively focusable; make it programmatically focusable (test-side only),
     // then wait for DOM focus to settle before each AX snapshot (focused prop lags the keypress).
     await page.evaluate(() => { const h = document.querySelector('h1'); if (h) { h.tabIndex = -1; h.focus(); } });
-    await page.waitForFunction(() => document.activeElement?.tagName === 'H1', undefined, { timeout: 5_000 });
+    await page.waitForFunction(() => document.activeElement?.tagName === 'H1', undefined, { timeout: waitBudget(5_000) });
     const seq = [];
     for (let tab = 0; tab < 5; tab++) {
       const prev = await page.evaluate(() => document.activeElement ? `${document.activeElement.tagName}:${document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent.slice(0, 40)}` : '');
@@ -2788,7 +2794,7 @@ try {
       await page.waitForFunction((p) => {
         const el = document.activeElement;
         return el && `${el.tagName}:${el.getAttribute('aria-label') ?? el.textContent.slice(0, 40)}` !== p;
-      }, prev, { timeout: 5_000 });
+      }, prev, { timeout: waitBudget(5_000) });
       const snap = await ax.snapshot('ax:signin-focus-order', 'signin-focus-order.ax.jsonl');
       const focused = axFocused(snap.pruned);
       if (!focused) throw new Error(`ax:signin-focus-order Tab ${tab + 1} focused no AX node`);
@@ -2810,7 +2816,7 @@ try {
 
   await page.getByLabel('Operator token').fill(TOKEN);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   step('signed in through /auth; the fleet is Home\'s zero state');
   // **THE DOOR IS WHERE THE PERSON ARRIVES - AND THE INSTALLER LIVES ON ACCESS NOW.** The block
   // used to be a permanent card on Home's first screen; it is a disclosure on Access, the
@@ -2818,9 +2824,9 @@ try {
   // the file the console holds - its filename, size and short sha, all from `/installer` - and its
   // link must be the same-origin download, not a fetch the page turns into a blob.
   await clickWorkspace('Access');
-  await page.getByRole('heading', { name: 'Access', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Access', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   const accessSetup = page.locator('details.access-setup');
-  await accessSetup.waitFor({ timeout: 10_000 });
+  await accessSetup.waitFor({ timeout: waitBudget(10_000) });
   if ((await accessSetup.getAttribute('open')) !== null) {
     throw new Error('Access draws the installer open instead of behind a disclosure');
   }
@@ -2892,7 +2898,14 @@ try {
     route.fulfill({ status: 500, body: JSON.stringify({ error: 'the gate broke it on purpose' }) })
   );
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(2500);
+  // **WAIT FOR THE PAGE, NOT FOR A STOPWATCH.** A fixed sleep is a guess about a loaded machine:
+  // when it expires the strip may not be drawn yet, and the leg then reports "silence". Wait for
+  // the element the assertion is about; a strip that never comes still fails below with its own
+  // sentence, so the catch does not hide the bug this leg exists to catch.
+  await page
+    .locator('.access-setup .installer')
+    .waitFor({ timeout: waitBudget(30_000) })
+    .catch(() => {});
   const failedInstaller = await page.evaluate(() => {
     const strip = document.querySelector('.access-setup .installer');
     if (!strip) return { present: false, text: '', retry: false, download: false };
@@ -2921,7 +2934,7 @@ try {
   }
   await page.unroute('**/installer');
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
 
   // **A ZERO FLEET'S NEXT STEP IS ONE CARD (the fortieth list).** Measured live at 1440 on a fleet
   // of zero: `page-head` 65, `empty-state` 100, and the installer strip 66 BELOW both — with the
@@ -2944,7 +2957,7 @@ try {
   // The skeleton exists for exactly as long as the read is out, so it is waited FOR, not waited out.
   // **AND `domcontentloaded` IS BEFORE THE FIRST RENDER**: the first draft read the DOM the instant the reload
   // resolved and concluded "no skeleton drawn" — a probe measuring its own timing.
-  await page.locator('.skeleton-list').first().waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('.skeleton-list').first().waitFor({ state: 'visible', timeout: waitBudget(5_000) });
   const skeleton = await page.evaluate(() => {
     const list = document.querySelector('.skeleton-list');
     if (!list) return null;
@@ -2996,7 +3009,7 @@ try {
   // not for a fixed interval — a page still assembling is not a page that failed.
   await page
     .locator('[data-testid="first-run"] a[href="/installer/download"]')
-    .waitFor({ timeout: 10_000 })
+    .waitFor({ timeout: waitBudget(10_000) })
     .catch(() => {});
   await page.waitForTimeout(600);
   const firstRun = await page.evaluate(() => {
@@ -3072,7 +3085,7 @@ try {
   await clickWorkspace('Machine');
   await page
     .getByRole('heading', { name: 'Choose a machine', exact: true, level: 1 })
-    .waitFor({ timeout: 10_000 });
+    .waitFor({ timeout: waitBudget(10_000) });
   const pickerFacts = await page.evaluate(() => ({
     h1: document.querySelector('.device-page h1')?.textContent?.trim() ?? '',
     tabs: document.querySelectorAll('.device-tabs').length,
@@ -3148,7 +3161,7 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(300);
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
 
   // **#signin WHILE SIGNED IN LEADS WITH BACK (audit-40 F8).** The panel was headed `Sign in to the
   // console` while its sentence said the tab already was, and the credential form was the primary.
@@ -3159,7 +3172,7 @@ try {
   });
   await page
     .getByRole('heading', { name: 'You are signed in', exact: true })
-    .waitFor({ timeout: 10_000 });
+    .waitFor({ timeout: waitBudget(10_000) });
   const signInPanel = await page.evaluate(() => {
     const heading = document.querySelector('.login h1')?.textContent?.trim() ?? '';
     const back = [...document.querySelectorAll('.login button')].find(
@@ -3200,7 +3213,7 @@ try {
   );
   await page.screenshot({ path: path.join(OUT, '02c-signin-signed-in.png') });
   await page.getByRole('button', { name: 'Back to the console' }).click();
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
 
   // **AN OFFLINE MACHINE'S AGE IS THE NEWEST EVIDENCE.** No frame survived the console restart; the
   // registry's connect time is two hours old, the open close is 1 h 49 m old, and the pair in
@@ -3209,7 +3222,7 @@ try {
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.waitForTimeout(200);
   await clickWorkspace('Machines');
-  await page.getByRole('heading', { name: 'Machines', level: 1, exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Machines', level: 1, exact: true }).waitFor({ timeout: waitBudget(10_000) });
   const offlineRow1440 = page.locator('tr.fleet-row', {
     has: page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ })
   });
@@ -3224,7 +3237,7 @@ try {
   // away, and all four run behind the staged 0.3.280 file). The block below names each problem in
   // one row with the door that opens that machine.
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', level: 1, exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', level: 1, exact: true }).waitFor({ timeout: waitBudget(10_000) });
   // The fleet's verdict is ONE line where four equal metric cards used to be, computed once by
   // fleetFacts. Read the rendered line and its four spans, so the totals are proved from the page.
   const facts1440 = await page.evaluate(() => {
@@ -3430,7 +3443,7 @@ try {
   // is a chip.
   // No row draws `client calls`: that counter is Activity's noun and it made Home read like a copy.
   await clickWorkspace('Machines');
-  await page.locator('.fleet-inventory .fleet-row').first().waitFor({ timeout: 10_000 });
+  await page.locator('.fleet-inventory .fleet-row').first().waitFor({ timeout: waitBudget(10_000) });
   const fleet1440 = await page.evaluate(() => {
     const table = document.querySelector('table.fleet-table');
     const first = table?.querySelector('.fleet-name');
@@ -3533,17 +3546,17 @@ try {
   const statusFilters = inventory.getByRole('group', { name: 'Machine status', exact: true });
   for (const [label, count] of [['Online', 3], ['Offline', 1], ['Needs attention', 4], ['All', 4]]) {
     await statusFilters.getByRole('button', { name: label, exact: true }).click();
-    await page.waitForFunction((count) => document.querySelectorAll('.fleet-inventory .fleet-row').length === count, count, { timeout: 10_000 });
+    await page.waitForFunction((count) => document.querySelectorAll('.fleet-inventory .fleet-row').length === count, count, { timeout: waitBudget(10_000) });
     if ((await inventory.locator('.fleet-results').textContent()).trim() !== `${count} of 4 machines`) throw new Error(`Inventory ${label} misstates its interval/total`);
   }
   await inventory.getByLabel('Search machines', { exact: true }).fill('cph4kb2');
-  await page.waitForFunction(() => document.querySelectorAll('.fleet-inventory .fleet-row').length === 1, null, { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelectorAll('.fleet-inventory .fleet-row').length === 1, null, { timeout: waitBudget(10_000) });
   if (!(await inventory.locator('.fleet-name').textContent()).includes('CPH4KB2')) throw new Error('Inventory search lost its actual matched machine');
   await inventory.getByLabel('Search machines', { exact: true }).fill('no-such-machine');
-  await inventory.getByRole('heading', { name: 'No machines match these filters.', exact: true }).waitFor({ timeout: 10_000 });
+  await inventory.getByRole('heading', { name: 'No machines match these filters.', exact: true }).waitFor({ timeout: waitBudget(10_000) });
   if (await inventory.locator('.fleet-row').count()) throw new Error('No-match inventory retained unrelated rows');
   await inventory.getByRole('button', { name: 'Clear filters', exact: true }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.fleet-inventory .fleet-row').length === 4, null, { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelectorAll('.fleet-inventory .fleet-row').length === 4, null, { timeout: waitBudget(10_000) });
   step('Machines search/status/no-match/clear preserve the real four-machine inventory');
   await clickWorkspace('Overview');
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -3556,7 +3569,7 @@ try {
   const entries = () => page.evaluate(() => history.length);
   const beforeAttention = await entries();
   await page.getByRole('button', { name: 'Open machine for DESKTOP-CPH4KB2' }).click();
-  await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: waitBudget(10_000) });
   const attentionHash = await page.evaluate(() => window.location.hash);
   // The machine rides the fragment as `?machine=`; the door's position is the part before it.
   if (attentionHash.split('?')[0] !== '#device/machine') {
@@ -3572,13 +3585,13 @@ try {
     .getByRole('navigation', { name: 'Machine sections' })
     .getByRole('button', { name: 'Files', exact: true })
     .click();
-  await page.waitForFunction(() => location.hash.startsWith('#device/files'), null, { timeout: 10_000 });
+  await page.waitForFunction(() => location.hash.startsWith('#device/files'), null, { timeout: waitBudget(10_000) });
   if ((await entries()) !== beforeAttention + 1) {
     throw new Error('a Device tab added a history entry');
   }
   await page.evaluate(() => history.back());
-  await page.waitForFunction(() => location.hash === '#home', null, { timeout: 10_000 });
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.waitForFunction(() => location.hash === '#home', null, { timeout: waitBudget(10_000) });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   if ((await entries()) !== beforeAttention + 1) {
     throw new Error('Back wrote a new history entry');
   }
@@ -3591,7 +3604,7 @@ try {
   const scopedMachine = await page.evaluate(() => localStorage.getItem('summrise.selected.device'));
   if (!scopedMachine) throw new Error('the Home leg left no selected machine to scope Activity');
   await clickWorkspace('Activity');
-  await page.waitForFunction(() => location.hash.startsWith('#activity'), null, { timeout: 10_000 });
+  await page.waitForFunction(() => location.hash.startsWith('#activity'), null, { timeout: waitBudget(10_000) });
   const activityAddress = await page.evaluate(() => location.hash);
   const activityMachine = new URLSearchParams(activityAddress.split('?')[1] ?? '').get('machine');
   if (activityMachine !== scopedMachine) {
@@ -3608,7 +3621,7 @@ try {
   await page.waitForFunction(
     (label) => document.querySelector('.machine-menu-label')?.textContent?.trim() === label,
     scopedLabel,
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   const reloadedAddress = await page.evaluate(() => location.hash);
   if (reloadedAddress !== activityAddress) {
@@ -3618,11 +3631,11 @@ try {
   step(`reloading ${activityAddress} restored ${scopedLabel} from the address alone`);
 
   await clickWorkspace('Overview');
-  await page.waitForFunction(() => location.hash === '#home', null, { timeout: 10_000 });
+  await page.waitForFunction(() => location.hash === '#home', null, { timeout: waitBudget(10_000) });
   step("Home stays #home with a machine selected: the fleet page is not one machine's");
 
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   // **THE SELECTED MACHINE IS HIGHLIGHTED, AND THE CARD NAMES IT (audit-45 F1).** audit-43 F2 kept
   // the summary down to counts and doors because the row below it already named the machine; the
   // operator's brief is that a section headed "Selected machine" answers at a glance, so the card
@@ -3749,7 +3762,7 @@ try {
     .click();
   // The machine rides the fragment as `?machine=` (the one address writer): the door's position
   // is the part before it, read here exactly as the attention door above reads its own.
-  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: waitBudget(10_000) });
   const summaryHash = await page.evaluate(() => window.location.hash);
   if (summaryHash.split('?')[0] !== '#device/terminal') {
     throw new Error(`the summary's Open door landed on ${JSON.stringify(summaryHash)}`);
@@ -3757,7 +3770,7 @@ try {
   step('the summary door opened DESKTOP-CPH4KB2 on Device → Terminal');
 
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
 
   // **THE BUILT PAGE DRAWS THE SCALES, NOT JUST THE SHEET THAT DECLARES THEM (the twenty-sixth
   // list, item 7).** Every rule below was enforced in `tokens.rs` against `app.css`'s source, and
@@ -3834,7 +3847,7 @@ try {
   // A3's overview is a main/aside dashboard of machine work cards, not a roster stack. The
   // installer strip that used to anchor this read lives on Access now, and the four metric cards
   // are one verdict line, so the frame is read from that line.
-  await page.locator('.home-verdict-line').waitFor({ timeout: 10_000 });
+  await page.locator('.home-verdict-line').waitFor({ timeout: waitBudget(10_000) });
   const frame = await page.evaluate(() => {
     const page = document.querySelector('.home-page'), main = document.querySelector('.dashboard-main'), aside = document.querySelector('.dashboard-aside');
     if (!page || !main || !aside) return null;
@@ -3897,7 +3910,7 @@ try {
   );
 
   await clickWorkspace('Activity');
-  await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor({ timeout: waitBudget(10_000) });
   // **THE PAGE RHYTHM IS THE CONTRACT'S, ON EVERY PAGE (the forty-first list).** The frame leg above
   // measures HOME. Activity carried `gap: 16px` — a fourth rhythm, after the `22px` the previous audit
   // removed from Home and Overview — and no leg had ever looked at the second page's rhythm, which is
@@ -4138,14 +4151,14 @@ try {
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.waitForTimeout(500);
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
 
   // **THE ROW'S NAME IS A DOOR (audit-43 F1).** It used to call `choose` and leave the page on
   // #home; the press now opens the machine's own page on its landing tab, Terminal.
   await page.getByRole('button', { name: /^Open DESKTOP-9VH92BJ/ }).click();
   // The machine rides the fragment as `?machine=` (the one address writer): the door's position
   // is the part before it.
-  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: waitBudget(10_000) });
   const rowHash = await page.evaluate(() => window.location.hash);
   if (rowHash.split('?')[0] !== '#device/terminal') {
     throw new Error(`the fleet row's door landed on ${JSON.stringify(rowHash)}`);
@@ -4179,12 +4192,12 @@ try {
   });
 
   await page.getByRole('button', { name: 'Terminal', exact: true }).click();
-  await page.locator('.terminal-page:not([hidden]) .terminal-workspace').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('.terminal-page:not([hidden]) .terminal-workspace').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   step('opened Device → Terminal with a session-scoped grant');
 
   // New session is the default shell now; the connect dialog is for SSH/serial and deep links.
   await page.getByRole('button', { name: 'New session' }).click();
-  await page.locator('.term-host .xterm').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('.term-host .xterm').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   const firstSession = `gate-pty-${state.created}`;
   step('opened one pty; xterm mounted');
 
@@ -4196,7 +4209,7 @@ try {
   await page.waitForFunction(
     (marker) => document.querySelector('.term-host .xterm-rows')?.textContent?.includes(marker) ?? false,
     MARKER,
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   if (!state.writes.includes(MARKER)) throw new Error('the marker never reached terminal.write');
   if (!state.streamOpened) throw new Error('the page never subscribed to the terminal stream');
@@ -4215,7 +4228,7 @@ try {
     await page.waitForFunction(
       (marker) => document.querySelector('.session-card-input')?.textContent === marker,
       MARKER,
-      { timeout: 5_000 }
+      { timeout: waitBudget(5_000) }
     );
   } catch {
     const shown = await page
@@ -4234,15 +4247,15 @@ try {
   // command the person typed. A second frame from a client token on this machine proves the actor
   // label is the token's name, not a guess at who is on the other end.
   const rail = page.locator('.activity-rail');
-  await rail.waitFor({ timeout: 10_000 });
-  await rail.getByText('You', { exact: true }).first().waitFor({ timeout: 10_000 });
+  await rail.waitFor({ timeout: waitBudget(10_000) });
+  await rail.getByText('You', { exact: true }).first().waitFor({ timeout: waitBudget(10_000) });
   await page.waitForFunction(
     (marker) =>
       [...document.querySelectorAll('.activity-rail .activity-card-title')].some(
         (node) => node.textContent === marker
       ),
     MARKER,
-    { timeout: 5_000 }
+    { timeout: waitBudget(5_000) }
   );
   const railAt1280 = await rail.boundingBox();
   if (!railAt1280 || railAt1280.width < 300) {
@@ -4326,7 +4339,7 @@ try {
   if ((await screenDisclosure.count()) !== 1) throw new Error('the session card has no single screen disclosure');
   const readsBefore = state.screenReads;
   await screenDisclosure.click();
-  await page.locator('.session-card-screen .session-screen').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('.session-card-screen .session-screen').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   if (state.screenReads !== readsBefore + 1) {
     throw new Error(`opening the screen disclosure made ${state.screenReads - readsBefore} terminal.screen read(s), not 1`);
   }
@@ -4348,14 +4361,14 @@ try {
   // The frame above is a real live client row in the window Activity reads later in this run, so
   // the count that window states has one more client call than the fixture alone.
   ALL_CLIENT += 1;
-  await rail.getByText('gate-laptop', { exact: true }).waitFor({ timeout: 10_000 });
+  await rail.getByText('gate-laptop', { exact: true }).waitFor({ timeout: waitBudget(10_000) });
   await page.waitForFunction(
     () =>
       [...document.querySelectorAll('.activity-rail .activity-card-title')].some(
         (node) => node.textContent === 'npm test -- --run'
       ),
     undefined,
-    { timeout: 5_000 }
+    { timeout: waitBudget(5_000) }
   );
   const jumpButtons = await rail.getByRole('button', { name: 'Show in terminal' }).count();
   if (jumpButtons < 2) {
@@ -4370,7 +4383,7 @@ try {
     await page.waitForFunction(
       () => document.querySelector('.session-card-input')?.textContent === 'npm test -- --run',
       undefined,
-      { timeout: 5_000 }
+      { timeout: waitBudget(5_000) }
     );
   } catch {
     const shown = await page
@@ -4500,7 +4513,7 @@ try {
       const foot = document.querySelector('.activity-rail-foot')?.getBoundingClientRect();
       const panel = document.querySelector('.terminal-panel')?.getBoundingClientRect();
       return layout?.scrollTop > 0 && foot && panel && foot.bottom <= panel.bottom + 1;
-    }, undefined, { timeout: 3000 });
+    }, undefined, { timeout: waitBudget(3000) });
     const foot390 = await page.locator('.activity-rail-foot').boundingBox();
     const panel390 = await page.locator('.terminal-panel').boundingBox();
     if (!foot390 || !panel390 || foot390.y + foot390.height > panel390.y + panel390.height + 1) {
@@ -4578,14 +4591,14 @@ try {
   // The page must draw that page, then open the stream at the cursor the page reached — not at the
   // refused cursor, and not at the retained start with a whole-ring subscribe frame.
   await page.getByRole('button', { name: 'New session' }).click();
-  await page.locator('.term-host:not([hidden]) .xterm').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('.term-host:not([hidden]) .xterm').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   await page.waitForFunction(
     (text) => {
       const rows = document.querySelector('.term-host:not([hidden]) .xterm-rows');
       return rows?.textContent?.includes(text) ?? false;
     },
     RETAINED_TEXT.trim(),
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   if (state.oldCursorRefusals < 1) {
     throw new Error('the stream never refused a cursor as older than the retained output');
@@ -4632,7 +4645,7 @@ try {
   // then canonicalises the fragment (proving a repeated click has a new hash to arrive on).
   const createdBeforeLink = state.created;
   await page.goto(base + '/#device/terminal/new=ssh', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('dialog', { name: 'New terminal session' }).waitFor({ timeout: 10_000 });
+  await page.getByRole('dialog', { name: 'New terminal session' }).waitFor({ timeout: waitBudget(10_000) });
   const linkedKind = await page.locator('#connect-kind').inputValue();
   if (linkedKind !== 'ssh') {
     throw new Error(`the terminal deep link opened the dialog with kind ${JSON.stringify(linkedKind)}`);
@@ -4641,7 +4654,7 @@ try {
     throw new Error('the terminal deep link created a session; it may only open the dialog');
   }
   await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, {
-    timeout: 10_000
+    timeout: waitBudget(10_000)
   });
   // The dialog's entrance and the tab strip's segment wash are transitions, and the screenshot is
   // the evidence: let them settle rather than photographing half a highlight.
@@ -4650,7 +4663,7 @@ try {
   await page.keyboard.press('Escape');
   await page
     .getByRole('dialog', { name: 'New terminal session' })
-    .waitFor({ state: 'detached', timeout: 10_000 });
+    .waitFor({ state: 'detached', timeout: waitBudget(10_000) });
   step(
     'a terminal deep link opened the connect dialog with kind ssh, created no session, and ' +
       'the writer canonicalised the fragment to #device/terminal'
@@ -4660,7 +4673,7 @@ try {
   await page.goto(base + '/#device/browser/open=https%3A%2F%2Fexample.test%2Fa', {
     waitUntil: 'domcontentloaded'
   });
-  await page.getByRole('textbox', { name: 'Address', exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole('textbox', { name: 'Address', exact: true }).waitFor({ timeout: waitBudget(10_000) });
   const linkedBrowser = await page.evaluate(() => ({
     hash: window.location.hash,
     view:
@@ -4679,7 +4692,7 @@ try {
     throw new Error('the browser deep link called browser.open; it may only prefill the address');
   }
   await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/screen/browser', null, {
-    timeout: 10_000
+    timeout: waitBudget(10_000)
   });
   // The tab strip's segment wash and the Screen view's segment are transitions; settle before the
   // evidence is taken so neither is photographed mid-highlight.
@@ -4693,11 +4706,11 @@ try {
   // the desktop view, so this leg gives it back before moving on.
   await page.getByRole('button', { name: 'Machine screen' }).click();
   await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/screen', null, {
-    timeout: 10_000
+    timeout: waitBudget(10_000)
   });
 
   await page.getByRole('button', { name: 'Activity' }).click();
-  await page.getByRole('heading', { name: 'Activity' }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Activity' }).waitFor({ timeout: waitBudget(10_000) });
 
   // THE DAY'S SENTENCE, AND ONE CONTROL TO SEE THE AI ALONE. Activity is the audit: every caller is
   // drawn by default — all 77 rows — and the hub's console-reads chip must not appear here. Its own
@@ -4917,7 +4930,7 @@ try {
         document.querySelector('#timeline-clients-window')?.textContent ?? ''
       ),
     undefined,
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   const filterCountText = (await filterCount.textContent())?.trim() ?? '';
   // **THE COUNT SAYS WHICH NOUN IT COUNTED.** The measured timeline put `353 rows in this window`
@@ -4951,7 +4964,7 @@ try {
   // THE SOURCE LINE, ONCE, BESIDE THE WINDOW SENTENCE. It says what is read, not what is drawn:
   // the file's size must be the server's, and a rotation the page was told about must be stated.
   const sourceLine = page.locator('.audit-source');
-  await sourceLine.waitFor({ timeout: 10_000 });
+  await sourceLine.waitFor({ timeout: waitBudget(10_000) });
   const sourceText = (await sourceLine.textContent())?.trim() ?? '';
   if (!sourceText.startsWith('Reading audit.jsonl — 8.4 MiB, lines since ')) {
     throw new Error(`the source line did not state the file and its size: "${sourceText}"`);
@@ -5057,7 +5070,7 @@ try {
   await page.waitForFunction(
     (expected) => document.querySelectorAll('.timeline-row').length === expected,
     ALL_CLIENT,
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   if ((await clientsChip.getAttribute('aria-pressed')) !== 'true') {
     throw new Error('the Clients only chip did not report its pressed state');
@@ -5097,7 +5110,7 @@ try {
   await page.waitForFunction(
     (expected) => document.querySelectorAll('.timeline-row').length === expected,
     allActivityRows,
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   // THE RECORD'S SHAPE, MEASURED. The day is a heading, the verb is the scale's 14 px, the machine
   // and age are on a second line, and the technical hints are the footer after the timeline. The
@@ -5315,7 +5328,7 @@ try {
   // Activity opens on the timeline; the audit rows are the table view.
   await page.getByRole('tab', { name: 'Table' }).click();
   const auditRow = page.locator('.audit-row').filter({ hasText: 'runs.exec' }).first();
-  await auditRow.waitFor({ timeout: 10_000 });
+  await auditRow.waitFor({ timeout: waitBudget(10_000) });
 
   // **ONE FILTER ROW, ONE EXPORT, AND THE TIMELINE'S CLOCK (audit-41 F4).** The measured 1440 card
   // wrapped eight controls into two rows with `Export JSONL` in the first and `Export CSV` in the
@@ -5409,8 +5422,8 @@ try {
   // The record is disclosed by its own button, so a keyboard reaches it too.
   await auditRow.getByRole('button', { name: /Show the record for/ }).click();
   await page.getByRole('button', { name: 'Open in Runs' }).click();
-  await page.getByRole('heading', { name: 'Run history', level: 2 }).waitFor({ timeout: 10_000 });
-  await page.getByText('r-1', { exact: true }).first().waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Run history', level: 2 }).waitFor({ timeout: waitBudget(10_000) });
+  await page.getByText('r-1', { exact: true }).first().waitFor({ timeout: waitBudget(10_000) });
   if (await page.locator('.terminal-panel').isVisible()) {
     throw new Error('the terminal panel stayed visible on the Runs page');
   }
@@ -5838,7 +5851,7 @@ try {
     .filter({ hasText: 'powershell.exe' })
     .getByRole('button');
   await longOpener.click();
-  await page.getByRole('button', { name: 'Show full command' }).waitFor({ timeout: 10_000 });
+  await page.getByRole('button', { name: 'Show full command' }).waitFor({ timeout: waitBudget(10_000) });
   await page.evaluate(() => document.querySelector('.runs-detail')?.scrollIntoView({ block: 'start' }));
   await page.waitForTimeout(300);
   const record390 = await recordMetrics(LONG_RUN.started_at_ms);
@@ -5904,7 +5917,7 @@ try {
       return button !== undefined && !button.disabled;
     },
     undefined,
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   const checkButtons = await checkButton.count();
   const checkDisabled = await checkButton.isDisabled();
@@ -5915,7 +5928,7 @@ try {
   }
   await checkButton.click();
   const statusPanel = page.locator('.runs-detail section.runs-status');
-  await statusPanel.waitFor({ timeout: 10_000 });
+  await statusPanel.waitFor({ timeout: waitBudget(10_000) });
   const statusText = (await statusPanel.innerText()).replace(/\s+/g, ' ').trim();
   if (!/not confirmed/i.test(statusText)) {
     throw new Error(`the status panel did not say "not confirmed": "${statusText}"`);
@@ -5996,9 +6009,9 @@ try {
   // same answer, so the gate checks all three render on the same page before it moves on — and that
   // the form, the most-used write, is drawn before the 46-deep catalogue a person would scroll past.
   await page.getByRole('button', { name: 'Tools' }).click();
-  await page.getByRole('heading', { name: 'Tools', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
-  await page.locator('.tool-row').first().waitFor({ timeout: 10_000 });
-  await page.locator('.plugin-name').filter({ hasText: 'Hello' }).first().waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Tools', exact: true, level: 2 }).waitFor({ timeout: waitBudget(10_000) });
+  await page.locator('.tool-row').first().waitFor({ timeout: waitBudget(10_000) });
+  await page.locator('.plugin-name').filter({ hasText: 'Hello' }).first().waitFor({ timeout: waitBudget(10_000) });
   const toolsText = await page.locator('.tools-tab').innerText();
   if (!toolsText.includes('Tools on this machine') || !toolsText.includes('plugins.list')) {
     throw new Error('the Tools tab did not draw the catalogue');
@@ -6046,7 +6059,7 @@ try {
   const runSection = page.locator('section[aria-labelledby="tools-run"]');
   await runSection
     .getByRole('heading', { name: 'Run a command on this machine', exact: true })
-    .waitFor({ timeout: 10_000 });
+    .waitFor({ timeout: waitBudget(10_000) });
   if ((await runSection.locator('#runs-command').count()) === 0) {
     throw new Error('the exec form is not under Tools');
   }
@@ -6079,7 +6092,7 @@ try {
   // once; the measured `build 0.3.42 · online` here was a third copy. The status line is labelled
   // now, and the update card is where the update story is written.
   await page.locator('nav.device-tabs').getByRole('button', { name: 'Machine', exact: true }).click();
-  await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: waitBudget(10_000) });
   // **THE PROCESS TABLE'S MOST REPEATED CONTROL IS NOT "KILL" (the twenty-eighth list, item 3).**
   // Measured on the operator's machine: 235 rows, **222 `Kill` buttons** at 33 x 28 px, so the
   // Machine page's commonest control was the destructive one and it was under the phone's 44 px
@@ -6090,7 +6103,7 @@ try {
   await page
     .locator('.system-table tbody tr td.system-pid')
     .first()
-    .waitFor({ timeout: 10_000 });
+    .waitFor({ timeout: waitBudget(10_000) });
   const processKills = await page.evaluate(() => {
     const rows = [...document.querySelectorAll('tbody tr')].filter((row) =>
       row.querySelector('.system-pid')
@@ -6415,17 +6428,17 @@ try {
   const stripResized = await stripFacts();
   // The audit's own page: a fresh load at 390 with `#device/machine` in the fragment. The selection
   // is in localStorage, so the route and the machine survive the reload.
-  await page.goto(base + '/#device/machine', { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await page.goto(base + '/#device/machine', { waitUntil: 'domcontentloaded', timeout: waitBudget(30_000) });
   await page
     .getByRole('heading', { name: 'Machine operations', exact: true, level: 2 })
-    .waitFor({ state: 'visible', timeout: 10_000 });
-  await page.locator('.device-layout .device-nav').waitFor({ state: 'visible', timeout: 10_000 });
-  await page.locator('.system-update').waitFor({ state: 'visible', timeout: 10_000 });
+    .waitFor({ state: 'visible', timeout: waitBudget(10_000) });
+  await page.locator('.device-layout .device-nav').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
+  await page.locator('.system-update').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   await page.waitForTimeout(400);
   const stripLoaded = await stripFacts();
   await page.locator('.device-connect button').click();
   const connectPhone = page.getByRole('dialog', { name: 'Connect a client' });
-  await connectPhone.waitFor({ state: 'visible', timeout: 10_000 });
+  await connectPhone.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   // The sheet opens on the credential half (the first-connect task); the endpoint layout this
   // block measures is the Endpoint tab's, so open it explicitly.
   await connectPhone.getByRole('tab', { name: 'Endpoint', exact: true }).click();
@@ -6466,7 +6479,7 @@ try {
     };
   });
   await page.keyboard.press('Escape');
-  await connectPhone.waitFor({ state: 'hidden', timeout: 5_000 });
+  await connectPhone.waitFor({ state: 'hidden', timeout: waitBudget(5_000) });
   await page.waitForTimeout(200);
 
   const phoneProblems = [];
@@ -6626,7 +6639,7 @@ try {
   const settlesOn = async (wanted) => {
     try {
       // A Device address carries the selected machine as `?machine=`; the tab is the position.
-      await page.waitForFunction((expected) => location.hash.split('?')[0] === expected, wanted, { timeout: 10_000 });
+      await page.waitForFunction((expected) => location.hash.split('?')[0] === expected, wanted, { timeout: waitBudget(10_000) });
     } catch {
       const hash = await page.evaluate(() => location.hash);
       throw new Error(`the retired address did not normalize to ${wanted}: ${JSON.stringify(hash)}`);
@@ -6635,13 +6648,13 @@ try {
   // Arrive from another destination: a fragment that changes no state cannot be rewritten by
   // the writer effect (it only runs when the surface changed), so the bookmark is opened from
   // Home, the way a person who is elsewhere clicks it.
-  await page.goto(base + '/#home', { waitUntil: 'domcontentloaded', timeout: 30_000 });
-  await page.goto(base + '/#device/overview', { waitUntil: 'domcontentloaded', timeout: 30_000 });
-  await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.goto(base + '/#home', { waitUntil: 'domcontentloaded', timeout: waitBudget(30_000) });
+  await page.goto(base + '/#device/overview', { waitUntil: 'domcontentloaded', timeout: waitBudget(30_000) });
+  await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: waitBudget(10_000) });
   await settlesOn('#device/machine');
-  await page.goto(base + '/#device/memory', { waitUntil: 'domcontentloaded', timeout: 30_000 });
-  await page.getByRole('heading', { name: 'Tools', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
-  await page.locator('#tools-memory').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.goto(base + '/#device/memory', { waitUntil: 'domcontentloaded', timeout: waitBudget(30_000) });
+  await page.getByRole('heading', { name: 'Tools', exact: true, level: 2 }).waitFor({ timeout: waitBudget(10_000) });
+  await page.locator('#tools-memory').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   await settlesOn('#device/tools');
   step("retired Device addresses still land: overview -> Machine, memory -> Tools' memory section");
 
@@ -6655,7 +6668,7 @@ try {
     .click();
   await page
     .getByRole('heading', { name: 'Screen', exact: true, level: 2 })
-    .waitFor({ timeout: 10_000 });
+    .waitFor({ timeout: waitBudget(10_000) });
   const helperSessionLine = (await page.locator('#screen-helper-session').innerText()).trim();
   for (const fact of ['session 2, which is disconnected', 'Sign in at the machine']) {
     if (!helperSessionLine.includes(fact)) {
@@ -6730,7 +6743,7 @@ try {
         );
       },
       undefined,
-      { timeout: 15_000 }
+      { timeout: waitBudget(15_000) }
     );
     const helperMissing = await page.evaluate(() => {
       const button = document.querySelector('.screen-capture');
@@ -6773,9 +6786,9 @@ try {
     .getByRole('button', { name: 'Files', exact: true })
     .click();
   await page.getByRole('heading', { name: 'Files', exact: true, level: 2 }).waitFor({
-    timeout: 10_000
+    timeout: waitBudget(10_000)
   });
-  await page.locator('.files-filter input').waitFor({ timeout: 10_000 });
+  await page.locator('.files-filter input').waitFor({ timeout: waitBudget(10_000) });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(300);
   const files390 = await page.evaluate(() => {
@@ -6866,7 +6879,7 @@ try {
   // `GET /tokens` is the Access destination's, so the list leg runs there after the sheet's.
   await page.getByRole('button', { name: 'Connect a client', exact: true }).click();
   const connect = page.getByRole('dialog', { name: 'Connect a client' });
-  await connect.waitFor({ timeout: 10_000 });
+  await connect.waitFor({ timeout: waitBudget(10_000) });
   await connect.getByRole('tab', { name: 'Clients and tokens' }).click();
   if (await connect.locator('.token-table').count()) {
     throw new Error("the Connect sheet drew the token registry; the registry is Access's");
@@ -6875,7 +6888,7 @@ try {
   // **THE MACHINE FORM COUNTS THE LIVE CATALOGUE.** The same seven tools carry two destructive
   // flags on the gate machine; the sentence under them must state that count, not a blank.
   const machineCount = connect.getByText('8 tools · 2 can change this machine', { exact: true });
-  await machineCount.waitFor({ timeout: 10_000 });
+  await machineCount.waitFor({ timeout: waitBudget(10_000) });
   step(`the machine token form counts its live catalogue: "${(await machineCount.innerText()).trim()}"`);
   await page.keyboard.press('Escape');
   await connect.waitFor({ state: 'detached' });
@@ -6884,10 +6897,10 @@ try {
   // only list route; a row for another machine is still a real token and hidden rows made an
   // occupied registry read "none".
   await page.evaluate(() => { location.hash = '#access'; });
-  await page.locator('main[data-ui-surface="access"]').waitFor({ timeout: 10_000 });
+  await page.locator('main[data-ui-surface="access"]').waitFor({ timeout: waitBudget(10_000) });
   const access = page.locator('.access-page');
   const tokenRows = access.locator('.token-table tbody tr');
-  await tokenRows.first().waitFor({ timeout: 10_000 });
+  await tokenRows.first().waitFor({ timeout: waitBudget(10_000) });
   const drawn = await tokenRows.count();
   if (drawn !== TOKENS.length) {
     throw new Error(`the token list drew ${drawn} rows for ${TOKENS.length} registry tokens`);
@@ -6929,7 +6942,7 @@ try {
     dated.locator('.token-disclosure')
   ).first().click();
   const datedRecord = page.locator('.token-record').first();
-  await datedRecord.waitFor({ timeout: 10_000 });
+  await datedRecord.waitFor({ timeout: waitBudget(10_000) });
   const recordField = (label) => datedRecord.locator('dt', { hasText: label }).locator('..').locator('dd');
   const createdCell = datedRecord.locator('dt:text-is("Created") + dd time');
   const usedCell = datedRecord.locator('dt:text-is("Last used") + dd time');
@@ -7010,7 +7023,7 @@ try {
   // disclosure in the first cell, and fit the 390 px content without a sideways scroll.
   // The phone half measures the Device shell, so go back to the machine destination first.
   await page.evaluate(() => { location.hash = '#device/machine'; });
-  await page.locator('main[data-ui-surface="machine"]').waitFor({ timeout: 10_000 });
+  await page.locator('main[data-ui-surface="machine"]').waitFor({ timeout: waitBudget(10_000) });
   await page.waitForTimeout(250);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(400);
@@ -7093,7 +7106,7 @@ try {
   await page.screenshot({ path: path.join(OUT, '06d-device-connect-390.png') });
   await deviceConnect390.click();
   const connect390 = page.getByRole('dialog', { name: 'Connect a client' });
-  await connect390.waitFor({ state: 'visible', timeout: 10_000 });
+  await connect390.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   // The sheet opens on credentials; the endpoint address is the Endpoint tab's.
   await connect390.getByRole('tab', { name: 'Endpoint', exact: true }).click();
   const endpoint390 = (await connect390.locator('.endpoint').innerText()).trim();
@@ -7105,7 +7118,7 @@ try {
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(OUT, '06e-device-connect-sheet-390.png') });
   await page.locator('.sheet-close').first().click();
-  await connect390.waitFor({ state: 'hidden', timeout: 5_000 });
+  await connect390.waitFor({ state: 'hidden', timeout: waitBudget(5_000) });
   if (!(await deviceConnect390.evaluate((button) => button === document.activeElement))) {
     throw new Error('the 390 Connect sheet did not return focus to its button');
   }
@@ -7137,8 +7150,8 @@ try {
   step(`the machine menu is a switcher (${switcherRows.length} rows: name, state, build; no counters)`);
   await page.getByRole('button', { name: 'All machines' }).click();
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
-  await page.waitForFunction(() => document.querySelectorAll('.attention-row').length === 4, null, { timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
+  await page.waitForFunction(() => document.querySelectorAll('.attention-row').length === 4, null, { timeout: waitBudget(10_000) });
   const attention390 = await page.evaluate(() => {
     const attention = document.querySelector('.attention');
     return { attentionRows: attention?.querySelectorAll('.attention-row').length ?? 0,
@@ -7147,8 +7160,8 @@ try {
       attentionTop: attention?.getBoundingClientRect().top ?? null };
   });
   await clickWorkspace('Machines');
-  await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
-  await page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
+  await page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ }).waitFor({ timeout: waitBudget(10_000) });
   const offlineState390 = (
     await page
       .locator('tr.fleet-row', {
@@ -7277,12 +7290,12 @@ try {
   // control must open the console's one credential sheet on its Tokens section, and the sheet must
   // state the fixed scope before a mint — measured at the phone width the operator's colleague used.
   await page.getByRole('button', { name: 'Tokens', exact: true }).click();
-  await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: waitBudget(10_000) });
   const access390 = page.locator('.access-page');
   // The fleet header's Tokens door is the registry's destination; minting is the page's one verb.
   await access390.getByRole('button', { name: 'Connect a client', exact: true }).click();
   const tokensDoor = page.getByRole('dialog', { name: 'Connect a client' });
-  await tokensDoor.waitFor({ timeout: 10_000 });
+  await tokensDoor.waitFor({ timeout: waitBudget(10_000) });
   const tokensDoorTab = tokensDoor.getByRole('tab', { name: 'Clients and tokens', exact: true });
   if ((await tokensDoorTab.getAttribute('aria-selected')) !== 'true') {
     throw new Error("the fleet's Tokens door opened the sheet on another section");
@@ -7291,7 +7304,7 @@ try {
     "A token's machine scope is fixed when it is created. Rotate keeps it; to cover different " +
       'machines, create a new token.'
   );
-  await fixedScope.waitFor({ state: 'visible', timeout: 5_000 });
+  await fixedScope.waitFor({ state: 'visible', timeout: waitBudget(5_000) });
   // **THE FLEET FORM COUNTS THE REGISTRY, NOT A FALSE ZERO.** No machine is selected here, so the
   // only catalogue is `/tools`: eight tools, two destructive. The measured bug printed
   // `0 can change this machine` over exactly this form while the machine form printed the real count.
@@ -7299,7 +7312,7 @@ try {
     '8 tools · 2 can change this machine · one list for every machine in the token\'s scope',
     { exact: true }
   );
-  await fleetCount.waitFor({ timeout: 10_000 });
+  await fleetCount.waitFor({ timeout: waitBudget(10_000) });
   step(`the fleet token form counts the registry: "${(await fleetCount.innerText()).trim()}"`);
   // **THE COVERAGE SENTENCE MARKS THE MACHINES IT WILL COVER.** The fleet row behind this sheet read
   // 14RJCR8's silence as 1h 49m; the sentence a person choosing "all machines" reads must state the
@@ -7321,7 +7334,7 @@ try {
   step(`the fleet coverage sentence marks each machine: ${coverage}`);
   // The registry behind the sheet is Access's; close the sheet before reading the rows.
   await page.keyboard.press('Escape');
-  await tokensDoor.waitFor({ state: 'detached', timeout: 5_000 });
+  await tokensDoor.waitFor({ state: 'detached', timeout: waitBudget(5_000) });
   // **THE RECORD NAMES THE MACHINES.** A count alone sent the operator minting another token to
   // answer "does this one cover 84T3LIN?"; the count is the row's fact (backlog item 3) and the
   // machine names are one press behind it, so the gate opens the row and reads them there.
@@ -7475,7 +7488,7 @@ try {
     'from the fleet at 390 the Tokens door opens Access; its Connect sheet states the fixed machine scope and the cards stay one column'
   );
   await clickWorkspace('Activity');
-  await page.getByRole('heading', { name: 'Activity' }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Activity' }).waitFor({ timeout: waitBudget(10_000) });
   // **A PAUSED PAGE RESUMES; IT DOES NOT REFRESH (C10).** The measured button reissued the poll's
   // read (`/fleet`, `/audit?limit=1000&device=…`, `/tokens`), and a page paused at 955 rows stayed
   // 955 after the click. The poll and Resume own the two jobs.
@@ -7485,7 +7498,7 @@ try {
   }
   await page.getByRole('button', { name: 'Pause' }).click();
   const resume390 = page.getByRole('button', { name: /^Resume/ });
-  await resume390.waitFor({ timeout: 5_000 });
+  await resume390.waitFor({ timeout: waitBudget(5_000) });
   await resume390.click();
   // **THE TABLE OPENS ON THE SAME AMOUNT OF RECORD AS THE TIMELINE (the thirty-first list).**
   // Measured on the operator's page: the Table built 1,001 rows at once — 17,074 elements and a
@@ -7511,7 +7524,7 @@ try {
   step('Activity offers no Refresh: Pause/Resume is the paused page\'s one way back');
   await page.getByRole('tab', { name: 'Table' }).click();
   const firstAuditRow = page.locator('.audit-row').first();
-  await firstAuditRow.waitFor({ timeout: 10_000 });
+  await firstAuditRow.waitFor({ timeout: waitBudget(10_000) });
   const audit390 = await page.evaluate(() => {
     const row = document.querySelector('.audit-row');
     const runRow = [...document.querySelectorAll('.audit-row')].find((entry) =>
@@ -7664,7 +7677,7 @@ try {
   const recordInspectorId390 = await disclosure390.getAttribute('aria-controls');
   if (!recordInspectorId390) throw new Error('The table record disclosure has no owned inspector');
   const tableInspector390 = page.locator(`.activity-inspector:not(.is-empty)[id=${JSON.stringify(recordInspectorId390)}]`);
-  await tableInspector390.locator('.audit-record').waitFor({ state: 'visible', timeout: 5_000 });
+  await tableInspector390.locator('.audit-record').waitFor({ state: 'visible', timeout: waitBudget(5_000) });
   const recordLabels390 = await tableInspector390.locator('.audit-record-facts dt').allTextContents();
   if (['Status', 'Detail', 'Time', 'Machine', 'Token', 'Tool'].some((label) => !recordLabels390.includes(label))) throw new Error('The selected table record lost its outcome/context fields');
   await page.screenshot({ path: path.join(OUT, '07-audit-390.png') });
@@ -7678,13 +7691,13 @@ try {
   // **THE PHONE FOLDS THE FIELDS, NOT THE FILTERS.** `Filters` is one press away and the count is
   // on its summary; the range control is inside it (audit-41 F4).
   await page.locator('.audit-filter-fold > summary').click();
-  await page.getByLabel('When').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.getByLabel('When').waitFor({ state: 'visible', timeout: waitBudget(5_000) });
   const rangeRequestsBefore = state.rangeRequests;
   await page.getByLabel('When').selectOption('hour');
   await page.waitForFunction(
     () => document.querySelector('.audit-cap')?.textContent?.startsWith('Showing '),
     null,
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   if (state.rangeRequests !== rangeRequestsBefore + 1) {
     throw new Error(
@@ -7738,7 +7751,7 @@ try {
         `0 of the ${count} calls match the filters`
       ),
     rangeCount,
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   const filteredCap = (await page.locator('.audit-cap').textContent())?.trim() ?? '';
   // ux-copy-audit.md:41 (#6): the filter counts "calls", not "lines". The line total and the
@@ -7800,7 +7813,7 @@ try {
   const exportRequestsBefore = state.exportRequests;
   const exportAnswered = page.waitForResponse(
     (response) => new URL(response.url()).pathname === '/audit/export',
-    { timeout: 10_000 }
+    { timeout: waitBudget(10_000) }
   );
   await page.locator('.audit-export-menu > summary').click();
   // The audit toolbar is the export surface: the summary and the format buttons inside its
@@ -7847,7 +7860,7 @@ try {
   await page.locator('.audit-export-menu > summary').click();
   await page.getByRole('button', { name: /^Export JSONL: the drawn range/ }).click();
   const refusal = page.locator('.alert-inline[role="alert"]');
-  await refusal.waitFor({ state: 'visible', timeout: 10_000 });
+  await refusal.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   const refusalText = (await refusal.innerText()).trim();
   // The page's own sentence says what failed and the next step; the route's words are the title's
   // evidence (copy-followup), not the visible line.
@@ -7879,11 +7892,11 @@ try {
   await clickWorkspace('Overview');
   state.offlineToolsFails = true;
   await page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ }).click();
-  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: waitBudget(10_000) });
   // The legs below measure the Machine tab's controls (the phone minimum, the machine menu), the
   // page the retired offline advice used to leave open.
   await page.locator('nav.device-tabs').getByRole('button', { name: 'Machine', exact: true }).click();
-  await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: waitBudget(10_000) });
   // **A THUMB IS NOT A CURSOR (the twenty-ninth list, items 1 and 3).** Measured on the operator's
   // phone: every one of Home's 25 controls in `main` was under the A3 40 px phone minimum — `Tokens` and `Add a machine`
   // at 30 px, the fleet row's name door at 26 px, and the audit table's per-record opener at
@@ -7940,8 +7953,8 @@ try {
   // covers the card, and this leg measures both the coverage and the tap.
   // The previous legs left the page on a machine's tab; the fleet table is Home's.
   await clickWorkspace('Machines');
-  await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
-  await page.locator('.fleet-table tbody tr').first().waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
+  await page.locator('.fleet-table tbody tr').first().waitFor({ timeout: waitBudget(10_000) });
   // **THE FIRST CARD MUST BE ON SCREEN FOR A TAP TO BE MEASURABLE.** `elementFromPoint` answers
   // `null` for a point outside the viewport, which read as "the tap missed" on a page whose table
   // simply started below the fold (the legend row), so the card is scrolled into view first.
@@ -8026,11 +8039,11 @@ try {
   }
   await page.mouse.click(currentDoor.bodyPoint.x, currentDoor.bodyPoint.y);
   // The Device h1 names the destination; the opened machine is the status line under it.
-  await page.waitForFunction((name) => document.querySelector('.device-status-name')?.textContent?.trim() === name, currentDoor.name, { timeout: 10_000 });
-  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
+  await page.waitForFunction((name) => document.querySelector('.device-status-name')?.textContent?.trim() === name, currentDoor.name, { timeout: waitBudget(10_000) });
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: waitBudget(10_000) });
   await clickWorkspace('Machines');
-  await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
-  await page.getByRole('button', { name: currentDoor.label, exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
+  await page.getByRole('button', { name: currentDoor.label, exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor({ timeout: waitBudget(10_000) });
   step(
     `the phone's fleet card is one door: every card ${cardDoor.worst}%+ covered, all ${cardDoor.rows} centres ` +
       `land on their owned action and every geometric body point lands on the door; More is ${cardDoor.moreHeight} px; ` +
@@ -8038,7 +8051,7 @@ try {
   );
 
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
 
   // **THE MACHINE MENU DOES NOT OFFER WHAT IS ALREADY SHOWING (the twenty-seventh list, item 1).**
   // The measured menu read `DESKTOP-9VH92BJ online · v0.3.292` in its summary and then drew the same
@@ -8084,15 +8097,15 @@ try {
   await page.locator('.account > summary').click();
   await page.locator('.account').getByRole('button', { name: 'Manage tokens', exact: true }).click();
   // Tokens is the Access destination now; the mint form is the sheet's, one press from the page.
-  await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: waitBudget(10_000) });
   await page.getByRole('button', { name: 'Connect a client', exact: true }).first().click();
   const offlineTokens = page.getByRole('dialog', { name: 'Connect a client' });
-  await offlineTokens.waitFor({ timeout: 10_000 });
+  await offlineTokens.waitFor({ timeout: waitBudget(10_000) });
   const offlineCount = offlineTokens.getByText(
     '8 tools (console registry; the machine is offline) · 2 can change this machine',
     { exact: true }
   );
-  await offlineCount.waitFor({ timeout: 10_000 });
+  await offlineCount.waitFor({ timeout: waitBudget(10_000) });
   step(
     `the offline token form names the registry: "${(await offlineCount.innerText()).trim()}"`
   );
@@ -8100,15 +8113,15 @@ try {
     `This token will cover ${OFFLINE_DEVICE.name} (${offlineState390.replace(' · ', ', ')}).`,
     { exact: true }
   );
-  await offlineCoverage.waitFor({ timeout: 10_000 });
+  await offlineCoverage.waitFor({ timeout: waitBudget(10_000) });
   const offlineFallback = offlineTokens.getByText(
     /The machine is offline\. This form counts the static fallback; the console refuses a plugin tool it cannot verify\./
   );
-  await offlineFallback.waitFor({ timeout: 10_000 });
+  await offlineFallback.waitFor({ timeout: waitBudget(10_000) });
   // The default preset is All tools; Non-destructive keeps the same note because it is about the
   // catalogue, not the checklist.
   await offlineTokens.getByRole('button', { name: 'Non-destructive' }).click();
-  await offlineFallback.waitFor({ timeout: 10_000 });
+  await offlineFallback.waitFor({ timeout: waitBudget(10_000) });
   // The Connect sheet is the dialog surface: inputs, selects, the segmented scope controls and the
   // close button are measured together; the icon-only close is pinned on both axes.
   await assertTouchTargets('.sheet[role="dialog"]', 'Phone Connect sheet', { strict: ['.sheet-close', '.seg button'] });
@@ -8123,7 +8136,7 @@ try {
   await page.locator('.account > summary').click();
   // The Tokens door landed on Access; the next leg measures Overview's machine rows.
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   state.offlineToolsFails = false;
 
   // **THE RECORD'S ROWS LIVE IN ACTIVITY, NOT ON THE MACHINE'S PAGE.** The end leg opens the
@@ -8133,7 +8146,7 @@ try {
   await page.locator('details.machine-menu > summary').click();
   await page.getByRole('button', { name: 'All machines' }).click();
   await page.getByRole('button', { name: /^Open DESKTOP-7QK3MN2/ }).click();
-  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: waitBudget(10_000) });
   const bigHash = await page.evaluate(() => window.location.hash);
   if (bigHash.split('?')[0] !== '#device/terminal') {
     throw new Error(`the measured row's door landed on ${JSON.stringify(bigHash)}`);
@@ -8147,7 +8160,7 @@ try {
   }
   await page.screenshot({ path: path.join(OUT, '07c-measured-machine.png') });
   await clickWorkspace('Activity');
-  await page.getByRole('heading', { name: 'Activity', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Activity', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   // The machine chips are part of the wide record header; the phone keeps a narrower row.
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.waitForTimeout(300);
@@ -8162,12 +8175,12 @@ try {
     await timelineTab.click();
   }
   const bigChip = page.getByRole('button', { name: 'DESKTOP-7QK3MN2', exact: true });
-  await bigChip.waitFor({ state: 'visible', timeout: 10_000 });
+  await bigChip.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   await bigChip.click();
   await page.waitForFunction(
     (expected) => document.querySelectorAll('.timeline-row').length === expected,
     Math.min(BIG_DRAWABLE, 60),
-    { timeout: 30_000 }
+    { timeout: waitBudget(30_000) }
   );
   // The measured 974-row day is 60 rows and one door now; the door opens the rest in place.
   const bigDoor = page.locator('.timeline-more');
@@ -8178,7 +8191,7 @@ try {
   await page.waitForFunction(
     (expected) => document.querySelectorAll('.timeline-row').length === expected,
     BIG_DRAWABLE,
-    { timeout: 30_000 }
+    { timeout: waitBudget(30_000) }
   );
   const activityRows = await page.locator('.timeline-row').count();
   if (activityRows !== BIG_DRAWABLE) {
@@ -8196,9 +8209,9 @@ try {
   // The Access page at 390: the same measured promise for the token row.
   await page.locator('.account > summary').click();
   await page.locator('.account').getByRole('button', { name: 'Manage tokens', exact: true }).click();
-  await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: waitBudget(10_000) });
   const tokenRow390 = page.locator('.access-page .token-table tbody tr').first();
-  await tokenRow390.waitFor({ timeout: 10_000 });
+  await tokenRow390.waitFor({ timeout: waitBudget(10_000) });
   await page.waitForTimeout(400);
   const page390 = await page.locator('.access-page').boundingBox();
   const revoke390 = await tokenRow390.getByRole('button', { name: 'Revoke' }).boundingBox();
@@ -8333,7 +8346,7 @@ try {
     await page.waitForFunction(() => {
       const b = document.querySelector('.screen-capture');
       return b instanceof HTMLButtonElement && !b.disabled;
-    }, undefined, { timeout: 15_000 });
+    }, undefined, { timeout: waitBudget(15_000) });
     const { pruned } = await ax.snapshot('ax:screen-capture-disabled', 'screen-capture.ax.jsonl');
     const btns = axFind(pruned, { role: 'button', name: 'Capture screen' });
     if (btns.length !== 1 || btns[0].props.disabled === true) {
@@ -8393,7 +8406,7 @@ try {
     if (!id || await opener.getAttribute('aria-expanded') !== 'true') throw new Error('Activity selection has no owned evidence inspector');
     const selector = `.activity-inspector:not(.is-empty)[id=${JSON.stringify(id)}]`;
     const inspector = page.locator(selector);
-    await inspector.locator('.evidence .evidence-result > .evidence-facts').waitFor({ state: 'visible', timeout: 10_000 });
+    await inspector.locator('.evidence .evidence-result > .evidence-facts').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
     if (!(await inspector.locator('[aria-label="Selected evidence details"]').innerText()).includes('Status')) throw new Error('Selected Activity evidence has no actual outcome');
     await collectRenderedAcceptance(label, 'activity', 'workspace', { ...options, selector });
     await inspector.getByRole('button', { name: 'Close evidence', exact: true }).click();
@@ -8401,7 +8414,7 @@ try {
   };
   const openSurface = async (entry) => {
     await page.evaluate((hash) => { location.hash = hash; }, entry.hash);
-    await page.locator(`main[data-ui-surface="${entry.surface}"]`).waitFor({ timeout: 10_000 });
+    await page.locator(`main[data-ui-surface="${entry.surface}"]`).waitFor({ timeout: waitBudget(10_000) });
     if (entry.name === 'activity') await page.getByRole('tab', { name: 'Timeline', exact: true }).click();
     if (entry.name === 'screen') {
       await page.getByRole('button', { name: 'Machine screen', exact: true }).click();
@@ -8412,18 +8425,18 @@ try {
     } else if (entry.name === 'files') {
       await page.getByRole('button', { name: 'notes.txt', exact: true }).click();
     }
-    await page.locator(entry.ready).first().waitFor({ state: 'visible', timeout: 10_000 });
+    await page.locator(entry.ready).first().waitFor({ state: 'visible', timeout: waitBudget(10_000) });
     if (entry.name === 'machine') await page.waitForFunction(() => {
       const health = document.querySelector('.self-view .self-health');
       return health?.textContent.includes('pid 42421') && health.querySelector('.chip')?.textContent.trim() === 'ok' && [...document.querySelectorAll('.self-view .self-event .self-what')].some((node) => node.textContent.includes('fixture.state.read state.get'));
-    }, null, { timeout: 10_000 });
+    }, null, { timeout: waitBudget(10_000) });
     if (entry.name === 'screen' || entry.name === 'browser') {
-      await page.waitForFunction((selector) => { const img = document.querySelector(selector); return img instanceof HTMLImageElement && img.complete && img.naturalWidth === 1; }, entry.ready, { timeout: 10_000 });
+      await page.waitForFunction((selector) => { const img = document.querySelector(selector); return img instanceof HTMLImageElement && img.complete && img.naturalWidth === 1; }, entry.ready, { timeout: waitBudget(10_000) });
     }
 
-    if (entry.name === 'terminal') await page.locator('.session-card-goal-text').waitFor({ state: 'visible', timeout: 10_000 });
-    if (entry.name === 'tools') await page.locator('.tool-row').first().waitFor({ timeout: 10_000 });
-    if (entry.name === 'machine') await page.locator('.service-row').first().waitFor({ timeout: 10_000 });
+    if (entry.name === 'terminal') await page.locator('.session-card-goal-text').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
+    if (entry.name === 'tools') await page.locator('.tool-row').first().waitFor({ timeout: waitBudget(10_000) });
+    if (entry.name === 'machine') await page.locator('.service-row').first().waitFor({ timeout: waitBudget(10_000) });
     if (entry.name !== 'terminal' && await page.locator('.terminal-panel').isVisible()) throw new Error(`${entry.name}: hidden terminal became visible`);
   };
   try {
@@ -8437,12 +8450,12 @@ try {
     const chooseAllMachines = async () => {
       await page.locator('.machine-menu > summary').click();
       await page.locator('.machine-pop').getByRole('button', { name: 'All machines', exact: true }).click();
-      await page.locator('.machine-pop').waitFor({ state: 'detached', timeout: 5_000 }).catch(() => {});
+      await page.locator('.machine-pop').waitFor({ state: 'detached', timeout: waitBudget(5_000) }).catch(() => {});
     };
     try {
       await chooseAllMachines();
       await page.evaluate(() => { location.hash = '#device/tools'; });
-      await page.locator('.picker li').first().waitFor({ timeout: 30_000 });
+      await page.locator('.picker li').first().waitFor({ timeout: waitBudget(30_000) });
       const hidden = {};
       for (const selector of ['.device-tabs', '.tool-row', '[aria-label="Input schema"]', '.term-host:not([hidden])']) {
         hidden[selector] = await page.locator(selector).count();
@@ -8453,15 +8466,15 @@ try {
       }
       await page.locator('.picker li').first().getByRole('button', { name: /^Open / }).click();
       await page.evaluate(() => { location.hash = '#device/tools'; });
-      await page.locator('.tool-row').first().waitFor({ timeout: 10_000 });
+      await page.locator('.tool-row').first().waitFor({ timeout: waitBudget(10_000) });
       const formBefore = await page.locator('[aria-label="Input schema"]').count();
       ladder.steps.push({ id: 'L1-catalogue', form: formBefore });
       if (formBefore) ladder.violations.push('L1: the tool form is already open before a tool is chosen');
       await page.locator('.tool-row').first().click();
-      await page.locator('[aria-label="Input schema"]').first().waitFor({ timeout: 10_000 });
+      await page.locator('[aria-label="Input schema"]').first().waitFor({ timeout: waitBudget(10_000) });
       ladder.steps.push({ id: 'L1-form-open', form: await page.locator('[aria-label="Input schema"]').count() });
       await page.keyboard.press('Escape');
-      await page.waitForFunction(() => !document.querySelector('[aria-label="Input schema"]'), null, { timeout: 3_000 })
+      await page.waitForFunction(() => !document.querySelector('[aria-label="Input schema"]'), null, { timeout: waitBudget(3_000) })
         .catch(() => {});
       const formAfter = await page.locator('[aria-label="Input schema"]').count();
       ladder.steps.push({ id: 'L1-form-escape', form: formAfter });
@@ -8490,7 +8503,7 @@ try {
     await page.getByRole('button', { name: /^Open DESKTOP-9VH92BJ/ }).click();
     await page.getByRole('button', { name: 'Terminal', exact: true }).click();
     await page.getByRole('button', { name: 'New session', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.term-host:not([hidden]) .xterm-rows')?.textContent.includes('Fixture terminal / 终端夹具'), null, { timeout: 10_000 });
+    await page.waitForFunction(() => document.querySelector('.term-host:not([hidden]) .xterm-rows')?.textContent.includes('Fixture terminal / 终端夹具'), null, { timeout: waitBudget(10_000) });
     for (const width of [390, 1280, 1440]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
       for (const entry of surfaces) {
@@ -8547,10 +8560,10 @@ try {
         if (entry.name === 'activity') await inspectActivity(`activity-evidence-${width}`);
       }
       await page.getByRole('button', { name: 'Connect a client', exact: true }).click();
-      await page.getByRole('dialog', { name: 'Connect a client' }).waitFor({ timeout: 10_000 });
+      await page.getByRole('dialog', { name: 'Connect a client' }).waitFor({ timeout: waitBudget(10_000) });
       await collectRenderedAcceptance(`connect-${width}`, 'machine', 'overview', { overlay: true });
       await page.keyboard.press('Escape');
-      await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+      await page.getByRole('dialog').waitFor({ state: 'detached', timeout: waitBudget(5_000) });
     }
     // The machine menu's own widths, for the two zero-width guards below.
     const topbarWidths = () => page.evaluate(() => {
@@ -8601,10 +8614,10 @@ try {
         step(`css zoom 200: build ${topbar.version} px wide; machine label ${topbar.label} px (the 720 px rule matched: ${topbar.narrowQuery})`);
       }
       await page.getByRole('button', { name: 'Connect a client', exact: true }).click();
-      await page.getByRole('dialog', { name: 'Connect a client' }).waitFor({ timeout: 10_000 });
+      await page.getByRole('dialog', { name: 'Connect a client' }).waitFor({ timeout: waitBudget(10_000) });
       await collectRenderedAcceptance(`connect-${mode}`, 'machine', 'overview', { overlay: true, forcedColors: mode === 'forced-colors', cssZoom: mode === 'forced-colors' ? 1 : 2 });
       await page.keyboard.press('Escape');
-      await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 5_000 });
+      await page.getByRole('dialog').waitFor({ state: 'detached', timeout: waitBudget(5_000) });
       await page.evaluate(() => { document.documentElement.style.zoom = '1'; });
       await page.emulateMedia({ forcedColors: 'none' });
     }
@@ -8623,7 +8636,7 @@ try {
       if (await page.locator('.account').evaluate((el) => el.open || document.activeElement !== el.querySelector('summary'))) throw new Error('Account Escape lost focus or left the menu open');
       await page.getByRole('button', { name: 'Connect a client', exact: true }).click();
       const sheet = page.getByRole('dialog', { name: 'Connect a client' });
-      await sheet.waitFor({ timeout: 10_000 });
+      await sheet.waitFor({ timeout: waitBudget(10_000) });
       for (const section of ['Endpoint', 'Clients and tokens']) {
         const sectionTab = sheet.getByRole('tablist', { name: 'Connect sections', exact: true }).getByRole('tab', { name: section, exact: true });
         await sectionTab.click();
@@ -8733,7 +8746,7 @@ try {
       // The token actions are Access's, so their confirmation is measured on that destination:
       // the sheet never stacks a modal over itself.
       await page.evaluate(() => { location.hash = '#access'; });
-      await page.locator('main[data-ui-surface="access"]').waitFor({ timeout: 10_000 });
+      await page.locator('main[data-ui-surface="access"]').waitFor({ timeout: waitBudget(10_000) });
       const tokenRow = page.locator('.access-page .token-row').first();
       await tokenRow.waitFor({ state: 'visible' });
       for (const action of ['Rotate', 'Revoke']) {
@@ -8746,7 +8759,7 @@ try {
         await page.waitForFunction(() => {
           const access = document.querySelector('.access-page');
           return !document.querySelector('.modal[role="dialog"]') && access && !access.closest('[inert], [aria-hidden="true"]') && access.contains(document.activeElement);
-        }, null, { timeout: 10_000 });
+        }, null, { timeout: waitBudget(10_000) });
       }
       await openSurface(scene('files'));
       await page.locator('#files-editor').fill(LONG_UNICODE + '\nDraft / 未保存。');
@@ -8782,7 +8795,7 @@ try {
       // The page states the failure and its next step; the device's own words stay evidence in
       // the notice's title (copy-errors-3), so the raw sentence must not be the visible line.
       const memoryRefusal = page.locator('.notice').filter({ hasText: 'The memory list could not be read. Retry, or check that the machine is online.' });
-      await memoryRefusal.waitFor({ state: 'visible', timeout: 10_000 });
+      await memoryRefusal.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
       const memoryCause = await memoryRefusal.getAttribute('title');
       if (memoryCause !== 'The fixture refused this memory read.') {
         throw new Error(`the memory refusal's cause was ${JSON.stringify(memoryCause)}`);
@@ -8808,26 +8821,26 @@ try {
       await draftDialog.getByLabel('Kind', { exact: true }).selectOption('ssh');
       await draftDialog.getByLabel('Host', { exact: true }).fill('retained-draft.example.test');
       await page.evaluate(() => { location.hash = '#home'; });
-      await page.locator('main[data-ui-surface="home"]').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('main[data-ui-surface="home"]').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
       await page.waitForFunction((overflow) => document.querySelectorAll('[role="dialog"]').length === 0 && document.body.style.overflow === overflow &&
         [...document.querySelectorAll('.topbar, nav.rail, main#main')].every((el) => !el.closest('[inert], [aria-hidden="true"]')),
-        beforeDraft.bodyOverflow, { timeout: 10_000 });
+        beforeDraft.bodyOverflow, { timeout: waitBudget(10_000) });
       const homeMenu = page.locator('.account > summary');
       await homeMenu.click();
       if (!await homeMenu.evaluate((el) => el.parentElement.open)) throw new Error('Home is not interactive after hiding a terminal dialog');
       await homeMenu.click();
       await collectRenderedAcceptance('terminal-draft-hidden-home-1280', 'home', 'overview');
       await page.evaluate((hash) => { location.hash = hash; }, beforeDraft.hash);
-      await page.locator('main[data-ui-surface="terminal"]').waitFor({ state: 'visible', timeout: 10_000 });
-      await draftDialog.waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('main[data-ui-surface="terminal"]').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
+      await draftDialog.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
       if (await draftDialog.getByLabel('Host', { exact: true }).inputValue() !== 'retained-draft.example.test') throw new Error('External hash routing lost the terminal connection draft');
       if (!await page.evaluate((node) => node.isConnected && document.querySelector('.term-host:not([hidden]) .xterm') === node, retainedXterm)) throw new Error('External hash routing remounted the terminal');
       await collectRenderedAcceptance('terminal-draft-return-1280', 'terminal', 'workspace', { overlay: true });
       for (const destination of ['machines', 'access']) {
         await page.evaluate((value) => { location.hash = value; }, scene(destination).hash);
-        await page.locator(`main[data-ui-surface="${destination}"]`).waitFor({ state: 'visible', timeout: 10_000 });
-        await page.waitForFunction((overflow) => document.querySelectorAll('[role="dialog"]').length === 0 && document.body.style.overflow === overflow && [...document.querySelectorAll('.topbar, nav.rail, main#main')].every((el) => !el.closest('[inert], [aria-hidden="true"]')), beforeDraft.bodyOverflow, { timeout: 10_000 });
-        await page.locator(scene(destination).ready).first().waitFor({ state: 'visible', timeout: 10_000 });
+        await page.locator(`main[data-ui-surface="${destination}"]`).waitFor({ state: 'visible', timeout: waitBudget(10_000) });
+        await page.waitForFunction((overflow) => document.querySelectorAll('[role="dialog"]').length === 0 && document.body.style.overflow === overflow && [...document.querySelectorAll('.topbar, nav.rail, main#main')].every((el) => !el.closest('[inert], [aria-hidden="true"]')), beforeDraft.bodyOverflow, { timeout: waitBudget(10_000) });
+        await page.locator(scene(destination).ready).first().waitFor({ state: 'visible', timeout: waitBudget(10_000) });
         if (destination === 'machines') {
           const all = page.getByRole('group', { name: 'Machine status', exact: true }).getByRole('button', { name: 'All', exact: true });
           await all.click();
@@ -8837,13 +8850,13 @@ try {
           // closes it without leaving a dialog or a body lock.
           await page.getByRole('button', { name: 'Connect a client', exact: true }).first().click();
           const connectDialog = page.getByRole('dialog', { name: 'Connect a client' });
-          await connectDialog.waitFor({ timeout: 10_000 });
+          await connectDialog.waitFor({ timeout: waitBudget(10_000) });
           await page.keyboard.press('Escape');
           await connectDialog.waitFor({ state: 'detached' });
         }
         await collectRenderedAcceptance(`terminal-draft-hidden-${destination}-1280`, destination, 'overview');
         await page.evaluate((value) => { location.hash = value; }, beforeDraft.hash);
-        await draftDialog.waitFor({ state: 'visible', timeout: 10_000 });
+        await draftDialog.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
         if (await draftDialog.getByLabel('Host', { exact: true }).inputValue() !== 'retained-draft.example.test' || state.created !== beforeDraft.created) throw new Error(`${destination} routing lost a draft or created a terminal`);
         if (!await page.evaluate((node) => node.isConnected && document.querySelector('.term-host:not([hidden]) .xterm') === node, retainedXterm)) throw new Error(`${destination} routing remounted xterm`);
       }
@@ -8956,7 +8969,7 @@ try {
       await page.waitForFunction(() => {
         const nav = document.querySelector('.workspace-sidebar'), trigger = document.querySelector('.workspace-nav-toggle');
         return trigger?.getAttribute('aria-expanded') === 'true' && document.querySelector('.topbar')?.inert === true && nav?.contains(document.activeElement);
-      }, null, { timeout: 10_000 });
+      }, null, { timeout: waitBudget(10_000) });
       await collectRenderedAcceptance(`navigation-${method}-390`, 'home', 'overview', { selector: '.workspace-sidebar:not([hidden])' });
       // The drawer is a touch surface too: its destinations and the close button are measured
       // while it is genuinely open, not while it is translated off-screen.
@@ -8965,16 +8978,16 @@ try {
       else if (method === 'Escape') await page.keyboard.press('Escape');
       else if (method === 'backdrop') await page.locator('.workspace-nav-backdrop').click({ position: { x: 380, y: 300 } });
       else await page.getByRole('navigation', { name: 'Destinations', exact: true }).getByRole('button', { name: 'Overview', exact: true }).click();
-      await page.waitForFunction(() => document.activeElement === document.querySelector('.workspace-nav-toggle') && document.querySelector('.workspace-nav-toggle')?.getAttribute('aria-expanded') === 'false' && document.querySelector('.topbar')?.inert === false, null, { timeout: 10_000 });
+      await page.waitForFunction(() => document.activeElement === document.querySelector('.workspace-nav-toggle') && document.querySelector('.workspace-nav-toggle')?.getAttribute('aria-expanded') === 'false' && document.querySelector('.topbar')?.inert === false, null, { timeout: waitBudget(10_000) });
     }
     a3Fixture.extraFleet = Array.from({ length: 16 }, (_, index) => ({ ...OFFLINE_DEVICE, id: 'a3'.repeat(31) + index.toString(16).padStart(2, '0'), name: `Long menu fixture ${index} / 机器选择器的完整可读名称`, online: false }));
     try {
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.locator('.machine-work-card').first().waitFor({ timeout: 10_000 });
-      await Promise.all(a3Fixture.extraFleet.map((device) => page.locator('.machine-work-card').getByRole('heading', { name: device.name, exact: true }).waitFor({ state: 'visible', timeout: 10_000 })));
+      await page.locator('.machine-work-card').first().waitFor({ timeout: waitBudget(10_000) });
+      await Promise.all(a3Fixture.extraFleet.map((device) => page.locator('.machine-work-card').getByRole('heading', { name: device.name, exact: true }).waitFor({ state: 'visible', timeout: waitBudget(10_000) })));
       await page.locator('.machine-menu > summary').click();
       const popup = page.locator('.machine-pop');
-      await popup.waitFor({ state: 'visible', timeout: 10_000 });
+      await popup.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
       const bounds = await popup.boundingBox();
       if (!bounds || bounds.x < -1 || bounds.y < -1 || bounds.x + bounds.width > 391 || bounds.y + bounds.height > 845) throw new Error('The phone machine picker leaves the viewport');
       const pickerPopulation = await popup.evaluate((node, fixtureNames) => {
@@ -8992,15 +9005,15 @@ try {
     await page.setViewportSize({ width: 1280, height: 960 });
     await page.goto(base + '/#access', { waitUntil: 'domcontentloaded' });
     const access = page.locator('.access-page');
-    await access.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: 10_000 });
+    await access.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: waitBudget(10_000) });
     // The destination owns the registry; its one verb opens the sheet that mints.
     await access.getByRole('button', { name: 'Connect a client', exact: true }).click();
     const quickTokens = page.getByRole('dialog', { name: 'Connect a client', exact: true });
-    await quickTokens.waitFor({ timeout: 10_000 });
+    await quickTokens.waitFor({ timeout: waitBudget(10_000) });
     await quickTokens.getByRole('tab', { name: 'Clients and tokens', exact: true }).click();
     // The mint form renders a beat after the tab switch; read its label association only once
     // its first field exists, so a late mount is a wait and not a short `labels` count.
-    await quickTokens.getByLabel('Name', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+    await quickTokens.getByLabel('Name', { exact: true }).waitFor({ state: 'visible', timeout: waitBudget(10_000) });
     const association = await page.evaluate(() => {
       const ids = new Map();
       for (const node of document.querySelectorAll('[id]')) ids.set(node.id, (ids.get(node.id) ?? 0) + 1);
@@ -9020,7 +9033,7 @@ try {
     await quickTokens.getByLabel('Allow destructive tools', { exact: true }).uncheck();
     await quickTokens.getByRole('button', { name: 'Create token', exact: true }).click();
     const secret = quickTokens.locator('.created-token code.endpoint');
-    await secret.waitFor({ state: 'visible', timeout: 10_000 });
+    await secret.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
     const once = await secret.textContent();
     const mintedMetadata = a3Fixture.tokens.at(-1);
     if (Object.hasOwn(a3Fixture.lastMint ?? {}, 'device_ids') || mintedMetadata?.kind !== 'device' || mintedMetadata?.device_id !== DEVICE.id || Object.hasOwn(mintedMetadata ?? {}, 'device_ids') || !once?.startsWith('srm_a3_ui_fixture_') || a3Fixture.lastMint?.expires_in_s !== 90 * 86400 || a3Fixture.lastMint?.device_id !== DEVICE.id || a3Fixture.lastMint?.allow_destructive !== false || !a3Fixture.lastMint?.tools.length || a3Fixture.lastMint.tools.some((tool) => DESTRUCTIVE_TOOLS.has(tool))) throw new Error('Quick-token mint lost expiry/fixed scope/read-only consent');
@@ -9029,11 +9042,11 @@ try {
     if (createdConfig.includes('<token>') || !createdConfig.includes(once)) throw new Error(`the created configuration is not usable: ${JSON.stringify(createdConfig)}`);
     if (await quickTokens.locator('.created-token').getByRole('button', { name: /^Copy/ }).count() !== 1) throw new Error('the created result does not carry exactly one Copy');
     await quickTokens.getByRole('button', { name: 'Close', exact: true }).click();
-    await quickTokens.waitFor({ state: 'detached', timeout: 5_000 });
+    await quickTokens.waitFor({ state: 'detached', timeout: waitBudget(5_000) });
     if (await page.locator('body').innerText().then((text) => text.includes(once))) throw new Error('Closing Connect did not forget its one-time value');
     // The registry behind the sheet refreshes when the sheet closes, so the mint is a row.
     const mintedRow = access.locator('.token-row').filter({ hasText: 'a3-quick-scope' });
-    await mintedRow.waitFor({ state: 'visible', timeout: 10_000 });
+    await mintedRow.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
     await mintedRow.locator('.token-disclosure').click();
     const recordId = await mintedRow.locator('.token-disclosure').getAttribute('aria-controls');
     const expiry = page.locator(`.access-page [id=${JSON.stringify(recordId)}]`).locator('dt:text-is("Expires") + dd time');
@@ -9137,11 +9150,11 @@ try {
   state.installerAvailable = false;
   await page.evaluate(() => localStorage.removeItem('summrise.selected.device'));
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   await clickWorkspace('Access');
-  await page.getByRole('heading', { name: 'Access', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Access', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   await page.locator('details.access-setup > summary').click();
-  await page.getByText(INSTALLER_SENTENCE).waitFor({ timeout: 10_000 });
+  await page.getByText(INSTALLER_SENTENCE).waitFor({ timeout: waitBudget(10_000) });
   if ((await page.getByRole('link', { name: 'Download Windows installer' }).count()) !== 0) {
     throw new Error('the unavailable installer still drew a download link');
   }
@@ -9149,21 +9162,21 @@ try {
   // Back to the console returns to the destination that was open, so restore Home for the
   // sign-in panel leg below (it waits on Home's h1 after Back).
   await clickWorkspace('Overview');
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
 
   // **THE SIGN-IN PANEL HAS AN ADDRESS.** A cold boot at `#signin` draws the panel even with the
   // gate's session in force — no sign-out gesture first — and Back returns to the console still
   // signed in (audit-39 F6). The signed-in panel is headed by its state, not by a second invitation
   // to sign in (audit-40 F8).
   await page.goto(base + '/#signin', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('heading', { name: 'You are signed in' }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'You are signed in' }).waitFor({ timeout: waitBudget(10_000) });
   if (new URL(page.url()).hash !== '#signin') {
     throw new Error(`#signin was rewritten to ${new URL(page.url()).hash}`);
   }
-  await page.getByText('This tab is already signed in.').waitFor({ timeout: 10_000 });
+  await page.getByText('This tab is already signed in.').waitFor({ timeout: waitBudget(10_000) });
   await page.getByRole('button', { name: 'Back to the console' }).click();
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
-  await page.waitForFunction(() => window.location.hash === '#home', null, { timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
+  await page.waitForFunction(() => window.location.hash === '#home', null, { timeout: waitBudget(10_000) });
   step('the sign-in panel answers at #signin, and Back returns to the console still signed in');
 
   // **C6 RECOVERY-GAP CONTRACT (fixture-driven, one code path).** Every sentence, instant, key and
@@ -9185,7 +9198,7 @@ try {
     // A reload is the real wire read: it re-fetches /fleet with the injected in-memory values.
     await page.evaluate(() => { if (location.hash !== '#device/machine') location.hash = '#device/machine'; });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await c6Ready.waitFor({ state: 'visible', timeout: 10_000 });
+    await c6Ready.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
   };
   const c6SetOutage = (outage) => {
     if (outage === null || outage === undefined) delete DEVICE.last_outage;
@@ -9198,7 +9211,7 @@ try {
     return row;
   };
   const c6AssertLine = async (name, c, width, expectedSource) => {
-    await c6Line.waitFor({ state: 'visible', timeout: 10_000 });
+    await c6Line.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
     const text = (await c6Line.innerText()).trim();
     if (text !== c.web_text) throw new Error(`c6 ${name} @${width}: text "${text}" != "${c.web_text}"`);
     const title = (await c6Line.getAttribute('title')) ?? '';
@@ -9270,7 +9283,7 @@ try {
       await c6GotoMachine();
       // /health lands after the first fleet render; wait for the sentence, not merely for a line.
       await page.locator('.system-page .recovery-line', { hasText: c.web_text })
-        .waitFor({ state: 'visible', timeout: 10_000 });
+        .waitFor({ state: 'visible', timeout: waitBudget(10_000) });
       const text = (await c6Line.innerText()).trim();
       if (text !== c.web_text) throw new Error(`c6 restart: text "${text}" != "${c.web_text}"`);
       if (text.includes('back after')) throw new Error('c6 restart: a duration leaked into the restart sentence');
@@ -9356,11 +9369,11 @@ try {
   state.failFleet = true;
   await page.evaluate(() => localStorage.removeItem('summrise.selected.device'));
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: waitBudget(10_000) });
   const statement = page.getByText('The console could not read the machine list.', {
     exact: true
   });
-  await statement.waitFor({ timeout: 10_000 });
+  await statement.waitFor({ timeout: waitBudget(10_000) });
   if ((await page.getByRole('alert').count()) !== 0) {
     throw new Error('a failed fleet read also drew the shell banner');
   }
@@ -9390,9 +9403,9 @@ try {
     .getByRole('button', { name: 'Add a machine' })
     .click();
   const banner = page.locator('.alert-banner').first();
-  await banner.waitFor({ timeout: 10_000 });
+  await banner.waitFor({ timeout: waitBudget(10_000) });
   await banner.getByText('The console could not create an enrollment code.').waitFor({
-    timeout: 10_000
+    timeout: waitBudget(10_000)
   });
   const topbar = await page.locator('.topbar').boundingBox();
   const stack = await page.locator('.alert-stack').boundingBox();
@@ -9428,7 +9441,7 @@ try {
   // allowed in eleven seconds. Then one activity frame is pushed: the page must draw it, reread no
   // window, and refresh the day exactly once (its debounced companion read).
   await clickWorkspace('Activity');
-  await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor({ timeout: waitBudget(10_000) });
   // The fleet scope is the page's, and a previous leg may have narrowed it to one machine. Measure
   // the unwidened page, and let the scope's own read settle before counting anything.
   const allMachinesForRealtime = page.getByRole('button', { name: 'All machines', exact: true });
@@ -9466,7 +9479,7 @@ try {
     tool: 'files.read',
     caller: 'client'
   });
-  await page.getByText(marker).first().waitFor({ timeout: 10_000 });
+  await page.getByText(marker).first().waitFor({ timeout: waitBudget(10_000) });
   // The day is the one companion read a pushed line owes; it is debounced, not immediate.
   await page.waitForTimeout(1_500);
   if (countOf('/audit') !== auditBefore) {
