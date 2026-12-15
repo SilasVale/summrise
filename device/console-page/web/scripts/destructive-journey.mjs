@@ -547,7 +547,7 @@ async function chooseMachine(name) {
 
 /** Land on the Device page with the journey machine selected, from wherever the last one left off. */
 async function ensureDeviceWorkspace() {
-  await workspace('Machine');
+  await workspace('Device');
   await chooseMachine(MAIN_NAME);
 }
 
@@ -671,8 +671,8 @@ await runScenario({
   precondition: 'Signed in; DESKTOP-JOURNEY online; process list has killable 4242 nginx.exe and protected system pids',
   expected: 'Kill sits behind the row menu and a naming dialog; Cancel sends nothing; a confirmed kill reports the ended pid and the re-read table drops it; a refused kill names the pid and the machine reason'
 }, async ({ act, check }) => {
-  await workspace('Machine');
-  act('open Machine workspace', "rail button 'Machine'");
+  await workspace('Device');
+  act('open Machine workspace', "rail button 'Device'");
   await chooseMachine(MAIN_NAME);
   await deviceTab('Machine');
   act('open the Machine tab', "device tabs button 'Machine'");
@@ -745,8 +745,8 @@ await runScenario({
   precondition: 'Signed in; fleet has DESKTOP-JOURNEY and DESKTOP-SECOND; DESKTOP-JOURNEY selected',
   expected: 'Remove is behind the row menu and a modal that says the channel closes now and the app can be enrolled again; Cancel keeps the row; Remove deletes it, drops the selection and every list agrees without a reload'
 }, async ({ act, check }) => {
-  await workspace('Machine');
-  act('open the Machine workspace', "rail button 'Machine'");
+  await workspace('Device');
+  act('open the Machine workspace', "rail button 'Device'");
   await chooseMachine(MAIN_NAME);
   await switchMachine(SECOND_NAME);
   act('select DESKTOP-SECOND from the machine menu', "details.machine-menu > summary, then '.machine-pop > button'");
@@ -788,8 +788,8 @@ await runScenario({
   check('the row and the notice leave no stale DESKTOP-SECOND in the page, without a reload', 'main text');
 
   // The selection did not survive its machine: Device must ask again.
-  await workspace('Machine');
-  act('return to the Machine workspace after removing its selected machine', "rail button 'Machine'");
+  await workspace('Device');
+  act('return to the Machine workspace after removing its selected machine', "rail button 'Device'");
   const picker = page.getByRole('heading', { name: 'Choose a machine', exact: true, level: 1 });
   await picker.waitFor();
   expect(!(await page.locator('nav.device-tabs').count()), 'the tab strip survived the removed selection');
@@ -818,7 +818,7 @@ await runScenario({
   expected: 'Save is disabled while clean and enabled when dirty; a save reports bytes and re-reads the listing; a refused write keeps the draft and names the reason; Close asks before discarding'
 }, async ({ act, check }) => {
   await ensureDeviceWorkspace();
-  act('open the Machine workspace with DESKTOP-JOURNEY', "rail button 'Machine'");
+  act('open the Machine workspace with DESKTOP-JOURNEY', "rail button 'Device'");
   await deviceTab('Files');
   act('open the Files tab', "device tabs button 'Files'");
   await page.getByRole('heading', { name: 'Files', exact: true, level: 2 }).waitFor();
@@ -893,7 +893,7 @@ await runScenario({
   expected: 'Add inspects the manifest before enabling "Add and run"; the list shows the new plugin; Logs opens its lines; Restart is confirmed by a reloaded state; Remove asks first and empties the list again'
 }, async ({ act, check }) => {
   await ensureDeviceWorkspace();
-  act('open the Machine workspace with DESKTOP-JOURNEY', "rail button 'Machine'");
+  act('open the Machine workspace with DESKTOP-JOURNEY', "rail button 'Device'");
   await deviceTab('Tools');
   act('open the Tools tab', "device tabs button 'Tools'");
   await page.getByRole('heading', { name: 'Plugins', exact: true, level: 3 }).waitFor();
@@ -1052,8 +1052,8 @@ await runScenario({
   precondition: 'Signed in; DESKTOP-JOURNEY selected; Machine tab',
   expected: 'Restart is behind a dialog that names what ends; Cancel sends nothing; confirming reports the restart and disables a second attempt (the launcher allows three consecutive restarts)'
 }, async ({ act, check }) => {
-  await workspace('Machine');
-  act('return to the Machine workspace', "rail button 'Machine'");
+  await workspace('Device');
+  act('return to the Machine workspace', "rail button 'Device'");
   await chooseMachine(MAIN_NAME);
   await deviceTab('Machine');
   act('open the Machine tab', "device tabs button 'Machine'");

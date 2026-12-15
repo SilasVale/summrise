@@ -1148,14 +1148,14 @@ const PAGES = [
   },
   {
     id: 'overview',
-    label: 'Machine',
+    label: 'Device',
     tab: 'Overview',
     heading: 'Overview',
     state: 'the machine at a glance: its status, the Now band, its counts and today'
   },
   {
     id: 'tools',
-    label: 'Machine',
+    label: 'Device',
     tab: 'Tools',
     heading: 'Tools',
     state:
@@ -1163,7 +1163,7 @@ const PAGES = [
   },
   {
     id: 'memory',
-    label: 'Machine',
+    label: 'Device',
     tab: 'Memory',
     heading: 'Memory',
     state: 'the device workspace: what the machine has remembered, searched and read only'
@@ -1182,21 +1182,21 @@ const PAGES = [
   },
   {
     id: 'terminal',
-    label: 'Machine',
+    label: 'Device',
     tab: 'Terminal',
     heading: 'Terminal',
     state: 'the device workspace: terminal, the most direct way to take over'
   },
   {
     id: 'screen',
-    label: 'Machine',
+    label: 'Device',
     tab: 'Screen',
     heading: 'Screen',
     state: 'the device workspace: the screen tab'
   },
   {
     id: 'browser',
-    label: 'Machine',
+    label: 'Device',
     tab: 'Screen',
     view: 'Browser',
     heading: 'Screen',
@@ -1204,14 +1204,14 @@ const PAGES = [
   },
   {
     id: 'files',
-    label: 'Machine',
+    label: 'Device',
     tab: 'Files',
     heading: 'Files',
     state: 'the device workspace: the files tab'
   },
   {
     id: 'runs',
-    label: 'Machine',
+    label: 'Device',
     tab: 'Runs',
     heading: 'Runs',
     state:
@@ -1219,7 +1219,7 @@ const PAGES = [
   },
   {
     id: 'machine',
-    label: 'Machine',
+    label: 'Device',
     tab: 'Machine',
     heading: 'Machine',
     state: 'the device workspace: the machine tab'

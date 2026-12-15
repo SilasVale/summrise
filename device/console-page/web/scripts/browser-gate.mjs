@@ -2090,7 +2090,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       const names = { overview: 'At a glance', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
       if (facts.toolHeadings.length !== 1 || facts.toolHeadings[0].text !== names[surface] || facts.toolHeadings[0].size !== '18px' || facts.toolHeadings[0].line !== '26px' || facts.toolHeadings[0].weight !== '600') throw new Error(`${label}: wrong active tool h2 ${JSON.stringify(facts.toolHeadings)}`);
     }
-    if (JSON.stringify(facts.navigation) !== JSON.stringify(['Overview', 'Machines', 'Activity', 'Access', 'Machine'])) throw new Error(`${label}: A3 global/context navigation differs ${JSON.stringify(facts.navigation)}`);
+    if (JSON.stringify(facts.navigation) !== JSON.stringify(['Overview', 'Machines', 'Activity', 'Access', 'Device'])) throw new Error(`${label}: A3 global/context navigation differs ${JSON.stringify(facts.navigation)}`);
     if (cssZoom === 1) {
       const phone = facts.viewport < 640;
       if (phone ? facts.rail !== null || !facts.navigationToggle : !facts.rail || facts.navigationToggle || facts.main.left < facts.rail.right - 1 || Math.abs(facts.rail.width - (facts.viewport <= 1100 ? 72 : 232)) > 1) throw new Error(`${label}: wrong sidebar/drawer geometry ${JSON.stringify({ rail: facts.rail, main: facts.main, toggle: facts.navigationToggle })}`);
@@ -2907,7 +2907,7 @@ try {
   // to open a page headed `Terminal` with the full tab strip above `Choose a machine`, inviting five
   // surfaces that cannot run until a machine is chosen. The title is the question now; the tabs and
   // Connect wait for the answer.
-  await clickWorkspace('Machine');
+  await clickWorkspace('Device');
   await page
     .getByRole('heading', { name: 'Choose a machine', exact: true, level: 1 })
     .waitFor({ timeout: 10_000 });
