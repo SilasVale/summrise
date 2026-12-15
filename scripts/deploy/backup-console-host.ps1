@@ -1055,7 +1055,8 @@ try {
   Write-Host ("PASS backup kit: $kitFull (mode=$mode)")
   Write-Host ("PASS live console exe sha256 $($v.Sha256) ($($v.Size) bytes) matches expected")
   Write-Host ("PASS manifests: console $($v.ManifestEntries) entries, snapshot $($v.SnapshotFiles) files; state JSON $($v.DataJson); state files present $($stateFilePresent.Count)/7 (absent: $(if ($stateFileAbsent.Count) { $stateFileAbsent -join ', ' } else { 'none' })); audit $($v.AuditBytes) bytes$(if ($v.AuditDetail) { ' (' + $v.AuditDetail + ')' } else { '' })")
-  Write-Host ("PASS audit export: source=$auditSource route=$(if ($auditRouteRec) { $auditRouteRec } else { 'n/a' }) bounds=$(if ($null -ne $auditFromRec) { '[' + $auditFromRec + ', ' + $auditToRec + ')' } else { 'n/a' }); meta=$(if (Test-Path -LiteralPath $auditMetaPath -PathType Leaf) { 'audit\audit-export.meta.json' } else { 'absent' })")
+  $boundsText = if ($null -ne $auditFromRec) { '[' + $auditFromRec + ', ' + $auditToRec + ')' } else { 'n/a' }
+  Write-Host ("PASS audit export: source=$auditSource route=$(if ($auditRouteRec) { $auditRouteRec } else { 'n/a' }) bounds=$boundsText; meta=$(if (Test-Path -LiteralPath $auditMetaPath -PathType Leaf) { 'audit\audit-export.meta.json' } else { 'absent' })")
   Write-Host ("PASS kit ACL: $($aclState.Command); owner-only verified on $($aclState.Checked) path(s)")
   Write-Host ("PASS seed-free kit: excluded by name only: " + $(if ($excludedSeedList.Count) { $excludedSeedList -join ', ' } else { 'none detected' }))
   if ($StateOnly) {
