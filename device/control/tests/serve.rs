@@ -861,19 +861,178 @@ async fn fleet_rename_connections_and_remove_device_with_audit_facts_and_epoch_b
         epoch: 2,
         expires_at_ms: NOW + 60_000,
     };
-    // Removing an unknown device is 404. NOTE: the hub's own registry row is not protected by a
-    // self-removal guard in M3b (the C2 removal path predates the hub row); flagged to Lead.
+    // Removing an unknown device is 404. The hub's own row is refused closed (`hub_node`)
+    // before any side effect, so the epoch stays where the earlier removal left it.
     let answer = send(
         &router,
         Method::DELETE,
         &format!("/fleet/{}", "ff".repeat(32)),
         None,
-        Some(admin_epoch2),
+        Some(admin_epoch2.clone()),
         &[],
     )
     .await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND, "{:?}", answer.body);
     assert_eq!(answer.body["error"], "no_such_device");
+    let audit_rows_before = fixture.rows().await.len();
+    let answer = send(
+        &router,
+        Method::DELETE,
+        &format!("/fleet/{}", fixture.hub_id),
+        None,
+        Some(admin_epoch2),
+        &[],
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{:?}", answer.body);
+    assert_eq!(answer.body["error"], "hub_node");
+    assert_eq!(
+        fixture.role.grant_epoch(),
+        2,
+        "the refused self-removal must not bump the epoch"
+    );
+    assert!(fixture
+        .role
+        .devices
+        .lock()
+        .unwrap()
+        .get_for(&fixture.hub_id, &fixture.workspace_id)
+        .is_some());
+    assert_eq!(
+        fixture.rows().await.len(),
+        audit_rows_before,
+        "the guard writes no audit row"
+    );
+}
+
+#[tokio::test]
+async fn hub_node_cannot_be_removed_and_the_refusal_has_no_side_effects() {
+    let fixture = Fixture::new("serve-hub-guard", None).await;
+    fixture.seed_device(&fixture.device_a, None);
+    fixture.seed_device(&fixture.device_b, None);
+    let router = summrise_control::serve::router(fixture.state.clone());
+    let admin = fixture.admin();
+
+    // The hub's own row is visible in the fleet.
+    let answer = send(
+        &router,
+        Method::GET,
+        "/fleet",
+        None,
+        Some(admin.clone()),
+        &[],
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let rows = answer.body.as_array().expect("fleet array");
+    assert!(
+        rows.iter().any(|row| row["id"] == fixture.hub_id.as_str()),
+        "the hub row must stay visible: {rows:?}"
+    );
+
+    // Tokens exist for the hub row and for another device.
+    let (hub_token, hub_secret) = device_token(&fixture, &fixture.hub_id, &["files.read"], Some(1));
+    let (a_token, a_secret) = device_token(&fixture, &fixture.device_a, &["files.read"], Some(1));
+    assert!(fixture.rows().await.is_empty());
+    assert_eq!(fixture.role.grant_epoch(), 1);
+    assert!(fixture.role.revocation_snapshot().is_none());
+    assert!(fixture.facts.facts().is_empty());
+
+    // DELETE the hub id: closed 403 hub_node with the fixed sentence, before any side effect.
+    let answer = send(
+        &router,
+        Method::DELETE,
+        &format!("/fleet/{}", fixture.hub_id),
+        None,
+        Some(admin.clone()),
+        &[],
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{:?}", answer.body);
+    assert_eq!(answer.body["error"], "hub_node");
+    assert_eq!(
+        answer.body["message"],
+        "the hub node cannot be removed from its own fleet"
+    );
+    // No token revoked, no epoch bump, no revocation appended, no audit row, no fact published;
+    // the hub row is still registered and both tokens still authenticate at epoch 1.
+    assert!(fixture
+        .role
+        .devices
+        .lock()
+        .unwrap()
+        .get_for(&fixture.hub_id, &fixture.workspace_id)
+        .is_some());
+    assert_eq!(fixture.role.grant_epoch(), 1);
+    assert!(fixture.role.revocation_snapshot().is_none());
+    let listed = fixture
+        .role
+        .tokens
+        .lock()
+        .unwrap()
+        .list_for(&fixture.workspace_id);
+    assert!(listed.iter().any(|t| t.id == hub_token.id), "{listed:?}");
+    assert!(listed.iter().any(|t| t.id == a_token.id), "{listed:?}");
+    assert_eq!(listed.len(), 2);
+    assert!(
+        fixture.rows().await.is_empty(),
+        "the guard writes no audit row"
+    );
+    assert!(
+        fixture.facts.facts().is_empty(),
+        "the guard publishes no fact"
+    );
+    assert!(summrise_control::token::authenticate_token(&fixture.state, &hub_secret, NOW).is_ok());
+    assert!(summrise_control::token::authenticate_token(&fixture.state, &a_secret, NOW).is_ok());
+
+    // Another device is still removable: the epoch moves, its token is revoked with a
+    // `token_revoke` row, and the hub row survives.
+    let answer = send(
+        &router,
+        Method::DELETE,
+        &format!("/fleet/{}", fixture.device_a),
+        None,
+        Some(admin),
+        &[],
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{:?}", answer.body);
+    assert_eq!(fixture.role.grant_epoch(), 2);
+    let snapshot = fixture
+        .role
+        .revocation_snapshot()
+        .expect("revocation snapshot");
+    assert!(snapshot.peers.iter().any(|peer| peer == &fixture.device_a));
+    let rows = fixture.rows().await;
+    assert!(rows
+        .iter()
+        .any(|r| r["kind"] == "token_revoke" && r["device_id"] == fixture.device_a.as_str()));
+    assert!(rows.iter().any(|r| r["kind"] == "workspace.epoch"));
+    assert!(fixture
+        .role
+        .devices
+        .lock()
+        .unwrap()
+        .get_for(&fixture.hub_id, &fixture.workspace_id)
+        .is_some());
+    // The hub's token record survived the other device's removal (it is now simply stale at
+    // the new epoch, not revoked); A's token record is gone.
+    assert!(fixture
+        .role
+        .tokens
+        .lock()
+        .unwrap()
+        .list_for(&fixture.workspace_id)
+        .iter()
+        .any(|t| t.id == hub_token.id));
+    assert_eq!(
+        summrise_control::token::authenticate_token(&fixture.state, &hub_secret, NOW),
+        Err(summrise_control::token::TokenAuthRefusal::StaleEpoch)
+    );
+    assert_eq!(
+        summrise_control::token::authenticate_token(&fixture.state, &a_secret, NOW),
+        Err(summrise_control::token::TokenAuthRefusal::Unknown)
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -232,11 +232,20 @@ pub async fn remove_connection(
 /// epoch and revocation control facts published through the sink, and the subkey reloaded
 /// best-effort for the new epoch. A device row assigned to another workspace is the closed
 /// `workspace_device_denied`; an unknown id is `404 no_such_device`.
+///
+/// The hub's own registry row is visible in `/fleet` but cannot be removed from its own fleet:
+/// a removal would append the hub node id to the signed revocation snapshot and revoke the hub
+/// as a peer. The refusal is closed (`403 hub_node`) and lands **before** any token revoke,
+/// epoch bump, revocation append or audit row.
 pub async fn remove_device(
     State(state): State<ControlState>,
     Path(device_id): Path<String>,
     caller: ControlCaller,
 ) -> Result<StatusCode, ApiError> {
+    if device_id == state.hub_node_id() {
+        return Err(ApiError::forbidden("hub_node")
+            .saying("the hub node cannot be removed from its own fleet"));
+    }
     let now = state.now_ms();
     let outcome = state
         .role()
