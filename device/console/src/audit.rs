@@ -260,3 +260,43 @@ impl Audit {
         buffer.resume(None, None).gaps
     }
 }
+
+/// The temporary adapter that lets the moved control stores (workspace writes, handlers still
+/// in the console during C1/C2) write their console rows through the shared control audit seam.
+/// The console audit index stays the writer until C5d; S4b implements the same trait for the hub
+/// audit index.
+impl summrise_control::audit::ControlAudit for Audit {
+    fn append<'a>(
+        &'a self,
+        row: &'a summrise_control::audit::Entry<'_>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let entry = Entry {
+                ts_ms: row.ts_ms,
+                kind: row.kind,
+                device_id: row.device_id,
+                status: row.status,
+                detail: row.detail,
+                tool: row.tool,
+                txn: row.txn,
+                token_id: row.token_id,
+                caller: row.caller.map(|caller| match caller {
+                    summrise_control::audit::Caller::Console => Caller::Console,
+                    summrise_control::audit::Caller::Client => Caller::Client,
+                }),
+                machine_seq: row.machine_seq,
+                trace: row.trace,
+                actor: row.actor,
+            };
+            let _ = Audit::append(self, &entry).await;
+        })
+    }
+
+    fn fleet_changed(&self) {
+        Audit::publish_fleet_changed(self);
+    }
+
+    fn tokens_changed(&self) {
+        Audit::publish_tokens_changed(self);
+    }
+}
