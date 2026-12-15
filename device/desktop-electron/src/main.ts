@@ -82,7 +82,7 @@ import {
 } from "./browser-sessions";
 
 /** EVERY POLICY NUMBER THIS HOST READS, from `device/summrise-shell-policy`; `shellConstants()` is the
- *  one parse. A key the host no longer reads (the agent task, the menu flush, the schtasks timeout,
+ *  one parse. A key the host no longer reads (the agent task, the menu flush, the scheduled-task timeout,
  *  the control probe, the harness-table fetch) is NOT declared here — the crate's table still carries
  *  it, but this interface is the shell's half of the contract, not a copy of the crate's. */
 interface ShellConstants {
