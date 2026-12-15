@@ -51,7 +51,9 @@ pub(crate) use self::epoch::{
     raise_pin_with, seed_pin, EpochRefusal, PinUpdateError, SeededPin,
 };
 #[cfg(test)]
-pub(crate) use self::epoch::{process_floor_for_test, EPOCH_TEST_LOCK};
+pub(crate) use self::epoch::{
+    process_floor_for_test, process_floor_with_env_for_test, EPOCH_TEST_LOCK,
+};
 
 #[cfg(test)]
 mod tests;

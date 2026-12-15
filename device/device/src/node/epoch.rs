@@ -178,12 +178,43 @@ pub(crate) fn process_floor_from(env_value: Option<&str>, persisted: u64) -> u64
     crate::entry::subkey::min_epoch_from(env_value).max(persisted)
 }
 
+/// The test-only gate that keeps a floor override atomic with respect to concurrent readers.
+///
+/// The persisted floor and the deployment flag are process-wide, and a test that sets either
+/// for one window would otherwise race every other test that reads [`process_min_epoch`] at the
+/// same time (entry, route, enrollment and browser tests legitimately read the floor they did
+/// not set). Test builds keep a shared lock around every read; an override holds it exclusively
+/// for its whole life, so a concurrent reader sees either the previous state or the override,
+/// never a half-restored one. The override's own thread skips the shared lock (it already holds
+/// the exclusive one). Production builds compile this gate away.
+#[cfg(test)]
+static FLOOR_READ_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(test)]
+thread_local! {
+    static FLOOR_OVERRIDE_OWNER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn floor_read_gate() -> Option<std::sync::RwLockReadGuard<'static, ()>> {
+    if FLOOR_OVERRIDE_OWNER.with(std::cell::Cell::get) {
+        return None;
+    }
+    Some(
+        FLOOR_READ_GATE
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner()),
+    )
+}
+
 /// The floor every duty reads: the deployment flag and the persisted floor, whichever is higher.
 ///
 /// The deployment flag is read at the call, as before; the persisted floor is this process's
 /// atomic, restored at boot and raised by a production pin write. The entry trust, grant
 /// admission, control facts, enrollment, revocations and the entry door all read this one seam.
 pub(crate) fn process_min_epoch() -> u64 {
+    #[cfg(test)]
+    let _gate = floor_read_gate();
     let env = std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG).ok();
     process_floor_from(env.as_deref(), persisted_floor())
 }
@@ -196,35 +227,78 @@ pub(crate) fn process_min_epoch() -> u64 {
 #[cfg(test)]
 pub(crate) static EPOCH_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// Raises the persisted floor for one test and restores the previous value when dropped.
+/// Raises the persisted floor (and optionally the deployment flag) for one test and restores
+/// both previous values when dropped.
 ///
-/// It holds [`EPOCH_TEST_LOCK`] for its whole life, so tests that set a floor never race each
-/// other or a test that moves the process pin; tests never install a global store and never
-/// depend on execution order.
+/// It holds [`EPOCH_TEST_LOCK`] and the floor read gate for its whole life, so tests that set a
+/// floor never race each other, a test that moves the process pin, or any test that reads
+/// [`process_min_epoch`] concurrently; tests never install a global store and never depend on
+/// execution order.
 #[cfg(test)]
 pub(crate) struct ProcessFloorGuard {
+    /// Dropped before `_lock`: the read gate releases before the pin/floor lock.
+    _write: std::sync::RwLockWriteGuard<'static, ()>,
     _lock: std::sync::MutexGuard<'static, ()>,
     previous: u64,
+    /// `Some` when the override also set the deployment flag; carries what to restore.
+    previous_env: Option<Option<String>>,
 }
 
 #[cfg(test)]
 impl Drop for ProcessFloorGuard {
     fn drop(&mut self) {
         PERSISTED_FLOOR.store(self.previous, Ordering::SeqCst);
+        if let Some(previous) = &self.previous_env {
+            match previous {
+                Some(value) => {
+                    std::env::set_var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG, value)
+                }
+                None => std::env::remove_var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG),
+            }
+        }
+        FLOOR_OVERRIDE_OWNER.with(|owner| owner.set(false));
+    }
+}
+
+#[cfg(test)]
+fn floor_override_for_test(epoch: u64, env: Option<Option<&str>>) -> ProcessFloorGuard {
+    let lock = EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let write = FLOOR_READ_GATE
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let previous = PERSISTED_FLOOR.swap(epoch, Ordering::SeqCst);
+    let previous_env = env.map(|value| {
+        let previous = std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG).ok();
+        match value {
+            Some(value) => {
+                std::env::set_var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG, value)
+            }
+            None => std::env::remove_var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG),
+        }
+        previous
+    });
+    FLOOR_OVERRIDE_OWNER.with(|owner| owner.set(true));
+    ProcessFloorGuard {
+        _write: write,
+        _lock: lock,
+        previous,
+        previous_env,
     }
 }
 
 /// Set the process's persisted floor for one test; drop the guard to restore the previous value.
 #[cfg(test)]
 pub(crate) fn process_floor_for_test(epoch: u64) -> ProcessFloorGuard {
-    let lock = EPOCH_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let previous = PERSISTED_FLOOR.swap(epoch, Ordering::SeqCst);
-    ProcessFloorGuard {
-        _lock: lock,
-        previous,
-    }
+    floor_override_for_test(epoch, None)
+}
+
+/// Set both the persisted floor and the deployment env floor for one test; drop the guard to
+/// restore both previous values.
+#[cfg(test)]
+pub(crate) fn process_floor_with_env_for_test(epoch: u64, env: Option<&str>) -> ProcessFloorGuard {
+    floor_override_for_test(epoch, Some(env))
 }
 
 fn pin_state() -> &'static Mutex<Option<WorkspacePin>> {
