@@ -20,6 +20,89 @@ facts straight (see "Proving it landed").
 
 > **2026-12-12 前瞻注记（L3047）**：下一版 release 记录的 known limits 若沿用 2.0.46 节句式，须写明：`runs_exit` 的 `:863` refusal-marker flake 已在 main 修复（`05442aba`），不再适用 rerun-once 条款；`finalize_check_cli` 的 stdin EPIPE flake 已修复（`4f155a4b`）。以当版 release notes 的 known limits 为准。（2.0.46 节原文为发布时记录，不回写。）
 
+## Release 2.0.50 (2026-12-14) — PUBLISHED (canary / pre-release); console deployed 2026-12-15
+
+The artifact publish succeeded: the canary pointer advanced from 2.0.49 and all **16** assets are
+live at `https://console.saisi.online/installers/releases/v2.0.50/canary/`, live-read again after
+the console deploy (S6 verifier re-run below). Frozen source `70433cacf5f314deb178d9b3cbae383d2da1a9a9`,
+annotated `v2.0.50` tag object `62bb18754ebf26eedefff36efd9a48a6edbe28f0` (peeled = source), public
+pointer `c6be610981c1f51177e01b2741299c21cd6420d2fcfb702bf61e73c257e7e630` / `605` B (previous
+`9d475bf543651b8417b9e59c15797452653bbb8f22739736375ef3663ddb7f27`, the 2.0.49 pointer), channel
+`canary`, pointer `sha256` field `8c0343294a42aa2de4d3993084a6f292ac54b7622dcfda25ac302dcfe391e11f`
+(the device exe). S4 receipts are in `E/evidence-2.0.50/release-final-59br80sg/`.
+
+**Finalize receipt gap (recorded as fact, not repaired).** The finalizer stopped at the
+pointer-public proof — the last step before writing its terminal receipt — and its only terminal
+record is `failure.json` (`STOPPED`, "native proof requires direct 200 without Location";
+`pointer_unchanged: null` because the promote had already happened). There is **no**
+`result.json` and none was reconstructed or forged: that file is the finalizer's own terminal
+declaration, the CAS `expected_previous` no longer matches the live pointer so a re-promote is
+refused, and the runbook forbids hand-editing the pointer. Root cause, established by the
+postmortem: the mirror adapter's `_promote_locked` wrote the pointer through `tempfile.mkstemp`
+(0600) + `os.replace` with no `chmod`, so nginx (`www-data`) read 403 and the proof reported a
+transport failure. The pointer file was chmodded 0644 afterwards and the adapter fixed and
+re-pinned at `dc53ba88` (on `main` after the tag; not in the tagged source). Independent
+verifier evidence for the live pointer (200, 0 redirects, 605 B, sha256 above, byte-identical to
+`/var/lib/summrise/channels/release-canary.json`) plus the post-deploy console proofs are in
+`E/evidence-2.0.50/release-final-59br80sg-posthoc/` (`README.md` states the provenance honestly:
+reconstructed/verifier-written, not finalizer output). Publish verdict split, plainly: **release
+live, S4 receipt unclosed.**
+
+**Console deployment (2026-12-15, DESKTOP-9VH92BJ).** Staged from a clean isolated worktree at
+`dc53ba88` (main had advanced past it mid-lane; the staged tree is the 2.0.50 source plus the
+adapter re-pin, not current main): console exe 15,832,064 B, sha256
+`bf55e3a46b720dd9623aa854e5acf8e658a560d6e5b4af2a7575d69638775303`, page lockstep against the
+embedded bytes verified at staging, Setup digest taken from the channel `SHA256SUMS`. The deploy
+cmd swapped the binary (`.bak-2.0.49` kept beside the live exe; host re-hash matches), and its
+page step **failed and self-rolled-back the page directory**: 2.0.50 serves a configured page
+directory only behind a signed `page-subkey.json` + `page-manifest.json` chain (C2/B5, absent in
+2.0.49), the staged page zip carries only `index.html` + `icon.png`, and no signing producer
+exists at this baseline — every page request answered 500 (`os error 2`). Per `docs/console-deploy.md`
+("Disable the override") the `SUMMRISE_CONSOLE_PAGE_DIR` line was removed from `run-console.cmd`
+(backup `run-console.cmd.bak-rel2050-20261215` on the host) and the task restarted; the console now
+serves the embedded page, byte-identical to the staged page by the lockstep manifest. The deploy
+cmd was not re-run and the binary was not rolled back. `stage-installer-2.0.50.cmd` copied the
+verified Setup (host copy sha256 `9d07f6f2…`) and exited 4 on its direct-origin endpoint check
+only (`http://100.74.250.98:7736/installer` answers `unauthorized` without the trusted proxy);
+the public endpoint below is the verified one. Old setups remain in `<data>\installer\` as the
+newest-mtime fallback.
+
+Verification (2026-12-15T02:00Z, Linux side): direct `GET /health` → `version":"2.0.50"`;
+public `GET /` → 200, `<meta name="console-version" content="2.0.50" />`; public
+`GET /installer` → `SummriseSetup-2.0.50-canary.exe`, version `2.0.50`. S6 verifier re-run in its
+original form (`verify-release.py` + `verify-manifest-2.0.50.json` + `--pointer-previous`):
+**41 PASS / 0 FAIL** (exit 0). The two console FAILs of the pre-deploy run (health version and page
+meta, both 2.0.49) pass; the other 39 checks are unchanged. Two intermediate re-runs failed only
+writing temp downloads (curl 23, full `/tmp` tmpfs) and are not asset failures.
+
+| item | value |
+|---|---|
+| source / tag | `70433cacf5f314deb178d9b3cbae383d2da1a9a9`; annotated `v2.0.50` tag object `62bb18754ebf26eedefff36efd9a48a6edbe28f0` (peeled = source) |
+| public pointer | `c6be610981c1f51177e01b2741299c21cd6420d2fcfb702bf61e73c257e7e630`, `605`, channel `canary`; `pointer_previous` = 2.0.49 raw sha `9d475bf543651b8417b9e59c15797452653bbb8f22739736375ef3663ddb7f27` |
+| finalize receipt | **gap**: stopped at pointer-public proof, `failure.json` `STOPPED` in `E/evidence-2.0.50/release-final-59br80sg/`; no `result.json` exists or was forged; independent proof in `E/evidence-2.0.50/release-final-59br80sg-posthoc/` |
+| console deployment | `2.0.50` on `DESKTOP-9VH92BJ` 2026-12-15 (exe `bf55e3a4…`, `.bak-2.0.49` retained); page-directory swap failed on the missing signed chain and was auto-rolled-back by its own script, override then disabled per `docs/console-deploy.md` and the embedded (lockstep-identical) page served; installer staged `9d07f6f2…`, old setups kept |
+| verdict | `41 PASS / 0 FAIL` / `PASS` (S6 verifier re-run 2026-12-15T02:00Z); `/health`, page meta and `/installer` all read `2.0.50` |
+| known limits | page-directory serving is broken at this baseline for any version until a signing producer for `page-subkey.json`/`page-manifest.json` exists — the host runs on the embedded page (re-enable the override only with a signed directory); adapter pointer-permission fix (`dc53ba88`) is post-tag on main, not in the `v2.0.50` source; S4 terminal receipt unclosed (see above); device services are a separate lane and were not touched by this console deploy |
+
+| asset (16) | bytes | sha256 |
+|---|---:|---|
+| `READY` | `65` | `56e01c088abf733e9755be253ff31a39f08f83a0c78836b000a322db54904571` |
+| `SHA256SUMS` | `1405` | `ecd2b5fcd1c21c862585ee27f73c6e312c8fbba70cc0530889c859fefb0f0a5b` |
+| `SummriseSetup-2.0.50-canary.exe` | `109185187` | `9d07f6f218d9ac91c685923557d1ea7294dbb2dd0b5c9cdf16cd4e60a5589cbd` |
+| `SummriseSetup-2.0.50-canary.sidecar.json` | `276` | `2898d4920cdc54d59ea1de645f48898ce660438bee419092653f215ea668d757` |
+| `inventory.json` | `3134` | `029c8040f6bc6f6c850e5a99c814156e7c3cac7ff1159d425af61da81f74ecbe` |
+| `inventory.sidecar.json` | `276` | `8725231bc54810f246ef07a41e3f57874b1f60dc031b9acf813e2336de619b2f` |
+| `release-2.0.50-canary.json` | `605` | `c6be610981c1f51177e01b2741299c21cd6420d2fcfb702bf61e73c257e7e630` |
+| `release-2.0.50-canary.sidecar.json` | `276` | `ba39cac47016103f3fe67e1081a7954a2ee2bf8999116851e5f87f65d0bb1d0a` |
+| `summrise-console-2.0.50-canary.exe` | `16553472` | `1a9d82076408781e7efbfa442c72926e2f9b8b0e05835f9758f8a8d7b28da740` |
+| `summrise-console-2.0.50-canary.sidecar.json` | `276` | `97ce9329cbf8bc7bd53e8488f5d384e7c187385f0059f6536fd926e5471bafbb` |
+| `summrise-device-2.0.50-canary.exe` | `33359360` | `8c0343294a42aa2de4d3993084a6f292ac54b7622dcfda25ac302dcfe391e11f` |
+| `summrise-device-2.0.50-canary.sidecar.json` | `276` | `1bc4c215c428921dc5a9dc635baba6ee6db2d2cfcc389f6006c01d6ba140d57e` |
+| `summrise-launch-2.0.50-canary.exe` | `1171968` | `5fe9476a709b808d6498b466cb5b778322c1897233cc16fdcfbc7e74fa2fcecc` |
+| `summrise-launch-2.0.50-canary.sidecar.json` | `276` | `8bbfbe946d19c2980ed1aaa270da8d28ea67daac10cb2ea4e51b78df9f230b54` |
+| `summrise-shell-2.0.50-canary.exe` | `1790976` | `4d83393efb035f122492a627b672445d119fc7a8f2e69863c4fae6392dc03df7` |
+| `summrise-shell-2.0.50-canary.sidecar.json` | `276` | `6c7880a441011f0bb86b8d201cddab5bb9843cb68ec1866e4bf2f51c6a840311` |
+
 ## Release 2.0.49 (2026-12-08) — PUBLISHED (canary / pre-release)
 
 The canary (pre-release) that carries the round-48 architecture wave (the console/device namespace, P2 node
