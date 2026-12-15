@@ -21,7 +21,6 @@ import {
   apiAuditExportError,
   apiAuditExportFilename,
   apiCallDecision,
-  apiEncodeComponent,
   apiQuery
 } from "./logic";
 import { fetchWithTimeout, requestKind, type RequestKind } from "./net/timeouts";
@@ -164,23 +163,10 @@ export type SavedConnection = {
 };
 
 /**
- * One tool as the device's live `tools/list` advertises it, plus the console's two computed fields.
- * `source` is `"builtin"` or `"plugin:<namespace>"`; `capability` is the built-in group or the
- * plugin's namespace. This is the page's source of truth: the static registry is a fallback only.
- */
-export type LiveTool = {
-  name: string;
-  description: string;
-  inputSchema: unknown;
-  source: string;
-  capability: string;
-  destructive: boolean;
-};
-
-/**
  * One tool as the console's static registry serves it at `/tools`: the built-ins a fleet token can
- * grant, with the registry's own destructive flag. No live device is read for this list, so it is
- * the one catalogue the fleet form (no selected machine) can count truthfully.
+ * grant, with the registry's own destructive flag and description. It is the page's one catalogue
+ * (D1/O21): no live device is read for this list, so the machine forms and the fleet form count
+ * from the same served registry.
  */
 export type ToolInfo = {
   name: string;
@@ -902,11 +888,6 @@ export const api = {
   // `/fleet`, not `/devices`: the device namespace is behind Cloudflare Access's bypass (a
   // device has no email login), and a bypassed request carries no identity for the page to use.
   devices: () => call<Device[]>("/fleet"),
-  // The device's live catalogue. An empty list is a valid answer (an older build advertises no
-  // plugin tools but still has built-ins); 503 means the device is offline, and the body carries the
-  // recovery sentence beside its code.
-  liveTools: (id: string) =>
-    call<{ tools: LiveTool[] }>(`/fleet/${apiEncodeComponent(id)}/tools`),
   // `device` narrows the read on the server, during the scan: the newest `limit` lines for that
   // machine, not the fleet's newest `limit` filtered afterwards. Omitting it keeps the fleet window.
   audit: (limit = 20, device?: string) =>
@@ -1057,8 +1038,8 @@ export const api = {
   // `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). `assertion: 1` = the console mints
   // principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so the page may start its holder key.
   health: () => call<ConsoleHealth>("/health"),
-  // The static registry, with each tool's destructive flag. The console reads it for the grant
-  // form: the fleet scope has no selected machine, so this is the only catalogue it can count.
+  // The static registry, with each tool's destructive flag and description. It is the page's one
+  // catalogue: the Tools tab, the Connect sheet and the token scope count from this read.
   tools: () => call<ToolInfo[]>("/tools"),
   rename: (id: string, name: string | null) =>
     call<{ id: string; name: string | null }>(`/fleet/${id}/name`, {

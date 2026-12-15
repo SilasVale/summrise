@@ -306,18 +306,6 @@ export function createFixture() {
     if (method === 'GET' && pathname === '/api/panel/bootstrap') return json({ error: 'not_found' }, 404);
     if (method === 'GET' && pathname === '/fleet') return json([DEVICE]);
     if (method === 'GET' && pathname === '/installer') return json({ available: false });
-    if (method === 'GET' && /^\/fleet\/[^/]+\/tools$/.test(pathname)) {
-      return json({
-        tools: TOOL_NAMES.map((name) => ({
-          name,
-          description: `${name} on the simulated machine`,
-          inputSchema: { type: 'object', properties: {} },
-          source: 'builtin',
-          capability: name.split('.')[0],
-          destructive: DESTRUCTIVE_TOOLS.has(name)
-        }))
-      });
-    }
     if (method === 'GET' && /^\/fleet\/[^/]+\/connections$/.test(pathname)) return json([]);
     if (method === 'GET' && pathname === '/workspace') return json(workspaceFixture());
     if (method === 'GET' && pathname === '/tokens') return json([...state.tokens, ...state.createdTokens]);
@@ -382,8 +370,16 @@ export function createFixture() {
       });
     }
     if (method === 'GET' && pathname === '/denials') return json([]);
+    // The console's static registry: the page's one catalogue (D1/O21), descriptions and flags
+    // included. `/fleet/:id/tools` is retired; an unexpected request lands in state.unhandled.
     if (method === 'GET' && pathname === '/tools') {
-      return json(TOOL_NAMES.map((name) => ({ name, destructive: DESTRUCTIVE_TOOLS.has(name) })));
+      return json(
+        TOOL_NAMES.map((name) => ({
+          name,
+          description: `${name} on the simulated machine`,
+          destructive: DESTRUCTIVE_TOOLS.has(name)
+        }))
+      );
     }
     if (method === 'POST' && pathname === '/enroll') {
       state.enrolls += 1;

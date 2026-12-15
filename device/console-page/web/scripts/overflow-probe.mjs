@@ -150,9 +150,6 @@ const TOOL_NAMES = [
   'plugins.logs'
 ];
 
-// What a plugin exposes once it is running: two friendly tools, and the screenshot of a hub with
-// something a built-in cannot do.
-const PLUGIN_TOOL_NAMES = ['hello.greet', 'hello.echo'];
 const DESTRUCTIVE_TOOLS = new Set([
   'files.write',
   'terminal.create',
@@ -166,43 +163,6 @@ const DESTRUCTIVE_TOOLS = new Set([
   'plugins.remove',
   'plugins.restart'
 ]);
-
-/// The live catalogue for one device. `legacy` is an older build: its list has no `plugins.*`, which
-/// is exactly how the page detects the "newer Summrise" state.
-function liveToolsFor(deviceId) {
-  const names =
-    deviceId === DEVICE.legacy
-      ? TOOL_NAMES.filter((name) => !name.startsWith('plugins.'))
-      : TOOL_NAMES;
-  const tools = names.map((name) => ({
-    name,
-    description: `${name} on this machine`,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    source: 'builtin',
-    capability: name.split('.')[0],
-    destructive: DESTRUCTIVE_TOOLS.has(name)
-  }));
-  if (deviceId === DEVICE.workshop) {
-    for (const name of PLUGIN_TOOL_NAMES) {
-      tools.push({
-        name,
-        description: `${name} from the Hello plugin`,
-        inputSchema: {
-          type: 'object',
-          properties:
-            name === 'hello.greet'
-              ? { name: { type: 'string', description: 'Who to greet' } }
-              : { text: { type: 'string', description: 'Text to echo' } },
-          required: name === 'hello.echo' ? ['text'] : []
-        },
-        source: 'plugin:hello',
-        capability: 'hello',
-        destructive: false
-      });
-    }
-  }
-  return tools;
-}
 
 const PLUGINS = [
   {
@@ -750,7 +710,14 @@ function replyFor(request, url) {
     return { status: 200, sse: `event: snapshot\ndata: ${JSON.stringify({ lines })}\n\n` };
   }
   if (method === 'GET' && pathname === '/denials') return json(DENIALS);
-  if (method === 'GET' && pathname === '/tools') return json(TOOL_NAMES.map((name) => ({ name })));
+  if (method === 'GET' && pathname === '/tools')
+    return json(
+      TOOL_NAMES.map((name) => ({
+        name,
+        description: `${name} on this machine`,
+        destructive: DESTRUCTIVE_TOOLS.has(name)
+      }))
+    );
   if (method === 'GET' && pathname === '/mesh') return json(MESH);
   if (method === 'POST' && pathname === '/auth') {
     return json({ token: 'srm_screenshot_stub', expires_at_ms: NOW + HOUR });
@@ -806,6 +773,14 @@ function replyFor(request, url) {
     }
     if (name === 'plugins.list') {
       const deviceId = body?.device_id;
+      if (deviceId === DEVICE.legacy) {
+        // An older build refuses the plugin tools by name; that refusal is how the plugin section
+        // shows "This machine needs a newer Summrise to host plugins." now that the catalogue is the
+        // console's static registry.
+        return json({
+          result: { isError: true, content: [{ type: 'text', text: 'unknown tool: plugins.list' }] }
+        });
+      }
       const plugins = deviceId === DEVICE.workshop ? PLUGINS : [];
       return json({ result: { content: [{ type: 'text', text: JSON.stringify(plugins) }] } });
     }
@@ -977,15 +952,6 @@ function replyFor(request, url) {
   }
 
   if (method === 'GET' && pathname === '/fleet') return json(DEVICES);
-
-  const liveTools = /^\/fleet\/([^/]+)\/tools$/.exec(pathname);
-  if (liveTools && method === 'GET') {
-    const id = decodeURIComponent(liveTools[1]);
-    if (id === DEVICE.stale) {
-      return json({ error: 'tools_unavailable', message: "the console could not read this machine's tools" }, 500);
-    }
-    return json({ tools: liveToolsFor(id) });
-  }
 
   const fleet = /^\/fleet\/([^/]+)(?:\/(name|connections|mesh))?$/.exec(pathname);
   if (fleet) {

@@ -9,7 +9,6 @@ import {
 import { isChannelBoundary, isClientCall } from "./activitySummary";
 import { auditFailed, inDay } from "./auditFilter";
 import { dayCut, dayIndex, dayLabel, todayWindow } from "./auditTime";
-import { useLiveTools } from "./useLiveTools";
 import { spanText } from "./age";
 import { Clock, clock } from "./Clock";
 import { ageAt, clockTime, shortId } from "./format";
@@ -203,79 +202,6 @@ function fact(evidence: Record<string, unknown>, key: string, label: string): re
 }
 
 /**
- * The captured frame itself: the one piece of evidence an event cannot carry.
- *
- * The image is fetched lazily from the console's memory, behind the session the page already holds.
- * A load failure is a sentence, not a broken-image icon: the id may have been evicted, or the
- * console may have restarted since the row arrived.
- */
-function CapturedFrame(props: { src: string; capturedAt: number }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <p className="hint evidence-shot-missing">
-        The captured frame could not be loaded; the console forgets old images when it restarts.
-      </p>
-    );
-  }
-  return (
-    <figure className="evidence-shot">
-      <img
-        src={props.src}
-        alt="The screen at the moment of the capture"
-        loading="lazy"
-        onError={() => setFailed(true)}
-      />
-      <figcaption>
-        <span>Captured at {clock(props.capturedAt)}</span>
-        <span className="evidence-shot-note">
-          Kept in the console's memory; a restart forgets it.
-        </span>
-      </figcaption>
-    </figure>
-  );
-}
-
-/** The evidence panel for one row. */
-/**
- * **WHAT THE MACHINE EXPECTED, BESIDE WHAT IT REFUSED (the hundred-and-eighty-seventh list).** A row that fails with
- * `the arguments do not match the tool's input schema` names no argument, and the reader cannot fix an integration from that
- * sentence. The console already holds the answer: the machine's own catalogue carries each tool's `inputSchema`, so the evidence
- * panel names the fields — required first — from the catalogue the Tools tab draws.
- *
- * **READ THROUGH THE SHARED CACHE**: `useLiveTools` caches per device for 30 s, so opening three refused rows on one machine costs
- * one read, and the panel says nothing at all when the catalogue has no such tool (an older build, or a name the device dropped).
- */
-function ExpectedArguments(props: { deviceId: string; tool: string }) {
-  const live = useLiveTools(props.deviceId);
-  const tool = live.tools.find((entry) => entry.name === props.tool);
-  const schema = tool?.inputSchema;
-  if (schema === null || typeof schema !== "object") return null;
-  const raw = schema as Record<string, unknown>;
-  const required = Array.isArray(raw.required) ? raw.required.filter((name): name is string => typeof name === "string") : [];
-  const props2 = (raw.properties !== null && typeof raw.properties === "object" ? raw.properties : {}) as Record<string, unknown>;
-  const optional = Object.keys(props2).filter((name) => !required.includes(name));
-  if (required.length === 0 && optional.length === 0) return null;
-  return (
-    <div className="evidence-expected">
-      <dt>This machine expects</dt>
-      <dd>
-        {required.map((name) => (
-          <span key={name} className="chip chip-required">
-            {name} · required
-          </span>
-        ))}
-        {optional.map((name) => (
-          <span key={name} className="chip">
-            {name}
-          </span>
-        ))}
-      </dd>
-    </div>
-  );
-}
-
-/**
  * **THE MACHINE'S OWN COPY, READ BACK (round 9).** A proxied call's audit line names the machine
  * journal sequence of its outcome half. Opening the record asks `journal.read` for exactly that row:
  * one small request, only for a record someone opened, and its answer states the machine's own facts
@@ -291,6 +217,7 @@ function MachineRowBack(props: { deviceId: string; seq: number; trace: string | 
   );
 }
 
+/** The evidence panel for one row. */
 function Evidence(props: {
   line: AuditLine;
   /** What the machine said about this one call: the join's own word, when there is one. */
@@ -310,9 +237,6 @@ function Evidence(props: {
   const command = evidence ? commandLine(evidence) : null;
   const input = evidence ? text(evidence, "input") : null;
   const output = evidence ? text(evidence, "output") : null;
-  const shot = evidence ? text(evidence, "shot") : null;
-  const capturedAt =
-    evidence && typeof evidence.captured_at_ms === "number" ? evidence.captured_at_ms : line.ts_ms;
   const facts = evidence
     ? Object.entries(DETAIL_LABELS)
         .map(([key, label]) => fact(evidence, key, label))
@@ -322,7 +246,7 @@ function Evidence(props: {
   const live = line.live === true;
   const detail = line.detail && line.detail !== "" ? line.detail : null;
   const canWatch = line.device_id && line.tool?.startsWith("terminal.");
-  const empty = !command && !input && !output && !shot && facts.length === 0;
+  const empty = !command && !input && !output && facts.length === 0;
 
   return (
     <div className="evidence">
@@ -347,13 +271,9 @@ function Evidence(props: {
               </dd>
             </div>
           )}
-          {failed && detail !== null && /input schema/i.test(detail) && line.tool && line.device_id && (
-            <ExpectedArguments deviceId={line.device_id} tool={line.tool} />
-          )}
         </dl>
       </section>
       <div className="evidence-main">
-        {shot && <CapturedFrame src={shot} capturedAt={capturedAt} />}
         {command && (
           <section className="evidence-block">
             <p className="evidence-label">Command</p>

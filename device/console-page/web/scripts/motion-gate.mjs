@@ -122,8 +122,9 @@ const server = createServer(async (req, res) => {
     else if (route === "/installer") payload = { available: false };
     else if (route === "/tokens") payload = [TOKEN];
     else if (route === "/denials" || /^\/fleet\/[^/]+\/connections$/.test(route)) payload = [];
-    else if (route === "/tools") payload = TOOLS.map((name) => ({ name, destructive: name === "terminal.create" }));
-    else if (/^\/fleet\/[^/]+\/tools$/.test(route)) payload = { tools: TOOLS.map((name) => ({ name, description: LONG, inputSchema: { type: "object", properties: {} }, source: "builtin", capability: name.split(".")[0] })) };
+    // The console's static registry: the page's one catalogue (D1/O21). `/fleet/:id/tools` is
+    // retired, so an unexpected call falls through to the unimplemented-request error below.
+    else if (route === "/tools") payload = TOOLS.map((name) => ({ name, description: `${name} on the motion fixture`, destructive: name === "terminal.create" }));
     else if (route === "/audit") payload = [AUDIT];
     else if (route === "/audit/day") payload = { client_calls: 1, failed: 0, console: 0, console_failed: 0, poll: 0, poll_failed: 0, unattributed: 0, day_start_ms: new Date(NOW).setHours(0, 0, 0, 0) };
     else if (route === "/audit/source") payload = { file: "audit.jsonl", bytes: 128, oldest_ts_ms: AUDIT.ts_ms, newest_ts_ms: AUDIT.ts_ms, max_bytes: 8388608, rotations: 0 };

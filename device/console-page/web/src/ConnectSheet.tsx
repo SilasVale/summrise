@@ -9,7 +9,6 @@ import { Sheet } from "./Sheet";
 import { SegmentedTabs } from "./SegmentedTabs";
 import { toolsReadState } from "./toolsRead";
 import { useFieldError } from "./useFieldError";
-import { useLiveTools } from "./useLiveTools";
 import { useToolCatalogue } from "./useToolCatalogue";
 import { type TokenScope } from "./tokenScopes";
 import { ErrorLine } from "./ui/ErrorLine";
@@ -301,63 +300,24 @@ function CreateTokenSection({
   // D8: a refusal for the mint form is the Name field's error; the field carries the ARIA tie.
   const nameError = useFieldError(createError);
   const [created, setCreated] = useState<Created | null>(null);
-  const live = useLiveTools(device?.id ?? null);
-  const registry = useToolCatalogue();
+  const catalogue = useToolCatalogue();
+  const tools = catalogue.tools;
 
-  // The catalogue the form counts: the selected machine's live list when it is in hand, otherwise
-  // the registry `/tools` serves. The fleet form has no selected machine, so the registry is its
-  // only catalogue — and its entries carry the same destructive flags the live list does.
-  const catalogue = useMemo(
-    () =>
-      live.tools.length > 0
-        ? live.tools
-        : registry.map((tool) => ({
-            name: tool.name,
-            description: "",
-            inputSchema: {},
-            source: "builtin",
-            capability: tool.name.split(".")[0],
-            destructive: tool.destructive === true
-          })),
-    [live.tools, registry]
-  );
   // The embedded fallback has names but no flags. Printing `0 can change the machine` over it was
-  // a claim the page had not read: the count is stated only when every flag came from the live list
-  // or the registry, and otherwise the sentence says where the count is read.
+  // a claim the page had not read: the count is stated only when every flag came from the served
+  // registry, and otherwise the sentence says where the count is read.
   const destructiveKnown =
-    live.tools.length > 0 ||
-    (registry.length > 0 && registry.every((tool) => tool.destructive !== null));
-  // WHICH CATALOGUE THE COUNT IS. The machine's live list is the count when one is in hand — after
-  // a failed read that is the last tool list the console read — and the console registry is the
-  // count otherwise. An offline machine or one whose list could not be read must not have the
-  // registry's count written as the machine's: the label names the catalogue, and the sentence
-  // above the presets says why it is the fallback. The fleet form has no machine to attribute and
-  // keeps its one-list-for-every-machine suffix.
-  const usingLiveList = live.tools.length > 0;
-  const machineOffline = offline || live.offline;
-  const listUnreadable = live.error !== null;
-  // THE READ'S THREE STATES, ON THE FORM'S OWN COUNT. A machine-selected form must not wear the
-  // registry's count as the machine's while the machine's list is still on the wire; the label says
-  // which catalogue it is and why, and one notice with one Retry is the failed state (audit-42 F5).
-  const read =
-    device === null ? "ready" : toolsReadState({ tools: live.tools, loading: live.loading, error: live.error });
-  const readingLive = device !== null && !usingLiveList && read === "reading";
-  const countFromRegistry =
-    device !== null && !usingLiveList && (machineOffline || listUnreadable || readingLive);
-  const countFromLastLive = device !== null && usingLiveList && (machineOffline || listUnreadable);
-  const liveFailed = device !== null && (machineOffline || listUnreadable);
-  const registryReason = machineOffline
-    ? "the machine is offline"
-    : readingLive
-      ? "reading the machine's live list"
-      : "the machine's live list could not be read";
-  const lastLiveReason = machineOffline
-    ? "the machine is offline"
-    : "it could not be refreshed";
-  const catalogueLabel = countFromRegistry
-    ? ` (console registry; ${registryReason})`
-    : countFromLastLive
-      ? ` (last tool list the console read; ${lastLiveReason})`
+    tools.length > 0 && tools.every((tool) => tool.destructive !== null);
+  // THE READ'S THREE STATES, ON THE FORM'S OWN COUNT. The catalogue is the console's static
+  // registry (D1/O21); an offline machine no longer changes it. While the registry read is on the
+  // wire the form says so rather than printing a zero, and a fallback/unread catalogue names the
+  // console registry and says where the destructive count is read.
+  const read = toolsReadState(catalogue);
+  const catalogueLabel =
+    read !== "reading" && !destructiveKnown
+      ? catalogue.source === "fallback"
+        ? " (console registry; the registry could not be read)"
+        : " (console registry)"
       : "";
   // The token still covers an offline machine, and the one-machine form now says the state the
   // fleet form says for the same machine, with the fleet row's own last-seen evidence.
@@ -367,20 +327,18 @@ function CreateTokenSection({
   const coverName =
     device === null
       ? ""
-      : machineOffline && coverDevice
+      : offline && coverDevice
         ? offlineMachine(coverDevice)
         : device.name || shortId(device.id);
-  // A fleet token applies one tool list to every machine, and v1 refuses a plugin tool there:
-  // only the device that advertises it can vouch for it. A device token still offers the whole
-  // live catalogue.
-  const scopedCatalogue = useMemo(
-    () => (scope === "fleet" ? catalogue.filter((tool) => tool.source === "builtin") : catalogue),
-    [catalogue, scope]
-  );
+  // The static catalogue carries built-in tools only, and the fleet scope covers the same registry
+  // list on every machine; the two scopes therefore share the one catalogue.
+  const scopedCatalogue = tools;
   const groups = useMemo(() => groupByCapability(scopedCatalogue), [scopedCatalogue]);
   const allNames = useMemo(() => scopedCatalogue.map((tool) => tool.name), [scopedCatalogue]);
   const readonlyNames = useMemo(
-    () => scopedCatalogue.filter((tool) => !tool.destructive).map((tool) => tool.name),
+    // Only a flag the registry actually reported as false is read-only; `null` (unread) is not a
+    // claim that the tool is safe.
+    () => scopedCatalogue.filter((tool) => tool.destructive === false).map((tool) => tool.name),
     [scopedCatalogue]
   );
 
@@ -391,7 +349,7 @@ function CreateTokenSection({
       : preset === "readonly"
         ? readonlyNames
         : Array.from(effectiveChosen).filter((tool) => allNames.includes(tool));
-  const destructiveCount = catalogue.filter(
+  const destructiveCount = tools.filter(
     (tool) => tool.destructive && selectedTools.includes(tool.name)
   ).length;
 
@@ -528,6 +486,9 @@ function CreateTokenSection({
                 key={entry}
                 type="button"
                 aria-pressed={preset === entry}
+                // "Non-destructive" claims a tool's flag is false; with unread flags (the embedded
+                // fallback, or a registry answer without booleans) the form cannot make that claim.
+                disabled={entry === "readonly" && !destructiveKnown}
                 onClick={() => setPreset(entry)}
               >
                 {entry === "all" ? "All tools" : entry === "readonly" ? "Non-destructive" : "Choose tools…"}
@@ -541,23 +502,6 @@ function CreateTokenSection({
               transaction inside an existing terminal session; this preset cannot create that
               session. host.facts can be read without one.
             </p>
-          )}
-
-          {liveFailed && (
-            <div className="notice" role="status">
-              <span>
-                {machineOffline
-                  ? "The machine is offline."
-                  : "The machine's token list could not be read. Retry, or check that the machine is online."}{" "}
-                {usingLiveList
-                  ? "This form counts the last tool list the console read."
-                  : "This form counts the static fallback; the console refuses a plugin tool it " +
-                    "cannot verify."}
-              </span>
-              <button type="button" disabled={live.retrying} onClick={live.retry}>
-                {live.retrying ? "Retrying…" : "Retry"}
-              </button>
-            </div>
           )}
 
           {preset === "choose" && (
@@ -580,14 +524,18 @@ function CreateTokenSection({
             </div>
           )}
 
-          <p className="hint">
-            {selectedTools.length} tool{selectedTools.length === 1 ? "" : "s"}
-            {catalogueLabel} ·{" "}
-            {destructiveKnown
-              ? `${destructiveCount} can change this machine`
-              : "the count of tools that can change a machine is read from a machine"}
-            {scope === "fleet" ? " · one list for every machine in the token's scope" : ""}
-          </p>
+          {read === "reading" ? (
+            <p className="hint">Reading the console's tool registry…</p>
+          ) : (
+            <p className="hint">
+              {selectedTools.length} tool{selectedTools.length === 1 ? "" : "s"}
+              {catalogueLabel} ·{" "}
+              {destructiveKnown
+                ? `${destructiveCount} can change this machine`
+                : "the count of tools that can change a machine is read from the console registry"}
+              {scope === "fleet" ? " · one list for every machine in the token's scope" : ""}
+            </p>
+          )}
 
           <div className="grant-row">
             <label htmlFor={expiryId}>Expires</label>

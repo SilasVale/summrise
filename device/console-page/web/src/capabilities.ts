@@ -1,4 +1,3 @@
-import type { LiveTool } from "./api";
 import { capabilityFilterTools, capabilityGroups } from "./logic";
 
 /**
@@ -10,20 +9,33 @@ import { capabilityFilterTools, capabilityGroups } from "./logic";
 /** The operator's order for the built-in groups; anything unnamed follows alphabetically. */
 const BUILTIN_ORDER = ["terminal", "files", "screen", "browser", "runs", "host", "plugins"];
 
-export type CapabilityGroup = {
+/**
+ * What grouping and filtering read from one catalogue entry. The page's `CatalogueTool` is the
+ * production shape; the wider `source` keeps the plugin-source grouping tests (the wasm's own
+ * vocabulary) expressible.
+ */
+export type CapabilityTool = {
+  name: string;
+  description?: string;
+  source: string;
+  capability: string;
+  destructive: boolean | null;
+};
+
+export type CapabilityGroup<T extends CapabilityTool = CapabilityTool> = {
   name: string;
   source: string;
   plugin: string | null;
   description: string;
-  tools: LiveTool[];
+  tools: T[];
   destructive: number;
 };
 
-export function groupByCapability(tools: LiveTool[]): CapabilityGroup[] {
+export function groupByCapability<T extends CapabilityTool>(tools: T[]): CapabilityGroup<T>[] {
   // `localeCompare` is ICU collation, a platform service: the order is decided here, in JS, and
   // the wasm groups the list it is given (so "first member" means "first alphabetically").
   const sorted = [...tools].sort((left, right) => left.name.localeCompare(right.name));
-  const groups = capabilityGroups(JSON.stringify(sorted)) as CapabilityGroup[];
+  const groups = capabilityGroups(JSON.stringify(sorted)) as CapabilityGroup<T>[];
 
   const rank = (name: string) => {
     const at = BUILTIN_ORDER.indexOf(name);
@@ -40,12 +52,12 @@ export function groupByCapability(tools: LiveTool[]): CapabilityGroup[] {
 }
 
 /** Filter on name, description or capability. The capability name is what the group line shows. */
-export function filterTools(tools: LiveTool[], query: string): LiveTool[] {
+export function filterTools<T extends CapabilityTool>(tools: T[], query: string): T[] {
   // A blank query is the catalogue ITSELF, not an equal copy of it: callers compare the array.
   // The wasm applies the same rule to the matching (trim + lowercase); the identity is a JS
   // contract it cannot express, so it is kept here.
   if (query.trim() === "") return tools;
-  return capabilityFilterTools(JSON.stringify(tools), query) as LiveTool[];
+  return capabilityFilterTools(JSON.stringify(tools), query) as T[];
 }
 
 export type FieldType = "string" | "number" | "integer" | "boolean" | "enum" | "array" | "object" | "unknown";

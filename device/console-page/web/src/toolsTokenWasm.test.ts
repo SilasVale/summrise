@@ -7,13 +7,13 @@
 // handed over: the tool count and read flags, the name table (as a `Map` here, as a record
 // across the seam), and the format family's short-id spelling.
 import { describe, expect, it } from "vitest";
-import type { LiveToolsState } from "./useLiveTools";
+import type { ToolCatalogueState } from "./useToolCatalogue";
 import { toolsReadState, type ToolsReadState } from "./toolsRead";
 import { tokenFact, tokenLabel } from "./tokenFact";
 
 // ── The pre-migration TypeScript, as the oracle ──────────────────────────────────────────────
 
-function oracleToolsReadState(live: Pick<LiveToolsState, "tools" | "loading" | "error">): ToolsReadState {
+function oracleToolsReadState(live: Pick<ToolCatalogueState, "tools" | "loading" | "error">): ToolsReadState {
   if (live.tools.length > 0) return "ready";
   if (live.loading) return "reading";
   return live.error === null ? "ready" : "failed";
@@ -40,7 +40,7 @@ function oracleTokenFact(
 
 // ── The matrix ───────────────────────────────────────────────────────────────────────────────
 
-const readCases: Pick<LiveToolsState, "tools" | "loading" | "error">[] = [
+const readCases: Pick<ToolCatalogueState, "tools" | "loading" | "error">[] = [
   { tools: [], loading: true, error: null },
   { tools: [], loading: true, error: "boom" },
   { tools: [], loading: false, error: null },

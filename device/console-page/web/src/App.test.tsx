@@ -8,7 +8,7 @@ import { auditFailed } from "./auditFilter";
 import { rangeText } from "./auditTime";
 import type { AuditLine } from "./api";
 import { VITALS_KEY_PREFIX, type VitalsSample } from "./vitals";
-import { resetLiveToolsCache } from "./useLiveTools";
+import { resetToolCatalogueCache } from "./useToolCatalogue";
 import { resetJoinMarks } from "./useJoinMarks";
 import { resetMachineDays } from "./useMachineDay";
 import { resetMachineRows } from "./useMachineRows";
@@ -42,7 +42,6 @@ const mocks = vi.hoisted(() => ({
   rename: vi.fn(),
   remove: vi.fn(),
   tools: vi.fn(),
-  liveTools: vi.fn(),
   auditJoin: vi.fn(),
   journalRead: vi.fn(),
   journalDay: vi.fn(),
@@ -77,7 +76,6 @@ vi.mock("./api", () => ({
     rename: mocks.rename,
     remove: mocks.remove,
     tools: mocks.tools,
-    liveTools: mocks.liveTools,
     auditJoin: mocks.auditJoin,
     journalRead: mocks.journalRead,
     journalDay: mocks.journalDay,
@@ -280,25 +278,15 @@ function dayFromLines(lines: readonly AuditLine[]) {
   return day;
 }
 
-/** One built-in and the plugin tool that makes the plugin section supported. */
+/** One built-in and one plugin-management tool, in the static `/tools` registry's shape. */
 const filesTool = {
   name: "files.read",
   description: "read a file",
-  inputSchema: {
-    type: "object",
-    properties: { path: { type: "string" } },
-    required: ["path"]
-  },
-  source: "builtin",
-  capability: "files",
   destructive: false
 };
 const pluginTool = {
   name: "plugins.list",
   description: "list the plugins",
-  inputSchema: { type: "object", properties: {} },
-  source: "builtin",
-  capability: "plugins",
   destructive: false
 };
 const helloPlugin = {
@@ -341,8 +329,8 @@ class TestEventSource {
 beforeEach(() => {
   localStorage.clear();
   // The catalogue cache is module-level and survives a test; a test that sets the fixture must not
-  // read the previous one's empty list.
-  resetLiveToolsCache();
+  // read the previous one's registry answer.
+  resetToolCatalogueCache();
   TestEventSource.instances = [];
   vi.stubGlobal("EventSource", TestEventSource);
   // The fragment is the page's address; a test that leaves Device open must not decide where the
@@ -460,12 +448,9 @@ beforeEach(() => {
   mocks.tokens.mockResolvedValue([]);
   mocks.createToken.mockResolvedValue({ id: "tok-1", token: "srm_" + "a".repeat(64) });
   mocks.revokeToken.mockResolvedValue(undefined);
-  // The Connect sheet asks the client for the tool registry; that request is not this test's subject,
-  // so the client's answer fails and the sheet keeps its fallback list.
+  // The catalogue is the console's static `/tools` registry; that request is not this test's
+  // subject, so the default answer fails and the page keeps its embedded fallback list.
   mocks.tools.mockRejectedValue(new TypeError("Failed to fetch"));
-  // The hub reads the selected machine's live catalogue. An empty list is a real answer; these tests
-  // are about the shell, not about what the device advertises.
-  mocks.liveTools.mockResolvedValue({ tools: [] });
   pluginMocks.list.mockReset();
   pluginMocks.list.mockResolvedValue([]);
 });
@@ -2158,9 +2143,7 @@ describe("App", () => {
     window.history.replaceState(null, "", "#capabilities/files.read");
     // A device-specific catalogue needs a machine; the selection survives a reload.
     localStorage.setItem("summrise.selected.device", workshop.id);
-    mocks.liveTools.mockResolvedValue({
-      tools: [filesTool]
-    });
+    mocks.tools.mockResolvedValue([filesTool]);
     await boot();
     fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -2175,9 +2158,7 @@ describe("App", () => {
   });
 
   it("opens a tool's sheet when the fragment changes after sign-in", async () => {
-    mocks.liveTools.mockResolvedValue({
-      tools: [filesTool]
-    });
+    mocks.tools.mockResolvedValue([filesTool]);
     await bootAndSignIn();
     // A catalogue belongs to a machine, so pick one the way a person does.
     fireEvent.click(screen.getAllByRole("button", { name: /workshop/ })[0]);
@@ -2221,9 +2202,7 @@ describe("App", () => {
   it("says so when the URL names a tool the machine does not have", async () => {
     window.history.replaceState(null, "", "#capabilities/not-a-tool");
     localStorage.setItem("summrise.selected.device", workshop.id);
-    mocks.liveTools.mockResolvedValue({
-      tools: [filesTool]
-    });
+    mocks.tools.mockResolvedValue([filesTool]);
     await boot();
     fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -3288,7 +3267,7 @@ describe("App", () => {
   });
 
   it("answers what the machine can do on one Tools tab: the run form, the catalogue, the plugins", async () => {
-    mocks.liveTools.mockResolvedValue({ tools: [filesTool, pluginTool] });
+    mocks.tools.mockResolvedValue([filesTool, pluginTool]);
     pluginMocks.list.mockResolvedValue([helloPlugin]);
     await bootAndSignIn();
     selectDevice("workshop");
@@ -3319,7 +3298,7 @@ describe("App", () => {
     signedIn = false;
     window.history.replaceState(null, "", hash);
     localStorage.setItem("summrise.selected.device", workshop.id);
-    mocks.liveTools.mockResolvedValue({ tools: [filesTool, pluginTool] });
+    mocks.tools.mockResolvedValue([filesTool, pluginTool]);
     pluginMocks.list.mockResolvedValue([helloPlugin]);
     const view = await boot();
     fireEvent.change(screen.getByLabelText("Operator token"), {
@@ -3382,9 +3361,9 @@ describe("App", () => {
 
   it("says an offline machine is offline once on the Tools tab", async () => {
     mocks.devices.mockResolvedValue([{ ...workshop, online: false }, attic]);
-    // The console's answer for a machine that is not connected: the read fails, it does not say
-    // "this build advertises no tools" — that would be the older-build state instead.
-    mocks.liveTools.mockRejectedValue(new HttpError(503, "device_offline"));
+    // D1/O21: the catalogue is the console's static registry, so an offline machine still lists
+    // those tools; only its own `plugins.list` read waits for it to reconnect.
+    mocks.tools.mockResolvedValue([filesTool, pluginTool]);
     await boot();
     fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -3397,12 +3376,14 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Tools" }));
     expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
 
+    // The static catalogue is served regardless of reachability; no Retry an offline machine could
+    // not use.
+    expect(await screen.findByRole("button", { name: /files\.read/ })).toBeInTheDocument();
     // The shell's one notice; neither section repeats the machine's state.
     expect(screen.getAllByText(/This machine is offline/)).toHaveLength(1);
     expect(screen.queryByText(/not connected/)).toBeNull();
-    // Nor does the empty section pretend the machine is an older build with no tools.
-    expect(screen.getByText(/The console has no tool list from this machine yet\./)).toBeInTheDocument();
     expect(screen.getByText("The console has no plugin list from this machine yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("keeps the workspace mounted, hidden, across a destination change", async () => {

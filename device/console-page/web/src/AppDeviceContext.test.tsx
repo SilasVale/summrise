@@ -6,7 +6,7 @@ import { resetFleetRecord } from "./useFleetRecord";
 import { resetJoinMarks } from "./useJoinMarks";
 import { resetMachineDays } from "./useMachineDay";
 import { resetMachineRows } from "./useMachineRows";
-import { resetLiveToolsCache } from "./useLiveTools";
+import { resetToolCatalogueCache } from "./useToolCatalogue";
 
 // Xterm probes optional canvas while importing the real hidden workspace. jsdom has no canvas.
 const canvasContext = vi.hoisted(() => {
@@ -37,7 +37,7 @@ beforeEach(() => {
   resetJoinMarks();
   resetMachineDays();
   resetMachineRows();
-  resetLiveToolsCache();
+  resetToolCatalogueCache();
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), window.location.origin);
     if (url.pathname === "/mcp") {

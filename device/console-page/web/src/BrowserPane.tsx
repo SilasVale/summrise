@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useRequestGate } from "./requests";
 import { callTool, toolFailure, type Grant } from "./terminal";
-import { TakeoverConfirm } from "./TakeoverConfirm";
-import { postTakeover } from "./takeoverApi";
 import { PageHeading } from "./PageHeading";
 import "./styles/workspaces.css";
 
@@ -649,21 +647,6 @@ export function BrowserPane({
               </button>
             </div>
           </section>
-          {deviceId && (
-            <section className="browser-control-section browser-takeover" aria-label="Browser takeover">
-              <h3>Takeover</h3>
-              {/* The takeover is the operator's ownership request on this machine's browser view;
-                  it is audited by POST /ops/takeover and never claims a switch by itself. */}
-              {offline ? (
-                <p className="hint">The machine is offline; takeover needs it reachable.</p>
-              ) : (
-                <TakeoverConfirm
-                  target={deviceId}
-                  api={(request) => postTakeover(request, true)}
-                />
-              )}
-            </section>
-          )}
           <section className="browser-control-section browser-input" aria-label="Remote page input">
           <header><h3>Page input</h3></header>
           <p className="hint">Click a field in the page view, then add text to it.</p>

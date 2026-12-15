@@ -8,9 +8,8 @@ import {
   type ForwardHealthRead,
   type ForwardRow
 } from "./forwardApi";
-import { useLiveTools } from "./useLiveTools";
 import { useRequestGate } from "./requests";
-import type { Grant } from "./terminal";
+import { ToolError, type Grant } from "./terminal";
 import { EmptyState } from "./ui/EmptyState";
 import { ErrorLine } from "./ui/ErrorLine";
 import { Notice } from "./ui/Notice";
@@ -52,7 +51,7 @@ export function ForwardRules({
   grant: Grant;
   /// The fleet's reachability fact; only `false` is a fact, `undefined` is "no opinion".
   deviceOnline?: boolean;
-  /// The machine whose tool list decides whether these three tools exist on it.
+  /// The machine whose rules this section reads; a machine change resets the section.
   deviceId: string | null;
 }) {
   /**
@@ -60,18 +59,12 @@ export function ForwardRules({
    * section's own read would then show that refusal as a failure with a Retry button, and a Retry
    * that cannot succeed is worse than a sentence — the operator reads it as `the console is broken`
    * while the machine is fine and merely older. `Plugins` learned this first (`PluginList.tsx`'s
-   * `Older build` state); this is the same fact, checked BEFORE the read instead of after it.
+   * `Older build` state); this section maps the refusal to the same sentence.
    *
-   * The hook is the one `ToolsTab` calls, against a module-level cache: two tabs on one device
-   * asking inside the same 30 s window is one request, which is what that cache is for.
+   * There is no catalogue pre-check any more (D1/O21): the static console registry always lists
+   * the forward tools, so the machine's own refusal is the one older-build fact.
    */
-  const live = useLiveTools(deviceId);
-  const toolListKnown = !live.loading && live.error === null;
-  // **THE DEVICE'S OWN TOOL NAME (the hundred-and-fortieth list).** This gate looked for
-  // `forward.list` — a name no device registers — so every real machine took the "Older build" branch
-  // and the list was never even asked for. `agent/src/vocabulary.rs` names the two read tools
-  // `forward_list` and `forward_probe`.
-  const supported = live.tools.some((tool) => tool.name === "forward.list");
+  const [olderBuild, setOlderBuild] = useState(false);
   const [rows, setRows] = useState<ForwardRow[] | null>(null);
   // **B1'S HEALTH TAIL, READ BESIDE THE ROWS.** It is a SECOND read of a different capability, so it
   // never replaces what `forward.list` answered: an unreadable or absent tail is its own honest state.
@@ -83,18 +76,15 @@ export function ForwardRules({
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
   const offline = deviceOnline === false;
-  // **AN OLDER BUILD IS NEITHER A FAILURE NOR AN EMPTY TABLE.** Only a finished read makes
-  // `supported` a fact; before that it is unknown, and a call made on a guess would be a call the
-  // device refuses for a reason that has nothing to do with this section.
-  const canRead = toolListKnown && supported;
 
   const readGate = useRequestGate();
 
   const read = useCallback(async () => {
-    if (offline || !canRead) return;
+    if (offline) return;
     const ticket = readGate.begin();
     setReading(true);
     setReadError(null);
+    setOlderBuild(false);
     try {
       const next = await listForwards(grant);
       if (readGate.stale(ticket)) return;
@@ -106,17 +96,23 @@ export function ForwardRules({
       setHealth(nextHealth);
       setReadAtMs(next.readAtMs);
     } catch (cause) {
-      if (!readGate.stale(ticket)) setReadError(forwardFailure(cause));
+      if (readGate.stale(ticket)) return;
+      if (cause instanceof ToolError && /unknown tool:\s*forward\.list\b/i.test(cause.message)) {
+        setOlderBuild(true);
+      } else {
+        setReadError(forwardFailure(cause));
+      }
     } finally {
       if (!readGate.stale(ticket)) setReading(false);
     }
-  }, [grant, offline, canRead, readGate]);
+  }, [grant, offline, readGate]);
 
   useEffect(() => {
     setRows(null);
     setHealth({ status: "unreported" });
     setReadAtMs(0);
     setReadError(null);
+    setOlderBuild(false);
   }, [grant, deviceId]);
 
   useEffect(() => {
@@ -142,11 +138,7 @@ export function ForwardRules({
       </p>
       </details>
 
-      {!toolListKnown ? (
-        <p className="hint" role="status">{live.error !== null
-          ? "The tool list could not be read; this machine's forward support is unknown."
-          : "The rules are read once this machine's tool list arrives."}</p>
-      ) : !supported ? (
+      {olderBuild ? (
         // **AN OLDER BUILD IS A SENTENCE, NOT A RETRY LOOP.** The machine is not broken and the
         // console is not broken; it simply cannot answer these three tools yet, and a Retry button
         // would offer an act that cannot work.
@@ -233,7 +225,7 @@ export function ForwardRules({
           <button
             type="button"
             className="mini"
-            disabled={reading || offline || !canRead}
+            disabled={reading || offline}
             onClick={() => void read()}
             title="Re-read every rule's live state"
           >

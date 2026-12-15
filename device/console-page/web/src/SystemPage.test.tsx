@@ -10,30 +10,15 @@ import { clockTimeSeconds, exactMoment, isoDate } from "./format";
 // The update card compares the running build with the staged release, so `/installer` is part of the
 // page's surface. Each test names the answer it needs; the default is a console with no staging.
 const installerApi = vi.hoisted(() => ({ installer: vi.fn() }));
-//
-// **THE PAGE ALSO MOUNTS THE FORWARD RULES, WHICH READS THE SHARED LIVE-TOOLS HOOK.** That hook asks
-// `api.liveTools`, so a mock naming only `installer` is an api this page legitimately needs and does
-// not have — measured: 24 of this file's tests died with `api.liveTools is not a function` the moment
-// the section was mounted. The `useLiveTools` mock below answers for the whole page, so `api.liveTools`
-// is here only to keep the module's shape honest.
-const liveApi = vi.hoisted(() => ({ liveTools: vi.fn() }));
-vi.mock("./api", () => ({ api: { installer: installerApi.installer, liveTools: liveApi.liveTools } }));
+vi.mock("./api", () => ({ api: { installer: installerApi.installer } }));
 
 // The page's whole device surface is `callTool`; the real `ToolError` stays so a refusal is the class
 // the page actually receives from `./terminal`.
+//
 // **THE MACHINE THIS PAGE DRAWS DOES NOT ADVERTISE THE FORWARD TOOLS**, which is the older-build
-// case: the section then draws one sentence and makes no call, so this file's `device()` helper is
-// never asked for a `forward.*` answer it does not have.
-vi.mock("./useLiveTools", () => ({
-  useLiveTools: () => ({
-    tools: [] as { name: string }[],
-    stale: false,
-    error: null,
-    offline: false,
-    loading: false,
-    retry: () => {}
-  })
-}));
+// case: the section maps the device's `unknown tool: forward.list` refusal to one sentence and
+// offers no Retry. The helpers below answer `forward.list` with that refusal (D1/O21: no catalogue
+// pre-check gates it any more), so a test's own callback is never asked for an answer it lacks.
 
 vi.mock("./terminal", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./terminal")>();
@@ -64,9 +49,12 @@ const SSHD: Process = { pid: 77, name: "sshd", memory_kb: 2_048 };
 
 // Answer the named tools; an unasked-for call fails the test instead of returning a plausible value.
 function device(answers: (name: string, args: Record<string, unknown>) => string) {
-  mocked.mockImplementation(
-    async (_grant: Grant, name: string, args: Record<string, unknown>) => answers(name, args)
-  );
+  mocked.mockImplementation(async (_grant: Grant, name: string, args: Record<string, unknown>) => {
+    // The page mounts the forward rules on the Machine tab; they read `forward.list` directly now
+    // and map the older build's refusal to its own sentence, so these callbacks do not answer it.
+    if (name === "forward.list") throw new ToolError("unknown tool: forward.list", 200, null, true);
+    return answers(name, args);
+  });
 }
 
 const called = (name: string) => mocked.mock.calls.filter((call) => call[1] === name);
@@ -81,6 +69,7 @@ function deferredResult() {
 function machineRead(name: string): string {
   if (name === "system.process_list" || name === "monitor.list") return JSON.stringify([]);
   if (name === "state.get") return JSON.stringify({ status: "ok", release: null, pid: 1, state: {}, events: [] });
+  if (name === "forward.list") throw new ToolError("unknown tool: forward.list", 200, null, true);
   throw new Error(`unexpected ${name}`);
 }
 
@@ -327,6 +316,7 @@ describe("SystemPage", () => {
       if (name === "host.facts") return pending;
       if (name === "system.process_list" || name === "monitor.list") return JSON.stringify([]);
       if (name === "state.get") return JSON.stringify({ status: "ok", release: null, pid: 1, state: {}, events: [] });
+      if (name === "forward.list") throw new ToolError("unknown tool: forward.list", 200, null, true);
       throw new Error(`unexpected ${name}`);
     });
     const view = render(<SystemPage grant={GRANT} />);
