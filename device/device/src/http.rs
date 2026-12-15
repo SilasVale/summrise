@@ -61,6 +61,7 @@ mod panel_run;
 mod panel_session;
 mod panel_terminal;
 mod panel_txn;
+mod readiness;
 mod reads;
 mod serve;
 mod session_api;
@@ -100,6 +101,7 @@ pub(crate) mod router;
 pub(crate) use app_state::AppState;
 
 use panel_txn::{panel_snapshot, panel_txn_abort};
+use readiness::readiness;
 use reads::read_audit_tail;
 use session_api::session_facts;
 
@@ -127,42 +129,6 @@ fn loopback_addr(port: u16) -> SocketAddr {
 
 async fn bind(config: &Config) -> io::Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind(loopback_addr(config.port)).await
-}
-
-/// Readiness, not liveness: the answer follows the state document on every probe.
-///
-/// A process whose `state.json` cannot be read is still alive, but it cannot record a session row,
-/// reconcile a swap, or repair anything: to the launcher's probes and the app's own watchdog it must
-/// not look healthy. Re-reading is the cheaper correct choice here — one small file per probe, and
-/// the answer recovers the moment an operator replaces the document, without a restart or a flag
-/// that a successful read would have to remember to clear.
-///
-/// A pin that could not be persisted degrades the same way with the closed `pin:` code: the
-/// in-memory floor is raised, but a restart would not restore it, so the launcher and tray must
-/// see the process as not ready rather than trust the next boot to keep the floor.
-fn readiness(
-    state_error: Option<&str>,
-    pin_degraded: Option<&str>,
-) -> (StatusCode, Option<DegradedHealth>) {
-    if let Some(error) = state_error {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Some(DegradedHealth {
-                status: "degraded",
-                reason: format!("state: {error}"),
-            }),
-        );
-    }
-    if let Some(code) = pin_degraded {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Some(DegradedHealth {
-                status: "degraded",
-                reason: format!("pin: {code}"),
-            }),
-        );
-    }
-    (StatusCode::OK, None)
 }
 
 async fn health(State(app): State<AppState>) -> Response {
