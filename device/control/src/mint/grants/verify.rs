@@ -2,7 +2,7 @@
 //! authority (the pinned root, or the deployment's epoch subkey through its certificate),
 //! this device, the clock and the workspace epoch.
 
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{SigningKey, VerifyingKey};
 
 use super::GrantEnvelope;
 
@@ -50,7 +50,28 @@ pub fn verify_configured(
     current_epoch: u64,
 ) -> Result<VerifyAuthority, VerifyError> {
     verify_with(
-        grant_key,
+        &grant_key.verifying_key(),
+        subkey,
+        envelope,
+        device_id,
+        now_ms,
+        current_epoch,
+    )
+}
+
+/// Verify a presented grant against the pinned root's public half and the configured epoch
+/// subkey. This is the control role's entry point: the hub holds no root seed, only the root
+/// anchor the subkey chains to (and the legacy root-signed grants verify against it).
+pub fn verify_anchored(
+    root_anchor: &VerifyingKey,
+    subkey: Option<&crate::assertion::Subkey>,
+    envelope: &GrantEnvelope,
+    device_id: &str,
+    now_ms: u64,
+    current_epoch: u64,
+) -> Result<VerifyAuthority, VerifyError> {
+    verify_with(
+        root_anchor,
         subkey,
         envelope,
         device_id,
@@ -60,7 +81,7 @@ pub fn verify_configured(
 }
 
 fn verify_with(
-    grant_key: &SigningKey,
+    root_anchor: &VerifyingKey,
     subkey: Option<&crate::assertion::Subkey>,
     envelope: &GrantEnvelope,
     device_id: &str,
@@ -70,7 +91,7 @@ fn verify_with(
     let authority = if summrise_core::grant::verify(
         &envelope.grant,
         &envelope.signature,
-        &grant_key.verifying_key(),
+        root_anchor,
     )
     .is_ok()
     {
@@ -90,7 +111,7 @@ fn verify_with(
         let chained = subkey
             .certificate
             .verify_chain(
-                &grant_key.verifying_key(),
+                root_anchor,
                 subkey.min_epoch,
                 envelope.grant.grant_epoch,
                 now_ms,

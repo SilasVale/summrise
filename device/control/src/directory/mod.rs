@@ -39,7 +39,7 @@ pub struct ServiceDirectory {
 
 // The cap is read only by the channels registration test; the directory's own code uses the
 // constant directly in `registration.rs`.
-pub use registration::MAX_SERVICES_PER_DEVICE;
+pub use registration::{DirectoryError, MAX_SERVICES_PER_DEVICE};
 pub use resolution::D2dResolution;
 
 impl ServiceDirectory {

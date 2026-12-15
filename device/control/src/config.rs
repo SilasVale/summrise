@@ -22,6 +22,11 @@ pub const SUBKEY_KEY_FLAG: &str = "--subkey-key-file";
 /// The flag role naming the subkey certificate file in a refusal.
 pub const SUBKEY_CERTIFICATE_FLAG: &str = "--subkey-certificate-file";
 
+/// The login-code lifetime the hub's device CLI mints: two minutes, the old `--login-link`
+/// window. The custody primitive (`identity::LoginCodeCustody`) defaults to it; a deployment
+/// that explicitly overrides `ControlConfig.login_code_ttl_ms` keeps its choice.
+pub const LOGIN_CODE_TTL_MS: u64 = 120_000;
+
 /// The epoch subkey configuration: where the seed and certificate live, and the floor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubkeyConfig {
@@ -36,7 +41,7 @@ pub struct SubkeyConfig {
 /// The control role's whole configuration: where the store lives, which subkey signs, and the
 /// broker/identity coordinates the hub entry supplies. The hub boot owns construction; the
 /// control role reads it and never a private environment variable (floor comes from M5).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlConfig {
     /// The hub's data root (`<data>`); the control store is `<data>/control/`.
     pub data_dir: PathBuf,
@@ -58,6 +63,22 @@ pub struct ControlConfig {
     pub token_grant_ttl_ms: u64,
 }
 
+impl Default for ControlConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: PathBuf::new(),
+            control_dir: PathBuf::new(),
+            subkey: SubkeyConfig::default(),
+            operator_token_file: PathBuf::new(),
+            mesh_broker: None,
+            mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
+            login_code_ttl_ms: LOGIN_CODE_TTL_MS,
+            route_ttl_ms: 30_000,
+            token_grant_ttl_ms: 60_000,
+        }
+    }
+}
+
 impl ControlConfig {
     /// The default TTLs and coordinates for a store rooted at `data_dir`:
     /// `<data>/control/`, operator token at `<data>/operator.token`, mesh broker from the
@@ -73,7 +94,7 @@ impl ControlConfig {
             operator_token_file,
             mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
-            login_code_ttl_ms: 10 * 60 * 1000,
+            login_code_ttl_ms: LOGIN_CODE_TTL_MS,
             route_ttl_ms: 30_000,
             token_grant_ttl_ms: 60_000,
         }

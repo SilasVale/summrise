@@ -179,6 +179,7 @@ pub fn issue_route_for(
 }
 
 /// The signed route a door emits, and the certificate it chains to when a subkey signed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssuedRoute {
     /// The signed `RouteGrant v1` envelope.
     pub envelope: RouteGrantEnvelope,

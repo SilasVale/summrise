@@ -2,10 +2,10 @@
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use summrise_control::assertion::{Caller, MintRequest};
-use summrise_control::audit::{Audit, ControlAudit};
+use summrise_control::audit::Audit;
 use summrise_control::config::{ControlConfig, SubkeyConfig};
 use summrise_control::role::{ControlRole, OpenError, OpenMode};
-use summrise_control::workspace::{Principal, Role};
+use summrise_control::workspace::Principal;
 
 const NOW: u64 = 1_700_000_000_000;
 const ROOT_SEED: [u8; 32] = [0x31; 32];

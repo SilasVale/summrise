@@ -436,6 +436,36 @@ impl Tokens {
         true
     }
 
+    /// Record that the token whose record id is `id` authenticated a call at `now_ms`.
+    ///
+    /// The token module's `record_used(token_id, now_ms)` names the record by id (its audit
+    /// fact), not by hash; the same throttled save as [`Tokens::mark_used_for`] applies, and a
+    /// failed persist never fails the call. Returns whether a record matched.
+    pub fn mark_used_by_id_for(&mut self, id: &str, now_ms: u64, workspace: &WorkspaceId) -> bool {
+        let Some(token) = self
+            .tokens
+            .values_mut()
+            .find(|token| owned_by(token, workspace) && token.id == id)
+        else {
+            return false;
+        };
+        let previous = token.saved_last_used_ms;
+        token.last_used_ms = Some(now_ms);
+        let due =
+            previous.is_none_or(|previous| now_ms.saturating_sub(previous) >= LAST_USED_SAVE_MS);
+        if !due {
+            return true;
+        }
+        let next = self.tokens.clone();
+        if self.save(&next).is_ok() {
+            self.tokens = next;
+            for token in self.tokens.values_mut() {
+                token.saved_last_used_ms = token.last_used_ms;
+            }
+        }
+        true
+    }
+
     /// Write `next` and adopt it only after the write succeeded: a failed save leaves memory and
     /// file on the previous map, so a mutation is all-or-nothing.
     fn save_and_adopt(&mut self, next: BTreeMap<String, Token>) -> Result<(), TokenError> {
