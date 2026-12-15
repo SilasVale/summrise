@@ -1237,8 +1237,10 @@ identity: a redeploy replaces the **binary**, never the script.
   secrets, mode 0600, not build inputs.
 - `--bind 0.0.0.0` is what the tunnel needs to reach port 19000; the Windows firewall and Cloudflare Access
   are what keep that bind from being public. Bind the tailnet interface instead if the host has one.
-- `--access-jwks/--access-aud/--access-issuer` only applies to the Access deployment; there the JWT is the
-  operator identity and the token box is skipped.
+- There is no Access or trusted-proxy auto-sign-in flag: the console signs in only through an explicit
+  `/auth` exchange of the operator token or a one-time login code (or `/join` for a member), and the
+  entry verifies its own assertion. An Access edge in front of the deployment is transport protection,
+  never an operator identity.
 - `--mesh-broker` is optional: without it `/mesh` reports `configured: false` and the device card says so.
 
 **A public broker bind: the checklist.** A broker bound outside loopback/private/tailnet must serve

@@ -402,7 +402,7 @@ curl -s -X POST http://127.0.0.1:19000/auth -H 'content-type: application/json' 
 curl -s http://127.0.0.1:19000/audit/source -H "Authorization: Bearer $(cat session)"
 ```
 
-Behind Cloudflare Access the browser's session works instead:
+A browser's explicit session cookie works the same way once the operator has signed in:
 `curl -s -b 'summrise_session=…' http://127.0.0.1:19000/audit/source`.
 
 **Expected steady state.** `rotations: 0`; `newest_ts_ms` at the last authenticated action;
@@ -451,10 +451,11 @@ Unix, a protected DACL on Windows):
   non-empty `allowed_hosts`; a half-configured door is a startup error and no listener is bound.
 - `allowed_hosts` are the `Host` values answered (lowercase; the port is not part of the name).
   Everything else is refused with 421, which is the DNS-rebinding guard.
-- `trusted_proxy` is optional. Only that peer's `x-forwarded-user`/`x-forwarded-proto` are
-  believed; every other forwarded or identity header is stripped before a handler runs. When the
-  proxy terminates TLS, `/entry/identity` reports `"mode":"proxy"` and a null `spki_sha256` - a
-  weaker pin (device id only).
+- `trusted_proxy` is optional. Only that peer's `x-forwarded-user`/`x-forwarded-proto` survive the
+  hygiene layer; every other forwarded or identity header is stripped before a handler runs. Those
+  headers are never an operator identity (the entry signs in only through an explicit `/auth`
+  exchange). When the proxy terminates TLS, `/entry/identity` reports `"mode":"proxy"` and a null
+  `spki_sha256` - a weaker pin (device id only).
 
 The development flags override the file fact by fact: `--entry-bind`, `--entry-cert`,
 `--entry-key`, `--entry-host` (repeatable), `--entry-trusted-proxy`. There is no page-directory

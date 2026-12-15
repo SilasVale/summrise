@@ -120,8 +120,6 @@ async fn an_adopted_token_still_opens_the_kept_mcp_door_without_naming_a_workspa
         port: 0,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         entry_listener: false,
-        access: None,
-        trusted_proxy: None,
         ops_policy: OpsPolicy::default(),
         mesh_broker: None,
         mesh_broker_trust: summrise_mesh::BrokerTrust::default(),

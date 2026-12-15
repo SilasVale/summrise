@@ -123,7 +123,6 @@ impl Console {
                 version: config.version.clone(),
                 data: config.data.clone(),
                 revocations,
-                trusted_proxy: config.trusted_proxy,
                 ops_policy: config.ops_policy.clone(),
                 txns: TxnBook::default(),
                 ops: ops::OpsHub::new(ops_mode),
@@ -136,17 +135,6 @@ impl Console {
                     config.ops_frame_device.clone(),
                 )),
                 entry_listener: config.entry_listener,
-                access: match &config.access {
-                    Some(access) => Some(
-                        crate::access::Access::from_jwks_file(
-                            &access.jwks,
-                            &access.audience,
-                            &access.issuer,
-                        )
-                        .map_err(|error| StartupError::Access(error.to_string()))?,
-                    ),
-                    None => None,
-                },
             }),
         })
     }
@@ -344,20 +332,15 @@ impl Console {
         let control: Router = control.fallback(not_found).with_state(self.inner.clone());
         let router = control
             .layer(axum::middleware::from_fn(no_store))
-            .layer(axum::middleware::from_fn_with_state(
-                self.inner.clone(),
-                access_sign_in,
-            ))
             // Innermost layer: a legacy path takes one `next.run` and is byte-identical; only the
             // eight registered `/ops/*` routes get a viewer and a capability decision.
             .layer(axum::middleware::from_fn_with_state(
                 self.inner.clone(),
                 ops_capability_gate,
             ))
-            // CSRF-1 origin gate: outside `access_sign_in` (a refusal precedes any
-            // session minting) and outside the ops gate (a cross-origin /ops write
-            // answers csrf_origin_refused, not a capability decision). It covers every
-            // console row. Later-added layers run first, so this sits outside both gates above.
+            // CSRF-1 origin gate: outside the ops gate (a cross-origin /ops write answers
+            // csrf_origin_refused, not a capability decision). It covers every console row.
+            // Later-added layers run first, so this sits outside the ops gate above.
             .layer(axum::middleware::from_fn_with_state(
                 self.inner.clone(),
                 origin_gate,

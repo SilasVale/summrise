@@ -1,18 +1,14 @@
 //! The flag table: every option this console reads, and the small checks its values pass.
 
 use super::{
-    ConfigError, ACCESS_AUD_FLAG, ACCESS_ISSUER_FLAG, ACCESS_JWKS_FLAG, BIND_FLAG, DATA_FLAG,
-    ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG,
-    MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, OPS_DEVICE_TOKEN_FLAG,
-    OPS_FRAME_DEVICE_FLAG, OPS_FRAME_UPSTREAM_FLAG, OPS_TAKEOVER_FLAG, OPS_VIEW_FLAG, PORT_FLAG,
-    SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG, TRUSTED_PROXY_FLAG,
-    VERSION_FLAG,
+    ConfigError, BIND_FLAG, DATA_FLAG, ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG,
+    MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG, MESH_BROKER_PIN_FLAG,
+    MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, OPS_DEVICE_TOKEN_FLAG, OPS_FRAME_DEVICE_FLAG,
+    OPS_FRAME_UPSTREAM_FLAG, OPS_TAKEOVER_FLAG, OPS_VIEW_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG,
+    SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG, VERSION_FLAG,
 };
 
 pub(super) enum Flag {
-    AccessJwks,
-    AccessAud,
-    AccessIssuer,
     Version,
     OperatorToken,
     GrantKey,
@@ -26,7 +22,6 @@ pub(super) enum Flag {
     MeshBrokerPin,
     MeshBrokerPinNext,
     MeshBrokerAllowInsecure,
-    TrustedProxy,
     OpsView,
     OpsTakeover,
     OpsFrameUpstream,
@@ -38,9 +33,6 @@ pub(super) enum Flag {
 impl Flag {
     pub(super) fn parse(argument: &str) -> Option<Flag> {
         match argument {
-            ACCESS_JWKS_FLAG => Some(Flag::AccessJwks),
-            ACCESS_AUD_FLAG => Some(Flag::AccessAud),
-            ACCESS_ISSUER_FLAG => Some(Flag::AccessIssuer),
             VERSION_FLAG => Some(Flag::Version),
             OPERATOR_TOKEN_FLAG => Some(Flag::OperatorToken),
             GRANT_KEY_FLAG => Some(Flag::GrantKey),
@@ -54,7 +46,6 @@ impl Flag {
             MESH_BROKER_PIN_FLAG => Some(Flag::MeshBrokerPin),
             MESH_BROKER_PIN_NEXT_FLAG => Some(Flag::MeshBrokerPinNext),
             MESH_BROKER_ALLOW_INSECURE_FLAG => Some(Flag::MeshBrokerAllowInsecure),
-            TRUSTED_PROXY_FLAG => Some(Flag::TrustedProxy),
             OPS_VIEW_FLAG => Some(Flag::OpsView),
             OPS_TAKEOVER_FLAG => Some(Flag::OpsTakeover),
             ENTRY_LISTENER_FLAG => Some(Flag::EntryListener),
@@ -76,14 +67,10 @@ impl Flag {
             Flag::Bind => BIND_FLAG,
             Flag::Port => PORT_FLAG,
             Flag::Version => VERSION_FLAG,
-            Flag::AccessJwks => ACCESS_JWKS_FLAG,
-            Flag::AccessAud => ACCESS_AUD_FLAG,
-            Flag::AccessIssuer => ACCESS_ISSUER_FLAG,
             Flag::MeshBroker => MESH_BROKER_FLAG,
             Flag::MeshBrokerPin => MESH_BROKER_PIN_FLAG,
             Flag::MeshBrokerPinNext => MESH_BROKER_PIN_NEXT_FLAG,
             Flag::MeshBrokerAllowInsecure => MESH_BROKER_ALLOW_INSECURE_FLAG,
-            Flag::TrustedProxy => TRUSTED_PROXY_FLAG,
             Flag::OpsView => OPS_VIEW_FLAG,
             Flag::OpsTakeover => OPS_TAKEOVER_FLAG,
             Flag::EntryListener => ENTRY_LISTENER_FLAG,

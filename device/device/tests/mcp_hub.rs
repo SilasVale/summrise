@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! O23 joint hub-origin proof: the real hub entry, the real control store and a real target node.
 //!
 //! Two `summrise-device` processes (a hub and node B) joined through the in-process mesh broker,

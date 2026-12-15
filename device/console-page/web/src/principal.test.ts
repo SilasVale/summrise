@@ -168,7 +168,7 @@ describe("holder key lifecycle", () => {
         ok: true,
         status: 200,
         statusText: "OK",
-        text: async () => JSON.stringify({ access_logout: null })
+        text: async () => JSON.stringify({})
       })
     );
     await api.logout();

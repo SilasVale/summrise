@@ -14,34 +14,30 @@ use axum::extract::{ConnectInfo, MatchedPath};
 use super::{ApiError, AppState};
 use crate::workspace::{Principal, PrincipalId, Role};
 
-/// Who the console believes is asking: a session, or an Access identity.
+/// Who the console believes is asking: a session, or an entry identity.
 pub(crate) struct Operator {
-    /// The verified email, when Access answered.
+    /// The verified email, when the entry assertion named one.
     pub(super) email: Option<String>,
-    /// `"access"`, `"entry"`, `"proxy"` or `"session"`, for the probe and the audit.
+    /// `"entry"` or `"session"`, for the probe and the audit.
     pub(crate) via: &'static str,
-    /// The role the verified identity acts with: the session's stored role, or admin for the
-    /// edge/proxy identities that are the operator itself.
+    /// The role the verified identity acts with: the session's stored role, or the role the entry
+    /// assertion carried.
     pub(crate) role: Role,
-    /// The member behind the identity: a session's stored principal, or the owner for an edge
-    /// identity that is the operator itself.
+    /// The member behind the identity: a session's stored principal, or the member the entry
+    /// assertion named.
     pub(crate) principal: PrincipalId,
 }
 
 impl Operator {
     /// A bounded, server-derived label for the audit: who acted, never what the caller claimed.
     ///
-    /// It is built from the verified identity alone (`via` and, for Access or the trusted proxy,
-    /// the identity that edge asserted), so no request header or body can choose it. The bound
-    /// keeps an overlong email or login from growing the audit line without limit.
+    /// It is built from the verified identity alone (`entry` or `session`), so no request header or
+    /// body can choose it. The bound keeps any overlong value from growing the audit line without
+    /// limit.
     pub(crate) fn label(&self) -> String {
         const MAX_CHARS: usize = 128;
-        let label = match (self.via, self.email.as_deref()) {
-            ("access", Some(email)) => format!("access:{email}"),
-            ("proxy", Some(login)) => format!("proxy:{login}"),
-            ("access", None) => "access".to_owned(),
-            ("proxy", None) => "proxy".to_owned(),
-            ("entry", _) => "entry".to_owned(),
+        let label = match self.via {
+            "entry" => "entry".to_owned(),
             _ => "session".to_owned(),
         };
         label.chars().take(MAX_CHARS).collect()
@@ -64,15 +60,14 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
         parts: &mut axum::http::request::Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        // The peer address is what makes a proxy's claim believable. Axum's connect-info service
-        // inserts it; a request cannot carry it in its headers, which is the whole point.
+        // The peer address is what a refusal is attributed to. Axum's connect-info service inserts
+        // it; a request cannot carry it in its headers.
         let peer = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(address)| address.ip());
         match state.operator_from(
             &parts.headers,
-            peer,
             parts.extensions.get::<crate::entry::EntryPrincipal>(),
         ) {
             Some(operator) => Ok(OperatorSession {
@@ -112,10 +107,10 @@ mod tests {
     use crate::http::session::hash_of;
     use crate::workspace::{PrincipalId, Role};
 
-    /// The entry extension is believed after Access and before a session; a bare header never is.
+    /// The entry extension is believed before a session; a bare header never is.
     /// (Moved from `entry.rs` when C4 deleted the unary entry arms; the identity read is the same.)
     #[tokio::test]
-    async fn the_entry_extension_is_believed_after_access_and_before_a_session() {
+    async fn the_entry_extension_is_believed_before_a_session() {
         let console = crate::http::ops_http_tests::real_console();
         let app = console.inner.clone();
         let entry = crate::entry::EntryPrincipal {
@@ -124,17 +119,16 @@ mod tests {
             principal: PrincipalId::OWNER,
         };
         let headers = HeaderMap::new();
-        let (operator, _) = app.identity_from(&headers, None, Some(&entry));
+        let operator = app.identity_from(&headers, Some(&entry));
         assert_eq!(operator.expect("the entry is an identity").via, "entry");
-        // A header alone is not: the trusted-proxy list is empty, so x-forwarded-user means nothing.
+        // A header alone is never an identity: an edge-supplied login is not a credential.
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-user", "someone".parse().unwrap());
-        let (operator, _) = app.identity_from(&headers, None, None);
+        let operator = app.identity_from(&headers, None);
         assert!(operator.is_none(), "a header never makes an operator");
-        // An entry identity outranks a session cookie (the brief's order: Access, entry, session).
+        // An entry identity is an identity before any session.
         assert_eq!(
-            app.identity_from(&headers, None, Some(&entry))
-                .0
+            app.identity_from(&headers, Some(&entry))
                 .expect("the entry still wins")
                 .via,
             "entry"
@@ -170,9 +164,7 @@ mod tests {
                 });
             }
             assert_eq!(
-                app.operator_from(&headers, None, None)
-                    .expect("a session")
-                    .role,
+                app.operator_from(&headers, None).expect("a session").role,
                 role,
                 "the session's role is the principal's role"
             );

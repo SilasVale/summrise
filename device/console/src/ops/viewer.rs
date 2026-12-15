@@ -1,16 +1,13 @@
 //! The ops door's two identities: the audit actor and the viewer's grant set.
 
-use axum::http::HeaderMap;
-
 use crate::config::OpsPolicy;
 use crate::http::Operator;
 
 /// The authenticated principal behind an ops request, as the audit attributes it.
 ///
-/// It is the server-derived [`crate::http::Operator::label`] vocabulary (`session`,
-/// `access:<email>`, `proxy:<login>`), already bounded to 128 characters by that method. It is
-/// carried apart from [`Viewer`] because a viewer's `id` may be asserted by a trusted proxy's
-/// header (a migration path), while an audit actor must never be client free text.
+/// It is the server-derived [`crate::http::Operator::label`] vocabulary (`entry`, `session`),
+/// already bounded to 128 characters by that method. It is carried apart from [`Viewer`] because an
+/// audit actor must never be client free text.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Actor(pub(crate) Option<String>);
 
@@ -60,48 +57,6 @@ impl Viewer {
             id: operator.label(),
             grants,
         }
-    }
-
-    /// Read the viewer id and comma/space separated grants from headers. This is a migration path
-    /// only: the gate calls it solely for a peer that is the configured `--trusted-proxy`, which is
-    /// expected to strip the client's copies. Without that flag these headers are inert, so a
-    /// browser can no longer assert its own capabilities.
-    pub(crate) fn from_headers(headers: &HeaderMap) -> Self {
-        let id = headers
-            .get("x-summrise-ops-viewer")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("anonymous")
-            .to_owned();
-        let raw = headers
-            .get("x-summrise-ops-capability")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        let mut grants = Vec::new();
-        for token in raw.split([',', ' ']) {
-            let token = token.trim();
-            if token.is_empty() {
-                continue;
-            }
-            let canonical = match token {
-                "view" | "ops:view" => Some(Self::VIEW),
-                "view:redacted" | "ops:view:redacted" => Some(Self::REDACTED),
-                "takeover" | "ops:takeover" => Some(Self::TAKEOVER),
-                "agent:heartbeat" => Some(Self::HEARTBEAT),
-                _ => None,
-            };
-            if let Some(canonical) = canonical {
-                if !grants.iter().any(|g| g == canonical) {
-                    grants.push(canonical.to_owned());
-                }
-            }
-        }
-        if grants.is_empty() {
-            return Self {
-                id,
-                grants: vec![Self::REDACTED.to_owned()],
-            };
-        }
-        Self { id, grants }
     }
 
     pub(crate) fn can(&self, grant: &str) -> bool {

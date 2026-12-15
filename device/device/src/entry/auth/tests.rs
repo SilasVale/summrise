@@ -316,6 +316,10 @@ async fn a_valid_cookie_is_verified_without_any_upstream_call() {
     assert_eq!(answer["via"], "entry");
     assert_eq!(answer["workspace"], workspace());
     assert_eq!(answer["role"], "operator");
+    assert!(
+        answer.get("access").is_none(),
+        "/session carries no Access report: {answer}"
+    );
     assert_eq!(fixture.control.calls(), 0, "offline verification");
 }
 
@@ -348,6 +352,10 @@ async fn an_expired_assertion_is_refused_and_clears_the_cookies() {
     assert_eq!(status, StatusCode::OK);
     let answer: Value = serde_json::from_str(&body).expect("json");
     assert_eq!(answer["authenticated"], false);
+    assert!(
+        answer.get("access").is_none(),
+        "the signed-out answer carries no Access report: {answer}"
+    );
     let cookies = set_cookies(&headers);
     assert_eq!(cookies.len(), 2);
     for cookie in &cookies {
@@ -568,11 +576,64 @@ async fn logout_clears_both_cookies_and_asks_for_revocation() {
     assert!(cookie_value(&cookies, REFRESH_COOKIE).is_some_and(str::is_empty));
     assert_eq!(
         serde_json::from_str::<Value>(&body).expect("json"),
-        json!({ "access_logout": null })
+        json!({}),
+        "/logout answers the empty object: no edge logout URL"
     );
     assert_eq!(fixture.control.calls(), 1);
     assert_eq!(fixture.control.seen()[0].body["revoke"], true);
     assert!(fixture.auth.sessions.rows().is_empty());
+}
+
+/// C5c-4: the entry verifies only the assertions it minted from explicit credentials. A request
+/// carrying an Access assertion or the old trusted-proxy header is just a request: it names no
+/// operator, mints no session and makes no upstream call.
+#[tokio::test]
+async fn an_access_header_or_forwarded_user_never_signs_in_or_mints() {
+    let fixture = fixture();
+    let router = fixture.router();
+
+    let mut request = get("/session", &[]);
+    request.headers_mut().insert(
+        "cf-access-jwt-assertion",
+        "not-a-jwt".parse().expect("a header value"),
+    );
+    request.headers_mut().insert(
+        "x-forwarded-user",
+        "operator@example.com".parse().expect("a header value"),
+    );
+    let (status, headers, body) = ask(&router, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let answer: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(answer["authenticated"], false, "{answer}");
+    assert!(answer.get("access").is_none(), "{answer}");
+    assert!(
+        set_cookies(&headers)
+            .iter()
+            .all(|cookie| cookie.contains("Max-Age=0")),
+        "a signed-out probe only clears cookies: {headers:?}"
+    );
+
+    let mut request = post(
+        "/auth",
+        &[],
+        Some(&format!("https://{HOST}")),
+        &json!({}).to_string(),
+    );
+    request.headers_mut().insert(
+        "cf-access-jwt-assertion",
+        "not-a-jwt".parse().expect("a header value"),
+    );
+    request.headers_mut().insert(
+        "x-forwarded-user",
+        "operator@example.com".parse().expect("a header value"),
+    );
+    let (status, headers, _) = ask(&router, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        set_cookies(&headers).is_empty(),
+        "a header-only sign-in mints no cookie"
+    );
+    assert_eq!(fixture.control.calls(), 0, "no exchange from a header");
 }
 
 #[tokio::test]

@@ -37,10 +37,9 @@ pub(super) fn call_wait(request: &Value) -> Option<Duration> {
                 .unwrap_or(60_000);
             let clamped = requested.clamp(1, RUNS_MAX_TIMEOUT_MS);
             // **THE CONSOLE MUST ANSWER BEFORE THE PROXY IN FRONT OF IT GIVES UP.** The operator's
-            // console is reached through Cloudflare Access, whose origin timeout is about a hundred
+            // console is reached through a TLS reverse proxy whose origin timeout is about a hundred
             // seconds: a run that is proxied for ten minutes is cut there and the operator sees
-            // Cloudflare's HTML error instead of this console's answer (measured 2026-10-28: two
-            // `browser.eval`/`runs.exec` calls, CF 504 pages with ray ids). Ninety seconds leaves
+            // the proxy's HTML error instead of this console's answer. Ninety seconds leaves
             // room for the frame's round trip and the answer's write; a run that needs longer keeps
             // running on the device and is collected through `runs.list`.
             Some((Duration::from_millis(clamped) + RUNS_WAIT_GRACE).min(RUNS_MAX_PROXY_WAIT))

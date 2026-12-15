@@ -38,14 +38,21 @@ export const DEVICE_TAB_QUESTIONS: Record<DeviceTab, string> = {
   machine: "How is it running, and what needs fixing?"
 };
 
-/** The workspace destinations every navigation group shares (the contract's `nav.rail` pages). */
+/** The hub's workspace destinations every navigation group shares (the contract's `nav.rail` pages). */
 export const GLOBAL_PAGES: readonly Page[] = ["home", "machines", "activity", "access"];
+/**
+ * The local entry's workspace destinations: Access is the hub's credential surface, so a local
+ * entry omits it from the rail and phone bar (the hub keeps {@link GLOBAL_PAGES} unchanged).
+ */
+export const LOCAL_GLOBAL_PAGES: readonly Page[] = ["home", "machines", "activity"];
 /**
  * The phone bar's five: the four workspace destinations plus the machine door. Device was the
  * drawer's job; putting it here makes the machine one step away at 390 instead of two or three.
  * The drawer stays for the machine picker until the deletion lane removes its global group.
  */
 export const PRIMARY_PAGES: readonly Page[] = [...GLOBAL_PAGES, "device"];
+/** The local entry's phone bar: no Access, because Access is hub-only. */
+export const LOCAL_PRIMARY_PAGES: readonly Page[] = [...LOCAL_GLOBAL_PAGES, "device"];
 const ICONS: Record<Page, string> = {
   home: "M4 10.5 12 4l8 6.5V20H4v-9.5ZM9.5 20v-5.5h5V20",
   machines: "M3 4.5h13v10H3zM7 19h5M9.5 14.5V19M19 8h2v12h-6v-2",
@@ -60,15 +67,18 @@ const ICONS: Record<Page, string> = {
  * It is rendered only under 640px and is named separately from the rail so tests and the browser
  * gate can still address the drawer's `Destinations` navigation unambiguously.
  */
-export function MobileTabBar({ page, onPage, navigationOpen = false }: {
+export function MobileTabBar({ page, onPage, navigationOpen = false, local = false }: {
   page: Page;
   onPage: (page: Page) => void;
   /** The drawer is open over this bar: the drawer's rail is the visible navigation set. */
   navigationOpen?: boolean;
+  /** A local-scope entry has no Access destination: the hub owns it. */
+  local?: boolean;
 }) {
+  const pages = local ? LOCAL_PRIMARY_PAGES : PRIMARY_PAGES;
   return (
     <nav className="mobile-tabbar" aria-label="Primary tabs">
-      {PRIMARY_PAGES.map((entry) => (
+      {pages.map((entry) => (
         <button key={entry} type="button" className="mobile-tab" data-destination={entry}
           // `aria-current` is per navigation landmark, not per document: this bar marks the
           // destination it is showing, and the rail marks its own (at most one marker in each).
@@ -87,12 +97,15 @@ export function MobileTabBar({ page, onPage, navigationOpen = false }: {
 }
 
 /** Global destinations and the current machine are separate navigation groups. */
-export function Rail({ page, onPage, machineName, footer }: {
+export function Rail({ page, onPage, machineName, footer, local = false }: {
   page: Page;
   onPage: (page: Page) => void;
   machineName?: string;
   footer?: ReactNode;
+  /** A local-scope entry has no Access destination: the hub owns it. */
+  local?: boolean;
 }) {
+  const pages = local ? LOCAL_GLOBAL_PAGES : GLOBAL_PAGES;
   const destination = (entry: Page) => (
     // Each landmark marks its own current item: the rail marks the destination, the Device tab
     // strip marks the tab. The picker (`#device`, no machine) still has a current destination.
@@ -112,7 +125,7 @@ export function Rail({ page, onPage, machineName, footer }: {
       </button>
       <div className="rail-items">
         <p className="rail-group-label">Workspace</p>
-        {GLOBAL_PAGES.map(destination)}
+        {pages.map(destination)}
       </div>
       <div className="rail-context">
         <p className="rail-group-label">{machineName ? "Selected machine" : "Machine workspace"}</p>

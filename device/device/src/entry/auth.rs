@@ -754,13 +754,13 @@ async fn session(State(auth): State<Arc<EntryAuth>>, headers: HeaderMap, uri: Ur
 }
 
 /// The `/session` shape the page already reads (`api.ts:4-12`), with the entry's own facts.
+/// No Access report: an edge identity is not a credential the entry verifies or mints from.
 fn authenticated(verified: &Verified) -> Response {
     let mut response = Json(json!({
         "authenticated": true,
         "email": null,
         "via": "entry",
         "scope": "hub",
-        "access": { "configured": false, "header": false },
         "principal_id": verified.principal_id,
         "workspace": verified.workspace,
         "role": verified.role.as_str(),
@@ -780,7 +780,6 @@ fn signed_out() -> Response {
         "email": null,
         "via": "entry",
         "scope": "hub",
-        "access": { "configured": false, "header": false },
     }))
     .into_response();
     let headers = response.headers_mut();
@@ -822,7 +821,8 @@ async fn logout(State(auth): State<Arc<EntryAuth>>, headers: HeaderMap) -> Respo
         )
         .await;
     }
-    let mut response = Json(json!({ "access_logout": Value::Null })).into_response();
+    // The cookies are the whole session here; no edge logout URL exists to follow.
+    let mut response = Json(json!({})).into_response();
     let headers = response.headers_mut();
     headers.append(header::SET_COOKIE, clear_cookie(ASSERTION_COOKIE));
     headers.append(header::SET_COOKIE, clear_cookie(REFRESH_COOKIE));
