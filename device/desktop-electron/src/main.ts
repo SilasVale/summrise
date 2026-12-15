@@ -181,6 +181,11 @@ import {
   checkMode, sessionRefusal, selfCheckItems, windowCheckItems, checkReport, exitCodeFor,
   CHECK_WINDOW_LINES, CHECK_WINDOW_TIMEOUT_MS, type CheckMode,
 } from "./cli-check";
+// THE CHECK-MODE EXIT FLUSH (G2): on Windows a piped stdout write is asynchronous, so an immediate
+// process exit can truncate the JSON document / named lines the installer CI captures. Every check
+// exit waits for stdout's flush barrier (with a one-shot timeout fallback) before ending the process;
+// the normal launch/quit paths below are untouched.
+import { flushThenExit } from "./cli-exit";
 
 function bootAgentPort(): number {
   const fromDevice = readDevicePort();
@@ -645,7 +650,7 @@ function runSelfCheck(agentPort: number, dshPort: number): void {
     shellExists: fs.existsSync(shellPath),
   });
   console.log(checkReport("self-check", items));
-  app.exit(exitCodeFor(items));
+  flushThenExit(exitCodeFor(items), { exit: (c) => app.exit(c) });
 }
 
 /** `--check-window`: the Rust shell's installer smoke, on Electron. Session 0 is refused by name
@@ -657,7 +662,7 @@ function runCheckWindow(): void {
   if (refusal) {
     // No event loop, no window: the answer is the named line and exit 2, exactly the Rust shell's.
     console.log(refusal.line);
-    app.exit(refusal.code);
+    flushThenExit(refusal.code, { exit: (c) => app.exit(c) });
     return;
   }
   void app.whenReady().then(async () => {
@@ -681,7 +686,7 @@ function runCheckWindow(): void {
       });
     } catch {
       console.log(CHECK_WINDOW_LINES.noWindow);
-      app.exit(1);
+      flushThenExit(1, { exit: (c) => app.exit(c) });
       return;
     }
     let loadOk = false;
@@ -713,7 +718,7 @@ function runCheckWindow(): void {
       if (item.required && !item.ok) console.log(CHECK_WINDOW_LINES.failed(item.name, item.detail));
     }
     try { checkWin.destroy(); } catch { /* already gone */ }
-    app.exit(exitCodeFor(items));
+    flushThenExit(exitCodeFor(items), { exit: (c) => app.exit(c) });
   });
 }
 

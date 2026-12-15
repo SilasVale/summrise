@@ -95,3 +95,13 @@ the `include` is already narrowed to `src/**/*.ts`, so nothing extra is pulled i
 JS with no `.ts` twin (`host.js`, `tray-menu.js`, `device-page.js`, `device-port.js`,
 `install-root.js`, `window-state.js`, `self-check.js`, the policy WASM loaders) stays tracked as
 before; `window-state.d.ts` is its typed twin for `main.ts`, the same pattern as `device-port`.
+
+## CLI checks (`--self-check`, `--check-window`)
+
+`--self-check` prints one JSON document and exits with its verdict; `--check-window` is the
+installer's window smoke (session refusal by name, the default page, named failures). Neither owns a
+tray, helper, browser slot or 9444 listener, and neither reads or writes `desktop-window.json`. Both
+end through `src/cli-exit.js`: stdout's flush barrier is awaited (empty write), with a 1.5 s unref'd
+timeout fallback, and the process exits once with the unchanged code — because on Windows a piped
+stdout write is asynchronous and an immediate exit can truncate the document/lines the installer CI
+captures. Normal launch and quit paths are unchanged.
