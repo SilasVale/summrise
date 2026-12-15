@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => ({
   grant: vi.fn(),
   tokens: vi.fn(),
   createToken: vi.fn(),
+  rotateToken: vi.fn(),
   revokeToken: vi.fn(),
   workspace: vi.fn(),
   setWorkspacePolicy: vi.fn(),
@@ -82,6 +83,7 @@ vi.mock("./api", () => ({
     grant: mocks.grant,
     tokens: mocks.tokens,
     createToken: mocks.createToken,
+    rotateToken: mocks.rotateToken,
     revokeToken: mocks.revokeToken,
     workspace: mocks.workspace,
     setWorkspacePolicy: mocks.setWorkspacePolicy,
@@ -589,26 +591,23 @@ describe("A3 global navigation", () => {
     expect(screen.getByRole("heading", { name: "Machine", level: 1 })).toBeInTheDocument();
   });
 
-  it("forgets the Access token reveal when global navigation leaves the page", async () => {
-    mocks.liveTools.mockResolvedValue({ tools: [filesTool] });
-    mocks.createToken.mockResolvedValue({ ...laptop, id: "access-once", name: "access-laptop", token: "srm_access_shown_once" });
+  it("forgets the Access rotated-token reveal when global navigation leaves the page", async () => {
+    mocks.tokens.mockResolvedValue([laptop]);
+    mocks.rotateToken.mockResolvedValue({ ...laptop, id: "access-once", name: "access-laptop", token: "srm_access_shown_once" });
     await openWorkspace();
     selectDevice("workshop");
     const global = screen.getByRole("navigation", { name: "Destinations" });
     fireEvent.click(within(global).getByRole("button", { name: "Access" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
-    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "access-laptop" } });
-    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: String(90 * 86400) } });
-    fireEvent.click(screen.getByRole("checkbox", { name: "Allow destructive tools" }));
-    fireEvent.click(screen.getByRole("button", { name: "Create token" }));
-    await waitFor(() => expect(mocks.createToken).toHaveBeenCalledWith(expect.objectContaining({ name: "access-laptop", device_id: workshop.id, expires_in_s: 90 * 86400, allow_destructive: false })));
+    fireEvent.click(await screen.findByRole("button", { name: "Rotate" }));
+    const dialog = await screen.findByRole("dialog", { name: 'Rotate "laptop-dsh"?' });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Rotate token" }));
+    await waitFor(() => expect(mocks.rotateToken).toHaveBeenCalledWith(tokenId));
     expect(await screen.findByText("srm_access_shown_once")).toBeInTheDocument();
     fireEvent.click(within(global).getByRole("button", { name: "Machines" }));
     expect(screen.queryByText("srm_access_shown_once")).not.toBeInTheDocument();
     fireEvent.click(within(global).getByRole("button", { name: "Access" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     expect(screen.queryByText("srm_access_shown_once")).not.toBeInTheDocument();
-    expect(mocks.createToken).toHaveBeenCalledTimes(1);
+    expect(mocks.rotateToken).toHaveBeenCalledTimes(1);
   });
 
   it.each(["Escape", "Close", "backdrop", "current destination"])("returns phone focus after inert cleanup for %s", async (action) => {
@@ -637,46 +636,24 @@ describe("A3 global navigation", () => {
     } finally { focus.mockRestore(); }
   });
 
-  it("keeps Access and quick Tokens controls bound to their own labels and records", async () => {
+  it("keeps the Access record door and the account Tokens door on the same registry", async () => {
     mocks.tokens.mockResolvedValue([laptop]);
     await openWorkspace();
     selectDevice("workshop");
     fireEvent.click(within(screen.getByRole("navigation", { name: "Destinations" })).getByRole("button", { name: "Access" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     const page = screen.getByRole("main");
     const pageRecordDoor = await within(page).findByRole("button", { name: /laptop-dsh/ });
     fireEvent.click(pageRecordDoor);
-    fireEvent.click(within(page).getByRole("button", { name: "New token" }));
-    const pageName = within(page).getByLabelText("Name") as HTMLInputElement;
-    const pageExpiry = within(page).getByLabelText("Expires") as HTMLSelectElement;
-    const pageForm = pageName.closest(".token-create")!;
-    fireEvent.change(pageName, { target: { value: "page draft" } });
-    fireEvent.change(pageExpiry, { target: { value: String(30 * 86400) } });
-    openAccount();
-    fireEvent.click(within(screen.getByLabelText("Account menu").closest("details")!).getByRole("button", { name: "Manage tokens" }));
-    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
-    const sheetRecordDoor = await within(dialog).findByRole("button", { name: /laptop-dsh/ });
-    fireEvent.click(sheetRecordDoor);
-    fireEvent.click(within(dialog).getByRole("button", { name: "New token" }));
-    const sheetName = dialog.querySelector<HTMLInputElement>(".token-create input")!;
-    const sheetExpiry = dialog.querySelector<HTMLSelectElement>(".token-create select")!;
-    const sheetForm = sheetName.closest(".token-create")!;
-    expect((within(dialog).getByText("Name", { selector: "label" }) as HTMLLabelElement).control).toBe(sheetName);
-    expect((within(dialog).getByText("Expires", { selector: "label" }) as HTMLLabelElement).control).toBe(sheetExpiry);
-    expect(sheetForm.contains(document.getElementById(sheetForm.getAttribute("aria-labelledby")!))).toBe(true);
-    expect(pageForm.contains(document.getElementById(pageForm.getAttribute("aria-labelledby")!))).toBe(true);
-    expect(dialog.contains(document.getElementById(sheetRecordDoor.getAttribute("aria-controls")!))).toBe(true);
+    expect(pageRecordDoor).toHaveAttribute("aria-expanded", "true");
     expect(page.contains(document.getElementById(pageRecordDoor.getAttribute("aria-controls")!))).toBe(true);
     const ids = Array.from(document.querySelectorAll<HTMLElement>("[id]"), (node) => node.id);
     expect(new Set(ids).size).toBe(ids.length);
-    fireEvent.change(sheetName, { target: { value: "sheet draft" } });
-    fireEvent.change(sheetExpiry, { target: { value: String(90 * 86400) } });
-    expect(pageName).toHaveValue("page draft");
-    expect(pageExpiry).toHaveValue(String(30 * 86400));
-    fireEvent.keyDown(sheetName, { key: "Escape" });
+    // The account menu's Tokens door is the same destination, not a second sheet with its own copy.
+    openAccount();
+    fireEvent.click(within(screen.getByLabelText("Account menu").closest("details")!).getByRole("button", { name: "Manage tokens" }));
     expect(screen.queryByRole("dialog", { name: "Connect a client" })).not.toBeInTheDocument();
-    expect(pageName).toHaveValue("page draft");
-    expect(pageExpiry).toHaveValue(String(30 * 86400));
+    expect(await screen.findByRole("heading", { name: "Access", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: /laptop-dsh/ })).toBeInTheDocument();
   });
 
   it("contains phone drawer focus while keeping its dismissal backdrop interactive", async () => {
@@ -715,7 +692,11 @@ describe("A3 global navigation", () => {
     });
     expect(await screen.findByRole("heading", { name: page === "machines" ? "Access" : "Machines", level: 1 })).toBeInTheDocument();
     if (page === "machines") {
-      expect(screen.getByRole("tab", { name: "Endpoint" })).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(document.querySelector(".access-page") as HTMLElement).getByRole("button", {
+          name: "Connect a client"
+        })
+      ).toBeInTheDocument();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     }
   });
@@ -3162,7 +3143,7 @@ describe("App", () => {
     expect(screen.queryByText("No calls yet.")).not.toBeInTheDocument();
   });
 
-  it("opens the Tokens section of the Connect sheet from the account menu", async () => {
+  it("opens Access from the account menu's Tokens door, without a second sheet", async () => {
     await bootAndSignIn();
 
     openAccount();
@@ -3170,18 +3151,13 @@ describe("App", () => {
     const accountMenu = screen.getByLabelText("Account menu").closest("details") as HTMLElement;
     fireEvent.click(within(accountMenu).getByRole("button", { name: "Manage tokens" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
-    // The account menu opens the fleet scope: no machine is chosen, so the form can mint only a
-    // token for all machines.
-    expect(within(dialog).getByRole("button", { name: "Create token" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "all machines" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
-    expect(within(dialog).getByText(/spans the fleet/)).toBeInTheDocument();
+    // Tokens is the registry's destination: the Access page, not a sheet with a token list in it.
+    expect(await screen.findByRole("heading", { name: "Access", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Clients and tokens" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Connect a client" })).not.toBeInTheDocument();
   });
 
-  it("opens the Tokens section on the token a record names", async () => {
+  it("opens Access on the token a record names", async () => {
     mocks.audit.mockResolvedValue([tokenCall]);
     mocks.tokens.mockResolvedValue([laptop]);
     await bootAndSignIn();
@@ -3195,8 +3171,13 @@ describe("App", () => {
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: /Show the record for/ }));
     fireEvent.click(screen.getByRole("button", { name: "Manage" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
-    expect(await within(dialog).findByText("laptop-dsh")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Access", level: 1 })).toBeInTheDocument();
+    const managedRow = await screen.findByRole("row", { name: /laptop-dsh/ });
+    expect(managedRow).toHaveClass("is-managed");
+    expect(within(managedRow).getByRole("button", { name: /laptop-dsh/ })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
   });
 
   it("selects a machine without leaving Home, then opens its terminal from Device", async () => {

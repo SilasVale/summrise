@@ -1544,21 +1544,6 @@ async function assertTouchTargets(rootSelector, label, opts = {}) {
   if (result.badCount) touchFailures.push(`${label}: ${result.badCount} touch target(s) under floor: ${JSON.stringify(result.bad)}`);
   return result;
 }
-async function selectConnectionSection(scope, label) {
-  const tab = scope.getByRole('tablist', { name: 'Connect sections', exact: true }).getByRole('tab', { name: label, exact: true });
-  await tab.click();
-  const id = await tab.getAttribute('aria-controls');
-  if (!id || await tab.getAttribute('aria-selected') !== 'true') throw new Error(`${label}: no selected owned connection panel`);
-  const panel = scope.locator(`[role="tabpanel"][id=${JSON.stringify(id)}]`);
-  await panel.waitFor({ state: 'visible', timeout: 10_000 });
-  if (label === 'Clients and tokens') {
-    const client = panel.getByRole('tablist', { name: 'Client', exact: true }).getByRole('tab', { selected: true });
-    const clientId = await client.getAttribute('aria-controls');
-    if (!clientId) throw new Error('Selected connection client has no owned panel');
-    await panel.locator(`[role="tabpanel"][id=${JSON.stringify(clientId)}] pre.code`).waitFor({ state: 'visible', timeout: 10_000 });
-  }
-  return panel;
-}
 async function renderedAcceptance(label, surface, density, { overlay = false, selector = null, forcedColors = false, cssZoom = 1, expectedMachine = DEVICE.name, requiredText = null } = {}) {
   await page.mouse.move(0, 0);
   await page.waitForTimeout(200); // Finish the existing interaction/sheet transition before reading its paint.
@@ -6441,6 +6426,9 @@ try {
   await page.locator('.device-connect button').click();
   const connectPhone = page.getByRole('dialog', { name: 'Connect a client' });
   await connectPhone.waitFor({ state: 'visible', timeout: 10_000 });
+  // The sheet opens on the credential half (the first-connect task); the endpoint layout this
+  // block measures is the Endpoint tab's, so open it explicitly.
+  await connectPhone.getByRole('tab', { name: 'Endpoint', exact: true }).click();
   await page.waitForTimeout(300);
   const sheetFacts = await page.evaluate(() => {
     const box = (element) => {
@@ -6874,32 +6862,41 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(300);
 
-  // THE CREDENTIAL LIST IS THE WHOLE REGISTRY. `GET /tokens` is the only list route; a row for
-  // another machine is still a real token and hidden rows made an occupied registry read "none".
+  // THE SHEET MINTS; ACCESS OWNS THE REGISTRY. The Connect sheet has no token list to check;
+  // `GET /tokens` is the Access destination's, so the list leg runs there after the sheet's.
   await page.getByRole('button', { name: 'Connect a client', exact: true }).click();
   const connect = page.getByRole('dialog', { name: 'Connect a client' });
   await connect.waitFor({ timeout: 10_000 });
   await connect.getByRole('tab', { name: 'Clients and tokens' }).click();
-  const tokenRows = page.locator('.token-table tbody tr');
+  if (await connect.locator('.token-table').count()) {
+    throw new Error("the Connect sheet drew the token registry; the registry is Access's");
+  }
+
+  // **THE MACHINE FORM COUNTS THE LIVE CATALOGUE.** The same seven tools carry two destructive
+  // flags on the gate machine; the sentence under them must state that count, not a blank.
+  const machineCount = connect.getByText('8 tools · 2 can change this machine', { exact: true });
+  await machineCount.waitFor({ timeout: 10_000 });
+  step(`the machine token form counts its live catalogue: "${(await machineCount.innerText()).trim()}"`);
+  await page.keyboard.press('Escape');
+  await connect.waitFor({ state: 'detached' });
+
+  // THE CREDENTIAL LIST IS THE WHOLE REGISTRY, AND IT IS THE ACCESS PAGE'S. `GET /tokens` is the
+  // only list route; a row for another machine is still a real token and hidden rows made an
+  // occupied registry read "none".
+  await page.evaluate(() => { location.hash = '#access'; });
+  await page.locator('main[data-ui-surface="access"]').waitFor({ timeout: 10_000 });
+  const access = page.locator('.access-page');
+  const tokenRows = access.locator('.token-table tbody tr');
   await tokenRows.first().waitFor({ timeout: 10_000 });
   const drawn = await tokenRows.count();
   if (drawn !== TOKENS.length) {
     throw new Error(`the token list drew ${drawn} rows for ${TOKENS.length} registry tokens`);
   }
-  const listed = await page.locator('.token-table tbody').innerText();
+  const listed = await access.locator('.token-table tbody').innerText();
   for (const token of TOKENS) {
     if (!listed.includes(token.name)) throw new Error(`the token list dropped ${token.name}`);
   }
-  step('opened Connect → Tokens; one row per registry token, including another machine\'s');
-
-  // **THE MACHINE FORM COUNTS THE LIVE CATALOGUE.** The same seven tools carry two destructive
-  // flags on the gate machine; the sentence under them must state that count, not a blank. The
-  // form is one press behind `New token` once the registry has credentials (backlog item 3), so the
-  // leg opens it before reading the count — and the list is checked BEFORE that press.
-  await connect.getByRole('button', { name: 'New token' }).click();
-  const machineCount = connect.getByText('8 tools · 2 can change this machine', { exact: true });
-  await machineCount.waitFor({ timeout: 10_000 });
-  step(`the machine token form counts its live catalogue: "${(await machineCount.innerText()).trim()}"`);
+  step("opened Access; one row per registry token, including another machine's");
 
   // **THE TOKEN SHEET'S DATES ARE THE CONSOLE'S, NOT THE BROWSER'S.** The cells used
   // `toLocaleDateString()`, so an en-US browser read `11/4/2026` and no other locale could be sure
@@ -6952,7 +6949,7 @@ try {
     }
   }
   // Every absolute date the sheet states is the audit's shape; a locale's slash form fails here.
-  for (const day of await page.locator('.token-table time').allInnerTexts()) {
+  for (const day of await access.locator('.token-table time').allInnerTexts()) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
       throw new Error(`the token sheet drew a non-ISO date: "${day}"`);
     }
@@ -6984,10 +6981,10 @@ try {
   );
   await page.screenshot({ path: path.join(OUT, '06-connect-tokens.png') });
 
-  // ITEM 5, MEASURED AT 1280. The sheet is 600 px wide on desktop, so the token row is measured
-  // against the sheet, not the viewport: the old sixth column put Revoke past its right edge.
+  // ITEM 5, MEASURED AT 1280. The token row is measured against its own scroller: the old sixth
+  // column put Revoke past the sheet's right edge when the registry lived in a 600 px sheet.
   await page.waitForTimeout(400);
-  const sheet1280 = await page.locator('.sheet').boundingBox();
+  const scroller1280 = await access.locator('.token-table-scroll').boundingBox();
   // **ONE LINE, NOT 156 PX (the twenty-sixth list, item 3).** Measured before this change on the
   // operator's page: seven rows of 156-164 px each repeating `39 tools · destructive allowed ·
   // Expires never`. A summary row now states the two facts that differ, so the gate records its
@@ -6997,21 +6994,23 @@ try {
   );
   step(`token rows at 1280 measure ${JSON.stringify(rowGeometry)} px tall (was 156-164 before item 3)`);
   const revoke1280 = await tokenRows.first().getByRole('button', { name: 'Revoke' }).boundingBox();
-  if (!sheet1280 || !revoke1280) throw new Error('the token sheet or its Revoke has no box');
+  if (!scroller1280 || !revoke1280) throw new Error('the token list or its Revoke has no box');
   const inside = (box, outer) =>
     box.x >= outer.x - 0.5 && box.x + box.width <= outer.x + outer.width + 0.5;
   console.log(
-    `browser-gate: tokens at 1280: sheet x ${Math.round(sheet1280.x)}..${Math.round(
-      sheet1280.x + sheet1280.width
+    `browser-gate: tokens at 1280: list x ${Math.round(scroller1280.x)}..${Math.round(
+      scroller1280.x + scroller1280.width
     )}, Revoke x ${Math.round(revoke1280.x)}..${Math.round(revoke1280.x + revoke1280.width)}`
   );
-  if (!inside(revoke1280, sheet1280)) {
-    throw new Error('the first token\'s Revoke is outside the sheet at 1280');
+  if (!inside(revoke1280, scroller1280)) {
+    throw new Error("the first token's Revoke is outside the token list at 1280");
   }
 
   // THE PHONE HALF. Resize the same page: the audit table must drop its sixth column, put the
   // disclosure in the first cell, and fit the 390 px content without a sideways scroll.
-  await page.keyboard.press('Escape');
+  // The phone half measures the Device shell, so go back to the machine destination first.
+  await page.evaluate(() => { location.hash = '#device/machine'; });
+  await page.locator('main[data-ui-surface="machine"]').waitFor({ timeout: 10_000 });
   await page.waitForTimeout(250);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(400);
@@ -7095,6 +7094,8 @@ try {
   await deviceConnect390.click();
   const connect390 = page.getByRole('dialog', { name: 'Connect a client' });
   await connect390.waitFor({ state: 'visible', timeout: 10_000 });
+  // The sheet opens on credentials; the endpoint address is the Endpoint tab's.
+  await connect390.getByRole('tab', { name: 'Endpoint', exact: true }).click();
   const endpoint390 = (await connect390.locator('.endpoint').innerText()).trim();
   if (endpoint390 !== `${base}/mcp/${DEVICE.id}`) {
     throw new Error(
@@ -7276,6 +7277,10 @@ try {
   // control must open the console's one credential sheet on its Tokens section, and the sheet must
   // state the fixed scope before a mint — measured at the phone width the operator's colleague used.
   await page.getByRole('button', { name: 'Tokens', exact: true }).click();
+  await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: 10_000 });
+  const access390 = page.locator('.access-page');
+  // The fleet header's Tokens door is the registry's destination; minting is the page's one verb.
+  await access390.getByRole('button', { name: 'Connect a client', exact: true }).click();
   const tokensDoor = page.getByRole('dialog', { name: 'Connect a client' });
   await tokensDoor.waitFor({ timeout: 10_000 });
   const tokensDoorTab = tokensDoor.getByRole('tab', { name: 'Clients and tokens', exact: true });
@@ -7290,8 +7295,6 @@ try {
   // **THE FLEET FORM COUNTS THE REGISTRY, NOT A FALSE ZERO.** No machine is selected here, so the
   // only catalogue is `/tools`: eight tools, two destructive. The measured bug printed
   // `0 can change this machine` over exactly this form while the machine form printed the real count.
-  // The form is one press behind `New token` (backlog item 3).
-  await tokensDoor.getByRole('button', { name: 'New token' }).click();
   const fleetCount = tokensDoor.getByText(
     '8 tools · 2 can change this machine · one list for every machine in the token\'s scope',
     { exact: true }
@@ -7316,10 +7319,13 @@ try {
     );
   }
   step(`the fleet coverage sentence marks each machine: ${coverage}`);
+  // The registry behind the sheet is Access's; close the sheet before reading the rows.
+  await page.keyboard.press('Escape');
+  await tokensDoor.waitFor({ state: 'detached', timeout: 5_000 });
   // **THE RECORD NAMES THE MACHINES.** A count alone sent the operator minting another token to
   // answer "does this one cover 84T3LIN?"; the count is the row's fact (backlog item 3) and the
   // machine names are one press behind it, so the gate opens the row and reads them there.
-  const fleetScopeRow = tokensDoor.getByRole('row', { name: /zss-harness-20261106-fleet/ });
+  const fleetScopeRow = access390.getByRole('row', { name: /zss-harness-20261106-fleet/ });
   const fleetFace = await fleetScopeRow.innerText();
   if (!/\d+ machines? · /.test(fleetFace)) {
     throw new Error(`the fleet token's row stated no reach count: ${JSON.stringify(fleetFace)}`);
@@ -7335,7 +7341,7 @@ try {
   if (!fleetScopeText.includes('fleet · /mcp/all')) {
     throw new Error(`the fleet token's scope did not name its door: ${JSON.stringify(fleetScopeText)}`);
   }
-  const deviceScopeRow = tokensDoor.getByRole('row', { name: /gate-laptop/ });
+  const deviceScopeRow = access390.getByRole('row', { name: /gate-laptop/ });
   await deviceScopeRow.locator('.token-disclosure').click();
   const deviceScopeText = await page.locator('.token-record').first().innerText();
   if (!deviceScopeText.includes('device · /mcp/')) {
@@ -7348,8 +7354,8 @@ try {
   // scope sentence wraps under it, then the tools, the action row and the dates. The 1440 card is
   // untouched (the rule is a viewport query), and the name must be whole at both widths.
   await page.waitForTimeout(200);
-  const tokenCard390 = await tokensDoor.evaluate((sheet) => {
-    const scroller = sheet.querySelector('.token-table-scroll');
+  const tokenCard390 = await access390.evaluate((access) => {
+    const scroller = access.querySelector('.token-table-scroll');
     const box = (element) => {
       const rect = element?.getBoundingClientRect();
       return rect
@@ -7365,10 +7371,10 @@ try {
     return {
       viewport: document.documentElement.clientWidth,
       documentScrollWidth: document.documentElement.scrollWidth,
-      sheetRight: Math.round(sheet.getBoundingClientRect().right),
+      sheetRight: Math.round(access.getBoundingClientRect().right),
       scrollerScrollWidth: scroller?.scrollWidth ?? 0,
       scrollerClientWidth: scroller?.clientWidth ?? 0,
-      rows: [...sheet.querySelectorAll('.token-table tbody tr.token-row')].map((row) => {
+      rows: [...access.querySelectorAll('.token-table tbody tr.token-row')].map((row) => {
         const nameCell = row.cells[0];
         const nameBox = row.querySelector('.token-name');
         const strong = nameBox?.querySelector('strong');
@@ -7466,10 +7472,8 @@ try {
     path: path.join(OUT, '06c-token-cards-390.png')
   });
   step(
-    'from the fleet at 390 the Tokens door opens the sheet on Tokens and states the fixed device scope'
+    'from the fleet at 390 the Tokens door opens Access; its Connect sheet states the fixed machine scope and the cards stay one column'
   );
-  await page.keyboard.press('Escape');
-  await tokensDoor.waitFor({ state: 'detached', timeout: 5_000 });
   await clickWorkspace('Activity');
   await page.getByRole('heading', { name: 'Activity' }).waitFor({ timeout: 10_000 });
   // **A PAUSED PAGE RESUMES; IT DOES NOT REFRESH (C10).** The measured button reissued the poll's
@@ -8079,11 +8083,11 @@ try {
   // the measured bug hid the note behind Choose tools… and printed 46 as the machine's.
   await page.locator('.account > summary').click();
   await page.locator('.account').getByRole('button', { name: 'Manage tokens', exact: true }).click();
+  // Tokens is the Access destination now; the mint form is the sheet's, one press from the page.
+  await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByRole('button', { name: 'Connect a client', exact: true }).first().click();
   const offlineTokens = page.getByRole('dialog', { name: 'Connect a client' });
   await offlineTokens.waitFor({ timeout: 10_000 });
-  // The credential list is the section's answer; the mint form is one press behind `New token`
-  // (backlog item 3).
-  await offlineTokens.getByRole('button', { name: 'New token' }).click();
   const offlineCount = offlineTokens.getByText(
     '8 tools (console registry; the machine is offline) · 2 can change this machine',
     { exact: true }
@@ -8117,6 +8121,9 @@ try {
   // The sheet opened from the account menu leaves that `<details>` open; collapse it so the next
   // leg's machine menu is not under the popup.
   await page.locator('.account > summary').click();
+  // The Tokens door landed on Access; the next leg measures Overview's machine rows.
+  await clickWorkspace('Overview');
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
   state.offlineToolsFails = false;
 
   // **THE RECORD'S ROWS LIVE IN ACTIVITY, NOT ON THE MACHINE'S PAGE.** The end leg opens the
@@ -8186,31 +8193,29 @@ try {
       `${BIG_DRAWABLE} rows of its window`
   );
 
-  // The Connect sheet at 390: the same measured promise for the token row.
+  // The Access page at 390: the same measured promise for the token row.
   await page.locator('.account > summary').click();
   await page.locator('.account').getByRole('button', { name: 'Manage tokens', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Connect a client' }).waitFor({ timeout: 10_000 });
-  const tokenRow390 = page.locator('.token-table tbody tr').first();
+  await page.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: 10_000 });
+  const tokenRow390 = page.locator('.access-page .token-table tbody tr').first();
   await tokenRow390.waitFor({ timeout: 10_000 });
   await page.waitForTimeout(400);
-  const sheet390 = await page.locator('.sheet').boundingBox();
+  const page390 = await page.locator('.access-page').boundingBox();
   const revoke390 = await tokenRow390.getByRole('button', { name: 'Revoke' }).boundingBox();
-  if (!sheet390 || !revoke390) throw new Error('the phone token sheet or its Revoke has no box');
+  if (!page390 || !revoke390) throw new Error('the phone Access page or its Revoke has no box');
   console.log(
-    `browser-gate: tokens at 390: sheet x ${Math.round(sheet390.x)}..${Math.round(
-      sheet390.x + sheet390.width
+    `browser-gate: tokens at 390: Access x ${Math.round(page390.x)}..${Math.round(
+      page390.x + page390.width
     )}, Revoke x ${Math.round(revoke390.x)}..${Math.round(revoke390.x + revoke390.width)}`
   );
-  if (!inside(revoke390, sheet390)) {
-    throw new Error('the first token\'s Revoke is outside the sheet at 390');
+  if (!inside(revoke390, page390)) {
+    throw new Error('the first token\'s Revoke is outside Access at 390');
   }
   await page.screenshot({ path: path.join(OUT, '08-tokens-390.png') });
-  step('at 390 the first token\'s Revoke is inside the sheet, under the token\'s name');
+  step('at 390 the first token\'s Revoke is inside Access, under the token\'s name');
 
   // Fill the missing views once, then reuse them for rendered acceptance. Business regression
   // legs above remain the authority for requests/cursors/auth/retention; this matrix measures UI.
-  await page.keyboard.press('Escape');
-  await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 5_000 });
   const originalSessions = DEVICE.host.sessions;
   DEVICE.host.sessions = originalSessions.map((entry) => entry.id === 2 ? { ...entry, state: 'active' } : entry);
   await rereadFleet();
@@ -8230,7 +8235,7 @@ try {
   const surfaces = [
     { name: 'home', hash: '#home', surface: 'home', density: 'overview', ready: '.machine-work-card' },
     { name: 'machines', hash: '#machines', surface: 'machines', density: 'overview', ready: '.fleet-inventory .fleet-row' },
-    { name: 'access', hash: '#access', surface: 'access', density: 'overview', ready: '.access-page .endpoint' },
+    { name: 'access', hash: '#access', surface: 'access', density: 'overview', ready: '.access-page .token-table' },
     { name: 'activity', hash: '#activity', surface: 'activity', density: 'workspace', ready: '.timeline-row' },
     { name: 'terminal', hash: '#device/terminal', surface: 'terminal', density: 'workspace', ready: '.terminal-page:not([hidden]) .xterm' },
     { name: 'screen', hash: '#device/screen', surface: 'screen', density: 'workspace', ready: '.screen-shot' },
@@ -8290,7 +8295,6 @@ try {
     await page.evaluate((hash) => { location.hash = hash; }, entry.hash);
     await page.locator(`main[data-ui-surface="${entry.surface}"]`).waitFor({ timeout: 10_000 });
     if (entry.name === 'activity') await page.getByRole('tab', { name: 'Timeline', exact: true }).click();
-    if (entry.name === 'access') await selectConnectionSection(page.locator('.access-page'), 'Endpoint');
     if (entry.name === 'screen') {
       await page.getByRole('button', { name: 'Machine screen', exact: true }).click();
       await page.getByRole('button', { name: 'Capture screen', exact: true }).click();
@@ -8342,15 +8346,14 @@ try {
       await page.locator('.timeline-row button.timeline-line').filter({ hasText: LIVE_CLIENT_TEXT }).click();
       const activityInspector = page.locator('.activity-inspector:not(.is-empty)');
       await activityInspector.getByRole('button', { name: 'Manage', exact: true }).click();
-      const managedToken = '.token-table .token-row.is-managed';
-      const tokenSheet = page.getByRole('dialog', { name: 'Connect a client', exact: true });
-      await tokenSheet.locator(managedToken).getByRole('button', { name: /gate-laptop/ }).waitFor({ state: 'visible' });
-      await collectRenderedAcceptance(`managed-token-facts-${width}`, 'activity', 'workspace', {
-        overlay: true, requiredText: { selector: `${managedToken} .token-facts`, count: 1, background: selectedWash }
+      // Manage is the registry's destination: the focused record is on Access, which owns the list.
+      const managedToken = '.access-page .token-table .token-row.is-managed';
+      await page.locator(managedToken).getByRole('button', { name: /gate-laptop/ }).waitFor({ state: 'visible' });
+      // The measured region is the list, not the page: the helper focuses its first control and
+      // scrolls it into view, and the page's Connect button would scroll the token row away at 390.
+      await collectRenderedAcceptance(`managed-token-facts-${width}`, 'access', 'overview', {
+        selector: '.access-page .token-list', requiredText: { selector: `${managedToken} .token-facts`, count: 1, background: selectedWash }
       });
-      await page.keyboard.press('Escape');
-      await tokenSheet.waitFor({ state: 'detached' });
-      await activityInspector.getByRole('button', { name: 'Close evidence', exact: true }).click();
 
       await openSurface(scene('tools'));
       await page.locator('.memory-open').click();
@@ -8493,7 +8496,6 @@ try {
         }
 
       }
-      await sheet.getByRole('button', { name: 'New token', exact: true }).click();
       await sheet.getByLabel('Name', { exact: true }).fill(LONG_UNICODE.slice(0, 80));
       const tokenForm = sheet.locator('section.token-create');
       if (await tokenForm.count() !== 1) throw new Error(`connect-token-form-${width}: expected one owned token-create section`);
@@ -8534,20 +8536,6 @@ try {
         }
       }
       await collectRenderedAcceptance(`connect-token-form-${width}`, 'machine', 'overview', { overlay: true });
-      const tokenRow = sheet.locator('.token-row').first();
-      await tokenRow.waitFor({ state: 'visible' });
-      for (const action of ['Rotate', 'Revoke']) {
-        await tokenRow.getByRole('button', { name: action, exact: true }).click();
-        const modal = page.getByRole('dialog', { name: new RegExp(`^${action} "gate-laptop"`) });
-        await modal.waitFor({ state: 'visible' });
-        await collectRenderedAcceptance(`token-${action.toLowerCase()}-${width}`, 'machine', 'overview', { overlay: true });
-        await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
-        await modal.waitFor({ state: 'detached' });
-        await page.waitForFunction(() => {
-          const parent = document.querySelector('.connect-sheet')?.closest('.sheet[role="dialog"]');
-          return !document.querySelector('.modal[role="dialog"]') && parent?.getAttribute('aria-modal') === 'true' && !parent.closest('[inert], [aria-hidden="true"]') && parent.contains(document.activeElement);
-        }, null, { timeout: 10_000 });
-      }
       // Arrow keys must move the selected tab, not merely the focus ring.
       await sheet.getByRole('tab', { name: 'Clients and tokens', exact: true }).focus();
       await page.keyboard.press('Home');
@@ -8576,6 +8564,24 @@ try {
       await page.keyboard.press('Escape');
       await sheet.waitFor({ state: 'detached' });
       if (!await page.getByRole('button', { name: 'Connect a client', exact: true }).evaluate((el) => el === document.activeElement)) throw new Error('Connect did not restore its trigger');
+      // The token actions are Access's, so their confirmation is measured on that destination:
+      // the sheet never stacks a modal over itself.
+      await page.evaluate(() => { location.hash = '#access'; });
+      await page.locator('main[data-ui-surface="access"]').waitFor({ timeout: 10_000 });
+      const tokenRow = page.locator('.access-page .token-row').first();
+      await tokenRow.waitFor({ state: 'visible' });
+      for (const action of ['Rotate', 'Revoke']) {
+        await tokenRow.getByRole('button', { name: action, exact: true }).click();
+        const modal = page.getByRole('dialog', { name: new RegExp(`^${action} "gate-laptop"`) });
+        await modal.waitFor({ state: 'visible' });
+        await collectRenderedAcceptance(`token-${action.toLowerCase()}-${width}`, 'access', 'overview', { overlay: true });
+        await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await modal.waitFor({ state: 'detached' });
+        await page.waitForFunction(() => {
+          const access = document.querySelector('.access-page');
+          return !document.querySelector('.modal[role="dialog"]') && access && !access.closest('[inert], [aria-hidden="true"]') && access.contains(document.activeElement);
+        }, null, { timeout: 10_000 });
+      }
       await openSurface(scene('files'));
       await page.locator('#files-editor').fill(LONG_UNICODE + '\nDraft / 未保存。');
       await page.locator('.files-viewer').getByRole('button', { name: 'Close', exact: true }).click();
@@ -8661,10 +8667,13 @@ try {
           await all.click();
           if (await all.getAttribute('aria-pressed') !== 'true') throw new Error('Machines is not interactive after hiding a terminal draft');
         } else {
-          const disclosure = page.locator('.access-page .connect-config > summary');
-          await disclosure.click();
-          if (!await disclosure.evaluate((node) => node.parentElement.open)) throw new Error('Access is not interactive after hiding a terminal draft');
-          await disclosure.click();
+          // The page's own verb proves it is interactive: it opens the Connect sheet, and Escape
+          // closes it without leaving a dialog or a body lock.
+          await page.getByRole('button', { name: 'Connect a client', exact: true }).first().click();
+          const connectDialog = page.getByRole('dialog', { name: 'Connect a client' });
+          await connectDialog.waitFor({ timeout: 10_000 });
+          await page.keyboard.press('Escape');
+          await connectDialog.waitFor({ state: 'detached' });
         }
         await collectRenderedAcceptance(`terminal-draft-hidden-${destination}-1280`, destination, 'overview');
         await page.evaluate((value) => { location.hash = value; }, beforeDraft.hash);
@@ -8818,24 +8827,21 @@ try {
     await page.goto(base + '/#access', { waitUntil: 'domcontentloaded' });
     const access = page.locator('.access-page');
     await access.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: 10_000 });
-    await selectConnectionSection(access, 'Clients and tokens');
-    await access.getByRole('button', { name: 'New token', exact: true }).click();
-    await access.getByLabel('Name', { exact: true }).fill('a3-page-draft');
-    await access.getByLabel('Expires', { exact: true }).selectOption(String(30 * 86400));
-    await page.locator('.account > summary').click();
-    await page.locator('.account').getByRole('button', { name: 'Manage tokens', exact: true }).click();
+    // The destination owns the registry; its one verb opens the sheet that mints.
+    await access.getByRole('button', { name: 'Connect a client', exact: true }).click();
     const quickTokens = page.getByRole('dialog', { name: 'Connect a client', exact: true });
-    await quickTokens.getByRole('button', { name: 'New token', exact: true }).click();
-    // The quick-token form renders a beat after the click; read its label association only once
+    await quickTokens.waitFor({ timeout: 10_000 });
+    await quickTokens.getByRole('tab', { name: 'Clients and tokens', exact: true }).click();
+    // The mint form renders a beat after the tab switch; read its label association only once
     // its first field exists, so a late mount is a wait and not a short `labels` count.
     await quickTokens.getByLabel('Name', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
     const association = await page.evaluate(() => {
       const ids = new Map();
       for (const node of document.querySelectorAll('[id]')) ids.set(node.id, (ids.get(node.id) ?? 0) + 1);
       return { duplicates: [...ids].filter(([, count]) => count > 1).map(([id]) => id),
-        labels: [...document.querySelectorAll('.access-page label[for], [role="dialog"] .token-create label[for]')].map((label) => ({ id: label.htmlFor, correct: label.control !== null && label.control.id === label.htmlFor && ids.get(label.htmlFor) === 1 })) };
+        labels: [...document.querySelectorAll('[role="dialog"] .token-create label[for]')].map((label) => ({ id: label.htmlFor, correct: label.control !== null && label.control.id === label.htmlFor && ids.get(label.htmlFor) === 1 })) };
     });
-    if (association.duplicates.length || association.labels.length < 4 || association.labels.some((entry) => !entry.correct)) throw new Error(`Access/quick-token instances have duplicate IDs or invalid label targets: ${JSON.stringify(association)}`);
+    if (association.duplicates.length || association.labels.length < 2 || association.labels.some((entry) => !entry.correct)) throw new Error(`Quick-token form has duplicate IDs or invalid label targets: ${JSON.stringify(association)}`);
     for (const label of ['Name', 'Expires']) {
       const control = quickTokens.getByLabel(label, { exact: true });
       const id = await control.getAttribute('id');
@@ -8846,21 +8852,22 @@ try {
     await quickTokens.getByLabel('Expires', { exact: true }).selectOption(String(90 * 86400));
     await quickTokens.getByRole('button', { name: 'Non-destructive', exact: true }).click();
     await quickTokens.getByLabel('Allow destructive tools', { exact: true }).uncheck();
-    if (await access.getByLabel('Name', { exact: true }).inputValue() !== 'a3-page-draft' || await access.getByLabel('Expires', { exact: true }).inputValue() !== String(30 * 86400)) throw new Error('Quick-token fields changed the underlying Access draft');
     await quickTokens.getByRole('button', { name: 'Create token', exact: true }).click();
     const secret = quickTokens.locator('.created-token code.endpoint');
     await secret.waitFor({ state: 'visible', timeout: 10_000 });
     const once = await secret.textContent();
     const mintedMetadata = a3Fixture.tokens.at(-1);
     if (Object.hasOwn(a3Fixture.lastMint ?? {}, 'device_ids') || mintedMetadata?.kind !== 'device' || mintedMetadata?.device_id !== DEVICE.id || Object.hasOwn(mintedMetadata ?? {}, 'device_ids') || !once?.startsWith('srm_a3_ui_fixture_') || a3Fixture.lastMint?.expires_in_s !== 90 * 86400 || a3Fixture.lastMint?.device_id !== DEVICE.id || a3Fixture.lastMint?.allow_destructive !== false || !a3Fixture.lastMint?.tools.length || a3Fixture.lastMint.tools.some((tool) => DESTRUCTIVE_TOOLS.has(tool))) throw new Error('Quick-token mint lost expiry/fixed scope/read-only consent');
-    if (await access.locator('.created-token').count()) throw new Error('One-time token value crossed into the other Access instance');
+    // **THE RESULT IS USABLE: one Copy, and it carries the real token, not the template.**
+    const createdConfig = await quickTokens.locator('.created-token pre.config').innerText();
+    if (createdConfig.includes('<token>') || !createdConfig.includes(once)) throw new Error(`the created configuration is not usable: ${JSON.stringify(createdConfig)}`);
+    if (await quickTokens.locator('.created-token').getByRole('button', { name: /^Copy/ }).count() !== 1) throw new Error('the created result does not carry exactly one Copy');
     await quickTokens.getByRole('button', { name: 'Close', exact: true }).click();
     await quickTokens.waitFor({ state: 'detached', timeout: 5_000 });
-    if (await page.locator('body').innerText().then((text) => text.includes(once))) throw new Error('Closing quick Tokens did not forget its one-time value');
-    await clickWorkspace('Machines'); await clickWorkspace('Access');
-    await selectConnectionSection(page.locator('.access-page'), 'Clients and tokens');
-    if (await page.locator('.created-token').count() || (await page.locator('body').innerText()).includes(once)) throw new Error('Reopening Access restored a dismissed one-time value');
-    const mintedRow = page.locator('.access-page .token-row').filter({ hasText: 'a3-quick-scope' });
+    if (await page.locator('body').innerText().then((text) => text.includes(once))) throw new Error('Closing Connect did not forget its one-time value');
+    // The registry behind the sheet refreshes when the sheet closes, so the mint is a row.
+    const mintedRow = access.locator('.token-row').filter({ hasText: 'a3-quick-scope' });
+    await mintedRow.waitFor({ state: 'visible', timeout: 10_000 });
     await mintedRow.locator('.token-disclosure').click();
     const recordId = await mintedRow.locator('.token-disclosure').getAttribute('aria-controls');
     const expiry = page.locator(`.access-page [id=${JSON.stringify(recordId)}]`).locator('dt:text-is("Expires") + dd time');

@@ -28,18 +28,20 @@
  * | home        | Overview | yes               | 3        | 9            | 10     | ok | ok | gap| ok | ok | ok | gap|
  * | machines    | Machines | yes               | 1        | 12           | 3      | ok | ok | ok | ok | ok | ok | ok |
  * | activity    | Activity | yes               | 1        | 11           | 4      | ok | ok | ok | ok | ok | ok | ok |
- * | access      | Access   | yes               | 1        | 9            | 3      | ok | ok | ok | ok | ok | ok | ok |
+ * | access      | Access   | yes               | 1        | 6            | 3      | ok | ok | ok | ok | ok | ok | ok |
  * | device      | Machine  | yes               | 0        | 7            | 2      | ok | ok | gap| ok | ok | ok | ok |
  *
  * "gap" rows are the `it.fails` tests below; A6 is measured with each destination's error fixture,
  * A5 with its empty fixture (Access: the granted-devices region; Device: no machine, empty fleet).
  * Home's three `.primary` and its first-screen block count are another lane's scope. Device is measured on
  * its landing tab, Terminal (fix/device-shell), where the budget holds.
- * Access's row was re-measured after the access-anatomy skeleton landed on the activity+device
- * prep stack (prep/access-anatomy): slots header/status/primary/content/secondary in skeleton
- * order, one `.primary` (the header's Allow a machine). The grant form is a conditional
- * disclosure, so the nothing-granted screen measured here draws no second primary; its submit
- * keeps `primary` for the state where the form is open alongside granted machines.
+ * Access's row was re-measured after transplant/connect-single-path merged over the
+ * access-anatomy skeleton (stage4 17/18): the page-presentation ConnectSheet is gone, so the
+ * slots are header/status/primary/content (no secondary), the one `.primary` is the header's
+ * Allow a machine, and the header's Connect a client door plus the Access token registry's
+ * empty state land at 6 interactives / 3 blocks. The grant form is a conditional disclosure,
+ * so the nothing-granted screen measured here draws no second primary; its Allow submit is
+ * plain so the open form keeps the heading as the one primary.
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

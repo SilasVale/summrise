@@ -146,6 +146,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "fea81be7763bbd24154c4fbc0b6736846b1d4be9316c10507e26bba3d236b9e4",
     why: "transplant/keyboard-nav: the phone drawer focuses the machine workspace when the rail has no current marker on a device page - 286366ab (fix/keyboard-nav) merged into integration/stage1 (stage4 16/18)",
   },
+  {
+    sha: "be05538f86a4d749d45a470aae1e3d2b2ac471366a22047bfa8f34f4a454de2e",
+    why: "transplant/connect-single-path: Connect is a sheet only and AccessPage owns the credential registry (Connect a client door and the Access skeleton kept); the sheet opens on the credential half - 8e3689c0 (77a8401b transplanted) merged into integration/stage1 (stage4 17/18)",
+  },
 ];
 
 describe("flag-off legacy page", () => {

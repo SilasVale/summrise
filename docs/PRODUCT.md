@@ -81,8 +81,8 @@ The console is one hub per machine, not a control panel of features:
 - **Machines** is the fleet list, machine selection and **Add a machine**.
 - **Activity** is the record: every call, its sentence, its token, its device and its result, with the
   evidence behind the row.
-- **Access** is **Endpoint**, **Clients** and **Tokens**: how a client connects and what its
-  credentials may do.
+- **Access** is the workspace's reachability and credential management: which tokens exist, what
+  each may reach, and how to rotate or revoke one.
 - **Device** is the operator's hands, and the machine's own answer: Terminal · Screen · Files · Runs ·
   **Tools** · Machine. **Tools** is every tool the device advertises — built-in and plugin, grouped by
   capability — with the plugin list as a section of the same answer.
@@ -91,7 +91,7 @@ Overview and Memory are not Device tabs: Overview is Home's question (and the Ma
 facts), Memory is a capability Tools owns as its `#tools-memory` section. Their old addresses
 (`#device/overview`, `#device/memory`) still resolve to the destination that answers them.
 
-**Connect is a sheet, not a surface**: a verb with a focused job (endpoint, client config, tokens).
+**Connect is a sheet, not a surface**: a verb with a focused job (endpoint, client config, one mint).
 The fleet is Home's zero state; Settings and About live in the account menu. A capability the AI
 reaches through MCP does not earn a permanent rail seat, and a sixth destination needs a deletion in
 the same change.
