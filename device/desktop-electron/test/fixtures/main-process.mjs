@@ -183,7 +183,17 @@ process.on("message", message => {
   if (message.action === "second") app.emit("second-instance", {}, message.argv || []);
   if (message.action === "quit") app.quit();
   if (message.action === "paint") for (const win of windows) win.emit("ready-to-show");
-  if (message.action === "finish-load") for (const win of windows) win.webContents.emit("did-finish-load");
+  // `finish-load` with a `url` (optional `title`, default the main window) simulates a top-level load
+  // completing at that URL — the per-origin zoom binder reads `webContents.getURL()` on every load.
+  if (message.action === "finish-load") {
+    if (message.url !== undefined) {
+      const target = message.title
+        ? windows.find(w => w.options?.title === message.title)
+        : windows.find(w => w.options?.title === "Summrise");
+      if (target) target.webContents.url = message.url;
+    }
+    for (const win of windows) win.webContents.emit("did-finish-load");
+  }
   if (message.action === "close") for (const win of windows) win.close();
   // Click an installed application-menu row by its id or label: the template's click handlers only
   // exist in this child, so the test drives them by name.

@@ -298,13 +298,18 @@ test("closing_a_window_saves_its_geometry", async t => {
   const f = await start(t, { normalBounds: { x: 111, y: 222, width: 1010, height: 710 } });
   f.send("ready");
   await f.until(es => es.some(e => e.kind === "tray"));
+  // Wait for the main window's first device-page load so the flush records a known origin's zoom
+  // (the per-origin map keys on the URL that is loaded when the window closes).
+  const main = windowOptions(f, "Summrise");
+  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:18080/"));
   f.send("close");
   await f.until(es => es.filter(e => e.kind === "hide").length >= 2);
   const saved = savedState(f.root);
   assert.deepEqual(saved.main, {
     x: 111, y: 222, width: 1010, height: 710,
     maximized: false, fullscreen: false, zoomFactor: 1,
-  }, "closing the main window writes its normal bounds and state to the state file");
+    zoomByOrigin: { "http://127.0.0.1:18080": 1 },
+  }, "closing the main window writes its normal bounds, state and the current origin's zoom to the state file");
 });
 
 test("quit_flushes_state_for_hidden_windows", async t => {
@@ -339,7 +344,10 @@ test("the_window_state_kill_switch_writes_nothing", async t => {
   assert.equal(existsSync(statePath(f.root)), false, "SUMMRISE_WINDOW_STATE=0 writes no state file");
   // Scenario B: a good record is already on disk — the kill switch neither restores nor overwrites it.
   const g = await start(t, { env: { SUMMRISE_WINDOW_STATE: "0" } });
-  seedState(g.root, { main: { x: 40, y: 30, width: 1000, height: 700, maximized: false, fullscreen: false, zoomFactor: 1.1 } });
+  seedState(g.root, { main: {
+    x: 40, y: 30, width: 1000, height: 700, maximized: false, fullscreen: false, zoomFactor: 1.1,
+    zoomByOrigin: { "http://127.0.0.1:18080": 1.5 },
+  } });
   const before = readFileSync(statePath(g.root), "utf8");
   g.send("ready");
   await g.until(es => es.some(e => e.kind === "tray"));
@@ -348,6 +356,11 @@ test("the_window_state_kill_switch_writes_nothing", async t => {
   assert.notEqual(main.options.x, 40, "with the kill switch set the saved position is not restored");
   assert.equal(main.options.width, 1200);
   assert.equal(main.options.height, 800);
+  // The saved per-origin zoom is not restored either: the default 100% is applied on load, never 1.5.
+  g.send("finish-load", { url: "http://127.0.0.1:18080/" });
+  await g.until(es => es.some(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === 1));
+  assert.equal(g.events.some(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === 1.5), false,
+    "with the kill switch set no saved zoom-by-origin entry is applied");
   g.send("close");
   await g.until(es => es.filter(e => e.kind === "hide").length >= 2);
   g.send("quit");
@@ -546,6 +559,80 @@ test("a repeat session click delivers the fragment again and does not rewrite th
     loadsBefore,
     "delivery never navigates or rewrites the hash itself",
   );
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+// ── PER-ORIGIN ZOOM (G9 follow-up) ───────────────────────────────────────────────────────────────
+// `desktop-window.json` keeps the legacy `zoomFactor` default and an additive `zoomByOrigin` map.
+// The binder applies the loaded URL's entry (or the default) on every top-level load; a flush writes
+// the current origin's factor and preserves the other origins; `--check-window` never touches state.
+const mainZoomEvents = (f, id) => f.events.filter(e => e.kind === "set-zoom-factor" && e.id === id);
+
+test("a_saved_zoom_applies_on_the_first_load", async t => {
+  const f = await start(t);
+  seedState(f.root, { main: { x: 40, y: 30, width: 1000, height: 700, maximized: false, fullscreen: false, zoomFactor: 1.25 } });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  assert.ok(main, "the main window is created");
+  assert.equal(mainZoomEvents(f, main.id).length, 0, "no zoom is applied at construction");
+  f.send("finish-load", { url: "http://127.0.0.1:18080/" });
+  await f.until(es => es.some(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === 1.25));
+  assert.deepEqual(mainZoomEvents(f, main.id).map(e => e.factor), [1.25],
+    "the saved 1.25 (a legacy record, no origin map) is applied once on the first load");
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("a_switched_origin_applies_that_origins_saved_zoom_or_the_default", async t => {
+  const f = await start(t);
+  seedState(f.root, { main: {
+    x: 40, y: 30, width: 1000, height: 700, maximized: false, fullscreen: false, zoomFactor: 1.1,
+    zoomByOrigin: { "http://hub.example:7736": 1.5, "http://127.0.0.1:18080": 1.25, "file://": 0.9 },
+  } });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  assert.ok(main);
+  const loadAt = async (url, factor) => {
+    const before = mainZoomEvents(f, main.id).filter(e => e.factor === factor).length;
+    f.send("finish-load", { url });
+    await f.until(es => es.filter(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === factor).length > before);
+  };
+  await loadAt("http://hub.example:7736/", 1.5);
+  await loadAt("http://127.0.0.1:18080/", 1.25);
+  await loadAt("file:///C:/Users/operator/AppData/Local/Summrise/offline.html", 0.9);
+  await loadAt("http://unknown.example:9999/", 1.1);
+  await loadAt("about:blank", 1.1);
+  assert.deepEqual(mainZoomEvents(f, main.id).map(e => e.factor), [1.5, 1.25, 0.9, 1.1, 1.1],
+    "each top-level load applies the saved factor for its origin, the legacy default for unknown/opaque URLs, exactly once");
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("a_flush_records_the_current_origins_zoom_and_keeps_the_other_origins", async t => {
+  const f = await start(t);
+  seedState(f.root, { main: {
+    x: 40, y: 30, width: 1000, height: 700, maximized: false, fullscreen: false, zoomFactor: 1.1,
+    zoomByOrigin: { "http://hub.example:7736": 1.5, "http://127.0.0.1:18080": 1.25 },
+  } });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  f.send("finish-load", { url: "http://127.0.0.1:18080/" });
+  await f.until(es => es.some(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === 1.25));
+  // The operator zooms the local page one step: 1.25 -> 1.4 (the ten-percent step rounds 13.5 up).
+  f.send("menu-click", { id: "zoom-in" });
+  await f.until(es => es.some(e => e.kind === "set-zoom-factor" && e.id === main.id && e.factor === 1.4));
+  f.send("close");
+  await f.until(es => es.filter(e => e.kind === "hide").length >= 2);
+  const saved = savedState(f.root);
+  assert.equal(saved.main.zoomFactor, 1.4, "the current origin's factor becomes the legacy default");
+  assert.equal(saved.main.zoomByOrigin["http://127.0.0.1:18080"], 1.4, "the current origin's zoom is stored");
+  assert.equal(saved.main.zoomByOrigin["http://hub.example:7736"], 1.5, "the other origin's saved zoom is preserved");
+  assert.deepEqual(Object.keys(saved.main.zoomByOrigin).sort(), ["http://127.0.0.1:18080", "http://hub.example:7736"],
+    "the flush records only the current origin and keeps the other saved origin");
   f.send("quit");
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });

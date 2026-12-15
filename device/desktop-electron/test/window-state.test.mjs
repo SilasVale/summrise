@@ -16,13 +16,30 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 
 import {
-  STATE_VERSION, WINDOW_DEFAULT, WINDOW_MIN, ZOOM_MIN, ZOOM_MAX,
+  STATE_VERSION, WINDOW_DEFAULT, WINDOW_MIN, ZOOM_MIN, ZOOM_MAX, ZOOM_ORIGIN_CAP,
   SAVE_DEBOUNCE_MS, STATE_NAME, STATE_DIR,
-  windowStatePath, readWindowState, restoreWindowRecord, recordWindow, saveWindowRecord,
+  windowStatePath, zoomOriginOf, readWindowState, restoreWindowRecord, recordWindow,
+  zoomForOrigin, recordZoom, saveWindowRecord,
 } from "../src/window-state.js";
 
 const ROOT = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, ROOT), "utf8");
+/** The body of a top-level `function …` declaration, by brace matching (the pin helper the other
+ *  source-check suites use). */
+function functionBody(code, declaration) {
+  const at = code.indexOf(declaration);
+  assert.ok(at > -1, `main.ts must declare ${declaration}`);
+  const open = code.indexOf("{", at);
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === "{") depth += 1;
+    else if (code[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return code.slice(open + 1, i);
+    }
+  }
+  assert.fail(`${declaration} must have a body`);
+}
 
 // A normal primary display and a record fully inside it. `scaleFactor` rides along only so the DPI
 // test can prove it is ignored: `screen` workAreas and `BrowserWindow` bounds are both DIP.
@@ -288,6 +305,130 @@ test("a maximized window records its normal bounds", () => {
   assert.equal(SAVE_DEBOUNCE_MS, 500, "resize/move writes are debounced by half a second");
 });
 
+// ── PER-ORIGIN ZOOM (G9 follow-up) ──────────────────────────────────────────────────────────────
+// The persisted record keeps the legacy `zoomFactor` as the default and adds an optional
+// `zoomByOrigin` map (additive on version 1). The map survives a single-origin flush through a merge,
+// is capped at 16 origins, and an unknown/opaque origin falls back to `zoomFactor`.
+test("a legacy record restores zoomFactor for an unknown origin", (t) => {
+  const { file } = tempState(t);
+  writeRaw(file, JSON.stringify({ version: 1, main: { ...RECORD, zoomFactor: 1.25 } }));
+  const state = readWindowState(file);
+  assert.equal(state.main.zoomFactor, 1.25, "the legacy factor is read as before");
+  assert.equal(state.main.zoomByOrigin, undefined, "a legacy record has no per-origin map");
+  const restored = restoreWindowRecord(state.main, [PRIMARY], WINDOW_DEFAULT);
+  assert.equal(restored.zoomFactor, 1.25, "the legacy zoomFactor is kept as the default");
+  assert.equal(restored.zoomByOrigin, undefined, "restore adds no empty map to a legacy record");
+  assert.equal(zoomForOrigin(restored, "http://hub.example:7736"), 1.25, "an unknown origin gets the legacy default");
+  assert.equal(zoomForOrigin(restored, zoomOriginOf("http://127.0.0.1:18080/")), 1.25);
+  assert.equal(zoomForOrigin(restoreWindowRecord(undefined, [PRIMARY], WINDOW_DEFAULT), "http://x.test"), 1,
+    "no record defaults to 100% for an unknown origin");
+});
+
+test("saved zoomByOrigin[hub/local/file] restores per-origin", (t) => {
+  const { file } = tempState(t);
+  const map = {
+    "http://hub.example:7736": 1.5,
+    "http://127.0.0.1:18080": 1.25,
+    "file://": 0.9,
+  };
+  writeRaw(file, JSON.stringify({ version: 1, main: { ...RECORD, zoomFactor: 1.1, zoomByOrigin: map } }));
+  const state = readWindowState(file);
+  assert.deepEqual(state.main.zoomByOrigin, map);
+  const restored = restoreWindowRecord(state.main, [PRIMARY], WINDOW_DEFAULT);
+  assert.equal(restored.zoomFactor, 1.1, "the legacy default is still carried for unknown origins");
+  assert.deepEqual(restored.zoomByOrigin, map, "the validated map passes through restore");
+  const hubUrl = "http://hub.example:7736/";
+  const localUrl = "http://127.0.0.1:18080/";
+  const offlineUrl = "file:///C:/Users/operator/AppData/Local/Summrise/offline.html";
+  assert.equal(zoomForOrigin(restored, zoomOriginOf(hubUrl)), 1.5, "the hub origin gets its saved 150%");
+  assert.equal(zoomForOrigin(restored, zoomOriginOf(localUrl)), 1.25, "the local device page gets its saved 125%");
+  assert.equal(zoomForOrigin(restored, zoomOriginOf(offlineUrl)), 0.9, "file:// pages share the file:// key");
+  assert.equal(zoomForOrigin(restored, zoomOriginOf("http://unknown.example:9999/")), 1.1, "an unknown origin gets zoomFactor");
+  assert.equal(zoomForOrigin(restored, zoomOriginOf("about:blank")), 1.1, "about:blank has no origin and gets zoomFactor");
+});
+
+test("zoom origins are honest: http(s) origins, file:// for file pages, none for opaque URLs", () => {
+  assert.equal(zoomOriginOf("http://127.0.0.1:18080/"), "http://127.0.0.1:18080");
+  assert.equal(zoomOriginOf("http://Hub.Example:7736/base?q=1#x"), "http://hub.example:7736",
+    "the origin is normalized and ignores path, query and fragment");
+  assert.equal(zoomOriginOf("https://hub.example/"), "https://hub.example", "default ports are dropped by the URL origin");
+  assert.equal(zoomOriginOf("http://user:pass@hub.example:7736/"), "http://hub.example:7736", "userinfo is not part of the origin key");
+  assert.equal(zoomOriginOf("file:///C:/Users/operator/offline.html"), "file://", "file pages use the explicit file:// key, not the opaque null");
+  assert.equal(zoomOriginOf("file:///home/operator/offline.html?address=this%20machine"), "file://");
+  for (const opaque of ["", "about:blank", "data:text/html,hi", "javascript:alert(1)", "not a url"]) {
+    assert.equal(zoomOriginOf(opaque), "", `${JSON.stringify(opaque)} has no zoom origin`);
+  }
+  assert.equal(zoomForOrigin({ zoomFactor: 1.3, zoomByOrigin: { "file://": 0.8 } }, "file://"), 0.8);
+  assert.equal(zoomForOrigin({ zoomFactor: 1.3, zoomByOrigin: { "file://": 0.8 } }, "null"), 1.3,
+    "the opaque 'null' origin is never a key the helper writes");
+});
+
+test("a flush merges the new map and preserves other origins", (t) => {
+  const { file } = tempState(t);
+  const seeded = {
+    ...RECORD,
+    zoomFactor: 1.1,
+    zoomByOrigin: { "http://hub.example:7736": 1.5, "http://127.0.0.1:18080": 1.25 },
+  };
+  assert.equal(saveWindowRecord(file, "main", seeded), true);
+  assert.equal(saveWindowRecord(file, "host", { ...RECORD, zoomFactor: 1 }), true, "the other window has its own record");
+  // A flush of the local origin after the operator zooms it carries only the current origin's map
+  // entry (what `recordZoom` produces); the merge keeps the hub's factor.
+  const flushed = recordZoom({ ...RECORD, zoomFactor: 1.25 }, "http://127.0.0.1:18080", 1.4);
+  assert.deepEqual(flushed.zoomByOrigin, { "http://127.0.0.1:18080": 1.4 }, "recordZoom carries the current origin");
+  assert.equal(saveWindowRecord(file, "main", flushed), true);
+  const state = readWindowState(file);
+  assert.equal(state.host.zoomFactor, 1, "the other window's record is untouched");
+  assert.equal(state.main.zoomFactor, 1.4, "the current origin's factor also becomes the legacy default");
+  assert.deepEqual(state.main.zoomByOrigin, { "http://127.0.0.1:18080": 1.4, "http://hub.example:7736": 1.5 },
+    "the current origin is written first and the other saved origin is preserved");
+  // A legacy-shaped write (no map) preserves the map already on disk.
+  assert.equal(saveWindowRecord(file, "main", { ...RECORD, zoomFactor: 1.2 }), true);
+  const afterLegacy = readWindowState(file);
+  assert.equal(afterLegacy.main.zoomFactor, 1.2);
+  assert.deepEqual(afterLegacy.main.zoomByOrigin, { "http://127.0.0.1:18080": 1.4, "http://hub.example:7736": 1.5 },
+    "a record without a map does not erase the saved origins");
+});
+
+test("the origin map caps at sixteen entries and drops invalid ones", (t) => {
+  const { file } = tempState(t);
+  assert.equal(ZOOM_ORIGIN_CAP, 16);
+  const many = {};
+  for (let i = 0; i < 17; i++) many[`http://host${i}.example`] = 1 + i / 100;
+  writeRaw(file, JSON.stringify({ version: 1, main: { ...RECORD, zoomByOrigin: many } }));
+  const readBack = readWindowState(file);
+  assert.equal(Object.keys(readBack.main.zoomByOrigin).length, ZOOM_ORIGIN_CAP, "a 17-entry file keeps 16 origins");
+  assert.deepEqual(Object.keys(readBack.main.zoomByOrigin), Object.keys(many).slice(0, 16), "the first sixteen are kept deterministically");
+  // Invalid entries are skipped; finite values clamp to the shell range.
+  const restored = restoreWindowRecord({
+    ...RECORD,
+    zoomFactor: 9,
+    zoomByOrigin: {
+      "": 1.5, "   ": 2, "http://ok.example": 1.25, "http://low.example": 0.1, "http://high.example": 9,
+      "http://string.example": "1.5", "http://nan.example": Number.NaN, "http://inf.example": Number.POSITIVE_INFINITY,
+    },
+  }, [PRIMARY], WINDOW_DEFAULT);
+  assert.deepEqual(restored.zoomByOrigin, {
+    "http://ok.example": 1.25, "http://low.example": 0.5, "http://high.example": 2,
+  }, "empty keys and non-finite/non-number values are skipped; finite values clamp to 0.5-2.0");
+  assert.equal(restored.zoomFactor, 2, "the legacy default is clamped too");
+  assert.equal(zoomForOrigin(restored, "http://low.example"), ZOOM_MIN);
+  assert.equal(zoomForOrigin(restored, "http://high.example"), ZOOM_MAX);
+  assert.equal(zoomForOrigin(restored, "http://string.example"), 2, "a non-finite entry is skipped, falling back to zoomFactor");
+  assert.equal(recordZoom({ ...RECORD }, "http://clamped.example", 9).zoomByOrigin["http://clamped.example"], ZOOM_MAX,
+    "recordZoom clamps the stored factor");
+  // Cap on merge: the incoming origin goes first, so it survives while the oldest existing entry drops.
+  const full = {};
+  for (let i = 0; i < ZOOM_ORIGIN_CAP; i++) full[`http://old${i}.example`] = 1.1;
+  writeRaw(file, JSON.stringify({ version: 1, main: { ...RECORD, zoomByOrigin: full } }));
+  assert.equal(saveWindowRecord(file, "main", recordZoom({ ...RECORD }, "http://new.example", 1.3)), true);
+  const capped = readWindowState(file).main.zoomByOrigin;
+  assert.equal(Object.keys(capped).length, ZOOM_ORIGIN_CAP, "the merged map stays capped");
+  assert.equal(capped["http://new.example"], 1.3, "the freshly written origin is kept");
+  assert.equal(capped["http://old15.example"], undefined, "the oldest existing entry is dropped deterministically");
+  assert.equal(capped["http://old14.example"], 1.1);
+});
+
 // ── SOURCE PINS: THE WIRING THE LIFECYCLE TESTS CANNOT SEE ──────────────────────────────────────
 
 test("no new dependency is added for window state", () => {
@@ -311,11 +452,25 @@ test("both shell windows restore before they show", () => {
     "the host window binds its save/restore listeners once");
   assert.equal((main.match(/bindWindowState\(win, "main"\)/g) || []).length, 1,
     "the main window binds its save/restore listeners once");
-  assert.equal((main.match(/setZoomFactor\(saved\.zoomFactor\)/g) || []).length, 2,
-    "each window applies its remembered zoom factor once");
-  const zoomInFinishLoad = /webContents\.once\("did-finish-load",\s*\(\)\s*=>\s*\{[\s\S]{0,140}?setZoomFactor\(saved\.zoomFactor\)/g;
-  assert.equal([...main.matchAll(zoomInFinishLoad)].length, 2,
-    "the zoom factor is applied in the first did-finish-load callback, not at construction");
+  // PER-ORIGIN ZOOM: each window installs the binder once; the binder runs on every top-level load,
+  // resolves the loaded URL's origin and applies zoomByOrigin[origin] ?? saved.zoomFactor.
+  assert.equal((main.match(/bindRestoredZoom\(host, saved\)/g) || []).length, 1,
+    "the host window installs the per-origin zoom binder once");
+  assert.equal((main.match(/bindRestoredZoom\(win, saved\)/g) || []).length, 1,
+    "the main window installs the per-origin zoom binder once");
+  const binder = functionBody(main, "function bindRestoredZoom");
+  assert.match(binder, /webContents\.on\("did-finish-load"/, "the zoom binder runs on every top-level load");
+  assert.doesNotMatch(binder, /webContents\.once\("did-finish-load"/, "not once: a later origin switch must re-apply its own factor");
+  assert.match(binder, /zoomOriginOf\(target\.webContents\.getURL\(\)\)/, "the binder resolves the loaded URL's origin");
+  assert.match(binder, /zoomForOrigin\(saved, origin\)/, "the binder applies zoomByOrigin[origin] ?? saved.zoomFactor");
+  assert.match(binder, /setZoomFactor\(factor\)/);
+  assert.doesNotMatch(binder, /loadURL|reload\(|loadFile/, "the binder only applies zoom — there is no navigation loop");
+  assert.doesNotMatch(main, /setZoomFactor\(saved\.zoomFactor\)/, "the old single-factor restore is gone");
+  const flush = functionBody(main, "function bindWindowState");
+  assert.match(flush, /getZoomFactor\(\)/, "the flush reads the live zoom");
+  assert.match(flush, /zoomOriginOf\(loadedUrl\)/, "the flush resolves the current origin from webContents.getURL()");
+  assert.match(flush, /recordZoom\(record, origin, zoom\)/, "the flush stores zoomByOrigin[currentOrigin] = zoom plus zoomFactor = zoom");
+  assert.match(flush, /recordWindow\(target, zoom\)/);
   const hostBindAt = main.indexOf('bindWindowState(host, "host")');
   const hostFnAt = main.indexOf("function createHostWindow");
   const openHostAt = main.indexOf("function openHost");
@@ -338,4 +493,18 @@ test("the device window keeps its one-door security shape", () => {
   const main = read("src/main.ts");
   assert.equal((main.match(/ipcMain\.handle\s*\(/g) || []).length, 1,
     "the window-state change adds no IPC handler: the one raw ipcMain.handle call stays inside the door");
+});
+
+test("the check window never reads or writes the window state", () => {
+  const main = read("src/main.ts");
+  for (const declaration of ["function runCheckWindow", "function runSelfCheck"]) {
+    const body = functionBody(main, declaration);
+    for (const token of [
+      "readWindowState", "restoredWindow", "restoreWindowRecord", "saveWindowRecord",
+      "bindWindowState", "bindRestoredZoom", "windowStateFile", "WINDOW_STATE_ENABLED",
+      "recordWindow", "recordZoom", "zoomOriginOf", "zoomForOrigin", "zoomByOrigin",
+    ]) {
+      assert.doesNotMatch(body, new RegExp(token), `${declaration} must not touch window state (${token})`);
+    }
+  }
 });

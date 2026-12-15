@@ -4,6 +4,17 @@
 // `host` is the Browser/Harness window. The Electron wiring lives in `main.ts`; this module is the
 // pure contract so the placement rules can be tested without Electron.
 //
+// ZOOM IS PER ORIGIN (additive on version 1): the record keeps the legacy `zoomFactor` (the default
+// for an origin the map has never seen, and all an older record carries) and an optional
+// `zoomByOrigin` map from a loaded URL's origin to its factor. Electron keeps a zoom factor per
+// origin, so a single factor would carry the hub's 150 % onto the device-local page. `file://` pages
+// (the offline page) are keyed `"file://"` — the URL parser's opaque origin is `"null"`, which would
+// conflate every opaque origin; an empty/about:blank/opaque URL has no key and keeps the legacy
+// `zoomFactor` behaviour. The map is capped at 16 origins: a flush writes the current origin first and
+// keeps the other saved origins after it, so the newest entry survives the cap and the oldest drop
+// deterministically. Old readers ignore the additive field; old records without it restore
+// `zoomFactor`.
+//
 // THE COORDINATES ARE DIP, ALWAYS. `screen` workAreas and `BrowserWindow` x/y/width/height are
 // device-independent pixels, so nothing here multiplies or divides by a display's `scaleFactor`:
 // a saved record means the same thing when the operator changes Windows display scaling. (The Rust
@@ -40,6 +51,9 @@ const WINDOW_DEFAULT = Object.freeze({ width: 1200, height: 800 });
 const WINDOW_MIN = Object.freeze({ width: 800, height: 600 });
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 2.0;
+// The number of origins a window's zoom map may carry. Far above any real hub/local/offline set; a
+// bound so a corrupt or adversarial file cannot grow the state document without limit.
+const ZOOM_ORIGIN_CAP = 16;
 // A restored position must leave at least this many DIP of the window visible on ONE workArea on
 // each axis. Per-display intersection (not the virtual-desktop union) is what makes a gap between
 // monitors count as offscreen.
@@ -61,6 +75,32 @@ function clamp(value, min, max) {
 function zoomOf(value) {
     if (!finiteNumber(value)) return 1;
     return clamp(value, ZOOM_MIN, ZOOM_MAX);
+}
+/** The persisted zoom key for a loaded URL: the http(s) origin, `"file://"` for a file page, and `""`
+ *  for anything with no useful origin (empty, about:blank, data:, javascript:). */
+function zoomOriginOf(url) {
+    if (typeof url !== "string" || url === "") return "";
+    let parsed;
+    try { parsed = new URL(url); } catch { return ""; }
+    if (parsed.protocol === "file:") return "file://";
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.origin;
+    return "";
+}
+/** Validated, clamped and capped zoom-by-origin map. Non-empty origin keys only; non-finite values
+ *  are skipped; finite values clamp to ZOOM_MIN..ZOOM_MAX; at most ZOOM_ORIGIN_CAP entries survive. */
+function sanitizeZoomByOrigin(raw) {
+    const out = {};
+    if (!isPlainObject(raw)) return out;
+    let count = 0;
+    for (const key of Object.keys(raw)) {
+        if (key.trim() === "") continue;
+        const value = raw[key];
+        if (!finiteNumber(value)) continue;
+        if (count >= ZOOM_ORIGIN_CAP) break;
+        out[key] = clamp(value, ZOOM_MIN, ZOOM_MAX);
+        count += 1;
+    }
+    return out;
 }
 /** Rounded positive integer, or undefined when the value is not a usable positive number. */
 function wholePositive(value) {
@@ -103,6 +143,8 @@ function normalizeRecord(raw, defaults) {
         record.x = Math.round(raw.x);
         record.y = Math.round(raw.y);
     }
+    const zoomByOrigin = sanitizeZoomByOrigin(raw.zoomByOrigin);
+    if (Object.keys(zoomByOrigin).length > 0) record.zoomByOrigin = zoomByOrigin;
     return record;
 }
 
@@ -176,7 +218,12 @@ function restoreWindowRecord(record, displays, defaults) {
     const defaultWidth = normalizedSize(fallback.width, WINDOW_DEFAULT.width);
     const defaultHeight = normalizedSize(fallback.height, WINDOW_DEFAULT.height);
     const flags = normalized
-        ? { maximized: normalized.maximized, fullscreen: normalized.fullscreen, zoomFactor: normalized.zoomFactor }
+        ? {
+            maximized: normalized.maximized,
+            fullscreen: normalized.fullscreen,
+            zoomFactor: normalized.zoomFactor,
+            ...(normalized.zoomByOrigin ? { zoomByOrigin: normalized.zoomByOrigin } : {}),
+        }
         : { maximized: false, fullscreen: false, zoomFactor: 1 };
 
     const placeDefault = () => {
@@ -259,11 +306,48 @@ function recordWindow(win, zoomFactor) {
     };
 }
 
+/** The factor to apply for a loaded origin: the saved per-origin entry when there is one, else the
+ *  legacy `zoomFactor` default (which also covers an unknown origin, an empty URL and old records). */
+function zoomForOrigin(record, origin) {
+    const base = isPlainObject(record) ? record : {};
+    const map = sanitizeZoomByOrigin(base.zoomByOrigin);
+    const key = typeof origin === "string" ? origin : "";
+    if (key !== "" && Object.prototype.hasOwnProperty.call(map, key)) return map[key];
+    return zoomOf(base.zoomFactor);
+}
+
+/** A copy of `record` with the current origin's zoom stored and `zoomFactor` updated to it. The new
+ *  origin is placed first so it survives the cap; the record's other origins follow. With no origin
+ *  (an empty/about:blank URL) only `zoomFactor` changes and the existing map is left as it was. */
+function recordZoom(record, origin, zoom) {
+    const base = isPlainObject(record) ? record : {};
+    const factor = zoomOf(zoom);
+    const next = { ...base, zoomFactor: factor };
+    const key = typeof origin === "string" ? origin.trim() : "";
+    const map = sanitizeZoomByOrigin(base.zoomByOrigin);
+    if (key !== "") {
+        const ordered = { [key]: factor };
+        for (const existing of Object.keys(map)) {
+            if (!Object.prototype.hasOwnProperty.call(ordered, existing)) ordered[existing] = map[existing];
+        }
+        const capped = {};
+        for (const existing of Object.keys(ordered).slice(0, ZOOM_ORIGIN_CAP)) capped[existing] = ordered[existing];
+        next.zoomByOrigin = capped;
+    } else if (Object.keys(map).length > 0) {
+        next.zoomByOrigin = map;
+    } else {
+        delete next.zoomByOrigin;
+    }
+    return next;
+}
+
 /** Merge one window's record into the state file and write it atomically. The other window's
  *  record is preserved. Returns true on success and false on any failure — never throws, never
  *  blocks exit. An unusable width/height (< WINDOW_MIN or non-finite) is refused before touching
- *  the disk, so a transient bad value cannot overwrite a good record. Writes go to `file + ".tmp"`
- *  then rename over `file`; if that fails, a direct write is attempted. */
+ *  the disk, so a transient bad value cannot overwrite a good record. The incoming `zoomByOrigin`
+ *  map is merged over the existing one for this key (new entries first, then the other saved origins,
+ *  capped at ZOOM_ORIGIN_CAP), so a single-origin flush never drops another origin's zoom. Writes go
+ *  to `file + ".tmp"` then rename over `file`; if that fails, a direct write is attempted. */
 function saveWindowRecord(file, key, record) {
     try {
         if (key !== "main" && key !== "host") return false;
@@ -283,6 +367,18 @@ function saveWindowRecord(file, key, record) {
             zoomFactor: zoomOf(record.zoomFactor),
         };
         const current = readWindowState(file);
+        // Merge the incoming zoom map with the existing one for this key: the freshly written origin
+        // first (so it survives the cap), then every other saved origin in its existing order.
+        const existingMap = current[key] && isPlainObject(current[key].zoomByOrigin) ? current[key].zoomByOrigin : {};
+        const incomingMap = sanitizeZoomByOrigin(record.zoomByOrigin);
+        const mergedMap = {};
+        for (const origin of Object.keys(incomingMap)) mergedMap[origin] = incomingMap[origin];
+        for (const origin of Object.keys(existingMap)) {
+            if (!Object.prototype.hasOwnProperty.call(mergedMap, origin)) mergedMap[origin] = existingMap[origin];
+        }
+        const zoomByOrigin = {};
+        for (const origin of Object.keys(mergedMap).slice(0, ZOOM_ORIGIN_CAP)) zoomByOrigin[origin] = mergedMap[origin];
+        if (Object.keys(zoomByOrigin).length > 0) clean.zoomByOrigin = zoomByOrigin;
         const next = { version: STATE_VERSION, main: current.main, host: current.host };
         next[key] = clean;
         const text = `${JSON.stringify(next, null, 2)}\n`;
@@ -316,13 +412,17 @@ module.exports = {
     WINDOW_MIN,
     ZOOM_MIN,
     ZOOM_MAX,
+    ZOOM_ORIGIN_CAP,
     MIN_VISIBLE,
     SAVE_DEBOUNCE_MS,
     STATE_NAME,
     STATE_DIR,
     windowStatePath,
+    zoomOriginOf,
     readWindowState,
     restoreWindowRecord,
     recordWindow,
+    zoomForOrigin,
+    recordZoom,
     saveWindowRecord,
 };

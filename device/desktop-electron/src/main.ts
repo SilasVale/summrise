@@ -42,12 +42,13 @@ import { buildAppMenu, steppedZoom, ZOOM_STEP, type MenuAction, type SessionActi
 // hash-vs-load decision. The target is the MAIN window; this shell has no console window.
 import { sessionFragment, hashScript, deepLinkTarget } from "./console-links";
 // WINDOW STATE (G9): where the two shell windows remember their DIP geometry, maximized/fullscreen
-// state and page zoom. The pure rules live in the hand-written `src/window-state.js` (+ `.d.ts`
-// twin), which owns the state file format. The file is `%LOCALAPPDATA%\Summrise\desktop-window.json`
-// — beside the Rust shell's `window.json`, but a DIFFERENT file (the shells never share geometry),
-// and never the device data directory.
+// state and per-origin page zoom. The pure rules live in the hand-written `src/window-state.js`
+// (+ `.d.ts` twin), which owns the state file format. The file is
+// `%LOCALAPPDATA%\Summrise\desktop-window.json` — beside the Rust shell's `window.json`, but a
+// DIFFERENT file (the shells never share geometry), and never the device data directory.
 import {
   windowStatePath, readWindowState, restoreWindowRecord, recordWindow, saveWindowRecord,
+  zoomOriginOf, zoomForOrigin, recordZoom,
   WINDOW_DEFAULT, WINDOW_MIN, SAVE_DEBOUNCE_MS,
   type WindowKey, type DisplayArea, type RestoredWindow,
 } from "./window-state";
@@ -354,7 +355,15 @@ function bindWindowState(target: BrowserWindow, key: WindowKey): void {
       if (!target || target.isDestroyed()) return;
       let zoom = 1;
       try { zoom = target.webContents.getZoomFactor(); } catch { zoom = 1; }
-      saveWindowRecord(windowStateFile(), key, recordWindow(target, zoom));
+      // PER-ORIGIN ZOOM (G9 follow-up): the current origin's factor is written into the map and
+      // `zoomFactor` follows it; `saveWindowRecord` merges the map over the state on disk so the
+      // other origins are preserved. With no readable URL/origin the legacy record (zoomFactor only)
+      // keeps the previous behaviour and the saved map is left untouched by the merge.
+      let loadedUrl = "";
+      try { loadedUrl = target.webContents.getURL(); } catch { loadedUrl = ""; }
+      const origin = zoomOriginOf(loadedUrl);
+      const record = recordWindow(target, zoom);
+      saveWindowRecord(windowStateFile(), key, origin ? recordZoom(record, origin, zoom) : record);
     } catch { /* geometry persistence is best-effort and must never block quit */ }
   };
   const soon = (): void => {
@@ -370,6 +379,22 @@ function bindWindowState(target: BrowserWindow, key: WindowKey): void {
   target.on("leave-full-screen", flush);
   target.on("close", flush);
   stopUi.push(flush);
+}
+
+/** Re-apply the remembered zoom on EVERY TOP-LEVEL LOAD of a shell window (G9 per-origin): resolve the
+ *  loaded URL's origin with `zoomOriginOf`, then apply the saved factor for that origin or the legacy
+ *  `zoomFactor` default when the origin is unknown or the URL is empty (an about:blank load, or an
+ *  Electron load reporting no URL). `setZoomFactor` never starts a load, so there is no navigation
+ *  loop; and the saved factor is applied only on a load, so an operator's zoom set between loads is
+ *  not overwritten. `saved` is the restore-time record; the file is read fresh at every window build. */
+function bindRestoredZoom(target: BrowserWindow, saved: RestoredWindow): void {
+  target.webContents.on("did-finish-load", () => {
+    if (!target || target.isDestroyed()) return;
+    let origin = "";
+    try { origin = zoomOriginOf(target.webContents.getURL()); } catch { origin = ""; }
+    const factor = zoomForOrigin(saved, origin);
+    try { target.webContents.setZoomFactor(factor); } catch { /* gone */ }
+  });
 }
 
 /** Build (or rebuild) the host window. The ONLY window with a preload and the only frame `frameOk`
@@ -397,11 +422,11 @@ function createHostWindow(): BrowserWindow {
   });
   // Restore the remembered presentation. Maximize before the first show so the window never flashes
   // at its normal size; apply fullscreen on first paint (a fullscreen constructor can flash); apply
-  // the zoom factor once on the first finished load, so a later navigation keeps the operator's own
-  // zoom. `saved` is read fresh for every host window creation.
+  // the saved per-origin zoom on every top-level finished load (the binder resolves the loaded URL's
+  // origin). `saved` is read fresh for every host window creation.
   if (saved.maximized) host.maximize();
   if (saved.fullscreen) host.once("ready-to-show", () => { if (!host.isDestroyed()) host.setFullScreen(true); });
-  host.webContents.once("did-finish-load", () => { try { host.webContents.setZoomFactor(saved.zoomFactor); } catch { /* gone */ } });
+  bindRestoredZoom(host, saved);
   // THE HOST DOCUMENT IS ONE LOCAL FILE. A navigation away from it is never the point and a popup
   // would be an unmanaged window; both are refused.
   host.webContents.on("will-navigate", (event) => { event.preventDefault(); });
@@ -1119,12 +1144,13 @@ if (gotTheLock) {
       },
     });
     // Restore the remembered presentation: maximize before the first show (no normal-size flash);
-    // fullscreen on first paint; the zoom factor once on the first finished load, so the device-page
-    // load loop and later navigations keep the operator's own zoom. `bindWindowState` goes in before
-    // the show handler below, in the same tick as the constructor.
+    // fullscreen on first paint; the saved per-origin zoom on every top-level finished load, so the
+    // device page and each other origin keep their own factor (and the operator's zoom between loads
+    // is not overwritten). `bindWindowState` goes in before the show handler below, in the same tick
+    // as the constructor.
     if (saved.maximized) win.maximize();
     if (saved.fullscreen) win.once("ready-to-show", () => { if (win && !win.isDestroyed()) win.setFullScreen(true); });
-    win.webContents.once("did-finish-load", () => { try { win?.webContents.setZoomFactor(saved.zoomFactor); } catch { /* gone */ } });
+    bindRestoredZoom(win, saved);
     bindWindowState(win, "main");
     // The other half of show:false — the first paint shows the window. Registered in the same tick as
     // the constructor, before any load can happen, so there is no window in which the event is missed.

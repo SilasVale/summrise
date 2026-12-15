@@ -70,11 +70,21 @@ are DIP. A missing, unreadable, corrupt or wrong-version file falls back to the 
 default; a position whose rectangle does not overlap a single display's workArea by at least 64 DIP
 on each axis is re-centred; a partly offscreen position is shifted back onto its workArea; sizes
 are clamped to 800x600..workArea; a maximized window saves `getNormalBounds()`; fullscreen wins
-over maximized; zoom is clamped to 0.5–2.0 and applied once on the first `did-finish-load`. The
-format and placement rules live in `src/window-state.js` (hand-written CJS with a `.d.ts` twin; no
-new dependency). `SUMMRISE_WINDOW_STATE=0` is the field rollback switch: it disables both restoring
-and saving and leaves the state file untouched. Deleting the file returns to the default. Geometry
-is validated at window creation only; a monitor unplugged while the app runs is left to the OS.
+over maximized; zoom is clamped to 0.5–2.0. The Windows record's `zoomFactor` is the legacy/default
+factor and `zoomByOrigin` is an additive map (version stays 1, so old readers ignore it and old
+records without it restore `zoomFactor`) from a loaded URL's origin to that origin's factor: http(s)
+URLs key on their origin, file pages (the offline page) on `"file://"`, and an empty/about:blank/opaque
+URL has no key and falls back to `zoomFactor`. Each window applies `zoomByOrigin[origin] ??
+zoomFactor` on every top-level `did-finish-load` (once per load: `setZoomFactor` starts no
+navigation, and a zoom the operator sets between loads is not overwritten); a flush stores the
+current origin's factor in the map (and as `zoomFactor`) while merging over the other saved origins,
+which are preserved; the map is capped at 16 origins, newest first. The format and placement rules
+live in `src/window-state.js` (hand-written CJS with a `.d.ts` twin; no new dependency).
+`SUMMRISE_WINDOW_STATE=0` is the field rollback switch: it disables both restoring and saving and
+leaves the state file untouched. Deleting the file returns to the default. `--check-window` builds
+its own fixed window and never reads or writes the state file (`--self-check` has no window).
+Geometry is validated at window creation only; a monitor unplugged while the app runs is left to
+the OS.
 
 ## Commands
 
