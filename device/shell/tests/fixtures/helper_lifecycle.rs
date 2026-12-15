@@ -1054,10 +1054,12 @@ mod fixture {
             let mut identities = serde_json::Map::new();
             for logical in [
                 "summrise-helper.exe",
+                "SummriseDesktop.exe",
                 "summrise-device.exe",
                 "summrise-launch.exe",
             ] {
                 if (logical == "summrise-helper.exe" && !case.layout.helper_present())
+                    || (logical == "SummriseDesktop.exe" && !case.layout.desktop_present())
                     // The cleanup-only uninstaller owns Desktop/helper, not service runtime.
                     || ((case.operation == "delete" || !case.service)
                         && matches!(logical, "summrise-device.exe" | "summrise-launch.exe"))
@@ -1068,6 +1070,8 @@ mod fixture {
                 command.arg("--sentinel");
                 if logical == "summrise-helper.exe" {
                     command.arg(&helper);
+                } else if logical == "SummriseDesktop.exe" {
+                    command.arg(&desktop);
                 }
                 let child = command.spawn()?;
                 let index = children.add(logical, child);
@@ -1437,6 +1441,7 @@ mod fixture {
         }
         let logical = [
             "summrise-helper.exe",
+            "SummriseDesktop.exe",
             "summrise-device.exe",
             "summrise-launch.exe",
         ]

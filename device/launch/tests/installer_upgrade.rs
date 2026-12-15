@@ -27,6 +27,10 @@ use summrise_launch::{
 /// The installer script, compiled into the test: editing the upgrade call without changing this
 /// test is not possible.
 const NSI: &str = include_str!("../../installer/summrise.nsi");
+/// The shared runtime/helper cleanup included by the installer and the native fixture.
+const STOP: &str = include_str!("../../installer/runtime-stop.nsh");
+/// The installer workflow: the WebView2 bootstrapper must be gone from CI too.
+const INSTALLER_WORKFLOW: &str = include_str!("../../../.github/workflows/installer.yml");
 
 /// The version the test setup is installing, and the one `current.txt` already names.
 const NEW_VERSION: &str = "0.3.276";
@@ -752,28 +756,256 @@ fn the_repair_task_is_registered_before_the_steps_that_can_end_the_setup() {
     );
 }
 
-/// **THE INSTALLER SHIPS NO DESKTOP PAYLOAD.** The Electron surface is retired: the setup
-/// carries only the Rust shell, and the runtime stop closes the native helper (never a desktop
-/// image) before its image is replaced. Because NSIS cannot run on this host, the script text
-/// itself is what the test holds.
+/// **THE INSTALLER SHIPS THE ELECTRON DESKTOP PAYLOAD.** The desktop app is the login/Run/shortcut
+/// surface; the flat Rust shell and helper stay as the P1 fallback and helper payload. Because
+/// NSIS cannot run on this host, the script text itself is what the test holds.
 #[test]
-fn the_installer_ships_no_desktop_payload_and_closes_the_native_helper() {
+fn the_installer_ships_the_desktop_payload_with_the_run_value_and_shortcuts() {
     assert!(
-        !NSI.contains("DESKTOP_SOURCE"),
-        "the setup carries no desktop payload define"
+        NSI.contains("!ifndef DESKTOP_SOURCE")
+            && NSI.contains("!error \"DESKTOP_SOURCE is required"),
+        "a build without DESKTOP_SOURCE must fail at compile time, not ship Rust-only"
     );
     assert!(
-        NSI.contains("summrise-shell.exe"),
-        "the Rust shell is the installed surface"
-    );
-    let stop = include_str!("../../installer/runtime-stop.nsh");
-    assert!(
-        stop.contains("taskkill /F /IM summrise-helper.exe"),
-        "the native helper is closed before its image is replaced"
+        NSI.contains(r#"File /r "${DESKTOP_SOURCE}\*""#),
+        "the setup copies the Electron payload"
     );
     assert!(
-        !stop.contains("SummriseDesktop"),
-        "no desktop image is closed any more"
+        NSI.contains(r#"desktop\SummriseDesktop.exe"#)
+            && NSI.contains(r#"desktop\resources\app.asar"#),
+        "the runtime guards prove the executable and app.asar landed"
+    );
+    let run_line = NSI
+        .lines()
+        .find(|line| {
+            line.contains("WriteRegStr")
+                && line.contains(r#"CurrentVersion\Run"#)
+                && line.contains(r#""SummriseShell""#)
+        })
+        .expect("the setup writes the SummriseShell Run value");
+    assert!(
+        run_line.contains(r#"'"$INSTDIR\desktop\SummriseDesktop.exe"'"#),
+        "the Run value targets the Electron surface, zero arguments: {run_line}"
+    );
+    assert!(
+        !run_line.contains("summrise-shell.exe"),
+        "the login Run entry must not start the Rust fallback: {run_line}"
+    );
+    assert!(
+        NSI.contains(r#"StrCpy $R0 "$INSTDIR\desktop\SummriseDesktop.exe""#),
+        "the shortcut target is the Electron surface"
+    );
+    assert!(
+        NSI.contains("StrCpy $R1 \"\"")
+            && NSI.contains(r#"SetOutPath "$INSTDIR\desktop""#)
+            && NSI.contains(r#"CreateShortCut "$DESKTOP\Summrise.lnk" "$R0" "$R1""#)
+            && NSI.contains(r#"CreateShortCut "$SMPROGRAMS\Summrise.lnk" "$R0" "$R1""#),
+        "the shortcuts have zero arguments and the desktop payload as working directory"
+    );
+}
+
+/// **THE DESKTOP IMAGE IS CLOSED AND PROVEN RELEASED BEFORE THE COPY.** The runtime stop kills the
+/// Electron app and the helper, polls both absent, and checks both images; the desktop payload copy
+/// happens after `Call StopRuntime`.
+#[test]
+fn the_desktop_payload_is_stopped_before_its_image_is_replaced() {
+    assert!(
+        STOP.contains("taskkill /F /IM SummriseDesktop.exe"),
+        "the runtime stop closes the Electron desktop image"
+    );
+    assert!(
+        STOP.contains(r#"CheckHelperImage "$INSTDIR\desktop\SummriseDesktop.exe""#),
+        "the runtime stop proves the desktop image is released"
+    );
+    assert!(
+        STOP.contains("Function ${PREFIX}StopDesktopHelper"),
+        "the shared cleanup function is named for the desktop/helper owner"
+    );
+    assert!(
+        STOP.contains("Call StopDesktopHelper"),
+        "StopRuntime calls the desktop/helper cleanup"
+    );
+    assert!(
+        NSI.contains("Call un.StopDesktopHelper"),
+        "the uninstaller calls the same cleanup"
+    );
+    let stop = NSI
+        .find("Call StopRuntime")
+        .expect("the setup calls the runtime stop");
+    let copy = NSI
+        .find(r#"File /r "${DESKTOP_SOURCE}\*""#)
+        .expect("the setup copies the desktop payload");
+    assert!(
+        stop < copy,
+        "the runtime/desktop stop must precede the desktop payload copy"
+    );
+}
+
+/// **USERS NEED RX ON EVERY DESKTOP PAYLOAD.** A payload the logged-in user cannot execute is a
+/// login with no tray and no window; the ACL runs after the copy, before the runtime guards and Run.
+#[test]
+fn the_installer_grants_users_execute_on_every_desktop_replacement() {
+    let acl = r#"icacls.exe "$INSTDIR\desktop" /grant *S-1-5-32-545:(OI)(CI)(RX) /T"#;
+    let remove = NSI
+        .find(r#"RMDir /r "$INSTDIR\desktop""#)
+        .expect("the old desktop directory is removed");
+    let copy = NSI
+        .find(r#"File /r "${DESKTOP_SOURCE}\*""#)
+        .expect("the desktop payload is copied");
+    let grant = NSI.find(acl).expect("Users get RX on the desktop payload");
+    let guard = NSI
+        .find(r#"${FileExists} "$INSTDIR\desktop\SummriseDesktop.exe""#)
+        .expect("the desktop exe landing is guarded");
+    let run = NSI
+        .find(r#"WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell""#)
+        .expect("the Run value is written");
+    assert!(
+        remove < copy && copy < grant,
+        "the old tree is removed, the new tree copied, then the ACL applied"
+    );
+    assert!(
+        grant < guard && grant < run,
+        "the ACL is granted before the desktop guard/Run value"
+    );
+}
+
+/// **THE LEGACY LOGIN TASK IS A SECOND OWNER.** The old `SummriseDesktop` task (and any old Run
+/// value) is removed before the copy; a failed delete aborts, and the hand-off task is untouched.
+#[test]
+fn the_installer_removes_the_legacy_desktop_autostart_and_keeps_the_handoff_task() {
+    assert!(
+        NSI.contains("schtasks /query /tn SummriseDesktop"),
+        "the setup queries the old login task"
+    );
+    assert!(
+        NSI.contains("schtasks /delete /tn SummriseDesktop /f"),
+        "the setup deletes the old login task"
+    );
+    assert!(
+        NSI.contains("desktop task: remove failed; refusing to install a second owner"),
+        "a failed delete aborts rather than leaving a second owner"
+    );
+    assert!(
+        NSI.contains(r#"DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseDesktop""#),
+        "the old Run value name is removed"
+    );
+    assert!(
+        NSI.contains("schtasks /create /tn SummriseShellStart"),
+        "the one-shot hand-off task is still created"
+    );
+    assert!(
+        NSI.contains("SummriseShellOnReconnect"),
+        "the reconnect-task cleanup is retained"
+    );
+}
+
+/// **NO WEBVIEW2 BOOTSTRAPPER.** Electron carries its own Chromium; WebView2 is only the Rust
+/// fallback's renderer, and the setup records its state instead of bundling an installer. The
+/// surface is the Electron desktop payload (not the retired Rust-only setup).
+#[test]
+fn the_installer_does_not_bundle_the_webview2_bootstrapper() {
+    for forbidden in ["WEBVIEW2_SOURCE", "MicrosoftEdgeWebview2Setup.exe"] {
+        assert!(
+            !NSI.contains(forbidden),
+            "the installer script must not reference {forbidden}"
+        );
+        assert!(
+            !INSTALLER_WORKFLOW.contains(forbidden),
+            "the installer workflow must not fetch/reference {forbidden}"
+        );
+    }
+    assert!(
+        NSI.contains(r#"WOW6432Node\Microsoft\EdgeUpdate\Clients"#),
+        "the setup still reads the WebView2 runtime state for the Rust fallback"
+    );
+    assert!(
+        NSI.contains("webview2 runtime:"),
+        "the setup still logs the WebView2 state"
+    );
+    assert!(
+        NSI.contains("Electron") && NSI.contains("desktop shell"),
+        "the installer names the Electron/desktop shell surface"
+    );
+}
+
+/// **THE RUST FALLBACK AND HELPER STILL SHIP.** P1 keeps `summrise-shell.exe` (a window-only
+/// fallback) and copies `summrise-helper.exe`; the `--start-shell` hand-off script still exists.
+#[test]
+fn the_installer_keeps_the_rust_fallback_and_helper_payload() {
+    assert!(NSI.contains("File /oname=summrise-shell.exe"));
+    assert!(NSI.contains("File /oname=summrise-helper.exe"));
+    assert!(NSI.contains(r#"${FileExists} "$INSTDIR\summrise-shell.exe""#));
+    assert!(NSI.contains(r#"${FileExists} "$INSTDIR\summrise-helper.exe""#));
+    assert!(
+        NSI.contains("--start-shell --install"),
+        "the start-shell hand-off still runs the launcher's --start-shell"
+    );
+    assert!(
+        STOP.contains("taskkill /F /IM summrise-helper.exe"),
+        "the runtime stop retains helper cleanup"
+    );
+}
+
+/// **THE ONE-SHOT TASK IS DELETED ON EVERY PATH.** A failed create/run must not leave an onstart
+/// task that starts a second surface at the next boot; uninstall removes it too.
+#[test]
+fn the_one_shot_start_task_is_deleted_on_every_path_and_on_uninstall() {
+    let run = NSI
+        .find("schtasks /run /tn SummriseShellStart")
+        .expect("the setup runs the one-shot task");
+    let after_run = &NSI[run..];
+    let branch_end = after_run.find("${EndIf}").expect("the run branch ends");
+    let delete = after_run
+        .find("schtasks /delete /tn SummriseShellStart /f")
+        .expect("the one-shot task is deleted");
+    assert!(
+        delete > branch_end,
+        "the delete must be outside the `/run` success branch, on every path"
+    );
+    let uninstall = &NSI[NSI
+        .find("Section \"Uninstall\"")
+        .expect("uninstaller section")..];
+    assert!(
+        uninstall.contains("schtasks /delete /tn SummriseShellStart /f"),
+        "the uninstaller removes the one-shot task"
+    );
+    assert!(
+        uninstall.contains(r#"Delete "$INSTDIR\start-shell.cmd""#),
+        "the uninstaller removes the hand-off script"
+    );
+    assert!(
+        NSI.contains("--start-shell --install"),
+        "the start-shell.cmd content is unchanged"
+    );
+}
+
+/// **UNINSTALL CLEARS THE DESKTOP ARTIFACTS AND RUN VALUES.** Payload, shortcuts, both Run value
+/// names and every task (Repair, relay, start, reconnect, legacy desktop) are removed; the data
+/// directory's default is preserved.
+#[test]
+fn the_installer_uninstall_clears_desktop_artifacts_and_run_values() {
+    let uninstall = &NSI[NSI
+        .find("Section \"Uninstall\"")
+        .expect("uninstaller section")..];
+    assert!(uninstall.contains(
+        r#"DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell""#
+    ));
+    assert!(uninstall.contains(
+        r#"DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseDesktop""#
+    ));
+    assert!(uninstall.contains(r#"RMDir /r "$INSTDIR\desktop""#));
+    for task in [
+        "schtasks /delete /tn SummriseRepair /f",
+        "schtasks /delete /tn ${RELAY_TASK} /f",
+        "schtasks /delete /tn SummriseShellStart /f",
+        "schtasks /delete /tn SummriseShellOnReconnect /f",
+        "schtasks /delete /tn SummriseDesktop /f",
+    ] {
+        assert!(uninstall.contains(task), "uninstall removes {task}");
+    }
+    assert!(
+        uninstall.contains("Call un.StopDesktopHelper"),
+        "the uninstaller stops the desktop/helper owner before deleting payloads"
     );
 }
 

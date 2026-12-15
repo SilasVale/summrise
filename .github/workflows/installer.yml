@@ -38,16 +38,21 @@ jobs:
   windows-installer:
     name: the Windows installer
     runs-on: windows-latest
-    timeout-minutes: 45
+    # P1 adds the Electron build (npm ci/typecheck/test/dist/pe-face/probe) to this job; the
+    # previous 45-minute budget was measured without it. 60 minutes is the conservative allowance
+    # until the first P1 run measures the real duration (recorded in the P1 report).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # Node is for the committed console page build below; there is no Electron payload to
-      # build any more -- the Rust shell is the only local surface the installer carries.
+      # Node builds the committed console page AND the Electron desktop payload (P1: desktop app is
+      # the surface; the Rust shell remains the P1 fallback and is built by cargo).
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: device/console-page/web/package-lock.json
+          cache-dependency-path: |
+            device/console-page/web/package-lock.json
+            device/desktop-electron/package-lock.json
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
         with:
           toolchain: 1.98.1
@@ -136,11 +141,70 @@ jobs:
             }
           done
 
+      # **THE ELECTRON PAYLOAD: BUILD, TEST, INJECT VERSION, FACE, PROVE, ARCHIVE.** The desktop app
+      # is the surface the Run value and shortcuts start. G10: the version is injected through
+      # electron-builder's `extraMetadata` (deep-merged into the packaged package.json) so the asar
+      # makes `app.getVersion()` == $VERSION (About/tray) without editing the committed 0.2.0
+      # placeholder; pe-face then sets the PE VERSIONINFO to `$VERSION.0` (FileVersion/
+      # ProductVersion) and the brand icon. probe-pe-face and the independent Python VERSIONINFO
+      # reader are the proof; never sign before pe-face. The asar package.json check below is what
+      # proves extraMetadata reached the packaged app.
+      - name: build the Electron payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd device/desktop-electron
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build:js
+          # pe-face edits resources itself; electron-builder must not race it with rcedit/signing.
+          npm run dist -- --win dir -c.win.signAndEditExecutable=false -c.extraMetadata.version="$VERSION"
+          desktop_dir="$PWD/dist/win-unpacked"
+          exe="$desktop_dir/SummriseDesktop.exe"
+          asar="$desktop_dir/resources/app.asar"
+          test -f "$exe" || { echo "::error::electron-builder produced no SummriseDesktop.exe"; exit 1; }
+          test -f "$asar" || { echo "::error::electron-builder produced no resources/app.asar"; exit 1; }
+          node scripts/pe-face.mjs --exe "$exe" --icon icon.ico --version "$VERSION"
+          node scripts/probe-pe-face.mjs --exe "$exe" --icon icon.ico --version "$VERSION.0"
+          python ../../scripts/check-windows-versioninfo.py --expect "$VERSION.0" "$exe"
+          # The packaged asar carries the built JS and the injected version. `node -` resolves
+          # @electron/asar from the current directory's node_modules.
+          node - "$asar" "$VERSION" <<'NODE'
+          const asar = require("@electron/asar");
+          const [archive, version] = process.argv.slice(2);
+          const files = asar.listPackage(archive).map((p) => p.replace(/\\/g, "/"));
+          const required = [
+            "src/main.js", "src/helper-host.js", "src/fallback-shell.js", "src/hub-entry.js",
+            "src/cli-exit.js", "src/window-state.js", "src/self-check.js", "src/offline.html",
+          ];
+          for (const need of required) {
+            if (!files.some((f) => f === `/${need}` || f.endsWith(`/${need}`))) {
+              console.error(`app.asar is missing ${need}`);
+              process.exit(1);
+            }
+          }
+          const pkg = JSON.parse(asar.extractFile(archive, "package.json").toString("utf8"));
+          if (pkg.version !== version) {
+            console.error(`app.asar package.json version ${pkg.version} != ${version}`);
+            process.exit(1);
+          }
+          console.log(`app.asar: ${files.length} entries; package.json version ${pkg.version}; required src files present`);
+          NODE
+          exe_sha="$(sha256sum "$exe" | awk '{print $1}')"
+          asar_sha="$(sha256sum "$asar" | awk '{print $1}')"
+          asar_bytes="$(wc -c < "$asar" | tr -d ' ')"
+          echo "desktop payload: exe=$exe sha256=$exe_sha"
+          echo "desktop payload: asar=$asar sha256=$asar_sha bytes=$asar_bytes"
+          echo "desktop payload version: $VERSION (PE $VERSION.0, asar $VERSION)"
+          echo "DESKTOP_DIR=$desktop_dir" >> "$GITHUB_ENV"
+
       # **THE BINARIES INSIDE THE SETUP ARE SIGNED TOO, AND BEFORE MAKENSIS COPIES THEM.**
-      # `publish-canary.bash` signs all five exes for the canary update path; the installer build used
-      # to sign only the setup, so a signed install shipped five unsigned executables. Signing is
-      # still opt-in: without the certificate secret this prints and continues.
-      - name: sign the five exes, when a certificate is configured
+      # `publish-canary.bash` signs the same payload for the canary update path; the installer build
+      # signs every exe it ships (including the Electron `SummriseDesktop.exe`, AFTER its pe-face)
+      # and then the Setup. Signing is still opt-in: without the certificate secret this prints and
+      # continues.
+      - name: sign the payload exes, when a certificate is configured
         shell: bash
         env:
           PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX }}
@@ -148,14 +212,20 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${PFX_BASE64:-}" ]; then
-            echo "no signing certificate configured; the five exes are unsigned"
+            echo "no signing certificate configured; the payload exes are unsigned"
             exit 0
           fi
           pfx="$RUNNER_TEMP/signing.pfx"
           printf '%s' "$PFX_BASE64" | base64 -d > "$pfx"
+          exes=()
           for exe in summrise-launch summrise-device summrise-console summrise-shell summrise-helper; do
+            exes+=("device/target/release/$exe.exe")
+          done
+          # P1: the Electron image is signed AFTER pe-face (never before it).
+          exes+=("$DESKTOP_DIR/SummriseDesktop.exe")
+          for path in "${exes[@]}"; do
             signtool sign /f "$pfx" /p "$PFX_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 \
-              "device/target/release/$exe.exe"
+              "$path"
           done
           rm -f "$pfx"
 
@@ -235,22 +305,8 @@ jobs:
           $bytes = (Get-Item -LiteralPath $zip).Length
           Write-Host "browser pack: Chrome for Testing $env:BROWSER_PACK_VERSION sha256=$actual bytes=$bytes path=$dest"
 
-      # The Evergreen bootstrapper is bundled so a machine without the WebView2 runtime still
-      # gets one at install time (the Rust shell's renderer). It is Microsoft's always-latest
-      # bootstrapper, so no digest can be pinned across releases; the step logs sha256+size so
-      # the run record names the exact bytes that shipped.
-      - name: fetch the WebView2 bootstrapper
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dest = Join-Path $env:RUNNER_TEMP 'webview2\MicrosoftEdgeWebview2Setup.exe'
-          New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
-          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $dest
-          if (-not (Test-Path -LiteralPath $dest -PathType Leaf)) { throw "WebView2 bootstrapper download missing: $dest" }
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLowerInvariant()
-          $bytes = (Get-Item -LiteralPath $dest).Length
-          Write-Host "webview2 bootstrapper: sha256=$hash bytes=$bytes path=$dest"
-
+      # P1: no WebView2 bootstrapper is fetched or bundled. Electron ships its own Chromium, and the
+      # Rust fallback (--panel) merely names an absent WebView2 runtime; the setup logs its state.
       - name: build the installer
         shell: bash
         env:
@@ -259,18 +315,18 @@ jobs:
           set -euo pipefail
           makensis="/c/Program Files (x86)/NSIS/makensis.exe"
           test -x "$makensis"
-          webview2_source="$(cygpath -w "$RUNNER_TEMP/webview2/MicrosoftEdgeWebview2Setup.exe")"
-          test -f "$RUNNER_TEMP/webview2/MicrosoftEdgeWebview2Setup.exe"
+          test -n "${DESKTOP_DIR:-}" || { echo "::error::DESKTOP_DIR is unset (the Electron payload step did not run)"; exit 1; }
+          test -f "$DESKTOP_DIR/SummriseDesktop.exe" || { echo "::error::DESKTOP_DIR has no SummriseDesktop.exe: $DESKTOP_DIR"; exit 1; }
+          test -f "$DESKTOP_DIR/resources/app.asar" || { echo "::error::DESKTOP_DIR has no resources/app.asar: $DESKTOP_DIR"; exit 1; }
+          desktop_source="$(cygpath -w "$DESKTOP_DIR")"
           # The prepare step extracted and hash-verified the pack here; convert the Windows path for
-          # the NSIS -DBROWSER_SOURCE define (the same define summrise.nsi:735 packages).
+          # the NSIS -DBROWSER_SOURCE define (the same define summrise.nsi packages).
           browser_dir="$RUNNER_TEMP/browser-pack/chrome-headless-shell-win64"
           test -f "$browser_dir/chrome-headless-shell.exe"
           browser_source="$(cygpath -w "$browser_dir")"
           cd device/installer
-          # Compile a deliberately incomplete source first: missing helper must fail packaging.
-          # BROWSER_SOURCE is harmless here: the pack is complete and the failure comes from the
-          # missing summrise-helper.exe (summrise.nsi:663), so keeping the define set identical in
-          # both calls preserves the negative test.
+          # NEGATIVE 1: a missing helper must fail packaging. BROWSER_SOURCE/DESKTOP_SOURCE are
+          # complete; the failure comes from the missing summrise-helper.exe.
           missing_source="$(mktemp -d)"
           for exe in summrise-launch summrise-device summrise-console summrise-shell; do
             cp "../target/release/$exe.exe" "$missing_source/"
@@ -278,15 +334,42 @@ jobs:
           cp ../target/release/summrise-device.sidecar.json "$missing_source/"
           if "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
             -DSOURCE="$(cygpath -w "$missing_source")" \
-            -DBROWSER_SOURCE="$browser_source" -DWEBVIEW2_SOURCE="$webview2_source" summrise.nsi; then
+            -DDESKTOP_SOURCE="$desktop_source" \
+            -DBROWSER_SOURCE="$browser_source" summrise.nsi; then
             echo "::error::NSIS accepted a payload without summrise-helper.exe"
+            exit 1
+          fi
+          # NEGATIVE 2: omitting -DDESKTOP_SOURCE must fail at the compile-time guard (the Electron
+          # surface is the Run target; a Rust-only setup is not shippable).
+          if "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
+            -DSOURCE="$(cygpath -w ../target/release)" \
+            -DBROWSER_SOURCE="$browser_source" summrise.nsi \
+            > "$RUNNER_TEMP/nsis-missing-desktop-define.log" 2>&1; then
+            echo "::error::NSIS accepted a build without DESKTOP_SOURCE"
+            exit 1
+          fi
+          if ! grep -q 'DESKTOP_SOURCE' "$RUNNER_TEMP/nsis-missing-desktop-define.log"; then
+            echo "::error::the no-DESKTOP_SOURCE build failed for the wrong reason:"
+            cat "$RUNNER_TEMP/nsis-missing-desktop-define.log"
+            exit 1
+          fi
+          # NEGATIVE 3: -DDESKTOP_SOURCE pointing at a missing directory must fail packaging.
+          no_desktop="$RUNNER_TEMP/no-such-desktop-payload"
+          rm -rf "$no_desktop"
+          if "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
+            -DSOURCE="$(cygpath -w ../target/release)" \
+            -DDESKTOP_SOURCE="$(cygpath -w "$no_desktop")" \
+            -DBROWSER_SOURCE="$browser_source" summrise.nsi \
+            > "$RUNNER_TEMP/nsis-missing-desktop-dir.log" 2>&1; then
+            echo "::error::NSIS accepted a missing DESKTOP_SOURCE directory"
             exit 1
           fi
           "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
             -DSOURCE="$(cygpath -w ../target/release)" \
-            \
-            -DBROWSER_SOURCE="$browser_source" -DWEBVIEW2_SOURCE="$webview2_source" summrise.nsi
+            -DDESKTOP_SOURCE="$desktop_source" \
+            -DBROWSER_SOURCE="$browser_source" summrise.nsi
           ls -l "SummriseSetup-$VERSION-$CHANNEL.exe"
+          sha256sum "SummriseSetup-$VERSION-$CHANNEL.exe"
 
       # Signing is opt-in and shell-guarded: a repository without a certificate still gets an
       # installer (unsigned, and SmartScreen will say so), and adding the two secrets turns it on
@@ -330,6 +413,10 @@ jobs:
           $health = Invoke-RestMethod "http://127.0.0.1:$env:PORT/api/health" -TimeoutSec 10
           Write-Host "health: $($health | ConvertTo-Json -Compress)"
           if ($health.status -ne 'ok') { throw "health is not ok: $($health | ConvertTo-Json -Compress)" }
+          $desktopDir = 'C:\SummriseCI\desktop'
+          $desktopExe = Join-Path $desktopDir 'SummriseDesktop.exe'
+          $desktopAsar = Join-Path $desktopDir 'resources\app.asar'
+          $runKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'
 
           # ONE OWNER: the installer deletes the old full-tray shell's event task. It is the task
           # that starts a second tray on every RDP reconnect; a setup that leaves it behind has not
@@ -360,13 +447,17 @@ jobs:
           $installedHelperHash = (Get-FileHash -LiteralPath $installedHelper -Algorithm SHA256).Hash
           if ($builtHelperHash -ne $installedHelperHash -or (Get-Item $builtHelper).Length -ne (Get-Item $installedHelper).Length) { throw 'installed helper bytes differ from build' }
           Write-Host "helper SHA256: $installedHelperHash size: $((Get-Item $installedHelper).Length)"
-          # THE HELPER'S PRODUCTION CONTEXT DISCOVERS A RUNNING SHELL. The install registers the
-          # shell to start at logon and the setup may already have started it, in which case a bare
-          # helper attaches instead of refusing (exit 0). The probe measures the no-shell answer, so
-          # stop any running shell first. (Electron used to be the started surface, which is why this
-          # went unnoticed until the shell became the only one.)
-          Get-Process -Name 'summrise-shell' -ErrorAction SilentlyContinue | Stop-Process -Force
-          Start-Sleep -Milliseconds 500
+          # THE HELPER'S PRODUCTION CONTEXT DISCOVERS A RUNNING SURFACE. The install registers the
+          # Electron host to start at logon and the setup starts it; a bare helper would then find
+          # its owner (or the old shell) and attach instead of refusing. The probe measures the
+          # no-owner answer, so stop the surface first: P1 starts `SummriseDesktop.exe`, the P1
+          # fallback is `summrise-shell.exe`, and the helper itself may linger until its parent
+          # watch fires. With `C:\SummriseCI\desktop\SummriseDesktop.exe` present and no Electron
+          # parent, the helper is in Electron mode and an empty-args probe must refuse with 77.
+          Get-Process -Name 'SummriseDesktop','summrise-shell' -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Milliseconds 700
+          Get-Process -Name 'summrise-helper' -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Milliseconds 300
           # Refusals precede token access; this never starts a fixture runtime or writes credentials.
           foreach ($probe in @(@{ Args = '--unknown'; Exit = 64 }, @{ Args = ''; Exit = 77 })) {
             $start = @{ FilePath = $installedHelper; PassThru = $true }
@@ -376,10 +467,9 @@ jobs:
             if ($child.ExitCode -ne $probe.Exit) { throw "helper refusal: $($child.ExitCode), expected $($probe.Exit)" }
           }
 
-          # WEBVIEW2 IS THE FALLBACK'S RENDERER. The Electron default ships its own Chromium and does
-          # not need it; the window-only fallback does. The installer logs the machine property; a
-          # per-user or newer runtime may not write that key, so msedgewebview2.exe is the second
-          # accepted answer.
+          # WEBVIEW2 IS LOGGED, NEVER REQUIRED. The Electron default ships its own Chromium; the
+          # P1 Rust fallback (`--panel`) merely names an absent WebView2 runtime. P1 stopped
+          # bundling the bootstrapper, so a machine without it must still pass this job.
           $webview2Key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
           $webview2Pv = $null
           $webview2 = Get-ItemProperty -Path $webview2Key -Name pv -ErrorAction SilentlyContinue
@@ -394,19 +484,59 @@ jobs:
                 Get-Item -Path "$env:LOCALAPPDATA\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" -ErrorAction SilentlyContinue
               }
             )
-            if ($webview2Exes.Count -eq 0) { throw "the WebView2 runtime is not registered and msedgewebview2.exe was not found" }
-            Write-Host "WebView2 runtime: msedgewebview2.exe at $($webview2Exes[0].FullName)"
+            if ($webview2Exes.Count -eq 0) {
+              Write-Host "WebView2 runtime: not registered and msedgewebview2.exe not found (not required by the Electron surface)"
+            } else {
+              Write-Host "WebView2 runtime: msedgewebview2.exe at $($webview2Exes[0].FullName)"
+            }
           }
 
-          # The installed Rust shell is the only local surface the installer delivers.
-          $shell = 'C:\SummriseCI\summrise-shell.exe'
-          if (-not (Test-Path -LiteralPath $shell -PathType Leaf)) { throw "the Rust shell was not installed: $shell" }
-          if (Test-Path -LiteralPath 'C:\SummriseCI\desktop\SummriseDesktop.exe' -PathType Leaf) { throw "a stale Electron desktop payload was installed" }
-          $run = (Get-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name SummriseShell).SummriseShell
-          Write-Host "Run value: $run"
-          if ($run -ne '"C:\SummriseCI\summrise-shell.exe"') {
-            throw "the Run value does not start the installed Rust shell: $run"
+          # **P1: THE ELECTRON TREE IS THE SURFACE THE INSTALLER DELIVERS.** The desktop exe and
+          # its app.asar must be byte-identical to this run's signed payload (checked above for the
+          # Rust fallback bytes); the Run value and both shortcuts must start the desktop exe with
+          # zero arguments and the desktop directory as cwd; the legacy `SummriseDesktop` task and
+          # Run value must be gone; and Users must have RX on the payload directory. The old
+          # pre-P1 setup installed a flat Rust shell at the root and no desktop payload, so every
+          # assertion here is inverted from the one it replaces.
+          if (-not (Test-Path -LiteralPath $desktopExe -PathType Leaf)) { throw "the Electron desktop payload was not installed: $desktopExe" }
+          if (-not (Test-Path -LiteralPath $desktopAsar -PathType Leaf)) { throw "the Electron app.asar was not installed: $desktopAsar" }
+          $desktopExeHash = (Get-FileHash -LiteralPath $desktopExe -Algorithm SHA256).Hash
+          $desktopAsarHash = (Get-FileHash -LiteralPath $desktopAsar -Algorithm SHA256).Hash
+          Write-Host "installed desktop exe sha256:  $desktopExeHash"
+          Write-Host "installed desktop asar sha256: $desktopAsarHash"
+          # Compare against the final built tree, not the pre-signing hash: Authenticode signing
+          # runs between the payload build and makensis, so the signed exe's hash differs from the
+          # unsigned one. The asar is never signed.
+          $repoRoot = (Get-Location).Path
+          $builtDesktopDir = Join-Path $repoRoot 'device\desktop-electron\dist\win-unpacked'
+          $builtDesktopExeHash = (Get-FileHash -LiteralPath (Join-Path $builtDesktopDir 'SummriseDesktop.exe') -Algorithm SHA256).Hash
+          $builtDesktopAsarHash = (Get-FileHash -LiteralPath (Join-Path $builtDesktopDir 'resources\app.asar') -Algorithm SHA256).Hash
+          Write-Host "built desktop exe sha256:      $builtDesktopExeHash"
+          Write-Host "built desktop asar sha256:     $builtDesktopAsarHash"
+          if ($desktopExeHash -ne $builtDesktopExeHash) { throw 'installed SummriseDesktop.exe bytes differ from build' }
+          if ($desktopAsarHash -ne $builtDesktopAsarHash) { throw 'installed resources/app.asar bytes differ from build' }
+
+          $run = (Get-ItemProperty -Path $runKey -Name SummriseShell).SummriseShell
+          Write-Host "Run SummriseShell: $run"
+          if ($run -cne '"C:\SummriseCI\desktop\SummriseDesktop.exe"') {
+            throw "Run SummriseShell does not start the installed Electron host with zero arguments: $run"
           }
+          $oldRun = Get-ItemProperty -Path $runKey -Name SummriseDesktop -ErrorAction SilentlyContinue
+          if ($null -ne $oldRun) { throw "stale Run SummriseDesktop survived the install: $($oldRun.SummriseDesktop)" }
+          Write-Host "Run SummriseDesktop is absent"
+
+          foreach ($taskName in @('SummriseDesktop', 'SummriseShellStart')) {
+            $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            if ($null -ne $task) { throw "$taskName survived the install: $($task.State)" }
+          }
+          Write-Host "legacy tasks absent: SummriseDesktop, SummriseShellStart"
+
+          $aclText = (& icacls.exe $desktopDir | Out-String)
+          Write-Host "desktop ACL:`n$aclText"
+          if ($aclText -notmatch 'BUILTIN\\Users|S-1-5-32-545') { throw "the desktop payload ACL does not name Users" }
+          if ($aclText -notmatch '\(RX\)') { throw "the desktop payload ACL does not grant RX" }
+          Write-Host "desktop ACL grants Users RX"
+
           # Resolve the actual common links; merely finding a .lnk cannot prove its launch contract.
           $shellLink = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Summrise.lnk'
           $programsLink = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Summrise.lnk'
@@ -416,13 +546,13 @@ jobs:
               if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "the installed shortcut is missing: $path" }
               $link = $shortcutShell.CreateShortcut($path)
               Write-Host "shortcut: $path target=$($link.TargetPath) args=$($link.Arguments) cwd=$($link.WorkingDirectory) icon=$($link.IconLocation) show=$($link.WindowStyle)"
-              if ($link.TargetPath -ine $shell) { throw "shortcut target differs: $path -> $($link.TargetPath)" }
-              if ($link.Arguments -cne '') { throw "shortcut arguments differ (default open-window carries no arguments): $path -> $($link.Arguments)" }
-              if ($link.WorkingDirectory -ine (Split-Path -Parent $shell)) { throw "shortcut working directory differs: $path -> $($link.WorkingDirectory)" }
+              if ($link.TargetPath -ine $desktopExe) { throw "shortcut target differs: $path -> $($link.TargetPath)" }
+              if ($link.Arguments -cne '') { throw "shortcut arguments differ (the default open-window carries no arguments; --panel is never in a link): $path -> $($link.Arguments)" }
+              if ($link.WorkingDirectory -ine $desktopDir) { throw "shortcut working directory differs: $path -> $($link.WorkingDirectory)" }
               if ($link.IconLocation -notmatch '^(.*),\s*([+-]?\d+)\s*$') { throw "shortcut icon has no resource index: $path -> $($link.IconLocation)" }
               $iconPath = $Matches[1].Trim().Trim('"').Trim()
               $iconIndex = [int]$Matches[2]
-              if ($iconPath -ine $shell -or $iconIndex -ne 0) { throw "shortcut icon differs: $path -> $($link.IconLocation)" }
+              if ($iconPath -ine $desktopExe -or $iconIndex -ne 0) { throw "shortcut icon differs: $path -> $($link.IconLocation)" }
               if ($link.WindowStyle -ne 1) { throw "shortcut show state differs: $path -> $($link.WindowStyle)" }
             }
           }
@@ -433,17 +563,88 @@ jobs:
           $staleLink = $shortcutShell.CreateShortcut($programsLink)
           $staleLink.Arguments = '--obsolete-shortcut'
           $staleLink.Save()
+          # Upgrade cleanliness: the pre-P1 login task must disappear on a same-root reinstall too,
+          # not only on a fresh machine. Seed one and prove the setup removes it.
+          & schtasks.exe /Create /TN 'SummriseDesktop' /TR 'cmd.exe /c exit 0' /SC ONLOGON /F | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'could not create the legacy SummriseDesktop task for the upgrade check' }
           $repair = Start-Process -FilePath $setup -ArgumentList '/S', '/D=C:\SummriseCI' -Wait -PassThru
           Write-Host "same-root reinstall exit: $($repair.ExitCode)"
           if ($repair.ExitCode -ne 0) { throw "the same-root reinstall failed: $($repair.ExitCode)" }
           Assert-SummriseShortcuts
+          $legacyTask = Get-ScheduledTask -TaskName 'SummriseDesktop' -ErrorAction SilentlyContinue
+          if ($null -ne $legacyTask) { throw "SummriseDesktop survived the upgrade install: $($legacyTask.State)" }
+          Write-Host "upgrade: legacy SummriseDesktop task removed by the same-root reinstall"
 
-          # **THE SHELL SMOKE IS HONEST ABOUT THE WINDOW STATION.** A GitHub-hosted Windows job is
-          # session 0, which has no interactive desktop: `--check-window` must refuse with exit 2 and
-          # its named line, and `--panel` must refuse the same way. An interactive runner (a
-          # self-hosted agent in a user session) must build the window and WebView2 view and exit 0;
-          # there `--panel` is not run because it would open a second window. Neither branch is a
-          # render proof, and this step never claims one.
+          # **P1: THE ELECTRON SELF-CHECK AND WINDOW SMOKE.** `--self-check` must run headless in
+          # session 0 and print one JSON document; the installer never reads `shell.log` to judge
+          # Electron. `--check-window` in session 0 must refuse with exit 2 and its named session
+          # line (SESSIONNAME may be absent, in which case "cannot read the session id" is the
+          # accepted line); an interactive runner must build the local window and log
+          # "window and view built". Both accept the local entry URL, never the hub (D7).
+          function Invoke-DesktopProbe {
+            param([string[]]$Arguments)
+            $out = Join-Path $env:RUNNER_TEMP ("desktop-probe-" + [guid]::NewGuid().ToString('N') + '.out')
+            $err = Join-Path $env:RUNNER_TEMP ("desktop-probe-" + [guid]::NewGuid().ToString('N') + '.err')
+            $process = Start-Process -FilePath $desktopExe -ArgumentList $Arguments -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            if (-not $process.WaitForExit(30000)) {
+              Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+              throw "SummriseDesktop.exe $($Arguments -join ' ') did not exit within 30 s"
+            }
+            $stdout = if (Test-Path -LiteralPath $out) { Get-Content -LiteralPath $out -Raw } else { '' }
+            $stderr = if (Test-Path -LiteralPath $err) { Get-Content -LiteralPath $err -Raw } else { '' }
+            Write-Host "SummriseDesktop.exe $($Arguments -join ' ') exit: $($process.ExitCode)"
+            Write-Host $stdout
+            if ($stderr) { Write-Host "stderr: $stderr" }
+            [pscustomobject]@{ ExitCode = $process.ExitCode; StdOut = [string]$stdout; StdErr = [string]$stderr }
+          }
+
+          $selfCheck = Invoke-DesktopProbe -Arguments @('--self-check')
+          if ($selfCheck.ExitCode -ne 0) { throw "--self-check returned $($selfCheck.ExitCode), expected 0" }
+          $brace = $selfCheck.StdOut.IndexOf('{')
+          if ($brace -lt 0) { throw "--self-check printed no JSON document: $($selfCheck.StdOut)" }
+          $doc = $selfCheck.StdOut.Substring($brace) | ConvertFrom-Json
+          if ($doc.ok -ne $true) { throw "--self-check ok is not true" }
+          if ($doc.exit_code -ne 0) { throw "--self-check exit_code is not 0: $($doc.exit_code)" }
+          if (@($doc.failed).Count -ne 0) { throw "--self-check failed list is not empty: $($doc.failed -join ',')" }
+          if ($doc.check -ne 'self-check' -or $doc.schema -ne 1) { throw "--self-check header differs: check=$($doc.check) schema=$($doc.schema)" }
+          function Get-CheckItem([string]$Name) {
+            $item = @($doc.checks | Where-Object { $_.name -eq $Name })
+            if ($item.Count -ne 1) { throw "--self-check must report exactly one '$Name' item" }
+            $item[0]
+          }
+          $item = Get-CheckItem 'executable'
+          if (-not $item.ok -or $item.detail -notmatch 'desktop\\SummriseDesktop\.exe$') { throw "--self-check executable item differs: $($item | ConvertTo-Json -Compress)" }
+          $item = Get-CheckItem 'install-root'
+          if (-not $item.ok -or $item.detail -ne 'C:\SummriseCI') { throw "--self-check install-root item differs: $($item | ConvertTo-Json -Compress)" }
+          foreach ($name in @('app-payload', 'helper-payload', 'shell-payload', 'local-entry')) {
+            $item = Get-CheckItem $name
+            if (-not $item.ok) { throw "--self-check $name item failed: $($item | ConvertTo-Json -Compress)" }
+          }
+          Get-CheckItem 'hub-origin' | Out-Null
+          Write-Host "--self-check: ok=true, failed=0; executable/install-root/helper-payload/shell-payload/local-entry/hub-origin reported"
+
+          $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+          Write-Host "runner session id: $sessionId"
+          $desktopCheck = Invoke-DesktopProbe -Arguments @('--check-window')
+          if ($desktopCheck.ExitCode -eq 2) {
+            if (($desktopCheck.StdOut -notmatch 'session 0, which has no interactive desktop') -and ($desktopCheck.StdOut -notmatch 'cannot read the session id')) {
+              throw "Electron --check-window refused without a named session line: $($desktopCheck.StdOut)"
+            }
+            Write-Host "session 0: Electron --check-window refused with exit 2 and the named line"
+          } else {
+            if ($desktopCheck.ExitCode -ne 0) { throw "Electron --check-window returned $($desktopCheck.ExitCode), expected 0 or 2" }
+            if ($desktopCheck.StdOut -notmatch [regex]::Escape('window and view built')) { throw "Electron --check-window did not log 'window and view built': $($desktopCheck.StdOut)" }
+            if ($desktopCheck.StdOut -notmatch 'http://127\.0\.0\.1:') { throw "Electron --check-window did not name the local entry URL: $($desktopCheck.StdOut)" }
+            Write-Host "session ${sessionId}: Electron --check-window built the local window and view (exit 0)"
+          }
+
+          # **THE RUST FALLBACK SMOKE IS HONEST ABOUT THE WINDOW STATION.** The P1 fallback still
+          # ships and is checked separately. A GitHub-hosted Windows job is session 0, which has no
+          # interactive desktop: `--check-window` must refuse with exit 2 and its named line, and
+          # `--panel` must refuse the same way. An interactive runner (a self-hosted agent in a user
+          # session) must build the window and WebView2 view and exit 0; there `--panel` is not run
+          # because it would open a second window. Neither branch is a render proof, and this step
+          # never claims one.
           function Invoke-ShellProbe {
             param([string]$Argument, [string]$LogPath)
             if (Test-Path -LiteralPath $LogPath) { Remove-Item -LiteralPath $LogPath -Force }
@@ -461,8 +662,6 @@ jobs:
 
           if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) { throw "LOCALAPPDATA is not set; the shell has nowhere to write its log" }
           $shellLog = Join-Path $env:LOCALAPPDATA 'Summrise\shell.log'
-          $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
-          Write-Host "runner session id: $sessionId"
           $check = Invoke-ShellProbe -Argument '--check-window' -LogPath $shellLog
           if ($sessionId -eq 0) {
             if ($check.ExitCode -ne 2) { throw "--check-window in session 0 returned $($check.ExitCode), expected 2" }
@@ -495,22 +694,36 @@ jobs:
           $service = Get-Service -Name SummriseLaunch -ErrorAction SilentlyContinue
           if ($null -ne $service) { throw "the service survived the uninstall: $($service.Status)" }
           Write-Host "service is gone"
-          $run = Get-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name SummriseShell -ErrorAction SilentlyContinue
-          if ($null -ne $run) { throw "the Run value survived the uninstall: $($run.SummriseShell)" }
-          Write-Host "Run value is gone"
+          $runKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'
+          foreach ($valueName in @('SummriseShell', 'SummriseDesktop')) {
+            $run = Get-ItemProperty -Path $runKey -Name $valueName -ErrorAction SilentlyContinue
+            if ($null -ne $run) { throw "Run value $valueName survived the uninstall: $($run.$valueName)" }
+          }
+          Write-Host "Run values are gone: SummriseShell, SummriseDesktop"
           foreach ($folder in @('CommonDesktopDirectory', 'CommonPrograms')) {
             $link = Join-Path ([Environment]::GetFolderPath($folder)) 'Summrise.lnk'
             if (Test-Path -LiteralPath $link) { throw "the common shortcut survived uninstall: $link" }
             Write-Host "shortcut is gone: $link"
           }
-          # The fallback binary and the retired event task go with the install.
-          $installedShell = 'C:\SummriseCI\summrise-shell.exe'
-          if (Test-Path -LiteralPath $installedShell) { throw "the fallback shell survived the uninstall: $installedShell" }
-          Write-Host "fallback shell is gone"
-          if (Test-Path -LiteralPath 'C:\SummriseCI\summrise-helper.exe') { throw 'helper survived uninstall' }
-          $reconnectTask = Get-ScheduledTask -TaskName 'SummriseShellOnReconnect' -ErrorAction SilentlyContinue
-          if ($null -ne $reconnectTask) { throw "SummriseShellOnReconnect survived the uninstall" }
-          Write-Host "SummriseShellOnReconnect is gone"
+          # P1 uninstall: the desktop payload directory disappears with the flat runtime binaries;
+          # every task this setup or its predecessors registered is removed. The silent uninstall
+          # deliberately keeps the device data under ProgramData.
+          if (Test-Path -LiteralPath 'C:\SummriseCI\desktop') { throw 'the desktop payload directory survived uninstall' }
+          Write-Host "desktop payload directory is gone"
+          foreach ($binary in @('summrise-launch.exe', 'summrise-device.exe', 'summrise-console.exe', 'summrise-shell.exe', 'summrise-helper.exe', 'start-shell.cmd', 'repair.cmd', 'uninstall.exe')) {
+            $path = Join-Path 'C:\SummriseCI' $binary
+            if (Test-Path -LiteralPath $path) { throw "binary survived uninstall: $path" }
+            Write-Host "removed: $binary"
+          }
+          foreach ($taskName in @('SummriseRepair', 'SummriseShellStart', 'SummriseShellOnReconnect', 'SummriseDesktop', 'SummriseSetupRelay')) {
+            $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            if ($null -ne $task) { throw "$taskName survived the uninstall" }
+          }
+          Write-Host "scheduled tasks are gone: SummriseRepair, SummriseShellStart, SummriseShellOnReconnect, SummriseDesktop, SummriseSetupRelay"
+          if (-not (Test-Path -LiteralPath 'C:\ProgramData\Summrise\state.json' -PathType Leaf)) {
+            throw 'the silent uninstall deleted the device data; state.json must be retained'
+          }
+          Write-Host "device data retained: C:\ProgramData\Summrise\state.json"
 
       # A run artifact is a convenience, not the record: the tag release above attaches the same
       # installer to the release, which is where an operator downloads it months later. Keeping the
