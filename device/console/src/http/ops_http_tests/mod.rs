@@ -1,5 +1,4 @@
 use super::aggregate_resolution::{device_resolution_refusal, DeviceResolution};
-use super::mesh::{join_in_order, readiness_body, Readiness};
 use super::ops::{self, capability::Refusal};
 use super::*;
 use axum::body::Body;
@@ -10,12 +9,8 @@ use tower::ServiceExt;
 
 mod audit_denial;
 mod bearer_attribution;
-mod bump_epoch;
 mod frame_relay;
 mod frames_queries;
-mod grant_verifiability;
-mod mesh_records;
-mod mesh_state;
 mod next_hint;
 mod panel_door;
 mod route_table;
@@ -76,20 +71,6 @@ async fn session_bearer(console: &Console) -> HeaderValue {
         "token",
         &console.inner.workspace_id(),
         Role::Admin,
-        PrincipalId::OWNER,
-    )
-    .await;
-    HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&token))).unwrap()
-}
-
-/// The same bearer for a chosen role and workspace: the admin guard is a role AND a
-/// workspace check, so a test must be able to present each half.
-async fn session_bearer_as(console: &Console, role: Role, workspace: WorkspaceId) -> HeaderValue {
-    let (_session, token) = new_session(
-        &console.inner,
-        "token",
-        &workspace,
-        role,
         PrincipalId::OWNER,
     )
     .await;

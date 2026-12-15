@@ -36,27 +36,16 @@ pub(crate) struct Inner {
     /// Behind a lock because the profile and its grants are the one part of the workspace an
     /// admin can change while the console runs; the id is never rewritten.
     pub(crate) workspace: Mutex<Workspace>,
-    /// Serialises the three admin writes (`/workspace/policy`, `/workspace/grants`,
-    /// `/workspace/grants/revoke`). The read state above is a std lock taken briefly; this one is
-    /// held across the persist + audit await, so two changes cannot interleave their
-    /// read-modify-write.
-    pub(crate) workspace_write: tokio::sync::Mutex<()>,
     pub(crate) sessions: Mutex<Vec<Session>>,
     pub(crate) devices: Mutex<DeviceRegistry>,
     /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
     pub(crate) tokens: Mutex<Tokens>,
-    /// Saved terminal presets, keyed by device inside the file. Operator convenience, not device state.
-    pub(crate) connections: Mutex<connections::Connections>,
     /// The last screen captures, bounded and memory only: an activity row can open the image the
     /// device just sent, and a restart forgets every one of them.
     pub(crate) captures: crate::captures::Captures,
-    pub(crate) codes: Mutex<EnrollmentCodes>,
     /// One-time join codes, in their own file so an old console cannot spend one as an enrollment
     /// code. Loaded once; a code is spent by the join that uses it.
     pub(crate) joins: Mutex<JoinCodes>,
-    /// `SUMMRISE_P3_PRINCIPALS=1`. Off keeps today's single-admin session: the new routes answer
-    /// 404 and no join can mint a lesser session. The members field stays an ignored additive row.
-    pub(crate) p3_principals: bool,
     /// `SUMMRISE_C1_ASSERTIONS=1`: the console mints portable principal assertions on
     /// [`assertion::MINT_PATH`]. Off registers no route at all, so the surface is exactly today's.
     pub(crate) c1_assertions: bool,
@@ -97,14 +86,6 @@ pub(crate) struct Inner {
     /// What an authenticated operator may do in `/ops`. Derived at startup; a request header never
     /// widens it (the legacy headers are believed only from the trusted proxy above).
     pub(crate) ops_policy: OpsPolicy,
-    /// The mesh broker this console asks about a device, as a canonical `http://host:port`.
-    ///
-    /// `None` means the console has no mesh view; the readiness route reports that rather than a fake
-    /// "unreachable". No operator frame moves over the mesh yet.
-    pub(crate) mesh_broker: Option<String>,
-    /// What this console trusts about the broker when it asks about a device: the pinned keys
-    /// (current and rotation) and whether public plaintext was explicitly allowed.
-    pub(crate) mesh_broker_trust: summrise_mesh::BrokerTrust,
     /// The console's own transactions: one device-scope per machine and one per session a person is
     /// using, begun lazily and cached here. Memory only, like the sessions and the device's own book:
     /// a restart forgets them, and a device says `txn_unknown` if the record died with it.
@@ -181,19 +162,6 @@ impl Inner {
     /// The one workspace id, copied out of the lock.
     pub(crate) fn workspace_id(&self) -> WorkspaceId {
         lock(&self.workspace).id
-    }
-
-    /// The broker and the keys this console would dial with: the workspace record wins when it
-    /// exists, the command line is the fallback. One answer for `/mesh` and the readiness probe,
-    /// so the two cannot disagree about what this console trusts.
-    pub(super) fn effective_mesh(&self) -> Option<(String, summrise_mesh::BrokerTrust)> {
-        let workspace = self.workspace();
-        if let Some(mesh) = &workspace.mesh {
-            return Some((mesh.broker.clone(), mesh.pins.clone()));
-        }
-        self.mesh_broker
-            .clone()
-            .map(|broker| (broker, self.mesh_broker_trust.clone()))
     }
 
     /// The workspace's signed peer-revocation snapshot.

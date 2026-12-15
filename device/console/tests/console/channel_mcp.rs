@@ -1,10 +1,10 @@
 //! the device channel and MCP round trips over it.
 
 use crate::common::{
-    answer, answer_error, audit_lines, audit_text, connected_device, decode_signature, delete,
-    denial_lines, frame_arguments, frame_tool, get, http_status, next_json, next_message,
-    open_channel, pinned_device, post_json, post_json_bearer, post_token, send, send_with_headers,
-    signing_key, Fixture, TestServer, GRANT_SEED, START_MS,
+    answer, answer_error, audit_lines, audit_text, connected_device, decode_signature,
+    denial_lines, get, http_status, next_json, next_message, open_channel, pinned_device,
+    post_json, post_json_bearer, post_token, send, send_with_headers, signing_key, Fixture,
+    TestServer, GRANT_SEED, START_MS,
 };
 use axum::http::header;
 use axum::http::StatusCode;
@@ -78,49 +78,6 @@ async fn a_second_channel_replaces_the_first() {
 
 /// A frame the device received may already have executed, even when the operator revokes it
 /// before its answer. Drive the actual WebSocket producer and the normal HTTP failure mapper.
-#[tokio::test]
-async fn revoking_an_accepted_run_preserves_an_unknown_http_outcome() {
-    let fixture = Fixture::new("revoke-accepted-run");
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0x92)).await;
-    let session = fixture.authenticate().await;
-    let proxy = send_with_headers(
-        fixture.app(),
-        post_json_bearer(
-            "/mcp",
-            &session,
-            json!({
-                "device_id": device_id,
-                "request": { "jsonrpc": "2.0", "id": 73, "method": "tools/call",
-                    "params": { "name": "runs.exec", "arguments": { "command": "stub-only" } } },
-            }),
-        ),
-    );
-    let revoke_after_receipt = async {
-        // Reading the complete run frame proves more than an outbound queue insertion.
-        // This fake device does not execute it and deliberately sends no answer.
-        let frame = next_json(&mut device).await;
-        assert_eq!(frame_tool(&frame), Some("runs.exec"), "{frame}");
-        assert_eq!(frame_arguments(&frame)["command"], json!("stub-only"));
-        let (status, body) = send(
-            fixture.app(),
-            delete(&format!("/fleet/{device_id}"), Some(&session)),
-        )
-        .await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    };
-    let ((status, headers, body), ()) = tokio::join!(proxy, revoke_after_receipt);
-    assert!(
-        body.get("delivery").is_none(),
-        "the device received this run; revocation cannot certify not_sent: {status} {body}"
-    );
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
-    assert_eq!(body["error"], json!("device disconnected"));
-    assert!(!headers.contains_key(header::RETRY_AFTER));
-    assert!(body.get("retry_after_ms").is_none());
-}
-
 #[tokio::test]
 async fn a_device_channel_carries_an_mcp_round_trip() {
     let fixture = Fixture::new("mcp-round-trip");
@@ -1000,7 +957,7 @@ async fn unauthenticated_denials_are_rated_and_cannot_rotate_the_audit() {
     fixture.enroll(&session).await;
 
     for _ in 0..200 {
-        let (status, _) = send(fixture.app(), get("/fleet", None)).await;
+        let (status, _) = send(fixture.app(), get("/audit", None)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -1035,7 +992,7 @@ async fn unauthenticated_denials_are_rated_and_cannot_rotate_the_audit() {
     // The window rolls on the injected clock: one summary accounts for the 100 suppressed, then the
     // new window's first line is written.
     fixture.advance_ms(60_000);
-    let (status, _) = send(fixture.app(), get("/fleet", None)).await;
+    let (status, _) = send(fixture.app(), get("/audit", None)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let denials = denial_lines(&fixture);

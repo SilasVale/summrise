@@ -53,13 +53,13 @@ mod tests {
     use serde_json::{json, Value};
     use summrise_protocol::{EntryCall, EntryReply, EntryStreamFrame, EntryStreamUp, StreamKind};
 
-    use crate::entry::http_dispatch::base64_encode;
+    use crate::entry::audit::base64_encode;
     use crate::http::AppState;
 
     use super::super::stream::{stream_cursor, stream_up_receive, StreamUpOutcome};
     use super::super::tests::{caller_id, console, http_call, minted_assertion, NOW};
     use super::super::{
-        build_handlers, handler, verify_assertion, EntryStreamHandler, EntryStreamSink,
+        build_handlers, verify_assertion, EntryStreamHandler, EntryStreamSink,
         EntryStreamUpHandler, FeedKey, MAX_ENTRY_STREAM_IN_FLIGHT,
     };
     use super::frames_stream;
@@ -93,7 +93,7 @@ mod tests {
         router: Router,
         app: &AppState,
     ) -> (EntryStreamHandler, EntryStreamUpHandler) {
-        let built = build_handlers(router, Arc::clone(app), true, false);
+        let built = build_handlers(router, Arc::clone(app), true);
         (built.stream, built.stream_up)
     }
 
@@ -169,8 +169,7 @@ mod tests {
         let _ = Ordering::Relaxed;
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         // Gated inner: first chunk immediate, the tail waits on the test's gate,
         // so a drained (collect-then-send) implementation cannot pass.
         let (gate_tx, gate_rx) =
@@ -268,8 +267,7 @@ mod tests {
     async fn assertion_failure_sends_zero_stream_frames() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let mut forged: Value = serde_json::from_str(&assertion).expect("an envelope");
         let signature = forged["signature"]
             .as_str()
@@ -303,8 +301,7 @@ mod tests {
     async fn route_admission_mirrors_http_non_empty_per_l911() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let router = scripted_router(vec![Ok(axum::body::Bytes::from_static(b"data: 1\n\n"))]);
         let (stream_handler, _up) = stream_handlers(router, &app);
         // Empty route: refused at the shape layer, zero frames (mirror http).
@@ -353,8 +350,7 @@ mod tests {
     async fn inner_stream_error_yields_exactly_one_error_terminal() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let router = scripted_router(vec![
             Ok(axum::body::Bytes::from_static(b"a")),
             Err(std::io::Error::other("boom")),
@@ -460,8 +456,7 @@ mod tests {
     async fn chunk_over_cap_refused_never_truncated() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         // Exactly at the cap: the frame validates and is delivered whole, never truncated.
         // The payload length is derived from the frame's own serialized overhead, so the
         // boundary is the protocol constant's, never a hardcoded number.
@@ -575,8 +570,7 @@ mod tests {
     async fn stream_open_writes_exactly_one_audit_row() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let principal =
             verify_assertion(&app, &assertion, NOW).expect("the minted assertion verifies");
         let router = scripted_router(vec![
@@ -694,8 +688,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let entered = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(tokio::sync::Barrier::new(MAX_ENTRY_STREAM_IN_FLIGHT + 1));
         let (entered_h, barrier_h) = (Arc::clone(&entered), Arc::clone(&barrier));
@@ -774,8 +767,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let dropped = Arc::new(AtomicBool::new(false));
         let (gate_tx, gate_rx) =
             tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(2);
@@ -875,8 +867,7 @@ mod tests {
     async fn stream_cursor_registered_passthrough() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let router = scripted_router(vec![Ok(axum::body::Bytes::from_static(b"x"))]);
         let (stream_handler, _up) = stream_handlers(router, &app);
         let mut body = stream_body(
@@ -956,8 +947,7 @@ mod tests {
     async fn frames_stream_relays_hub_messages_and_ends_after_e6() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let registry = app.ops_frames_registry().clone();
         registry.install_test_feed("t1");
         let (stream_handler, _up) = stream_handlers(console.router(), &app);
@@ -1025,8 +1015,7 @@ mod tests {
     async fn frames_stream_refuses_when_the_hub_is_full() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let registry = app.ops_frames_registry().clone();
         registry.install_test_feed("t1");
         let held = registry.fill_test_viewers(&app, "t1");

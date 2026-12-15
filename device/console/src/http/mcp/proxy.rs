@@ -78,7 +78,7 @@ pub(crate) async fn proxy_mcp(
     headers: HeaderMap,
     Json(body): Json<McpProxy>,
 ) -> Response {
-    if let Err(error) = workspace::require_operator(&app, &session.principal).await {
+    if let Err(error) = require_operator(&app, &session.principal).await {
         return error.into_response();
     }
     let audit_id = audit_device_id(&body.device_id);

@@ -1,24 +1,19 @@
 //! The audit record's window and day readouts, split out of the parent module.
 //!
-//! One newest-window read proves the fleet's absences, joins and leaves
-//! ([`FleetWindow`]); one backwards scan from local midnight proves the day's
-//! buckets ([`DayRead`]) and a chosen range ([`RangeRead`]). The parent keeps
-//! the [`Audit`] assembly, the write side in `record` and the Ops replay seam
-//! in `ops`; this module only reads the retained record back.
+//! One backwards scan from local midnight proves the day's buckets ([`DayRead`]) and a chosen
+//! range ([`RangeRead`]). The parent keeps the [`Audit`] assembly, the write side in `record` and
+//! the Ops replay seam in `ops`; this module only reads the retained record back.
+//!
+//! C4 of C5b M3b removed the fleet-window derivation (`FleetWindow`, `Absence`,
+//! `merge_device_gaps`, the boundary helpers) with the `/fleet` rows: the fleet row is the control
+//! role's now. The channel-boundary constants stay because the audit writer and the ops table
+//! still read them.
 
 use std::collections::HashMap;
 
 use serde_json::Value;
 
 use super::Audit;
-
-/// How many of the audit's newest lines `/fleet` reads: the absences and each machine's day both
-/// come from this one window.
-///
-/// A device that has been away for hours leaves its two lines at the head of the file until its
-/// neighbours push them back; 2,000 lines is days of one machine's traffic and hours of a busy
-/// fleet's. The bound is the cost of `/fleet`: one read, one pass, no growing map.
-pub(crate) const FLEET_WINDOW: usize = 2000;
 
 /// How many lines the calendar-day read examines before it gives up and says so.
 ///
@@ -34,18 +29,6 @@ pub(crate) const DEVICE_LEFT: &str = "device.left";
 
 /// The tool name a channel's open writes.
 pub(crate) const DEVICE_JOINED: &str = "device.joined";
-
-/// One absence the audit proves: the moment the device's channel came back, and how long it was
-/// gone. The two names are the two a fleet row compares — the duration and the return.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Absence {
-    pub(crate) away_ms: u64,
-    pub(crate) back_at_ms: u64,
-    /// Where the fact came from: `console` is a frame-to-frame pair this console wrote, `device`
-    /// is the device's own measurement of a gap this console never paired. An absence is never an
-    /// estimate, so one of those two proofs is required to build one at all.
-    pub(crate) source: &'static str,
-}
 
 /// The largest device-reported gap the console believes: 30 days.
 pub(crate) const MAX_CHANNEL_GAP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -69,103 +52,6 @@ pub(crate) struct DeviceGapClaim {
 pub(crate) fn parse_channel_gap_ms(value: Option<&Value>) -> Option<u64> {
     let gap = value?.as_u64()?;
     (gap > 0 && gap <= MAX_CHANNEL_GAP_MS).then_some(gap)
-}
-
-/// Merge process-local device claims into the audit's paired absences.
-///
-/// A console pair is an observed frame-to-frame fact and wins; a device gap fills only the device
-/// with no pair in this window. The audit row shape and the console's pair derivation are untouched.
-pub(crate) fn merge_device_gaps(
-    absences: &mut HashMap<String, Absence>,
-    claims: &HashMap<String, DeviceGapClaim>,
-) {
-    for (device, claim) in claims {
-        if absences.contains_key(device) {
-            continue;
-        }
-        absences.insert(
-            device.clone(),
-            Absence {
-                away_ms: claim.gap_ms,
-                back_at_ms: claim.joined_at_ms,
-                source: "device",
-            },
-        );
-    }
-}
-
-/// What the newest audit window proves about devices' channel boundaries.
-///
-/// `last_outages` is the absence that ended; `last_lefts` is the silence that has not. The two are
-/// read from the same window in one file read, so a fleet response cannot pair a return from one
-/// generation with a close from another. `activity` is the same window's join/leave tally, so a
-/// count and the absence it sits beside cannot come from two different reads either.
-#[derive(Debug, Default)]
-pub(crate) struct Boundaries {
-    /// Each device's newest completed absence.
-    pub(crate) last_outages: HashMap<String, Absence>,
-    /// Each device's newest `device.left` that no `device.joined` has closed: the start of the
-    /// silence it is still in. Omitted for a device whose newest boundary is a join.
-    pub(crate) last_lefts: HashMap<String, u64>,
-    /// How many joins and leaves each device had in this window.
-    pub(crate) activity: HashMap<String, ChannelActivity>,
-}
-
-/// How many channel boundaries one device had in the fleet's newest window.
-///
-/// `joined` counts every `device.joined` and `left` every `device.left` in the same lines the
-/// absence pair is derived from: the console's own record of how often it accepted the channel and
-/// how often it wrote the close. A retry the console accepted is a join even when no left was
-/// written (the live socket was replaced), so the two numbers are a tally of boundaries, not a
-/// drop count. A device with no boundary in the window is absent from the map, never a zero.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ChannelActivity {
-    pub(crate) joined: u64,
-    pub(crate) left: u64,
-}
-
-/// What one read of the newest audit window proves about the fleet: the channel boundaries.
-///
-/// One read serves every row, so two rows cannot pair boundaries from two different generations of
-/// the file, and `/fleet` pays one window read whatever the fleet's size. The day is a separate
-/// read ([`Audit::day`]): it starts at midnight, not at this window's oldest line.
-#[derive(Debug, Default)]
-pub(crate) struct FleetWindow {
-    pub(crate) boundaries: Boundaries,
-    /// How many lines the read returned, and the moments their two ends carry.
-    pub(crate) read: WindowFacts,
-}
-
-/// What one window read held: its length and the span between its newest and oldest moments.
-///
-/// **THE COUNT IS THE READ'S OWN LENGTH, NEVER THE CAP.** [`FLEET_WINDOW`] is how many lines the
-/// read asks for, not necessarily how many it returns: a file shorter than the cap is a smaller
-/// window, and serving the cap beside a tally taken from fewer lines made the sentence's window
-/// disagree with its own trace — the measured page said 2,000 lines beside a 1,000-line window
-/// (task 76). The span is `newest_ts_ms - oldest_ts_ms` over the same lines, so a join/leave tally
-/// can be read as a rate; a window whose newest or oldest line carries no `ts_ms` has no span to
-/// state, and the page then says only the lines.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct WindowFacts {
-    /// The lines the read returned, at most [`FLEET_WINDOW`].
-    pub(crate) lines: usize,
-    /// The newest line's moment minus the oldest line's, when both carry one.
-    pub(crate) span_ms: Option<u64>,
-}
-
-impl WindowFacts {
-    /// The facts of one newest-first window read.
-    fn of(lines: &[Value]) -> WindowFacts {
-        let moment = |line: &Value| line.get("ts_ms").and_then(Value::as_u64);
-        let newest = lines.first().and_then(moment);
-        let oldest = lines.last().and_then(moment);
-        WindowFacts {
-            lines: lines.len(),
-            span_ms: newest
-                .zip(oldest)
-                .map(|(newest, oldest)| newest.saturating_sub(oldest)),
-        }
-    }
 }
 
 /// What one calendar day holds, split by who can be proven to have made each line.
@@ -280,22 +166,6 @@ impl Audit {
                 line.get("device_id").and_then(Value::as_str) == Some(device)
             })
             .await
-    }
-
-    /// The channel boundaries every fleet row's absence reads, from ONE read of the newest
-    /// [`FLEET_WINDOW`] lines, plus the lines and span that read actually held.
-    ///
-    /// The file is the record, not this process's memory: a console restarted while a device was
-    /// away reads the close the dead process wrote and the open this one wrote, and the pair is the
-    /// interval between them. The closing line also names the silence a still-away device is in,
-    /// which is the newest evidence an offline row can be aged from. Both maps are built after the
-    /// read returns, so the file's writer is not held while a fleet response is serialised.
-    pub(crate) async fn fleet_window(&self) -> FleetWindow {
-        let lines = self.file.newest(FLEET_WINDOW).await;
-        FleetWindow {
-            boundaries: boundaries_of(&lines),
-            read: WindowFacts::of(&lines),
-        }
     }
 
     /// The lines whose moment falls in `[from_ms, to_ms)`, newest first.
@@ -426,121 +296,6 @@ pub(crate) fn local_day_start_ms(now_ms: u64) -> u64 {
         .earliest()
         .map(|midnight| midnight.timestamp_millis().max(0) as u64)
         .unwrap_or(0)
-}
-
-/// Both boundary maps from one window of lines, so the two derivations share their read.
-fn boundaries_of(lines: &[Value]) -> Boundaries {
-    Boundaries {
-        last_outages: outages_from(lines),
-        last_lefts: open_lefts_from(lines),
-        activity: activity_from(lines),
-    }
-}
-
-/// Each device's join/leave tally in `lines`.
-///
-/// [`boundary_events`] is the same parse the absences use, so a count cannot include a line the
-/// absence read would not; a device with no boundary is absent from the map rather than present
-/// with a zero the window cannot prove.
-fn activity_from(lines: &[Value]) -> HashMap<String, ChannelActivity> {
-    let mut activity = HashMap::new();
-    for (device, events) in boundary_events(lines) {
-        let mut counts = ChannelActivity::default();
-        for (_, joined, _) in events {
-            if joined {
-                counts.joined += 1;
-            } else {
-                counts.left += 1;
-            }
-        }
-        activity.insert(device.to_owned(), counts);
-    }
-    activity
-}
-
-/// The boundary events per device: `(ts_ms, joined, index in lines)`, newest first.
-///
-/// The shared first pass of the two derivations: both ask which boundary a device's window ends
-/// with, and one parse keeps their tie rule identical.
-fn boundary_events(lines: &[Value]) -> HashMap<&str, Vec<(u64, bool, usize)>> {
-    let mut events: HashMap<&str, Vec<(u64, bool, usize)>> = HashMap::new();
-    for (order, line) in lines.iter().enumerate() {
-        let Some(device) = line.get("device_id").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(ts_ms) = line.get("ts_ms").and_then(Value::as_u64) else {
-            continue;
-        };
-        let joined = match line.get("tool").and_then(Value::as_str) {
-            Some(DEVICE_JOINED) => true,
-            Some(DEVICE_LEFT) => false,
-            _ => continue,
-        };
-        events
-            .entry(device)
-            .or_default()
-            .push((ts_ms, joined, order));
-    }
-    events
-}
-
-/// Oldest first. At one timestamp the later line in the file is the later event: `order` is
-/// newest-first, so a smaller index is newer.
-fn chronological(events: &mut [(u64, bool, usize)]) {
-    events.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| right.2.cmp(&left.2)));
-}
-
-/// The completed absences in `lines`, newest line first.
-///
-/// A pair is a `device.joined` and the `device.left` immediately before it: the newest such join is
-/// the return the fleet row reports. A join with another join before it is not an absence — the
-/// channel was replaced while the device stayed up — and a left with no join after it is a device
-/// that is still away. Ties are ordered by the line's position in the file, so a left appended after
-/// a join it happened before (the two channel tasks race the writer) still pairs with that join.
-fn outages_from(lines: &[Value]) -> HashMap<String, Absence> {
-    let mut absences = HashMap::new();
-    for (device, mut events) in boundary_events(lines) {
-        chronological(&mut events);
-        let Some(newest) = events.iter().rposition(|event| event.1) else {
-            continue;
-        };
-        if newest == 0 {
-            continue;
-        }
-        let (joined_ts, _, _) = events[newest];
-        let (left_ts, joined_before, _) = events[newest - 1];
-        if joined_before {
-            continue;
-        }
-        absences.insert(
-            device.to_owned(),
-            Absence {
-                away_ms: joined_ts.saturating_sub(left_ts),
-                back_at_ms: joined_ts,
-                source: "console",
-            },
-        );
-    }
-    absences
-}
-
-/// Each device's newest `device.left` that no `device.joined` after it closed: the start of the
-/// silence it is still in.
-///
-/// A window whose newest boundary for a device is a join has no current silence — the close was
-/// answered — and is omitted rather than serving the older left as if it were current. A device
-/// with no boundary at all is omitted too.
-fn open_lefts_from(lines: &[Value]) -> HashMap<String, u64> {
-    let mut lefts = HashMap::new();
-    for (device, mut events) in boundary_events(lines) {
-        chronological(&mut events);
-        if let Some((ts_ms, joined, _)) = events.last() {
-            if !joined {
-                lefts.insert(device.to_owned(), *ts_ms);
-            }
-        }
-    }
-    lefts
 }
 
 /// Whether a line is one of the console's channel boundaries rather than a call.
@@ -759,280 +514,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_left_and_the_joined_after_it_are_one_absence() {
-        let lines = vec![
-            boundary(DEVICE, DEVICE_JOINED, 1_000),
-            boundary(DEVICE, DEVICE_LEFT, 400),
-        ];
-        assert_eq!(
-            outages_from(&lines).get(DEVICE),
-            Some(&Absence {
-                away_ms: 600,
-                back_at_ms: 1_000,
-                source: "console",
-            })
-        );
-    }
-
-    #[test]
-    fn a_left_with_no_joined_is_still_away_and_proves_nothing() {
-        let lines = vec![boundary(DEVICE, DEVICE_LEFT, 400)];
-        assert!(outages_from(&lines).is_empty());
-    }
-
-    #[test]
-    fn the_silence_start_is_the_newest_left_that_no_join_closed() {
-        // A window with no boundary proves no silence.
-        assert!(open_lefts_from(&[]).is_empty());
-        // The newest close still open is the start `/fleet` uses as `last_left_ms`.
-        assert_eq!(
-            open_lefts_from(&[boundary(DEVICE, DEVICE_LEFT, 400)]).get(DEVICE),
-            Some(&400)
-        );
-        // A join after the close ended that silence, so the close is not the current one.
-        assert!(open_lefts_from(&[
-            boundary(DEVICE, DEVICE_JOINED, 500),
-            boundary(DEVICE, DEVICE_LEFT, 400),
-        ])
-        .is_empty());
-        // Two open closes: the newest is the one a page ages.
-        assert_eq!(
-            open_lefts_from(&[
-                boundary(DEVICE, DEVICE_LEFT, 400),
-                boundary(DEVICE, DEVICE_LEFT, 100),
-            ])
-            .get(DEVICE),
-            Some(&400)
-        );
-        // A close with a join, then another close: only the last one is still open.
-        assert_eq!(
-            open_lefts_from(&[
-                boundary(DEVICE, DEVICE_LEFT, 900),
-                boundary(DEVICE, DEVICE_JOINED, 800),
-                boundary(DEVICE, DEVICE_LEFT, 400),
-            ])
-            .get(DEVICE),
-            Some(&900)
-        );
-    }
-
-    #[test]
-    fn a_join_that_replaced_a_live_channel_is_not_an_absence() {
-        // Two joins and no left between: the device was up the whole time.
-        let lines = vec![
-            boundary(DEVICE, DEVICE_JOINED, 2_000),
-            boundary(DEVICE, DEVICE_JOINED, 1_000),
-        ];
-        assert!(outages_from(&lines).is_empty());
-    }
-
-    #[test]
-    fn the_newest_completed_pair_is_the_one_reported() {
-        let lines = vec![
-            boundary(DEVICE, DEVICE_JOINED, 3_000),
-            boundary(DEVICE, DEVICE_LEFT, 2_000),
-            boundary(DEVICE, DEVICE_JOINED, 1_000),
-            boundary(DEVICE, DEVICE_LEFT, 500),
-        ];
-        assert_eq!(
-            outages_from(&lines).get(DEVICE),
-            Some(&Absence {
-                away_ms: 1_000,
-                back_at_ms: 3_000,
-                source: "console",
-            })
-        );
-    }
-
-    #[test]
-    fn a_left_written_after_the_join_it_precedes_still_pairs() {
-        // The close's append and the reopen's race the writer; the timestamps are the ordering, so a
-        // joined line above the left it followed is still one absence.
-        let lines = vec![
-            boundary(DEVICE, DEVICE_JOINED, 1_000),
-            boundary(DEVICE, DEVICE_LEFT, 400),
-        ];
-        assert_eq!(
-            outages_from(&lines).get(DEVICE),
-            Some(&Absence {
-                away_ms: 600,
-                back_at_ms: 1_000,
-                source: "console",
-            })
-        );
-    }
-
-    #[test]
-    fn two_devices_do_not_borrow_each_others_boundaries() {
-        let other = "cd".repeat(32);
-        let lines = vec![
-            boundary(DEVICE, DEVICE_JOINED, 900),
-            boundary(&other, DEVICE_JOINED, 500),
-            boundary(&other, DEVICE_LEFT, 400),
-        ];
-        let absences = outages_from(&lines);
-        assert_eq!(
-            absences.get(&other),
-            Some(&Absence {
-                away_ms: 100,
-                back_at_ms: 500,
-                source: "console",
-            })
-        );
-        assert_eq!(
-            absences.get(DEVICE),
-            None,
-            "this device has no left in the window"
-        );
-    }
-
-    #[test]
-    fn the_window_counts_each_devices_joins_and_leaves() {
-        // The counted lines are the same `device.joined` / `device.left` rows the outages are
-        // derived from: a retry that was accepted is a join even when no left was written, so the
-        // tally is the console's own record of its attempts.
-        let other = "cd".repeat(32);
-        let lines = vec![
-            boundary(DEVICE, DEVICE_LEFT, 900),
-            boundary(&other, DEVICE_JOINED, 800),
-            boundary(DEVICE, DEVICE_JOINED, 700),
-            boundary(DEVICE, DEVICE_JOINED, 600),
-            boundary(DEVICE, DEVICE_LEFT, 500),
-            boundary(DEVICE, DEVICE_JOINED, 400),
-            serde_json::json!({
-                "ts_ms": 300,
-                "kind": "mcp",
-                "device_id": DEVICE,
-                "tool": "runs.exec",
-                "status": 200,
-            }),
-        ];
-
-        let activity = activity_from(&lines);
-        assert_eq!(
-            activity.get(DEVICE),
-            Some(&ChannelActivity { joined: 3, left: 2 })
-        );
-        assert_eq!(
-            activity.get(&other),
-            Some(&ChannelActivity { joined: 1, left: 0 })
-        );
-        assert_eq!(
-            activity.len(),
-            2,
-            "a call is not a channel boundary: {activity:?}"
-        );
-    }
-
-    #[test]
-    fn the_window_reports_the_lines_it_read_and_the_moments_they_span() {
-        // The window's count is its own length, never the `FLEET_WINDOW` cap: a short file was
-        // being called 2,000 lines beside a 1,000-line trace (task 76). The span is the distance
-        // between the newest and oldest moments of the same lines, so the tally can be read as a
-        // rate.
-        let lines = vec![
-            boundary(DEVICE, DEVICE_JOINED, 10_000),
-            serde_json::json!({
-                "ts_ms": 6_000,
-                "kind": "mcp",
-                "device_id": DEVICE,
-                "status": 200,
-            }),
-            boundary(DEVICE, DEVICE_LEFT, 2_000),
-        ];
-        assert_eq!(
-            WindowFacts::of(&lines),
-            WindowFacts {
-                lines: 3,
-                span_ms: Some(8_000),
-            },
-            "the count is the window's length and the span its oldest-to-newest distance"
-        );
-    }
-
-    #[test]
-    fn a_window_whose_ends_carry_no_moment_has_no_span() {
-        // A line without `ts_ms` (written before the field, or synthetic) cannot date the window.
-        // The count stands; the span is absent rather than invented.
-        let lines = vec![
-            boundary(DEVICE, DEVICE_JOINED, 10_000),
-            serde_json::json!({
-                "kind": "mcp",
-                "device_id": DEVICE,
-                "status": 200,
-            }),
-        ];
-        assert_eq!(
-            WindowFacts::of(&lines),
-            WindowFacts {
-                lines: 2,
-                span_ms: None,
-            },
-            "one undated end is not a duration"
-        );
-    }
-
-    #[tokio::test]
-    async fn only_the_newest_window_of_lines_is_consulted() {
-        let dir = TempDir::new("window");
-        let mut lines = vec![
-            boundary(DEVICE, DEVICE_LEFT, 100),
-            boundary(DEVICE, DEVICE_JOINED, 200),
-        ];
-        // Push the pair behind the window: a newer line for another device is still a line.
-        for index in 0..FLEET_WINDOW {
-            lines.push(serde_json::json!({
-                "ts_ms": 1_000 + index as u64,
-                "kind": "mcp",
-                "device_id": "cd".repeat(32),
-                "status": 200,
-                "tool": "files.read",
-            }));
-        }
-        write_audit(&dir.0, &lines);
-        let audit = Audit::new(&dir.0, u64::MAX);
-        assert!(
-            audit
-                .fleet_window()
-                .await
-                .boundaries
-                .last_outages
-                .is_empty(),
-            "a pair older than the newest {FLEET_WINDOW} lines is not read"
-        );
-        assert!(
-            audit.fleet_window().await.boundaries.last_lefts.is_empty(),
-            "a close older than the newest {FLEET_WINDOW} lines is not read either"
-        );
-        let capped = audit.fleet_window().await;
-        assert_eq!(
-            capped.read.lines, FLEET_WINDOW,
-            "a file longer than the cap reports the lines the read returned"
-        );
-        assert_eq!(
-            capped.read.span_ms,
-            Some(1_999),
-            "the read's 2,000 newest lines run from 1,000 to 2,999 ms"
-        );
-
-        // Leave the pair exactly inside the window: 2 boundary lines and 1,998 fillers are 2,000.
-        write_audit(&dir.0, &lines[..FLEET_WINDOW]);
-        assert_eq!(
-            audit
-                .fleet_window()
-                .await
-                .boundaries
-                .last_outages
-                .get(DEVICE),
-            Some(&Absence {
-                away_ms: 100,
-                back_at_ms: 200,
-                source: "console",
-            })
-        );
-    }
-
     /// One proxied call, with the two proofs of a client and the failure left to the test.
     fn call(
         device: &str,
@@ -1175,18 +656,6 @@ mod tests {
             day.lines_read, 2_007,
             "the scan reads the whole day once, not the fleet's window"
         );
-
-        // The window read still holds only the newest three of the same day; the day read above
-        // is the one `/fleet` now serves, and the two numbers are allowed to differ.
-        let window = audit.newest(FLEET_WINDOW).await;
-        let window_calls = window
-            .iter()
-            .filter(|line| {
-                line.get("device_id").and_then(Value::as_str) == Some(DEVICE)
-                    && is_client_call(line)
-            })
-            .count();
-        assert_eq!(window_calls, 3, "the window holds only the newest three");
     }
 
     #[tokio::test]

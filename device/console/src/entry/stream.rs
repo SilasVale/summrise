@@ -3,8 +3,8 @@
 //! `stream_request` opens one stream through `stream_dispatch`, writes the one `entry_route`
 //! row, and turns the inner body into bounded `entry.stream.v1` frames; the `/ops/frames`
 //! branch that reads the frame hub is [`super::frames::frames_stream`]; `stream_up_receive` is
-//! the upstream arm that judges one frame and forwards at most once. The http dispatch and the
-//! bootstrap operations stay in [`super`].
+//! the upstream arm that judges one frame and forwards at most once. The body/header helpers and
+//! the `entry_route` audit row live in [`super::audit`].
 
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use tower::ServiceExt as _;
 
 use crate::http::AppState;
 
-use super::http_dispatch::{audit_http_dispatch, base64_encode, http_header_forwarded};
+use super::audit::{audit_http_dispatch, base64_encode, http_header_forwarded};
 use super::{verify_assertion, EntryStreamSink, FeedKey};
 
 /// What opening one stream settled: the inner response to carry, or the one pre-open refusal.

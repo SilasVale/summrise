@@ -181,7 +181,7 @@ pub(super) fn failure_for(error: RequestError, link: LinkState, now_ms: u64) -> 
 
 impl TransportFailure {
     pub(super) fn status(&self) -> StatusCode {
-        self.error.status
+        self.error.status()
     }
 
     pub(super) fn into_response(self) -> Response {
@@ -217,6 +217,17 @@ mod tests {
         }
     }
 
+    /// The `Retry-After` a failure carries, read off the rendered response (the shared
+    /// `summrise_control::ApiError` keeps its retry delay private, as the wire keeps it in a header).
+    fn retry_after(failure: TransportFailure) -> Option<String> {
+        failure
+            .into_response()
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    }
+
     #[test]
     fn transport_failures_map_to_the_status_contract() {
         let now = 1_000_000_000_000;
@@ -228,26 +239,28 @@ mod tests {
             now,
         );
         assert_eq!(offline.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(offline.error.code, "device not connected");
-        assert_eq!(offline.error.retry_after_ms, None);
+        assert_eq!(offline.error.code(), "device not connected");
+        assert_eq!(retry_after(offline), None);
 
         let reconnecting = failure_for(RequestError::Offline, LinkState::Reconnecting, now);
         assert_eq!(reconnecting.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(reconnecting.error.code, "device reconnecting");
-        assert_eq!(reconnecting.error.retry_after_ms, Some(1_000));
+        assert_eq!(reconnecting.error.code(), "device reconnecting");
+        assert_eq!(retry_after(reconnecting).as_deref(), Some("1"));
 
         let disconnected = failure_for(RequestError::Disconnected, LinkState::Reconnecting, now);
         assert_eq!(disconnected.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(disconnected.error.retry_after_ms, None);
+        assert_eq!(disconnected.error.code(), "device disconnected");
+        assert_eq!(retry_after(disconnected), None);
 
         let busy = failure_for(RequestError::Busy, LinkState::Reconnecting, now);
         assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(busy.error.code, "device busy");
-        assert_eq!(busy.error.retry_after_ms, Some(250));
+        assert_eq!(busy.error.code(), "device busy");
+        assert_eq!(retry_after(busy).as_deref(), Some("1"));
 
         let send_timeout = failure_for(RequestError::SendTimeout, LinkState::Reconnecting, now);
         assert_eq!(send_timeout.status(), StatusCode::GATEWAY_TIMEOUT);
-        assert_eq!(send_timeout.error.retry_after_ms, None);
+        assert_eq!(send_timeout.error.code(), "device timeout");
+        assert_eq!(retry_after(send_timeout), None);
     }
 
     #[test]

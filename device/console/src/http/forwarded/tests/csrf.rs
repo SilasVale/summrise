@@ -139,52 +139,29 @@ enum CsrfCred {
     Bearer,
 }
 
-/// The 33 write endpoints of the pack's D-COUNT enumeration (16 A + 8 B +
-/// 6 C + 3 D), as (method, path, credential shape).
+/// Every remaining cookie- or credential-bearing write endpoint of the console after C3b
+/// removed the control-plane routes (enrollment, registration, grants, tokens, fleet, workspace,
+/// members, peer, mesh, mint). Only the session sign-in, MCP doors and `/ops/*` writes remain;
+/// GET-only rows (`/audit*`, `/journal*`, `/denials`, `/installer*`, the terminal stream) are not
+/// in the CSRF set.
 fn csrf_endpoints() -> Vec<(&'static str, String, CsrfCred)> {
     let id = "ab".repeat(32);
-    let mid = "cd".repeat(32);
     let cookie = CsrfCred::Cookie;
-    let mut table: Vec<(&'static str, String, CsrfCred)> = vec![
-        // A: cookie-ambient with a JSON body (16)
-        ("POST", format!("/fleet/{id}/name"), cookie),
-        ("POST", format!("/fleet/{id}/connections"), cookie),
-        ("POST", "/grants".to_owned(), cookie),
-        ("POST", "/tokens".to_owned(), cookie),
-        ("POST", "/workspace/policy".to_owned(), cookie),
-        ("POST", "/workspace/grants".to_owned(), cookie),
-        ("POST", "/workspace/grants/revoke".to_owned(), cookie),
-        ("POST", "/workspace/services".to_owned(), cookie),
-        ("POST", "/workspace/services/revoke".to_owned(), cookie),
-        ("POST", "/workspace/shares".to_owned(), cookie),
-        ("POST", "/workspace/shares/revoke".to_owned(), cookie),
-        ("POST", "/workspace/mesh".to_owned(), cookie),
-        ("POST", "/members/join-codes".to_owned(), cookie),
-        ("POST", format!("/members/{mid}/role"), cookie),
+    let table: Vec<(&'static str, String, CsrfCred)> = vec![
+        // A: cookie-ambient with a JSON body
         ("POST", "/mcp".to_owned(), cookie),
-        ("POST", assertion::MINT_PATH.to_owned(), cookie),
-        // B: cookie-ambient without a body (8)
+        // CB: cookie-ambient without a body
         ("POST", "/logout".to_owned(), cookie),
-        ("POST", "/enroll".to_owned(), cookie),
-        ("POST", format!("/tokens/{id}/rotate"), cookie),
-        ("POST", format!("/members/{mid}/remove"), cookie),
-        ("DELETE", format!("/fleet/{id}"), cookie),
-        ("DELETE", format!("/fleet/{id}/connections/conn1"), cookie),
-        ("DELETE", format!("/tokens/{id}"), cookie),
-        ("DELETE", "/workspace/mesh".to_owned(), cookie),
-        // C: credential-shaped (6)
+        // C: credential-shaped (no ambient credential to ride on the cookie path)
         ("POST", "/auth".to_owned(), cookie),
         ("POST", "/join".to_owned(), cookie),
-        ("POST", "/devices".to_owned(), CsrfCred::None),
-        ("POST", "/peer/resolve".to_owned(), cookie),
         ("POST", "/mcp/all".to_owned(), CsrfCred::Bearer),
         ("POST", format!("/mcp/{id}"), CsrfCred::Bearer),
-        // D: ops (3)
+        // D: ops
         ("POST", "/ops/takeover".to_owned(), cookie),
         ("POST", "/ops/heartbeat".to_owned(), cookie),
         ("POST", "/ops/capability".to_owned(), cookie),
     ];
-    table.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
     table
 }
 
@@ -220,7 +197,7 @@ async fn csrf_status_error(response: Response) -> (StatusCode, Value) {
 }
 
 /// G-A1: a foreign Origin on an ambient-credential write is refused by the
-/// gate on every one of the 33 endpoints (the no-cookie and Bearer rows
+/// gate on every remaining write endpoint (the no-cookie and Bearer rows
 /// reach their handlers instead, proving the refusal is the gate's).
 #[tokio::test]
 async fn csrf_gate_refuses_foreign_origin_on_every_write_endpoint() {
@@ -230,7 +207,7 @@ async fn csrf_gate_refuses_foreign_origin_on_every_write_endpoint() {
     )
     .await;
     let endpoints = csrf_endpoints();
-    assert_eq!(endpoints.len(), 33, "D-COUNT: the route enumeration is 33");
+    assert_eq!(endpoints.len(), 9, "the remaining write enumeration is 9");
     for (method, path, cred) in &endpoints {
         let request = csrf_request(method, path, *cred, &cookie, Some(CSRF_EVIL_ORIGIN), "{}");
         let response = console
@@ -328,7 +305,10 @@ async fn csrf_gate_refuses_missing_origin_on_cookie_writes() {
         );
         assert!(!cors, "the gate never writes a CORS grant");
     }
-    assert_eq!(checked, 30, "every cookie-cred row of the 33 was exercised");
+    assert_eq!(
+        checked, 7,
+        "every cookie-cred row of the remaining enumeration was exercised"
+    );
 }
 
 /// The four side-effect proofs: a refused write executes no handler.
@@ -366,74 +346,48 @@ async fn csrf_refused_writes_execute_no_handler() {
         "a refused cross-origin logout must not clear the session"
     );
 
-    // Seed one token directly; refused rotate and delete leave it listed.
+    // A refused cross-origin join spends no join code and adds no principal.
     let workspace_id = console.inner.workspace_id();
-    let (meta, _secret) = lock(&console.inner.tokens)
-        .create_for(
-            crate::tokens::Draft {
-                name: "csrf-probe".to_owned(),
-                scope: crate::tokens::TokenScope::Device("ab".repeat(32)),
-                tools: vec!["files.read".to_owned()],
-                advertised_tools: std::collections::BTreeSet::new(),
-                allow_destructive: false,
-                expires_in_s: None,
-                grant_epoch: None,
-                role: None,
-            },
-            |_| true,
-            1_000,
-            &workspace_id,
-        )
-        .expect("the seed token mints");
-    for (method, path) in [
-        ("POST", format!("/tokens/{}/rotate", meta.id)),
-        ("DELETE", format!("/tokens/{}", meta.id)),
-    ] {
-        let request = csrf_request(
-            method,
-            &path,
-            CsrfCred::Cookie,
-            &cookie,
-            Some(CSRF_EVIL_ORIGIN),
-            "",
-        );
-        let response = router.clone().oneshot(request).await.expect("answers");
-        assert_eq!(
-            response.status(),
-            StatusCode::FORBIDDEN,
-            "G-A side-effect {method} {path}"
-        );
-        let listed = lock(&console.inner.tokens).list_for(&workspace_id);
-        assert!(
-            listed.iter().any(|token| token.id == meta.id),
-            "the refused {method} {path} left the seed token in place"
-        );
-    }
-
-    // POST /enroll refused -> no new outstanding code.
-    let before = lock(&console.inner.codes).status(1_000).outstanding_codes;
+    let (code, _expires) = lock(&console.inner.joins)
+        .issue(1_000, &workspace_id, Role::Member)
+        .expect("the seed join code mints");
+    let before = console.inner.workspace().principal_count();
     let request = csrf_request(
         "POST",
-        "/enroll",
+        "/join",
         CsrfCred::Cookie,
         &cookie,
         Some(CSRF_EVIL_ORIGIN),
-        "",
+        &json!({ "code": code }).to_string(),
     );
     let response = router.clone().oneshot(request).await.expect("answers");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let after = lock(&console.inner.codes).status(1_000).outstanding_codes;
     assert_eq!(
-        after, before,
-        "a refused cross-origin enroll issues no code (state-count observable)"
+        console.inner.workspace().principal_count(),
+        before,
+        "a refused cross-origin join adds no principal"
+    );
+    let request = csrf_request(
+        "POST",
+        "/join",
+        CsrfCred::None,
+        &cookie,
+        None,
+        &json!({ "code": code }).to_string(),
+    );
+    let response = router.clone().oneshot(request).await.expect("answers");
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "the refused join spent no code"
     );
 }
 
-/// §5 observable change + the flag note: the gate precedes 405/404, so an
-/// unregistered method with a bad origin is the gate's 403, and the
-/// flag-off assertion route refuses by the gate before its absence shows.
+/// §5 observable change: the gate precedes 405/404, so an unregistered method with a bad origin
+/// is the gate's 403, and a control path that C3b removed still refuses by the gate before its
+/// absence shows.
 #[tokio::test]
-async fn csrf_gate_precedes_405_and_flag_off_404() {
+async fn csrf_gate_precedes_405_and_removed_routes() {
     let (console, cookie) = csrf_console(
         Some(vec![CSRF_GOOD_ORIGIN.to_owned()]),
         SecureCookieMode::Auto,
@@ -441,7 +395,7 @@ async fn csrf_gate_precedes_405_and_flag_off_404() {
     .await;
     let request = csrf_request(
         "PUT",
-        "/tokens",
+        "/logout",
         CsrfCred::Cookie,
         &cookie,
         Some(CSRF_EVIL_ORIGIN),
@@ -456,56 +410,42 @@ async fn csrf_gate_precedes_405_and_flag_off_404() {
     );
     assert_eq!(body["error"], json!("csrf_origin_refused"));
 
-    // Flag off is the real-console default; csrf_console turned it on, so
-    // build the off case from a fresh console with only the session added.
-    let mut off = super::super::ops_http_tests::real_console();
-    {
-        let inner = Arc::get_mut(&mut off.inner).expect("the test owns the console");
-        inner.allowed_origins = Some(vec![CSRF_GOOD_ORIGIN.to_owned()]);
-    }
-    let (_session, token) = new_session(
-        &off.inner,
-        "token",
-        &off.inner.workspace_id(),
-        Role::Admin,
-        PrincipalId::OWNER,
-    )
-    .await;
-    let off_cookie = format!("summrise_session={}", hex::encode(&token));
+    // A control path C3b removed (`/principal/assertion`) is not a route any more: a foreign
+    // origin still meets the gate first, and a matching origin reaches the page fallback.
+    let removed = "/principal/assertion";
     let request = csrf_request(
         "POST",
-        assertion::MINT_PATH,
+        removed,
         CsrfCred::Cookie,
-        &off_cookie,
+        &cookie,
         Some(CSRF_EVIL_ORIGIN),
         "{}",
     );
-    let response = off.router().oneshot(request).await.expect("answers");
+    let response = console.router().oneshot(request).await.expect("answers");
     let (status, body) = csrf_status_error(response).await;
     assert_eq!(
         status,
         StatusCode::FORBIDDEN,
-        "flag off + foreign origin: the gate refuses before the missing route: {body}"
+        "foreign origin on a removed path is the gate's refusal: {body}"
     );
     assert_eq!(body["error"], json!("csrf_origin_refused"));
     let request = csrf_request(
         "POST",
-        assertion::MINT_PATH,
+        removed,
         CsrfCred::Cookie,
-        &off_cookie,
+        &cookie,
         Some(CSRF_GOOD_ORIGIN),
         "{}",
     );
-    let response = off.router().oneshot(request).await.expect("answers");
+    let response = console.router().oneshot(request).await.expect("answers");
     let (status, body) = csrf_status_error(response).await;
-    // Measured, not assumed: with the flag off the path is unregistered, and
-    // the merged page fallback answers its destination redirect (303 to
-    // /#principal/assertion), not a JSON 404. The gate's part is only that
-    // the request reached the router at all.
+    // Measured, not assumed: with the route gone, the merged page fallback answers its destination
+    // redirect (303 to /#principal/assertion), not a JSON 404. The gate's part is only that the
+    // request reached the router at all.
     assert_eq!(
         status,
         StatusCode::SEE_OTHER,
-        "flag off + good origin reaches the router (page fallback redirect): {body}"
+        "removed path + good origin reaches the router (page fallback redirect): {body}"
     );
     assert_ne!(body["error"], json!("csrf_origin_refused"));
 }
@@ -529,13 +469,14 @@ async fn csrf_bearer_clients_pass_the_gate() {
     )
     .await;
     let bearer = format!("Bearer {}", hex::encode(&token));
-    let token_body = json!({ "name": "bearer-probe", "tools": ["files.read"] }).to_string();
+    let token_body = json!({ "device_id": "ab".repeat(32), "request": {} }).to_string();
 
-    // G-B2: session-token Bearer, no cookie, no Origin.
+    // G-B2: session-token Bearer, no cookie, no Origin. `/mcp` is the remaining session-Bearer
+    // write route (the token CRUD routes moved to the control role in C3b).
     let make_token_request = |bearer: &str, body: &str| {
         Request::builder()
             .method("POST")
-            .uri("/tokens")
+            .uri("/mcp")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, bearer.to_owned())
             .body(Body::from(body.to_owned()))
@@ -610,7 +551,7 @@ async fn csrf_safe_methods_keep_todays_answers() {
     // G-S2
     let request = Request::builder()
         .method("GET")
-        .uri("/fleet")
+        .uri("/audit")
         .header(header::COOKIE, &cookie)
         .header(header::ORIGIN, CSRF_EVIL_ORIGIN)
         .body(Body::empty())
@@ -633,7 +574,7 @@ async fn csrf_safe_methods_keep_todays_answers() {
     // OPTIONS is not state-changing: the router's own 405 stands.
     let request = csrf_request(
         "OPTIONS",
-        "/tokens",
+        "/logout",
         CsrfCred::Cookie,
         &cookie,
         Some(CSRF_EVIL_ORIGIN),

@@ -6,9 +6,6 @@
 
 use std::sync::Arc;
 
-/// How far a device's clock may be from the console's when it registers: five minutes.
-pub(super) const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
-
 /// The header a trusted reverse proxy uses to name the operator it let in.
 ///
 /// Not a credential on its own: the console believes it only when the connection arrives from the

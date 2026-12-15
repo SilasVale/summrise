@@ -272,3 +272,35 @@ pub(super) async fn not_found(uri: axum::http::Uri) -> Response {
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{StatusCode, Uri};
+
+    use super::not_found;
+
+    /// **A TYPED PATH LANDS ON THE PAGE IT NAMES; AN API PATH STAYS A 404** (the hundred-and-forty-fourth list). Measured
+    /// live 2026-11-12: `GET /activity` answered 404 with an empty body, because this console routes in the hash.
+    #[tokio::test]
+    async fn a_typed_path_lands_on_its_page_and_an_api_path_stays_a_404() {
+        let typed = not_found(Uri::from_static("/activity")).await;
+        assert_eq!(typed.status(), StatusCode::SEE_OTHER);
+        assert_eq!(typed.headers().get("location").unwrap(), "/#activity");
+
+        // A nested destination keeps its whole path; nothing is guessed away.
+        let nested = not_found(Uri::from_static("/device/abc")).await;
+        assert_eq!(nested.headers().get("location").unwrap(), "/#device/abc");
+
+        // The API, the transport and files keep the honest answer.
+        for path in [
+            "/api/nope",
+            "/mcp",
+            "/fleet/x/y",
+            "/files/a.png",
+            "/activity/shot/d/1",
+        ] {
+            let answer = not_found(Uri::from_static(path)).await;
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+}
