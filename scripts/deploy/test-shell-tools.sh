@@ -658,11 +658,222 @@ SH
   unset FAKE_NGINX_LOG FAKE_RELOAD_LOG FAKE_NGINX_CONFIG FAKE_NGINX_T_RC FAKE_RELOAD_ALWAYS_FAIL FAKE_RELOAD_FAIL_ON_HUB || true
 }
 
+# Shared fixture pieces for the exposure audit / acceptance tests (also used by test-python-tools.py).
+DEVICE_ID="$(printf 'a%.0s' {1..64})"
+BROKER_PIN="$(printf 'd%.0s' {1..64})"
+HUB_TOKEN_VALUE="hub-token-SECRET-value"
+
+make_console_fixture() { # <dir>: source store, migrate reports, hub data, units/ss/journal/token
+  local d="$1"
+  mkdir -p "$d"
+  python3 - "$ROOT" "$d" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+root, d = sys.argv[1], Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("tpt", str(Path(root) / "scripts/deploy/test-python-tools.py"))
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.write_console_store(d / "source")
+PY
+  python3 "$DEPLOY/migrate-control-state.py" inventory --source "$d/source" --report "$d/inventory.json" --now-ms 1700000000000 >/dev/null
+  python3 "$DEPLOY/migrate-control-state.py" import --source "$d/source" --hub-data "$d/hub" --report "$d/migration.json" --now-ms 1700000000000 >/dev/null 2>&1
+  mkdir -p "$d/hub/secrets" "$d/hub/mesh" "$d/systemd" "$d/mirror"
+  chmod 700 "$d/hub/secrets" "$d/hub/mesh"
+  printf 'epoch-seed-material\n' >"$d/hub/secrets/epoch-1.seed"; chmod 600 "$d/hub/secrets/epoch-1.seed"
+  printf '{"epoch":1}\n' >"$d/hub/secrets/epoch-1.cert.json"; chmod 600 "$d/hub/secrets/epoch-1.cert.json"
+  printf '%s\n' "$HUB_TOKEN_VALUE" >"$d/hub/secrets/operator.token"; chmod 600 "$d/hub/secrets/operator.token"
+  printf 'broker-key-material\n' >"$d/hub/mesh/broker.key"; chmod 600 "$d/hub/mesh/broker.key"
+  printf '{"role":"hub","entry":{"bind":"127.0.0.1:7736","allowed_hosts":["console.saisi.online"],"trusted_proxy":"127.0.0.1"},"control":{"store_dir":"control","subkey_key_file":"secrets/epoch-1.seed","subkey_certificate_file":"secrets/epoch-1.cert.json","min_epoch":1}}\n' >"$d/hub/role.json"
+  chmod 600 "$d/hub/role.json"
+  cp "$ROOT/packaging/linux/summrise-hub.service" "$ROOT/packaging/linux/summrise-broker.service" "$ROOT/packaging/linux/summrise-relay.service" "$d/systemd/"
+  printf 'summrise-hub active enabled\nsummrise-broker active enabled\nsummrise-relay active enabled\n' >"$d/units"
+  cat >"$d/ss" <<'SS'
+State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+LISTEN 0 4096 127.0.0.1:7736 0.0.0.0:* users:(("summrise-device",pid=101,fd=3))
+LISTEN 0 4096 127.0.0.1:7737 0.0.0.0:* users:(("summrise-device",pid=102,fd=3))
+LISTEN 0 4096 100.85.163.159:8443 0.0.0.0:* users:(("summrise-broker",pid=201,fd=3))
+LISTEN 0 4096 100.85.163.159:8444 0.0.0.0:* users:(("summrise-relay",pid=202,fd=3))
+LISTEN 0 4096 100.85.163.159:443 0.0.0.0:* users:(("nginx",pid=301,fd=6))
+SS
+  printf 'summrise-hub[123]: started\nsummrise-hub[123]: listening on 127.0.0.1:7736 and 127.0.0.1:7737\nevent loop running\n' >"$d/journal"
+  printf '%s\n' "$HUB_TOKEN_VALUE" >"$d/token"; chmod 600 "$d/token"
+}
+
+make_acceptance_env() { # <dir> <fixture-prefix>: hub/local/broker loopback fixtures; sets A_DIR + ports
+  local d="$1" prefix="$2"
+  make_console_fixture "$d"
+  A_DIR="$d"
+  A_HUB_PORT="$(start_fixture "${prefix}-hub" --mode hub --allowed-hosts 'console.saisi.online,127.0.0.1' --mcp-auth-token-file "$d/token")"
+  A_LOCAL_PORT="$(start_fixture "${prefix}-local" --mode local --device-id "$DEVICE_ID")"
+  printf '2.1.0|broker|mesh|ok\n' >"$d/broker.state"
+  A_BROKER_PORT="$(start_fixture "${prefix}-broker" --mode health --state-file "$d/broker.state")"
+}
+
+acceptance_args() { # fills ACC_ARGS for the current A_DIR/A_* ports
+  ACC_ARGS=(--fixture --origin "http://127.0.0.1:$A_HUB_PORT" --loopback-entry "http://127.0.0.1:$A_HUB_PORT"
+    --local-entry "http://127.0.0.1:$A_LOCAL_PORT" --device-id "$DEVICE_ID" --token-file "$A_DIR/token"
+    --control-dir "$A_DIR/hub/control" --hub-data "$A_DIR/hub"
+    --inventory-report "$A_DIR/inventory.json" --migration-report "$A_DIR/migration.json"
+    --role-json "$A_DIR/hub/role.json" --systemd-dir "$A_DIR/systemd" --units-file "$A_DIR/units"
+    --ss-file "$A_DIR/ss" --journal-file "$A_DIR/journal" --mirror-root "$A_DIR/mirror"
+    --expected-owner "$(id -un)" --broker-print-pin-cmd "printf 'pin %s\\n' $BROKER_PIN"
+    --broker-health-url "http://127.0.0.1:$A_BROKER_PORT/health")
+}
+
+test_exposure_audit() {
+  local t="$WORK/exposure"; make_console_fixture "$t"
+  local hport
+  hport="$(start_fixture exp-hub --mode hub --allowed-hosts 'console.saisi.online,127.0.0.1' --mcp-auth-token-file "$t/token")"
+  printf 'USER PID COMMAND\nroot 1 /sbin/init\nzss 500 /opt/summrise-hub/summrise-device --role hub --data /var/lib/summrise-hub\n' >"$t/ps"
+  printf 'summrise-hub.service loaded active running Summrise hub\nsummrise-broker.service loaded active running broker\n' >"$t/units"
+  local base=(--fixture --ss-file "$t/ss" --ps-file "$t/ps" --units-file "$t/units"
+    --nginx-config "$ROOT/deploy/nginx/console-saisi.conf.template"
+    --nginx-snippet "$ROOT/deploy/nginx/summrise-static-artifacts.conf.template"
+    --origin "http://127.0.0.1:$hport" --loopback-entry "http://127.0.0.1:$hport" --device-id "$DEVICE_ID")
+
+  need_ok "exposure audit positive fixture" "$DEPLOY/exposure-audit.sh" "${base[@]}" --evidence-dir "$t/ev"
+  contains "$WORK/out" 'exposure-audit: FIXTURE_OK'
+  [[ "$(grep -c '^PASS ' "$WORK/out")" == "12" ]] || fail "expected 12 PASS rows in exposure fixture run"
+  [[ "$(grep -c '^SKIP ' "$WORK/out")" == "2" ]] || fail "expected 2 SKIP rows (direct probe, cert) in exposure fixture run"
+  contains "$t/ev"/exposure-*.json '"mode": "fixture"'
+  contains "$t/ev"/exposure-*.json '"A6-listener-entry"'
+  ok "exposure-audit passes the rendered host fixture and marks the evidence mode=fixture"
+
+  if command -v openssl >/dev/null 2>&1; then
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$t/cert.key" -out "$t/cert-90.pem" -days 90 -subj '/CN=console.saisi.online' >/dev/null 2>&1
+    need_ok "exposure audit with valid cert" "$DEPLOY/exposure-audit.sh" "${base[@]}" --cert-file "$t/cert-90.pem"
+    contains "$WORK/out" 'PASS A9-cert:'
+    [[ "$(grep -c '^SKIP ' "$WORK/out")" == "1" ]] || fail "expected only the direct-probe SKIP with a cert supplied"
+    ok "exposure-audit checks certificate expiry (> 30 days passes)"
+
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$t/cert-short.key" -out "$t/cert-short.pem" -days 1 -subj '/CN=console.saisi.online' >/dev/null 2>&1
+    expect_rc 1 "exposure audit with short cert" "$DEPLOY/exposure-audit.sh" "${base[@]}" --cert-file "$t/cert-short.pem"
+    contains "$WORK/out" 'FAIL A9-cert:'
+    ok "exposure-audit fails a certificate with < 30 days remaining"
+  fi
+
+  # negative host fixture: wildcard listener, loopback mesh bind, console process, old upstream,
+  # snippet missing the union/immutable, host gate ignored, forged header accepted, unauth mcp 200
+  local bad="$WORK/exposure-bad"; mkdir -p "$bad"
+  sed -e 's/127.0.0.1:7736/0.0.0.0:7736/' -e 's/100.85.163.159:8443/127.0.0.1:8443/' "$t/ss" >"$bad/ss"
+  printf 'USER PID COMMAND\nroot 1 /sbin/init\nzss 900 /opt/summrise-console/summrise-console.exe --bind 0.0.0.0\n' >"$bad/ps"
+  printf 'summrise-hub.service loaded active running Summrise hub\nsummrise-console-staging.service loaded failed failed old console\n' >"$bad/units"
+  sed 's#proxy_pass http://127.0.0.1:7736;#proxy_pass http://100.74.250.98:7736;#' "$ROOT/deploy/nginx/console-saisi.conf.template" >"$bad/vhost.conf"
+  grep -v 'immutable' "$ROOT/deploy/nginx/summrise-static-artifacts.conf.template" >"$bad/snippet.conf"
+  grep -v 'return 404' "$bad/snippet.conf" >"$bad/snippet2.conf" && mv "$bad/snippet2.conf" "$bad/snippet.conf"
+  local bport
+  bport="$(start_fixture exp-bad --mode hub --allowed-hosts 'console.saisi.online,127.0.0.1' --ignore-host --forged-header-ok --mcp-unauth-status 200)"
+  local badargs=(--fixture --ss-file "$bad/ss" --ps-file "$bad/ps" --units-file "$bad/units"
+    --nginx-config "$bad/vhost.conf" --nginx-snippet "$bad/snippet.conf"
+    --origin "http://127.0.0.1:$bport" --loopback-entry "http://127.0.0.1:$bport" --device-id "$DEVICE_ID")
+  if command -v openssl >/dev/null 2>&1 && [[ -f "$t/cert-short.pem" ]]; then badargs+=(--cert-file "$t/cert-short.pem"); fi
+  expect_rc 1 "exposure audit negative fixture" "$DEPLOY/exposure-audit.sh" "${badargs[@]}"
+  contains "$WORK/out" 'FAIL A6-listener-entry:'
+  contains "$WORK/out" 'FAIL A6-listener-broker:'
+  contains "$WORK/out" 'FAIL A6-no-console:'
+  contains "$WORK/out" 'FAIL A6-nginx-upstream:'
+  contains "$WORK/out" 'FAIL B2-nginx-snippet:'
+  contains "$WORK/out" 'FAIL A7-host-gate:'
+  contains "$WORK/out" 'FAIL A7-forged-header:'
+  contains "$WORK/out" 'FAIL A8-unauth-mcp:'
+  contains "$WORK/err" 'EXPOSURE_FAIL'
+  ok "exposure-audit fails closed on wildcard binds, console residue, old upstream, snippet drift, host-gate/forged-header/unauth-MCP regressions"
+
+  # fixture files are refused in deployment mode, and --fixture requires its inputs
+  expect_rc 2 "exposure deployment refuses fixture files" "$DEPLOY/exposure-audit.sh" --ss-file "$t/ss" --device-id "$DEVICE_ID"
+  expect_rc 2 "exposure fixture requires inputs" "$DEPLOY/exposure-audit.sh" --fixture --device-id "$DEVICE_ID"
+  ok "exposure-audit refuses fixture-only inputs outside --fixture and requires them inside it"
+}
+
+test_hub_acceptance() {
+  local t="$WORK/acceptance"
+  make_acceptance_env "$t" acc
+  acceptance_args
+  local ev="$t/ev-positive"
+  need_ok "hub acceptance positive fixture" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --evidence-dir "$ev"
+  contains "$WORK/out" 'hub-acceptance: FIXTURE_OK'
+  [[ "$(grep -c '^PASS ' "$WORK/out")" == "37" ]] || fail "expected 37 PASS rows in acceptance fixture run (got $(grep -c '^PASS ' "$WORK/out"))"
+  if grep -q '^FAIL ' "$WORK/out"; then fail "acceptance positive run had FAIL rows"; fi
+  contains "$ev"/acceptance-*.json '"mode": "fixture"'
+  contains "$ev"/acceptance-*.json '"B1-inventory-equals-import"'
+  [[ -f "$ev/token-proof.json" && -f "$ev/local-page.html" && -f "$ev/origin-page.html" && -f "$ev/routes.txt" ]] || fail "acceptance evidence files missing"
+  ls "$ev"/control-files-*.txt >/dev/null 2>&1 || fail "acceptance control-files evidence missing"
+  if grep -Rq -- "$HUB_TOKEN_VALUE" "$ev" "$WORK/out" "$WORK/err"; then fail "acceptance output/evidence leaked the token value"; fi
+  contains "$ev/routes.txt" '/fleet 401'
+  ok "hub-acceptance passes all 37 fixture rows across A1-A4/A10-A11/B1-B3/B6/B8/C1-C2/C5 without leaking tokens"
+
+  # missing fixture input -> usage error, never a silent skip
+  local nojournal=() skip=0 a
+  for a in "${ACC_ARGS[@]}"; do if [[ "$skip" -eq 1 ]]; then skip=0; continue; fi; if [[ "$a" == "--journal-file" ]]; then skip=1; continue; fi; nojournal+=("$a"); done
+  expect_rc 2 "acceptance fixture missing journal" "$DEPLOY/hub-acceptance.sh" --fixture "${nojournal[@]}"
+  ok "hub-acceptance requires its fixture inputs (no silent skips)"
+
+  # tampered control store: B2 hash mismatch
+  cp -p "$t/hub/control/tokens.json" "$t/tokens.bak"
+  printf ' ' >>"$t/hub/control/tokens.json"
+  expect_rc 1 "acceptance control tamper" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B2-control-hashes:'
+  cp -p "$t/tokens.bak" "$t/hub/control/tokens.json"
+  ok "hub-acceptance detects a control-store file that diverges from the import report"
+
+  # unexpected root seed + sessions store
+  printf 'ROOT-SEED-SHOULD-NEVER-BE-HERE\n' >"$t/hub/grant.key"
+  expect_rc 1 "acceptance root seed" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B6-no-root-seed:'
+  if grep -q 'ROOT-SEED-SHOULD-NEVER-BE-HERE' "$WORK/out" "$WORK/err"; then fail "root seed content leaked into acceptance output"; fi
+  rm -f "$t/hub/grant.key"
+  printf '[]\n' >"$t/hub/sessions.json"
+  expect_rc 1 "acceptance sessions store" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}"
+  contains "$WORK/out" 'FAIL B8-no-sessions:'
+  rm -f "$t/hub/sessions.json"
+  ok "hub-acceptance fails a root seed or console sessions store under hub data without printing contents"
+
+  # wrong owner, wrong token, wrong expected pin, journal red flags
+  expect_rc 1 "acceptance wrong owner" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --expected-owner nobody
+  contains "$WORK/out" 'FAIL B2-control-perms:'
+  printf 'wrong-token\n' >"$t/wrong.token"
+  expect_rc 1 "acceptance wrong token" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --token-file "$t/wrong.token"
+  contains "$WORK/out" 'FAIL B3-token-call:'
+  expect_rc 1 "acceptance wrong pin" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --expected-pin "$(printf 'e%.0s' {1..64})"
+  contains "$WORK/out" 'FAIL C1-workspace-mesh:'
+  printf 'opening grant.seed root-journal-marker\npanicked at boot root-journal-marker\n' >"$t/bad-journal"
+  expect_rc 1 "acceptance bad journal" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --journal-file "$t/bad-journal"
+  contains "$WORK/out" 'FAIL A11-journal:'
+  contains "$WORK/out" 'root-seed-patterns=1'
+  contains "$WORK/out" 'panic/fatal=1'
+  if grep -q 'root-journal-marker' "$WORK/out" "$WORK/err"; then fail "raw journal line leaked into acceptance output"; fi
+  ok "hub-acceptance fails wrong owner/token/pin and journal root-seed/panic patterns (redacted counts only)"
+
+  # wrong scope on the hub fixture, wrong local device id, /next 200 page, ignored local Host
+  local badscope
+  badscope="$(start_fixture acc-badscope --mode hub --allowed-hosts 'console.saisi.online,127.0.0.1' --mcp-auth-token-file "$t/token" --scope local)"
+  expect_rc 1 "acceptance wrong hub scope" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" \
+    --origin "http://127.0.0.1:$badscope" --loopback-entry "http://127.0.0.1:$badscope"
+  contains "$WORK/out" 'FAIL A2-health-loopback:'
+  contains "$WORK/out" 'FAIL A10-origin-session:'
+  local baddev
+  baddev="$(start_fixture acc-baddev --mode local --device-id "$(printf 'b%.0s' {1..64})")"
+  expect_rc 1 "acceptance wrong local device" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --local-entry "http://127.0.0.1:$baddev"
+  contains "$WORK/out" 'FAIL A3-local-session:'
+  local badnext
+  badnext="$(start_fixture acc-badnext --mode hub --allowed-hosts 'console.saisi.online,127.0.0.1' --mcp-auth-token-file "$t/token" --next-status 200)"
+  expect_rc 1 "acceptance /next 200" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" \
+    --origin "http://127.0.0.1:$badnext" --loopback-entry "http://127.0.0.1:$badnext"
+  contains "$WORK/out" 'FAIL A10-next:'
+  local badlocal
+  badlocal="$(start_fixture acc-badlocal --mode local --device-id "$DEVICE_ID" --ignore-host)"
+  expect_rc 1 "acceptance ignored local host" "$DEPLOY/hub-acceptance.sh" "${ACC_ARGS[@]}" --local-entry "http://127.0.0.1:$badlocal"
+  contains "$WORK/out" 'FAIL A3-local-host-gate:'
+  ok "hub-acceptance fails wrong hub scope, wrong local device id, a 200 /next and a local entry that ignores the Host gate"
+}
+
 test_units
 test_templates
 test_install_hub
 test_deploy_hub
 test_mesh_infra
 test_nginx_switch
+test_exposure_audit
+test_hub_acceptance
 
 printf 'SHELL_TOOLS_OK\n'
