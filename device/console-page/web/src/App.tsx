@@ -2097,13 +2097,28 @@ export function App() {
             liveState={live.state}
             liveRunning={live.running}
             onFailedMachine={(deviceId) => {
-              // The row's count and the page's filter are the same two facts: this machine, the failures.
-              setActivityFilter((current) => ({ ...current, device: deviceId, status: "failed" }));
+              // The row's count and the page's filter are the same two facts: this machine, the
+              // day's client failures. The count is `/audit/day`'s client bucket for that machine,
+              // so the filter is the failed client calls of the day - not every failed row of the
+              // window, every caller, with an old tool filter still narrowing it.
+              setActivityFilter({ device: deviceId, token: "", tool: "", status: "failed" });
+              setActivityClientsOnly(true);
+              setActivityRange(null);
+              setActivityView("stream");
               enterActivity();
             }}
             onFailedToday={() => {
-              // **THE DAY'S FAILURES, ONE CLICK (the two-hundredth list).** Activity's own filters, set the way the number was counted.
-              setActivityFilter((current) => ({ ...current, status: "failed" }));
+              // **THE DAY'S FAILURES, ONE CLICK (the two-hundredth list).** Activity's own filters,
+              // set the way the number was counted: the hub's number is the FLEET's `/audit/day`
+              // client bucket, so the page opens on every machine (no device/token/tool left from
+              // an earlier look), on the client callers only, on the day's failure filter. The day
+              // window itself is the one `/audit/day` answered and the filters cut at (half-open
+              // `[day_start_ms, now)`), so the door shows exactly the rows it counted.
+              setActivityFilter({ device: "", token: "", tool: "", status: "failed" });
+              setActivityClientsOnly(true);
+              setActivityRange(null);
+              setActivityScope("all");
+              setActivityView("stream");
               enterActivity();
             }}
             onNow={(call) => {
@@ -2408,6 +2423,7 @@ export function App() {
                   onRange={setActivityRange}
                   rangeFacts={rangeInHand ? rangeAnswer.facts : null}
                   rangeError={activityRange !== null && rangeError}
+                  dayStartMs={shownDayStartMs}
                   scope={activityScopeNow}
                   onScope={setActivityScope}
                 />

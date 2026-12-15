@@ -2,11 +2,16 @@
 import { describe, expect, it } from "vitest";
 import {
   dateTimeInputValue,
+  dayCut,
+  dayIndex,
+  dayLabel,
   parseDateTimeInput,
   presetRange,
   rangeSentence,
   rangeText,
-  RANGE_PRESETS
+  RANGE_PRESETS,
+  startOfLocalDay,
+  todayWindow
 } from "./auditTime";
 
 /** A local instant, so the assertions do not depend on the machine's timezone. */
@@ -62,6 +67,28 @@ describe("the Activity page's time presets", () => {
     expect(presetRange("today", midnight)).toEqual({ from: midnight, to: midnight });
     // A tick after midnight it is still the same local midnight, not yesterday's or the range's.
     expect(presetRange("today", midnight + 1)).toEqual({ from: midnight, to: midnight + 1 });
+  });
+
+  it("cuts the preset, the labels and the day window at one midnight", () => {
+    // The browser and the console host are in different zones: the cut the day answer names is
+    // 03:00 here, not this browser's midnight. Every surface must use the named one.
+    const now = local(2026, 11, 5, 14, 32);
+    const consoleCut = local(2026, 11, 5, 3);
+    expect(consoleCut).not.toBe(startOfLocalDay(now));
+    // The Time control's Today preset...
+    expect(presetRange("today", now, consoleCut)).toEqual({ from: consoleCut, to: now });
+    expect(presetRange("yesterday", now, consoleCut)).toEqual({
+      from: consoleCut - 86_400_000,
+      to: consoleCut
+    });
+    // ...the day labels (the table and the timeline share this naming)...
+    expect(dayCut(consoleCut, now)).toBe(consoleCut);
+    expect(dayIndex(consoleCut, consoleCut)).toBe(0);
+    expect(dayIndex(consoleCut - 1, consoleCut)).toBe(-1);
+    expect(dayLabel(consoleCut, now, consoleCut)).toBe("Today");
+    expect(dayLabel(consoleCut - 1, now, consoleCut)).toBe("Yesterday");
+    // ...and the half-open window the failure filters keep are the same interval.
+    expect(todayWindow(consoleCut, now)).toEqual({ from: consoleCut, to: now });
   });
 });
 

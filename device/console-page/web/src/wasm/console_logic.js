@@ -17,25 +17,42 @@ export function activity_audit_failed(status, ok_false, detail) {
 /**
  * A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
  *
- * `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
- * is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+ * `lines_json` is `JSON.stringify` of the audit lines and `[start_ms, end_ms)` is the day window
+ * (`/audit/day`'s midnight to the read's moment). Text that is not an array counts as no lines:
+ * the page has nothing to count, never a guessed bucket.
  * @param {string} lines_json
  * @param {number} start_ms
+ * @param {number} end_ms
  * @returns {string}
  */
-export function activity_counts_json(lines_json, start_ms) {
+export function activity_counts_json(lines_json, start_ms, end_ms) {
     let deferred2_0;
     let deferred2_1;
     try {
         const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.activity_counts_json(ptr0, len0, start_ms);
+        const ret = wasm.activity_counts_json(ptr0, len0, start_ms, end_ms);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
+}
+
+/**
+ * Whether a moment is inside the half-open day window `[from_ms, to_ms)`.
+ *
+ * The failure filters and the day's count both narrow to "today"; this is that one narrowing, so
+ * the door's number and the rows it opens on cannot disagree at the boundary.
+ * @param {number} ts_ms
+ * @param {number} from_ms
+ * @param {number} to_ms
+ * @returns {boolean}
+ */
+export function activity_in_day_window(ts_ms, from_ms, to_ms) {
+    const ret = wasm.activity_in_day_window(ts_ms, from_ms, to_ms);
+    return ret !== 0;
 }
 
 /**

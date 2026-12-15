@@ -7,12 +7,16 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, HttpError, type AuditLine, type AuditSource, type Device, type TokenMeta } from "./api";
 import { auditFailed, filterAudit, type AuditFilter } from "./auditFilter";
 import {
+  dayCut,
+  dayIndex,
+  dayLabel,
   dateTimeInputValue,
   parseDateTimeInput,
   presetRange,
   rangeSentence,
   rangeText,
   RANGE_PRESETS,
+  todayWindow,
   type AuditPreset,
   type AuditRange,
   type RangeFacts
@@ -126,25 +130,6 @@ function runIdFromDetail(detail: string | null | undefined): string | null {
   return match ? match[1] : null;
 }
 
-/// The local day a line belongs to; the table groups by this, newest day first.
-function dayKey(ms: number): string {
-  const at = new Date(ms);
-  return `${at.getFullYear()}-${at.getMonth()}-${at.getDate()}`;
-}
-
-function dayLabel(ms: number): string {
-  const at = new Date(ms);
-  const now = new Date();
-  const sameDay = (left: Date, right: Date) =>
-    left.getFullYear() === right.getFullYear() &&
-    left.getMonth() === right.getMonth() &&
-    left.getDate() === right.getDate();
-  if (sameDay(at, now)) return "Today";
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  if (sameDay(at, yesterday)) return "Yesterday";
-  return at.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
-
 type Day = { key: string; label: string; lines: AuditLine[] };
 
 /**
@@ -157,13 +142,14 @@ type Day = { key: string; label: string; lines: AuditLine[] };
  */
 const TABLE_DAY_VISIBLE = 60;
 
-function byDay(lines: AuditLine[]): Day[] {
+/** The rows grouped by day, newest day first, on the one cut the page counts at. */
+function byDay(lines: AuditLine[], now: number, cutMs: number): Day[] {
   const days: Day[] = [];
   for (const line of lines) {
-    const key = dayKey(line.ts_ms);
+    const key = String(dayIndex(line.ts_ms, cutMs));
     const current = days[days.length - 1];
     if (current && current.key === key) current.lines.push(line);
-    else days.push({ key, label: dayLabel(line.ts_ms), lines: [line] });
+    else days.push({ key, label: dayLabel(line.ts_ms, now, cutMs), lines: [line] });
   }
   return days;
 }
@@ -193,6 +179,7 @@ export function AuditTable({
   onRange,
   rangeFacts = null,
   rangeError = false,
+  dayStartMs = null,
   scope: sharedScope,
   onScope,
   capped = false,
@@ -283,6 +270,11 @@ export function AuditTable({
   rangeFacts?: RangeFacts | null;
   /** The range's read failed; the table says so instead of drawing another window's rows. */
   rangeError?: boolean;
+  /**
+   * The console host's midnight, from `/audit/day`: the cut the day labels and the Today preset
+   * use. Absent (an older console, or a failed read) keeps the browser's own day.
+   */
+  dayStartMs?: number | null;
   scope?: AuditScope;
   onScope?: (scope: AuditScope) => void;
 }) {
@@ -343,7 +335,14 @@ export function AuditTable({
         : filter,
     [scope, selectedDeviceId, filter]
   );
-  const shown = useMemo(() => filterAudit(lines, applied), [lines, applied]);
+  const nowMs = Date.now();
+  const cutMs = dayCut(dayStartMs, nowMs);
+  // The Status filter is the day's outcome filter unless a range - the explicit date scope -
+  // is drawn; then the range's own answer is the date bound and the day is not applied twice.
+  const shown = useMemo(
+    () => filterAudit(lines, applied, range === null ? todayWindow(dayStartMs, nowMs) : null),
+    [lines, applied, range, dayStartMs, nowMs]
+  );
   const keys = useMemo(() => lineKeys(lines), [lines]);
   const selected = loading || loadingFailed || (range !== null && rangeError)
     ? null
@@ -356,7 +355,7 @@ export function AuditTable({
   // is a different read with its own sentence, so it draws the file's facts without this window's.
   const windowSpan = useMemo(() => auditWindowSpan(lines), [lines]);
   const tokenNames = useMemo(() => new Map(tokens.map((entry) => [entry.id, entry.name])), [tokens]);
-  const days = useMemo(() => byDay(shown), [shown]);
+  const days = useMemo(() => byDay(shown, nowMs, cutMs), [shown, nowMs, cutMs]);
 
   // Only the tokens that appear in the window the page holds: the control stays short, and an option
   // always matches at least one line. Sorted by the label the operator reads rather than by id, so a
@@ -479,7 +478,7 @@ export function AuditTable({
       return;
     }
     const preset = value as AuditPreset;
-    applyRange(presetRange(preset), preset);
+    applyRange(presetRange(preset, Date.now(), dayStartMs), preset);
   };
 
   /** Put the one Export menu away: it is a layer, not a section of the form. */

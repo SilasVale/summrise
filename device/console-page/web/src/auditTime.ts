@@ -18,12 +18,18 @@ import {
   matchClauseDecision,
   type LocalFieldsData
 } from "./logic";
+import { isoDate } from "./format";
 
 /** A half-open local interval, `[from, to)`, in Unix milliseconds. */
 export type AuditRange = { from: number; to: number };
 
 /** The presets the Time control offers. The words are the control's labels. */
 export type AuditPreset = "hour" | "today" | "yesterday" | "week";
+
+/** One day in milliseconds: the stride the day labels index by. */
+const DAY_MS = 86_400_000;
+
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 export const RANGE_PRESETS: readonly { value: AuditPreset; label: string }[] = [
   { value: "hour", label: "Last hour" },
@@ -46,10 +52,66 @@ export type RangeFacts = {
 };
 
 /** Midnight at or before `now`, in the browser's own timezone. */
-function startOfLocalDay(now: number): number {
+export function startOfLocalDay(now: number): number {
   const date = new Date(now);
   date.setHours(0, 0, 0, 0);
   return date.getTime();
+}
+
+/**
+ * **THE MIDNIGHT EVERY DATE ON THE PAGE CUTS AT.** `/audit/day` answers the console host's own
+ * midnight, and that answer is the one definition of "Today" (the failure-filter lane's lead
+ * ruling): the hub's count, Activity's day labels, the failure filters and the Table's Today
+ * preset all cut there. When no answer named one - an older console, or a failed read - the
+ * browser's own midnight is the honest fallback, the same one the timeline's labels already took.
+ */
+export function dayCut(dayStartMs: number | null | undefined, now = Date.now()): number {
+  return dayStartMs ?? startOfLocalDay(now);
+}
+
+/**
+ * The day a moment belongs to, indexed from the cut: 0 is the cut's day, -1 the one before.
+ *
+ * Indexing from the cut rather than from the browser's calendar is what makes the label and the
+ * count name one interval on any browser; a fixed day stride keeps it an integer division across a
+ * DST hour (the cut moves with the zone, the stride does not).
+ */
+export function dayIndex(ms: number, cutMs: number): number {
+  return Math.floor((ms - cutMs) / DAY_MS);
+}
+
+/**
+ * The day's name - `Today`, `Yesterday`, or the day's date - decided on one cut.
+ *
+ * The Table and the Timeline draw the same lines under the same day; this is the one naming so
+ * the two cannot put a row on different days.
+ */
+export function dayLabel(ms: number, now: number, cutMs: number): string {
+  const index = dayIndex(ms, cutMs);
+  const today = dayIndex(now, cutMs);
+  if (index === today) return "Today";
+  // Yesterday is one interval back on the same cut - NOT "24 h before now", which crosses two
+  // days when the read is taken just after the cut.
+  if (index === today - 1) return "Yesterday";
+  // One date shape: `Sunday, 2026-12-06`. `12/6` and a year that appears only when it differs
+  // made two older days look unlike each other and the month/day order a guess.
+  return `${DAY_NAMES[new Date(ms).getDay()]}, ${isoDate(ms)}`;
+}
+
+/**
+ * **THE HALF-OPEN WINDOW "TODAY" MEANS ON EVERY SURFACE**: `[cut, now)`.
+ *
+ * The lower end is the console host's midnight (or the browser's, when no answer named one) and
+ * the upper end is the moment the page asks. `/audit/day` counts exactly this interval - its
+ * backwards scan stops at the cut and a line at or after the read's moment is not counted - so the
+ * hub's number and the rows its filters keep are the same set at the edges too. A line exactly at
+ * `to` belongs to no window, which is what half-open means.
+ */
+export function todayWindow(
+  dayStartMs: number | null | undefined,
+  now = Date.now()
+): AuditRange {
+  return { from: dayCut(dayStartMs, now), to: now };
 }
 
 /**
@@ -62,11 +124,21 @@ function startOfLocalDay(now: number): number {
  * `[from, to)` already means. The local day starts are this shell's (`Date`'s local calendar);
  * which window a preset draws from them is the wasm module's decision.
  */
-export function presetRange(preset: AuditPreset, now = Date.now()): AuditRange {
-  const today = startOfLocalDay(now);
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const range = auditPresetRangeDecision(preset, now, today, yesterday.getTime());
+export function presetRange(
+  preset: AuditPreset,
+  now = Date.now(),
+  dayStartMs: number | null = null
+): AuditRange {
+  const today = dayCut(dayStartMs, now);
+  // The console's cut is not the browser's calendar, so the previous day is one stride back; the
+  // browser's own day keeps the calendar's answer (a DST day is not 24 h).
+  let yesterday = today - DAY_MS;
+  if (dayStartMs === null) {
+    const previous = new Date(today);
+    previous.setDate(previous.getDate() - 1);
+    yesterday = previous.getTime();
+  }
+  const range = auditPresetRangeDecision(preset, now, today, yesterday);
   if (range === null) throw new RangeError(`unknown preset: ${preset}`);
   return range;
 }

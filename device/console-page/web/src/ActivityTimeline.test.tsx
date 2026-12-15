@@ -1603,7 +1603,11 @@ describe("ActivityTimeline's day door", () => {
       line({ ts_ms: Date.UTC(2026, 10, 5, 9, 2, 0), device_id: alpha, sentence: "A call that worked", tool: "files.read" }),
       line({ ts_ms: Date.UTC(2026, 10, 5, 9, 1, 0), device_id: alpha, sentence: "A call that failed", tool: "runs.exec", status: 500 })
     ];
-    render(<ActivityTimeline lines={lines} devices={devices} />);
+    // The chip is the day's failure filter: name the day these rows belong to, or the browser's
+    // own "today" (the runner's) would rightly drop them.
+    render(
+      <ActivityTimeline lines={lines} devices={devices} dayStartMs={Date.UTC(2026, 10, 5, 0, 0, 0)} />
+    );
     const control = screen.getByRole("button", { name: "Failures only" });
     expect(control).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(control);
@@ -1635,6 +1639,39 @@ describe("ActivityTimeline's day door", () => {
     fireEvent.click(screen.getByText("Ran a command"));
     fireEvent.click(screen.getByRole("button", { name: "All rows" }));
     expect(onFilterTool).toHaveBeenCalledWith("runs.exec");
+  });
+});
+
+/**
+ * **THE FAILURE FILTER'S DATE SCOPE.** The control's own test proves it turns `aria-pressed` on;
+ * this proves WHAT it keeps. The hub's door promises "today's failed calls" and the number beside
+ * it is `/audit/day`'s local day, so the rows it opens on must be the day's failures - not every
+ * failed row the fetched window happens to hold.
+ */
+describe("ActivityTimeline's Failures only and the day it promises", () => {
+  const midnight = Date.UTC(2026, 10, 5, 0, 0, 0);
+  const noon = midnight + 12 * 60 * 60_000;
+  // Newest first, as the window arrives: one failed and one succeeded row on each side of the cut.
+  const crossDay = [
+    line({ ts_ms: noon - 60_000, device_id: alpha, sentence: "TODAY FAILED", tool: "runs.exec", status: 500 }),
+    line({ ts_ms: noon - 120_000, device_id: alpha, sentence: "TODAY SUCCEEDED", tool: "files.read", status: 200, ok: true }),
+    line({ ts_ms: midnight - 60 * 60_000, device_id: alpha, sentence: "YESTERDAY FAILED", tool: "runs.exec", status: 500 }),
+    line({ ts_ms: midnight - 2 * 60 * 60_000, device_id: alpha, sentence: "YESTERDAY SUCCEEDED", tool: "files.read", status: 200, ok: true })
+  ];
+  // The chip is the day's failure filter, not the status predicate alone. Expected: only the
+  // rows `/audit/day` counted.
+  it("keeps exactly the day's failed rows, not every failed row in the window", () => {
+    render(
+      <ActivityTimeline lines={crossDay} devices={devices} nowMs={noon} dayStartMs={midnight} />
+    );
+    // Before the filter both days are drawn: the day is a label, not a scope.
+    expect(screen.getByText("TODAY FAILED")).toBeInTheDocument();
+    expect(screen.getByText("YESTERDAY FAILED")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Failures only" }));
+    expect(screen.getByText("TODAY FAILED")).toBeInTheDocument();
+    expect(screen.queryByText("TODAY SUCCEEDED")).toBeNull();
+    // The day count this control is opened from never counted yesterday; the filter must not either.
+    expect(screen.queryByText("YESTERDAY FAILED")).toBeNull();
   });
 });
 

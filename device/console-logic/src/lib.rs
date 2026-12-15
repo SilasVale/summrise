@@ -874,6 +874,17 @@ fn audit_failed(status: f64, ok: Option<bool>, detail: Option<&str>) -> bool {
         || detail.is_some_and(|detail| detail.starts_with("jsonrpc error"))
 }
 
+/// Whether a moment is inside the half-open window `[from_ms, to_ms)`.
+///
+/// THE ONE DAY RULE (the failure-filter lane). The day `/audit/day` counts and the "today" scope
+/// every filter applies must be the same interval, or a door's number and the rows behind it
+/// disagree at the edges: a line exactly at the upper end used to count in the day and not in the
+/// range. The lower end is inclusive, the upper exclusive, and a moment that is not a number
+/// (a line with no `ts_ms`) is in no window.
+fn in_day_window(ts_ms: f64, from_ms: f64, to_ms: f64) -> bool {
+    ts_ms >= from_ms && ts_ms < to_ms
+}
+
 /// A string field of a JSON line: `None` where the field is absent, null or not a string.
 fn line_field<'a>(line: &'a Value, key: &str) -> Option<&'a str> {
     line.get(key).and_then(Value::as_str)
@@ -886,10 +897,12 @@ fn token_present(line: &Value) -> bool {
 
 /// The day's window in the four buckets, each with its failures.
 ///
-/// `start_ms` is the shell's local midnight: a JS `Date` calendar conversion, which is why it is
-/// given rather than computed here. A boundary is skipped before anything is counted, and the
-/// bucket chain is the page's precedence: a poll is not a call, and a call is not unattributed.
-fn activity_counts(lines: &[Value], start_ms: f64) -> Value {
+/// `start_ms` and `end_ms` are the half-open day window `[start_ms, end_ms)`: the shell supplies
+/// the console host's midnight (`/audit/day`'s `day_start_ms`) and the moment the read is taken,
+/// because a JS `Date` calendar conversion is the platform's, not this crate's. A boundary is
+/// skipped before anything is counted, and the bucket chain is the page's precedence: a poll is
+/// not a call, and a call is not unattributed.
+fn activity_counts(lines: &[Value], start_ms: f64, end_ms: f64) -> Value {
     let mut client = 0u64;
     let mut client_failed = 0u64;
     let mut console = 0u64;
@@ -899,12 +912,12 @@ fn activity_counts(lines: &[Value], start_ms: f64) -> Value {
     let mut unattributed = 0u64;
     let mut unattributed_failed = 0u64;
     for line in lines {
-        // JS comparisons are false for NaN/undefined: a missing moment is not "before start".
+        // JS comparisons are false for NaN/undefined: a missing moment is in no window.
         let ts_ms = line
             .get("ts_ms")
             .and_then(Value::as_f64)
             .unwrap_or(f64::NAN);
-        if ts_ms < start_ms {
+        if !in_day_window(ts_ms, start_ms, end_ms) {
             continue;
         }
         let tool = line_field(line, "tool");
@@ -1027,16 +1040,26 @@ pub fn activity_audit_failed(status: f64, ok_false: bool, detail: Option<String>
     )
 }
 
+/// Whether a moment is inside the half-open day window `[from_ms, to_ms)`.
+///
+/// The failure filters and the day's count both narrow to "today"; this is that one narrowing, so
+/// the door's number and the rows it opens on cannot disagree at the boundary.
+#[wasm_bindgen]
+pub fn activity_in_day_window(ts_ms: f64, from_ms: f64, to_ms: f64) -> bool {
+    in_day_window(ts_ms, from_ms, to_ms)
+}
+
 /// A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
 ///
-/// `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
-/// is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+/// `lines_json` is `JSON.stringify` of the audit lines and `[start_ms, end_ms)` is the day window
+/// (`/audit/day`'s midnight to the read's moment). Text that is not an array counts as no lines:
+/// the page has nothing to count, never a guessed bucket.
 #[wasm_bindgen]
-pub fn activity_counts_json(lines_json: &str, start_ms: f64) -> String {
+pub fn activity_counts_json(lines_json: &str, start_ms: f64, end_ms: f64) -> String {
     let parsed: Value = serde_json::from_str(lines_json).unwrap_or(Value::Null);
     match parsed.as_array() {
-        Some(lines) => activity_counts(lines, start_ms).to_string(),
-        None => activity_counts(&[], start_ms).to_string(),
+        Some(lines) => activity_counts(lines, start_ms, end_ms).to_string(),
+        None => activity_counts(&[], start_ms, end_ms).to_string(),
     }
 }
 
@@ -8850,8 +8873,9 @@ mod tests {
     #[test]
     fn activity_counts_splits_a_day_into_the_four_buckets() {
         let start = 1_000.0;
+        let end = 1_008.0;
         let lines = vec![
-            // Yesterday's row: the header counts today, not the window's whole span.
+            // Yesterday's row (before the cut): the header counts today, not the window's span.
             json!({ "ts_ms": 999.0, "kind": "mcp", "status": 200, "caller": "client", "tool": "a" }),
             json!({ "ts_ms": 1_000.0, "kind": "mcp", "status": 200, "caller": "client", "tool": "b" }),
             json!({ "ts_ms": 1_001.0, "kind": "mcp", "status": 500, "caller": "client", "tool": "c" }),
@@ -8861,9 +8885,15 @@ mod tests {
             json!({ "ts_ms": 1_005.0, "kind": "mcp", "status": 200, "tool": "f" }),
             json!({ "ts_ms": 1_006.0, "kind": "device", "status": 200, "caller": "console", "tool": "device.left" }),
             json!({ "ts_ms": 1_007.0, "kind": "mcp", "status": 200, "detail": "jsonrpc error -1", "tool": "g" }),
+            // The window is half-open: the moment it ends is not in it (a clock-skewed future
+            // row must not be counted as today), and neither is anything after it.
+            json!({ "ts_ms": 1_008.0, "kind": "mcp", "status": 500, "caller": "client", "tool": "h" }),
+            json!({ "ts_ms": 1_009.0, "kind": "mcp", "status": 500, "caller": "client", "tool": "i" }),
+            // A row with no moment is in no window.
+            json!({ "kind": "mcp", "status": 500, "caller": "client", "tool": "j" }),
         ];
         assert_eq!(
-            activity_counts(&lines, start),
+            activity_counts(&lines, start, end),
             json!({
                 "client": 3,
                 "clientFailed": 1,
@@ -8875,6 +8905,17 @@ mod tests {
                 "unattributedFailed": 1,
             })
         );
+    }
+
+    #[test]
+    fn activity_in_day_window_is_half_open() {
+        // The lower end belongs to the day, the upper end does not: `[from, to)`.
+        assert!(in_day_window(1_000.0, 1_000.0, 2_000.0));
+        assert!(in_day_window(1_999.0, 1_000.0, 2_000.0));
+        assert!(!in_day_window(2_000.0, 1_000.0, 2_000.0));
+        assert!(!in_day_window(999.0, 1_000.0, 2_000.0));
+        // A line with no moment (NaN) is in no window, which is the JS comparison's answer too.
+        assert!(!in_day_window(f64::NAN, 1_000.0, 2_000.0));
     }
 
     #[test]
@@ -8890,12 +8931,13 @@ mod tests {
             "unattributedFailed": 0,
         })
         .to_string();
-        assert_eq!(activity_counts_json("not json", 0.0), empty);
-        assert_eq!(activity_counts_json("null", 0.0), empty);
+        assert_eq!(activity_counts_json("not json", 0.0, 1.0), empty);
+        assert_eq!(activity_counts_json("null", 0.0, 1.0), empty);
         // A null token_id is no token; a string one is.
         let counted: Value = serde_json::from_str(&activity_counts_json(
             r#"[{"ts_ms":1,"kind":"mcp","status":200,"token_id":null},{"ts_ms":1,"kind":"mcp","status":200,"token_id":"t"}]"#,
             0.0,
+            2.0,
         ))
         .unwrap();
         assert_eq!(counted["unattributed"], json!(1));

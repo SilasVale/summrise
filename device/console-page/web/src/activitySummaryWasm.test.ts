@@ -99,7 +99,10 @@ function oracleActivityCounts(lines: readonly AuditLine[], now = Date.now()) {
     unattributedFailed: 0
   };
   for (const line of lines) {
-    if (line.ts_ms < start) continue;
+    // The day is the half-open `[start, now)`: the read's own moment is not in it, and a line
+    // with no moment (NaN) is in no window - the same comparison Rust's `activity_in_day_window`
+    // makes. (The pre-migration oracle kept NaN; that was the edge the failure-filter lane fixed.)
+    if (!(line.ts_ms >= start && line.ts_ms < now)) continue;
     if (oracleIsChannelBoundary(line)) continue;
     const failed = oracleAuditFailed(line);
     if (oracleIsPoll(line)) {
@@ -153,7 +156,7 @@ const cases: Array<[string, AuditLine]> = [
   ["an ok true", line({ ok: true })],
   ["a jsonrpc error under 200", line({ detail: "jsonrpc error -32002" })],
   ["another detail is not a failure", line({ detail: "a tool refused" })],
-  ["an unreadable moment falls into today", line({ ts_ms: Number.NaN })],
+  ["an unreadable moment is in no day window (its bucket is still classified)", line({ ts_ms: Number.NaN })],
   ["an unreadable status is no failure", line({ status: Number.NaN })],
   ["exactly midnight is today", line({ ts_ms: MIDNIGHT })],
   ["one ms before midnight is yesterday", line({ ts_ms: MIDNIGHT - 1 })]

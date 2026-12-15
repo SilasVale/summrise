@@ -115,6 +115,14 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "66a2f6bf93eec9f57e8343ae2896499fefd474d2cd6a3160cef698b2b5303477",
     why: "integration/stage3: history-nav merged over the Stage 2 page (address writer and Back restore on the six-tab Device; the retired Overview tab's entries adapted to Terminal)",
   },
+  {
+    sha: "b44c673fbca096594752bd7ab1fa8893862dc1f6c4802b37e76c6e9f545f88dd",
+    why: "the failure filters keep the day their count counted: the hub's day-failure door opens the exact scope it counted, and the table is handed the day's cut - c0c6a025",
+  },
+  {
+    sha: "186169128317a09f945aea89b83a2b128a76050747f7391ab83835f9b508f377",
+    why: "integration/stage3: failures-filter merged over the Stage 2 page (the day-failure doors keep the branch's full filter reset through enterActivity; the day window is half-open [midnight, now)) - fix/failures-filter 1e06451a",
+  },
 ];
 
 describe("flag-off legacy page", () => {

@@ -1,6 +1,6 @@
 import { readMonitors, type MonitorTarget } from "./monitorApi";
 import type { LiveLine, StartedCall } from "./liveActivity";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Device } from "./api";
 import { DeviceCard } from "./DeviceCard";
 import { fleetFacts } from "./fleetFacts";
@@ -476,22 +476,42 @@ function FleetHome(props: HomePageProps) {
    */
   const [todayFailed, setTodayFailed] = useState<number | null>(null);
   const [todayTotal, setTodayTotal] = useState<number | null>(null);
-  useEffect(() => {
-    let current = true;
-    void (async () => {
-      try {
-        const day = await api.auditDay();
-        if (!current) return;
-        setTodayFailed(day.failed);
-        setTodayTotal(day.client_calls);
-      } catch {
-        /* a silence is not a zero */
-      }
-    })();
-    return () => {
-      current = false;
-    };
+  const todayReadAt = useRef(0);
+  const todayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alive = useRef(true);
+  const readToday = useCallback(async () => {
+    todayReadAt.current = Date.now();
+    try {
+      const day = await api.auditDay();
+      if (!alive.current) return;
+      setTodayFailed(day.failed);
+      setTodayTotal(day.client_calls);
+    } catch {
+      /* a silence is not a zero */
+    }
   }, []);
+  useEffect(() => {
+    alive.current = true;
+    void readToday();
+    return () => {
+      alive.current = false;
+      if (todayTimer.current !== null) clearTimeout(todayTimer.current);
+    };
+  }, [readToday]);
+  /**
+   * **THE DAY MOVES WHILE THE PAGE IS OPEN.** The count was read once on mount, so it kept the
+   * morning's number past the next call and past the next midnight. A live line is a new fact for
+   * the day, so the count re-reads on it - coalesced to at most one read per five seconds, the pace
+   * Activity's own poll already uses, so a busy fleet cannot turn the hub into a request storm.
+   */
+  useEffect(() => {
+    if (props.liveLines === undefined || todayTimer.current !== null) return;
+    const wait = Math.max(0, 5_000 - (Date.now() - todayReadAt.current));
+    todayTimer.current = setTimeout(() => {
+      todayTimer.current = null;
+      void readToday();
+    }, wait);
+  }, [props.liveLines, readToday]);
   const inFlight = (() => {
     if (props.liveState !== "live") return null;
     const rows = (props.liveRunning ?? []).filter((call) => call.tool !== "");

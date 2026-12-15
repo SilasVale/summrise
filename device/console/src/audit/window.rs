@@ -361,7 +361,16 @@ impl Audit {
         let scan = self.file.newest_since(midnight_ms, limit).await;
         let mut all = DayBuckets::default();
         let mut devices: HashMap<String, DayBuckets> = HashMap::new();
-        for line in &scan.lines {
+        // **THE DAY IS HALF-OPEN, `[midnight, now)`.** The scan stops at midnight, but it has no
+        // upper bound: a line stamped at the read's own moment, or after it by a clock that runs
+        // ahead, used to be counted here and missed by the page's `[from, to)` range - the count
+        // and the rows behind it disagreed at exactly one edge. The upper end is exclusive, so
+        // the day's count and every "today" filter keep the same set of lines.
+        for line in scan
+            .lines
+            .iter()
+            .filter(|line| line_in_window(line, midnight_ms, now_ms))
+        {
             add_to_day(&mut all, line);
             if let Some(device) = line.get("device_id").and_then(Value::as_str) {
                 add_to_day(devices.entry(device.to_owned()).or_default(), line);
@@ -385,6 +394,16 @@ impl Audit {
             lines_read: scan.lines_read,
         }
     }
+}
+
+/// Whether a line's moment is in the half-open window `[from_ms, to_ms)`.
+///
+/// One rule for the day's count and the page's "today": the lower end belongs to the day, the
+/// upper end does not, and a line with no moment is in no window (it cannot be proven inside one).
+fn line_in_window(line: &Value, from_ms: u64, to_ms: u64) -> bool {
+    line.get("ts_ms")
+        .and_then(Value::as_u64)
+        .is_some_and(|ts_ms| ts_ms >= from_ms && ts_ms < to_ms)
 }
 
 /// The console host's local midnight at or before `now_ms`, in Unix milliseconds.
@@ -1236,6 +1255,34 @@ mod tests {
         assert_eq!(
             day.lines_read, 3,
             "the line that proves midnight is read, then the scan stops"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_day_is_half_open_and_stops_at_the_read_moment() {
+        let dir = TempDir::new("day-half-open");
+        let start = day_start(NOW_MS);
+        let lines = vec![
+            // The first moment of the day belongs to it...
+            call(DEVICE, start, Some("client"), None, 200),
+            // ...and the last one before the read does too.
+            call(DEVICE, NOW_MS - 1, Some("client"), None, 200),
+            // The read's own moment does not: `[midnight, now)` is half-open, the same rule the
+            // page's `[from, to)` range applies. A clock that runs ahead is not counted either.
+            call(DEVICE, NOW_MS, Some("client"), None, 500),
+            call(DEVICE, NOW_MS + 60_000, Some("client"), None, 500),
+        ];
+        write_audit(&dir.0, &lines);
+        let audit = Audit::new(&dir.0, u64::MAX);
+
+        let day = audit.day(NOW_MS).await;
+        assert_eq!(
+            day.devices.get(DEVICE),
+            Some(&DayBuckets {
+                client_calls: 2,
+                ..DayBuckets::default()
+            }),
+            "a line at or after the read's moment is not part of the day the range draws"
         );
     }
 

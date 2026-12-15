@@ -1,5 +1,6 @@
 import type { AuditLine } from "./api";
-import { auditFailedDecision } from "./logic";
+import type { AuditRange } from "./auditTime";
+import { auditFailedDecision, inDayWindowDecision } from "./logic";
 
 /**
  * What the audit table is narrowing by. `device` is an exact id and `""` means every device; `token`
@@ -30,6 +31,17 @@ export function auditFailed(line: AuditLine): boolean {
 }
 
 /**
+ * Whether the line's moment is inside the half-open window `[from, to)`.
+ *
+ * The window's bounds are the page's one day (`todayWindow` in `auditTime.ts`), and the comparison
+ * is Rust's (`activity_in_day_window`), the same one `/audit/day`'s count applies - so a filter and
+ * the number it was opened from cannot disagree about a line at the edge.
+ */
+export function inDay(line: Pick<AuditLine, "ts_ms">, window: AuditRange): boolean {
+  return inDayWindowDecision(line.ts_ms, window.from, window.to);
+}
+
+/**
  * The lines the filter keeps, in the order they arrived.
  *
  * The tool field matches the tool name or the detail. The detail is searched for every line, not only
@@ -37,7 +49,11 @@ export function auditFailed(line: AuditLine): boolean {
  * "the calls the device refused". The token field is an exact record id: a line a grant authenticated
  * has none, so it belongs to no token's filter and only "All tokens" shows it.
  */
-export function filterAudit(lines: AuditLine[], filter: AuditFilter): AuditLine[] {
+export function filterAudit(
+  lines: AuditLine[],
+  filter: AuditFilter,
+  day: AuditRange | null = null
+): AuditLine[] {
   const tool = filter.tool.trim().toLowerCase();
   if (filter.device === "" && filter.token === "" && tool === "" && filter.status === "all") {
     return lines;
@@ -50,8 +66,12 @@ export function filterAudit(lines: AuditLine[], filter: AuditFilter): AuditLine[
       const inDetail = (line.detail ?? "").toLowerCase().includes(tool);
       if (!inTool && !inDetail) return false;
     }
-    if (filter.status === "ok" && auditFailed(line)) return false;
-    if (filter.status === "failed" && !auditFailed(line)) return false;
+    // The Status filter is the day's outcome filter: it names what happened on the day the
+    // header counts. A chosen range is the explicit date scope, so `day` is null then and the
+    // range's own answer bounds the rows.
+    const dayKeeps = day === null || inDay(line, day);
+    if (filter.status === "ok" && (!dayKeeps || auditFailed(line))) return false;
+    if (filter.status === "failed" && (!dayKeeps || !auditFailed(line))) return false;
     return true;
   });
 }

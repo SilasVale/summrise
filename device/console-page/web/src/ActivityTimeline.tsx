@@ -7,11 +7,12 @@ import {
   type WindowCounts
 } from "./activityMerge";
 import { isChannelBoundary, isClientCall } from "./activitySummary";
-import { auditFailed } from "./auditFilter";
+import { auditFailed, inDay } from "./auditFilter";
+import { dayCut, dayIndex, dayLabel, todayWindow } from "./auditTime";
 import { useLiveTools } from "./useLiveTools";
 import { spanText } from "./age";
 import { Clock, clock } from "./Clock";
-import { ageAt, clockTime, isoDate, shortId } from "./format";
+import { ageAt, clockTime, shortId } from "./format";
 import { auditWindowSpan } from "./auditSource";
 import { AuditSourceLine } from "./AuditSourceLine";
 import { ConsoleCaller } from "./CallerMark";
@@ -60,8 +61,6 @@ import { useMediaQuery } from "./useMediaQuery";
  * the tool never offered.
  */
 
-const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
 /**
  * How many calls a stretch must hold before its summary is drawn above its rows.
  *
@@ -84,43 +83,25 @@ export const DAY_VISIBLE = 60;
 type Day = { key: string; label: string; lines: AuditLine[] };
 
 /**
- * **THE DAY'S CUT, AND IT IS THE ONE THE COUNT USED (the forty-fourth list).**
+ * Days newest first, each day's rows newest first (the list arrives that way).
  *
- * This grouped rows at the BROWSER's local midnight while `/audit/day` counted from the CONSOLE
- * HOST's. Measured: from a browser set to `America/New_York` (midnight 05:00Z) the page drew the
- * `Today` label over rows from 07:48Z onward while the day line above it had counted from 00:00Z —
- * one interval name over two intervals. The server now publishes `day_start_ms`, so the labels cut
- * where the count cut, on any browser. `null` (an answer that carries no cut) keeps the browser's own
- * day, which is the honest fallback for an older console.
+ * **THE DAY'S CUT IS THE ONE THE COUNT USED (the forty-fourth list).** This grouped rows at the
+ * BROWSER's local midnight while `/audit/day` counted from the CONSOLE HOST's. Measured: from a
+ * browser set to `America/New_York` (midnight 05:00Z) the page drew the `Today` label over rows
+ * from 07:48Z onward while the day line above it had counted from 00:00Z - one interval name over
+ * two intervals. The server now publishes `day_start_ms`, so the labels cut where the count cut, on
+ * any browser. `null` (an answer that carries no cut) keeps the browser's own day, which is the
+ * honest fallback for an older console. The naming itself lives in `auditTime.ts`, shared with the
+ * Table, so the two views cannot place one row on two days.
  */
-function dayKey(ts: number, cutMs: number | null = null): string {
-  if (cutMs !== null) {
-    // A day is `[cut + k·24h, cut + (k+1)·24h)`. Indexing from the cut is an integer division, and
-    // it stays correct across a DST hour because the cut moves with the zone rather than the label.
-    return String(Math.floor((ts - cutMs) / 86_400_000));
-  }
-  const date = new Date(ts);
-  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-}
-
-function dayLabel(ts: number, now: number, cutMs: number | null = null): string {
-  if (dayKey(ts, cutMs) === dayKey(now, cutMs)) return "Today";
-  // Yesterday is "the day before the reader's day", which on a fixed cut is one interval back —
-  // NOT "24 h before now", which crosses two days when the read is taken just after the cut.
-  if (Number(dayKey(ts, cutMs)) === Number(dayKey(now, cutMs)) - 1) return "Yesterday";
-  // One date shape: `Sunday, 2026-12-06`. `12/6` and a year that appears only when it differs
-  // made two older days look unlike each other and the month/day order a guess.
-  return `${DAY_NAMES[new Date(ts).getDay()]}, ${isoDate(ts)}`;
-}
-
-/** Days newest first, each day's rows newest first (the list arrives that way). */
 export function groupDays(lines: AuditLine[], now = Date.now(), cutMs: number | null = null): Day[] {
+  const cut = dayCut(cutMs, now);
   const days: Day[] = [];
   for (const line of lines) {
-    const key = dayKey(line.ts_ms, cutMs);
+    const key = String(dayIndex(line.ts_ms, cut));
     const last = days[days.length - 1];
     if (last && last.key === key) last.lines.push(line);
-    else days.push({ key, label: dayLabel(line.ts_ms, now, cutMs), lines: [line] });
+    else days.push({ key, label: dayLabel(line.ts_ms, now, cut), lines: [line] });
   }
   return days;
 }
@@ -1066,10 +1047,19 @@ export function ActivityTimeline(props: {
   }, [rows, props.devices, scope, needle]);
   const filtered = useMemo(() => {
     const byCaller = clientsOnly ? matching.filter(isClientCall) : matching;
-    if (status === "failed") return byCaller.filter(auditFailed);
-    if (status === "ok") return byCaller.filter((line) => !auditFailed(line));
-    return byCaller;
-  }, [matching, clientsOnly, status]);
+    if (status === "all") return byCaller;
+    // **THE FAILURE FILTER KEEPS THE DAY IT SITS UNDER.** The hub's door promises "today's failed
+    // calls" and the day header above this list counts `/audit/day`'s local day, so a row the day
+    // never counted is not "failed today": the chip keeps the half-open window, not every failed
+    // row the fetched window happens to hold. The cut is the console host's (`day_start_ms`,
+    // falling back to the browser's own midnight for an older console) and the caller scope stays
+    // this control's own choice - the door opens it with "Clients only" when the count meant that.
+    const day = todayWindow(props.dayStartMs ?? null, at);
+    if (status === "failed") {
+      return byCaller.filter((line) => auditFailed(line) && inDay(line, day));
+    }
+    return byCaller.filter((line) => !auditFailed(line) && inDay(line, day));
+  }, [matching, clientsOnly, status, props.dayStartMs, at]);
   const clientCalls = useMemo(() => matching.filter(isClientCall).length, [matching]);
   // **THE WINDOW'S SPAN IS WHAT MAKES ITS COUNT READABLE.** The measured page put the day's `18
   // client calls` over `486 rows in this window`; the fetched window covered 24 h 37 m and nothing
@@ -1238,7 +1228,7 @@ export function ActivityTimeline(props: {
                 },
                 {
                   value: "failed", label: "Failures only", pressed: status === "failed",
-                  title: "Only the exchanges that failed"
+                  title: "Only today's exchanges that failed - the day the header counts"
                 }
               ]}
             />

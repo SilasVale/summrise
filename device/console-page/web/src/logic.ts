@@ -12,6 +12,7 @@
 import init, {
   activity_audit_failed,
   activity_counts_json,
+  activity_in_day_window,
   activity_is_channel_boundary,
   activity_is_client_call,
   activity_is_console_read,
@@ -431,12 +432,18 @@ export function auditFailedDecision(
   );
 }
 
-/** A day's window counted into the four buckets; `startMs` is the shell's local midnight. */
+/** Whether a moment is inside the half-open day window `[fromMs, toMs)`. */
+export function inDayWindowDecision(tsMs: number, fromMs: number, toMs: number): boolean {
+  return activity_in_day_window(tsMs, fromMs, toMs);
+}
+
+/** A day's window counted into the four buckets; `[startMs, endMs)` is the day window. */
 export function activityCountsDecision(
   lines: readonly ActivityLineData[],
   startMs: number,
+  endMs: number,
 ): ActivityCountsData {
-  return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs));
+  return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs, endMs));
 }
 
 // ── Activity window decisions ────────────────────────────────────────────────────────────────
