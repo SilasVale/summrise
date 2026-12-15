@@ -3,8 +3,8 @@
 // launching Electron. `main.ts` maps `action` to the one thing that row does; anything without an
 // action is a label the poll fills in (version, health).
 //
-// THE FOUR SESSION ROWS ARE THE RUST SHELL'S (G8-A/G8-B): the top of the tray is a copy of the
-// desktop chrome's Session section (`src/app-menu.ts` is the shortcut table; the menu.rs row order is
+// THE FOUR SESSION ROWS ARE THE DESKTOP'S (G8-A/G8-B): the top of the tray is a copy of the
+// desktop chrome's Session section (`src/app-menu.ts` is the shortcut table, in the order
 // new-pty/new-ssh/new-serial/new-browser), and each row delivers the session deep link to the main
 // window.
 //
@@ -16,9 +16,9 @@
 // click. The retired `/activity` (transcript) and `/panel` documents are gone from the menu with
 // the routes that served them.
 //
-// DIAGNOSTICS ROWS (Copy shell diagnostics / About / log folder) are the Rust shell tray's trio
-// in degraded form: the text is composed in `shell-diagnostics.js`, the copy is one clipboard
-// write, and the log folder is opened, never written by this host.
+// DIAGNOSTICS ROWS (Copy shell diagnostics / About / desktop data folder): the text is composed
+// in `shell-diagnostics.js`, the copy is one clipboard write, and the data folder is opened, never
+// written by this host.
 //
 // THE VERSION ROW IS THE POINT: a tray that only says "Browser" and "Quit" makes the running build
 // invisible, and "is this the update I installed?" becomes a guessing game. The row is disabled on
@@ -36,10 +36,6 @@ function trayMenuRows(facts) {
     { label: "Open hub", action: "hub" },
     { label: "Browser", action: "browser" },
     { label: "Harness", action: "harness" },
-    // The installed Rust shell, window only: one explicit click, never a boot path. It is a FALLBACK
-    // beside the panes, not a fifth surface — the label says "window only" so nobody expects the tray
-    // the full shell used to own. Kept while `summrise-shell.exe` ships as the `--panel` fallback.
-    { label: "Open fallback shell (window only)", action: "fallback" },
     { type: "separator" },
     { label: version ? "Version " + version : "Version (not reported)", enabled: false },
     { label: "Check for updates\u2026", action: "update" },
@@ -48,7 +44,7 @@ function trayMenuRows(facts) {
     { type: "separator" },
     { label: "Copy shell diagnostics", action: "diagnostics" },
     { label: "About Summrise", action: "about" },
-    { label: "Open shell log folder", action: "logs" },
+    { label: "Open desktop data folder", action: "logs" },
     { type: "separator" },
     { label: "Quit Summrise", action: "quit" },
   ];

@@ -1236,52 +1236,6 @@ pub(crate) fn tool_result(value: Value) -> Value {
     json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": false })
 }
 
-// ---- the live activity stream: a person reads what the AI did --------------------------------
-
-/// Read an open SSE connection until `needle` appears (or five seconds pass).
-pub(crate) async fn read_until(
-    socket: &mut tokio::net::TcpStream,
-    seen: &mut String,
-    needle: &str,
-) {
-    use tokio::io::AsyncReadExt;
-    let mut chunk = [0u8; 4096];
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if seen.contains(needle) {
-            return;
-        }
-        match tokio::time::timeout_at(deadline, socket.read(&mut chunk)).await {
-            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => return,
-            Ok(Ok(read)) => seen.push_str(&String::from_utf8_lossy(&chunk[..read])),
-        }
-    }
-}
-
-/// Like [`read_until`], but only after `from`: one capture's event, not the previous capture's.
-///
-/// The stream is one connection for the page's life, so a needle that was already consumed once
-/// would otherwise satisfy every later wait.
-pub(crate) async fn read_until_after(
-    socket: &mut tokio::net::TcpStream,
-    seen: &mut String,
-    needle: &str,
-    from: usize,
-) {
-    use tokio::io::AsyncReadExt;
-    let mut chunk = [0u8; 4096];
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if seen.get(from..).is_some_and(|tail| tail.contains(needle)) {
-            return;
-        }
-        match tokio::time::timeout_at(deadline, socket.read(&mut chunk)).await {
-            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => return,
-            Ok(Ok(read)) => seen.push_str(&String::from_utf8_lossy(&chunk[..read])),
-        }
-    }
-}
-
 /// A response that is not JSON: an image's exact bytes and headers.
 pub(crate) async fn send_bytes(
     app: Router,
@@ -1295,22 +1249,6 @@ pub(crate) async fn send_bytes(
         .expect("the body is readable")
         .to_vec();
     (status, headers, bytes)
-}
-
-pub(crate) async fn open_events(server: &TestServer, session: &str) -> tokio::net::TcpStream {
-    use tokio::io::AsyncWriteExt;
-    let mut socket = tokio::net::TcpStream::connect(server.addr)
-        .await
-        .expect("a connection to the test server");
-    let request = format!(
-        "GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n{}\r\n",
-        bearer(session)
-    );
-    socket
-        .write_all(request.as_bytes())
-        .await
-        .expect("the request is written");
-    socket
 }
 
 /// Whether a probe reads the answer body. An SSE answer never ends, so its row stops at the status.

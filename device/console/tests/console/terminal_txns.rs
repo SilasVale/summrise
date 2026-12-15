@@ -3,9 +3,8 @@
 use crate::common::{
     answer_already_open, answer_begin, answer_error, answer_refused, answer_tool, audit_lines,
     bearer, connected_device, expect_begin, expect_call, frame_arguments, frame_tool, frame_txn,
-    get, journal_read_answer, next_json_raw, open_channel, open_events, post_json_bearer,
-    post_token, present_device, raw_get, read_until, read_until_after, send, signing_key, Fixture,
-    TestServer,
+    get, journal_read_answer, next_json_raw, open_channel, post_json_bearer, post_token,
+    present_device, raw_get, send, signing_key, Fixture, TestServer,
 };
 use axum::http::StatusCode;
 use serde_json::json;
@@ -920,19 +919,17 @@ async fn a_refused_cached_txn_re_begins_once() {
     tokio::join!(page, device_side);
 }
 
-/// A transaction's own row carries what only its answer knows: the begin's minted id, and the end's
-/// receipt. Without them a begin is an orphan row and the calls under it have no purpose.
+/// A transaction's own audit row carries what only its answer knows: the begin's minted id and the
+/// record its commit ends. Without the id a begin is an orphan row and the calls under it have no
+/// purpose. (The live `/events` rows — where the commit receipt was also drawn — moved to the entry
+/// with the page, C5c-3; the audit rows stay the console's.)
 #[tokio::test]
-async fn a_proxied_transaction_begin_carries_its_id_and_a_commit_its_receipt() {
+async fn a_proxied_transaction_begin_carries_its_id_and_a_commit_names_its_record() {
     let fixture = Fixture::new("txn-row-fields");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, _token, mut device) =
         connected_device(&fixture, &server, &signing_key(0xb4)).await;
     let session = fixture.authenticate().await;
-
-    let mut socket = open_events(&server, &session).await;
-    let mut seen = String::new();
-    read_until(&mut socket, &mut seen, "event: snapshot").await;
 
     let begin = tokio::spawn({
         let app = fixture.app();
@@ -968,18 +965,6 @@ async fn a_proxied_transaction_begin_carries_its_id_and_a_commit_its_receipt() {
     let (status, body) = begin.await.expect("the begin finished");
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // The begin's row carries the id its answer minted — not an unknown, purpose-less row.
-    let from = seen.len();
-    read_until_after(&mut socket, &mut seen, "txn.begin", from).await;
-    assert!(
-        seen.contains("\"txn\":\"txn-7\""),
-        "the begin row carries its own id: {seen}"
-    );
-    assert!(
-        seen.contains("\"purpose\":\"verify the suite\""),
-        "the begin row carries its purpose: {seen}"
-    );
-
     let commit = tokio::spawn({
         let app = fixture.app();
         let session = session.clone();
@@ -1013,13 +998,6 @@ async fn a_proxied_transaction_begin_carries_its_id_and_a_commit_its_receipt() {
     .await;
     let (status, body) = commit.await.expect("the commit finished");
     assert_eq!(status, StatusCode::OK, "{body}");
-
-    let from = seen.len();
-    read_until_after(&mut socket, &mut seen, "receipt", from).await;
-    assert!(
-        seen.contains("\"state\":\"committed\""),
-        "the end row carries the device's receipt: {seen}"
-    );
 
     let lines = audit_lines(&fixture);
     let begin_line = lines

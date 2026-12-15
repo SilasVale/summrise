@@ -1,11 +1,10 @@
 // THE INSTALLER'S CLI CHECKS: `--self-check` AND `--check-window`.
 //
-// WHY THIS FILE EXISTS. The Rust shell answers the installer's smoke through `--check-window`
-// (`device/shell/src/app/window.rs`): session 0 is refused by name with exit 2, an interactive
-// session builds the window and its view and exits 0, and a build failure exits 1. The Electron
-// host needs the same answer before the Rust shell can retire, and it needs one check that does
-// not require a window at all: `--self-check` reports the host's own decisions as one
-// machine-readable document.
+// WHY THIS FILE EXISTS. The installer's window smoke (`--check-window`) refuses session 0 by name
+// with exit 2, builds the window and its view in an interactive session and exits 0, and exits 1
+// on a build or load failure. The Electron host is the only desktop runtime now, so it owns that
+// answer itself, plus one check that does not require a window at all: `--self-check` reports the
+// host's own decisions as one machine-readable document.
 //
 // WHAT THIS FILE OWNS: the argument decision, the session refusal, the check items and the exit
 // code they imply. WHAT IT DOES NOT: Electron. `main.ts` supplies the facts and creates the
@@ -30,8 +29,8 @@ export const CHECK_SCHEMA = 1;
 /**
  * Which check `argv` asks for, or null for a normal launch.
  *
- * `--check-window` wins when both are present, the same way the Rust shell decides `--check-window`
- * before any other flag: the window smoke is the one that must always answer on the exit code.
+ * `--check-window` wins when both are present, before any other flag: the window smoke is the one
+ * that must always answer on the exit code.
  */
 export function checkMode(argv: readonly string[]): CheckMode | null {
   if (argv.includes("--check-window")) return "check-window";
@@ -45,7 +44,7 @@ export interface SessionRefusal {
   line: string;
 }
 
-/** The Rust shell's two named refusals, verbatim (`window.rs`, `check_window`). */
+/** The window smoke's two named refusals, kept character for character. */
 export const SESSION_LINES = {
   session0: "check-window: this is session 0, which has no interactive desktop",
   unknown: "check-window: cannot read the session id",
@@ -54,7 +53,7 @@ export const SESSION_LINES = {
 /**
  * Whether this process can show a window, decided before one is created.
  *
- * THE RUST SHELL ASKS WIN32 FOR THE NUMERIC SESSION ID; NODE CANNOT. The environment's
+ * THE WINDOW SMOKE NEEDS WIN32'S NUMERIC SESSION ID; NODE CANNOT ASK FOR IT DIRECTLY. The environment's
  * `SESSIONNAME` is the equivalent fact: a process in session 0 carries "Services", an interactive
  * one carries "Console" or an RDP name. An absent value is the "cannot read the session id" case,
  * refused exactly like session 0 rather than risking the hang the refusal exists to prevent.
@@ -77,9 +76,9 @@ export function sessionLabel(platform: string, sessionName: string | undefined):
 }
 
 /**
- * The named lines the window smoke prints, mirroring the Rust shell's `check-window:` log lines.
- * `window and view built` keeps the Rust wording on purpose: the installer's matcher reads it, and
- * "view" here is the loaded BrowserWindow's web contents (Electron has no WebView2 view to build).
+ * The named lines the window smoke prints. `window and view built` keeps the established wording
+ * on purpose: the installer's matcher reads it, and "view" here is the loaded BrowserWindow's web
+ * contents (Electron has no WebView2 view to build).
  */
 export const CHECK_WINDOW_LINES = {
   opening: (page: string): string => `check-window: opening ${page}`,
@@ -121,8 +120,6 @@ export interface SelfCheckFacts {
   dshPort: number;
   helperPath: string;
   helperExists: boolean;
-  shellPath: string;
-  shellExists: boolean;
 }
 
 function portOk(port: number): boolean {
@@ -200,7 +197,7 @@ export function selfCheckItems(f: SelfCheckFacts): CheckItem[] {
   );
   add("app-payload", f.appPathExists, true, f.appPath);
   add("executable", f.execPathExists, true, f.execPath);
-  // The config is the device's, not the shell's: a fresh install may not have one yet, so its
+  // The config is the device's, not the host's: a fresh install may not have one yet, so its
   // absence is reported, not failed. The token's VALUE is never read here (see self-check.js).
   add(
     "config",
@@ -208,7 +205,7 @@ export function selfCheckItems(f: SelfCheckFacts): CheckItem[] {
     false,
     `${f.configPath} exists=${f.configExists} readable=${f.configReadable}`,
   );
-  // THE TWO POLICY MODULES: the shell policy parses its constants table, and the URL policy's
+  // THE TWO POLICY MODULES: the shell-policy constants table parses as JSON, and the URL policy's
   // origin predicate admits the page the window opens.
   add("shell-policy", f.policyConstantsOk, true, "the shellConstants() table parses as JSON");
   add("url-policy", f.devicePageIsBaseOrigin, true, `${f.agentBase} is the device page's origin`);
@@ -264,10 +261,9 @@ export function selfCheckItems(f: SelfCheckFacts): CheckItem[] {
     "https://example.com/",
   );
 
-  // TRANSITION PAYLOADS: today the helper is how native capability exists and the Rust shell is
-  // the `--panel` fallback. Both are reported; neither fails while that is the design.
+  // TRANSITION PAYLOAD: the helper is the Electron host's native child. It is reported; it does
+  // not fail while that is the design.
   add("helper-payload", f.helperExists, false, f.helperPath);
-  add("shell-payload", f.shellExists, false, f.shellPath);
   // Informational: a self-check needs no window, so session 0 is not a refusal here.
   add("session", true, false, sessionLabel(f.platform, f.sessionName));
   return items;

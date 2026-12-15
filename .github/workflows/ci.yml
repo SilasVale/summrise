@@ -75,7 +75,7 @@ jobs:
       # this job from drifting apart. `working-directory: device` would make the command correct only
       # in this file, and the same command pasted into a terminal would fail.
       - name: the device workspace (unit tests)
-        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
+        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-helper -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
       # THE MONOLITH RATCHET (task-32). Production lines per .rs file may only shrink: the files
       # over the 1500 line-scale carry caps in monolith-ratchet.txt, and any unlisted production
       # file over 1500 fails by name. A split that shrinks a file lowers its cap in the same change.
@@ -224,7 +224,7 @@ jobs:
       - name: the console-logic crate formats
         run: cargo fmt --manifest-path device/console-logic/Cargo.toml -- --check
       - name: the device workspace is clippy-clean
-        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy --all-targets -- -D warnings
+        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-helper -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy --all-targets -- -D warnings
 
       # **A FORWARD IS A RULE, AND THE ONLY HONEST PROOF OF A FORWARDED CHANNEL IS A REAL sshd.**
       # `capabilities::forward`'s unit tests drive an IN-PROCESS SSH server, and that fixture cannot
@@ -374,11 +374,11 @@ jobs:
         run: cargo build --manifest-path device/Cargo.toml --workspace
       # **THE PORTABLE HALF RUNS ONCE.** The Linux `device` job already runs core, console, mesh and
       # release; repeating them here was a second copy of the same tests on a slower runner. Windows
-      # runs the crates whose behaviour is OS-specific (ConPTY/serial, ACLs, sessions/tray) and the
+      # runs the crates whose behaviour is OS-specific (ConPTY/serial, ACLs, sessions) and the
       # lifecycle below, which is the only proof of the service, installer and update swap.
       - name: the Windows-specific crates
         timeout-minutes: 20
-        run: cargo test --manifest-path device/Cargo.toml -p summrise-device -p summrise-winsec -p summrise-winsys -p summrise-shell
+        run: cargo test --manifest-path device/Cargo.toml -p summrise-device -p summrise-winsec -p summrise-winsys -p summrise-helper
       # **THE LINUX JOB CANNOT SEE A TEST THAT DOES NOT COMPILE ON WINDOWS.** `device`'s tests are
       # `cfg(unix)` in places and plain elsewhere, and the code paths are shared: a
       # `use std::os::unix::…` written without the gate compiles on Linux, refuses on Windows, and

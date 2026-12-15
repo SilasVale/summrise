@@ -635,6 +635,7 @@ impl PublishFixture {
             "device/installer",
             "device/console-page/web/src",
             "device/console-page/web/dist",
+            "device/desktop-electron",
             "tools",
             "out",
             "mirror",
@@ -672,17 +673,55 @@ impl PublishFixture {
             &dir.join("tools/node"),
             r#"#!/usr/bin/env bash
 set -euo pipefail
-[[ "$#" == 1 && "$1" == ../../../scripts/check-console-logic.mjs && -f "$1" ]] || exit 93
-printf 'web:logic\n' >> "$FIXTURE_CALLS"
+if [[ "$#" == 1 && "$1" == ../../../scripts/check-console-logic.mjs && -f "$1" ]]; then
+  printf 'web:logic\n' >> "$FIXTURE_CALLS"
+  exit 0
+fi
+# P1/P2 publish-canary faces the Electron payload: pe-face, probe, and the asar check. These
+# are disposable fakes at the same boundary as cargo/npm/makensis; the release signing,
+# mirroring and verification below stay real.
+case "${1:-}" in
+  scripts/pe-face.mjs)
+    printf 'electron:pe-face\n' >> "$FIXTURE_CALLS"; exit 0 ;;
+  scripts/probe-pe-face.mjs)
+    printf 'electron:probe-pe-face\n' >> "$FIXTURE_CALLS"; exit 0 ;;
+  -)
+    # `node - "<asar>" <version>` reads the asar check script from stdin; the npm fake already
+    # produced the archive the caller then hashes and stages.
+    cat >/dev/null
+    printf 'electron:asar-check\n' >> "$FIXTURE_CALLS"; exit 0 ;;
+  *) exit 93 ;;
+esac
 "#,
         );
         write_executable(
             &dir.join("tools/npm"),
             r#"#!/usr/bin/env bash
 set -euo pipefail
-[[ "$#" == 2 && "$1" == run && "$2" == build ]] || exit 94
-printf 'web:build\n' >> "$FIXTURE_CALLS"
-cp src/fixture-page.html dist/index.html
+case "$PWD" in
+  */device/console-page/web)
+    [[ "$#" == 2 && "$1" == run && "$2" == build ]] || exit 94
+    printf 'web:build\n' >> "$FIXTURE_CALLS"
+    cp src/fixture-page.html dist/index.html ;;
+  */device/desktop-electron)
+    printf 'electron:npm %s\n' "$*" >> "$FIXTURE_CALLS"
+    if [[ "$1" == "run" && "$2" == "dist" ]]; then
+      mkdir -p dist/win-unpacked/resources
+      printf 'MZ desktop fixture' > dist/win-unpacked/SummriseDesktop.exe
+      printf 'asar fixture' > dist/win-unpacked/resources/app.asar
+    fi ;;
+  *) exit 94 ;;
+esac
+"#,
+        );
+        // The VERSIONINFO reader is a Python script over the faced PE; like the PE-facing tools it
+        // is a disposable boundary in this fixture (the real check runs in the installer job).
+        write_executable(
+            &dir.join("tools/python"),
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == ../../scripts/check-windows-versioninfo.py ]] || exit 97
+printf 'electron:versioninfo\n' >> "$FIXTURE_CALLS"
 "#,
         );
         write_executable(
@@ -733,7 +772,7 @@ case "$1" in
       mkdir -p target/release; cp "$REAL_RELEASE_TOOL" target/release/summrise-release
     else
       mkdir -p target/fixture/release
-      for name in launch device console shell helper; do printf 'fixture %s app' "$name" > "target/fixture/release/summrise-$name.exe"; done
+      for name in launch device console helper; do printf 'fixture %s app' "$name" > "target/fixture/release/summrise-$name.exe"; done
     fi
     ;;
   *) exit 92 ;;
@@ -869,7 +908,11 @@ fn publisher_attests_final_setup_bytes_and_mirrors_the_pair() {
     expect_code(&out, 0);
     assert_eq!(
         fs::read_to_string(fixture.dir.join("calls")).unwrap(),
-        "web:logic\nweb:payload\nweb:build\nweb:diff\ncargo:build\ncargo:xwin\n"
+        "web:logic\nweb:payload\nweb:build\nweb:diff\n\
+         cargo:build\ncargo:xwin\n\
+         electron:npm ci\nelectron:npm run typecheck\nelectron:npm test\n\
+         electron:npm run build:js\nelectron:npm run dist -- --win dir -c.win.signAndEditExecutable=false -c.extraMetadata.version=2.0.987\n\
+         electron:pe-face\nelectron:probe-pe-face\nelectron:versioninfo\nelectron:asar-check\n"
     );
     let name = QUALIFIED.trim_start_matches('/');
     let sidecar_name = sidecar_path(QUALIFIED).trim_start_matches('/').to_owned();

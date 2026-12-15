@@ -15,8 +15,8 @@ async function start(t, config = {}) {
   const events = []; let errors = ""; let output = "";
   child.on("message", event => events.push(event));
   child.stderr.on("data", bytes => { errors += bytes; });
-  // The CLI checks answer on stdout (the Rust shell's lines, and --self-check's JSON document), so
-  // the helper keeps it; `closed` resolves after stdio is flushed, which is when it is complete.
+  // The CLI checks answer on stdout (the named check-window lines and --self-check's JSON document),
+  // so the helper keeps it; `closed` resolves after stdio is flushed, which is when it is complete.
   child.stdout.on("data", bytes => { output += bytes; });
   const closed = new Promise(resolve => child.once("close", resolve));
   const send = (action, extra = {}) => child.send({ action, ...extra });
@@ -44,23 +44,37 @@ async function start(t, config = {}) {
   };
   return { events, child, send, until, untilOutput, output: () => output, closed, root };
 }
-const ui = events => events.filter(e => ["window", "tray", "fallback", "show", "dialog", "listen"].includes(e.kind));
+const ui = events => events.filter(e => ["window", "tray", "show", "dialog", "listen"].includes(e.kind));
 
 test("early_navigation_waits_for_admission", async t => {
   const f = await start(t, { delay: 400 });
   f.send("ready");
+  // `--fallback` is no longer an intent: the old shortcut focuses the main window like anything
+  // else unrecognised, never the retired fallback binary.
   for (const argv of [["--browser"], ["--harness"], ["--fallback"], []]) f.send("second", { argv });
   await delay(180);
   assert.deepEqual(ui(f.events), [], "nothing may bypass native admission");
   await f.until(es => es.some(e => e.kind === "tray"));
   f.send("paint");
-  await f.until(es => es.some(e => e.kind === "fallback") && es.some(e => e.kind === "focus"));
-  const navigation = f.events.filter(e => (e.kind === "file" && ["browser", "harness"].includes(e.options?.query?.tab)) || e.kind === "fallback" || e.kind === "focus");
+  await f.until(es => es.some(e => e.kind === "focus"));
+  const navigation = f.events.filter(e => (e.kind === "file" && ["browser", "harness"].includes(e.options?.query?.tab)) || e.kind === "focus");
   assert.deepEqual(navigation.filter(e => e.kind === "file").slice(-2).map(e => e.options.query.tab), ["browser", "harness"]);
   assert.equal(f.events.filter(e => e.kind === "window").length, 2, "one main and one host");
-  assert.equal(f.events.find(e => e.kind === "fallback").argv[0], "--panel");
+  assert.equal(f.events.some(e => e.kind === "fallback"), false, "no fallback shell is spawned");
   f.send("close"); await f.until(es => es.some(e => e.kind === "hide"));
   assert.ok(!f.events.some(e => e.kind === "helper-exit"), "close/hide retains helper");
+  f.send("quit"); await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("an old --fallback shortcut is ignored and never spawns the retired shell", async t => {
+  const f = await start(t, { argv: ["--fallback"] });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  f.send("second", { argv: ["--fallback"] });
+  await f.until(es => es.some(e => e.kind === "focus"));
+  assert.equal(f.events.some(e => e.kind === "fallback"), false, "the fixture has no fallback shell to spawn");
+  assert.deepEqual(f.events.filter(e => e.kind === "window").map(e => e.options.title).sort(), ["Summrise", "Summrise Browser"], "the main and host windows exist; no fallback window");
+  assert.equal(f.events.some(e => e.kind === "helper-exit"), false, "the helper is unaffected by the ignored flag");
   f.send("quit"); await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
@@ -105,17 +119,19 @@ test("windows_missing_helper_never_competes_with_a_legacy_owner", async t => {
     assert.match(f.events.find(e => e.kind === "diagnostic").text, /repair.*summrise-helper\.exe|summrise-helper\.exe.*repair/is);
     assert.equal(sentinel.exitCode, null);
   }
+  // An old shortcut passing `--fallback` no longer survives failed native admission: there is no
+  // window-only fallback binary to open, so the admission dialog/exit stands and no UI appears.
   const explicit = await start(t, { mode: "missing", argv: ["--fallback"] });
   explicit.send("second", { argv: ["--fallback"] }); explicit.send("ready");
   await explicit.until(es => es.some(e => e.kind === "allowed-exit"));
-  assert.equal(explicit.events.filter(e => e.kind === "fallback").length, 2);
+  assert.equal(explicit.events.some(e => e.kind === "fallback"), false);
   assert.equal(explicit.events.some(e => e.kind === "window" || e.kind === "tray"), false);
+  assert.match(explicit.events.find(e => e.kind === "diagnostic").text, /summrise-helper\.exe.*repair/i);
   const nonWindows = await start(t, { platform: "linux", argv: ["--fallback"] });
   nonWindows.send("ready"); await nonWindows.until(es => es.some(e => e.kind === "tray"));
   assert.equal(nonWindows.events.some(e => e.kind === "helper"), false);
-  await nonWindows.until(es => es.some(e => e.kind === "fallback"));
-  assert.ok(nonWindows.events.some(e => e.kind === "fallback"));
-  nonWindows.send("quit");
+  assert.equal(nonWindows.events.some(e => e.kind === "fallback"), false, "--fallback is ignored on non-Windows too");
+  nonWindows.send("quit"); await nonWindows.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
 test("losing_lock_allocates_no_helper_and_initial_start_shows_the_window", async t => {
@@ -140,7 +156,7 @@ test("running_quit_rejects_late_view_and_browser_requests", async t => {
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
   const late = f.events.slice(before);
   assert.equal(late.find(e => e.kind === "late-http")?.status, 503);
-  assert.deepEqual(late.filter(e => ["window", "view", "show", "fallback", "dialog", "tray"].includes(e.kind)), []);
+  assert.deepEqual(late.filter(e => ["window", "view", "show", "dialog", "tray"].includes(e.kind)), []);
   assert.equal(late.filter(e => e.kind === "allowed-exit").length, 1);
 });
 
@@ -152,7 +168,7 @@ async function exitOf(f) {
   return f.events.find(e => e.kind === "exit").code;
 }
 
-// THE INSTALLER SMOKE, PARITY WITH THE RUST SHELL: session 0 is a named refusal with exit 2, an
+// THE INSTALLER SMOKE: session 0 is a named refusal with exit 2, an
 // interactive session gets a real window on the default page, and the exit code is the answer.
 test("check_window_refuses_session_0_by_name_and_builds_no_surface", async t => {
   const f = await start(t, { argv: ["--check-window"], sessionName: "Services" });
@@ -375,10 +391,10 @@ test("the_window_state_kill_switch_writes_nothing", async t => {
 });
 
 // ── THE SHORTCUT MENU AND SESSION DEEP LINKS (G8-A + G8-B) ──────────────────────────────────────
-// The application menu is the Rust shell's ten-row table. Accelerators are application-level (not
+// The application menu is the desktop host's ten-row table. Accelerators are application-level (not
 // `globalShortcut`), so these tests click the installed template's rows in the forked main process and
-// assert what each one dispatches. Session rows deliver the Rust shell's fragments to the MAIN window
-// (no console window); `close-window` hides the focused shell window and never quits; a focused
+// assert what each one dispatches. Session rows deliver the Session fragments to the MAIN window
+// (no console window); `close-window` hides the focused desktop window and never quits; a focused
 // browser-session window is never a shortcut target at all.
 test("the shortcut menu is installed once and every row reaches its dispatch", async t => {
   const f = await start(t);
@@ -393,7 +409,7 @@ test("the shortcut menu is installed once and every row reaches its dispatch", a
   assert.ok(main, "the main window is created");
   await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:7737/"));
 
-  // The Session rows reach the main window's page as the Rust shell's fragments (G8-B).
+  // The Session rows reach the main window's page as the Session fragments (G8-B).
   for (const [id, fragment] of [
     ["new-pty", "#device/terminal/new=local"],
     ["new-ssh", "#device/terminal/new=ssh"],
@@ -409,7 +425,7 @@ test("the shortcut menu is installed once and every row reaches its dispatch", a
     "the browser-session door handled New Browser Session; the main page got no browser fragment");
   await f.untilOutput(/session link: #device\/terminal\/new=ssh -> main-page/);
 
-  // The Window rows dispatch their window actions on the focused (or default main) shell window.
+  // The Window rows dispatch their window actions on the focused (or default main) desktop window.
   f.send("menu-click", { id: "reload" });
   await f.until(es => es.some(e => e.kind === "reload" && e.id === main.id));
   f.send("menu-click", { id: "zoom-in" });
@@ -429,13 +445,13 @@ test("the shortcut menu is installed once and every row reaches its dispatch", a
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
-test("close-window hides the focused shell window and never quits", async t => {
+test("close-window hides the focused desktop window and never quits", async t => {
   const f = await start(t);
   f.send("ready");
   await f.until(es => es.some(e => e.kind === "tray"));
   const main = windowOptions(f, "Summrise");
   const host = windowOptions(f, "Summrise Browser");
-  assert.ok(main && host, "both shell windows exist");
+  assert.ok(main && host, "both desktop windows exist");
   // The host is focused: the shortcut hides the host and leaves the main window alone.
   f.send("focus-window", { title: "Summrise Browser" });
   await f.until(es => es.some(e => e.kind === "focus" && e.id === host.id));
@@ -448,7 +464,7 @@ test("close-window hides the focused shell window and never quits", async t => {
   f.send("menu-click", { id: "close-window" });
   await f.until(es => es.some(e => e.kind === "hide" && e.id === main.id));
   assert.equal(f.events.some(e => e.kind === "quit"), false, "a window shortcut never quits the app");
-  assert.equal(f.events.filter(e => e.kind === "window").length, 2, "both shell windows still exist (hidden to the tray)");
+  assert.equal(f.events.filter(e => e.kind === "window").length, 2, "both desktop windows still exist (hidden to the tray)");
   f.send("quit");
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });
@@ -476,7 +492,7 @@ test("a focused browser session is not a shortcut target", async t => {
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });
 
-// G8-B: the four Session rows deliver the Rust shell's fragments to the main window. On an admitted
+// G8-B: the four Session rows deliver the Session fragments to the main window. On an admitted
 // device page the fragment is a JSON-literal hash script; on the offline page the entry URL with the
 // fragment is loaded instead. There is no console window anywhere (the count stays main + host).
 test("a session row sets the fragment on the device page and loads it when the offline page is showing", async t => {

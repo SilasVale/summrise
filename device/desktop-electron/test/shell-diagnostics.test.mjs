@@ -1,6 +1,8 @@
-// THE DIAGNOSTICS/ABOUT TEXTS AND THE LOG FOLDER (G7): the configured hub origin and the local
-// entry, never a remote-console URL and never a credential. There is no console.json /
-// SUMMRISE_CONSOLE_URL source in the host any more; `hub-entry.js` owns the origin decisions.
+// THE DIAGNOSTICS/ABOUT TEXTS AND THE DESKTOP DATA FOLDER (G7): the configured hub origin and the
+// local entry, never a remote-console URL and never a credential. There is no console.json /
+// SUMMRISE_CONSOLE_URL source in the host any more; `hub-entry.js` owns the origin decisions. The
+// folder row names the desktop data folder (`%LOCALAPPDATA%\Summrise`, where desktop-window.json
+// lives); this host writes no log file of its own.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -9,12 +11,12 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const {
   hubOriginLabel,
-  shellLogFolder,
+  desktopDataFolder,
   diagnosticsText,
   aboutText,
 } = require("../src/shell-diagnostics.js");
 
-test("the diagnostics copy carries the build, health, hub origin, local entry and log folder — no credential", () => {
+test("the diagnostics copy carries the build, health, hub origin, local entry and data folder — no credential", () => {
   const text = diagnosticsText({
     version: "9.9.9",
     electronVersion: "45.6.1",
@@ -22,16 +24,16 @@ test("the diagnostics copy carries the build, health, hub origin, local entry an
     hubOrigin: "https://console.saisi.online/",
     hubSource: "session",
     localEntry: "http://127.0.0.1:7737/",
-    logFolder: "C:\\Users\\op\\AppData\\Local\\Summrise",
+    dataFolder: "C:\\Users\\op\\AppData\\Local\\Summrise",
   });
-  assert.match(text, /^Summrise shell 9\.9\.9 \(Electron 45\.6\.1\)\n/);
+  assert.match(text, /^Summrise desktop 9\.9\.9 \(Electron 45\.6\.1\)\n/);
   assert.match(text, /Health: running\n/);
   assert.match(text, /Hub origin: https:\/\/console\.saisi\.online\/\n/);
   assert.match(text, /Local entry: http:\/\/127\.0\.0\.1:7737\/\n/);
-  assert.match(text, /Shell log folder: .*Summrise\n$/);
+  assert.match(text, /Desktop data folder: .*Summrise\n$/);
   assert.doesNotMatch(text, /token|authorization|credential|SUMMRISE_CONSOLE_URL|console\.json|^Console:/im);
 
-  const bare = diagnosticsText({ localEntry: "http://127.0.0.1:7737/", logFolder: "/tmp/x" });
+  const bare = diagnosticsText({ localEntry: "http://127.0.0.1:7737/", dataFolder: "/tmp/x" });
   assert.match(bare, /Hub origin: Not configured; local entry only\n/);
   assert.match(bare, /Local entry: http:\/\/127\.0\.0\.1:7737\/\n/);
 });
@@ -42,14 +44,15 @@ test("the about text names the build, the hub origin and the local entry", () =>
     electronVersion: "45.6.1",
     hubOrigin: "https://console.saisi.online/",
     localEntry: "http://127.0.0.1:7737/",
-    logFolder: "C:\\Users\\op\\AppData\\Local\\Summrise",
+    dataFolder: "C:\\Users\\op\\AppData\\Local\\Summrise",
   });
   assert.match(text, /^Summrise 9\.9\.9 \(Electron 45\.6\.1\)\n\n/);
   assert.match(text, /Hub origin: https:\/\/console\.saisi\.online\/\n/);
   assert.match(text, /Local entry on this machine: http:\/\/127\.0\.0\.1:7737\/\n/);
+  assert.match(text, /Desktop data folder: .*Summrise\n/);
   assert.match(text, /device service runs separately/);
 
-  const unconfigured = aboutText({ localEntry: "http://127.0.0.1:18090/", logFolder: "/tmp/x" });
+  const unconfigured = aboutText({ localEntry: "http://127.0.0.1:18090/", dataFolder: "/tmp/x" });
   assert.match(unconfigured, /Hub origin: Not configured; local entry only\n/);
   assert.match(unconfigured, /Local entry on this machine: http:\/\/127\.0\.0\.1:18090\/\n/);
 });
@@ -60,10 +63,10 @@ test("the hub-origin label names the origin or says the local entry is the only 
   assert.equal(hubOriginLabel(""), "Not configured; local entry only");
 });
 
-test("the log folder follows LOCALAPPDATA, else the caller's userData", () => {
+test("the desktop data folder follows LOCALAPPDATA, else the caller's userData", () => {
   assert.equal(
-    shellLogFolder({ LOCALAPPDATA: "C:\\Users\\op\\AppData\\Local" }, "ignored"),
+    desktopDataFolder({ LOCALAPPDATA: "C:\\Users\\op\\AppData\\Local" }, "ignored"),
     join("C:\\Users\\op\\AppData\\Local", "Summrise"),
   );
-  assert.equal(shellLogFolder({}, "/home/op/.config/SummriseDesktop"), "/home/op/.config/SummriseDesktop");
+  assert.equal(desktopDataFolder({}, "/home/op/.config/SummriseDesktop"), "/home/op/.config/SummriseDesktop");
 });

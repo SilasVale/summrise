@@ -99,17 +99,6 @@ impl Console {
         let running = Arc::new(crate::running::Running::new(RUNS_MAX_PROXY_WAIT));
 
         let ops_mode = ops::OpsMode::from_env();
-        let page = page_host::build_page(
-            &config.version,
-            audit.clone(),
-            running.clone(),
-            now.clone(),
-            workspace.id,
-            // The manifest pin is the grant key's public half — the same key
-            // every device pins (control_plane.rs). Same caliber as the
-            // device entry door (task-55).
-            Some(grant_key.verifying_key().to_bytes()),
-        )?;
         Ok(Console {
             inner: Arc::new(Inner {
                 operator_token,
@@ -128,7 +117,6 @@ impl Console {
                 audit,
                 denials: Denials::new(&config.data),
                 running,
-                page,
                 mcp_timeout,
                 now,
                 started: Instant::now(),
@@ -226,20 +214,18 @@ impl Console {
     /// C3b of C5b M3b removed the 34 control pairs (30 paths) this table used to carry: enrollment,
     /// registration, grants, tokens, fleet, tools, workspace, members, peer resolution, mesh and
     /// the principal-assertion mint moved to `summrise-control` (or were retired/replaced there).
-    /// What remains is the page role's seven routes (merged below) plus the console rows still
-    /// owned by later slices: `/auth`, `/session`, `/logout`, `/next` (C5c-5), the device channel
-    /// and live tool catalogue (S5), `/join` (C5c-5), `/mcp*` (S4/S5), the terminal stream (S3),
-    /// `/audit*`, `/journal*`, `/denials`, `/activity/shot` (S4b/S5), `/ops/*` (S5) and the
-    /// installer rows (C5e).
+    /// C5c-3 moved the page origin to the device entry: the seven page-role routes (`/`, `/app`,
+    /// `/favicon.ico`, `/assets/icon*`, `/events`) and the console `/next` row are no longer
+    /// mounted here. Every page-shaped path is a closed 404 (`http/middleware.rs::not_found`), the
+    /// entry serves the page and its assets, and the entry's `/next` owns login-code redemption
+    /// (C5c-2). What remains is the console rows still owned by later slices: `/auth`, `/session`,
+    /// `/logout` (C5c-5), the device channel and live tool catalogue (S5), `/join` (C5c-5),
+    /// `/mcp*` (S4/S5), the terminal stream (S3), `/audit*`, `/journal*`, `/denials`,
+    /// `/activity/shot` (S4b/S5), `/ops/*` (S5) and the installer rows (C5e).
     fn control_route_table() -> Vec<(&'static str, axum::routing::MethodRouter<AppState>)> {
         vec![
             ("/health", get(health)),
             ("/auth", post(authenticate)),
-            // The one `/next` route that survives: `--login-link` prints a URL whose `code`
-            // query the React page does not redeem, and `GET /` still sends that query here.
-            // It redeems the code and lands the operator on the React page; there is no page of
-            // its own left. Every other `/next` route is gone with the maud surface.
-            ("/next", get(login_link)),
             ("/session", get(session_probe)),
             ("/logout", post(logout)),
             // The device channel is what a registered machine holds. Registration itself
@@ -330,45 +316,33 @@ impl Console {
     }
 
     /// Every path the assembled router registers, in registration order: the remaining control
-    /// table above plus the page role's paths from `summrise_console_page::route_paths`, which
-    /// reads the same tables its routers are built from. This is the list the routes-document
-    /// contract compares against `docs/CONSOLE-ROUTES.md`.
+    /// table above. The page role's paths are not appended any more (C5c-3): the console serves no
+    /// page or brand asset, so the router mounts only this table. This is the list the
+    /// routes-document contract compares against `docs/CONSOLE-ROUTES.md`.
     pub fn registered_route_paths() -> Vec<&'static str> {
-        let mut paths: Vec<&'static str> = Self::control_route_table()
+        Self::control_route_table()
             .into_iter()
             .map(|(path, _route)| path)
-            .collect();
-        paths.extend(summrise_console_page::route_paths());
-        paths
+            .collect()
     }
 
     /// Build the router. It carries no socket and no runtime: the caller decides where it listens.
     ///
-    /// Two roles, one router. The control routes below hold the keys; the page role was built at
-    /// load from the only three handles it may hold (the audit, the calls in flight, the clock) and
-    /// is mounted from [`summrise_console_page::router`]. Its one gated route, `/events`, is wrapped
-    /// here by [`page_host::operator_gate`]: only the control role can tell an operator from a
-    /// stranger.
+    /// One role, one router. The console serves its own rows only: the page, its brand assets and
+    /// the `/events` stream are the device entry's since C5c-3, so there is no page router to merge
+    /// and no page gate to install.
     pub fn router(&self) -> Router {
         // The table is the contract: every entry stays inside the namespace and is registered
         // below. A new `/ops/*` route must be added to both or this assertion catches the drift.
         debug_assert!(ops::OPS_ROUTES
             .iter()
             .all(|route| ops::is_ops_path(route.path)));
-        let page = self.inner.page.clone();
         let mut control: Router<AppState> = Router::new();
         for (path, route) in Self::control_route_table() {
             control = control.route(path, route);
         }
         let control: Router = control.fallback(not_found).with_state(self.inner.clone());
         let router = control
-            .merge(summrise_console_page::router(page))
-            // The page holds no credential and cannot authenticate anyone. The operator gate belongs
-            // to this role's state, and it asks only the page route that needs it.
-            .layer(axum::middleware::from_fn_with_state(
-                self.inner.clone(),
-                page_host::operator_gate,
-            ))
             .layer(axum::middleware::from_fn(no_store))
             .layer(axum::middleware::from_fn_with_state(
                 self.inner.clone(),
@@ -382,17 +356,16 @@ impl Console {
             ))
             // CSRF-1 origin gate: outside `access_sign_in` (a refusal precedes any
             // session minting) and outside the ops gate (a cross-origin /ops write
-            // answers csrf_origin_refused, not a capability decision). It covers the
-            // merged page+control router, so a future page POST route is gated too.
-            // Later-added layers run first, so this sits outside both gates above.
+            // answers csrf_origin_refused, not a capability decision). It covers every
+            // console row. Later-added layers run first, so this sits outside both gates above.
             .layer(axum::middleware::from_fn_with_state(
                 self.inner.clone(),
                 origin_gate,
             ));
-        // Outermost layer: every answer, from the page's to the MCP door's, meets the client's
+        // Outermost layer: every answer, from the installer's to the MCP door's, meets the client's
         // offered codings - and only a JSON one is taken up on the offer.
         let router = router.layer(CompressionLayer::new().compress_when(compressible()));
-        // The one place both roles meet: the entry dispatch runs the same router through
+        // The entry dispatch runs the same router through
         // `oneshot`, so an entry call meets exactly the handlers, extractors and layers a direct
         // request would - never a parallel copy of them.
         crate::entry::install(

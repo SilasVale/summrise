@@ -29,11 +29,11 @@ LOG_DIR="${PRE_PUSH_LOG_DIR:-/tmp/pre-push-gates-$(date +%Y%m%d-%H%M%S)-$$}"
 JS_TESTS=(
   scripts/device-ui-a11y.test.mjs
 )
-# Exactly the 16 crates named by ci.yml's clippy step.
+# Exactly the 19 crates named by ci.yml's clippy step.
 CRATES=(
   summrise-core summrise-protocol summrise-record summrise-bus summrise-plugin-host
   summrise-console-page summrise-device summrise-control summrise-launch summrise-mesh summrise-release
-  summrise-console summrise-ui summrise-winsec summrise-winsys summrise-shell summrise-xtask
+  summrise-console summrise-ui summrise-winsec summrise-winsys summrise-helper summrise-xtask
 )
 GATE_IDS=(js-syntax js-behavior fmt clippy http-tests console-npm electron-npm landing-check landing-layout landing-fingerprint)
 
@@ -206,7 +206,7 @@ if [ "$CHANGED" -eq 1 ]; then
     }
     # The release-CI device crates: their JS/TS surfaces get the JS gates, their
     # Rust/Cargo files are covered by the rule above.
-    printf '%s\n' "$changed" | grep -qE '^device/(bus|record|launch|shell|installer)/.*\.(js|jsx|ts|tsx|mjs)$' && { add js-syntax; add js-behavior; }
+    printf '%s\n' "$changed" | grep -qE '^device/(bus|record|launch|helper|installer)/.*\.(js|jsx|ts|tsx|mjs)$' && { add js-syntax; add js-behavior; }
     if printf '%s\n' "$changed" | grep -qE '^device/console-page/web/'; then
       add console-npm   # optional: dropped below when vitest is absent
     fi
@@ -228,7 +228,7 @@ if [ "$CHANGED" -eq 1 ]; then
           is_selected landing-check || is_selected landing-layout || is_selected landing-fingerprint || ungated+=("$f") ;;
         scripts/*|device/device/src/*|device/console/*)
           is_selected js-syntax || is_selected js-behavior || is_selected console-npm || ungated+=("$f") ;;
-        device/bus/*|device/record/*|device/launch/*|device/shell/*|device/installer/*)
+        device/bus/*|device/record/*|device/launch/*|device/helper/*|device/installer/*)
           is_selected fmt || is_selected clippy || is_selected http-tests || is_selected js-syntax || is_selected js-behavior || ungated+=("$f") ;;
         device/desktop-electron/*)
           is_selected electron-npm || ungated+=("$f") ;;

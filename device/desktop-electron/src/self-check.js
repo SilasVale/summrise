@@ -5,8 +5,8 @@
 // `Get-FileHash`/`summrise-launch`; an operator (or the console) cannot ask the running host what
 // bytes it is actually serving. This module answers that on the EXISTING 9444 listener (see the
 // branch in `main.ts`): install root, the config's presence, size and readability, `token_present`
-// (a presence fact, never a value), the agent's base and liveness, the running exe/asar, the
-// installed shell, and `current.txt`/`previous.txt`.
+// (a presence fact, never a value), the agent's base and liveness, the running exe/asar, and
+// `current.txt`/`previous.txt`.
 //
 // WHAT IT DELIBERATELY DOES NOT DO. It starts nothing, stops nothing, opens no browser session and
 // touches no network itself (`agentHealth` is injected — `main.ts` passes the tray's own
@@ -23,10 +23,10 @@
 // `bytes` would be null) and `readFileSync` fails — the self-check would answer null for exactly the
 // running bytes it exists to prove. `original-fs` bypasses the patch; under plain Node (the tests)
 // that module does not exist and the normal `fs` is already raw. Resolution is lazy, so this file
-// still loads without Electron, and every other path (config, exe, shell, version files) stays on
+// still loads without Electron, and every other path (config, exe, version files) stays on
 // the normal `fs` — only the archive needs the raw reader.
 //
-// FAILURES ARE DATA. A missing config, exe, asar, shell or version file yields `exists:false` /
+// FAILURES ARE DATA. A missing config, exe, asar or version file yields `exists:false` /
 // `bytes:null` / `sha256:null` / `current:null` in the same document — the host must be able to
 // prove a broken installation, which is exactly when the operator needs the route. The config cell
 // is finer: a DENIED config is `exists:true, readable:false, token_present:null` (present but not
@@ -70,8 +70,8 @@ function statFile(p, reader = fs) {
     }
 }
 
-/** SHA-256 of the file's bytes, or null when it cannot be read. The asar (~2.6 MB) and the shell
- *  (~1.6 MB) are small enough to hash in one read; the route is for an operator, not a hot path. */
+/** SHA-256 of the file's bytes, or null when it cannot be read. The asar (~2.6 MB) is small enough
+ *  to hash in one read; the route is for an operator, not a hot path. */
 function sha256File(p, reader = fs) {
     try {
         return crypto.createHash("sha256").update(reader.readFileSync(p)).digest("hex");
@@ -153,12 +153,12 @@ function configRead(p, configFs = fs, tokenPresent = false) {
  * `deps` carries every fact, so this module needs no Electron, no CLI and no policy module:
  *   installRoot, configPath, tokenPresent (a boolean, never a value), configFs (the config's
  *   stat/open reader; defaults to `fs`), agentBase, agentHealth () => boolean|Promise<boolean>,
- *   appPath, exePath, electron, appVersion, shellPath, currentPath, previousPath, and optionally
+ *   appPath, exePath, electron, appVersion, currentPath, previousPath, and optionally
  *   archiveFs (the raw archive reader; the default is `original-fs` in Electron and `fs` in Node).
  */
 async function collectSelfCheck(deps) {
     const d = deps || {};
-    // ONLY THE ARCHIVE USES THE RAW READER. Config, exe, shell and the version files are ordinary
+    // ONLY THE ARCHIVE USES THE RAW READER. Config, exe and the version files are ordinary
     // files to the patched `fs`; `app.asar` is not — Electron presents it as a directory.
     const archiveFs = d.archiveFs || rawArchiveFs();
     const configPath = text(d.configPath);
@@ -167,8 +167,6 @@ async function collectSelfCheck(deps) {
     const exe = statFile(exePath);
     const appPath = text(d.appPath);
     const asar = statFile(appPath, archiveFs);
-    const shellPath = text(d.shellPath);
-    const shell = statFile(shellPath);
 
     // The tray's own liveness probe: any HTTP answer is alive; timeout/error is dead. A probe that
     // throws (a caller bug, a socket torn down mid-probe) is dead too — never an exception out of
@@ -202,7 +200,6 @@ async function collectSelfCheck(deps) {
             electron: maybeText(d.electron),
             app_version: maybeText(d.appVersion),
         },
-        shell: { path: shellPath, bytes: shell.bytes, sha256: sha256File(shellPath) },
         install: { current: readVersion(d.currentPath), previous: readVersion(d.previousPath) },
     };
 }

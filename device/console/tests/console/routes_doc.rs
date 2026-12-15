@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 39 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 31 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -26,12 +26,10 @@ const MATRIX_DEVICE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef012
 enum Door {
     Public,
     CredentialInBody,
-    OneTimeCode,
     Operator,
     OperatorRole,
     OperatorOps,
     OperatorTakeover,
-    OperatorPage,
     DeviceToken,
     FleetToken,
     DeviceTokenOrGrant,
@@ -47,8 +45,6 @@ impl Door {
             Some(Door::Public)
         } else if cell.contains("credential in body") {
             Some(Door::CredentialInBody)
-        } else if cell.contains("one-time code in query") {
-            Some(Door::OneTimeCode)
         } else if cell.contains("heartbeat") {
             Some(Door::Heartbeat)
         } else if cell.contains("fleet token") {
@@ -57,8 +53,6 @@ impl Door {
             Some(Door::DeviceTokenOrGrant)
         } else if cell.contains("device token") {
             Some(Door::DeviceToken)
-        } else if cell.contains("page gate") {
-            Some(Door::OperatorPage)
         } else if cell.contains("ops view grant") {
             Some(Door::OperatorOps)
         } else if cell.contains("takeover") {
@@ -139,7 +133,7 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 39, "the doc names 39 method+path pairs");
+    assert_eq!(rows.len(), 31, "the doc names 31 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -162,12 +156,9 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
     );
 }
 
-/// The flag-off half of the C1 row: the doc still documents it, but the router mounts nothing.
-///
-/// The path is not merely a handler answering 404: it falls to the console's page-shaped
-/// fallback, and a registered path would answer 405 to the wrong method and name its methods in
-/// `Allow`. Both are asserted, so "absent" means absent from the router.
-/// The entry door's namespace is not a page destination (2.0.50).
+/// The entry door's namespace is not a console page destination (2.0.50): with the console page
+/// gone (C5c-3) every path under `/entry/*` is a plain 404 like every other unknown path — never a
+/// redirect into a page.
 ///
 /// The device's entry door owns `/entry/*`; the console owns none of it, and the page has no
 /// destination there. A path that merely *looks* like one must still be a plain 404: the page
@@ -224,12 +215,9 @@ async fn exercise_documented_row(
     match row.door {
         Door::Public => verify_public(fixture, row, &uri).await,
         Door::CredentialInBody => verify_credential_in_body(fixture, row).await,
-        Door::OneTimeCode => verify_one_time_code(fixture, row, &uri).await,
-        Door::Operator
-        | Door::OperatorOps
-        | Door::OperatorTakeover
-        | Door::OperatorPage
-        | Door::Heartbeat => verify_operator(fixture, session, row, &uri).await,
+        Door::Operator | Door::OperatorOps | Door::OperatorTakeover | Door::Heartbeat => {
+            verify_operator(fixture, session, row, &uri).await
+        }
         Door::OperatorRole => verify_operator_role(fixture, session, row, &uri).await,
         Door::DeviceToken => verify_device_token(fixture, session, row, &uri).await,
         Door::FleetToken | Door::DeviceTokenOrGrant => {
@@ -247,63 +235,6 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
     )
     .await;
     match row.path.as_str() {
-        "/next" => {
-            // The doc said 302; the shim is `Redirect::to`, which is 303 See Other (the doc is
-            // fixed with this evidence).
-            assert_eq!(
-                reply.status,
-                StatusCode::SEE_OTHER,
-                "{} goes home",
-                row.label()
-            );
-            assert_eq!(
-                reply
-                    .headers
-                    .get(header::LOCATION)
-                    .and_then(|value| value.to_str().ok()),
-                Some("/"),
-                "{}",
-                row.label()
-            );
-        }
-        "/" | "/app" => {
-            assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
-            let page = String::from_utf8(reply.body).expect("the page is UTF-8");
-            assert!(
-                page.contains("id=\"root\""),
-                "{} is the React workspace",
-                row.label()
-            );
-        }
-        "/favicon.ico" | "/assets/icon.png" | "/assets/icon-16.png" | "/assets/icon-32.png" => {
-            assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
-            assert_eq!(
-                reply
-                    .headers
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok()),
-                Some("image/png"),
-                "{}",
-                row.label()
-            );
-            assert!(
-                reply.body.starts_with(b"\x89PNG"),
-                "{} is a PNG",
-                row.label()
-            );
-            if row.path.starts_with("/assets/icon") {
-                // The icon handler sets a day-long public cache, but the console-wide `no_store`
-                // layer is the last word (the doc said `public, max-age=86400`; behavior wins).
-                assert_eq!(
-                    reply
-                        .headers
-                        .get(header::CACHE_CONTROL)
-                        .and_then(|value| value.to_str().ok()),
-                    Some("no-store"),
-                    "the console-wide layer owns the icon's cache too"
-                );
-            }
-        }
         "/health" => {
             assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
             let health = reply.json();
@@ -420,50 +351,6 @@ async fn verify_credential_in_body(fixture: &Fixture, row: &DocRow) -> Option<&'
     None
 }
 
-/// The one-time-code row: no code goes home, an unknown code is a 401.
-async fn verify_one_time_code(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'static str> {
-    let no_code = probe(
-        fixture.app(),
-        matrix_request(row.method, uri, None, None),
-        BodyRead::Read,
-    )
-    .await;
-    assert_eq!(
-        no_code.status,
-        StatusCode::SEE_OTHER,
-        "{} with no code goes home",
-        row.label()
-    );
-    assert_eq!(
-        no_code
-            .headers
-            .get(header::LOCATION)
-            .and_then(|value| value.to_str().ok()),
-        Some("/"),
-        "{}",
-        row.label()
-    );
-
-    let unknown = probe(
-        fixture.app(),
-        matrix_request(
-            row.method,
-            &format!("{uri}?code={}", "0".repeat(64)),
-            None,
-            None,
-        ),
-        BodyRead::Read,
-    )
-    .await;
-    assert_eq!(
-        unknown.status,
-        StatusCode::UNAUTHORIZED,
-        "{} refuses an unknown code",
-        row.label()
-    );
-    None
-}
-
 /// The body a signed-in probe sends: the real shape where the handler reads one, `{}` elsewhere.
 fn operator_body(row: &DocRow) -> Option<Value> {
     match row.path.as_str() {
@@ -483,7 +370,7 @@ async fn verify_operator(
     // The SSE answers never end: their row is proven at the status line, not by reading.
     let read = if matches!(
         row.path.as_str(),
-        "/events" | "/ops/events" | "/terminal/:device/:session/stream"
+        "/ops/events" | "/terminal/:device/:session/stream"
     ) {
         BodyRead::Drop
     } else {
@@ -648,11 +535,10 @@ async fn verify_mcp_door(
 
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 39 pairs as a set, not just a count.
+/// is registered) this pins the 31 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     let fixture = Fixture::new("route-method-matrix");
-    let session = fixture.authenticate().await;
     let rows = documented_route_rows();
 
     let mut documented: std::collections::BTreeMap<
@@ -674,13 +560,7 @@ async fn the_router_has_exactly_the_documented_methods_for_each_path() {
             ));
             continue;
         }
-        // `/events` is wrapped by the page operator gate for every method, so the wrong-method
-        // probe needs a session to reach the router's 405.
-        let request = if uri.as_str() == "/events" {
-            matrix_request("PUT", uri, Some(&session), None)
-        } else {
-            matrix_request("PUT", uri, None, None)
-        };
+        let request = matrix_request("PUT", uri, None, None);
         let reply = probe(fixture.app(), request, BodyRead::Read).await;
         assert_eq!(
             reply.status,
@@ -736,7 +616,28 @@ fn every_registered_route_path_is_documented() {
         registered, documented,
         "the routers and docs/CONSOLE-ROUTES.md name the same paths"
     );
-    assert_eq!(registered.len(), 39, "39 method+path pairs over 39 paths");
+    // The page role (`/`, `/app`, `/favicon.ico`, `/assets/icon*`, `/events`) and the console
+    // `/next` row were removed in C5c-3: the entry is the page origin and `/next` is the entry's.
+    for removed in [
+        "/",
+        "/app",
+        "/favicon.ico",
+        "/assets/icon.png",
+        "/assets/icon-16.png",
+        "/assets/icon-32.png",
+        "/events",
+        "/next",
+    ] {
+        assert!(
+            !registered.contains(removed),
+            "{removed} left the console in C5c-3 but is still registered"
+        );
+        assert!(
+            !documented.contains(removed),
+            "{removed} left the console in C5c-3 but is still documented"
+        );
+    }
+    assert_eq!(registered.len(), 31, "31 method+path pairs over 31 paths");
 }
 
 /// The 34 control pairs over 30 paths that C3b moved to `summrise-control` are gone from this

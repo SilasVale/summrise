@@ -129,14 +129,14 @@ const RULES = {
   },
 
   // The console: core and bus (the control plane's target), the OS boundary, the page's shared
-  // shell, the mesh readiness probe, and the page crate it implements the reads for. The manifest
-  // names core, mesh and ui today; bus, winsec and winsys are the brief's permissions and have no
-  // edge yet. `summrise-control` is temporary (C5d removes it): the console still holds domain
-  // state types for its remaining live routes, never a control handler or router.
+  // shell and the mesh readiness probe. The console serves no page since C5c-3, so it no longer
+  // names the page crate (the device does, for the entry's static page). The manifest names core,
+  // mesh and ui today; bus, winsec and winsys are the brief's permissions and have no edge yet.
+  // `summrise-control` is temporary (C5d removes it): the console still holds domain state types
+  // for its remaining live routes, never a control handler or router.
   "summrise-console": {
     mayUse: [
       "summrise-bus",
-      "summrise-console-page",
       "summrise-control",
       "summrise-core",
       "summrise-mesh",
@@ -148,21 +148,21 @@ const RULES = {
     ]
   },
 
-  // The page role: the built assets, the icon and the live stream, handed only the reads its
-  // handler needs. At runtime it names no other workspace crate; that is the boundary the split
-  // exists for. The token contract test (`tests/tokens.rs`) is the one exception, and it is
-  // test-only: the first test compares the page's generated sheet byte for byte against
-  // `summrise_ui::TOKENS`, so the test crate dev-depends on the leaf `summrise-ui` without linking
-  // it into the page.
+  // The static page role: the embedded page and its brand assets, mounted by the device entry at
+  // `/`, `/app`, `/favicon.ico` and `/assets/icon*.png`. It carries no stream, no directory and no
+  // secret, and at runtime names no other workspace crate; that is the boundary the split exists
+  // for. The token contract test (`tests/tokens.rs`) is the one exception, and it is test-only:
+  // the first test compares the page's generated sheet byte for byte against `summrise_ui::TOKENS`,
+  // so the test crate dev-depends on the leaf `summrise-ui` without linking it into the page.
   "summrise-console-page": { mayUse: [{ name: "summrise-ui", kinds: ["dev"] }] },
 
-  // The Electron shell's wasm policies: leaf crates over the browser APIs only, and the shell
+  // The Electron tree's wasm policies: leaf crates over the browser APIs only, and the shell
   // policy deliberately does not link the url policy.
   "summrise-shell-policy": { mayUse: [] },
   "summrise-url-policy": { mayUse: [] },
 
-  // The desktop shell: the OS boundary only. It is a surface, not a library the app links.
-  "summrise-shell": { mayUse: ["summrise-winsys"] }
+  // The Electron-owned native helper: the OS boundary only; the Electron host is its only owner.
+  "summrise-helper": { mayUse: ["summrise-winsys"] }
 };
 
 const USAGE = `usage: node scripts/check-architecture.mjs [--metadata <cargo-metadata.json>] [--self-test]`;
@@ -461,11 +461,10 @@ function runSelfTest(rules) {
     ["summrise-device", "summrise-launch", "dev"],
     ["summrise-console", "summrise-control"],
     ["summrise-console", "summrise-core"],
-    ["summrise-console", "summrise-console-page"],
     ["summrise-console", "summrise-mesh"],
     ["summrise-console", "summrise-ui"],
     ["summrise-console-page", "summrise-ui", "dev"],
-    ["summrise-shell", "summrise-winsys"]
+    ["summrise-helper", "summrise-winsys"]
   ].map(([from, to, kind = "normal"]) => ({ from, to, kind, target: null, manifestPath: null }));
 
   const clean = checkGraph({ packages, edges }, rules);
