@@ -107,6 +107,7 @@ const RULES = {
       // still names no workspace crate itself: this edge hands the device the
       // page bytes, never the console's state or secrets.
       "summrise-console-page",
+      "summrise-control",
       "summrise-core",
       "summrise-mesh",
       "summrise-plugin-host",
@@ -120,14 +121,23 @@ const RULES = {
     ]
   },
 
+  // The control role: the hosted control stores, subkey-only minting and the in-process
+  // router the hub entry mounts. A library over the core, protocol and mesh crates; it names
+  // neither the device app nor the console.
+  "summrise-control": {
+    mayUse: ["summrise-core", "summrise-mesh", "summrise-protocol"]
+  },
+
   // The console: core and bus (the control plane's target), the OS boundary, the page's shared
   // shell, the mesh readiness probe, and the page crate it implements the reads for. The manifest
   // names core, mesh and ui today; bus, winsec and winsys are the brief's permissions and have no
-  // edge yet.
+  // edge yet. `summrise-control` is temporary (C5d removes it): the console still holds domain
+  // state types for its remaining live routes, never a control handler or router.
   "summrise-console": {
     mayUse: [
       "summrise-bus",
       "summrise-console-page",
+      "summrise-control",
       "summrise-core",
       "summrise-mesh",
       "summrise-protocol",
@@ -438,6 +448,7 @@ function runSelfTest(rules) {
     ["summrise-launch", "summrise-winsec"],
     ["summrise-device", "summrise-bus"],
     ["summrise-device", "summrise-console-page"],
+    ["summrise-device", "summrise-control"],
     ["summrise-device", "summrise-core"],
     ["summrise-device", "summrise-mesh"],
     ["summrise-device", "summrise-plugin-host"],
@@ -448,6 +459,7 @@ function runSelfTest(rules) {
     ["summrise-device", "summrise-winsys"],
     ["summrise-device", "portable-pty"],
     ["summrise-device", "summrise-launch", "dev"],
+    ["summrise-console", "summrise-control"],
     ["summrise-console", "summrise-core"],
     ["summrise-console", "summrise-console-page"],
     ["summrise-console", "summrise-mesh"],

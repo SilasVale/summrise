@@ -1,0 +1,23 @@
+[package]
+name = "summrise-control"
+description = "The hub role's control plane: hosted workspace stores, subkey-only minting, and the in-process control router."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { version = "0.7", features = ["json"] }
+ed25519-dalek = "3"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+summrise-core = { path = "../core" }
+summrise-mesh = { path = "../mesh" }
+summrise-protocol = { path = "../protocol" }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }

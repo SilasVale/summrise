@@ -33,6 +33,8 @@ summrise-record = { path = "../record" }
 # The mesh: the readiness probe asks the broker whether a device is registered, and the console's
 # data path will speak the mesh's envelope (docs/superpowers/specs/2026-10-25-console-mesh-surface-design.md).
 summrise-mesh = { path = "../mesh" }
+# Temporary until C5d: the shared control-role domain stores (no handlers, no router).
+summrise-control = { path = "../control" }
 # The target list is the device's loopback panel read: the console proxies it and never exposes
 # the panel token to the browser. It is plain HTTP to the configured upstream's own origin, so no
 # TLS stack is added here; a `wss` upstream simply fails that loopback-only read closed.
