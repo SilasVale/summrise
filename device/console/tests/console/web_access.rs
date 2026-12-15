@@ -18,13 +18,11 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 use summrise_console::LoginCode;
 use summrise_console::ACCESS_HEADER;
-use tower::ServiceExt;
 
 const ACCESS_KEY_PEM: &str = include_str!("../fixtures/access-test-key.pem");
 
@@ -36,41 +34,6 @@ fn forwarded_user(request: Request<Body>, login: &str) -> Request<Body> {
         login.parse().expect("the login is a header value"),
     );
     Request::from_parts(parts, body)
-}
-
-// ---- the root and the login link ----------------------------------------------------------------
-
-#[tokio::test]
-async fn the_root_is_the_react_workspace_unless_a_login_code_is_riding_on_it() {
-    let fixture = Fixture::new("root-react");
-
-    let (status, _, page) = send_text(fixture.app(), get("/", None)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        page.contains("id=\"root\""),
-        "the root is the React workspace"
-    );
-
-    // `--login-link` puts a one-time code in the query; the `/next` shim redeems it, so that
-    // request must keep going there with the query intact.
-    let (status, headers, _) = send_text(fixture.app(), get("/?code=one-time", None)).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    assert_eq!(
-        headers
-            .get(header::LOCATION)
-            .and_then(|value| value.to_str().ok()),
-        Some("/next?code=one-time")
-    );
-}
-
-#[tokio::test]
-async fn the_react_page_is_served_as_one_embedded_html_file() {
-    let fixture = Fixture::new("page-react");
-    // `/app` is the React page during the migration; it is one file and carries no data of its own.
-    let (status, _, page) = send_text(fixture.app(), get("/app", None)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(page.contains("id=\"root\""));
-    assert!(page.contains("<title>Summrise console"));
 }
 
 #[tokio::test]
@@ -95,30 +58,6 @@ async fn the_session_probe_says_what_it_made_of_the_access_header() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["access"]["configured"], false);
     assert_eq!(body["access"]["header"], true);
-}
-
-/// Cloudflare Access is the identity in front of the console. An operator the edge already
-/// authenticated was never given a token to type, so a verified header on the login-link shim must
-/// mint the same session cookie the React page reads.
-#[tokio::test]
-async fn a_verified_access_request_signs_in_without_a_token() {
-    let fixture = Fixture::with_access("access-sign-in");
-    let request = Request::builder()
-        .method("GET")
-        .uri("/next")
-        .header(ACCESS_HEADER, access_token(60))
-        .body(Body::empty())
-        .expect("the request builds");
-
-    let (status, headers, _) = send_text(fixture.app(), request).await;
-
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let cookie = headers
-        .get(header::SET_COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .expect("the answer sets the session it just minted");
-    assert!(cookie.starts_with("summrise_session="), "{cookie}");
-    assert!(cookie.contains("HttpOnly"), "{cookie}");
 }
 
 /// Signing out behind Access has to end the edge's session too: the page cannot, so a request that
@@ -178,8 +117,9 @@ async fn signing_out_names_the_edge_logout_only_when_the_request_carried_access(
     assert!(body["access_logout"].is_null(), "{body}");
 }
 
-/// The middleware mints only for GET `/next`; a POST carrying a verified Access header is not an
-/// identity. The old page's test for this died with the page, and the guard it proved is still live.
+/// The Access auto-sign-in never minted on a POST, and the console serves no `/next` page any more:
+/// a POST carrying a verified Access header and no `Origin` is refused by the origin gate before
+/// routing, and mints nothing; with a matching origin it would reach the closed 404.
 #[tokio::test]
 async fn a_post_carrying_only_an_access_header_mints_nothing() {
     let fixture = Fixture::with_access("access-post");
@@ -190,16 +130,21 @@ async fn a_post_carrying_only_an_access_header_mints_nothing() {
         .body(Body::empty())
         .expect("the request builds");
 
-    let (_, headers, _) = send_text(fixture.app(), request).await;
+    let (status, headers, _) = send_text(fixture.app(), request).await;
 
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "an ambient write with no Origin is refused before routing"
+    );
     assert!(
         headers.get(header::SET_COOKIE).is_none(),
         "a POST must not mint a session"
     );
 }
 
-/// A header that does not verify is not an identity: the request goes to the React page signed out,
-/// and nothing is minted for whoever sent it.
+/// A header that does not verify is not an identity: the request lands on the closed 404, and
+/// nothing is minted for whoever sent it.
 #[tokio::test]
 async fn an_access_header_that_does_not_verify_signs_nothing_in() {
     let fixture = Fixture::with_access("access-refused");
@@ -212,21 +157,16 @@ async fn an_access_header_that_does_not_verify_signs_nothing_in() {
 
     let (status, headers, _) = send_text(fixture.app(), request).await;
 
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    assert_eq!(
-        headers
-            .get(header::LOCATION)
-            .and_then(|value| value.to_str().ok()),
-        Some("/")
-    );
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers.get(header::LOCATION).is_none());
     assert!(
         headers.get(header::SET_COOKIE).is_none(),
         "a refused identity mints nothing"
     );
 }
 
-/// `--login-link` prints `<page>?code=…` and promises two minutes' way in. The page has to spend
-/// that code, or the only recovery left when Access misbehaves is a secret in a file on the host.
+/// A path the router does not own is a plain 404, whichever caller asks: a typo never becomes a
+/// login wall and never redirects into a page the console no longer serves.
 #[tokio::test]
 async fn an_unknown_path_is_a_plain_404() {
     let fixture = Fixture::new("not-found");
@@ -243,65 +183,46 @@ async fn an_unknown_path_is_a_plain_404() {
     assert!(body.is_empty(), "the path is not echoed: {body}");
 }
 
+/// **THE ENTRY IS THE PAGE ORIGIN NOW (C5c-3).** The console mounts no page, no brand asset and no
+/// `/events` stream, and the old page-shaped fallback is gone: every page-shaped path is a closed
+/// 404 — no HTML, no `Location` into a page, no cookie.
 #[tokio::test]
-async fn a_login_link_code_signs_in_exactly_once() {
-    let fixture = Fixture::new("login-link");
-    let code = LoginCode {
-        code: "a".repeat(64),
-        expires_at_ms: fixture.now_ms() + MINUTE_MS,
-    };
-    summrise_console::write_login_code(&fixture.config.data, &code).expect("the code is written");
-    let uri = format!("/next?code={}", code.code);
-
-    let (status, headers, _) = send_text(fixture.app(), get(&uri, None)).await;
-
-    assert_eq!(
-        status,
-        StatusCode::SEE_OTHER,
-        "a link signs in and redirects"
-    );
-    assert_eq!(
-        headers
-            .get(header::LOCATION)
-            .and_then(|value| value.to_str().ok()),
-        Some("/"),
-        "the code leaves the URL with the redirect, and the React page is where it lands"
-    );
-    let cookie = headers
-        .get(header::SET_COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .expect("the link mints a session");
-    assert!(cookie.starts_with("summrise_session="), "{cookie}");
-    let pair = cookie.split(';').next().expect("the name=value pair");
-
-    // The session the link bought is an operator session, not just a cookie: the probe says so.
-    let (status, _, body) = send_text(fixture.app(), get_with_cookie("/session", pair)).await;
-    assert_eq!(status, StatusCode::OK);
-    let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
-    assert_eq!(probe["authenticated"], json!(true), "{body}");
-
-    // A link is one use: a second visit says so instead of minting another session.
-    let (status, headers, _) = send_text(fixture.app(), get(&uri, None)).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(headers.get(header::SET_COOKIE).is_none());
-}
-
-/// A code that does not match is refused like an expired one, and no session is minted.
-#[tokio::test]
-async fn a_login_link_that_does_not_match_is_refused() {
-    let fixture = Fixture::new("login-link-refused");
-    let code = LoginCode {
-        code: "b".repeat(64),
-        expires_at_ms: fixture.now_ms() + MINUTE_MS,
-    };
-    summrise_console::write_login_code(&fixture.config.data, &code).expect("the code is written");
-
-    let (status, headers, body) =
-        send_text(fixture.app(), get("/next?code=not-the-code", None)).await;
-
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(body.contains("not accepted"), "{body}");
-    assert!(headers.get(header::SET_COOKIE).is_none());
+async fn the_console_serves_no_page_and_never_redirects_to_one() {
+    let fixture = Fixture::new("no-page-surface");
+    for path in [
+        "/",
+        "/?code=one-time",
+        "/app",
+        "/next",
+        "/next?code=one-time",
+        "/events",
+        "/favicon.ico",
+        "/assets/icon.png",
+        "/assets/icon-16.png",
+        "/assets/icon-32.png",
+        // A typed path that the old fallback redirected to `/#<path>`.
+        "/activity",
+        "/device/abc",
+    ] {
+        let (status, headers, body) = send_text(fixture.app(), get(path, None)).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{path}: the console serves no page and no page-shaped fallback"
+        );
+        assert!(
+            headers.get(header::LOCATION).is_none(),
+            "{path}: no redirect into a page"
+        );
+        assert!(
+            headers.get(header::SET_COOKIE).is_none(),
+            "{path}: a closed 404 mints no session"
+        );
+        assert!(
+            body.is_empty(),
+            "{path}: the closed answer has no body: {body}"
+        );
+    }
 }
 
 /// `/session` is a probe a client can call with the sign-in cookie; before this it could only see a
@@ -324,36 +245,15 @@ async fn the_session_probe_sees_a_sign_in_cookie() {
     assert_eq!(body["via"], "session");
 }
 
-/// Every way in leaves an audit line naming the way, and nothing about the credential. The console
-/// could not previously answer "did the edge deliver the header?" from its own record — a question
-/// that cost an operator an hour when the old page fell back to the token box.
+/// A sign-in leaves an audit line naming the way, and nothing about the credential. The token way
+/// is the console's only remaining way in: the Access and `/next` ways left with the page (the
+/// entry owns `/next` now), and the console session itself retires in C5c-5.
 #[tokio::test]
 async fn each_way_in_writes_an_auth_line() {
-    let fixture = Fixture::with_access("auth-audit");
+    let fixture = Fixture::new("auth-audit");
 
-    // 1. Cloudflare Access: a verified assertion and no cookie.
-    let request = Request::builder()
-        .method("GET")
-        .uri("/next")
-        .header(ACCESS_HEADER, access_token(60))
-        .body(Body::empty())
-        .expect("the request builds");
-    send_text(fixture.app(), request).await;
-
-    // 2. The API's token exchange, whose session then reads the log.
+    // The API's token exchange, whose session then reads the log.
     let session = fixture.authenticate().await;
-
-    // 3. A `--login-link` code.
-    let code = LoginCode {
-        code: "f".repeat(64),
-        expires_at_ms: fixture.now_ms() + MINUTE_MS,
-    };
-    summrise_console::write_login_code(&fixture.config.data, &code).expect("the code is written");
-    send_text(
-        fixture.app(),
-        get(&format!("/next?code={}", code.code), None),
-    )
-    .await;
 
     let (status, rows) = send(fixture.app(), get("/audit", Some(&session))).await;
     assert_eq!(status, StatusCode::OK, "{rows}");
@@ -365,16 +265,13 @@ async fn each_way_in_writes_an_auth_line() {
         .filter_map(|row| row["detail"].as_str())
         .collect();
 
-    for way in ["access", "token", "login-link"] {
-        assert!(
-            details.contains(&way),
-            "a {way} sign-in is in the audit: {details:?}"
-        );
-    }
+    assert!(
+        details.contains(&"token"),
+        "the token sign-in is in the audit: {details:?}"
+    );
     // The row names the way in, never the secret it came with.
     let text = rows.to_string();
     assert!(!text.contains(&hex(&OPERATOR_TOKEN)), "{text}");
-    assert!(!text.contains(&code.code), "{text}");
 }
 
 /// `/health` is what a supervisor and a human check first; whether Access is configured is the fact
@@ -565,6 +462,7 @@ async fn the_session_file_is_readable_only_by_its_owner() {
 
 /// A one-time code must not outlive itself in the recovery copy: minting a second link must not
 /// leave the first code on disk, and spending one must clear a leftover copy from an older build.
+/// The console's own `/auth {code}` still spends a code until C5c-2; the entry owns `/next`.
 #[tokio::test]
 async fn a_login_code_leaves_no_recovery_copy() {
     let fixture = Fixture::new("login-code-backup");
@@ -589,48 +487,31 @@ async fn a_login_code_leaves_no_recovery_copy() {
     fs::write(&backup, "a leftover from an older build").expect("the leftover exists");
     let (status, _, _) = send_text(
         fixture.app(),
-        get(&format!("/next?code={}", second.code), None),
+        post_json("/auth", json!({ "code": second.code })),
     )
     .await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::OK);
     assert!(!backup.exists(), "spending the code removes the copy too");
 }
 
 #[tokio::test]
 async fn no_console_answer_is_cacheable() {
-    // A cached page outlives a deploy and a cached `/session` outlives a login: both were possible
-    // while these routes carried no `Cache-Control`.
+    // A cached `/session` outlives a login, and a cached 404 or closed page path outlives a deploy:
+    // every answer the console gives carries `Cache-Control: no-store`.
     let fixture = Fixture::new("no-store");
 
-    // The page is HTML, so it is read off the response rather than through the JSON helper.
-    let response = fixture
-        .app()
-        .oneshot(get("/", None))
-        .await
-        .expect("the page is served");
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response
-            .headers()
-            .get(header::CACHE_CONTROL)
-            .and_then(|value| value.to_str().ok()),
-        Some("no-store"),
-        "the page is the build, and a cached copy outlives a deploy"
-    );
-
-    // The login-link shim is an answer too, and a cached redirect outlives the code it spends.
-    let shim = fixture
-        .app()
-        .oneshot(get("/next", None))
-        .await
-        .expect("the shim is served");
-    assert_eq!(shim.status(), StatusCode::SEE_OTHER);
-    assert_eq!(
-        shim.headers()
-            .get(header::CACHE_CONTROL)
-            .and_then(|value| value.to_str().ok()),
-        Some("no-store")
-    );
+    // The console serves no page: the closed 404s are no-store too.
+    for uri in ["/", "/app", "/next", "/events", "/favicon.ico"] {
+        let (status, headers, _) = send_with_headers(fixture.app(), get(uri, None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store"),
+            "{uri} is no-store like every other answer"
+        );
+    }
 
     for (uri, request) in [
         ("/session", get("/session", None)),
@@ -646,27 +527,6 @@ async fn no_console_answer_is_cacheable() {
             "{uri} is an answer for one request"
         );
     }
-}
-
-#[tokio::test]
-#[ignore = "manual UI canary: waits for a browser"]
-async fn the_console_page_canary() {
-    let fixture = Fixture::new("console-page-canary");
-    // A real clock, so the card's expiry sentence is the one an operator would see rather than the
-    // fixture's 1970 epoch.
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("a clock after the epoch")
-        .as_millis() as u64;
-    fixture.clock.store(now, Ordering::Relaxed);
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token) = fixture.register(&signing_key(0xf1)).await;
-
-    println!("UI CANARY URL http://127.0.0.1:{}/", server.addr.port());
-    println!("UI CANARY DEVICE {device_id}");
-    println!("UI CANARY TOKEN {}", hex(&OPERATOR_TOKEN));
-
-    tokio::time::sleep(Duration::from_secs(300)).await;
 }
 
 /// A real Access assertion for the fixture team, expiring `seconds` from now. Signed with the same
@@ -813,14 +673,20 @@ async fn the_session_cookie_is_secure_by_default_except_plain_loopback() {
     );
 }
 
+/// The console refuses framing on the sign-in surface: a clickjacked token box is the one way this
+/// small surface can leak the operator secret. The page half retired with the console page (C5c-3);
+/// these rows stay until C5c-5 retires the console session.
 #[tokio::test]
-async fn the_console_refuses_framing_on_the_page_and_the_sign_in() {
-    let fixture = Fixture::new("rust-page-frame");
-    for uri in ["/", "/next"] {
-        let (status, headers, _) = send_text(fixture.app(), get(uri, None)).await;
+async fn the_console_refuses_framing_on_the_sign_in() {
+    let fixture = Fixture::new("console-frame-sign-in");
+    for (label, request) in [
+        ("POST /auth", post_json("/auth", json!({}))),
+        ("GET /session", get("/session", None)),
+    ] {
+        let (status, headers, _) = send_text(fixture.app(), request).await;
         assert!(
-            status == StatusCode::OK || status == StatusCode::SEE_OTHER,
-            "{uri}: {status}"
+            status == StatusCode::OK || status == StatusCode::UNAUTHORIZED,
+            "{label}: {status}"
         );
         assert_eq!(
             headers
@@ -829,7 +695,7 @@ async fn the_console_refuses_framing_on_the_page_and_the_sign_in() {
                 .to_str()
                 .expect("ASCII"),
             "DENY",
-            "{uri}"
+            "{label}"
         );
     }
 }
@@ -970,7 +836,8 @@ async fn a_destructive_call_without_token_consent_is_refused_immediately() {
 }
 
 /// A refused Access token leaves a line. "Was the edge's header there, and did the console accept
-/// it?" must be answerable from the audit, not only from the sign-in page.
+/// it?" must be answerable from the audit. The console's Access sign-in still reads `/next`, which
+/// is now a closed 404; the line it writes stays until C5c-4 retires the Access auto-operator.
 #[tokio::test]
 async fn a_refused_access_token_is_audited() {
     let fixture = Fixture::with_access("access-refusal-audited");
@@ -980,7 +847,7 @@ async fn a_refused_access_token_is_audited() {
         "not-a-jwt".parse().expect("a header value"),
     );
     let (status, _, _) = send_text(fixture.app(), request).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let lines = audit_lines(&fixture);
     let refused = lines
@@ -988,26 +855,6 @@ async fn a_refused_access_token_is_audited() {
         .find(|line| line["kind"] == "auth" && line["status"] == 401)
         .unwrap_or_else(|| panic!("a refusal line: {lines:#?}"));
     assert_eq!(refused["detail"], "access refused");
-}
-
-#[tokio::test]
-async fn the_conventional_favicon_path_answers_with_the_icon() {
-    // A browser asks for /favicon.ico on every page it opens; a 404 there is a console error on
-    // every page that does not declare an icon.
-    let fixture = Fixture::new("favicon");
-    let response = fixture
-        .app()
-        .oneshot(get("/favicon.ico", None))
-        .await
-        .expect("the icon is served");
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok()),
-        Some("image/png")
-    );
 }
 
 #[tokio::test]

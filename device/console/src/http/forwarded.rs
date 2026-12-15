@@ -14,7 +14,7 @@ pub(super) use self::cookie::{
     clear_session_cookie, parse_secure_cookie, secure_cookie, session_cookie, SecureCookieMode,
 };
 mod csrf;
-pub(super) use self::csrf::{csrf_origin_ok, login_link_cross_site, sign_in_origin_refused};
+pub(super) use self::csrf::{csrf_origin_ok, sign_in_origin_refused};
 mod origin;
 pub(super) use self::origin::parse_allowed_origins;
 

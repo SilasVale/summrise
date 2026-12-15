@@ -51,7 +51,7 @@ page is the story.
 ## Rollout gates (default off)
 
 These are the flags a rollout turns on one at a time. Off is the legacy path, byte for byte. The
-round that added the last group of them also added `SUMMRISE_CONSOLE_PAGE_DIR`, `SUMMRISE_NODE`,
+round that added the last group of them also added `SUMMRISE_NODE`,
 `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_C1_VERIFY`, `SUMMRISE_C4_MAX_AGE`,
 `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_P5_DIAL`,
 `SUMMRISE_P3_PRINCIPALS` and `SUMMRISE_OPS_STREAM`.
@@ -89,12 +89,6 @@ authorizes anything: the device still makes the one admission decision and write
 |---|---|---|---|---|---|---|
 | `SUMMRISE_C4_CONTROL_ACK` | `device/console/src/channels.rs:326` (helper `:320-328`, retried at `:797`) | on | `0` = off; anything else (including unset) = on | The console's epoch delivery obligation: it waits for the device's acknowledgement and retries owed facts instead of one best-effort write. The device's status member stays additive and ignored. | operator-gate | set `0`; read once per process, so restart the console |
 | `SUMMRISE_P6_CUTOVER` | `device/console/src/cutover.rs:22,88`; validated at startup at `device/console/src/main.rs:125`; re-read for `/health` at `device/console/src/cutover.rs:155` | `legacy` | `legacy`, `shadow`, `cutover` - exact lowercase only; anything else is a startup error | The staged data-plane cutover: `legacy` keeps every call on the console relay, `shadow` observes an issuable route beside the relay answer, `cutover` sends a call with an issuable route over the mesh and falls back to the relay per call. A stage authorizes nothing, and with no route issuer in this build (`cutover.rs:31`) a `cutover` stage is reported but never served. | operator-gate | unset or `legacy` |
-
-## Console page and Ops stamp
-
-| Flag | Read at | Default | Values | What it turns on | Class | Rollback |
-|---|---|---|---|---|---|---|
-| `SUMMRISE_CONSOLE_PAGE_DIR` | `device/console/src/http/page_host.rs:92` | unset: the embedded page | directory path (an empty value is ignored) | Serves the console page and icon from a runtime directory instead of the embedded build, re-reading it on every request. The directory is served only behind the signed `page-subkey.json` + `page-manifest.json` chain: `root_public_key` (the console grant key's public half) is the pin, `SUMMRISE_PAGE_MANIFEST_MIN_EPOCH` the epoch floor, and every request re-verifies. A failed verification is a request-time 500, never the embedded page; a configured directory with no pin fails startup. With no signing producer shipped, leave it unset. | operator | unset |
 
 ## Browser and browsing
 
@@ -218,10 +212,9 @@ the value is read:
 | Device facts read at startup (`SUMMRISE_INSTALL`, `DATA`, `PORT`, `TOKEN_FILE`, `FILES_*`, `CONSOLE_*`, `MESH_*`, `P5_ENTRY`) | Set the variable in the service's environment, then restart the `SummriseLaunch` service (or the device process). A Machine-scope change needs the service restart to be seen. |
 | Device gates read when a call needs them (`SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_OPS_STREAM`, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE`, `SUMMRISE_P5_DIAL`, `SUMMRISE_P5_MESH`, `SUMMRISE_C1_VERIFY`, `SUMMRISE_NODE`) | Takes effect on the next call; no restart. An already-running browser keeps the executable and sandbox it started with. |
 | The mesh relay set (`SUMMRISE_C2_RELAY_SET`) | Takes effect on the next relay connection: it is read each time a relay channel is opened. No restart. |
-| Console gates read at startup (`SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_OPS_STREAM`) | Restart the console: they shape its state and the page's ops stamp before the first request. |
+| Console gates read at startup (`SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_OPS_STREAM`) | Restart the console: they shape its state before the first request. |
 | Console gates read at the route (`SUMMRISE_P3_CLAIMS`, `SUMMRISE_P4_ROUTER`) | Takes effect on the next request; no restart. |
 | Console delivery and cutover (`SUMMRISE_C4_CONTROL_ACK`, `SUMMRISE_P6_CUTOVER`) | Restart the console: `C4_CONTROL_ACK` is read once (a `OnceLock`) and `P6_CUTOVER` is parsed at startup, where a typo is refused. `/health` re-reads the stage, but that is a report, not the plane a call takes. |
-| The page directory (`SUMMRISE_CONSOLE_PAGE_DIR`) | Restart the console to change the variable: it is read once at startup (`page_host.rs:93`, called from `http/console.rs:106`). Staged files inside the directory need no restart: the page re-reads and re-verifies the directory on every request against the signed manifest chain and the `SUMMRISE_PAGE_MANIFEST_MIN_EPOCH` floor (a failed verification is a request-time 500, never the embedded page). |
 | `SUMMRISE_OPS_STREAM` on the device, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE` | Nothing for the next request or call; an already-running browser keeps the executable and sandbox it started with. |
 | `SUMMRISE_CONSOLE_URL` for the shell | Nothing for the next window; the shell re-reads it on each window open. |
 | `SUMMRISE_LIVE_CONSOLE`, `SUMMRISE_MIRROR_CONSOLE` | Nothing: each invocation of `scripts/mirror-proof-console.sh` reads them. |

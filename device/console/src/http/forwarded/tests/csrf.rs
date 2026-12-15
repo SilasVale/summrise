@@ -411,7 +411,8 @@ async fn csrf_gate_precedes_405_and_removed_routes() {
     assert_eq!(body["error"], json!("csrf_origin_refused"));
 
     // A control path C3b removed (`/principal/assertion`) is not a route any more: a foreign
-    // origin still meets the gate first, and a matching origin reaches the page fallback.
+    // origin still meets the gate first, and a matching origin reaches the router's closed 404
+    // (the page fallback that used to redirect 303 is retired with the console page, C5c-3).
     let removed = "/principal/assertion";
     let request = csrf_request(
         "POST",
@@ -438,16 +439,21 @@ async fn csrf_gate_precedes_405_and_removed_routes() {
         "{}",
     );
     let response = console.router().oneshot(request).await.expect("answers");
-    let (status, body) = csrf_status_error(response).await;
-    // Measured, not assumed: with the route gone, the merged page fallback answers its destination
-    // redirect (303 to /#principal/assertion), not a JSON 404. The gate's part is only that the
-    // request reached the router at all.
+    // Measured, not assumed: with the route gone and the page retired, the fallback answers a
+    // plain empty 404 — no redirect, no JSON. The gate's part is only that the request reached
+    // the router at all.
     assert_eq!(
-        status,
-        StatusCode::SEE_OTHER,
-        "removed path + good origin reaches the router (page fallback redirect): {body}"
+        response.status(),
+        StatusCode::NOT_FOUND,
+        "removed path + good origin reaches the router's closed 404"
     );
-    assert_ne!(body["error"], json!("csrf_origin_refused"));
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("the body is readable");
+    assert!(
+        body.is_empty(),
+        "the closed answer is empty, not a JSON refusal: {body:?}"
+    );
 }
 
 /// G-B2/G-B4 (+ invalid-bearer shapes of G-B1/G-B3): Bearer API clients
@@ -524,8 +530,7 @@ async fn csrf_bearer_clients_pass_the_gate() {
     }
 }
 
-/// G-S1/G-S2/G-S3: safe methods are untouched, including the side-effect
-/// GET /next without a code (its source gate is the SIGN phase, below).
+/// G-S1/G-S2: safe methods are untouched; the console serves no `/next` page any more (C5c-3).
 #[tokio::test]
 async fn csrf_safe_methods_keep_todays_answers() {
     let (console, cookie) = csrf_console(
@@ -562,15 +567,6 @@ async fn csrf_safe_methods_keep_todays_answers() {
         StatusCode::FORBIDDEN,
         "G-S2 reaches its handler"
     );
-    // G-S3: /next without a code just redirects home, whatever the Origin.
-    let request = Request::builder()
-        .method("GET")
-        .uri("/next")
-        .header(header::ORIGIN, CSRF_EVIL_ORIGIN)
-        .body(Body::empty())
-        .expect("a request");
-    let response = console.router().oneshot(request).await.expect("answers");
-    assert_ne!(response.status(), StatusCode::FORBIDDEN, "G-S3");
     // OPTIONS is not state-changing: the router's own 405 stands.
     let request = csrf_request(
         "OPTIONS",
@@ -653,49 +649,4 @@ async fn csrf_sign_in_handlers_refuse_cross_origin() {
     let (status, body) = csrf_status_error(response).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "G-SIGN4");
     assert_eq!(body["error"], json!("csrf_origin_refused"), "G-SIGN4");
-}
-
-/// G-SIGN5/G-SIGN6: a cross-site-framed /next refuses before spending the
-/// one-time code; the same code then redeems under a `none` navigation.
-#[tokio::test]
-async fn csrf_login_link_refuses_cross_site_without_spending() {
-    let (console, _cookie) = csrf_console(
-        Some(vec![CSRF_GOOD_ORIGIN.to_owned()]),
-        SecureCookieMode::Auto,
-    )
-    .await;
-    let code = "a".repeat(64);
-    crate::store::write_login_code(
-        &console.inner.data,
-        &crate::store::LoginCode {
-            code: code.clone(),
-            expires_at_ms: 9_999,
-        },
-    )
-    .expect("the login code is written");
-    let next = |site: &str| {
-        Request::builder()
-            .method("GET")
-            .uri(format!("/next?code={code}"))
-            .header("sec-fetch-site", site.to_owned())
-            .body(Body::empty())
-            .expect("a request")
-    };
-    let response = console
-        .router()
-        .oneshot(next("cross-site"))
-        .await
-        .expect("answers");
-    assert_eq!(response.status(), StatusCode::FORBIDDEN, "G-SIGN5");
-    // G-SIGN6: the code survived the refusal and redeems as a navigation.
-    let response = console
-        .router()
-        .oneshot(next("none"))
-        .await
-        .expect("answers");
-    assert_eq!(response.status(), StatusCode::SEE_OTHER, "G-SIGN6");
-    assert!(
-        response.headers().contains_key(header::SET_COOKIE),
-        "G-SIGN6 sets the session cookie"
-    );
 }

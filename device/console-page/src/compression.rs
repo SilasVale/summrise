@@ -1,7 +1,7 @@
 //! The page role's one megabyte: negotiated encodings, precomputed once per content, and a
 //! strong validator.
 //!
-//! The page is a single embedded file, and the console answers it with `no-store`: a browser
+//! The page is a single embedded file, and the entry answers it with `no-store`: a browser
 //! re-fetches it on every load. Compressing it is therefore not an optimisation of a cached
 //! response but of every response. The variants are computed on the first request for a content
 //! and kept; the page normally never changes, so the cost is paid once, not per request.
@@ -10,7 +10,7 @@
 //! coding the request asks for: a 304 means "the page is what you have", and the coding is
 //! renegotiated on the next full answer.
 //!
-//! **The validator is not a browser-cache win here.** The console's one cache layer answers
+//! **The validator is not a browser-cache win here.** The entry's one cache layer answers
 //! `no-store` on every route, so a conforming browser cache may not keep the page and never sends
 //! `If-None-Match` back. The ETag is still correct and the 304 still works for a client that
 //! revalidates by hand (a script, or a proxy that ignores `no-store` at its own risk); 304 reuse
