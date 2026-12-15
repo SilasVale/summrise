@@ -1138,7 +1138,7 @@ mod tests {
     // -------------------------------------------------------------------------------------------
     // The certificate beside the grant (C5b M1 Step 2, verify side). The certificate rides on the
     // frame: the door chain-checks it against the same pinned root at the grant's own epoch under
-    // the deployment floor, then checks the grant's signature with the key the chain names. No
+    // the process floor, then checks the grant's signature with the key the chain names. No
     // certificate is the root path, exactly as before; a present-but-broken certificate is the one
     // closed signature refusal, never a silent fallback to the root.
     // -------------------------------------------------------------------------------------------
