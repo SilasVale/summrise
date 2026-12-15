@@ -35,7 +35,7 @@ const ALL_PACKAGES: [&str; 22] = [
     "summrise-control",
     "summrise-console",
     "summrise-console-page",
-    "summrise-shell",
+    "summrise-helper",
     "summrise-shell-policy",
     "summrise-url-policy",
 ];
