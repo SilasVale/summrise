@@ -2,7 +2,7 @@ use std::net::IpAddr;
 
 use axum::body::Body;
 use axum::http::HeaderMap;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::*;
 use crate::config::role_file::HubEntryConfig;
@@ -223,13 +223,14 @@ async fn the_public_router_serves_no_device_api_route() {
             "{path}"
         );
     }
-    // N7 mounted `GET /ops/frames`: its 501 with `auth=None` is still asserted by
-    // `c36_placeholders_still_answer_501`, its gate faces by `entry::frames`.
-    for (method, path, route) in [("POST", "/mcp", "mcp.proxy")] {
-        let answer = ask(&door, method, path, "").await;
-        assert_eq!(status_code(&answer), 501, "{path}");
-        assert_eq!(json_body(&answer)["route"], route, "{path}");
-    }
+    // S4 mounts the three MCP rows as the hub's own doors: this fixture carries no MCP state,
+    // so POST `/mcp` answers the closed hub-without-control gate, never the loopback MCP service
+    // and never the old 501 placeholder. The rows' auth shapes are `entry::mcp`'s.
+    let answer = ask(&door, "POST", "/mcp", "").await;
+    assert_eq!(status_code(&answer), 503, "/mcp");
+    let body = json_body(&answer);
+    assert_eq!(body["error"], "unavailable", "/mcp");
+    assert!(body.get("route").is_none(), "/mcp");
     let page = test_support::http(door.address, &test_support::get("localhost", "/")).await;
     assert!(
         !page.contains(r#"name="summrise-panel""#),
@@ -486,6 +487,13 @@ async fn known_unrouted_routes_answer_one_closed_code() {
                 && route.id.as_str() != "terminal.stream"
                 // N7 mounted `GET /ops/frames` for the same reason.
                 && route.id.as_str() != "ops.frames"
+                // S4 mounted the three MCP rows (`mcp.aggregate` is Control-class but served by
+                // the hub MCP door; `mcp.proxy`/`mcp.device` are Target-class and no longer the
+                // S1 browser relay). Their closed gate is asserted by `the_mcp_rows_*` below.
+                && !matches!(
+                    route.id.as_str(),
+                    "mcp.aggregate" | "mcp.proxy" | "mcp.device"
+                )
     }) {
         let path = concrete(route.path);
         let answer = ask(&door, route.method.as_str(), &path, "").await;
@@ -525,10 +533,10 @@ async fn no_error_answer_reflects_the_request_path() {
         );
         assert_eq!(json_body(&answer)["error"], "entry_path_invalid", "{path}");
     }
-    let answer = ask(&door, "POST", "/mcp", "{}").await;
-    assert_eq!(json_body(&answer)["route"], "mcp.proxy");
+    let answer = ask(&door, "POST", "/grants", "{}").await;
+    assert_eq!(json_body(&answer)["route"], "grants.create");
     assert!(
-        !test_support::body(&answer).contains("/mcp"),
+        !test_support::body(&answer).contains("/grants"),
         "{}",
         test_support::body(&answer)
     );
@@ -623,22 +631,21 @@ async fn the_local_route_set_is_exactly_the_matrix_local_rows() {
     assert_eq!(session["access"]["header"], false);
 }
 
-/// **THE MCP PATH AT THE ENTRY IS THE TARGET ROUTE, NOT THE LOOPBACK MCP SERVICE.** It answers
-/// the closed 501 with its matrix id, no MCP session header and no JSON-RPC result. (Target
-/// rows are C3-5's and stay unrelayed by S3 on every door, auth or not; the auth-present
-/// relay of the C3-4 control rows is `entry::proxy`'s T1-T18.)
+/// **THE MCP PATH AT THE ENTRY IS THE HUB MCP DOOR, NOT THE LOOPBACK MCP SERVICE.** A direct
+/// fixture with no MCP state answers the closed `503 unavailable` gate: never the loopback
+/// install-token server's handshake, never the old relay 501, never a JSON-RPC result.
 #[tokio::test]
-async fn the_mcp_path_is_the_entry_target_route_not_the_loopback_mcp_service() {
+async fn the_mcp_path_is_the_hub_mcp_door_not_the_loopback_mcp_service() {
     let door = test_support::start().await;
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
     let answer = ask(&door, "POST", "/mcp", body).await;
-    assert_eq!(status_code(&answer), 501);
+    assert_eq!(status_code(&answer), 503);
     let parsed = json_body(&answer);
-    assert_eq!(parsed["error"], "entry_not_routed");
-    assert_eq!(parsed["route"], "mcp.proxy");
+    assert_eq!(parsed["error"], "unavailable");
     assert!(test_support::header(&answer, "mcp-session-id").is_none());
     assert!(parsed.get("result").is_none());
     assert!(parsed.get("jsonrpc").is_none());
+    assert!(parsed.get("route").is_none());
 }
 
 /// **A PREFLIGHT IS NEVER A CORS GRANT.** No answer carries `access-control-allow-*`, and an
@@ -927,4 +934,104 @@ async fn the_hub_entry_control_rows_are_closed_until_mounted() {
     assert_eq!(status_code(&answer), 403, "{answer}");
     let answer = ask(&door, "GET", "/api/panel", "").await;
     assert_eq!(status_code(&answer), 404, "{answer}");
+}
+
+
+/// One direct dispatch through the door's own demultiplexer (no listener), for the MCP-row
+/// dispatch tests: the row class must never decide who serves an MCP id.
+async fn dispatch_answer(
+    state: DoorState,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (u16, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .expect("a valid request");
+    let response = dispatch_with(state, request).await;
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("a response body");
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+/// A state-less MCP gate state: role and control only, with the ingress audit in a temp dir.
+fn gate_mcp_state(role: crate::config::Role) -> Arc<crate::entry::mcp::McpState> {
+    let dir = test_support::temp_dir("door-mcp-gate");
+    Arc::new(crate::entry::mcp::McpState::new(
+        role,
+        None,
+        Arc::new(crate::mcp::Audit::new(&dir)),
+        Arc::new(crate::entry::mcp::audit::NoAudit),
+        Arc::from("test"),
+        Arc::from("aa".repeat(32)),
+        Arc::from("07".repeat(16)),
+        Some(("07".repeat(16), 1)),
+        crate::principal::ReplayLog::new(),
+        None,
+        None,
+        None,
+        None,
+        Arc::new(|| 1_700_000_000_000),
+    ))
+}
+
+/// All three MCP rows (`mcp.aggregate`, `mcp.proxy`, `mcp.device`) are dispatched by id before
+/// their matrix class and answer the closed gate with zero audit rows: a hub without control is
+/// `503 unavailable`, and none of the three is the old Control/Target relay 501.
+#[tokio::test]
+async fn every_mcp_row_answers_the_hub_without_control_gate_and_never_relays() {
+    for path in ["/mcp", "/mcp/all", "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] {
+        let mut state = test_support::state();
+        state.mcp = Some(gate_mcp_state(crate::config::Role::Hub));
+        let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
+        assert_eq!(status, 503, "{path}");
+        assert_eq!(body, json!({"error":"unavailable"}), "{path}");
+    }
+    for path in ["/mcp", "/mcp/all", "/mcp/x"] {
+        let state = test_support::state();
+        let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
+        assert_eq!(status, 503, "{path}: state-less fixture is still the hub-without-control gate");
+        assert_eq!(body, json!({"error":"unavailable"}), "{path}");
+    }
+}
+
+/// A non-hub door refuses all three MCP rows with `403 hub_only` before auth, body, control,
+/// audit or dial - both with a state-less fixture and with an explicit node MCP state.
+#[tokio::test]
+async fn every_mcp_row_is_hub_only_on_a_node_door() {
+    for path in ["/mcp", "/mcp/all", "/mcp/x"] {
+        let mut state = test_support::state();
+        state.role = Role::Node;
+        let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
+        assert_eq!(status, 403, "{path}");
+        assert_eq!(body, json!({"error":"hub_only"}), "{path}");
+
+        let mut state = test_support::state();
+        state.role = Role::Node;
+        state.mcp = Some(gate_mcp_state(crate::config::Role::Node));
+        let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
+        assert_eq!(status, 403, "{path}");
+        assert_eq!(body, json!({"error":"hub_only"}), "{path}");
+    }
+}
+
+/// Dispatch is by matrix id, not class: `mcp.aggregate` is Control-class in the matrix and still
+/// reaches the MCP door (its 503 names no route and is not `entry_not_routed`); `/mcp/all` is the
+/// aggregate row, not `/mcp/:id`, and `/mcp/:id` extracts its path wire id.
+#[tokio::test]
+async fn mcp_rows_dispatch_by_id_before_matrix_class() {
+    for path in ["/mcp/all", "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] {
+        let mut state = test_support::state();
+        state.mcp = Some(gate_mcp_state(crate::config::Role::Hub));
+        let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
+        assert_eq!(status, 503, "{path}");
+        assert_eq!(body["error"], "unavailable", "{path}");
+        assert!(body.get("route").is_none(), "{path} reached the MCP door, not the class fallback");
+    }
 }

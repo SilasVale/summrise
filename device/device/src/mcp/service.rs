@@ -18,6 +18,7 @@ pub(crate) type ServiceWithRegistries = (
     Arc<browser::BrowserRegistry>,
     Arc<TxnRegistry>,
     Arc<runs::Runs>,
+    Arc<DeviceServer>,
 );
 
 /// The MCP service plus the terminal, browser, transaction and run registries behind it, so the
@@ -85,15 +86,17 @@ pub(crate) fn service_with_terminal_and_baselines(
     nonces: crate::remote::NonceLog,
     principal_replay: crate::principal::ReplayLog,
 ) -> ServiceWithRegistries {
-    let server = DeviceServer::new_with_plugins(config, limits, plugins)
-        .with_txn_boot(boot)
-        .with_restart(restart)
-        .with_audit(audit)
-        .with_update_check(update_check)
-        .with_bus(bus.clone())
-        .with_baselines(baselines)
-        .with_nonces(nonces)
-        .with_principal_replay(principal_replay);
+    let server = Arc::new(
+        DeviceServer::new_with_plugins(config, limits, plugins)
+            .with_txn_boot(boot)
+            .with_restart(restart)
+            .with_audit(audit)
+            .with_update_check(update_check)
+            .with_bus(bus.clone())
+            .with_baselines(baselines)
+            .with_nonces(nonces)
+            .with_principal_replay(principal_replay),
+    );
     // The revocation pin is armed before either spawn below: console and mesh are
     // independently optional, so hanging this on the console's verified-load path would
     // leave the mesh doors open whenever the console link is absent.
@@ -127,24 +130,22 @@ pub(crate) fn service_with_terminal_and_baselines(
     // The console link reaches the same handler the loopback surface does, so a call and its audit
     // line are the same code whichever transport delivered it.
     if let Some(endpoint) = console {
-        crate::console::spawn(endpoint, server.clone());
+        crate::console::spawn(endpoint, (*server).clone());
     }
     // A mesh peer reaches the same handler too, over the device's own identity instead of the
     // console's WebSocket. Both are armed only when the operator configured them.
     if let Some(link) = mesh {
         // The slot the serving session publishes its `DialHandle` into, by join
         // generation; entry target forwarding (C3-5 S3) reads the same slot.
-        crate::mesh::spawn(link, server.clone(), crate::mesh::DialSlot::new());
+        crate::mesh::spawn(link, (*server).clone(), crate::mesh::DialSlot::new());
     }
-    (
-        StreamableHttpService::new(
-            move || Ok(server.clone()),
-            Default::default(),
-            StreamableHttpServerConfig::default(),
-        ),
-        terminal,
-        browser,
-        txns,
-        runs,
-    )
+    let service = StreamableHttpService::new(
+        {
+            let server = Arc::clone(&server);
+            move || Ok((*server).clone())
+        },
+        Default::default(),
+        StreamableHttpServerConfig::default(),
+    );
+    (service, terminal, browser, txns, runs, server)
 }

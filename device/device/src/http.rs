@@ -566,7 +566,7 @@ mod tests {
         /// The router and the transaction registry it shares with its MCP service, for the test
         /// that reads a panel transaction's record after the page's calls.
         fn app_and_txns(&self) -> (Router, Arc<crate::txns::TxnRegistry>) {
-            let (app, _browser, txns, _runs) = router::router_with(
+            let (app, _browser, txns, _runs, _server) = router::router_with(
                 &self.config,
                 self.store.clone(),
                 terminal::Limits::default(),
@@ -593,7 +593,7 @@ mod tests {
             Arc<crate::txns::TxnRegistry>,
             Arc<capabilities::runs::Runs>,
         ) {
-            let (app, browser, txns, runs) = router::router_with_browser(
+            let (app, browser, txns, runs, _server) = router::router_with_browser(
                 &self.config,
                 self.store.clone(),
                 terminal::Limits::default(),

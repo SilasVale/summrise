@@ -16,13 +16,8 @@ mod dial;
 mod door;
 mod facts;
 mod route;
+#[cfg_attr(not(test), allow(dead_code))] // S1 target relay retired by S4; tests keep the seam
 mod target;
-
-// Temporary C1 compile hook: the S4 MCP door module lives at `entry/mcp/` and is declared in
-// `entry/mod.rs` at C6. Until the hub-owned `entry/mod.rs` is free to edit, it is mounted here so
-// C1/C2 can compile and test in place. Delete this declaration when `entry/mod.rs` gains it.
-#[path = "mcp/mod.rs"]
-pub(crate) mod mcp;
 
 #[cfg(test)]
 mod tests;
@@ -34,4 +29,5 @@ pub(crate) use door::*;
 pub(crate) use facts::*;
 #[cfg(test)]
 pub(crate) use route::*;
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) use target::handle as target_handle;

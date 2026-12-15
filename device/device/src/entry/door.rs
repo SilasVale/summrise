@@ -54,6 +54,12 @@ pub struct DoorState {
     /// The browser call door, when it is enabled (the default; `SUMMRISE_P5_ENTRY=0`
     /// disables) and its facts exist.
     pub browser: Option<Arc<super::browser::BrowserEntry>>,
+    /// The three hub MCP doors' shared state (`/mcp`, `/mcp/all`, `/mcp/:device`).
+    ///
+    /// Built by `serve_entry` from the opened control role and the process's self/mesh handles.
+    /// A direct router fixture that leaves it `None` still gets each row's closed gate answer:
+    /// `403 hub_only` off the hub role, `503 unavailable` on a hub without control.
+    pub mcp: Option<Arc<super::mcp::McpState>>,
     /// The C3-3 browser authentication, when this entry has a control plane to ask.
     ///
     /// `None` is C3-2's door: the page is served, the sign-in routes are not mounted, and
@@ -380,8 +386,9 @@ async fn session() -> Response {
 ///
 /// Control rows are mounted by the hub entry's control router (in-process, behind the entry's
 /// cookie/assertion gate); until that mount arms a row the fallback answers the closed 501 the
-/// matrix names. Target rows either have a mounted hub-entry handler (the two MCP target doors
-/// today) or keep the closed 501. No Control/Target row is ever relayed to a console link or a
+/// matrix names. The three MCP rows are served here by `entry::mcp`, **by id before class**:
+/// `mcp.aggregate` is a Control-class row in the matrix while `mcp.proxy`/`mcp.device` are
+/// Target-class, and none of them is ever relayed to a console link, the S1 browser relay or a
 /// mesh control door: the entry is never a proxy to another device's control plane.
 async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> Response {
     let method = request.method().clone();
@@ -391,41 +398,61 @@ async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> 
             entry_error(StatusCode::BAD_REQUEST, "entry_path_invalid", None)
         }
         Err(RouteError::Unknown) => entry_error(StatusCode::NOT_FOUND, "entry_route_unknown", None),
-        Ok(classified)
-            if classified.class == RouteClass::Target
-                && matches!(classified.id.as_str(), "mcp.proxy" | "mcp.device") =>
-        {
-            // The two MCP target rows run entry -> mesh -> target through the same relay state
-            // the browser door uses. Without that state the row keeps its closed 501.
-            match &state.browser {
-                Some(entry) => super::browser::target_handle(entry, classified.id, request).await,
-                None => entry_error(
+        Ok(classified) => {
+            if matches!(
+                classified.id.as_str(),
+                "mcp.aggregate" | "mcp.proxy" | "mcp.device"
+            ) {
+                return mcp_dispatch(&state, &classified, &path, request).await;
+            }
+            match classified.class {
+                RouteClass::Control | RouteClass::Target | RouteClass::Enroll => entry_error(
+                    StatusCode::NOT_IMPLEMENTED,
+                    "entry_not_routed",
+                    Some(classified.id),
+                ),
+                RouteClass::Refused => entry_error(
+                    StatusCode::FORBIDDEN,
+                    "entry_route_refused",
+                    Some(classified.id),
+                ),
+                // A local row is mounted by `local_router` or by C3-1's routers; if one reaches the
+                // fallback, the mount and the matrix disagree, and the closed answer stays the
+                // matrix's: known, not served here.
+                RouteClass::Local => entry_error(
                     StatusCode::NOT_IMPLEMENTED,
                     "entry_not_routed",
                     Some(classified.id),
                 ),
             }
         }
-        Ok(classified) => match classified.class {
-            RouteClass::Control | RouteClass::Target | RouteClass::Enroll => entry_error(
-                StatusCode::NOT_IMPLEMENTED,
-                "entry_not_routed",
-                Some(classified.id),
-            ),
-            RouteClass::Refused => entry_error(
-                StatusCode::FORBIDDEN,
-                "entry_route_refused",
-                Some(classified.id),
-            ),
-            // A local row is mounted by `local_router` or by C3-1's routers; if one reaches the
-            // fallback, the mount and the matrix disagree, and the closed answer stays the
-            // matrix's: known, not served here.
-            RouteClass::Local => entry_error(
-                StatusCode::NOT_IMPLEMENTED,
-                "entry_not_routed",
-                Some(classified.id),
-            ),
-        },
+    }
+}
+
+/// Dispatch one MCP row (`mcp.aggregate`, `mcp.proxy`, `mcp.device`) to the shared MCP door
+/// state. The row id decides, never the matrix class; a state-less fixture still gets the closed
+/// role/control gate, never a fallback relay.
+async fn mcp_dispatch(
+    state: &DoorState,
+    classified: &routes::Classified,
+    path: &str,
+    request: Request<axum::body::Body>,
+) -> Response {
+    let Some(mcp) = state.mcp.as_deref() else {
+        return super::mcp::wiring::gate_without_state(state.role);
+    };
+    match classified.id.as_str() {
+        "mcp.aggregate" => super::mcp::aggregate::handle(mcp, request).await,
+        "mcp.proxy" => super::mcp::proxy::handle(mcp, request).await,
+        "mcp.device" => {
+            let device_id = path.strip_prefix("/mcp/").unwrap_or_default();
+            super::mcp::standard::handle(mcp, device_id, request).await
+        }
+        _ => entry_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "entry_not_routed",
+            Some(classified.id),
+        ),
     }
 }
 

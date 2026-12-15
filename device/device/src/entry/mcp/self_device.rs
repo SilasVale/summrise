@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use ed25519_dalek::VerifyingKey;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use summrise_protocol::{GrantEnvelope, PrincipalCredential, SubkeyCertificate};
 

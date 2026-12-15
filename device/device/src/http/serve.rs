@@ -43,7 +43,9 @@ pub async fn serve(
     // this hook. One closure serves both the enrollment and `host.restart`.
     //
     let restart = restart::exit_soon();
-    let (app, browser, _txns, runs) = router::router_with(
+    // The hub entry dials the mesh with the same link the loopback router's mesh service joins.
+    let mesh_for_entry = mesh.clone();
+    let (app, browser, _txns, runs, server) = router::router_with(
         &config,
         store,
         terminal::Limits::default(),
@@ -78,8 +80,16 @@ pub async fn serve(
                 control_state,
                 ..
             } = hub;
-            entry::serve_entry(&config, auth, Some(control_state))
-                .await
+            entry::serve_entry_with_mcp(
+                &config,
+                auth,
+                Some(control_state),
+                entry::mcp::McpWiring {
+                    server: Some(server),
+                    mesh: mesh_for_entry,
+                },
+            )
+            .await
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
         }
         None => None,

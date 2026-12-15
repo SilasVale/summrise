@@ -33,7 +33,7 @@ pub(crate) fn router_with_limits(
     store: Store,
     limits: terminal::Limits,
 ) -> (Router, Arc<browser::BrowserRegistry>) {
-    let (app, browser, _txns, _runs) = router_with(
+    let (app, browser, _txns, _runs, _server) = router_with(
         config,
         store,
         limits,
@@ -74,6 +74,7 @@ pub(super) fn router_with(
     Arc<browser::BrowserRegistry>,
     Arc<crate::txns::TxnRegistry>,
     Arc<capabilities::runs::Runs>,
+    Arc<crate::mcp::DeviceServer>,
 ) {
     router_with_browser(
         config,
@@ -116,6 +117,7 @@ pub(super) fn router_with_browser(
     Arc<browser::BrowserRegistry>,
     Arc<crate::txns::TxnRegistry>,
     Arc<capabilities::runs::Runs>,
+    Arc<crate::mcp::DeviceServer>,
 ) {
     // The MCP service and the panel share one terminal registry, so a session an MCP client opened
     // is the session the panel lists. `/mcp` is the same secret as `/api/state`: the gate runs before
@@ -135,7 +137,7 @@ pub(super) fn router_with_browser(
     // One holder-proof log for the process: a proof admitted at the panel cannot be replayed at
     // the MCP door, whichever transport carried it.
     let principal_replay = crate::principal::ReplayLog::new();
-    let (mcp_service, terminal, browser, txns, runs) =
+    let (mcp_service, terminal, browser, txns, runs, server) =
         crate::mcp::service_with_terminal_and_baselines(
             config,
             limits,
@@ -311,7 +313,7 @@ pub(super) fn router_with_browser(
         super::gate::local_entry_gate,
     ));
 
-    (app, browser, txns, runs)
+    (app, browser, txns, runs, server)
 }
 
 /// Test-only compatibility layer for route and handler suites: insert the local gate's loopback
