@@ -981,6 +981,7 @@ impl TwoDeviceEvents {
             version: Arc::from("test"),
             started: std::time::Instant::now(),
             browser: None,
+            mcp: None,
             auth: Some(Arc::clone(&auth)),
             audit: Arc::new(crate::mcp::Audit::new(&a.config.data)),
             control: None,

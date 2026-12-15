@@ -149,14 +149,7 @@ pub(crate) async fn serve_entry(
     control: Option<summrise_control::serve::ControlState>,
     bus: Option<Arc<summrise_bus::Bus>>,
 ) -> Result<Option<door::EntryDoor>, EntryError> {
-    serve_entry_with_mcp(
-        config,
-        facts,
-        control,
-        bus,
-        mcp::McpWiring::default(),
-    )
-    .await
+    serve_entry_with_mcp(config, facts, control, bus, mcp::McpWiring::default()).await
 }
 
 /// [`serve_entry`] with the hub process's self-execution and mesh-dial handles wired into the
