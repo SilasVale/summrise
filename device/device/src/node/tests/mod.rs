@@ -8,6 +8,7 @@ use crate::test_support::TempDir;
 mod epoch;
 mod id;
 mod panel;
+mod pin_file;
 mod registration;
 mod workspace_pin;
 

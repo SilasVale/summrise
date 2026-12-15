@@ -35,8 +35,12 @@ mod error;
 pub(crate) use self::error::NodeError;
 
 mod workspace_pin;
-#[allow(unused_imports)] // PersistedPin is named by the pin tests until the pin file reads it
 pub(crate) use self::workspace_pin::{PersistedPin, PinMismatch, WorkspacePin};
+
+mod pin_file;
+// PinStore/PinFileError are named by the pin tests until boot wiring reads them.
+#[allow(unused_imports)]
+pub(crate) use self::pin_file::{PinFileError, PinStore};
 
 mod epoch;
 #[cfg(test)]
