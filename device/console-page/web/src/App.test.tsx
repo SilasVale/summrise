@@ -140,6 +140,20 @@ vi.mock("./pluginApi", async (importOriginal) => {
   return { ...actual, listPlugins: pluginMocks.list };
 });
 
+// The wasm merge is counted, not replaced: one test needs to know how often a root render crosses
+// the boundary, and every other test keeps the real merge and its real answer.
+const mergeMocks = vi.hoisted(() => ({ calls: 0 }));
+vi.mock("./activityMerge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./activityMerge")>();
+  return {
+    ...actual,
+    mergeActivityWindow: (...args: Parameters<typeof actual.mergeActivityWindow>) => {
+      mergeMocks.calls += 1;
+      return actual.mergeActivityWindow(...args);
+    }
+  };
+});
+
 let signedIn = false;
 
 const workshop = {
@@ -4441,6 +4455,76 @@ describe("App", () => {
     // The machine answered that it still holds the call: agreement draws no mark.
     expect(document.body.textContent).not.toContain("only here");
   });
+
+  it("an unchanged reread does not cross the wasm merge again, and a changed one does", async () => {
+    // Stage4 prep adaptation (was 5ddd101f's five-second poll): on integration/stage1 the audit
+    // window is owned by the /events stream, so there is no poll interval to advance. The same
+    // reread of the same window is now driven by a lagged frame's catch-up, which calls the same
+    // `rereadAudit` reader the poll used to call.
+    const window = Array.from({ length: 30 }, (_, index) => ({
+      ...tokenCall,
+      ts_ms: Date.now() - index * 1_000,
+      tool: `poll.${index}`,
+      sentence: `Polled call ${index}`
+    }));
+    // A real HTTP answer is a fresh array with the same content; that is the case the memo must
+    // hit. Flipping `changed` makes the next answer differ in one tool, so the same driving
+    // proves the memo is keyed on content rather than frozen. A flag, not an answer count: how
+    // many reads boot and the scope effect made before this test drives its own is not pinned.
+    let changed = false;
+    // The unchanged reread is gated: its answer is held until this test releases it, so the
+    // assertions below run after that reread has landed (every state update flushed), not while
+    // it is still on the wire - early, even an unmemoised merge would not have run yet.
+    let holdNext = false;
+    let releaseHeld: (() => void) | null = null;
+    mocks.audit.mockImplementation(async () => {
+      const answer = window.map((line, index) =>
+        changed && index === 0 ? { ...line, tool: "poll.changed", sentence: "Changed call" } : { ...line }
+      );
+      if (holdNext) {
+        holdNext = false;
+        return new Promise<typeof answer>((resolve) => {
+          releaseHeld = () => resolve(answer);
+        });
+      }
+      return answer;
+    });
+    await bootAndSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    await screen.findByRole("heading", { name: "Activity", level: 1 });
+    await waitFor(() => expect(document.querySelectorAll(".timeline-row")).toHaveLength(30));
+    await waitFor(() => expect(mocks.audit).toHaveBeenCalled());
+    expect(mergeMocks.calls).toBeGreaterThan(0);
+
+    // One reread, unchanged content: a lagged frame asks the stream's catch-up for the window,
+    // the audit answers with equal JSON, and the merge must not run again.
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    const beforeUnchanged = mergeMocks.calls;
+    const readsBefore = mocks.audit.mock.calls.length;
+    holdNext = true;
+    await act(async () => {
+      source.emit("lagged", { dropped: 1 });
+    });
+    await waitFor(() => expect(mocks.audit.mock.calls.length).toBeGreaterThan(readsBefore));
+    await waitFor(() => expect(releaseHeld).not.toBeNull());
+    await act(async () => {
+      releaseHeld?.();
+    });
+    releaseHeld = null;
+    expect(mergeMocks.calls).toBe(beforeUnchanged);
+
+    // One more reread, changed content: the merge runs again, so the assertion above is not merely
+    // observing a page that stopped rereading.
+    changed = true;
+    const beforeChanged = mergeMocks.calls;
+    const readsBeforeChanged = mocks.audit.mock.calls.length;
+    await act(async () => {
+      source.emit("lagged", { dropped: 1 });
+    });
+    await waitFor(() => expect(mocks.audit.mock.calls.length).toBeGreaterThan(readsBeforeChanged));
+    await waitFor(() => expect(screen.getByText("Changed call")).toBeInTheDocument());
+    expect(mergeMocks.calls).toBeGreaterThan(beforeChanged);
+  }, 30_000);
 
 });
 
