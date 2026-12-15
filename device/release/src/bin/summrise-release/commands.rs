@@ -1,189 +1,22 @@
-//! `summrise-release sign` — the offline half of distribution (design §4.4, §6).
-//!
-//! The command is parsed by hand on purpose: the workspace has no argument-parsing dependency, and
-//! the signer's one command is small enough that a typed `CliError` is clearer than a framework.
-//! The signing seed never appears in `argv`; `--key-file` names a 0600 file whose contents the
-//! signer reads and never prints. Offline verification accepts only a caller-trusted public key.
+//! The subcommands `summrise-release` dispatches to, and the argument helpers they share.
 
 use std::ffi::OsString;
-use std::fmt;
 use std::path::PathBuf;
-use std::process::ExitCode;
 
 use ed25519_dalek::VerifyingKey;
 
 use summrise_release::{
     generate_seed, hex_encode, now_ms, read_seed, revoke_file, sign_file, sign_sidecar,
-    verify_artifact_file, verify_document_file, version_is_plain, ArtifactVerificationError,
-    Channel, DocumentVerificationError, RevokeError, RevokeRequest, SignError, SignRequest,
+    verify_artifact_file, verify_document_file, version_is_plain, Channel, RevokeRequest,
+    SignRequest,
 };
 
-const SIGN_USAGE: &str = "usage: summrise-release sign --key-file <hex-seed-file> \
-                          --artifact <file> --version X.Y.Z --channel stable|canary \
-                          --url <url> --min-version X.Y.Z --out <path> \
-                          [--allow-plaintext]";
+use super::{
+    CliError, KEYGEN_USAGE, PUBKEY_USAGE, REVOKE_USAGE, SIDECAR_USAGE, SIGN_USAGE,
+    VERIFY_ARTIFACT_USAGE, VERIFY_DOCUMENT_USAGE,
+};
 
-const REVOKE_USAGE: &str = "usage: summrise-release revoke --key-file <hex-seed-file> \
-                            (--document <release.json> | --version X.Y.Z --sha256 <hex>) \
-                            [--reason <text>] [--from <revocations.json>] --out <path>";
-
-const SIDECAR_USAGE: &str = "usage: summrise-release sidecar --key-file <hex-seed-file> \
-                             --artifact <file> --version X.Y.Z --channel stable|canary \
-                             --out <path>";
-
-const VERIFY_ARTIFACT_USAGE: &str = "usage: summrise-release verify-artifact --artifact <file> \
-    --sidecar <file> --public-key <64-hex-public-key> --version X.Y.Z --channel stable|canary\n\
-    Verifies signed bytes/version/channel; does not establish installer kind or installation.";
-
-const VERIFY_DOCUMENT_USAGE: &str = "usage: summrise-release verify-document --document <file> \
-    --public-key <64-hex-public-key> --version X.Y.Z --channel stable|canary\n\
-    Verifies native policy/artifact signatures, freshness and expected version/channel; \
-    does not verify payload bytes or installation state.";
-
-const PUBKEY_USAGE: &str = "usage: summrise-release pubkey --key-file <hex-seed-file>";
-
-const KEYGEN_USAGE: &str = "usage: summrise-release keygen --out <new-seed-file>";
-
-const USAGE: &str = "usage: summrise-release sign ...   (see --help after the subcommand)\n\
-                     usage: summrise-release revoke ...\n\
-                     usage: summrise-release sidecar ...\n\
-                     usage: summrise-release verify-artifact ...\n\
-                     usage: summrise-release verify-document ...\n\
-                     usage: summrise-release pubkey ...\n\
-                     usage: summrise-release keygen ...";
-
-#[derive(Debug)]
-enum CliError {
-    MissingCommand,
-    UnknownCommand(String),
-    NonUnicode,
-    MissingFlag(&'static str),
-    DuplicateFlag(&'static str),
-    MissingValue(&'static str),
-    UnknownFlag(String),
-    UnexpectedArgument(String),
-    InvalidChannel(String),
-    InvalidVersion(String),
-    InvalidSha256(String),
-    InvalidPublicKey,
-    VerifyArtifact(ArtifactVerificationError),
-    VerifyDocument(DocumentVerificationError),
-    ConflictingSource,
-    Sign(SignError),
-    Revoke(RevokeError),
-}
-
-impl CliError {
-    fn is_usage(&self) -> bool {
-        match self {
-            CliError::Sign(_) | CliError::VerifyArtifact(_) | CliError::VerifyDocument(_) => false,
-            CliError::Revoke(error) => error.is_usage(),
-            _ => true,
-        }
-    }
-
-    fn exit_code(&self) -> u8 {
-        if self.is_usage() {
-            2
-        } else {
-            1
-        }
-    }
-}
-
-impl fmt::Display for CliError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CliError::MissingCommand => f.write_str(
-                "missing the `sign`, `revoke`, `sidecar`, `verify-artifact`, `verify-document`, `pubkey` or `keygen` subcommand",
-            ),
-            CliError::UnknownCommand(command) => {
-                write!(
-                    f,
-                    "unknown subcommand {command:?}; expected `sign`, `revoke`, `sidecar`, `verify-artifact`, `verify-document`, `pubkey` or `keygen`"
-                )
-            }
-            CliError::NonUnicode => f.write_str("an argument is not valid UTF-8"),
-            CliError::MissingFlag(flag) => write!(f, "missing required flag {flag}"),
-            CliError::DuplicateFlag(flag) => write!(f, "flag {flag} is given more than once"),
-            CliError::MissingValue(flag) => write!(f, "flag {flag} needs a value"),
-            CliError::UnknownFlag(flag) => write!(f, "unknown flag {flag}"),
-            CliError::UnexpectedArgument(argument) => {
-                write!(f, "unexpected argument {argument:?}")
-            }
-            CliError::InvalidChannel(channel) => {
-                write!(f, "unknown channel {channel:?}; expected stable or canary")
-            }
-            CliError::InvalidVersion(version) => {
-                write!(
-                    f,
-                    "the release version {version:?} is not major.minor.patch"
-                )
-            }
-            CliError::InvalidSha256(sha256) => {
-                write!(f, "the artifact sha256 {sha256:?} is not 64 hex characters")
-            }
-            CliError::InvalidPublicKey => f.write_str(
-                "the public key is not a valid 64-hex-character Ed25519 public key",
-            ),
-            CliError::VerifyArtifact(error) => write!(f, "cannot verify the artifact: {error}"),
-            CliError::VerifyDocument(error) => write!(f, "cannot verify the document: {error}"),
-            CliError::ConflictingSource => {
-                f.write_str("give either --document or --version/--sha256, not both")
-            }
-            CliError::Sign(error) => write!(f, "cannot sign the release: {error}"),
-            CliError::Revoke(error) => write!(f, "cannot revoke the release: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for CliError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            CliError::Sign(error) => Some(error),
-            CliError::Revoke(error) => Some(error),
-            CliError::VerifyArtifact(error) => Some(error),
-            CliError::VerifyDocument(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("summrise-release: {error}");
-            if error.is_usage() {
-                eprintln!("{USAGE}");
-            }
-            ExitCode::from(error.exit_code())
-        }
-    }
-}
-
-fn run() -> Result<(), CliError> {
-    let mut args = std::env::args_os().skip(1);
-    let command = args.next().ok_or(CliError::MissingCommand)?;
-    let command = command.to_str().ok_or(CliError::NonUnicode)?;
-
-    match command {
-        "sign" => sign(args),
-        "revoke" => revoke(args),
-        "sidecar" => sidecar(args),
-        "verify-artifact" => verify_artifact(args),
-        "verify-document" => verify_document(args),
-        "pubkey" => pubkey(args),
-        "keygen" => keygen(args),
-        "--help" | "-h" => {
-            println!("{USAGE}");
-            Ok(())
-        }
-        other => Err(CliError::UnknownCommand(other.to_owned())),
-    }
-}
-
-fn sign<I>(mut args: I) -> Result<(), CliError>
+pub(super) fn sign<I>(mut args: I) -> Result<(), CliError>
 where
     I: Iterator<Item = OsString>,
 {
@@ -281,7 +114,7 @@ where
 }
 
 /// The `keygen` subcommand: a new seed where it will live, and its public half on stdout.
-fn keygen<I>(mut args: I) -> Result<(), CliError>
+pub(super) fn keygen<I>(mut args: I) -> Result<(), CliError>
 where
     I: Iterator<Item = OsString>,
 {
@@ -311,7 +144,7 @@ where
 /// The workflow derives the compile-time keys from the seeds it already holds, so the build key and
 /// the signing key cannot drift: a second copy of a public key in a workflow file is a copy that
 /// goes stale the day the key is rotated.
-fn pubkey<I>(mut args: I) -> Result<(), CliError>
+pub(super) fn pubkey<I>(mut args: I) -> Result<(), CliError>
 where
     I: Iterator<Item = OsString>,
 {
@@ -341,7 +174,7 @@ where
 }
 
 /// The `sidecar` subcommand: sign an artifact for the first generation, with the launcher key.
-fn sidecar<I>(mut args: I) -> Result<(), CliError>
+pub(super) fn sidecar<I>(mut args: I) -> Result<(), CliError>
 where
     I: Iterator<Item = OsString>,
 {
@@ -409,7 +242,7 @@ where
 }
 
 /// Offline verification of signed bytes, with expectations supplied by the caller.
-fn verify_artifact<I>(mut args: I) -> Result<(), CliError>
+pub(super) fn verify_artifact<I>(mut args: I) -> Result<(), CliError>
 where
     I: Iterator<Item = OsString>,
 {
@@ -478,7 +311,7 @@ where
 }
 
 /// Offline authentication of both native document signatures and freshness, with exact expectations.
-fn verify_document<I>(mut args: I) -> Result<(), CliError>
+pub(super) fn verify_document<I>(mut args: I) -> Result<(), CliError>
 where
     I: Iterator<Item = OsString>,
 {
@@ -552,7 +385,7 @@ fn parse_public_key(text: &str) -> Result<VerifyingKey, CliError> {
 }
 
 /// The `revoke` subcommand: append one withdrawn release and sign the list with the release key.
-fn revoke<I>(mut args: I) -> Result<(), CliError>
+pub(super) fn revoke<I>(mut args: I) -> Result<(), CliError>
 where
     I: Iterator<Item = OsString>,
 {
