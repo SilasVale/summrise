@@ -36,18 +36,18 @@ import * as fs from "fs";
 import * as http from "http";
 import { startHelperHost, HelperHost } from "./helper-host";
 import { windowChrome, chromeMode } from "./window-chrome";
-// THE SHORTCUT MENU (G8-A): the Rust shell's ten Session/Window rows as one table, consumed by the
+// THE SHORTCUT MENU (G8-A): the desktop's ten Session/Window rows as one table, consumed by the
 // application menu below and (for the four Session rows) the tray. Application accelerators only —
 // no system-wide hotkey; see `app-menu.ts` for why and for the window zoom clamp.
 import { buildAppMenu, steppedZoom, ZOOM_STEP, type MenuAction, type SessionAction } from "./app-menu";
-// THE SESSION DEEP LINKS (G8-B): the Rust shell's four fragments, the JSON-escaped hash script and the
-// hash-vs-load decision. The target is the MAIN window; this shell has no console window.
+// THE SESSION DEEP LINKS (G8-B): the four Session fragments, the JSON-escaped hash script and the
+// hash-vs-load decision. The target is the MAIN window; this host has no console window.
 import { sessionFragment, hashScript, deepLinkTarget } from "./console-links";
-// WINDOW STATE (G9): where the two shell windows remember their DIP geometry, maximized/fullscreen
+// WINDOW STATE (G9): where the two desktop windows remember their DIP geometry, maximized/fullscreen
 // state and per-origin page zoom. The pure rules live in the hand-written `src/window-state.js`
 // (+ `.d.ts` twin), which owns the state file format. The file is
-// `%LOCALAPPDATA%\Summrise\desktop-window.json` — beside the Rust shell's `window.json`, but a
-// DIFFERENT file (the shells never share geometry), and never the device data directory.
+// `%LOCALAPPDATA%\Summrise\desktop-window.json` — a DIFFERENT file from the device's own state,
+// and never the device data directory.
 import {
   windowStatePath, readWindowState, restoreWindowRecord, recordWindow, saveWindowRecord,
   zoomOriginOf, zoomForOrigin, recordZoom,
@@ -81,7 +81,7 @@ import {
   browserSessionsBind, browserOpen, browserClose, browserList, browserCloseAll,
 } from "./browser-sessions";
 
-/** EVERY POLICY NUMBER THIS HOST READS, from `agent/summrise-shell-policy`; `shellConstants()` is the
+/** EVERY POLICY NUMBER THIS HOST READS, from `device/summrise-shell-policy`; `shellConstants()` is the
  *  one parse. A key the host no longer reads (the agent task, the menu flush, the schtasks timeout,
  *  the control probe, the harness-table fetch) is NOT declared here — the crate's table still carries
  *  it, but this interface is the shell's half of the contract, not a copy of the crate's. */
@@ -156,10 +156,9 @@ const START_VISIBLE = process.env.SUMMRISE_START_VISIBLE !== "0";
  *  default page is the hub entry when configured and reachable, else this machine's local entry;
  *  the tray's "Open hub" and "Open local page (this machine)" rows are the two doors. */
 type DesktopPhase = "waiting" | "running" | "closing" | "quit-ready";
-type StartupIntent = "main" | "browser" | "harness" | "fallback";
+type StartupIntent = "main" | "browser" | "harness";
 let phase: DesktopPhase = "waiting";
 const startupIntents: StartupIntent[] = [];
-if (process.argv.includes("--fallback")) startupIntents.push("fallback");
 if (process.argv.includes("--harness")) startupIntents.push("harness");
 else if (process.argv.includes("--browser")) startupIntents.push("browser");
 let helperHost: HelperHost | undefined;
@@ -167,8 +166,7 @@ let shutdown: Promise<void> | undefined;
 const stopUi: Array<() => void> = [];
 function dispatchIntent(intent: StartupIntent): void {
   if (phase !== "running") return;
-  if (intent === "fallback") openFallbackShell();
-  else if (intent === "main") focusMain();
+  if (intent === "main") focusMain();
   else openHost(intent);
 }
 function requestIntent(intent: StartupIntent): void {
@@ -176,12 +174,9 @@ function requestIntent(intent: StartupIntent): void {
   else dispatchIntent(intent);
 }
 // THE DIAGNOSTICS TRIO ARE THEIR OWN MODULE (hand-written JS): the diagnostics/About texts and the
-// log folder, naming the configured hub origin and the local entry. This file owns only WHEN they
+// desktop data folder, naming the configured hub origin and the local entry. This file owns only WHEN they
 // run (tray rows) and what copying/opening does (clipboard / dialog / folder).
-import { shellLogFolder, diagnosticsText, aboutText } from "./shell-diagnostics";
-// THE FALLBACK TRIGGER IS ITS OWN MODULE: the path derivation and the detached `--panel` spawn are
-// testable without Electron, and this file owns only WHEN to call them (a tray row or `--fallback`).
-import { launchFallbackShell } from "./fallback-shell";
+import { desktopDataFolder, diagnosticsText, aboutText } from "./shell-diagnostics";
 // THE INSTALLER'S CLI CHECKS: the argument decision, the session refusal, the check items and the
 // exit code they imply live in `cli-check.ts` so they are testable without Electron. This file
 // supplies the facts and creates the one window the window smoke needs.
@@ -586,7 +581,7 @@ function focusMain(): void {
 }
 
 /** Deliver one Session row's deep link to the MAIN window (G8-B). Both the tray's Session rows and
- *  the application menu's Session rows call this. The fragment is the Rust shell's
+ *  the application menu's Session rows call this. The fragment is the Session protocol's
  *  (`console-links.ts`); an admitted device page gets `window.location.hash = <JSON literal>` through
  *  `executeJavaScript`, while an offline, foreign or not-yet-loaded main window is first loaded at the
  *  intended entry URL plus the fragment and then focused. Delivery never rewrites or deduplicates the
@@ -687,39 +682,19 @@ function dispatchMenu(action: MenuAction): void {
   }
 }
 
-/** Open the shell log folder: `%LOCALAPPDATA%\Summrise`, where the FALLBACK Rust shell writes
- *  `shell.log` (this host writes no log file — the folder is the entry, and it stays truthful
- *  while `summrise-shell.exe` ships as the `--panel` fallback). A failure is a visible dialog,
- *  the same door the fallback row uses; the Rust shell's silent no-op is not copied. */
-async function openShellLogFolder(): Promise<void> {
-  const dir = shellLogFolder(process.env, app.getPath("userData"));
+/** Open the desktop data folder: `%LOCALAPPDATA%\Summrise`, which holds `desktop-window.json`
+ *  and the desktop's support files (this host writes no log file; the folder is the entry).
+ *  A failure is a visible dialog rather than a dead click. */
+async function openDesktopDataFolder(): Promise<void> {
+  const dir = desktopDataFolder(process.env, app.getPath("userData"));
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch { /* shell.openPath below reports the failure */ }
   const failure = await shell.openPath(dir);
   if (failure) {
-    console.error(`[summrise] shell log folder could not be opened: ${dir}: ${failure}`);
-    dialog.showErrorBox("Summrise", `Could not open the shell log folder:\n\n${dir}\n${failure}`);
+    console.error(`[summrise] desktop data folder could not be opened: ${dir}: ${failure}`);
+    dialog.showErrorBox("Summrise", `Could not open the desktop data folder:\n\n${dir}\n${failure}`);
   }
-}
-
-/** Open the installed Rust shell in its WINDOW-ONLY mode (`--panel`): no tray, helper, first-run,
- *  geometry or reconnect. Called from the tray row and from an explicit `--fallback` argv only — this
- *  host never starts the fallback by itself, because Electron stays the one automatic surface.
- *
- *  The path is `process.execPath`'s sibling (the installed `summrise-shell.exe`), not a config value.
- *  A missing shell is a visible dialog rather than a dead click; a spawn failure is the same door. */
-function openFallbackShell(): void {
-  if (phase === "closing" || phase === "quit-ready") return;
-  const result = launchFallbackShell({ execPath: process.execPath });
-  if (result.ok) {
-    console.log(`[summrise] fallback shell opened: ${result.path}${result.pid ? ` (pid ${result.pid})` : ""}`);
-    return;
-  }
-  dialog.showErrorBox(
-    "Summrise fallback shell",
-    "The window-only fallback shell (summrise-shell.exe) could not be opened.\n\n" + result.error,
-  );
 }
 
 // ── THE INSTALLER'S CLI CHECKS ────────────────────────────────────────────────────────────────
@@ -729,7 +704,7 @@ function openFallbackShell(): void {
 /** The flags and the Windows session name, read once: neither the argv nor the environment changes
  *  under this process. `--check-window` wins over `--self-check` (see `checkMode`). */
 const CHECK_MODE: CheckMode | null = checkMode(process.argv);
-/** The Node-visible stand-in for the Rust shell's numeric session id (see `sessionRefusal`). */
+/** The Node-visible stand-in for the Windows session id (see `sessionRefusal`). */
 const SESSION_NAME = process.env.SESSIONNAME;
 async function runCliCheck(mode: CheckMode): Promise<void> {
   // The same custom-port resolution the normal boot does before any window or probe: the checks
@@ -747,7 +722,6 @@ async function runCliCheck(mode: CheckMode): Promise<void> {
 async function runSelfCheck(agentPort: number, dshPort: number): Promise<void> {
   const configPath = path.join(INSTALL_ROOT, "etc", "config.yaml");
   const helperPath = path.join(INSTALL_ROOT, "summrise-helper.exe");
-  const shellPath = path.join(INSTALL_ROOT, "summrise-shell.exe");
   let configReadable = false;
   try {
     const fd = fs.openSync(configPath, "r");
@@ -788,21 +762,19 @@ async function runSelfCheck(agentPort: number, dshPort: number): Promise<void> {
     dshPort,
     helperPath,
     helperExists: fs.existsSync(helperPath),
-    shellPath,
-    shellExists: fs.existsSync(shellPath),
   });
   console.log(checkReport("self-check", items));
   flushThenExit(exitCodeFor(items), { exit: (c) => app.exit(c) });
 }
 
-/** `--check-window`: the Rust shell's installer smoke, on Electron. Session 0 is refused by name
+/** `--check-window`: the installer's window smoke, on Electron. Session 0 is refused by name
  *  with exit 2 before a window is built; an interactive session builds the main window on the
  *  LOCAL entry (deterministic, no hub probe and no window-state read), pins the local tripwire
  *  decisions, and exits 0. A window that cannot be built or a page that cannot load exits 1. */
 function runCheckWindow(): void {
   const refusal = sessionRefusal(process.platform, SESSION_NAME);
   if (refusal) {
-    // No event loop, no window: the answer is the named line and exit 2, exactly the Rust shell's.
+    // No event loop, no window: the answer is the named refusal line and exit 2.
     console.log(refusal.line);
     flushThenExit(refusal.code, { exit: (c) => app.exit(c) });
     return;
@@ -816,7 +788,7 @@ function runCheckWindow(): void {
     try {
       checkWin = new BrowserWindow({
         width: 1200, height: 800, title: "Summrise",
-        // The Rust diagnostic builds a VISIBLE window: the point is the real window station, and a
+        // The window smoke builds a VISIBLE window: the point is the real window station, and a
         // hidden one would prove less. Session 0 was refused above.
         show: true,
         backgroundColor: "#f3f0e8",
@@ -870,15 +842,14 @@ if (CHECK_MODE) void runCliCheck(CHECK_MODE);
 
 // stage-m: SINGLE-INSTANCE LOCK — a second Summrise exits, and its argv is routed to the running
 // instance: `--browser`/`--harness` open the host window, anything else focuses the main window.
-// A CLI check takes no lock: it is not a second surface, and the Rust shell decides its own
-// diagnostics before its mutex for the same reason.
+// A CLI check takes no lock: it is not a second surface, and each check decides its own
+// diagnostics before any mutex for the same reason.
 const gotTheLock = CHECK_MODE ? false : app.requestSingleInstanceLock();
 if (!gotTheLock && !CHECK_MODE) {
   app.quit();
 } else if (gotTheLock) {
   app.on("second-instance", (_event, argv) => {
-    if (argv.includes("--fallback")) requestIntent("fallback");
-    else if (argv.includes("--harness")) requestIntent("harness");
+    if (argv.includes("--harness")) requestIntent("harness");
     else if (argv.includes("--browser")) requestIntent("browser");
     else requestIntent("main");
   });
@@ -1070,7 +1041,7 @@ ipcHandle("window-controls:toggle-maximize", () => {
 });
 ipcHandle("window-controls:close", () => { hostWin?.close(); return { ok: true }; });
 
-// --- Agent lifecycle (stage-m: Rust owns it; the shell only probes) ---
+// --- Agent lifecycle (stage-m: the device owns it; this host only probes) ---
 // review #2 (HIGH): a raw TCP connect only proves the PORT is held — an agent that is wedged but
 // still listening keeps the connect succeeding. Liveness = GET /api/health answers within the budget.
 function agentResponds(timeoutMs = AGENT_PROBE_DEFAULT_MS): Promise<boolean> {
@@ -1118,7 +1089,7 @@ const httpServer = http.createServer((req, res) => {
   // A PREFLIGHT IS ANSWERED BEFORE THE VETO: moving the check below would start 403-ing legitimate
   // CORS preflights and the plain-browser path would stop working with no other symptom.
   if (controlIsPreflight(req.method ?? "")) return send({ ok: true });
-  // THE DECISION ITSELF IS RUST (agent/summrise-url-policy) and was an inline regex with NO `$`
+  // THE DECISION ITSELF IS RUST (device/summrise-url-policy) and was an inline regex with NO `$`
   // ANCHOR, so `http://127.0.0.1.evil.com` passed — the same class as the `startsWith(BASE)` bug that
   // crate exists to kill.
   if (!controlOriginOk(req.headers.origin)) {
@@ -1146,7 +1117,6 @@ const httpServer = http.createServer((req, res) => {
         exePath: process.execPath,
         electron: process.versions.electron,
         appVersion: app.getVersion(),
-        shellPath: path.join(INSTALL_ROOT, "summrise-shell.exe"),
         currentPath: path.join(INSTALL_ROOT, "current.txt"),
         previousPath: path.join(INSTALL_ROOT, "previous.txt"),
       }).then(send, (e) => send({ ok: false, error: String(e) }, 500));
@@ -1203,8 +1173,6 @@ if (gotTheLock) {
     const admission = await helperHost.ready;
     if (phase !== "waiting") return;
     if (process.platform === "win32" && admission !== "ready") {
-      // Only an already explicit window-only request survives failed native admission.
-      for (const intent of startupIntents.splice(0)) if (intent === "fallback") openFallbackShell();
       const detail = admission === "owner-conflict"
         ? "Another native Summrise owner is already running. Quit it before starting Summrise Desktop."
         : "The installed summrise-helper.exe could not establish native ownership. Repair the Summrise installation and start it again.";
@@ -1230,7 +1198,7 @@ if (gotTheLock) {
 
     // THE APPLICATION MENU IS THE SHORTCUT TABLE (G8-A), installed ONCE after admission. Removing the
     // old menu template alone would leave Electron's default File/Edit/View/Window/Help menu; this
-    // replaces it with the Rust shell's Session/Window rows, and `autoHideMenuBar` (window-chrome.ts)
+    // replaces it with the Session/Window rows, and `autoHideMenuBar` (window-chrome.ts)
     // keeps the bar out of the way until Alt asks for it. The tray's context menu is separate.
     Menu.setApplicationMenu(Menu.buildFromTemplate(buildAppMenu(dispatchMenu)));
 
@@ -1439,16 +1407,16 @@ if (gotTheLock) {
       if (phase === "running") focusMain();
     };
     /** The facts every diagnostics surface quotes, resolved fresh at the click: the build, last
-     *  health answer, the configured hub origin (or "not configured"), the local entry and the log
-     *  folder. No credential. */
-    const shellFacts = () => ({
+     *  health answer, the configured hub origin (or "not configured"), the local entry and the
+     *  desktop data folder. No credential. */
+    const desktopFacts = () => ({
       version: (typeof app.getVersion === "function" ? app.getVersion() : "") || trayFacts.version || "unknown",
       electronVersion: process.versions.electron || "",
       health: trayHealthLabel || "unknown",
       hubOrigin: entryConfig.hubOrigin,
       hubSource: entryConfig.hubSource,
       localEntry: entryConfig.localEntry,
-      logFolder: shellLogFolder(process.env, app.getPath("userData")),
+      dataFolder: desktopDataFolder(process.env, app.getPath("userData")),
     });
     // A main-frame load failure of a hub/local entry re-evaluates ONCE with that page excluded
     // (hub fails mid-load → local/offline; local fails → offline). A second failure in the same
@@ -1514,7 +1482,7 @@ if (gotTheLock) {
         console.warn(cdpWarningUnreachable(K.CDP_PORT));
       }
     })();
-    // Startup intents (`--browser`/`--harness`/`--fallback` and second-instance requests) are queued
+    // Startup intents (`--browser`/`--harness` and second-instance requests) are queued
     // until admission succeeds and dispatched at the END of boot, after the host window and browser
     // view exist — so the Browser tab is never an empty pane. See the dispatch loop below.
 
@@ -1627,12 +1595,11 @@ if (gotTheLock) {
           case "hub": return { label: row.label, click: () => { void openHubEntry(); } };
           case "browser": return { label: row.label, click: () => openHost("browser") };
           case "harness": return { label: row.label, click: () => openHost("harness") };
-          case "fallback": return { label: row.label, click: () => openFallbackShell() };
           case "diagnostics": return {
             label: row.label,
             click: () => {
               if (phase !== "running") return;
-              clipboard.writeText(diagnosticsText(shellFacts()));
+              clipboard.writeText(diagnosticsText(desktopFacts()));
               console.log("[summrise] shell diagnostics copied to the clipboard");
             },
           };
@@ -1644,12 +1611,12 @@ if (gotTheLock) {
               dialog.showMessageBox(win ?? undefined as unknown as BrowserWindow, {
                 type: "info",
                 title: "About Summrise",
-                message: aboutText(shellFacts()),
+                message: aboutText(desktopFacts()),
                 buttons: ["OK"],
               });
             },
           };
-          case "logs": return { label: row.label, click: () => { void openShellLogFolder(); } };
+          case "logs": return { label: row.label, click: () => { void openDesktopDataFolder(); } };
           case "update": return {
             label: row.label,
             click: () => {

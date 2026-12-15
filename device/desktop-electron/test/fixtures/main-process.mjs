@@ -144,11 +144,6 @@ const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {
   if (request === "electron") return electron;
   if (request === "child_process") return { ...require("node:child_process"), spawn(command, argv, options) {
-    if (/summrise-shell\.exe$/i.test(command)) {
-      record("fallback", { argv, options });
-      const marker = realSpawn(nodeExe, ["-e", "process.exit(0)"], options);
-      return marker;
-    }
     if (/summrise-helper\.exe$/i.test(command)) {
       const fixture = fileURLToPath(new URL("./helper-process.mjs", import.meta.url));
       helper = realSpawn(config.mode === "missing" ? "/missing/helper" : nodeExe, config.mode === "missing" ? [] : [fixture, config.mode || "ready", String(config.delay || 0)], { ...options, env: { ...process.env, NODE_OPTIONS: "" } });
@@ -158,7 +153,9 @@ Module._load = function(request, parent, isMain) {
     }
     throw new Error(`Unexpected spawn ${command}`);
   }};
-  if (request === "fs") return { ...require("node:fs"), existsSync(p) { return /summrise-shell\.exe$/i.test(String(p)) || /SummriseDesktop\.exe$/i.test(String(p)) || require("node:fs").existsSync(p); } };
+  // The fixture's process.execPath names the installed desktop exe; report it present so the
+  // required `executable` self-check item passes under plain Node.
+  if (request === "fs") return { ...require("node:fs"), existsSync(p) { return /SummriseDesktop\.exe$/i.test(String(p)) || require("node:fs").existsSync(p); } };
   // The HTTP/socket facade represents the external runtime and never binds a product port.
   if (request === "http") return { ...require("node:http"), createServer(handler) { controlHandler = handler; return { listen() { record("listen"); }, close() {} }; }, get(_url, _opts, cb) {
     const req = new EventEmitter(); req.destroy = () => {};
@@ -255,7 +252,7 @@ process.on("message", message => {
     if (!found) record("menu-missing", { id: message.id, label: message.label });
     else { found.click(); record("menu-clicked", { id: found.id, label: found.label }); }
   }
-  // Focus a shell/session window by exact title or title prefix, or clear focus: the fixture's
+  // Focus a desktop/session window by exact title or title prefix, or clear focus: the fixture's
   // `BrowserWindow.getFocusedWindow()` answers whoever was focused last.
   if (message.action === "focus-window") {
     const target = windows.find(w => (message.title && w.options?.title === message.title) ||

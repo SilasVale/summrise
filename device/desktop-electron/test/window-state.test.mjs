@@ -77,9 +77,9 @@ test("a missing file answers the defaults", (t) => {
       fullscreen: false,
       zoomFactor: 1,
     },
-    "a fresh install opens 1200x800, centred on the primary display instead of Rust's 1280x840",
+    "a fresh install opens 1200x800, centred on the primary display instead of the retired 1280x840",
   );
-  assert.equal(WINDOW_DEFAULT.width, 1200, "the first-run size stays the Electron shell's, not the Rust shell's");
+  assert.equal(WINDOW_DEFAULT.width, 1200, "the first-run size stays the desktop host's, not the retired shell's");
   assert.equal(WINDOW_DEFAULT.height, 800);
 });
 
@@ -213,14 +213,14 @@ test("a zoom factor outside the shell range is clamped", (t) => {
   assert.equal(restoreWindowRecord(undefined, [PRIMARY], WINDOW_DEFAULT).zoomFactor, 1, "no record means 100%");
 });
 
-test("the state file sits beside the rust shell window file", () => {
+test("the state file sits in the desktop data folder, not the device window file", () => {
   assert.equal(STATE_NAME, "desktop-window.json");
   assert.equal(STATE_DIR, "Summrise");
   const statePath = windowStatePath({ LOCALAPPDATA: "/tmp/la" }, "/tmp/ud");
   assert.equal(statePath, path.join("/tmp/la", "Summrise", "desktop-window.json"),
     "the state file lives under %LOCALAPPDATA%\\Summrise");
   assert.notEqual(statePath, path.join("/tmp/la", "Summrise", "window.json"),
-    "the Electron shell never reads or writes the Rust shell's window.json");
+    "the desktop host never reads or writes the device's window.json");
   assert.equal(statePath.endsWith("window.json"), true, "the filename still names the window record");
   assert.equal(statePath.endsWith("desktop-window.json"), true);
   for (const env of [{}, { LOCALAPPDATA: "" }, { LOCALAPPDATA: "   " }]) {
@@ -480,12 +480,12 @@ test("both shell windows restore before they show", () => {
   assert.ok(mainBindAt > 0 && mainShowAt > mainBindAt, "the main window binds state before its ready-to-show handler");
 });
 
-test("the state file is not the rust shell window json", () => {
+test("the state file is not the device window json", () => {
   const source = read("src/window-state.js");
-  assert.match(source, /desktop-window\.json/, "the module names the Electron state file");
+  assert.match(source, /desktop-window\.json/, "the module names the desktop state file");
   const statePath = windowStatePath({ LOCALAPPDATA: "/tmp/la" }, "/tmp/ud");
   assert.equal(statePath !== path.join("/tmp/la", "Summrise", "window.json"), true,
-    "the Electron state file is not the Rust shell's window.json");
+    "the desktop state file is not the device's window.json");
   assert.equal(statePath.endsWith("desktop-window.json"), true);
 });
 

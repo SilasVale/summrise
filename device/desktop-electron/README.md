@@ -1,9 +1,8 @@
 # summrise-desktop
 
 The Electron desktop host: tray, main window, native menu, single instance, helper ownership and
-CDP/browser-session host — the P1 surface that replaces the Rust/WebView2 `summrise-shell` as the
-installed app's Run/shortcut target. `summrise-shell.exe --panel` still ships in P1 as the
-window-only fallback and is removed in P2.
+CDP/browser-session host. It is the installed app's Run/shortcut target and the only desktop
+surface: P2 removed the old Rust/WebView2 fallback, its tray row and its `--fallback` handling.
 
 ## What is different from the legacy copy
 
@@ -18,19 +17,19 @@ window-only fallback and is removed in P2.
   below). The local entry is `http://127.0.0.1:<device port>/`, local scope on every machine
   (including the hub host). The window shows at launch (`SUMMRISE_START_VISIBLE=0` restores
   tray-first start) and falls back to the static offline page when neither answers.
-- **The tray carries the Rust shell's diagnostics trio, degraded.** `Open hub` targets the
+- **The tray carries the diagnostics trio.** `Open hub` targets the
   configured hub when it answers, else the local entry; `Open local page (this machine)` forces the
-  local entry; neither opens the system browser. `Copy shell diagnostics`, `About Summrise` and
-  `Open shell log folder` mirror the Rust tray's rows and name the hub origin and local entry; this
-  host writes no `shell.log` (the folder is where the fallback Rust shell's log lives).
+  local entry; neither opens the system browser. `Copy shell diagnostics` and `About Summrise`
+  name the hub origin and local entry; `Open desktop data folder` opens `%LOCALAPPDATA%\Summrise`
+  (where `desktop-window.json` lives). This host writes no log file.
 
 ## What is not done yet
 
 The **local-scope page behaviour** is the hub-role/C5c lane's, not this host's: the page reads
-`/session.scope` and renders local scope when it is served by the local entry. P1 canary points the
-window at a staging hub entry that answers `/session` (`hub_origin`) and `/health` (2xx JSON); the
-deployment writes the recorded origin before the local entry answers. P2 removes the Rust shell and
-the `--panel` fallback; P1 keeps both fallback and the shell payload shipping.
+`/session.scope` and renders local scope when it is served by the local entry. A canary may point
+the window at a staging hub entry that answers `/session` (`hub_origin`) and `/health` (2xx JSON);
+the deployment writes the recorded origin before the local entry answers. The console release
+asset (`summrise-console`) is untouched by this host and retires in C5e.
 
 ## Hub entry and local fallback (G7)
 
@@ -61,25 +60,25 @@ the `--panel` fallback; P1 keeps both fallback and the shell payload shipping.
 
 ## Shortcut menu and tray (G8)
 
-The desktop chrome has the Rust shell's ten-row shortcut table (`src/app-menu.ts`): Session — New
+The desktop chrome has a ten-row shortcut table (`src/app-menu.ts`): Session — New
 Terminal `Ctrl+Shift+T`, New SSH Connection `Ctrl+Shift+S`, New Serial Connection `Ctrl+Shift+P`,
 New Browser Session `Ctrl+Shift+B`; Window — Close Window `Ctrl+W`, Reload Window `Ctrl+R`, Zoom In
 `Ctrl+=`, Zoom Out `Ctrl+-`, Reset Zoom to 100% `Ctrl+0`, Open Developer Tools `Ctrl+Shift+I`. It is a
 real application menu (`Menu.setApplicationMenu`), never a system-wide `globalShortcut`, and every
 window hides the menu bar until Alt asks for it (`autoHideMenuBar` in `src/window-chrome.ts`).
-Accelerators target the focused shell window — main or host; a focused browser-session window is
+Accelerators target the focused desktop window — main or host; a focused browser-session window is
 never a shortcut target. `Close Window` calls `close()` on that window: the main and host windows
 hide to the tray and never quit the app. Window zoom is the window's own 0.5–2.0 ten-percent range,
 deliberately separate from the embedded views' policy-wasm range.
 
 The tray carries the four Session rows first (same order as the menu: New Terminal, New SSH
 Connection…, New Serial Connection…, New Browser Session…), then a separator and the existing rows:
-`Open local page (this machine)`, `Open hub`, `Browser`, `Harness`, `Open fallback shell (window
-only)`, version/update, health, diagnostics/About/log folder and `Quit Summrise`. Both entry rows
-target the main window; there is no remote-console row, no console window and no system-browser
-door for the hub/local entries.
+`Open local page (this machine)`, `Open hub`, `Browser`, `Harness`, version/update, health,
+diagnostics/About/desktop data folder and `Quit Summrise`. Both entry rows target the main window;
+there is no remote-console row, no console window, no system-browser door for the hub/local
+entries, and no fallback row.
 
-The four Session rows deliver the Rust shell's deep-link fragments (`#device/terminal/new=local`,
+The four Session rows deliver the deep-link fragments (`#device/terminal/new=local`,
 `#device/terminal/new=ssh`, `#device/terminal/new=serial`, `#device/browser/open=about%3Ablank`) to
 the main window. `src/console-links.ts` holds the fragments, the JSON-escaped
 `window.location.hash = <JSON string>` script and the hash-vs-load decision: an admitted hub or
@@ -95,9 +94,9 @@ refused.
 The main (hub/local entry) window and the host (Browser/Harness) window each remember their own place,
 size, maximized/fullscreen state and page zoom in `%LOCALAPPDATA%\Summrise\desktop-window.json`
 (falling back to `<userData>\desktop-window.json` when `LOCALAPPDATA` is unset or empty). The file
-sits beside the Rust shell's `%LOCALAPPDATA%\Summrise\window.json` but is a different file: the two
-shells never share geometry, and nothing here is scaled by a display's `scaleFactor` — all values
-are DIP. A missing, unreadable, corrupt or wrong-version file falls back to the 1200x800 centred
+sits beside the device's own state but is a different file: the desktop and the device never share
+geometry, and nothing here is scaled by a display's `scaleFactor` — all values are DIP. A missing,
+unreadable, corrupt or wrong-version file falls back to the 1200x800 centred
 default; a position whose rectangle does not overlap a single display's workArea by at least 64 DIP
 on each axis is re-centred; a partly offscreen position is shifted back onto its workArea; sizes
 are clamped to 800x600..workArea; a maximized window saves `getNormalBounds()`; fullscreen wins
@@ -167,7 +166,10 @@ owns a tray, helper, browser slot or 9444 listener, and neither reads or writes
 `desktop-window.json`; `--check-window` never probes the hub, and `--self-check` never fetches the
 hub (it reads the local `/session` for the recorded origin, or argv/env/file decide). `--self-check`
 adds `hub-origin` (valid shape or unset, with its source), `local-entry`, `entry-target`, and the
-`hub-tripwire-*` items (required only when a hub origin is configured). Both
+`hub-tripwire-*` items (required only when a hub origin is configured); it reports `helper-payload`
+and no `shell-payload` (P2 retired it). An old shortcut that still passes `--fallback` is ignored:
+the flag is not an intent, no fallback process is spawned, and `--self-check`/`--check-window`
+precedence is unchanged. Both
 end through `src/cli-exit.js`: stdout's flush barrier is awaited (empty write), with a 1.5 s unref'd
 timeout fallback, and the process exits once with the unchanged code — because on Windows a piped
 stdout write is asynchronous and an immediate exit can truncate the document/lines the installer CI
