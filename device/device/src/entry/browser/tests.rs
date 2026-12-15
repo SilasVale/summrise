@@ -183,11 +183,17 @@ impl RouteSource for FixedRoute {
 /// The dial leg a test decides: it records what it was handed and answers a fixed body.
 ///
 /// The recorded tuple is `(route target, credential proof target, mcp, call id, route
-/// certificate)`: the certificate is the carriage the dial leg must not drop, appended last
-/// so the earlier indices keep their meaning for every reader.
-/// One forwarded call as the recording double keeps it: method, route, payload, call name, and
-/// the subkey certificate the dial leg carried (absent on the root path).
-type RecordedCall = (String, String, Value, String, Option<SubkeyCertificate>);
+/// certificate, principal certificate)`: each certificate is carriage the dial leg must not
+/// drop, appended last so the earlier indices keep their meaning for every reader. Both are
+/// absent on the root path.
+type RecordedCall = (
+    String,
+    String,
+    Value,
+    String,
+    Option<SubkeyCertificate>,
+    Option<SubkeyCertificate>,
+);
 
 #[derive(Default)]
 struct RecordingCall {
@@ -200,6 +206,7 @@ impl CallForwarder for RecordingCall {
         &self,
         route: &BelievedRoute,
         credential: PrincipalCredential,
+        certificate: Option<&SubkeyCertificate>,
         mcp: Value,
         call: &str,
     ) -> Result<Value, ForwardRefusal> {
@@ -209,6 +216,7 @@ impl CallForwarder for RecordingCall {
             mcp.clone(),
             call.to_owned(),
             route.certificate.clone(),
+            certificate.cloned(),
         ));
         Ok(json!({ "id": mcp["id"].clone(), "result": { "content": "TARGET-BODY" } }))
     }

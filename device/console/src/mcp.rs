@@ -10,7 +10,7 @@
 use axum::http::{header, HeaderMap};
 use serde_json::{json, Value};
 use summrise_core::grant::GrantEnvelope;
-use summrise_protocol::{PrincipalCredential, MAX_CREDENTIAL_BYTES};
+use summrise_protocol::{PrincipalCredential, SubkeyCertificate, MAX_CREDENTIAL_BYTES};
 
 mod tools;
 
@@ -38,7 +38,12 @@ pub(crate) enum BearerKind {
     ///
     /// Boxed like [`summrise_protocol::AuthorityCredential::Principal`]: it is far larger than the
     /// other two variants, and this enum is built on every MCP request.
-    Principal(Box<PrincipalCredential>),
+    ///
+    /// The second member is the epoch-subkey certificate that rode beside the credential as a
+    /// header-document sibling when a subkey signed the assertion (`None`, the root path, sends
+    /// no sibling). It authorizes nothing here; it is forwarded onto the frame so the device's
+    /// door chain-checks it exactly as the browser entry's door did.
+    Principal(Box<PrincipalCredential>, Option<SubkeyCertificate>),
 }
 
 /// The one request header a C1 principal credential arrives in.
@@ -63,15 +68,16 @@ impl PrincipalProblem {
     }
 }
 
-/// Read the one principal credential a request may present.
+/// Read the one principal credential a request may present, with its sibling certificate.
 ///
 /// Shape only. The console has no workspace pin, so it can never verify the assertion or the
 /// holder proof: it forwards them whole and the device decides. What it does enforce is the wire
 /// discipline every reader of this member shares - at most one value, at most
-/// [`MAX_CREDENTIAL_BYTES`], JSON, and a credential that re-validates on read.
-pub(crate) fn principal_from_headers(
+/// [`MAX_CREDENTIAL_BYTES`], JSON, a credential that re-validates on read, and a sibling
+/// certificate that at least has a certificate's shape when one rides beside the credential.
+pub(crate) fn principal_and_certificate_from_headers(
     headers: &HeaderMap,
-) -> Result<Option<PrincipalCredential>, PrincipalProblem> {
+) -> Result<Option<(PrincipalCredential, Option<SubkeyCertificate>)>, PrincipalProblem> {
     let mut values = headers.get_all(PRINCIPAL_CREDENTIAL_HEADER).iter();
     let Some(value) = values.next() else {
         return Ok(None);
@@ -85,9 +91,30 @@ pub(crate) fn principal_from_headers(
         .filter(|text| text.len() <= MAX_CREDENTIAL_BYTES)
         .ok_or(PrincipalProblem::Malformed)?;
     let body = serde_json::from_str::<Value>(text).map_err(|_| PrincipalProblem::Malformed)?;
+    // The epoch subkey certificate rides as an optional sibling member of the credential
+    // document: `PrincipalCredential::from_value` reads only its own members and ignores it,
+    // so the credential wire is unchanged and a root-signed assertion simply sends none.
+    let certificate = match body.get("subkey") {
+        None => None,
+        Some(value) => {
+            Some(SubkeyCertificate::from_value(value).map_err(|_| PrincipalProblem::Malformed)?)
+        }
+    };
     PrincipalCredential::from_value(&body)
-        .map(Some)
+        .map(|credential| Some((credential, certificate)))
         .map_err(|_| PrincipalProblem::Malformed)
+}
+
+/// The credential a request presents, without its sibling certificate.
+///
+/// The doors that only classify or refuse the header read this form; a door that forwards the
+/// credential onto a device frame reads [`principal_and_certificate_from_headers`] so the
+/// certificate is not dropped at the console.
+pub(crate) fn principal_from_headers(
+    headers: &HeaderMap,
+) -> Result<Option<PrincipalCredential>, PrincipalProblem> {
+    principal_and_certificate_from_headers(headers)
+        .map(|read| read.map(|(credential, _)| credential))
 }
 
 /// Why a request carried no usable bearer, as far as the header itself can say.
@@ -147,10 +174,12 @@ pub(crate) fn bearer_from_headers(headers: &HeaderMap, principal: bool) -> Optio
         if token.is_some() {
             return None;
         }
-        return principal_from_headers(headers)
+        return principal_and_certificate_from_headers(headers)
             .ok()
             .flatten()
-            .map(|credential| BearerKind::Principal(Box::new(credential)));
+            .map(|(credential, certificate)| {
+                BearerKind::Principal(Box::new(credential), certificate)
+            });
     }
     let token = token?;
     if let Some(permanent) = permanent_token(token) {
@@ -1043,6 +1072,47 @@ mod tests {
         }
     }
 
+    /// Step 7 (Q6): the certificate sibling is read beside the credential without changing
+    /// the credential read, and a sibling that is not a certificate shape is malformed.
+    #[test]
+    fn a_certificate_sibling_is_read_beside_the_credential() {
+        let credential = credential(&"ab".repeat(32));
+        let certificate = summrise_protocol::sign_subkey(
+            &ed25519_dalek::SigningKey::from_bytes(&[0x22; 32]),
+            1,
+            &ed25519_dalek::SigningKey::from_bytes(&[0x45; 32]).verifying_key(),
+            1_700_000_000_000,
+        );
+        let mut document = credential.to_value();
+        document["subkey"] = certificate.to_value();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_CREDENTIAL_HEADER,
+            document.to_string().parse().expect("a header value"),
+        );
+        assert_eq!(
+            principal_and_certificate_from_headers(&headers),
+            Ok(Some((credential.clone(), Some(certificate))))
+        );
+        assert_eq!(
+            principal_from_headers(&headers),
+            Ok(Some(credential.clone())),
+            "the classifying read is unchanged by the sibling"
+        );
+
+        let mut malformed = credential.to_value();
+        malformed["subkey"] = json!("junk");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_CREDENTIAL_HEADER,
+            malformed.to_string().parse().expect("a header value"),
+        );
+        assert_eq!(
+            principal_and_certificate_from_headers(&headers),
+            Err(PrincipalProblem::Malformed)
+        );
+    }
+
     /// One authority per request: a credential beside a bearer is neither read first nor ranked,
     /// and with the flag off the credential header is not read at all - today's path exactly.
     #[test]
@@ -1059,7 +1129,7 @@ mod tests {
         );
         assert_eq!(
             bearer_from_headers(&headers, true),
-            Some(BearerKind::Principal(Box::new(credential)))
+            Some(BearerKind::Principal(Box::new(credential), None))
         );
 
         let bytes = serde_json::to_vec(&envelope()).expect("the envelope serializes");

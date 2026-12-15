@@ -66,6 +66,7 @@ pub(crate) fn admit_with_principal<'a>(
             .ok_or(GrantRefusal::PrincipalDenied("malformed"))?;
         let admitted = admit_principal(
             credential,
+            frame.subkey.as_ref(),
             door,
             &crate::principal::RequestBinding::Mcp(request),
             now_ms,
@@ -167,8 +168,9 @@ pub(crate) fn admit_with_principal<'a>(
 mod tests {
     use super::super::tests::{
         call, device_id, door_frame, grant_for, now_ms, pinned_workspace, principal_door,
-        remote_frame, signed_by, signed_principal, signed_principal_bound_to,
-        signed_principal_with_epoch, signing, workspace, DOOR_NOW,
+        principal_root, remote_frame, served_request, signed_by, signed_principal,
+        signed_principal_bound_to, signed_principal_signed_by, signed_principal_with_epoch,
+        signing, workspace, DOOR_NOW,
     };
     use super::*;
 
@@ -1226,5 +1228,352 @@ mod tests {
         let mut frame = remote_frame(call("state.get"), Some(envelope));
         frame.subkey = Some(certificate);
         assert_eq!(admit_grant(&frame).err(), Some(GrantRefusal::Expired));
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The certificate beside the assertion (C5b M1 Step 7, target door side). The certificate
+    // rides on the frame top level (`Frame.subkey`); the door chain-checks it against the same
+    // pinned root at the assertion's own grant epoch under the door's floor, then checks the
+    // assertion signature with the key the chain names - exclusively. No certificate is the
+    // root path, exactly as before; a present-but-broken certificate is the one closed
+    // `bad_signature` refusal, never a silent fallback to the root, and it consumes no nonce.
+    // -------------------------------------------------------------------------------------------
+
+    const ASSERTION_SUBKEY_SEED: [u8; 32] = [0x64; 32];
+    const ATTACKER_SEED: [u8; 32] = [0x65; 32];
+
+    fn assertion_subkey() -> SigningKey {
+        SigningKey::from_bytes(&ASSERTION_SUBKEY_SEED)
+    }
+
+    fn attacker_key() -> SigningKey {
+        SigningKey::from_bytes(&ATTACKER_SEED)
+    }
+
+    fn assertion_certificate(
+        issuer: &SigningKey,
+        epoch: u64,
+        issued_at_ms: u64,
+    ) -> summrise_protocol::SubkeyCertificate {
+        summrise_protocol::sign_subkey(
+            issuer,
+            epoch,
+            &assertion_subkey().verifying_key(),
+            issued_at_ms,
+        )
+    }
+
+    /// An assertion signed by `signer` at `grant_epoch`, with the holder proof bound to the
+    /// request every frame-door test serves.
+    fn credential_signed_at(
+        signer: &SigningKey,
+        target: &str,
+        role: Role,
+        grant_epoch: u64,
+    ) -> PrincipalCredential {
+        signed_principal_signed_by(
+            signer,
+            target,
+            role,
+            None,
+            DOOR_NOW,
+            grant_epoch,
+            DOOR_NOW + 60_000,
+            &crate::principal::RequestBinding::Mcp(&served_request()),
+        )
+    }
+
+    fn subkey_signed_credential(target: &str, role: Role, grant_epoch: u64) -> PrincipalCredential {
+        credential_signed_at(&assertion_subkey(), target, role, grant_epoch)
+    }
+
+    fn admit_principal_frame<'a>(
+        frame: &'a RemoteFrame,
+        door: &PrincipalDoor<'_>,
+    ) -> Result<Admitted<'a>, GrantRefusal> {
+        admit_with_principal(
+            frame,
+            &device_id(),
+            Some(&signing().verifying_key()),
+            DOOR_NOW as i64,
+            Transport::Mesh,
+            &NonceLog::new(),
+            Some(door),
+        )
+    }
+
+    fn chained_frame(credential: PrincipalCredential) -> RemoteFrame {
+        let mut frame = door_frame(call("state.get"), Some(credential));
+        frame.subkey = Some(assertion_certificate(
+            &principal_root(),
+            1,
+            DOOR_NOW - 1_000,
+        ));
+        frame
+    }
+
+    #[test]
+    fn a_chained_subkey_assertion_is_admitted_at_the_target_door() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let frame = chained_frame(subkey_signed_credential(&target, Role::Operator, 1));
+        assert!(
+            matches!(
+                admit_principal_frame(&frame, &door),
+                Ok(Admitted::Principal(_))
+            ),
+            "the certificate chains to the pinned root at the assertion's epoch"
+        );
+
+        // The chain changes only the key the signature is checked with; the role gate on the
+        // door is the same pass it always was.
+        let ops_target = format!("ops:{}", device_id());
+        let member_replay = crate::principal::ReplayLog::new();
+        let ops_door = principal_door(&ops_target, &pin, &member_replay);
+        let member = chained_frame(subkey_signed_credential(&ops_target, Role::Member, 1));
+        assert_eq!(
+            admit_principal_frame(&member, &ops_door),
+            Err(GrantRefusal::PrincipalDenied("role_denied")),
+            "a chained member is still refused at the admin door"
+        );
+    }
+
+    #[test]
+    fn a_forged_certificate_is_refused_and_consumes_no_nonce() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let credential = subkey_signed_credential(&target, Role::Operator, 1);
+
+        // The same proof, first under a certificate the attacker signed over the subkey's key:
+        // the chain is refused before the verifier runs.
+        let mut forged = door_frame(call("state.get"), Some(credential.clone()));
+        forged.subkey = Some(assertion_certificate(&attacker_key(), 1, DOOR_NOW - 1_000));
+        assert_eq!(
+            admit_principal_frame(&forged, &door),
+            Err(GrantRefusal::PrincipalDenied("bad_signature")),
+            "a self-signed certificate names no authority"
+        );
+
+        // The same credential and proof under the true certificate is admitted, which is only
+        // possible if the refusal above consumed no replay nonce.
+        let good = chained_frame(credential);
+        assert!(
+            matches!(
+                admit_principal_frame(&good, &door),
+                Ok(Admitted::Principal(_))
+            ),
+            "the proof survives its forged presentation"
+        );
+    }
+
+    #[test]
+    fn an_expired_certificate_beside_an_assertion_is_refused() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let mut frame = door_frame(
+            call("state.get"),
+            Some(subkey_signed_credential(&target, Role::Operator, 1)),
+        );
+        frame.subkey = Some(assertion_certificate(
+            &principal_root(),
+            1,
+            DOOR_NOW - summrise_protocol::MAX_SUBKEY_CERT_AGE_MS - 1,
+        ));
+        assert_eq!(
+            admit_principal_frame(&frame, &door),
+            Err(GrantRefusal::PrincipalDenied("bad_signature")),
+            "the assertion is fresh; the certificate is not"
+        );
+    }
+
+    #[test]
+    fn a_revoked_epoch_certificate_is_refused_at_the_target_door() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let mut door = principal_door(&target, &pin, &replay);
+        door.subkey_min_epoch = 2;
+        let frame = chained_frame(subkey_signed_credential(&target, Role::Operator, 1));
+        assert_eq!(
+            admit_principal_frame(&frame, &door),
+            Err(GrantRefusal::PrincipalDenied("bad_signature")),
+            "chain, signature and assertion are true; the floor revokes the epoch"
+        );
+    }
+
+    #[test]
+    fn a_certificate_for_another_epoch_than_the_assertion_is_refused() {
+        let pin = pinned_workspace();
+        let target = format!("mcp:{}", device_id());
+        let cases = [
+            ("certificate one epoch above the assertion", 1, 2),
+            ("certificate one epoch below the assertion", 2, 1),
+        ];
+        for (label, grant_epoch, certificate_epoch) in cases {
+            let replay = crate::principal::ReplayLog::new();
+            let door = principal_door(&target, &pin, &replay);
+            let mut frame = door_frame(
+                call("state.get"),
+                Some(subkey_signed_credential(
+                    &target,
+                    Role::Operator,
+                    grant_epoch,
+                )),
+            );
+            frame.subkey = Some(assertion_certificate(
+                &principal_root(),
+                certificate_epoch,
+                DOOR_NOW - 1_000,
+            ));
+            assert_eq!(
+                admit_principal_frame(&frame, &door),
+                Err(GrantRefusal::PrincipalDenied("bad_signature")),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_root_signed_assertion_with_a_certificate_beside_it_is_refused() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        // The root signed this assertion and a true certificate rides beside it: the frame
+        // claims a subkey signed, so the signature is checked under the subkey and fails.
+        // The root is not tried a second time: a frame that claims a chain is bound by it.
+        let frame = chained_frame(signed_principal(&target, Role::Operator, None));
+        assert_eq!(
+            admit_principal_frame(&frame, &door),
+            Err(GrantRefusal::PrincipalDenied("bad_signature"))
+        );
+    }
+
+    #[test]
+    fn an_attacker_signed_assertion_with_a_forged_certificate_is_refused() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let mut frame = door_frame(
+            call("state.get"),
+            Some(credential_signed_at(
+                &attacker_key(),
+                &target,
+                Role::Operator,
+                1,
+            )),
+        );
+        // The certificate claims the attacker's own key is the epoch subkey, root-signed by
+        // the attacker: the root signature check refuses it before anything else is read.
+        frame.subkey = Some(summrise_protocol::sign_subkey(
+            &attacker_key(),
+            1,
+            &attacker_key().verifying_key(),
+            DOOR_NOW - 1_000,
+        ));
+        assert_eq!(
+            admit_principal_frame(&frame, &door),
+            Err(GrantRefusal::PrincipalDenied("bad_signature"))
+        );
+    }
+
+    #[test]
+    fn a_subkey_signed_assertion_without_its_certificate_is_refused() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let frame = door_frame(
+            call("state.get"),
+            Some(subkey_signed_credential(&target, Role::Operator, 1)),
+        );
+        assert_eq!(
+            admit_principal_frame(&frame, &door),
+            Err(GrantRefusal::PrincipalDenied("bad_signature")),
+            "no certificate is the root path, and the root did not sign this"
+        );
+    }
+
+    #[test]
+    fn a_root_signed_assertion_without_a_certificate_is_admitted_as_before() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let frame = door_frame(
+            call("state.get"),
+            Some(signed_principal(&target, Role::Operator, None)),
+        );
+        assert!(
+            matches!(
+                admit_principal_frame(&frame, &door),
+                Ok(Admitted::Principal(_))
+            ),
+            "the pre-subkey shape is byte-identical and still admitted"
+        );
+    }
+
+    #[test]
+    fn a_certificate_without_a_pinned_root_is_refused_without_panicking() {
+        let pin = pinned_workspace();
+        let target = format!("mcp:{}", device_id());
+
+        // A certificate with no anchor cannot chain anywhere: the one closed refusal.
+        let replay = crate::principal::ReplayLog::new();
+        let mut door = principal_door(&target, &pin, &replay);
+        door.root_key = None;
+        let frame = chained_frame(subkey_signed_credential(&target, Role::Operator, 1));
+        assert_eq!(
+            admit_principal_frame(&frame, &door),
+            Err(GrantRefusal::PrincipalDenied("bad_signature"))
+        );
+
+        // And with neither anchor nor certificate the verifier refuses exactly as it did
+        // before certificates existed.
+        let replay = crate::principal::ReplayLog::new();
+        let mut door = principal_door(&target, &pin, &replay);
+        door.root_key = None;
+        let frame = door_frame(
+            call("state.get"),
+            Some(signed_principal(&target, Role::Operator, None)),
+        );
+        assert_eq!(
+            admit_principal_frame(&frame, &door),
+            Err(GrantRefusal::PrincipalDenied("bad_signature"))
+        );
+    }
+
+    #[test]
+    fn a_frame_with_a_malformed_certificate_is_refused_at_parse() {
+        // The frame's own deserialization shape-checks the certificate, so a malformed one
+        // never reaches a door that might read it leniently.
+        for subkey in [
+            json!("junk"),
+            json!({ "epoch": 1 }),
+            json!({ "epoch": "one" }),
+        ] {
+            let mut value =
+                serde_json::to_value(door_frame(call("state.get"), None)).expect("a frame value");
+            value["subkey"] = subkey.clone();
+            assert!(
+                serde_json::from_value::<RemoteFrame>(value).is_err(),
+                "{subkey} is not a certificate shape"
+            );
+        }
+
+        let mut frame = door_frame(call("state.get"), None);
+        let certificate = assertion_certificate(&principal_root(), 1, DOOR_NOW - 1_000);
+        frame.subkey = Some(certificate.clone());
+        let parsed: RemoteFrame =
+            serde_json::from_value(serde_json::to_value(&frame).expect("a frame value"))
+                .expect("a well-shaped certificate parses");
+        assert_eq!(parsed.subkey, Some(certificate));
     }
 }

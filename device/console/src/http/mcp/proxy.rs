@@ -101,7 +101,7 @@ pub(crate) async fn proxy_mcp(
     // request, but the frame carries one authority: the credential, never a grant or token beside
     // it. With the flag off the header is not read at all and this is today's path exactly.
     let principal = if app.c1_assertions {
-        match crate::mcp::principal_from_headers(&headers) {
+        match crate::mcp::principal_and_certificate_from_headers(&headers) {
             Ok(principal) => principal,
             Err(problem) => {
                 return app
@@ -154,7 +154,9 @@ pub(crate) async fn proxy_mcp(
     // own page, so the console opens no transaction for it. The page never presents one.
     let auto_txn = body.grant.is_none();
     let auth = match (&legacy, &principal) {
-        (_, Some(credential)) => RequestAuth::Principal(credential),
+        (_, Some((credential, certificate))) => {
+            RequestAuth::Principal(credential, certificate.as_ref())
+        }
         (Some(grant), None) => RequestAuth::Grant(grant, legacy_certificate.as_ref()),
         (None, None) => RequestAuth::Token(&operator_scope),
     };

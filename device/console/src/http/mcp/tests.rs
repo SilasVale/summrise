@@ -44,6 +44,32 @@ fn standard_mcp_request(
         .expect("a request")
 }
 
+/// The standard request with the epoch-subkey certificate riding as a sibling member of the
+/// credential header document, as a subkey-minted credential presents it.
+fn standard_mcp_request_with_certificate(
+    device_id: &str,
+    body: &Value,
+    credential: &summrise_protocol::PrincipalCredential,
+    certificate: &summrise_protocol::SubkeyCertificate,
+) -> Request<Body> {
+    let mut document = credential.to_value();
+    document
+        .as_object_mut()
+        .expect("a credential object")
+        .insert("subkey".to_owned(), certificate.to_value());
+    Request::builder()
+        .method("POST")
+        .uri(format!("/mcp/{device_id}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(
+            crate::mcp::PRINCIPAL_CREDENTIAL_HEADER,
+            document.to_string(),
+        )
+        .body(Body::from(body.to_string()))
+        .expect("a request")
+}
+
 async fn body_json(response: Response) -> Value {
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
@@ -82,6 +108,10 @@ async fn a_principal_credential_is_forwarded_on_the_standard_mcp_frame() {
     assert!(frame.get("grant").is_none(), "one authority: {frame}");
     assert!(frame.get("token").is_none(), "one authority: {frame}");
     assert!(
+        frame.get("subkey").is_none(),
+        "no certificate was presented: the root path carries no member: {frame}"
+    );
+    assert!(
         frame["trace"]
             .as_str()
             .is_some_and(|trace| trace.starts_with("console-")),
@@ -97,6 +127,49 @@ async fn a_principal_credential_is_forwarded_on_the_standard_mcp_frame() {
         credential.proof.to_value(),
         "the proof is the presented one"
     );
+
+    channel.answer(
+        frame["id"].as_u64().expect("a frame id"),
+        Ok(json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": [] } })),
+    );
+    let response = call
+        .await
+        .expect("the route task")
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// Step 7 (Q6): a credential presented with its certificate sibling forwards both onto the
+/// standard frame - the credential as the authority and the certificate on the frame's
+/// `subkey` member - so the device door can chain-check the subkey that signed it.
+#[tokio::test]
+async fn a_principal_certificate_sibling_is_forwarded_on_the_standard_mcp_frame() {
+    let (console, device_id, mut channel) = c1_console(true).await;
+    let router = console.router();
+    let credential = principal_credential(&"ab".repeat(32));
+    let certificate = summrise_protocol::sign_subkey(
+        &ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]),
+        1,
+        &ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]).verifying_key(),
+        1_700_000_000_000,
+    );
+    let request = standard_mcp_request_with_certificate(
+        &device_id,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        &credential,
+        &certificate,
+    );
+    let call = tokio::spawn(async move { router.oneshot(request).await });
+
+    let frame = frame_within(&mut channel).await;
+    assert_eq!(frame["principal"], credential.to_value(), "{frame}");
+    assert_eq!(
+        frame["subkey"],
+        certificate.to_value(),
+        "the presenting certificate is not dropped at the console: {frame}"
+    );
+    assert!(frame.get("grant").is_none(), "one authority: {frame}");
+    assert!(frame.get("token").is_none(), "one authority: {frame}");
 
     channel.answer(
         frame["id"].as_u64().expect("a frame id"),
@@ -348,6 +421,10 @@ async fn the_page_door_forwards_the_principal_and_refuses_a_grant_beside_it() {
     assert_eq!(frame["principal"], credential.to_value(), "{frame}");
     assert!(frame.get("token").is_none(), "one authority: {frame}");
     assert!(frame.get("grant").is_none(), "one authority: {frame}");
+    assert!(
+        frame.get("subkey").is_none(),
+        "no certificate was presented: the root path carries no member: {frame}"
+    );
     channel.answer(
         frame["id"].as_u64().expect("a frame id"),
         Ok(json!({ "jsonrpc": "2.0", "id": 1, "result": {} })),
@@ -382,4 +459,71 @@ async fn the_page_door_forwards_the_principal_and_refuses_a_grant_beside_it() {
         body_json(response).await["error"],
         json!("multiple_authorities")
     );
+}
+
+/// Step 7 (Q6): the page door (`/mcp`) forwards the credential's certificate sibling on the
+/// frame's `subkey` member as well, not only the standard `/mcp/:id` door. Both ingress
+/// routes reach the one `RequestAuth::attach`; this pins the page route's own header read and
+/// the certificate it hands the frame.
+#[tokio::test]
+async fn the_page_door_forwards_the_principal_certificate_sibling() {
+    let (console, device_id, mut channel) = c1_console(true).await;
+    let (_session, token) = new_session(
+        &console.inner,
+        "token",
+        &console.inner.workspace_id(),
+        Role::Admin,
+        PrincipalId::OWNER,
+    )
+    .await;
+    let cookie = format!("summrise_session={}", hex::encode(&token));
+    let credential = principal_credential(&"ab".repeat(32));
+    let certificate = summrise_protocol::sign_subkey(
+        &SigningKey::from_bytes(&[9u8; 32]),
+        1,
+        &SigningKey::from_bytes(&[8u8; 32]).verifying_key(),
+        1_700_000_000_000,
+    );
+    let mut document = credential.to_value();
+    document["subkey"] = certificate.to_value();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::COOKIE, &cookie)
+        // CSRF-1: a cookie-ambient write names its (derived) origin.
+        .header(header::HOST, "console.test")
+        .header(header::ORIGIN, "http://console.test")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            crate::mcp::PRINCIPAL_CREDENTIAL_HEADER,
+            document.to_string(),
+        )
+        .body(Body::from(
+            json!({
+                "device_id": device_id,
+                "request": { "jsonrpc": "2.0", "id": 1, "method": "ping" },
+            })
+            .to_string(),
+        ))
+        .expect("a request");
+    let router = console.router();
+    let call = tokio::spawn(async move { router.oneshot(request).await });
+    let frame = frame_within(&mut channel).await;
+    assert_eq!(frame["principal"], credential.to_value(), "{frame}");
+    assert_eq!(
+        frame["subkey"],
+        certificate.to_value(),
+        "the presenting certificate is not dropped at the page door: {frame}"
+    );
+    assert!(frame.get("grant").is_none(), "one authority: {frame}");
+    assert!(frame.get("token").is_none(), "one authority: {frame}");
+    channel.answer(
+        frame["id"].as_u64().expect("a frame id"),
+        Ok(json!({ "jsonrpc": "2.0", "id": 1, "result": {} })),
+    );
+    let response = call
+        .await
+        .expect("the route task")
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::OK);
 }

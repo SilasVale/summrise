@@ -151,7 +151,11 @@ pub(crate) async fn relay(
     let audit = crate::mcp::Audit::new(&entry.data);
     crate::ops_console::ingress_row(&audit, &target, &call).await;
 
-    match entry.calls.forward(&route, credential, mcp, &call).await {
+    match entry
+        .calls
+        .forward(&route, credential, certificate.as_ref(), mcp, &call)
+        .await
+    {
         Ok(answer) => Json(answer).into_response(),
         Err(refusal) => refuse(StatusCode::BAD_GATEWAY, refusal.code()),
     }

@@ -81,9 +81,13 @@ pub(crate) enum RequestAuth<'a> {
     /// the console believed; it authorizes nothing by itself.
     Grant(&'a GrantEnvelope, Option<&'a SubkeyCertificate>),
     Token(&'a TokenScope),
-    /// The C1 portable principal credential. It is forwarded whole and never verified here: the
-    /// console has no workspace pin, so the device's one `authorize` pass is the only decision.
-    Principal(&'a PrincipalCredential),
+    /// The C1 portable principal credential, and the certificate of the key that signed its
+    /// assertion when that key was the deployment's epoch subkey (`None` for the root). It is
+    /// forwarded whole and never verified here: the console has no workspace pin, so the
+    /// device's one `authorize` pass is the only decision. The certificate travels on the
+    /// frame's `subkey` member beside it, so the device chain-checks the same key the
+    /// presenting entry did instead of dropping the chain at the console.
+    Principal(&'a PrincipalCredential, Option<&'a SubkeyCertificate>),
 }
 
 impl RequestAuth<'_> {
@@ -92,7 +96,7 @@ impl RequestAuth<'_> {
         match self {
             RequestAuth::Grant(grant, _) => &grant.grant.tools,
             RequestAuth::Token(scope) => &scope.scopes,
-            RequestAuth::Principal(_) => principal_tools(),
+            RequestAuth::Principal(..) => principal_tools(),
         }
     }
 
@@ -111,7 +115,14 @@ impl RequestAuth<'_> {
                 }
             }
             RequestAuth::Token(scope) => frame.token = Some((*scope).clone()),
-            RequestAuth::Principal(credential) => frame.principal = Some((*credential).clone()),
+            RequestAuth::Principal(credential, subkey) => {
+                frame.principal = Some((*credential).clone());
+                // Additive and absent on the root path, exactly as the grant arm: the one
+                // frame member both senders (request and follow) write through.
+                if let Some(certificate) = subkey {
+                    frame.subkey = Some((*certificate).clone());
+                }
+            }
         }
     }
 }

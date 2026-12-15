@@ -5004,6 +5004,7 @@ mod tests {
             pin: Some(pin),
             replay: &replay,
             root_key: Some(ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
+            subkey_min_epoch: 0,
         };
         let auth = crate::ops_console::ConsoleAuth {
             c1_verify: true,

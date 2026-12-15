@@ -241,7 +241,32 @@ pub(crate) mod tests {
         expires_at_ms: u64,
         request: &crate::principal::RequestBinding<'_>,
     ) -> PrincipalCredential {
-        let root = principal_root();
+        signed_principal_signed_by(
+            &principal_root(),
+            target,
+            role,
+            services,
+            now,
+            grant_epoch,
+            expires_at_ms,
+            request,
+        )
+    }
+
+    /// The same credential, signed by a caller-chosen assertion key instead of the workspace
+    /// root: the epoch-subkey cases, where the door must chain-check a certificate to believe
+    /// the signature. The holder proof is bound exactly as the root-signed helper binds it.
+    #[allow(clippy::too_many_arguments)] // one per assertion field; a params bag would restate the credential
+    pub(crate) fn signed_principal_signed_by(
+        signer: &SigningKey,
+        target: &str,
+        role: Role,
+        services: Option<Vec<ServiceName>>,
+        now: u64,
+        grant_epoch: u64,
+        expires_at_ms: u64,
+        request: &crate::principal::RequestBinding<'_>,
+    ) -> PrincipalCredential {
         let holder = principal_signing();
         let audience = target
             .strip_prefix("mcp:")
@@ -263,7 +288,9 @@ pub(crate) mod tests {
             allow_destructive: false,
             nonce: "aa".repeat(16),
         };
-        let root_sig = hex(&root.sign(claims.canonical_message().as_bytes()).to_bytes());
+        let root_sig = hex(&signer
+            .sign(claims.canonical_message().as_bytes())
+            .to_bytes());
         let mut body = HolderProof {
             v: PROOF_VERSION,
             assertion_hash: String::new(),
@@ -296,6 +323,7 @@ pub(crate) mod tests {
             pin: Some(pin.clone()),
             replay,
             root_key: Some(principal_root().verifying_key()),
+            subkey_min_epoch: 0,
         }
     }
 

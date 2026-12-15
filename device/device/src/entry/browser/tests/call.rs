@@ -252,6 +252,69 @@ async fn a_subkey_signed_assertion_is_believed_after_its_chain_verifies() {
     assert_eq!(calls.seen.lock().expect("the call record").len(), 1);
 }
 
+/// The entry-to-target leg of Step 7: a subkey-signed assertion the entry verified offline
+/// is forwarded with its certificate, and the same credential under that certificate is
+/// admitted at the target's own door - the frame shape the dial leg's recording double
+/// captured is the shape the target pass reads.
+#[tokio::test]
+async fn a_subkey_signed_assertion_reaches_the_target_door_with_its_certificate() {
+    let (entry, _, calls, _dir) = entry(Ok(route_to(&target_peer())));
+    let mcp = call_request(33);
+    let credential = credential_signed_by(&target_peer(), &mcp, &subkey_signing());
+    let certificate = assertion_certificate();
+    let (status, answer) = request(
+        entry,
+        &[credential_header_with_subkey(&credential, &certificate)],
+        mcp.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["result"]["content"], "TARGET-BODY");
+
+    let forwarded_certificate = {
+        let seen = calls.seen.lock().expect("the call record");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].4, None,
+            "the route was root-signed: no route certificate"
+        );
+        seen[0].5.clone()
+    };
+    assert_eq!(
+        forwarded_certificate,
+        Some(certificate),
+        "the entry hands the assertion's certificate to the dial leg, not the void"
+    );
+
+    // The target door admits that very credential under the forwarded certificate.
+    let device_id = target_peer();
+    let target = format!("mcp:{device_id}");
+    let pin = crate::node::WorkspacePin::from_credential(&workspace(), 1);
+    let replay = crate::principal::ReplayLog::new();
+    let door = crate::remote::PrincipalDoor {
+        target: &target,
+        pin: Some(pin),
+        replay: &replay,
+        root_key: Some(root().verifying_key()),
+        subkey_min_epoch: 0,
+    };
+    let mut frame = crate::remote::tests::door_frame(mcp, Some(credential));
+    frame.subkey = forwarded_certificate;
+    let admitted = crate::remote::admit_with_principal(
+        &frame,
+        &device_id,
+        Some(&root().verifying_key()),
+        now() as i64,
+        crate::remote::Transport::Mesh,
+        &crate::remote::NonceLog::new(),
+        Some(&door),
+    );
+    assert!(
+        matches!(admitted, Ok(crate::remote::Admitted::Principal(_))),
+        "entry-verified and target-admitted under one chained certificate"
+    );
+}
+
 #[tokio::test]
 async fn a_subkey_signed_assertion_without_its_certificate_is_unauthorized() {
     let (entry, _, calls, _dir) = entry(Ok(route_to(&target_peer())));

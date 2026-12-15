@@ -45,7 +45,7 @@ pub(crate) async fn aggregate_mcp(
     };
     let token = match bearer {
         crate::mcp::BearerKind::Token(token) => token,
-        crate::mcp::BearerKind::Grant(_) | crate::mcp::BearerKind::Principal(_) => {
+        crate::mcp::BearerKind::Grant(_) | crate::mcp::BearerKind::Principal(..) => {
             return app
                 .refuse_attributed(
                     &headers,

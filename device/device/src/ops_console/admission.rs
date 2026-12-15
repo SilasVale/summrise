@@ -132,13 +132,30 @@ pub(crate) fn authorize_with_principal(
             serde_json::from_str(text).map_err(|_| Refusal::PrincipalDenied("malformed"))?;
         let credential = PrincipalCredential::from_value(&body)
             .map_err(|error| Refusal::PrincipalDenied(error_code(error)))?;
-        let admitted = crate::remote::admit_principal(&credential, door, request, now_ms as i64)
-            .map_err(|refusal| match refusal {
-                crate::remote::GrantRefusal::PrincipalDenied(code) => {
-                    Refusal::PrincipalDenied(code)
-                }
-                _ => Refusal::PrincipalDenied("malformed"),
-            })?;
+        // The epoch subkey certificate rides as an optional sibling member of the credential
+        // document, exactly as the browser entry reads it: `PrincipalCredential::from_value`
+        // reads only its own members and ignores it, so the credential wire is unchanged and
+        // a root-signed assertion simply sends none. A sibling that is present but not a
+        // certificate shape is malformed here, at the parse layer; a well-shaped but broken
+        // chain is the door's closed `bad_signature`, never a root fallback.
+        let certificate = match body.get("subkey") {
+            None => None,
+            Some(value) => Some(
+                SubkeyCertificate::from_value(value)
+                    .map_err(|_| Refusal::PrincipalDenied("malformed"))?,
+            ),
+        };
+        let admitted = crate::remote::admit_principal(
+            &credential,
+            certificate.as_ref(),
+            door,
+            request,
+            now_ms as i64,
+        )
+        .map_err(|refusal| match refusal {
+            crate::remote::GrantRefusal::PrincipalDenied(code) => Refusal::PrincipalDenied(code),
+            _ => Refusal::PrincipalDenied("malformed"),
+        })?;
         return Ok(Admission::Principal(admitted));
     }
     authorize_legacy(
@@ -681,6 +698,7 @@ mod tests {
             )),
             replay,
             root_key: Some(SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
+            subkey_min_epoch: 0,
         }
     }
 
@@ -903,5 +921,172 @@ mod tests {
             ),
             Ok(Admission::Principal(_))
         ));
+    }
+
+    // ---- C5b M1 Step 7: the certificate sibling at the panel/ops header door ----
+    //
+    // The certificate rides as a sibling member of the credential header document (the
+    // browser entry's shape); the door chain-checks it through the same `admit_principal`
+    // the mesh door runs. A malformed sibling is refused at the parse layer; a broken chain
+    // is the door's closed `bad_signature`, never a root fallback.
+
+    /// The root the panel-door fixture pins (`principal_door` above).
+    fn panel_root() -> SigningKey {
+        SigningKey::from_bytes(&[0x44; 32])
+    }
+
+    fn panel_certificate(issuer: &SigningKey, epoch: u64, issued_at_ms: u64) -> SubkeyCertificate {
+        summrise_protocol::sign_subkey(issuer, epoch, &subkey_key().verifying_key(), issued_at_ms)
+    }
+
+    /// A subkey-signed credential header document, with `sibling` beside the credential.
+    fn subkey_principal_text_with_sibling(
+        role: summrise_protocol::Role,
+        target: &str,
+        request: &crate::principal::RequestBinding<'_>,
+        sibling: Value,
+    ) -> String {
+        let credential = crate::remote::tests::signed_principal_signed_by(
+            &subkey_key(),
+            target,
+            role,
+            None,
+            NOW,
+            1,
+            NOW + 60_000,
+            request,
+        );
+        let mut value = credential.to_value();
+        value
+            .as_object_mut()
+            .expect("a credential object")
+            .insert("subkey".to_owned(), sibling);
+        serde_json::to_string(&value).expect("a credential value")
+    }
+
+    #[test]
+    fn a_chained_subkey_certificate_sibling_is_admitted_at_the_panel_door() {
+        let target = format!("ops:{}", device_id());
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(&target, &replay);
+        let request = ops_request("/ops/frames");
+        let sibling = panel_certificate(&panel_root(), 1, NOW - 1_000).to_value();
+        let text = subkey_principal_text_with_sibling(
+            summrise_protocol::Role::Admin,
+            &target,
+            &request,
+            sibling,
+        );
+        assert!(
+            matches!(
+                authorize_with_principal(
+                    &principal_headers(&text),
+                    &principal_auth(),
+                    NOW,
+                    Some(&door),
+                    &request,
+                ),
+                Ok(Admission::Principal(_))
+            ),
+            "the sibling chains to the door's pinned root at the assertion's epoch"
+        );
+    }
+
+    #[test]
+    fn a_broken_certificate_sibling_is_the_closed_bad_signature() {
+        let target = format!("ops:{}", device_id());
+        let request = ops_request("/ops/frames");
+        let cases: Vec<(&str, Value)> = vec![
+            (
+                "a certificate another root signed",
+                panel_certificate(&SigningKey::from_bytes(&[0x53; 32]), 1, NOW - 1_000).to_value(),
+            ),
+            (
+                "an expired certificate",
+                panel_certificate(
+                    &panel_root(),
+                    1,
+                    NOW - summrise_protocol::MAX_SUBKEY_CERT_AGE_MS - 1,
+                )
+                .to_value(),
+            ),
+            (
+                "a certificate for another epoch than the assertion",
+                panel_certificate(&panel_root(), 2, NOW - 1_000).to_value(),
+            ),
+        ];
+        for (label, sibling) in cases {
+            let replay = crate::principal::ReplayLog::new();
+            let door = principal_door(&target, &replay);
+            let text = subkey_principal_text_with_sibling(
+                summrise_protocol::Role::Admin,
+                &target,
+                &request,
+                sibling,
+            );
+            assert_eq!(
+                authorize_with_principal(
+                    &principal_headers(&text),
+                    &principal_auth(),
+                    NOW,
+                    Some(&door),
+                    &request,
+                ),
+                Err(Refusal::PrincipalDenied("bad_signature")),
+                "{label}: refused by the door's one closed code, never the root"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_certificate_sibling_is_refused_at_the_parse_layer() {
+        let target = format!("ops:{}", device_id());
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(&target, &replay);
+        let request = ops_request("/ops/frames");
+        for sibling in [
+            serde_json::json!("subkey"),
+            serde_json::json!({ "epoch": 1 }),
+        ] {
+            let text = subkey_principal_text_with_sibling(
+                summrise_protocol::Role::Admin,
+                &target,
+                &request,
+                sibling.clone(),
+            );
+            assert_eq!(
+                authorize_with_principal(
+                    &principal_headers(&text),
+                    &principal_auth(),
+                    NOW,
+                    Some(&door),
+                    &request,
+                ),
+                Err(Refusal::PrincipalDenied("malformed")),
+                "{sibling} is not a certificate shape"
+            );
+        }
+    }
+
+    #[test]
+    fn a_root_signed_assertion_without_a_sibling_is_admitted_as_before() {
+        let target = format!("panel:{}", device_id());
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(&target, &replay);
+        let request = page_request("GET", "/api/activity", None);
+        let text = principal_text(summrise_protocol::Role::Admin, &target, &request);
+        assert!(
+            matches!(
+                authorize_with_principal(
+                    &principal_headers(&text),
+                    &principal_auth(),
+                    NOW,
+                    Some(&door),
+                    &request,
+                ),
+                Ok(Admission::Principal(_))
+            ),
+            "no sibling is the root path, exactly as before this step"
+        );
     }
 }

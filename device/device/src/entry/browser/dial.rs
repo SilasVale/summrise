@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use summrise_protocol::PrincipalCredential;
+use summrise_protocol::{PrincipalCredential, SubkeyCertificate};
 
 use super::route::BelievedRoute;
 use crate::entry::subkey::SubkeyTrust;
@@ -14,10 +14,16 @@ use crate::entry::subkey::SubkeyTrust;
 #[axum::async_trait]
 pub(crate) trait CallForwarder: Send + Sync {
     /// Forward one call. The implementation owns no caller-side audit row: the entry wrote it.
+    ///
+    /// `certificate` is the epoch-subkey certificate the entry chain-checked beside the
+    /// assertion: the dial leg carries it to the target as the frame's top-level `subkey`
+    /// member, beside the route's own certificate, so the target's door chain-checks the
+    /// same key this entry believed. `None` is the root path and byte-identical wire.
     async fn forward(
         &self,
         route: &BelievedRoute,
         credential: PrincipalCredential,
+        certificate: Option<&SubkeyCertificate>,
         mcp: Value,
         call: &str,
     ) -> Result<Value, ForwardRefusal>;
@@ -53,6 +59,7 @@ impl CallForwarder for MeshCall {
         &self,
         route: &BelievedRoute,
         credential: PrincipalCredential,
+        certificate: Option<&SubkeyCertificate>,
         mcp: Value,
         call: &str,
     ) -> Result<Value, ForwardRefusal> {
@@ -71,6 +78,7 @@ impl CallForwarder for MeshCall {
                 &route.grant,
                 &key,
                 route.certificate.as_ref(),
+                certificate,
                 mcp,
                 credential,
                 call,
