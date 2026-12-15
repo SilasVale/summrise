@@ -137,6 +137,7 @@ pub(crate) struct RangeRead {
 impl Audit {
     /// Follow the audit as it is written. Subscribe BEFORE reading the newest lines: a line written
     /// between the two would otherwise be in neither the snapshot nor the stream.
+    #[allow(dead_code)] // the page-host stream gate retired with C5c-3; the live-index tests still drive it
     pub(crate) fn follow(&self) -> tokio::sync::broadcast::Receiver<Value> {
         self.live.subscribe()
     }

@@ -93,7 +93,6 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
         "summrise-console",
         &[
             perm("summrise-bus"),
-            perm("summrise-console-page"),
             perm("summrise-control"),
             perm("summrise-core"),
             perm("summrise-mesh"),

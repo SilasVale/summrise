@@ -2,8 +2,7 @@
 
 use crate::common::{
     aggregate_request, aggregate_token_for, answer, audit_lines, bearer, connected_device,
-    next_json, open_events, post_json_bearer, raw_get, read_until, send, signing_key, tool_result,
-    Fixture, TestServer,
+    next_json, post_json_bearer, raw_get, send, signing_key, tool_result, Fixture, TestServer,
 };
 use axum::http::StatusCode;
 use futures_util::SinkExt;
@@ -563,19 +562,15 @@ async fn a_stream_polls_a_device_that_does_not_advertise_it() {
 }
 
 /// **A POLLING READ IS NOT THE RECORD.** The page's parked `terminal.read` is the console showing
-/// the screen it already shows; it leaves no audit line and no live event. The same tool at a
-/// person's action is recorded, which is the rule this pair pins from both sides.
+/// the screen it already shows; it leaves no audit line. The same tool at a person's action is
+/// recorded, which is the rule this pair pins from both sides.
 #[tokio::test]
-async fn a_polling_terminal_read_is_not_audited_and_does_not_reach_the_live_stream() {
+async fn a_polling_terminal_read_is_not_audited() {
     let fixture = Fixture::new("terminal-poll-not-audited");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, _token, mut device) =
         connected_device(&fixture, &server, &signing_key(0x38)).await;
     let session = fixture.authenticate().await;
-
-    let mut events = open_events(&server, &session).await;
-    let mut seen = String::new();
-    read_until(&mut events, &mut seen, "event: snapshot").await;
 
     let path = format!("/terminal/{device_id}/session-1/stream?from=0");
     let auth = bearer(&session);
@@ -593,13 +588,6 @@ async fn a_polling_terminal_read_is_not_audited_and_does_not_reach_the_live_stre
     let (body, ()) = tokio::join!(stream, device_side);
     assert!(body.contains("quiet-read"), "{body}");
 
-    let mut live = String::new();
-    read_for(&mut events, &mut live, Duration::from_millis(400)).await;
-    assert!(
-        !live.contains("terminal.read"),
-        "a polling read must not publish a live event: {live}"
-    );
-
     let lines = audit_lines(&fixture);
     assert!(
         lines
@@ -610,7 +598,8 @@ async fn a_polling_terminal_read_is_not_audited_and_does_not_reach_the_live_stre
 }
 
 /// The other half of the pair: the same `terminal.read` from the UI — the operator route, no poll
-/// marker — is the AI page's own call and is recorded on both the file and the stream.
+/// marker — is the AI page's own call and is recorded on the audit file. (The live stream moved to
+/// the entry with the page, C5c-3.)
 #[tokio::test]
 async fn the_same_terminal_read_from_the_ui_is_recorded() {
     let fixture = Fixture::new("terminal-ui-audited");
@@ -618,10 +607,6 @@ async fn the_same_terminal_read_from_the_ui_is_recorded() {
     let (device_id, _token, mut device) =
         connected_device(&fixture, &server, &signing_key(0x39)).await;
     let session = fixture.authenticate().await;
-
-    let mut events = open_events(&server, &session).await;
-    let mut seen = String::new();
-    read_until(&mut events, &mut seen, "event: snapshot").await;
 
     let app = fixture.app();
     let call = tokio::spawn(async move {
@@ -653,12 +638,6 @@ async fn the_same_terminal_read_from_the_ui_is_recorded() {
     let (status, _) = call.await.expect("the call finished");
     assert_eq!(status, StatusCode::OK);
 
-    read_until(&mut events, &mut seen, "\"tool\":\"terminal.read\"").await;
-    assert!(
-        seen.contains("\"tool\":\"terminal.read\""),
-        "the UI's read reaches the live stream: {seen}"
-    );
-
     let lines = audit_lines(&fixture);
     let line = lines
         .iter()
@@ -676,10 +655,6 @@ async fn a_poll_marked_read_is_not_audited() {
     let (device_id, _token, mut device) =
         connected_device(&fixture, &server, &signing_key(0x3a)).await;
     let session = fixture.authenticate().await;
-
-    let mut events = open_events(&server, &session).await;
-    let mut seen = String::new();
-    read_until(&mut events, &mut seen, "event: snapshot").await;
 
     let app = fixture.app();
     let call = tokio::spawn(async move {
@@ -707,12 +682,6 @@ async fn a_poll_marked_read_is_not_audited() {
     let (status, _) = call.await.expect("the call finished");
     assert_eq!(status, StatusCode::OK);
 
-    let mut live = String::new();
-    read_for(&mut events, &mut live, Duration::from_millis(400)).await;
-    assert!(
-        !live.contains("terminal.list"),
-        "a polled read must not publish a live event: {live}"
-    );
     let lines = audit_lines(&fixture);
     assert!(
         lines
@@ -757,18 +726,4 @@ async fn a_failed_poll_is_a_poll_line_and_not_a_denial() {
     assert_eq!(line["detail"], json!("device reconnecting"), "{line}");
     assert_eq!(line["tool"], json!("terminal.read"), "{line}");
     assert_eq!(line["caller"], json!("console"), "{line}");
-}
-
-/// Read whatever arrives for `window`, without waiting for a needle: the negative half of
-/// [`read_until`], for proving a stream stayed quiet.
-async fn read_for(socket: &mut tokio::net::TcpStream, seen: &mut String, window: Duration) {
-    use tokio::io::AsyncReadExt;
-    let mut chunk = [0u8; 4096];
-    let deadline = tokio::time::Instant::now() + window;
-    loop {
-        match tokio::time::timeout_at(deadline, socket.read(&mut chunk)).await {
-            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => return,
-            Ok(Ok(read)) => seen.push_str(&String::from_utf8_lossy(&chunk[..read])),
-        }
-    }
 }

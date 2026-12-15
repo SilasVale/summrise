@@ -21,9 +21,13 @@ it proves they build, not that they pass. The separate `macos smoke` workflow
 (`continue-on-error: true`): it reports macOS smoke evidence without blocking a merge.
 
 The console page is **React 19** (`device/console-page/web`). Vite builds it into one self-contained HTML
-file, `summrise-console` embeds that file with `include_str!`, and `/` serves it. `GET /next` is a
-303 shim that redeems a login code (`?code=…`, printed by `--login-link`) and hands the browser to the
-React page; the maud pages behind it were deleted on 2026-11-04. There is no Node at runtime.
+file; `summrise-console-page` embeds that file with `include_str!` as a static role, and the **device
+entry** serves it (`/` and `/app`, plus the brand assets and the entry's `/events` stream). The
+console serves no page: every page-shaped path on the console is a closed 404 (C5c-3). `GET /next`
+is the entry's login-code route (the entry forwards a `?code=` query on `/` to it; C5c-2 wires the
+exchange). The console's `--login-link <public-url> --data <dir>` command still mints the code
+until C5c-2: pass the entry origin as `<public-url>` so the link lands there. The maud pages behind
+the old console shim were deleted on 2026-11-04. There is no Node at runtime.
 
 ```bash
 cd device/console-page/web
@@ -424,9 +428,11 @@ part of it.
 
 ## The entry door (device-hosted page over TLS)
 
-A device can serve the secret-free operator page and a signed identity document over TLS on an
-explicitly configured address. It is **off by default**: with no `public_bind` the device binds
-only `127.0.0.1:<port>` exactly as before, and no certificate or identity is read.
+A device can serve the embedded operator page (and its brand assets), the `/events` stream and a
+signed identity document over TLS on an explicitly configured address. There is no page directory
+and no page-manifest override: the page is compiled into the device and served from the entry. It
+is **off by default**: with no `public_bind` the device binds only `127.0.0.1:<port>` exactly as
+before, and no certificate or identity is read.
 
 `entry.json` lives under the device data directory and must be private to its owner (0600 on
 Unix, a protected DACL on Windows):
@@ -451,7 +457,8 @@ Unix, a protected DACL on Windows):
   weaker pin (device id only).
 
 The development flags override the file fact by fact: `--entry-bind`, `--entry-cert`,
-`--entry-key`, `--entry-host` (repeatable), `--entry-trusted-proxy`, `--entry-page-dir`.
+`--entry-key`, `--entry-host` (repeatable), `--entry-trusted-proxy`. There is no page-directory
+override (flag or environment variable): the entry always serves the embedded page.
 
 `GET /entry/identity?nonce=<32..128 lowercase hex>` answers:
 

@@ -97,16 +97,3 @@ pub(crate) fn sign_in_origin_refused(headers: &HeaderMap, allowed: Option<&[Stri
     }
     false
 }
-
-/// CSRF-1 phase 2 for `GET /next?code=…`: only a top-level navigation
-/// (`none`, `same-origin`, or no marker) may redeem the code. A cross-site
-/// or same-site fetch marker refuses before the code is spent.
-pub(crate) fn login_link_cross_site(headers: &HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.trim().eq_ignore_ascii_case("cross-site")
-                || value.trim().eq_ignore_ascii_case("same-site")
-        })
-}

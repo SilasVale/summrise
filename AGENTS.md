@@ -42,15 +42,16 @@ by the `.github/workflows/ci.yml` header.
 
 **THE CONSOLE PAGE IS REACT 19, BUILT INTO ONE HTML FILE.** `device/console-page/web` is the operator's page
 (`device/console-page/web/package.json`); Vite builds `dist/index.html`, the `console-page` crate embeds it
-with `include_str!` (`device/console-page/src/lib.rs`, `REACT_PAGE`), the console mounts it, and there
+with `include_str!` (`device/console-page/src/stamp.rs`, `REACT_PAGE`) as its embedded static page role,
+the device entry serves it (the console mounts it nowhere), and there
 is no Node at runtime. A page change is a change in that tree followed by `scripts/build-web.sh --check`
 — CI's `console-web` job runs the same freshness check and fails on a stale committed bundle. The
-console is the React page at `/` and `/app`; `/next` survives only as the one route that redeems a
-`--login-link` code and lands on `/` (`login_link` in `device/console/src/http.rs`). The maud pages
+entry is the page origin at `/` and `/app`; `/next` is the entry's login-code route (a `?code=` query
+on `/` is forwarded to it). The maud pages
 behind it were deleted on 2026-11-04 (`docs/OPERATIONS.md`); do not resurrect them — the flag-gated
 server-rendered shell that briefly sat behind `SUMMRISE_CONSOLE_RUST_PAGE=1` was removed when the
 React page became the only operator surface. The device's own local page at `/` is separate from
-the console page.
+the entry page.
 
 **THE PAGE'S LOOK IS TESTED, NOT ARGUED.** A styling change that skips these is a guess:
 

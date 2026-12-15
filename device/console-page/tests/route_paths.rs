@@ -1,19 +1,18 @@
-//! The page role's own route contract, independent of `docs/CONSOLE-ROUTES.md`.
+//! The static page role's own route contract, independent of `docs/CONSOLE-ROUTES.md`.
 //!
-//! `route_paths` reads the same tables its routers are built from —
-//! `static_route_table` in `static_page.rs`, in registration order, followed by
-//! `events_route_table` in `events.rs` — so pinning its output pins the tables.
-//! This test exists so the contract survives the routes document: a path added,
-//! removed, reordered or duplicated in either table fails here instead of
-//! silently changing what the routers register.
+//! `route_paths` reads the same table its router is built from — `static_route_table` in
+//! `static_page.rs` — so pinning its output pins the table. This test exists so the contract
+//! survives the routes document: a path added, removed, reordered or duplicated in the table fails
+//! here instead of silently changing what the device entry serves as the page. The console mounts
+//! none of these paths since C5c-3.
 
 use std::collections::HashSet;
 
 use summrise_console_page::route_paths;
 
-/// The exact current surface: the six public static-page paths in registration
-/// order, then the one live-stream path. `/` and `/app` both serve the page;
-/// `/events` is the only page-role route that is not public.
+/// The exact current surface: the six public static-page paths in registration order.
+/// `/` and `/app` both serve the page; the brand mark at `/favicon.ico`, `/assets/icon.png` and
+/// the two tab faces follow.
 const EXPECTED: &[&str] = &[
     "/",
     "/favicon.ico",
@@ -21,14 +20,12 @@ const EXPECTED: &[&str] = &[
     "/assets/icon-16.png",
     "/assets/icon-32.png",
     "/app",
-    "/events",
 ];
 
-/// The full path set, order-sensitive: `route_paths` is built by chaining the
-/// static table and then the events table, and its caller in
-/// `summrise-console` (`Console::registered_route_paths`) relies on that order.
+/// The full path set, order-sensitive: `route_paths` is built from the static table, and the
+/// entry mounts the same ordered table.
 #[test]
-fn route_paths_is_the_exact_ordered_page_role_surface() {
+fn route_paths_is_the_exact_ordered_static_page_surface() {
     assert_eq!(route_paths(), EXPECTED);
 }
 
@@ -49,28 +46,11 @@ fn route_paths_has_no_duplicates_and_every_path_is_absolute() {
     }
 }
 
-/// The static page paths come first and `/events` follows them, exactly once:
-/// the static router carries no `/events` (the stream needs a `PageSource`),
-/// so the events table is appended after the static table, never interleaved.
+/// The live stream (`/events`) and the login-code route (`/next`) belong to the device entry, not
+/// to the static page role: the entry serves `/events` behind its own gate, and a `?code` query on
+/// `/` is forwarded to the entry's `/next`. Neither may appear here, and `/` and `/app` must.
 #[test]
-fn route_paths_puts_events_after_the_static_page_paths() {
-    let paths = route_paths();
-    let (static_paths, events_paths) = paths.split_at(EXPECTED.len() - 1);
-    assert_eq!(static_paths, &EXPECTED[..EXPECTED.len() - 1]);
-    assert_eq!(events_paths, ["/events"]);
-    assert_eq!(
-        paths.iter().filter(|path| **path == "/events").count(),
-        1,
-        "/events is registered by the page role exactly once: {paths:?}"
-    );
-}
-
-/// `/` and `/app` both serve the page, and the login-link redeem route is not
-/// this crate's to register: a `?code` query on `/` is forwarded to `/next`,
-/// but `/next` itself belongs to the control role's `login_link` handler, so
-/// it must stay out of the page role's list.
-#[test]
-fn route_paths_serves_root_and_app_without_claiming_the_login_link_route() {
+fn route_paths_claims_both_page_paths_and_neither_the_events_nor_the_login_link_route() {
     let paths = route_paths();
     assert!(paths.contains(&"/"), "the page is served at /: {paths:?}");
     assert!(
@@ -78,12 +58,16 @@ fn route_paths_serves_root_and_app_without_claiming_the_login_link_route() {
         "the page is served at /app: {paths:?}"
     );
     assert!(
+        !paths.contains(&"/events"),
+        "/events is the entry's own gated stream, not a static page-role path: {paths:?}"
+    );
+    assert!(
         !paths.contains(&"/next"),
-        "/next is the control role's login-link route, not a page-role path: {paths:?}"
+        "/next is the entry's login-code route, not a static page-role path: {paths:?}"
     );
 }
 
-/// The tables are constants, so the list is the same on every call: a caller
+/// The table is a constant, so the list is the same on every call: a caller
 /// comparing or caching the registry must never see it flicker between calls.
 #[test]
 fn route_paths_is_deterministic_across_calls() {
