@@ -48,12 +48,18 @@ pub(super) fn verify(
     workspace: &str,
     now_ms: u64,
 ) -> Result<(), StoreError> {
-    let key = match certificate {
-        None => *root,
-        Some(certificate) => certificate
-            .verify_chain(root, min_epoch, certificate.epoch, now_ms)
-            .map_err(|_| StoreError::BadSignature)?,
-    };
+    // The snapshot names no grant epoch, so a certificate is checked against its own (the
+    // epoch match is trivial by construction); `signed_epoch` is unused on the root arm.
+    let key = crate::entry::subkey::SubkeyTrust {
+        root_key: *root,
+        min_epoch,
+    }
+    .document_key(
+        certificate,
+        certificate.map_or(0, |certificate| certificate.epoch),
+        now_ms,
+    )
+    .map_err(|_| StoreError::BadSignature)?;
     let raw = hex_decode(&snapshot.signature).map_err(|_| StoreError::BadSignature)?;
     let raw: [u8; 64] = raw.try_into().map_err(|_| StoreError::BadSignature)?;
     key.verify_strict(

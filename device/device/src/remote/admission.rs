@@ -109,16 +109,16 @@ pub(crate) fn grant_verifying_key(
     min_epoch: u64,
     now_ms: u64,
 ) -> Result<VerifyingKey, GrantRefusal> {
+    let trust = crate::entry::subkey::SubkeyTrust {
+        root_key: *root,
+        min_epoch,
+    };
     match certificate {
-        None => Ok(*root),
-        Some(certificate) => {
-            if grant_epoch == 0 {
-                return Err(GrantRefusal::BadSignature);
-            }
-            certificate
-                .verify_chain(root, min_epoch, grant_epoch, now_ms)
-                .map_err(|_| GrantRefusal::BadSignature)
-        }
+        None => Ok(trust.root_key),
+        Some(_) if grant_epoch == 0 => Err(GrantRefusal::BadSignature),
+        Some(certificate) => trust
+            .document_key(Some(certificate), grant_epoch, now_ms)
+            .map_err(|_| GrantRefusal::BadSignature),
     }
 }
 

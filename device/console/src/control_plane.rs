@@ -79,24 +79,13 @@ pub(crate) fn mint_with(
     issued_at_ms: u64,
 ) -> Result<MintedEnrollment, EnrollmentError> {
     let enrollment = EnrollmentV1::new(workspace, node, peer_key, grant_epoch, issued_at_ms)?;
-    let (signing, certificate) = match subkey {
-        None => (grant_key, None),
-        Some(subkey) => {
-            let chained = subkey
-                .certificate
-                .verify_chain(
-                    &grant_key.verifying_key(),
-                    subkey.min_epoch,
-                    enrollment.grant_epoch,
-                    issued_at_ms,
-                )
-                .map_err(|_| EnrollmentError::BadSignature)?;
-            if chained != subkey.key.verifying_key() {
-                return Err(EnrollmentError::BadSignature);
-            }
-            (subkey.key, Some(subkey.certificate.clone()))
-        }
-    };
+    let (signing, certificate) = crate::assertion::subkey_signing_key(
+        grant_key,
+        subkey,
+        enrollment.grant_epoch,
+        issued_at_ms,
+    )
+    .map_err(|_| EnrollmentError::BadSignature)?;
     let signature = crate::hex::encode(
         &signing
             .sign(enrollment.canonical_message().as_bytes())

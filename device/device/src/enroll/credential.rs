@@ -66,12 +66,12 @@ pub(crate) fn verify_credential_chained(
     if envelope.enrollment.peer_key != own_id {
         return Err(EnrollmentError::KeyMismatch);
     }
-    let key = match certificate {
-        None => *root,
-        Some(certificate) => certificate
-            .verify_chain(root, min_epoch, envelope.enrollment.grant_epoch, now_ms)
-            .map_err(|_| EnrollmentError::BadSignature)?,
-    };
+    let key = crate::entry::subkey::SubkeyTrust {
+        root_key: *root,
+        min_epoch,
+    }
+    .document_key(certificate, envelope.enrollment.grant_epoch, now_ms)
+    .map_err(|_| EnrollmentError::BadSignature)?;
     let bytes = summrise_mesh::keys::hex_decode(&envelope.signature)
         .ok()
         .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())

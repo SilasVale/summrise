@@ -225,19 +225,13 @@ impl Revocations {
             .map_or(1, |snapshot| snapshot.revocation_epoch.saturating_add(1));
         let mut signed = PeerRevocationsV1::new(workspace, epoch, now_ms, peers, &"00".repeat(64))
             .map_err(|_| ConsoleRevocationError::Broken)?;
-        let (signing, certificate) = match subkey {
-            None => (key, None),
-            Some(subkey) => {
-                let chained = subkey
-                    .certificate
-                    .verify_chain(&key.verifying_key(), subkey.min_epoch, signed_epoch, now_ms)
-                    .map_err(|_| ConsoleRevocationError::SubkeyInvalid)?;
-                if chained != subkey.key.verifying_key() {
-                    return Err(ConsoleRevocationError::SubkeyInvalid);
-                }
-                (&subkey.key, Some(subkey.certificate.clone()))
-            }
-        };
+        let (signing, certificate) = crate::assertion::subkey_signing_key(
+            key,
+            subkey.map(Subkey::mint),
+            signed_epoch,
+            now_ms,
+        )
+        .map_err(|_| ConsoleRevocationError::SubkeyInvalid)?;
         signed.signature = crate::hex::encode(
             &signing
                 .sign(signed.canonical_message().as_bytes())

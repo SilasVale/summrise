@@ -222,24 +222,16 @@ impl GrantSigner {
         // No subkey configured is the exact old root call. A configured subkey signs only
         // after its certificate chain-checks against the root key for this epoch and names
         // the configured key itself; any failure refuses the attempt, never a root fallback.
-        let (signing_key, certificate) = match &self.signing.subkey {
-            None => (&*self.signing.key, None),
-            Some(subkey) => {
-                let chained = subkey
-                    .certificate
-                    .verify_chain(
-                        &self.signing.key.verifying_key(),
-                        subkey.min_epoch,
-                        grant_epoch,
-                        now_ms,
-                    )
-                    .map_err(|_| FreshError::SubkeyInvalid)?;
-                if chained != subkey.key.verifying_key() {
-                    return Err(FreshError::SubkeyInvalid);
-                }
-                (&subkey.key, Some(subkey.certificate.clone()))
-            }
-        };
+        let (signing_key, certificate) = crate::assertion::subkey_signing_key(
+            &self.signing.key,
+            self.signing
+                .subkey
+                .as_ref()
+                .map(crate::assertion::Subkey::mint),
+            grant_epoch,
+            now_ms,
+        )
+        .map_err(|_| FreshError::SubkeyInvalid)?;
         let signed = crate::grants::sign(
             signing_key,
             &self.device_id,

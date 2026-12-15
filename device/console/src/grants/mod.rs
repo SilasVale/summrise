@@ -138,22 +138,11 @@ pub(crate) fn sign_with(
         grant_epoch,
     };
     let (signing, certificate) = match subkey {
-        None => (grant_key, None),
+        // A legacy epoch-0 grant is root-signed by contract even when a subkey is configured.
         Some(_) if grant_epoch == 0 => (grant_key, None),
-        Some(subkey) => {
-            let chained = subkey
-                .certificate
-                .verify_chain(
-                    &grant_key.verifying_key(),
-                    subkey.min_epoch,
-                    grant.grant_epoch,
-                    now_ms,
-                )
-                .map_err(|_| GrantError::SubkeyInvalid)?;
-            if chained != subkey.key.verifying_key() {
-                return Err(GrantError::SubkeyInvalid);
-            }
-            (subkey.key, Some(subkey.certificate.clone()))
+        subkey => {
+            crate::assertion::subkey_signing_key(grant_key, subkey, grant.grant_epoch, now_ms)
+                .map_err(|_| GrantError::SubkeyInvalid)?
         }
     };
     let signature = signing.sign(canonical_message(&grant).as_bytes());

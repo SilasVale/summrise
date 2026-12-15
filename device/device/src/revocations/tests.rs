@@ -590,6 +590,32 @@ fn a_broken_certificate_is_refused_and_writes_nothing() {
 }
 
 #[test]
+fn a_root_signed_snapshot_with_a_valid_certificate_beside_it_is_refused() {
+    let (_dir, pin) = pin("subkey-root-with-certificate");
+    let root = signing();
+    // A valid chain for the subkey, beside a snapshot the root itself signed: a present
+    // certificate selects the subkey, so the root signature is never consulted and the
+    // snapshot is refused - never a silent root fallback.
+    let certificate = subkey_certificate(9, CERT_NOW);
+    let snapshot = signed(2, &[&peer(0x11)], WORKSPACE, &root);
+    assert_eq!(
+        pin.apply_signed(
+            &snapshot,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&certificate),
+            0
+        ),
+        Err(StoreError::BadSignature),
+        "the certificate decides the verifying key; the root signature is not a fallback"
+    );
+    assert_eq!(pin.epoch(), None);
+    assert!(!pin.path().exists(), "a refused snapshot writes nothing");
+}
+
+#[test]
 fn monotonicity_holds_under_a_subkey() {
     let (_dir, pin) = pin("subkey-monotonic");
     let root = signing();
