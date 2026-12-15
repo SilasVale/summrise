@@ -157,6 +157,71 @@ def write_console_store(root: Path, *, epoch=1, with_hub=None):
     return root
 
 
+def write_real_console_store(root: Path):
+    """Fixture of the surveyed 9VH console root: state files beside the exe in `C:\\SummriseConsole`.
+
+    Only 5/7 allowlisted state files exist (join-codes/peer-revocations are absent), the workspace
+    row is the legacy `{"id","name"}` shape, codes/connections are `[]`, and the directory carries
+    the exe, cmd, logs, audit db, seed (and a seed backup), page/installer dirs, backups and a
+    deploy-canary dir. Token rows are legacy (no epoch/role); 10 expired / 4 live.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "workspace.json").write_text(json.dumps({"id": WSID, "name": "Local"}) + "\n", encoding="utf-8")
+    tokens = []
+    for i in range(14):
+        tok = {
+            "id": f"legacy-{i}", "name": f"legacy token {i}",
+            "kind": "device" if i == 0 else "fleet", "device_id": "",
+            "device_ids": [DEV1] if i == 0 else [DEV1, DEV2],
+            "tools": ["host.facts"], "allow_destructive": False,
+            "created_at_ms": 1000 + i, "expires_at_ms": PAST_MS if i < 10 else FUTURE_MS,
+            "hash": f"{i + 1:064x}", "owner_hex": WSID,
+        }
+        tokens.append(tok)
+    (root / "tokens.json").write_text(json.dumps(tokens, indent=1) + "\n", encoding="utf-8")
+    devices = []
+    for i in range(4):
+        did = "a" * 62 + f"{i:02x}"
+        devices.append({
+            "id": did, "public_key": did, "name": f"HOST-{i}",
+            "registered_at_ms": 1000 + i, "last_seen_ms": 2000 + i,
+            "last_version": "2.0.49", "owner": WSID,
+            "token_hash": f"{100 + i:064x}",
+        })
+    (root / "devices.json").write_text(json.dumps(devices, indent=1) + "\n", encoding="utf-8")
+    (root / "codes.json").write_text("[]\n", encoding="utf-8")
+    (root / "connections.json").write_text("[]\n", encoding="utf-8")
+    # Real console-root extras (never state, never copied)
+    (root / "summrise-console.exe").write_bytes(b"MZ-console-live-2.0.50-bytes")
+    (root / "summrise-console.exe.bak-2.0.49").write_bytes(b"MZ-old-console")
+    (root / "run-console.cmd").write_text(
+        '@echo off\r\n'
+        '"C:\\SummriseConsole\\summrise-console.exe" ^\r\n'
+        '  --operator-token-file C:\\SummriseConsole\\operator.token ^\r\n'
+        '  --grant-key-file C:\\SummriseConsole\\grant.seed ^\r\n'
+        '  --data C:\\SummriseConsole ^\r\n'
+        '  --bind 0.0.0.0 ^\r\n'
+        '  --port 7736\r\n', encoding="utf-8")
+    (root / "operator.token").write_text("op-token-SECRET-value\n", encoding="utf-8")
+    (root / "grant.seed").write_text("seed-SECRET-value\n", encoding="utf-8")
+    (root / "grant.seed.bak-24b2472b").write_text("seed-backup-SECRET-value\n", encoding="utf-8")
+    (root / "sessions.json").write_text(json.dumps([{"token_hash": "s" * 64}]) + "\n", encoding="utf-8")
+    (root / "audit.db").write_bytes(b"SQLite format 3\x00audit")
+    (root / "audit.db-wal").write_bytes(b"wal")
+    (root / "console.log").write_text("console log\n", encoding="utf-8")
+    (root / "tokens.json.bak").write_text("backup\n", encoding="utf-8")
+    (root / "console.json").write_text('{"url":"https://console.saisi.online"}\n', encoding="utf-8")
+    (root / "console-token.json").write_text('{"id":"x","token":"y"}\n', encoding="utf-8")
+    (root / "access-jwks.json").write_text("{}\n", encoding="utf-8")
+    for sub in ("page", "page.bak-2.0.49", "installer", "deploy-canary-20261125-r2"):
+        (root / sub).mkdir(exist_ok=True)
+    (root / "page" / "index.html").write_text("<html></html>\n", encoding="utf-8")
+    (root / "page.bak-2.0.49" / "index.html").write_text("<html>old</html>\n", encoding="utf-8")
+    (root / "installer" / "SummriseSetup.exe").write_bytes(b"setup")
+    (root / "deploy-canary-20261125-r2" / "grant.seed").write_text("deployed-seed-SECRET\n", encoding="utf-8")
+    return root
+
+
 def tree_digest(root: Path):
     out = {}
     for p in sorted(root.rglob("*")):
@@ -231,11 +296,13 @@ class MigrationTests(unittest.TestCase):
             self.assertNotIn(secret, raw, f"secret/raw value leaked into report: {secret}")
         self.assertIn("manifest_sha256", doc["source"])
 
-    def test_inventory_fails_on_unknown_malformed_and_missing_workspace(self):
+    def test_non_state_files_are_ignored_but_malformed_or_missing_state_fails(self):
         (self.src / "mystery.dat").write_text("x", encoding="utf-8")
-        proc, _ = self.inventory()
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("mystery.dat", proc.stderr)
+        proc, report = self.inventory()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(report.read_text())["excluded"]["unknown"], ["mystery.dat"])
+        self.assertIn("non-state file(s)/dir(s) in the source ignored", json.loads(report.read_text())["warnings"][-1])
+        # --allow-unknown remains accepted for compatibility and changes nothing
         proc, report = self.inventory("--allow-unknown")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(report.read_text())["excluded"]["unknown"], ["mystery.dat"])
@@ -249,6 +316,140 @@ class MigrationTests(unittest.TestCase):
         proc, _ = self.inventory()
         self.assertEqual(proc.returncode, 1)
         self.assertIn("workspace.json", proc.stderr)
+
+    def test_real_console_root_inventory_defaults_counts_and_ignores_extras(self):
+        src = write_real_console_store(self.tmp / "real-root")
+        before = tree_digest(src)
+        report = self.tmp / "real-inventory.json"
+        proc = run(MIGRATE, "inventory", "--source", src, "--report", report, "--now-ms", NOW_MS)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("epoch=1", proc.stdout)
+        self.assertIn("tokens=14", proc.stdout)
+        self.assertIn("devices=4", proc.stdout)
+        self.assertIn("codes=0", proc.stdout)
+        self.assertIn("joins=0", proc.stdout)
+        self.assertIn("revocations=0", proc.stdout)
+        self.assertIn("connections=0", proc.stdout)
+        self.assertEqual(tree_digest(src), before, "inventory modified the real-root source")
+        doc = json.loads(report.read_text())
+        w = doc["workspace"]
+        self.assertEqual(w["grant_epoch"], 1, "legacy workspace without grant_epoch must read as epoch 1")
+        self.assertFalse(w["grant_epoch_present"])
+        self.assertIsNone(w["policy"])
+        self.assertEqual(w["policy_effective"], "open", "absent policy + 1 principal defaults to open")
+        self.assertFalse(w["policy_present"])
+        self.assertIsNone(w["principals"])
+        self.assertEqual(w["principals_effective"], 1)
+        self.assertFalse(w["principals_present"])
+        self.assertEqual(w["defaults_applied"], ["grant_epoch", "policy", "principals", "granted",
+                                                "members", "service_grants", "shares", "mesh"])
+        self.assertEqual((w["members_count"], w["service_grants_count"], w["shares_count"]), (0, 0, 0))
+        self.assertFalse(w["mesh_present"])
+        self.assertFalse(w["hub_present"])
+        t = doc["tokens"]
+        self.assertEqual(t["total"], 14)
+        self.assertEqual(t["expired"], 10)
+        self.assertEqual(t["live"], 4)
+        self.assertEqual(t["by_kind"], {"device": 1, "fleet": 13})
+        self.assertEqual(t["by_role"], {"(absent)": 14})
+        self.assertEqual((t["epoch_present"], t["epoch_absent"]), (0, 14))
+        self.assertEqual(doc["devices"]["count"], 4)
+        self.assertEqual(len(doc["devices"]["ids"]), 4)
+        self.assertEqual(doc["codes"]["total"], 0)
+        self.assertEqual(doc["codes"]["unspent"], 0)
+        self.assertEqual(doc["joins"]["total"], 0)
+        self.assertTrue(doc["joins"]["absent"])
+        self.assertEqual(doc["revocations"]["count"], 0)
+        self.assertFalse(doc["revocations"]["present"])
+        self.assertEqual(doc["connections"]["count"], 0)
+        self.assertTrue(doc["connections"]["present"])
+        self.assertEqual(doc["files"]["absent"], ["join-codes.json", "peer-revocations.json"])
+        self.assertEqual(len(doc["files"]["present"]), 5)
+        skipped = {row["name"] for row in doc["excluded"]["skipped"]}
+        for name in ("sessions.json", "operator.token", "audit.db", "audit.db-wal", "console.log",
+                     "tokens.json.bak", "page", "installer"):
+            self.assertIn(name, skipped)
+        custody = {row["name"] for row in doc["excluded"]["custody"]}
+        self.assertIn("grant.seed", custody)
+        self.assertIn("grant.seed.bak-24b2472b", custody)
+        unknown = set(doc["excluded"]["unknown"])
+        for name in ("summrise-console.exe", "summrise-console.exe.bak-2.0.49", "run-console.cmd",
+                     "access-jwks.json", "console.json", "console-token.json",
+                     "page.bak-2.0.49", "deploy-canary-20261125-r2"):
+            self.assertIn(name, unknown)
+        self.assertTrue(doc["operator_token"]["present"])
+        warnings = doc["warnings"]
+        self.assertTrue(any("legacy/minimal row" in x and "grant_epoch" in x for x in warnings), warnings)
+        self.assertTrue(any("join-codes.json absent" in x for x in warnings), warnings)
+        self.assertTrue(any("non-state file(s)/dir(s) in the source ignored" in x for x in warnings), warnings)
+        raw = report.read_text()
+        for secret in ("op-token-SECRET-value", "seed-SECRET-value", "seed-backup-SECRET-value",
+                       "deployed-seed-SECRET", "1" * 64, "14" + "0" * 62, "legacy-0",
+                       "legacy token 0", WSID):
+            self.assertNotIn(secret, raw, f"secret/raw value leaked into report: {secret}")
+
+    def test_real_console_root_import_copies_only_present_allowlist_and_compares(self):
+        src = write_real_console_store(self.tmp / "real-root")
+        hub_data = self.tmp / "real-hub"
+        inv = self.tmp / "real-inv.json"
+        imp = self.tmp / "real-import.json"
+        tok_dest = self.tmp / "secrets" / "operator.token"
+        self.assertEqual(run(MIGRATE, "inventory", "--source", src, "--report", inv, "--now-ms", NOW_MS).returncode, 0)
+        proc = run(MIGRATE, "import", "--source", src, "--hub-data", hub_data,
+                   "--operator-token-dest", tok_dest, "--report", imp, "--now-ms", NOW_MS)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        dest = hub_data / "control"
+        got = sorted(p.name for p in dest.iterdir())
+        self.assertEqual(got, ["codes.json", "connections.json", "devices.json", "tokens.json", "workspace.json"])
+        self.assertEqual(json.loads((dest / "workspace.json").read_text()), {"id": WSID, "name": "Local"})
+        for name in ("tokens.json", "devices.json", "codes.json", "connections.json"):
+            self.assertEqual((dest / name).read_bytes(), (src / name).read_bytes(), name)
+        for forbidden in ("sessions.json", "operator.token", "audit.db", "grant.seed", "page",
+                          "installer", "summrise-console.exe", "run-console.cmd", "console.json"):
+            self.assertFalse((dest / forbidden).exists(), forbidden)
+        self.assertEqual(tok_dest.read_text(), "op-token-SECRET-value\n")
+        self.assertEqual(stat.S_IMODE(tok_dest.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o700)
+        doc = json.loads(imp.read_text())
+        self.assertTrue(doc["comparison"]["ok"], doc["comparison"])
+        self.assertEqual(doc["after"]["workspace"]["grant_epoch"], 1)
+        self.assertEqual(doc["after"]["workspace"]["policy_effective"], "open")
+        self.assertEqual(doc["after"]["tokens"]["total"], 14)
+        self.assertEqual(doc["after"]["files"]["absent"], ["join-codes.json", "peer-revocations.json"])
+        self.assertEqual([row["path"] for row in doc["dest"]["planned_files"]],
+                         ["workspace.json", "tokens.json", "devices.json", "codes.json", "connections.json"])
+        proc = run(MIGRATE, "compare", "--before", inv, "--after", imp)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("compare OK", proc.stdout)
+        combined = proc.stdout + proc.stderr + imp.read_text()
+        for secret in ("op-token-SECRET-value", "seed-SECRET-value", "seed-backup-SECRET-value",
+                       "deployed-seed-SECRET", "legacy-0", "legacy token 0"):
+            self.assertNotIn(secret, combined)
+
+    def test_state_only_snapshot_imports_and_compares_with_full_root(self):
+        src = write_real_console_store(self.tmp / "real-root")
+        snap = self.tmp / "state-only"
+        snap.mkdir()
+        for name in ("workspace.json", "tokens.json", "devices.json", "codes.json", "connections.json",
+                     "sessions.json", "operator.token", "audit.db", "console-token.json"):
+            shutil.copy2(src / name, snap / name)
+        inv_full = self.tmp / "full-inv.json"
+        inv_snap = self.tmp / "snap-inv.json"
+        imp = self.tmp / "snap-import.json"
+        self.assertEqual(run(MIGRATE, "inventory", "--source", src, "--report", inv_full, "--now-ms", NOW_MS).returncode, 0)
+        self.assertEqual(run(MIGRATE, "inventory", "--source", snap, "--report", inv_snap, "--now-ms", NOW_MS).returncode, 0)
+        snap_doc = json.loads(inv_snap.read_text())
+        self.assertEqual(snap_doc["excluded"]["unknown"], ["console-token.json"])
+        self.assertEqual(snap_doc["files"]["present"], ["codes.json", "connections.json", "devices.json",
+                                                        "tokens.json", "workspace.json"])
+        hub_data = self.tmp / "snap-hub"
+        proc = run(MIGRATE, "import", "--source", snap, "--hub-data", hub_data, "--report", imp, "--now-ms", NOW_MS)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = run(MIGRATE, "compare", "--before", inv_full, "--after", imp)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("compare OK", proc.stdout)
+        self.assertEqual(sorted(p.name for p in (hub_data / "control").iterdir()),
+                         ["codes.json", "connections.json", "devices.json", "tokens.json", "workspace.json"])
 
     def test_import_default_leaves_hub_unset_and_preserves_everything(self):
         hub_data = self.tmp / "hub-data"
@@ -548,46 +749,87 @@ class TokenProofTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 2)
 
 
-def write_kit(root: Path, expected_sha=None):
-    (root / "console" / "data").mkdir(parents=True, exist_ok=True)
-    (root / "audit").mkdir(parents=True, exist_ok=True)
-    exe = root / "console" / "summrise-console.exe"
-    exe.write_bytes(b"MZ-console-live-2.0.50-bytes")
-    exe_sha = sha(exe.read_bytes())
-    cmd = root / "console" / "run-console.cmd"
-    cmd.write_text(
-        '@echo off\r\n'
-        '"C:\\SummriseConsole\\summrise-console.exe" ^\r\n'
-        '  --operator-token-file C:\\SummriseConsole\\operator.token ^\r\n'
-        '  --grant-key-file C:\\SummriseConsole\\grant.key ^\r\n'
-        '  --data C:\\SummriseConsole\\data ^\r\n'
-        '  --bind 0.0.0.0 ^\r\n'
-        '  --port 7736\r\n', encoding="utf-8")
-    (root / "console" / "operator.token").write_text("operator-token-KIT-SECRET\n")
-    data = root / "console" / "data"
-    (data / "workspace.json").write_text(json.dumps({"id": WSID, "grant_epoch": 1}))
-    (data / "tokens.json").write_text(json.dumps([{"id": "t1", "hash": "9" * 64}]))
-    (data / "devices.json").write_text(json.dumps([{"id": DEV1}]))
-    (data / "codes.json").write_text(json.dumps([{"code_hash": "5" * 64, "expires_at_ms": FUTURE_MS}]))
-    (data / "join-codes.json").write_text("[]")
-    (data / "connections.json").write_text("{}")
-    (data / "peer-revocations.json").write_text(json.dumps({"revocation_epoch": 2, "revocations": []}))
+REAL_STATE_PRESENT = ("workspace.json", "tokens.json", "devices.json", "codes.json", "connections.json")
+REAL_STATE_ABSENT = ["join-codes.json", "peer-revocations.json"]
+
+
+def manifest_lines(root: Path, base: str):
     lines = []
-    for p in sorted((root / "console").rglob("*")):
+    for p in sorted(root.rglob("*")):
         if p.is_file():
-            rel = "console/" + str(p.relative_to(root / "console"))
+            rel = base + "/" + str(p.relative_to(root)).replace(os.sep, "/")
             lines.append(f"{sha(p.read_bytes())}  {rel}")
-    lines.append(f"{sha(exe.read_bytes())}  summrise-console.exe")  # console-relative spelling is accepted too
-    (root / "console.sha256").write_text("\n".join(lines) + "\n")
-    (root / "backup.json").write_text(json.dumps({
+    return lines
+
+
+def write_kit(root: Path, expected_sha=None, state_only=False):
+    """Write a real-layout seed-free kit (full) or a state-only snapshot kit."""
+    (root / "audit").mkdir(parents=True, exist_ok=True)
+    (root / "audit" / "audit-export.jsonl").write_text('{"kind":"audit"}\n', encoding="utf-8")
+    state_blobs = {
+        "workspace.json": json.dumps({"id": WSID, "name": "Local"}) + "\n",
+        "tokens.json": json.dumps([
+            {"id": "t1", "name": "tok-one", "kind": "fleet", "hash": "9" * 64, "owner_hex": WSID},
+            {"id": "t2", "name": "tok-two", "kind": "device", "hash": "8" * 64, "owner_hex": WSID,
+             "expires_at_ms": PAST_MS},
+        ]) + "\n",
+        "devices.json": json.dumps([{"id": DEV1, "name": "9vh", "owner": WSID}]) + "\n",
+        "codes.json": "[]\n",
+        "connections.json": "[]\n",
+    }
+    exe = root / "console" / "summrise-console.exe"
+    if not state_only:
+        (root / "console").mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"MZ-console-live-2.0.50-bytes")
+        (root / "console" / "run-console.cmd").write_text(
+            '@echo off\r\n'
+            '"C:\\SummriseConsole\\summrise-console.exe" ^\r\n'
+            '  --operator-token-file C:\\SummriseConsole\\operator.token ^\r\n'
+            '  --grant-key-file C:\\SummriseConsole\\grant.seed ^\r\n'
+            '  --data C:\\SummriseConsole ^\r\n'
+            '  --bind 0.0.0.0 ^\r\n'
+            '  --port 7736\r\n', encoding="utf-8")
+        (root / "console" / "operator.token").write_text("operator-token-KIT-SECRET\n", encoding="utf-8")
+        for name, text in state_blobs.items():
+            (root / "console" / name).write_text(text, encoding="utf-8")
+        (root / "console.sha256").write_text("\n".join(manifest_lines(root / "console", "console")) + "\n")
+        exe_sha = sha(exe.read_bytes())
+    else:
+        exe_sha = expected_sha or "b" * 64
+    # state-only snapshot: present allowlist state + sessions/token/audit db/console-token
+    snap = root / "snapshot" / "data"
+    snap.mkdir(parents=True, exist_ok=True)
+    for name, text in state_blobs.items():
+        (snap / name).write_text(text, encoding="utf-8")
+    (snap / "sessions.json").write_text(json.dumps([{"token_hash": "s" * 64}]) + "\n", encoding="utf-8")
+    (snap / "operator.token").write_text("operator-token-KIT-SECRET\n", encoding="utf-8")
+    (snap / "audit.db").write_bytes(b"SQLite format 3\x00audit")
+    (snap / "console-token.json").write_text('{"id":"x","token":"y"}\n', encoding="utf-8")
+    (root / "snapshot.sha256").write_text("\n".join(manifest_lines(snap, "snapshot/data")) + "\n")
+    receipt = {
         "tool": "backup-console-host.ps1", "at": "2026-12-16T00:00:00Z",
+        "mode": "state-only" if state_only else "full",
+        "data_dir": "C:\\SummriseConsole",
         "live_console_sha256": exe_sha, "expected_console_sha256": exe_sha,
-        "excluded_seed_files": ["grant.key"], "audit_export_bytes": 14,
-    }) + "\n")
-    (root / "audit" / "audit-export.jsonl").write_text('{"kind":"audit"}\n')
-    (root / "snapshot" / "data").mkdir(parents=True, exist_ok=True)
-    (root / "snapshot" / "data" / "tokens.json").write_text("[]")
-    return root
+        "excluded_seed_files": ["grant.seed"],
+        "snapshot_manifest_sha256": sha((root / "snapshot.sha256").read_bytes()),
+        "snapshot_files": sorted(p.name for p in snap.iterdir() if p.is_file()),
+        "state_files_present": list(REAL_STATE_PRESENT),
+        "state_files_absent": list(REAL_STATE_ABSENT),
+        "run_console_cmd": {
+            "data_dir": "C:\\SummriseConsole",
+            "seed_flag": "--grant-key-file",
+            "seed_path": "C:\\SummriseConsole\\grant.seed",
+            "seed_basename": "grant.seed",
+            "operator_token_file": "C:\\SummriseConsole\\operator.token",
+            "bind": "0.0.0.0", "port": "7736",
+        },
+        "audit_export_bytes": 17,
+    }
+    if not state_only:
+        receipt["console_manifest_sha256"] = sha((root / "console.sha256").read_bytes())
+    (root / "backup.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    return exe_sha
 
 
 class RollbackKitTests(unittest.TestCase):
@@ -595,73 +837,104 @@ class RollbackKitTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="deploy-kit-"))
         self.kit = self.tmp / "kit"
         self.exe = self.kit / "console" / "summrise-console.exe"
-        write_kit(self.kit, "0" * 64)
-        self.exe_sha = sha(self.exe.read_bytes())
+        self.exe_sha = write_kit(self.kit)
+        os.chmod(self.kit / "console" / "operator.token", 0o600)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def verify(self, *extra):
+    def verify(self, *extra, kit=None, sha_value=None):
         out = self.tmp / "kit-verify.json"
-        proc = run(KIT_VERIFY, "--kit", self.kit, "--expected-console-sha", self.exe_sha, "--out", out, *extra)
+        proc = run(KIT_VERIFY, "--kit", kit or self.kit,
+                   "--expected-console-sha", sha_value or self.exe_sha, "--out", out, *extra)
         return proc, out
 
-    def test_valid_kit_passes_without_printing_secrets(self):
+    def test_valid_real_layout_kit_passes_without_printing_secrets(self):
+        self.assertFalse((self.kit / "console" / "data").exists(), "real layout has no console/data/")
         proc, out = self.verify()
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("KIT_OK", proc.stdout)
         doc = json.loads(out.read_text())
         self.assertTrue(doc["ok"])
+        self.assertEqual(doc["mode"], "full")
         self.assertTrue(all(c["ok"] for c in doc["checks"]))
-        self.assertEqual(doc["summary"]["console_exe"]["sha256"], self.exe_sha)
-        self.assertEqual(doc["summary"]["data"]["tokens"], 1)
-        self.assertEqual(doc["summary"]["data"]["devices"], 1)
+        summary = doc["summary"]
+        self.assertEqual(summary["console_exe"]["sha256"], self.exe_sha)
+        self.assertEqual(summary["data"]["tokens"], 2)
+        self.assertEqual(summary["data"]["devices"], 1)
+        self.assertEqual(summary["data"]["workspace_epoch"], 1)
+        self.assertFalse(summary["data"]["workspace_epoch_present"])
+        self.assertEqual(summary["data"]["workspace_policy_effective"], "open")
+        self.assertEqual(summary["data"]["workspace_principals"], 1)
+        self.assertIn("grant_epoch", summary["data"]["workspace_defaults_applied"])
+        self.assertEqual(summary["snapshot_files"], 9)
+        self.assertGreater(summary["manifest_entries"], 0)
+        checks = {c["name"]: c for c in doc["checks"]}
+        self.assertTrue(checks["snapshot_manifest"]["ok"])
+        self.assertTrue(checks["manifest"]["ok"])
+        self.assertIn("C:\\SummriseConsole", checks["run_console_cmd"]["detail"])
+        self.assertIn("--data=C:\\SummriseConsole", checks["run_console_cmd"]["detail"])
         combined = proc.stdout + proc.stderr + out.read_text()
-        self.assertNotIn("operator-token-KIT-SECRET", combined)
-        self.assertNotIn("9" * 64, combined)
+        for secret in ("operator-token-KIT-SECRET", "9" * 64, "8" * 64, "s" * 64):
+            self.assertNotIn(secret, combined)
 
     def test_seed_in_kit_fails(self):
-        (self.kit / "snapshot" / "data" / "grant.key").write_text("seed-SECRET\n")
+        (self.kit / "snapshot" / "data" / "grant.seed").write_text("seed-SECRET\n")
         proc, out = self.verify()
         self.assertEqual(proc.returncode, 1)
         self.assertIn("SEED FILE(S) IN KIT", proc.stdout)
-        self.assertIn("grant.key", proc.stdout)
+        self.assertIn("grant.seed", proc.stdout)
         self.assertNotIn("seed-SECRET", proc.stdout + proc.stderr)
         doc = json.loads(out.read_text())
         seed_check = next(c for c in doc["checks"] if c["name"] == "seed_free")
         self.assertFalse(seed_check["ok"])
+        self.assertFalse(next(c for c in doc["checks"] if c["name"] == "snapshot_manifest")["ok"])
         # a copy of the parsed run-console seed basename inside console/ is also caught
-        (self.kit / "console" / "grant.key").write_text("seed2\n")
+        (self.kit / "console" / "grant.seed").write_text("seed2\n")
         proc, _ = self.verify()
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("console/grant.key", proc.stdout)
+        self.assertIn("console/grant.seed", proc.stdout)
 
-    def test_wrong_expected_sha_and_tampering(self):
+    def test_wrong_expected_sha_and_manifest_tampering(self):
         proc = run(KIT_VERIFY, "--kit", self.kit, "--expected-console-sha", "1" * 64)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("console_exe_sha256", proc.stdout)
         self.assertIn("!= expected", proc.stdout)
-        # tamper the exe: manifest must now fail
+        # tamper the exe: console manifest must now fail
         self.exe.write_bytes(self.exe.read_bytes() + b"X")
         proc, out = self.verify()
         self.assertEqual(proc.returncode, 1)
         doc = json.loads(out.read_text())
         self.assertFalse(next(c for c in doc["checks"] if c["name"] == "manifest")["ok"])
         self.assertFalse(next(c for c in doc["checks"] if c["name"] == "console_exe_sha256")["ok"])
+        # tamper a snapshot state file: snapshot manifest must fail (and the receipt manifest hash)
+        write_kit(self.kit)
+        (self.kit / "snapshot" / "data" / "tokens.json").write_text("[]\n")
+        proc, out = self.verify()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("snapshot_manifest", proc.stdout)
+        self.assertIn("sha mismatch snapshot/data/tokens.json", proc.stdout)
+        # tampering the manifest bytes (append a blank line) also trips the receipt hash check
+        with open(self.kit / "snapshot.sha256", "a", encoding="utf-8") as fh:
+            fh.write("\n")
+        proc, _ = self.verify()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("snapshot.sha256 does not match backup.json snapshot_manifest_sha256", proc.stdout)
 
     def test_missing_or_bad_pieces_fail(self):
-        # operator token missing
+        # operator token missing (both console tree and snapshot state)
         (self.kit / "console" / "operator.token").unlink()
         proc, _ = self.verify()
         self.assertEqual(proc.returncode, 1)
         self.assertIn("operator_token", proc.stdout)
-        # invalid data JSON
-        (self.kit / "console" / "data" / "tokens.json").write_text("{bad")
+        # invalid snapshot state JSON
+        (self.kit / "snapshot" / "data" / "tokens.json").write_text("{bad")
         proc, _ = self.verify()
         self.assertEqual(proc.returncode, 1)
         self.assertIn("data_json", proc.stdout)
+        self.assertIn("tokens.json: invalid JSON", proc.stdout)
         # backup receipt mismatch
-        (self.kit / "backup.json").write_text(json.dumps({"live_console_sha256": "2" * 64}))
+        (self.kit / "backup.json").write_text(json.dumps({"mode": "full", "live_console_sha256": "2" * 64}))
         proc, _ = self.verify()
         self.assertEqual(proc.returncode, 1)
         self.assertIn("backup_json", proc.stdout)
@@ -678,6 +951,54 @@ class RollbackKitTests(unittest.TestCase):
         proc = run(KIT_VERIFY, "--kit", self.kit, "--expected-console-sha", self.exe_sha, "--require-audit")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("--require-audit", proc.stdout)
+        # a non-state file in the snapshot is rejected
+        write_kit(self.kit)
+        (self.kit / "snapshot" / "data" / "summrise-console.exe").write_bytes(b"exe")
+        proc, _ = self.verify()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("non-state file(s)", proc.stdout)
+        self.assertIn("data_json", proc.stdout)
+
+    def test_state_only_kit_passes_without_console_tree(self):
+        state_sha = "b" * 64
+        state_kit = self.tmp / "state-only-kit"
+        write_kit(state_kit, expected_sha=state_sha, state_only=True)
+        self.assertFalse((state_kit / "console").exists())
+        self.assertFalse((state_kit / "console.sha256").exists())
+        proc, out = self.verify(kit=state_kit, sha_value=state_sha)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("KIT_OK", proc.stdout)
+        doc = json.loads(out.read_text())
+        self.assertEqual(doc["mode"], "state-only")
+        self.assertTrue(all(c["ok"] for c in doc["checks"]))
+        checks = {c["name"]: c for c in doc["checks"]}
+        self.assertIn("state-only", checks["console_exe_sha256"]["detail"])
+        self.assertIn("state-only", checks["manifest"]["detail"])
+        self.assertIn("receipt-recorded", checks["run_console_cmd"]["detail"])
+        self.assertEqual(doc["summary"]["data"]["tokens"], 2)
+        self.assertEqual(doc["summary"]["data"]["workspace_epoch"], 1)
+        # a raw flag-map run_console_cmd receipt is accepted as well as the parsed-field shape
+        bpath = state_kit / "backup.json"
+        original_receipt = bpath.read_text()
+        rc = json.loads(original_receipt)
+        rc["run_console_cmd"] = {
+            "--data": "C:\\SummriseConsole",
+            "--grant-key-file": "C:\\SummriseConsole\\grant.seed",
+            "--operator-token-file": "C:\\SummriseConsole\\operator.token",
+        }
+        bpath.write_text(json.dumps(rc))
+        proc, _ = self.verify(kit=state_kit, sha_value=state_sha)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        bpath.write_text(original_receipt)
+        # wrong expected sha fails against the recorded live sha
+        proc, _ = self.verify(kit=state_kit, sha_value="c" * 64)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("recorded live console sha", proc.stdout)
+        # tampered snapshot fails
+        (state_kit / "snapshot" / "data" / "devices.json").write_text("[]\n")
+        proc, _ = self.verify(kit=state_kit, sha_value=state_sha)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("snapshot_manifest", proc.stdout)
 
 
 LAUNCHER_KEY = "1" * 64

@@ -21,7 +21,7 @@ runbooks; the scripts are read-only unless a runbook says otherwise, and every m
 | Mesh infra | `scripts/deploy/install-mesh-infra.sh` |
 | Migration | `scripts/deploy/migrate-control-state.py`, `scripts/deploy/hub-token-proof.py`; `deploy/runbooks/control-store-migration.md` |
 | Acceptance/exposure | `scripts/deploy/hub-acceptance.sh`, `scripts/deploy/exposure-audit.sh`, `scripts/deploy/candidate-check.py`; `deploy/runbooks/acceptance.md`, `exposure-audit.md` |
-| 9VH rollback kit | `scripts/deploy/backup-console-host.ps1`, `restore-console-host.ps1`, `console-retire.ps1`, `verify-rollback-kit.py`; `deploy/runbooks/rollback.md` |
+| 9VH rollback kit | `scripts/deploy/backup-console-host.ps1` (full or `-StateOnly`), `restore-console-host.ps1`, `console-retire.ps1`, `verify-rollback-kit.py`; `deploy/runbooks/rollback.md`; real state root `C:\SummriseConsole` (no `data\`), state-only snapshots, 9VH has no Python |
 | Runbooks | `deploy/runbooks/{m6-cutover,candidate-release,control-store-migration,rollback,hub-move,exposure-audit,acceptance}.md` |
 | Tests | `scripts/deploy/test-shell-tools.sh`, `scripts/deploy/test-python-tools.py`, `scripts/deploy/tests/` |
 | Site values / interfaces | `deploy/site-values.md`, `deploy/interfaces-pending.md` |

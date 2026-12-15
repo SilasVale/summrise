@@ -26,9 +26,16 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 4. **Origin switch** uses `hub-nginx-switch.sh` (one active `proxy_pass` line only, exact backup,
    `nginx -t`, reload, optional probe, no auto-revert on probe mismatch), not hand `cp`/`sed`.
 5. **9VH rollback kit** is two-step: `backup-console-host.ps1 -ExportAuditOnly` while the console is
-   running, then stop the console, then the full backup (refuses while running); `verify-rollback-kit.py
-   --require-audit` (or `-VerifyOnly`) checks restorability; `restore-console-host.ps1` injects the
-   holder seed and archives the old tree; `console-retire.ps1` is Phase K.
+   running (non-disruptive), then stop and **quiesce** the console (no process, no `:7736`; `tokens.json`
+   drifts while running), then the full backup (refuses while running) or `-StateOnly` for a
+   **state-only snapshot kit** (no `console\`, not restorable). The real 9VH data root is
+   `C:\SummriseConsole` itself (`run-console.cmd --data C:\SummriseConsole`), not `...\data`; the
+   snapshot copies only present allowlist state files (5/7 on 9VH: absent `join-codes.json`/
+   `peer-revocations.json` mean empty/0) plus `sessions.json`/`operator.token`/`console-token.json`/
+   `audit.db*`. 9VH has **no Python**: verify with `verify-rollback-kit.py --require-audit` on `vm2`
+   over a restricted copy (or `backup-console-host.ps1 -VerifyOnly` natively). `restore-console-host.ps1`
+   injects the holder seed (`C:\SummriseConsole\grant.seed`) and archives the old tree; it refuses a
+   state-only kit. `console-retire.ps1` is Phase K.
 6. **Exposure/acceptance** are deployment-mode scripts (`exposure-audit.sh`, `hub-acceptance.sh`);
    `--fixture` output is test-only. They assert settled semantics and record the actual JSON/status
    for pending shapes (B-4); `/next`, `/auth` and other C5c/M3b-owned responses are recorded actual.
@@ -63,10 +70,14 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       `summrise-broker`/`summrise-relay` are in the signed release; no console/shell assets (B-11).
 - [ ] `deploy/interfaces-pending.md` B-1…B-12 re-verified on the landed tree + Phase 0 survey; any
       material contradiction reported to Lead before continuing.
-- [ ] Phase 0 survey completed: live console exe sha/size (`bf55e3a4…` expected; re-hash), live
-      `run-console.cmd` flags/seed path/data dir, live nginx vhost + snippet, cert renewal mechanism,
-      snapshot `C:\SummriseConsole\data` file list, unspent codes/joins, node `console.json` mesh
-      fields, local port 7737, 9VH Python presence. Drift → STOP/reconcile.
+- [ ] Phase 0 survey completed (2026-12-16): live console exe `bf55e3a4…` (15,832,064 B); `run-console.cmd`
+      flags with `--data C:\SummriseConsole`, `--grant-key-file C:\SummriseConsole\grant.seed`; live
+      nginx vhost upstream `http://100.74.250.98:7736`; cert expires 2027-02-02 (renewal scheduler
+      unverified); state root `C:\SummriseConsole` with **5/7** allowlist files (`workspace.json`
+      minimal → effective epoch 1; `tokens.json` 14 = 4 live/10 expired; `devices.json` 4; `codes.json`
+      `[]` → **0 unspent codes, mint a fresh code for B5**; `connections.json` `[]`; `join-codes.json`/
+      `peer-revocations.json` absent → 0/0); node `console.json` has no mesh/broker/pins; local port
+      18090; **no Python on 9VH**. Drift → STOP/reconcile.
 - [ ] Deploy-tooling self-tests green on the dev host and recorded (not host evidence):
       `bash scripts/deploy/test-shell-tools.sh` → `SHELL_TOOLS_OK`;
       `python3 scripts/deploy/test-python-tools.py -v` → `OK`.
@@ -125,13 +136,16 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 2. [ ] **9VH**: while console is running, export audit to the kit
        (`backup-console-host.ps1 -KitDir $K -ExportAuditOnly`); then stop it
        (`schtasks /end /tn SummriseConsole`), confirm no `summrise-console` process and no `:7736`
-       listener; run the full backup (`backup-console-host.ps1 -KitDir $K`) — refuses while running;
-       it copies the quiesced `console\`, `snapshot\data\`, manifest and receipt, and validates the kit.
+       listener (quiesce; `tokens.json` drifts until then); run the full backup
+       (`backup-console-host.ps1 -KitDir $K`) — refuses while running; it copies the quiesced
+       `console\`, state-only `snapshot\data\`, both manifests and receipt, and validates the kit.
+       (For a migration snapshot without the console tree use `-StateOnly`; it is not restorable.)
        Record the stop time; copy `snapshot\data` to `vm2`
        `/var/lib/summrise-hub/import/console-2.0.50-$TS/` (`summrise`, 0700; secret).
 3. [ ] Verify the kit: `verify-rollback-kit.py --kit <kit> --expected-console-sha <live sha>
-       --require-audit --out verify-kit.json` (on 9VH if Python 3, else on vm2 in a restricted copy,
-       then remove; `-VerifyOnly` is the native fallback). Copy `audit-export.jsonl` to evidence.
+       --require-audit --out verify-kit.json` on `vm2` in a restricted copy, then remove (9VH has **no
+       Python**; `backup-console-host.ps1 -VerifyOnly` is the native alternative). Copy
+       `audit-export.jsonl` to evidence.
 4. [ ] **vm2**: `migrate-control-state.py inventory` → check counts vs survey → `import` with
        `--designate-hub --device-binary /opt/summrise-hub/summrise-device`,
        `--operator-token-dest /var/lib/summrise-hub/secrets/operator.token`, `--role-json

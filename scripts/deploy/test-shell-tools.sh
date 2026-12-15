@@ -1049,16 +1049,23 @@ test_windows_scripts() {
              'Get-ConsoleRunningReason' 'Assert-ConsoleStopped' 'grant.seed' 'grant.key' 'subkey.seed' \
              "ExcludedDirNames = @('page')" 'console.sha256' 'backup.json' 'audit-export.jsonl' 'Get-FileHash' \
              'UTF8Encoding($false)' 'Remove-Variable -Name opToken, sessionToken, authBody, auth' \
-             'live_console_sha256' 'excluded_seed_files' 'SEED FILE(S) IN KIT' 'Invoke-AuditExport' 'console-console.log'; do
+             'live_console_sha256' 'excluded_seed_files' 'SEED FILE(S) IN KIT' 'Invoke-AuditExport' 'console-console.log' \
+             '-StateOnly' '-DataDir' 'Resolve-DataRoot' 'snapshot.sha256' 'snapshot_manifest_sha256' \
+             'state_files_present' 'Get-StateSnapshotPlan' 'Copy-StateSnapshot' 'Write-ManifestFile' \
+             'C:\SummriseConsole'; do
     contains "$backup" "$pat"
   done
+  if grep -Fq "Join-Path \$consoleFull 'data'" "$backup"; then
+    fail "backup still hardcodes <console>\\data; real 9VH store root is C:\\SummriseConsole itself (parse --data / -DataDir)"
+  fi
   if ! grep -Eq 'ReadAllText\(\$tokenPath\)' "$backup"; then fail "backup should read operator.token in memory via \$tokenPath for the audit auth"; fi
   if grep -Eq 'Get-Content.*(\$tokenPath|operator\.token)' "$backup"; then fail "backup should not read operator.token through pipeline output"; fi
 
   # restore: verifies via backup -VerifyOnly, injects holder seed from outside the kit, archives target, no seed content read
   for pat in '-KitDir' '-SeedSource' '-DryRun' '-VerifyOnly' '-Start' '-Force' 'backup-console-host.ps1' '-VerifyOnly -KitDir' \
              'seed source must not be inside the kit' 'icacls.exe' 'schtasks.exe /run /tn SummriseConsole' \
-             'pre-restore-' 'restored console exe sha' 'C:\ProgramData\Summrise' 'SummriseLaunch'; do
+             'pre-restore-' 'restored console exe sha' 'C:\ProgramData\Summrise' 'SummriseLaunch' \
+             'state-only snapshot kit is not restorable' 'the console dir itself, as on 9VH'; do
     contains "$restore" "$pat"
   done
   if grep -Eqi 'Get-Content.*(\$SeedSource|\$seedSrcFull|\$seedFile)' "$restore"; then fail "restore reads the seed file contents (must copy it only)"; fi
@@ -1068,7 +1075,7 @@ test_windows_scripts() {
   for pat in '-ConfirmRetire' '-DryRun' '-VerifyOnly' '-ArchiveDir' 'ExpectedVersion' "role -ne 'hub'" "scope -ne 'hub'" \
              'backup-console-host.ps1' '-VerifyOnly -KitDir' 'schtasks.exe /query /tn SummriseConsole' \
              'schtasks.exe /delete /tn SummriseConsole /f' 'retire.json' 'SummriseLaunch' 'C:\ProgramData\Summrise' \
-             'untouched_note' 'live_path_absent'; do
+             'untouched_note' 'live_path_absent' 'state-only snapshot kit is not restorable'; do
     contains "$retire" "$pat"
   done
   if grep -Eqi 'Remove-Item.*(SummriseLaunch|ProgramData\\\\?Summrise|SummriseConsole)' "$retire"; then fail "retire deletes preserved device/Electron paths"; fi

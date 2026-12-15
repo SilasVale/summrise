@@ -21,48 +21,71 @@ v2.0.50 mirror before the rollback window closes; edit `cloudflared`/DNS during 
 The kit lives at `C:\SummriseRollback\2.0.50-<TS>\` (outside `C:\SummriseConsole`):
 
 - `console\` — the **live** console binary (`bf55e3a4…`, not the mirror asset), `run-console.cmd`,
-  `operator.token`, `data\`, `.bak-*`; **never** a seed (`grant.key`/`*.seed`),
-- `snapshot\data\` — state snapshot (secret: token hashes/device keys; no `page/`, no seed),
+  `operator.token`, the **present state files at the root** (real 9VH layout: `run-console.cmd --data
+  C:\SummriseConsole`; there is no `data\` dir), `.bak-*`; **never** a seed (`grant.seed`/`*.seed`),
+- `snapshot\data\` — **state-only** snapshot of the `--data` root: all present allowlist state files
+  (`workspace.json`, `tokens.json`, `devices.json`, `codes.json`, and `join-codes.json`/
+  `connections.json`/`peer-revocations.json` when present) plus `sessions.json`, `operator.token`,
+  `console-token.json`, `audit.db*`; **no** `page/`, exe, `.bak*`, installer or seed. Absent
+  `join-codes.json`/`peer-revocations.json` is normal on 9VH (5/7 state files present; absent means
+  empty/0). Treat as secret (token hashes/device keys),
 - `audit\audit-export.jsonl` — console audit export (non-empty; needed for B9/F3),
-- `console.sha256` — `<sha256>  console/<path>` over `console\`; `backup.json` — receipt (hashes,
-  parsed flags, excluded seed **names**, counts; no secrets),
+- `console.sha256` — `<sha256>  console/<path>` over `console\`; `snapshot.sha256` —
+  `<sha256>  snapshot/data/<path>` over `snapshot\data\`; `backup.json` — receipt (mode, data_dir,
+  hashes of both manifests, parsed flags, excluded seed **names**, state files present/absent;
+  no secrets),
 - optional `console-console.log` outside `console\` (not in the manifest).
 
-`verify-rollback-kit.py --kit DIR --expected-console-sha HEX --require-audit` checks the layout,
-exe hash, manifest, cmd flags, seed-free scan (including the seed basename named by
-`run-console.cmd`), operator-token presence/size only, data JSON, audit export and receipt. The
-PowerShell scripts never print token/seed contents.
+`-StateOnly` writes only `snapshot\data\`, `snapshot.sha256`, `audit\` and `backup.json`
+(`mode=state-only`): the migration snapshot without the 2.67 GB console tree. It is **not** a
+restorable kit — `restore-console-host.ps1` refuses it; use a full kit (default) for D0/Drill A.
+
+`verify-rollback-kit.py --kit DIR --expected-console-sha HEX --require-audit` checks mode/layout,
+exe hash (or the receipt-recorded live sha for a state-only kit), console + snapshot manifests,
+cmd flags, seed-free scan (including the seed basename named by `run-console.cmd`), operator-token
+presence/size only, state-only snapshot allowlist + JSON decode + legacy workspace defaults (absent
+`grant_epoch` = 1), audit export and receipt. The PowerShell scripts never print token/seed contents.
 
 ### 2.1 Export audit (console RUNNING), then stop, then copy the quiesced tree
+
+Audit export is non-disruptive and runs while the console is live. The state snapshot is **not**:
+`tokens.json` drifts (`last_used_ms`) while the console runs, so stop the console and confirm
+quiescence (no `summrise-console` process, no `:7736` listener) before the full backup / `-StateOnly`
+snapshot; both refuse while it is live.
 
 ```powershell
 $K = "C:\SummriseRollback\2.0.50-$(Get-Date -Format yyyyMMddTHHmmZ)"
 # 1. audit export while the console is still running (operator token stays in memory; never printed)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy\backup-console-host.ps1 -KitDir $K -ExportAuditOnly
-# 2. stop the console and confirm quiescence (record UTC time)
+# 2. stop the console and confirm quiescence (record UTC time); a state snapshot MUST be quiesced
 schtasks /end /tn SummriseConsole
 Start-Sleep -Seconds 3
 Get-Process summrise-console -ErrorAction SilentlyContinue
 Get-NetTCPConnection -State Listen -LocalPort 7736 -ErrorAction SilentlyContinue   # must be empty
-# 3. full backup (refuses while the console is running; uses the pre-exported audit; verifies the kit)
+# 3. full backup (refuses while the console is running; copies the console tree + state-only snapshot;
+#    uses the pre-exported audit; verifies the kit). For a migration snapshot only, add -StateOnly.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy\backup-console-host.ps1 -KitDir $K
 ```
 
-Options: `-DryRun` prints the plan without writing/network; `-VerifyOnly` re-verifies an existing kit;
+Options: `-DryRun` prints the plan without writing/network; `-VerifyOnly` re-verifies an existing
+full or state-only kit; `-StateOnly` writes a state-only snapshot kit (no `console\`; cannot combine
+with `-ExportAuditOnly`); `-DataDir <path>` overrides the data root parsed from `run-console.cmd
+--data` (must equal or be under `-ConsoleDir`; default on 9VH is `C:\SummriseConsole` itself);
 `-AuditExportFile <pre-exported file>` copies an audit export made another way;
 `-SkipAuditExport` records the gap (would fail `--require-audit` and is **not** acceptable for the
 drill/acceptance). Do not put the kit or snapshot inside `C:\SummriseConsole`. Seed files found in the
-console tree are excluded and recorded by name only; the holder keeps the seed or its sealed backup.
+console tree (`grant.seed`, `grant.key`, `*.seed`, …) are excluded and recorded by name only; the
+holder keeps the seed (`C:\SummriseConsole\grant.seed` on 9VH) or its sealed backup.
 
 Copy `snapshot\data` to `vm2` `/var/lib/summrise-hub/import/console-2.0.50-<TS>/` (`summrise` owner,
 `0700`; treat as secret) and run the migration per `control-store-migration.md`. Copy `audit\audit-export.jsonl`
 to evidence (B9) and keep the kit on 9VH until the rollback window closes.
 
-Verification (F3): on 9VH, if Python 3 is present run `verify-rollback-kit.py --kit $K
---expected-console-sha bf55e3a4… --require-audit --out verify-kit.json` (the exact live sha is the
-survey-rehashed value); otherwise copy the kit to a restricted 0600 area on `vm2`, run the verifier
-there, and remove the copy (`restore-console-host.ps1 -VerifyOnly` is the native fallback). Do this
-before relying on the kit.
+Verification (F3): 9VH has **no Python** (survey), so either use the native
+`backup-console-host.ps1 -VerifyOnly -KitDir $K` on 9VH or copy the kit to a restricted 0600 area on
+`vm2` and run `verify-rollback-kit.py --kit <copy> --expected-console-sha bf55e3a4… --require-audit
+--out verify-kit.json` there (remove the copy afterwards). `--require-audit` is the acceptance gate;
+without it an absent audit export is a warning. Do this before relying on the kit.
 
 ## 3. D0 — backup-restore drill (Phase 1, before cutover)
 
@@ -187,7 +210,7 @@ retired only after S6 PASS (`console-retire.ps1 -ConfirmRetire`; archives to
 ## 9. Evidence checklist
 
 - `backup-console-host.ps1 -ExportAuditOnly` + full backup output, `backup.json`, `console.sha256`,
-  `verify-kit.json` (F3);
+  `snapshot.sha256`, `verify-kit.json` (F3; or `-VerifyOnly` output on 9VH);
 - D0 restore log and re-seal/scan confirmation;
 - Drill A: nginx switch backups/`nginx -t`/reload, timings, origin health/page/token before and after,
   re-cutover commands, `rollback-drill-A.md` (F1);
