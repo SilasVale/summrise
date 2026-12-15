@@ -84,6 +84,7 @@ pub(crate) async fn standard_mcp(
     // and a token mints an envelope with the token's scope. A token failure is a
     // pre-authentication refusal, so it goes to the denial log, never to the audit. Only a token
     // gives the forwarded lines a token id; a grant has no permanent record to name.
+    #[allow(clippy::large_enum_variant)] // one local, short-lived bearer value per request; never stored or collected
     enum BearerAuth {
         /// The grant, and the certificate the device must chain-check beside it when the
         /// deployment's subkey signed it (`None` is the root path and no sibling).

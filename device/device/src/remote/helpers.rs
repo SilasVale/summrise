@@ -256,6 +256,7 @@ pub(crate) mod tests {
     /// The same credential, signed by a caller-chosen assertion key instead of the workspace
     /// root: the epoch-subkey cases, where the door must chain-check a certificate to believe
     /// the signature. The holder proof is bound exactly as the root-signed helper binds it.
+    #[allow(clippy::too_many_arguments)] // one per assertion field; a params bag would restate the credential
     pub(crate) fn signed_principal_signed_by(
         signer: &SigningKey,
         target: &str,

@@ -489,6 +489,7 @@ impl Dialer {
     /// Otherwise identical to [`Dialer::dial_principal`]: the target still runs its one admission
     /// pass, one `authorize` and one audit pair. The row is written once, by the door that knows
     /// the id the page will correlate with.
+    #[allow(clippy::too_many_arguments)] // the grant certificate and the principal certificate are distinct authorities
     pub(crate) async fn dial_principal_for_entry(
         &mut self,
         route: &RouteGrantEnvelope,
