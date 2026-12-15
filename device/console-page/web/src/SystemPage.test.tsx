@@ -1224,6 +1224,7 @@ describe("SystemPage", () => {
             ? ({
                 ok: true,
                 json: async () => ({
+                  schema_version: 1,
                   session: null,
                   machine_work: false,
                   missing_session: false,
