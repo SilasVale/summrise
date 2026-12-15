@@ -19,6 +19,8 @@ import {
 } from "./auditTime";
 import { auditCsv, auditCsvName, auditJsonl, auditJsonlName } from "./audit-export";
 import { downloadFile } from "./download";
+import { ExportCancelled, ExportInterrupted, type ExportProgress } from "./exportStream";
+import { bytes as spellBytes } from "./runFormat";
 import { Moment } from "./Clock";
 import { age, shortDeviceName, shortId } from "./format";
 import { auditWindowSpan } from "./auditSource";
@@ -48,6 +50,16 @@ import { useMediaQuery } from "./useMediaQuery";
 export const AUDIT_WINDOW = 1000;
 
 const EMPTY: AuditFilter = { device: "", token: "", tool: "", status: "all" };
+
+/**
+ * How much new data redraws the export progress row.
+ *
+ * The transport hands over a page at a time and a page is far smaller than a render of this table
+ * is costly: redrawing for every page of a 15 MiB answer would spend more time than reading it.
+ * The row is a count, not a byte meter, so a step only has to be small enough to look live.
+ */
+const PROGRESS_LINES_STEP = 250;
+const PROGRESS_BYTES_STEP = 256 * 1024;
 
 /** The Time control's mode: the newest window, one preset, or the custom pair. */
 type TimeMode = "window" | AuditPreset | "custom";
@@ -383,6 +395,14 @@ export function AuditTable({
   // It remembers the range it answered for: a refusal arriving after the operator chose another
   // range belongs to rows the page no longer shows.
   const [exportNotice, setExportNotice] = useState<{ text: string; rangeKey: string } | null>(null);
+  // How far the running export has read, and the handle that stops it. `null` is no export
+  // running; the signal is the page's, so cancelling is one abort and not a navigation.
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+  const exportAbort = useRef<AbortController | null>(null);
+  // The progress the row was last drawn with: the throttle compares against what the operator
+  // has seen, not against a state value the render may not have taken yet.
+  const exportReported = useRef<ExportProgress | null>(null);
+  useEffect(() => () => exportAbort.current?.abort(), []);
   // THE OPENER IS IN THE ROW, NOT AT ITS FAR END. A phone cannot see a sixth column, and the old
   // 44 rem table made opening one record cost a sideways swipe; below 640 px the disclosure is the
   // When cell and the chevron column is not rendered at all. The desktop table is unchanged.
@@ -494,6 +514,10 @@ export function AuditTable({
    * Save what the Time control drew. A chosen range is the console's file — its filename, its
    * bounds headers, its refusal when the scan bound cannot prove it. The newest window has no
    * bounds to ask for, so the lines in hand are written here, in the same chronological JSON Lines.
+   *
+   * The range's answer is read as it arrives: the progress row counts what is in hand, Cancel
+   * aborts the one request, and a transfer that dies says how many lines it had read before it
+   * did. Nothing partial is ever saved under the range's filename.
    */
   const exportFile = async () => {
     if (range === null) {
@@ -502,24 +526,59 @@ export function AuditTable({
       setExportNotice(null);
       return;
     }
+    if (exportAbort.current !== null) return;
     // The refusal names the range it answered for, even if it lands after the operator left it.
     const askedRange = rangeKey;
+    const controller = new AbortController();
+    exportAbort.current = controller;
+    exportReported.current = null;
+    setExportNotice(null);
+    setExportProgress({ lines: 0, bytes: 0 });
     try {
       const answer = await api.auditExport(
         range,
-        applied.device === "" ? undefined : applied.device
+        applied.device === "" ? undefined : applied.device,
+        {
+          signal: controller.signal,
+          onProgress: (progress) => {
+            const shown = exportReported.current;
+            if (
+              shown !== null &&
+              progress.lines - shown.lines < PROGRESS_LINES_STEP &&
+              progress.bytes - shown.bytes < PROGRESS_BYTES_STEP
+            ) {
+              return;
+            }
+            exportReported.current = progress;
+            setExportProgress(progress);
+          }
+        }
       );
       downloadFile(answer.filename, answer.body, "application/x-ndjson");
       // A later answer that succeeds supersedes the refusal the operator retried.
       setExportNotice(null);
     } catch (error) {
-      setExportNotice({
-        text:
-          error instanceof HttpError
-            ? `The console refused this export: ${error.message}`
-            : "The console could not answer the export.",
-        rangeKey: askedRange
-      });
+      if (error instanceof ExportCancelled) {
+        // Cancelling is the operator's choice, not a failure: no alert, no file, no apology.
+      } else if (error instanceof ExportInterrupted) {
+        setExportNotice({
+          text: `The console could not finish the export after ${error.linesRead} ${
+            error.linesRead === 1 ? "line" : "lines"
+          }. No partial file was saved.`,
+          rangeKey: askedRange
+        });
+      } else {
+        setExportNotice({
+          text:
+            error instanceof HttpError
+              ? `The console refused this export: ${error.message}`
+              : "The console could not answer the export.",
+          rangeKey: askedRange
+        });
+      }
+    } finally {
+      exportAbort.current = null;
+      setExportProgress(null);
     }
   };
 
@@ -750,7 +809,7 @@ export function AuditTable({
             <button
               type="button"
               className="audit-export"
-              disabled={loading || rangeError || lines.length === 0}
+              disabled={loading || rangeError || lines.length === 0 || exportProgress !== null}
               onClick={() => {
                 closeExport();
                 void exportFile();
@@ -790,6 +849,22 @@ export function AuditTable({
           </div>
         </details>
       </div>
+
+      {exportProgress !== null && (
+        // **A LONG READ SAYS HOW FAR IT IS AND CAN BE STOPPED.** The count is the page's own
+        // measurement of the answer in hand, not a guess at the range's size; Cancel aborts the
+        // one request and is not a failure.
+        <div className="audit-export-progress" role="status" aria-live="polite">
+          <span>
+            Reading the export… {exportProgress.lines}{" "}
+            {exportProgress.lines === 1 ? "line" : "lines"} (
+            {spellBytes(exportProgress.bytes)})
+          </span>
+          <button type="button" onClick={() => exportAbort.current?.abort()}>
+            Cancel
+          </button>
+        </div>
+      )}
 
       {exportNotice !== null && exportNotice.rangeKey === rangeKey && (
         // **A REFUSAL IS AN ALERT, NOT A HINT.** It says the operator's request failed, so it wears
