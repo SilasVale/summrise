@@ -41,7 +41,11 @@ export function DevicePicker({
   fleetRead?: FleetRead;
   /** Read `/fleet` again after a failed read: the page's Retry, not the shell's poll. */
   onRetry?: () => void;
-  /** Open the enrollment panel on Overview: the act an empty machine list is waiting for. */
+  /**
+   * The product's one Add-a-machine verb (Home's fleet panel owns the enrollment code). A confirmed
+   * empty fleet is not a dead end: the picker's sentence already says where machines come from,
+   * and this is that door.
+   */
   onAddMachine?: () => void;
 }) {
   // The row whose full service list is open, and the last ambiguous service an operator pressed.
@@ -112,10 +116,15 @@ export function DevicePicker({
     return (
       <div className="picker-empty">
         <h2 className="picker-empty-title">No machines are enrolled yet</h2>
-        <p className="hint">Add one from Overview, and it appears here with its own address and version.</p>
+        <p className="hint">Add one from Home, and it appears here with its own address and version.</p>
         {onAddMachine && (
-          <button type="button" onClick={onAddMachine}>
+          <button type="button" className="primary" onClick={onAddMachine}>
             Add a machine
+          </button>
+        )}
+        {onRetry && (
+          <button type="button" className="link" onClick={onRetry}>
+            Refresh the list
           </button>
         )}
       </div>

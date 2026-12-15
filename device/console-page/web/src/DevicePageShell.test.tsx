@@ -119,6 +119,8 @@ describe("DevicePageShell's Events strip", () => {
     expect(screen.getByText("No sessions or plugin events yet on this machine.")).toBeInTheDocument();
     expect(screen.queryByRole("list")).toBeNull();
     expect(screen.queryByText("Live")).toBeNull();
+    // Nothing to disclose, so there is no disclosure control: the sentence is drawn plainly.
+    expect(screen.getByText("Events").closest("summary")).toBeNull();
   });
 
   it("still offers the empty sentence when the feed holds only call rows", () => {

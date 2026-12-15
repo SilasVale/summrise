@@ -135,6 +135,9 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "47a72ee048ec75fd0d9d18a0ff5b2a3f33fe5a43d6d5e1c9bfa8400f175d6a20",
     why: "activity-anatomy merged into integration/stage1 (stage4 6/18, tip 4936ea2c): Activity draws one status slot and a primary slot whose primary follows the state, and its filter fields are one disclosure (refactor/activity-anatomy)",
   },
+  // The device-rest merge leaves App.tsx byte-identical to the activity base above: its tail is
+  // already accepted. The branch's own tail is no longer reachable from the merged tree, and the
+  // header says to prune an entry once its tail is unreachable, so no new entry is added.
 ];
 
 describe("flag-off legacy page", () => {
