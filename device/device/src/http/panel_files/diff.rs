@@ -283,6 +283,7 @@ mod tests {
                 "test",
                 None,
                 Some(Arc::clone(&baselines)),
+                None,
             )
             .0;
             let app = crate::http::router::test_gate_compat(app);

@@ -1151,5 +1151,18 @@ mod tests {
             entry < listener,
             "the entry door is served before the loopback listener binds (a refused hub binds nothing)"
         );
+        // M5 P7: the hub's control broadcast attaches after the router armed the mesh link and
+        // before the entry binds, so the boot fact is flushed by a serving hub only.
+        let router = HTTP_SERVE
+            .find("router::router_with_browser(")
+            .expect("http::serve builds the router");
+        let broadcast = HTTP_SERVE
+            .find("crate::control_broadcast::attach(")
+            .expect("http::serve attaches the hub control broadcast");
+        assert!(
+            router < broadcast && broadcast < entry,
+            "the control broadcast attaches after the mesh link is armed and before entry bind \
+             ({router} < {broadcast} < {entry})"
+        );
     }
 }

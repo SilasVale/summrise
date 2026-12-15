@@ -55,6 +55,7 @@ pub(crate) fn service_with_terminal(
         Arc::new(Baselines::new()),
         crate::remote::NonceLog::new(),
         crate::principal::ReplayLog::new(),
+        crate::mesh::DialSlot::new(),
     )
 }
 
@@ -84,6 +85,7 @@ pub(crate) fn service_with_terminal_and_baselines(
     baselines: Arc<Baselines>,
     nonces: crate::remote::NonceLog,
     principal_replay: crate::principal::ReplayLog,
+    mesh_dial: crate::mesh::DialSlot,
 ) -> ServiceWithRegistries {
     let server = DeviceServer::new_with_plugins(config, limits, plugins)
         .with_txn_boot(boot)
@@ -133,8 +135,9 @@ pub(crate) fn service_with_terminal_and_baselines(
     // console's WebSocket. Both are armed only when the operator configured them.
     if let Some(link) = mesh {
         // The slot the serving session publishes its `DialHandle` into, by join
-        // generation; entry target forwarding (C3-5 S3) reads the same slot.
-        crate::mesh::spawn(link, server.clone(), crate::mesh::DialSlot::new());
+        // generation; entry target forwarding (C3-5 S3) and the hub's control broadcast (M5
+        // P7) read the same slot, so no second session is joined under the device identity.
+        crate::mesh::spawn(link, server.clone(), mesh_dial);
     }
     (
         StreamableHttpService::new(

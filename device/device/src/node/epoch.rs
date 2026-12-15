@@ -369,6 +369,35 @@ pub(crate) fn admit_credential_epoch(
 /// The production pin store installed by the boot: absent in unit tests and before the boot.
 static PIN_STORE: OnceLock<PinStore> = OnceLock::new();
 
+/// The test-only pin store override: [`global_store`] reads it first so a test can prove the
+/// production `confirm_pin`/`raise_pin` persistence path writes the pin file without installing
+/// the process-wide [`PIN_STORE`] once for the whole test binary. Callers hold
+/// [`EPOCH_TEST_LOCK`] and clear it through [`TestPinStoreGuard`].
+#[cfg(test)]
+static TEST_PIN_STORE: Mutex<Option<PinStore>> = Mutex::new(None);
+
+/// Clears a [`pin_store_for_test`] override on drop.
+#[cfg(test)]
+pub(crate) struct TestPinStoreGuard;
+
+#[cfg(test)]
+impl Drop for TestPinStoreGuard {
+    fn drop(&mut self) {
+        *TEST_PIN_STORE
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
+    }
+}
+
+/// Route the production pin-write wrappers to `data`'s pin store for one test's lifetime.
+#[cfg(test)]
+pub(crate) fn pin_store_for_test(data: &Path, identity: Identity) -> TestPinStoreGuard {
+    *TEST_PIN_STORE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(PinStore::new(data, identity));
+    TestPinStoreGuard
+}
+
 /// The last production pin write failure, as its closed code; cleared by the next successful
 /// production write. Fieldless: no workspace, epoch or path. Tests never install a global store,
 /// so no unit test can set this.
@@ -376,6 +405,14 @@ static PIN_PERSIST_DEGRADED: Mutex<Option<&'static str>> = Mutex::new(None);
 
 /// The production pin store, when the boot installed one.
 fn global_store() -> Option<PinStore> {
+    #[cfg(test)]
+    if let Some(store) = TEST_PIN_STORE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+    {
+        return Some(store);
+    }
     PIN_STORE.get().cloned()
 }
 

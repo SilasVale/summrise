@@ -271,6 +271,13 @@ impl MeshLink {
         self.identity.public_hex()
     }
 
+    /// Shorten the rendezvous/punch budget for a test that needs an offline-peer dial to fail
+    /// fast (the hub control-broadcast retry tests).
+    #[cfg(test)]
+    pub(crate) fn set_punch_timeout_for_test(&mut self, ms: u64) {
+        self.punch_timeout_ms = ms;
+    }
+
     /// The session configuration this link joins with.
     fn mesh_config(&self) -> MeshConfig {
         MeshConfig {
@@ -1125,6 +1132,12 @@ async fn answer(
         }
     };
 
+    // A verified control-only fact confirmed the pin and is not a call: return no answer, no
+    // refusal audit row and no journal row (M5 P7, D3). A forged or broken fact never reaches
+    // here: admission returned `BadSignature` and the refusal path above answers and audits.
+    if matches!(admitted, remote::Admitted::Control) {
+        return None;
+    }
     let caller = match &admitted {
         remote::Admitted::Grant(envelope) => Caller::Granted {
             grant: &envelope.grant,
@@ -1144,6 +1157,7 @@ async fn answer(
             arrival: Arrival::Mesh,
             trace: frame.trace.as_deref(),
         },
+        remote::Admitted::Control => unreachable!("control-only frames returned above"),
     };
     let Some(mcp) = frame.mcp.as_ref() else {
         // The mesh carries MCP exchanges only; a frame without one is malformed for this transport.

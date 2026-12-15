@@ -45,7 +45,7 @@ pub(crate) struct HubRuntime {
     /// The control state the hub entry's in-process control router and `/health` read: the
     /// opened role with the hub's audit bridge, mesh route broker and fact sink attached.
     pub(crate) control_state: ControlState,
-    /// The pending fact sink attached to the role (delivery over the mesh is M4a P7).
+    /// The fact sink attached to the role; the serve path attaches the mesh broadcaster to it.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fact_sink: Arc<PendingFactSink>,
 }
@@ -168,41 +168,68 @@ impl ControlAudit for DeviceControlAudit {
     }
 }
 
-/// The control-fact sink attached at hub boot: holds the signed fact the role published so the
-/// seam is live and testable, without inventing a mesh delivery path here. M4a P7 owns the
-/// mesh broadcast (dial each registered/online node with the control-only frame); until it
-/// lands, every published fact stays pending in memory and is logged as pending, never dropped
-/// silently. TODO(M5-P7): replace this sink with the mesh broadcast.
+/// The control-fact sink attached at hub boot: it keeps every signed fact the role published
+/// (so the seam is live and testable) and, once the mesh serving session exists, forwards each
+/// fact to the M5 P7 mesh broadcaster (`control_broadcast`). The boot fact is published before
+/// the mesh link is built, so it waits here and is flushed by [`Self::attach_broadcast`].
 #[derive(Default)]
 pub(crate) struct PendingFactSink {
-    facts: std::sync::Mutex<Vec<ControlFact>>,
+    state: std::sync::Mutex<PendingState>,
+}
+
+#[derive(Default)]
+struct PendingState {
+    facts: Vec<ControlFact>,
+    /// The mesh broadcaster's queue, attached once the hub serves with a mesh link; `None` on a
+    /// hub with no mesh (or before the attach).
+    forward: Option<tokio::sync::mpsc::UnboundedSender<ControlFact>>,
 }
 
 impl ControlFactSink for PendingFactSink {
     fn publish(&self, fact: ControlFact) {
-        self.facts
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(fact);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.facts.push(fact.clone());
+        if let Some(forward) = &state.forward {
+            // Best effort: a closed channel means the broadcast task ended (process stopping).
+            let _ = forward.send(fact);
+        }
     }
 }
 
 impl PendingFactSink {
+    /// Attach the mesh broadcaster's queue: the facts already published (the boot epoch fact)
+    /// are flushed to it, and every later fact is forwarded as it is published.
+    pub(crate) fn attach_broadcast(&self, sender: tokio::sync::mpsc::UnboundedSender<ControlFact>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for fact in &state.facts {
+            let _ = sender.send(fact.clone());
+        }
+        state.forward = Some(sender);
+    }
+
     /// How many facts this process's role has published since boot.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn published(&self) -> usize {
-        self.facts
+        self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .facts
             .len()
     }
 
     /// The kinds of the facts published so far, in publish order.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn kinds(&self) -> Vec<ControlFactKind> {
-        self.facts
+        self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .facts
             .iter()
             .map(|fact| fact.kind)
             .collect()
@@ -211,7 +238,7 @@ impl PendingFactSink {
 
 /// Assemble the control state over an opened role: audit rows go to the hub's `events.jsonl`,
 /// route candidates come from the configured mesh broker lookup, and the fact seam is attached
-/// (M4a P7 owns delivery). Presence, mesh readiness, day counts and identity stay at their
+/// (the serve path wires the M5 P7 mesh broadcast). Presence, mesh readiness, day counts and identity stay at their
 /// closed defaults until their owning slices wire them.
 fn control_state_for(
     config: &Config,
@@ -348,7 +375,7 @@ fn open_with_control(
     let fact_sink = Arc::new(PendingFactSink::default());
     let control_state = control_state_for(config, &role, Arc::clone(&fact_sink));
     // Publish the boot epoch fact through the attached sink (the frame is signed by the current
-    // subkey); M4a P7 replaces the pending sink with the mesh delivery.
+    // subkey); the serve path attaches the mesh broadcaster, which flushes this pending fact.
     role.publish_epoch_fact(role.grant_epoch(), now_ms);
     Ok(runtime_from_role(
         identity,
@@ -595,8 +622,9 @@ async fn designate_with_control(
         now_ms,
     )
     .map_err(|error| HubError::refused(error.code(), error.to_string()))?;
-    // The designation publishes the current epoch fact through the sink; delivery over the
-    // mesh is M4a P7 (the one-shot has no listener and no mesh dial here). TODO(M5-P7).
+    // The designation publishes the current epoch fact through the sink; the one-shot has no
+    // listener and no mesh dial, so delivery happens on the next serving boot (which publishes
+    // the current epoch fact again and broadcasts it).
     let fact_sink = Arc::new(PendingFactSink::default());
     role.set_fact_sink(Arc::clone(&fact_sink) as Arc<dyn ControlFactSink>);
     role.publish_epoch_fact(role.grant_epoch(), now_ms);

@@ -52,7 +52,7 @@ pub(crate) use self::epoch::{
 };
 #[cfg(test)]
 pub(crate) use self::epoch::{
-    process_floor_for_test, process_floor_with_env_for_test, EPOCH_TEST_LOCK,
+    pin_store_for_test, process_floor_for_test, process_floor_with_env_for_test, EPOCH_TEST_LOCK,
 };
 
 #[cfg(test)]

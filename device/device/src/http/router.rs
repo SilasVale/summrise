@@ -56,6 +56,7 @@ pub(crate) fn router_with_limits(
 // last act: `serve` closes the browser's pages and kills it after the listener stops. Keeping it
 // inside the router would make the process exit the only shutdown path, which is the leak this
 // return exists to prevent.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn router_with(
     config: &Config,
@@ -89,6 +90,7 @@ pub(super) fn router_with(
         txn_boot,
         None,
         None,
+        None,
     )
 }
 
@@ -111,6 +113,7 @@ pub(super) fn router_with_browser(
     txn_boot: &str,
     browser_override: Option<Arc<browser::BrowserRegistry>>,
     baselines_override: Option<Arc<Baselines>>,
+    mesh_dial: Option<crate::mesh::DialSlot>,
 ) -> (
     Router,
     Arc<browser::BrowserRegistry>,
@@ -150,6 +153,7 @@ pub(super) fn router_with_browser(
             Arc::clone(&baselines),
             nonces.clone(),
             principal_replay.clone(),
+            mesh_dial.unwrap_or_default(),
         );
     let browser = browser_override.unwrap_or(browser);
     #[cfg(test)]

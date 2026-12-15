@@ -202,6 +202,8 @@ pub(super) fn spawn_follow(
                 arrival: Arrival::Console,
                 trace: frame.trace.as_deref(),
             },
+            // A control-only fact carries no call and is not a subscription (D3).
+            remote::Admitted::Control => return,
         };
         // The ack is the first read: it carries the retained output from the cursor the console
         // named, and it is the one audited call this subscription makes.
