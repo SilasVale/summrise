@@ -72,7 +72,7 @@ features = ["util"]
 [dev-dependencies]
 futures-util = "0.3"
 # The compression tests decode what the wire carried: asserting the header alone would not
-# prove the bytes are the answer. Already in the workspace lock (console-page compresses the page).
+# prove the bytes are the answer. Already in the workspace lock.
 flate2 = "1"
 # `test-util` gives the approval gate's ten-minute deadline a virtual clock: a test that waits ten
 # real minutes is a test nobody runs, and the expiry path is the one a person never sees.
