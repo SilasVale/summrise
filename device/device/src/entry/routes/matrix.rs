@@ -20,6 +20,9 @@ pub(crate) enum RouteClass {
     Control,
     /// A device-addressed class: dialed over the mesh in a later slice. 501 today.
     Target,
+    /// The one pre-assertion bootstrap row (`POST /devices`): mounted by the hub entry outside
+    /// the assertion gate, never behind the operator's verified principal.
+    Enroll,
     /// Never relayed, from any client, with any credential. 403 today and always.
     Refused,
 }
@@ -117,7 +120,8 @@ pub(crate) const MATRIX: &[Route] = &[
     route!("session", GET, "/session", Local, C3_2),
     route!("auth.logout", POST, "/logout", Control, C3_3),
     route!("enroll.create", POST, "/enroll", Control, C3_4),
-    route!("devices.register", POST, "/devices", Control, C3_4),
+    route!("enroll.status", GET, "/enroll/status", Control, C3_4),
+    route!("devices.register", POST, "/devices", Enroll, C3_4),
     route!(
         "devices.channel",
         GET,
@@ -169,6 +173,30 @@ pub(crate) const MATRIX: &[Route] = &[
         Control,
         C3_4
     ),
+    route!("workspace.services", POST, "/workspace/services", Control, C3_4),
+    route!(
+        "workspace.services.revoke",
+        POST,
+        "/workspace/services/revoke",
+        Control,
+        C3_4
+    ),
+    route!("workspace.shares", POST, "/workspace/shares", Control, C3_4),
+    route!(
+        "workspace.shares.revoke",
+        POST,
+        "/workspace/shares/revoke",
+        Control,
+        C3_4
+    ),
+    route!("workspace.mesh.read", GET, "/workspace/mesh", Control, C3_4),
+    route!("workspace.mesh.set", POST, "/workspace/mesh", Control, C3_4),
+    route!("workspace.mesh.clear", DELETE, "/workspace/mesh", Control, C3_4),
+    route!("members.list", GET, "/members", Control, C3_4),
+    route!("members.join_codes", POST, "/members/join-codes", Control, C3_4),
+    route!("members.role", POST, "/members/:id/role", Control, C3_4),
+    route!("members.remove", POST, "/members/:id/remove", Control, C3_4),
+    route!("assertion.mint", POST, "/principal/assertion", Control, C3_4),
     // 27-29: MCP. Two routes name a device (target class), one aggregates at the control plane.
     route!("mcp.proxy", POST, "/mcp", Target, C3_5),
     route!("mcp.aggregate", POST, "/mcp/all", Control, C3_4),

@@ -73,8 +73,12 @@ pub async fn serve(
     // whole process. A hub whose entry cannot bind is a startup error, never a silent downgrade.
     let _entry = match hub {
         Some(hub) => {
-            let crate::hub::HubRuntime { auth, control, .. } = hub;
-            entry::serve_entry(&config, auth, Some(control))
+            let crate::hub::HubRuntime {
+                auth,
+                control_state,
+                ..
+            } = hub;
+            entry::serve_entry(&config, auth, Some(control_state))
                 .await
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
         }

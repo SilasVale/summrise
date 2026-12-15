@@ -7,7 +7,11 @@ use super::*;
 /// inventory or the one entry-local addition - no row is invented.
 #[test]
 fn every_console_route_appears_once_in_the_matrix() {
-    assert_eq!(INVENTORY.len(), 56, "the inventory is 56 method+path pairs");
+    assert_eq!(
+        INVENTORY.len(),
+        69,
+        "the inventory is 56 console pairs plus 13 control rows"
+    );
     for (method, path) in INVENTORY {
         let rows: Vec<&Route> = MATRIX
             .iter()
@@ -71,7 +75,7 @@ fn every_matrix_route_has_a_class_and_a_slice() {
             RouteClass::Local => {
                 assert!(matches!(route.slice, Slice::C3_1 | Slice::C3_2), "{id}")
             }
-            RouteClass::Control | RouteClass::Target => assert!(
+            RouteClass::Control | RouteClass::Target | RouteClass::Enroll => assert!(
                 !matches!(route.slice, Slice::Never | Slice::C3_1 | Slice::C3_2),
                 "{id}"
             ),
@@ -95,11 +99,46 @@ fn every_matrix_route_has_a_class_and_a_slice() {
         RouteClass::Local,
         RouteClass::Control,
         RouteClass::Target,
+        RouteClass::Enroll,
         RouteClass::Refused,
     ] {
         assert!(
             MATRIX.iter().any(|route| route.class == class),
             "{class:?} is unused"
         );
+    }
+}
+
+/// **EVERY CONTROL ROW IN `summrise_control::serve`/`preauth` HAS ITS MATRIX ROW.** The entry's
+/// table is the one route surface; the control crate's route tables are the one handler map. A
+/// row added to either without the other fails here rather than silently falling to the closed
+/// dispatcher.
+#[test]
+fn every_control_table_row_is_in_the_matrix() {
+    use summrise_control::serve::{ControlAuth, CONTROL_ROUTES};
+
+    for control in CONTROL_ROUTES {
+        let rows: Vec<&Route> = MATRIX
+            .iter()
+            .filter(|route| route.id.as_str() == control.id)
+            .collect();
+        assert_eq!(rows.len(), 1, "{} appears {} times", control.id, rows.len());
+        let row = rows[0];
+        assert_eq!(row.method.as_str(), control.method, "{}", control.id);
+        assert_eq!(row.path, control.path, "{}", control.id);
+        assert_eq!(row.class, RouteClass::Control, "{}", control.id);
+        assert_ne!(control.auth, ControlAuth::Enroll, "{}", control.id);
+    }
+    for preauth in summrise_control::preauth::PREAUTH_ROUTES {
+        let rows: Vec<&Route> = MATRIX
+            .iter()
+            .filter(|route| route.id.as_str() == preauth.id)
+            .collect();
+        assert_eq!(rows.len(), 1, "{} appears {} times", preauth.id, rows.len());
+        let row = rows[0];
+        assert_eq!(row.method.as_str(), preauth.method, "{}", preauth.id);
+        assert_eq!(row.path, preauth.path, "{}", preauth.id);
+        assert_eq!(row.class, RouteClass::Enroll, "{}", preauth.id);
+        assert_eq!(preauth.auth, ControlAuth::Enroll, "{}", preauth.id);
     }
 }

@@ -19,9 +19,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ed25519_dalek::VerifyingKey;
+use summrise_control::audit::{ControlAudit, Entry as AuditEntry};
 use summrise_control::config::{ControlConfig, SubkeyConfig};
-use summrise_control::role::{ControlRole, OpenMode};
-use summrise_mesh::{BrokerTrust, Identity};
+use summrise_control::role::{
+    ControlFact, ControlFactKind, ControlFactSink, ControlRole, OpenMode,
+};
+use summrise_control::serve::{ControlState, MeshRouteBroker};
+use summrise_mesh::Identity;
 use summrise_protocol::{EntryCall, EntryReply};
 
 use crate::config::role_file::RoleOverrides;
@@ -37,6 +41,11 @@ pub(crate) struct HubRuntime {
     pub(crate) identity: Arc<Identity>,
     /// The opened control role (store lock held for the life of the process).
     pub(crate) control: Arc<ControlRole>,
+    /// The control state the hub entry's in-process control router and `/health` read: the
+    /// opened role with the hub's audit bridge, mesh route broker and fact sink attached.
+    pub(crate) control_state: ControlState,
+    /// The pending fact sink attached to the role (delivery over the mesh is M4a P7).
+    pub(crate) fact_sink: Arc<PendingFactSink>,
 }
 
 impl fmt::Debug for HubRuntime {
@@ -53,6 +62,11 @@ impl HubRuntime {
     /// The in-process control plane for the entry's sign-in calls.
     pub(crate) fn control_plane(&self) -> Arc<dyn ControlPlane> {
         Arc::clone(&self.auth.control)
+    }
+
+    /// The control state the hub entry's control router mounts behind the assertion gate.
+    pub(crate) fn control_state(&self) -> ControlState {
+        self.control_state.clone()
     }
 
     /// The workspace's device count: a real fact read from the opened control store.
@@ -102,6 +116,78 @@ impl ControlPlane for LocalControlPlane {
     ) -> UpstreamFuture<'a, Result<EntryReply, UpstreamError>> {
         Box::pin(async { Err(UpstreamError::Unavailable) })
     }
+}
+
+/// The audit bridge: the control role's action rows go to the hub's one `events.jsonl`, like
+/// every other hub audit row (the console's `ControlAudit` adapter is the same shape).
+struct DeviceControlAudit {
+    audit: Arc<crate::mcp::Audit>,
+}
+
+impl ControlAudit for DeviceControlAudit {
+    fn append<'a>(
+        &'a self,
+        row: &'a AuditEntry<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            self.audit.record_control(row).await;
+        })
+    }
+}
+
+/// The control-fact sink attached at hub boot: holds the signed fact the role published so the
+/// seam is live and testable, without inventing a mesh delivery path here. M4a P7 owns the
+/// mesh broadcast (dial each registered/online node with the control-only frame); until it
+/// lands, every published fact stays pending in memory and is logged as pending, never dropped
+/// silently. TODO(M5-P7): replace this sink with the mesh broadcast.
+#[derive(Default)]
+pub(crate) struct PendingFactSink {
+    facts: std::sync::Mutex<Vec<ControlFact>>,
+}
+
+impl ControlFactSink for PendingFactSink {
+    fn publish(&self, fact: ControlFact) {
+        self.facts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(fact);
+    }
+}
+
+impl PendingFactSink {
+    /// How many facts this process's role has published since boot.
+    pub(crate) fn published(&self) -> usize {
+        self.facts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    /// The kinds of the facts published so far, in publish order.
+    pub(crate) fn kinds(&self) -> Vec<ControlFactKind> {
+        self.facts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .map(|fact| fact.kind)
+            .collect()
+    }
+}
+
+/// Assemble the control state over an opened role: audit rows go to the hub's `events.jsonl`,
+/// route candidates come from the configured mesh broker lookup, and the fact seam is attached
+/// (M4a P7 owns delivery). Presence, mesh readiness, day counts and identity stay at their
+/// closed defaults until their owning slices wire them.
+fn control_state_for(
+    config: &Config,
+    role: &Arc<ControlRole>,
+    fact_sink: Arc<PendingFactSink>,
+) -> ControlState {
+    let audit = Arc::new(crate::mcp::Audit::new(&config.data));
+    ControlState::new(Arc::clone(role))
+        .with_audit(Arc::new(DeviceControlAudit { audit }))
+        .with_route_broker(Arc::new(MeshRouteBroker))
+        .with_fact_sink(fact_sink)
 }
 
 /// The build-pinned workspace root the subkey chain is checked against.
@@ -159,23 +245,32 @@ pub(crate) fn open_with_root(
     })?;
     let hub_node_id = identity.public_hex();
     let control = control_config(config)?;
-    let role = ControlRole::open(
-        &control.control_dir,
-        &control,
-        &hub_node_id,
-        &root_key,
-        OpenMode::Open,
-        now_ms,
-    )
-    .map_err(|error| HubError::Custody(error.to_string()))?;
-    Ok(runtime_from_role(identity, root_key, role))
+    let role = Arc::new(
+        ControlRole::open(
+            &control.control_dir,
+            &control,
+            &hub_node_id,
+            &root_key,
+            OpenMode::Open,
+            now_ms,
+        )
+        .map_err(|error| HubError::Custody(error.to_string()))?,
+    );
+    let fact_sink = Arc::new(PendingFactSink::default());
+    let control_state = control_state_for(config, &role, Arc::clone(&fact_sink));
+    // Publish the boot epoch fact through the attached sink (the frame is signed by the current
+    // subkey); M4a P7 replaces the pending sink with the mesh delivery.
+    role.publish_epoch_fact(role.grant_epoch(), now_ms);
+    Ok(runtime_from_role(identity, root_key, role, control_state, fact_sink))
 }
 
 /// Assemble the entry facts from an opened control role.
 fn runtime_from_role(
     identity: Identity,
     root_key: VerifyingKey,
-    role: ControlRole,
+    role: Arc<ControlRole>,
+    control_state: ControlState,
+    fact_sink: Arc<PendingFactSink>,
 ) -> HubRuntime {
     let workspace = role.workspace_id().as_hex();
     let epoch = role.grant_epoch();
@@ -192,7 +287,9 @@ fn runtime_from_role(
             workspace_pin: Some((workspace, epoch)),
         },
         identity: Arc::new(identity),
-        control: Arc::new(role),
+        control: role,
+        control_state,
+        fact_sink,
     }
 }
 
@@ -341,6 +438,11 @@ pub(crate) async fn designate_with_root(
         now_ms,
     )
     .map_err(|error| HubError::Custody(error.to_string()))?;
+    // The designation publishes the current epoch fact through the sink; delivery over the
+    // mesh is M4a P7 (the one-shot has no listener and no mesh dial here). TODO(M5-P7).
+    let fact_sink = Arc::new(PendingFactSink::default());
+    role.set_fact_sink(Arc::clone(&fact_sink) as Arc<dyn ControlFactSink>);
+    role.publish_epoch_fact(role.grant_epoch(), now_ms);
 
     let workspace = role.workspace_id().as_hex();
     let epoch = role.grant_epoch();
@@ -623,7 +725,7 @@ mod tests {
         let door = crate::entry::serve_entry(
             &config,
             runtime.auth,
-            Some(Arc::clone(&runtime.control)),
+            Some(runtime.control_state.clone()),
         )
         .await
         .expect("the hub entry binds")

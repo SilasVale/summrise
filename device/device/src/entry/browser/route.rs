@@ -1,18 +1,22 @@
-//! The browser entry's router leg: ask the console for a signed route to the service.
+//! The browser entry's router leg: ask the control role for a signed route to the service.
 //!
 //! A child of [`super`]: `browser.rs` keeps the door (state, router, the call handler and the
 //! request facts), and this module owns everything that asks the router - the request it makes,
-//! the two refusals, the HTTP client, the console origin and the answer's meaning.
+//! the two refusals and the answer's meaning. On a hub entry the router is the opened control
+//! role in-process (`serve::route_for_browser` over the mesh broker lookup); a node entry has
+//! no control state and keeps only the directory's refusal spelling, never minting a route.
 
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
+use summrise_control::serve::{
+    route_for_browser, store_role, BrowserRouteRefusal, BrowserRouteRequest, ControlState,
+};
 use summrise_protocol::route::RouteGrantEnvelope;
 use summrise_protocol::{PrincipalCredential, ServiceName, SubkeyCertificate};
 
 use crate::entry::directory::DirectoryStore;
-use crate::entry::subkey::SubkeyTrust;
 
 /// What the entry asks the router: the service, the workspace the assertion claims, and the
 /// credential the router verifies for itself before it issues a route.
@@ -78,102 +82,69 @@ pub(crate) struct BelievedRoute {
     pub certificate: Option<SubkeyCertificate>,
 }
 
-/// The router leg this process can run: the console's peer door when the console URL and this
-/// node's token are both configured, else the entry directory.
+/// The router leg this process can run: the opened control role on a hub entry (in-process
+/// route issuance over the directory/registry/policy and the mesh broker lookup), else the
+/// entry directory's refusal spelling.
 ///
-/// The token file is the console channel's own registration response, read by the channel's
-/// loader so there is one parser and one private-file rule. A process without a console link has
-/// nothing to ask the console and falls back to its own directory's refusal spelling.
+/// A node entry has no control state; it never mints a route, and the directory alone only
+/// decides whether the name is known (`Unavailable`) or not (`Unknown`).
 pub(crate) fn route_source(
-    config: &crate::config::Config,
+    control: Option<ControlState>,
     directory: Arc<DirectoryStore>,
-    subkey: SubkeyTrust,
 ) -> Arc<dyn RouteSource> {
-    let endpoint = crate::console::ConsoleEndpoint::from_config(config)
-        .ok()
-        .flatten();
-    match (
-        config.console_url.as_deref().and_then(http_origin),
-        endpoint,
-    ) {
-        (Some(origin), Some(endpoint)) => Arc::new(ConsoleRoute {
-            origin,
-            token: endpoint.token,
-            client: route_client(),
-            subkey,
-        }),
-        _ => Arc::new(DirectoryRoute { directory }),
+    match control {
+        Some(state) => Arc::new(ControlRoute { state }),
+        None => Arc::new(DirectoryRoute { directory }),
     }
 }
 
-/// The HTTP client one router call uses: bounded, and a redirect is a refusal, never a second
-/// host this node's token is sent to.
-fn route_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(3))
-        .timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-}
-
-/// The console's peer door as the router leg: one bounded POST for a signed route.
-pub(crate) struct ConsoleRoute {
-    /// The console's HTTP origin, no trailing slash (`http_origin`).
-    pub(crate) origin: String,
-    /// This node's console token, the same credential its channel authenticates with.
-    pub(crate) token: String,
-    pub(crate) client: reqwest::Client,
-    /// The root pin and epoch floor a subkey certificate in the answer is checked against.
-    pub(crate) subkey: SubkeyTrust,
+/// The control role as the router leg: in-process route issuance (`serve::route_for_browser`),
+/// the same resolution/policy/revocation/broker rules the console's `/peer/resolve` ran.
+///
+/// The hub entry is the caller: the control role mints the route with the hub's own node id and
+/// the current epoch subkey (never a root signature), over the mesh broker candidates. The
+/// entry's existing route checks (signature, chain, target, credential) stay in `browser::call`.
+pub(crate) struct ControlRoute {
+    pub(crate) state: ControlState,
 }
 
 #[axum::async_trait]
-impl RouteSource for ConsoleRoute {
+impl RouteSource for ControlRoute {
     async fn route(&self, request: RouteRequest<'_>) -> Result<BelievedRoute, RouteRefusal> {
-        // Only what the router needs: the service, plus the device when the caller already
-        // named one (its id rides beside the service; with no device named the body is exactly
-        // the service-only ask). The browser's credential and workspace stay at the entry - the
-        // console authenticates this node by its own token, and the entry already refused a
-        // foreign workspace before asking.
-        let mut body = json!({ "service": request.service.as_str() });
-        if let Some(device) = request.device {
-            body["device"] = json!(device);
+        let claims = &request.credential.assertion.assertion;
+        let now_ms = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        let issued = route_for_browser(
+            &self.state,
+            BrowserRouteRequest {
+                workspace: &claims.workspace,
+                role: store_role(claims.role),
+                service: request.service,
+                device: request.device,
+                now_ms,
+            },
+        )
+        .await;
+        match issued {
+            Ok(route) => Ok(BelievedRoute {
+                grant: route.envelope().clone(),
+                certificate: route.certificate().cloned(),
+            }),
+            // The console peer door's mapping: a policy/unresolved refusal is the bare
+            // `unknown` (403); a broker/signing/source failure is the typed `unavailable` (503).
+            Err(BrowserRouteRefusal::Unavailable) => Err(RouteRefusal::Unavailable),
+            Err(_) => Err(RouteRefusal::Unknown),
         }
-        let answer = self
-            .client
-            .post(format!("{}/peer/resolve", self.origin))
-            .bearer_auth(&self.token)
-            .header("content-type", "application/json")
-            .body(body.to_string())
-            .send()
-            .await
-            .map_err(|_| RouteRefusal::Unavailable)?;
-        let status = answer.status().as_u16();
-        let bytes = answer
-            .bytes()
-            .await
-            .map_err(|_| RouteRefusal::Unavailable)?;
-        let body: Value = serde_json::from_slice(&bytes).map_err(|_| RouteRefusal::Unavailable)?;
-        let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
-        route_from_answer(status, &body, &self.subkey, now)
     }
 }
 
-/// The console's answer as a route.
-///
-/// A signed v1 envelope is consumed; a policy refusal is the bare `unknown` the door already
-/// answered; anything else - the flag off, no broker view, an unreadable or absent route - is the
-/// typed `unavailable`. No variant names a device or a workspace.
-///
-/// A certificate beside the route is verified before the route is believed: the root pin, the
-/// epoch floor and the grant's own epoch decide, and a chain that does not verify is the same
-/// typed `unavailable` - a subkey is never believed on its own say-so. An answer with no
-/// certificate is the root-signed path, unchanged.
+/// The old console peer-door answer as a route: test-only now that the hub entry issues routes
+/// in-process. Kept to exercise the route envelope/certificate parsing the call door still uses
+/// for credentials it believes.
+#[cfg(test)]
 pub(crate) fn route_from_answer(
     status: u16,
     body: &Value,
-    subkey: &SubkeyTrust,
+    subkey: &crate::entry::subkey::SubkeyTrust,
     now_ms: u64,
 ) -> Result<BelievedRoute, RouteRefusal> {
     if status == 403 {
@@ -189,9 +160,6 @@ pub(crate) fn route_from_answer(
         Some(value) => {
             let certificate =
                 SubkeyCertificate::from_value(value).map_err(|_| RouteRefusal::Unavailable)?;
-            // The early chain-check stays exactly as it was - a chain that does not verify is
-            // `unavailable`, before the route is believed - but the verified certificate is
-            // kept, not the derived key: consumers re-derive from it (§1.1 of the step-3 plan).
             subkey
                 .verify(&certificate, grant.route_grant.grant_epoch, now_ms)
                 .map_err(|_| RouteRefusal::Unavailable)?;
@@ -199,22 +167,6 @@ pub(crate) fn route_from_answer(
         }
     };
     Ok(BelievedRoute { grant, certificate })
-}
-
-/// The console's HTTP origin from the channel URL: `ws` is `http`, `wss` is `https`, no trailing
-/// slash. `None` for a value that is not a console URL (the channel loader refuses it too).
-pub(crate) fn http_origin(console_url: &str) -> Option<String> {
-    let base = console_url.trim().trim_end_matches('/');
-    let (scheme, rest) = base.split_once("://")?;
-    let scheme = match scheme.to_ascii_lowercase().as_str() {
-        "ws" | "http" => "http",
-        "wss" | "https" => "https",
-        _ => return None,
-    };
-    if rest.is_empty() || rest.contains(char::is_whitespace) {
-        return None;
-    }
-    Some(format!("{scheme}://{rest}"))
 }
 
 /// The router leg when this process cannot ask the console.

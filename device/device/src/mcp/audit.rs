@@ -150,6 +150,16 @@ impl Audit {
         self.append_line(row).await
     }
 
+    /// Append one control-role action row (`enroll`, `token`, `register`, `auth`, ...) to the
+    /// same `events.jsonl`. The row is the control crate's `Entry` shape; the control audit
+    /// bridge in `hub.rs` owns the call until S4b's audit index reads the hub log.
+    pub(crate) async fn record_control(
+        &self,
+        row: &summrise_control::audit::Entry<'_>,
+    ) -> bool {
+        self.append_line(row).await
+    }
+
     /// Legacy spelling. Callers outside the MCP dispatch keep this signature and their
     /// byte-identical begin line: no `call` key is written when none was minted.
     #[allow(clippy::too_many_arguments)]

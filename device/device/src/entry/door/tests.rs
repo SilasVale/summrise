@@ -497,7 +497,7 @@ async fn known_unrouted_routes_answer_one_closed_code() {
                 assert_eq!(status_code(&answer), 403, "{path}");
                 assert_eq!(body["error"], "entry_route_refused", "{path}");
             }
-            RouteClass::Control | RouteClass::Target => {
+            RouteClass::Control | RouteClass::Target | RouteClass::Enroll => {
                 assert_eq!(status_code(&answer), 501, "{path}");
                 assert_eq!(body["error"], "entry_not_routed", "{path}");
             }
