@@ -11,33 +11,18 @@ fn csrf_pure_origin_comparison_rules() {
     let allowed = [CSRF_GOOD_ORIGIN.to_owned()];
     let pass = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", "https://console.test/")]);
     assert!(
-        csrf_origin_ok(
-            &csrf_verb("POST"),
-            &pass,
-            false,
-            Some(&allowed)
-        ),
+        csrf_origin_ok(&csrf_verb("POST"), &pass, false, Some(&allowed)),
         "G-U5: a trailing slash on Origin is ignored"
     );
     let pass = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", "HTTPS://CONSOLE.TEST")]);
     assert!(
-        csrf_origin_ok(
-            &csrf_verb("POST"),
-            &pass,
-            false,
-            Some(&allowed)
-        ),
+        csrf_origin_ok(&csrf_verb("POST"), &pass, false, Some(&allowed)),
         "G-U6: comparison ignores ASCII case"
     );
     let ported = ["https://console.test:7738".to_owned()];
     let headers = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", CSRF_GOOD_ORIGIN)]);
     assert!(
-        !csrf_origin_ok(
-            &csrf_verb("POST"),
-            &headers,
-            false,
-            Some(&ported)
-        ),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, Some(&ported)),
         "G-U7: ports compare literally; no default-port normalisation"
     );
     let headers = csrf_map(&[
@@ -46,12 +31,7 @@ fn csrf_pure_origin_comparison_rules() {
         ("origin", "http://console.test"),
     ]);
     assert!(
-        !csrf_origin_ok(
-            &csrf_verb("POST"),
-            &headers,
-            false,
-            Some(&allowed)
-        ),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, Some(&allowed)),
         "G-U16: the derived origin is not consulted when an env list is set"
     );
 }

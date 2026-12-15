@@ -23,8 +23,7 @@ pub(super) fn http_header_forwarded(name: &str) -> bool {
     !matches!(
         name,
         "authorization" | "cookie" | "host" | "content-length" | "accept-encoding"
-    )
-        && !name.starts_with("x-forwarded-")
+    ) && !name.starts_with("x-forwarded-")
 }
 
 /// Standard padded base64: the alphabet `entry.request.v1`'s `body_b64` decoding accepts,

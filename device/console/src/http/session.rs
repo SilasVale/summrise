@@ -28,10 +28,7 @@ pub(crate) async fn session_probe(
     headers: HeaderMap,
     entry: Option<Extension<crate::entry::EntryPrincipal>>,
 ) -> Json<SessionProbe> {
-    let operator = app.operator_from(
-        &headers,
-        entry.as_ref().map(|Extension(entry)| entry),
-    );
+    let operator = app.operator_from(&headers, entry.as_ref().map(|Extension(entry)| entry));
     match operator {
         Some(operator) => Json(SessionProbe {
             authenticated: true,

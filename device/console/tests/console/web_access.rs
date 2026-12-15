@@ -1,10 +1,9 @@
 //! the web surface: sign-in, sessions, access headers and served pages.
 
 use crate::common::{
-    answer, answer_error, audit_lines, c1_assertions, connected_device, get, get_with_cookie,
-    hex, next_json, post_json, post_json_bearer, post_token, router_env, send, send_bytes,
-    send_text, send_with_headers, sign_in_cookie, signing_key, Fixture, TestServer, MINUTE_MS,
-    OPERATOR_TOKEN,
+    answer, answer_error, audit_lines, c1_assertions, connected_device, get, get_with_cookie, hex,
+    next_json, post_json, post_json_bearer, post_token, router_env, send, send_bytes, send_text,
+    send_with_headers, sign_in_cookie, signing_key, Fixture, TestServer, MINUTE_MS, OPERATOR_TOKEN,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -102,12 +101,9 @@ async fn session_probe_has_no_access_report_and_logout_answers_empty() {
         "no edge logout URL is named: {body}"
     );
     assert!(
-        headers
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .any(|value| value
-                .to_str()
-                .is_ok_and(|cookie| cookie.starts_with("summrise_session=;"))),
+        headers.get_all(header::SET_COOKIE).iter().any(|value| value
+            .to_str()
+            .is_ok_and(|cookie| cookie.starts_with("summrise_session=;"))),
         "the session cookie is still cleared"
     );
 }
@@ -136,8 +132,7 @@ async fn an_access_header_or_forwarded_user_never_becomes_an_operator() {
     let (status, body) = send(fixture.app(), with_edge_headers(get("/session", None))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        body["authenticated"],
-        false,
+        body["authenticated"], false,
         "an edge header is not an identity: {body}"
     );
     assert!(body.get("access").is_none(), "{body}");

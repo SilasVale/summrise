@@ -164,9 +164,7 @@ mod tests {
                 });
             }
             assert_eq!(
-                app.operator_from(&headers, None)
-                    .expect("a session")
-                    .role,
+                app.operator_from(&headers, None).expect("a session").role,
                 role,
                 "the session's role is the principal's role"
             );

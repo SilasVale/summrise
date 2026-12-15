@@ -389,7 +389,10 @@ async fn ops_headers_never_change_the_viewer_or_its_grants() {
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(body["viewer"], "session", "a header never names the viewer: {body}");
+    assert_eq!(
+        body["viewer"], "session",
+        "a header never names the viewer: {body}"
+    );
     assert!(
         !body["grants"]
             .as_array()
