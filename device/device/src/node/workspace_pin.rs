@@ -16,8 +16,8 @@ use std::fmt;
 /// a signed fact (a control frame, or a credential whose epoch is strictly higher) proves the pin
 /// is current; until one arrives, an equal-epoch credential is refused, because a device that was
 /// offline during a bump cannot tell an equal epoch from a stale one. `confirmed_at_ms` is the
-/// device-clock instant of that proof and lives in memory only: a restart re-seeds the pin from the
-/// enrollment credential and forgets it.
+/// device-clock instant of that proof; the pin's persisted form ([`PersistedPin`]) carries it
+/// across a restart, where the boot merges it back monotonically instead of forgetting it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkspacePin {
     // pub(super): the sibling epoch cluster mutates the pin it raises/confirms;
@@ -25,6 +25,20 @@ pub(crate) struct WorkspacePin {
     pub(super) workspace: String,
     pub(super) grant_epoch: u64,
     pub(super) confirmed_at_ms: Option<u64>,
+}
+
+/// The persisted form of a workspace pin: what a restart reads back from the pin file.
+///
+/// It is the pure shape only; reading and writing the file live in the pin-file cluster. The
+/// workspace and grant epoch are the same floor [`WorkspacePin`] carries, `confirmed_at_ms` is the
+/// confirmation instant (absent while the pin is only a floor), and `updated_at_ms` is when the
+/// persisted form was last written, which the in-memory pin itself does not need.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PersistedPin {
+    pub(crate) workspace: String,
+    pub(crate) grant_epoch: u64,
+    pub(crate) confirmed_at_ms: Option<u64>,
+    pub(crate) updated_at_ms: u64,
 }
 
 /// Why a fact could not be reconciled with the pinned workspace and epoch.
@@ -54,6 +68,61 @@ impl WorkspacePin {
             workspace: workspace.to_owned(),
             grant_epoch,
             confirmed_at_ms: None,
+        }
+    }
+
+    /// This pin in its persisted form, stamped with the instant the file was written.
+    ///
+    /// The stamp is the caller's: a restart that writes a merged pin stamps it with the boot
+    /// instant, and a write that moved nothing never calls this at all.
+    pub(crate) fn to_persisted(&self, updated_at_ms: u64) -> PersistedPin {
+        PersistedPin {
+            workspace: self.workspace.clone(),
+            grant_epoch: self.grant_epoch,
+            confirmed_at_ms: self.confirmed_at_ms,
+            updated_at_ms,
+        }
+    }
+
+    /// The in-memory pin a persisted form restores.
+    ///
+    /// `updated_at_ms` describes the file, not the pin: the boot comparator reads it from the
+    /// persisted form, and the restored pin keeps only the floor and its confirmation.
+    pub(crate) fn from_persisted(persisted: PersistedPin) -> Self {
+        Self {
+            workspace: persisted.workspace,
+            grant_epoch: persisted.grant_epoch,
+            confirmed_at_ms: persisted.confirmed_at_ms,
+        }
+    }
+
+    /// Merge a learned pin into this one monotonically; `true` only when this pin changed.
+    ///
+    /// The same rule serves both a restart (the credential seeded, the pin file learned) and a
+    /// channel reconnection (the boot's pin, the credential learned again):
+    /// - a different workspace is never adopted and changes nothing;
+    /// - a higher learned epoch raises the floor and **adopts the learned confirmation state**
+    ///   (typically `None`: an unconfirmed higher credential must not inherit an older epoch's
+    ///   confirmation, or the equal-epoch `Unconfirmed` refusal would be bypassed);
+    /// - an equal epoch keeps whichever confirmation instant is later, never lowering it;
+    /// - a lower learned epoch never lowers the pin.
+    pub(crate) fn merge_learned(&mut self, learned: &WorkspacePin) -> bool {
+        if learned.workspace != self.workspace {
+            return false;
+        }
+        match learned.grant_epoch.cmp(&self.grant_epoch) {
+            std::cmp::Ordering::Greater => {
+                self.grant_epoch = learned.grant_epoch;
+                self.confirmed_at_ms = learned.confirmed_at_ms;
+                true
+            }
+            std::cmp::Ordering::Equal => {
+                let later = self.confirmed_at_ms.max(learned.confirmed_at_ms);
+                let changed = later != self.confirmed_at_ms;
+                self.confirmed_at_ms = later;
+                changed
+            }
+            std::cmp::Ordering::Less => false,
         }
     }
 

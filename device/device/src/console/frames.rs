@@ -74,16 +74,15 @@ pub(super) fn status_frame(
     }
 }
 
-/// The deployment subkey floor for control facts: the entry trust's flag, read at the door.
+/// The process subkey floor for control facts: the deployment flag and the persisted floor,
+/// read at the door.
 ///
-/// A malformed value revokes nothing (`min_epoch_from`), exactly as at the entry doors; the
-/// signed chain still gates every fact that carries a certificate.
+/// A malformed deployment value revokes nothing (`min_epoch_from`), exactly as at the entry
+/// doors; the signed chain still gates every fact that carries a certificate. The persisted
+/// floor is this process's atomic, restored at boot, so a restart's learned floor reaches the
+/// control-fact door as well as the entry doors.
 pub(super) fn control_subkey_floor() -> u64 {
-    crate::entry::subkey::min_epoch_from(
-        std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
-            .ok()
-            .as_deref(),
-    )
+    crate::node::process_min_epoch()
 }
 
 /// Apply a signed control-state fact, or say the frame is not a control-only one.
@@ -215,4 +214,19 @@ pub(super) fn handle_control(
     // even at an equal epoch; a higher one raises and confirms together.
     node::confirm_pin(&control.workspace, control.grant_epoch, now_ms);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_control_fact_floor_reads_the_process_floor() {
+        let _guard = crate::node::process_floor_for_test(9);
+        assert_eq!(
+            control_subkey_floor(),
+            9,
+            "the control-fact door reads the process floor, including the persisted one"
+        );
+    }
 }

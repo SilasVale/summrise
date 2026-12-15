@@ -52,6 +52,11 @@ pub(crate) struct HubAuthFacts {
     pub(crate) root_key: Option<VerifyingKey>,
     /// The epoch subkey the control role mints assertions with, already chain-checked at open.
     pub(crate) subkey: Option<VerifyingKey>,
+    /// The root-signed certificate naming [`Self::subkey`]; the entry re-checks the chain on
+    /// every request at the assertion's own epoch under the floor.
+    pub(crate) subkey_certificate: Option<summrise_protocol::SubkeyCertificate>,
+    /// The revocation floor the certificate is checked under.
+    pub(crate) subkey_min_epoch: u64,
     /// `(workspace hex, grant epoch)` this hub serves; `None` refuses every assertion.
     pub(crate) workspace_pin: Option<(String, u64)>,
 }
@@ -171,6 +176,8 @@ pub(crate) async fn serve_entry(
         facts.control,
         facts.root_key,
         facts.subkey,
+        facts.subkey_certificate,
+        facts.subkey_min_epoch,
         facts.workspace_pin,
         format!("page:{page_id}"),
         Arc::new(entry.allowed_hosts.clone()),

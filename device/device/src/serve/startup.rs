@@ -114,6 +114,18 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
         }
     }
     let console = crate::console::ConsoleEndpoint::from_config(&config)?;
+    // M5: the persisted workspace pin is loaded (or seeded from the verified credential) and
+    // installed before anything serves. The entry door reads the boot pin and the process floor
+    // when it opens (http::serve), so this must not be left to the console task, which starts
+    // later and may race it. `load_or_mint` creates `<data>/identity.key` on a first start — the
+    // same identity the mesh link loads below and the pin file is signed with.
+    let identity = crate::identity::load_or_mint(&config.data)?;
+    crate::node::boot_pin(
+        &config.data,
+        &identity,
+        console.as_ref().and_then(|endpoint| endpoint.pin()),
+        crate::http::now_ms().max(0) as u64,
+    )?;
     // The mesh link is built before serving for the same reason: a broker URL the rendezvous
     // cannot speak, or an identity file that is not this device's key, is a startup error naming
     // the fact rather than a device that silently serves nothing on the mesh. `None` — no

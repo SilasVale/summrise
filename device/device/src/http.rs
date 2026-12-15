@@ -57,6 +57,7 @@ mod panel_run;
 mod panel_session;
 mod panel_terminal;
 mod panel_txn;
+mod readiness;
 mod reads;
 mod serve;
 mod session_api;
@@ -92,6 +93,7 @@ pub(crate) mod router;
 pub(crate) use app_state::AppState;
 
 use panel_txn::{panel_snapshot, panel_txn_abort};
+use readiness::readiness;
 use reads::read_audit_tail;
 use session_api::session_facts;
 
@@ -128,42 +130,35 @@ async fn bind(config: &Config) -> io::Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind(loopback_addr(config.port)).await
 }
 
-/// Readiness, not liveness: the answer follows the state document on every probe.
-///
-/// A process whose `state.json` cannot be read is still alive, but it cannot record a session row,
-/// reconcile a swap, or repair anything: to the launcher's probes and the app's own watchdog it must
-/// not look healthy. Re-reading is the cheaper correct choice here — one small file per probe, and
-/// the answer recovers the moment an operator replaces the document, without a restart or a flag
-/// that a successful read would have to remember to clear.
 async fn health(State(app): State<AppState>) -> Response {
     // Read the broker before the store: this await is bounded (400 ms for a live broker, 2 s for a
     // cold start) and its failure is data, not an error. The store still decides readiness below.
     let browse = app.browser.broker_health().await;
-    match app.store.load() {
-        Ok(_) => Json(Health {
-            status: "ok",
-            version: app.release.version.clone(),
-            channel: app.release.channel.clone(),
-            pid: std::process::id(),
-            role: app.role.as_str(),
-            scope: "local",
-            txns_working: app.txns.working_count(),
-            txns_max: MAX_OPEN_TXNS,
-            browse,
-        })
-        .into_response(),
-        Err(error) => {
-            eprintln!("summrise-device: /api/health is degraded: {error}");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(DegradedHealth {
-                    status: "degraded",
-                    reason: format!("state: {error}"),
-                }),
-            )
-                .into_response()
+    let state = app.store.load();
+    let state_error = state.as_ref().err().map(|error| error.to_string());
+    let (code, degraded) = readiness(state_error.as_deref(), crate::node::pin_persist_degraded());
+    if let Some(degraded) = degraded {
+        match &state {
+            Err(error) => eprintln!("summrise-device: /api/health is degraded: {error}"),
+            Ok(_) => eprintln!(
+                "summrise-device: /api/health is degraded: {}",
+                degraded.reason
+            ),
         }
+        return (code, Json(degraded)).into_response();
     }
+    Json(Health {
+        status: "ok",
+        version: app.release.version.clone(),
+        channel: app.release.channel.clone(),
+        pid: std::process::id(),
+        role: app.role.as_str(),
+        scope: "local",
+        txns_working: app.txns.working_count(),
+        txns_max: MAX_OPEN_TXNS,
+        browse,
+    })
+    .into_response()
 }
 
 /// `GET /health` on the local entry: the page's health shape with the role/scope facts.
@@ -171,33 +166,26 @@ async fn health(State(app): State<AppState>) -> Response {
 /// The local entry serves no fleet, so `devices` is zero; the page branches on `scope` before
 /// reading a machine row. Readiness follows the state document, like `/api/health`.
 async fn local_health(State(app): State<AppState>) -> Response {
-    match app.store.load() {
-        Ok(_) => Json(LocalHealth {
-            status: "ok",
-            version: app.release.version.clone(),
-            role: app.role.as_str(),
-            scope: "local",
-            uptime_s: app
-                .store
-                .load()
-                .ok()
-                .and_then(|state| uptime_secs(&state.service.started_at))
-                .unwrap_or(0),
-            devices: 0,
-        })
-        .into_response(),
-        Err(error) => {
-            eprintln!("summrise-device: /health is degraded: {error}");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(DegradedHealth {
-                    status: "degraded",
-                    reason: format!("state: {error}"),
-                }),
-            )
-                .into_response()
+    let state = app.store.load();
+    let state_error = state.as_ref().err().map(|error| error.to_string());
+    let (code, degraded) = readiness(state_error.as_deref(), crate::node::pin_persist_degraded());
+    if let Some(degraded) = degraded {
+        match &state {
+            Err(error) => eprintln!("summrise-device: /health is degraded: {error}"),
+            Ok(_) => eprintln!("summrise-device: /health is degraded: {}", degraded.reason),
         }
+        return (code, Json(degraded)).into_response();
     }
+    let state = state.expect("a ready readiness means the store loaded");
+    Json(LocalHealth {
+        status: "ok",
+        version: app.release.version.clone(),
+        role: app.role.as_str(),
+        scope: "local",
+        uptime_s: uptime_secs(&state.service.started_at).unwrap_or(0),
+        devices: 0,
+    })
+    .into_response()
 }
 
 /// `GET /session` on the local entry: the one scope signal the page reads (`scope: "local"`,
@@ -241,37 +229,38 @@ async fn local_session(State(app): State<AppState>) -> Response {
 /// Readiness, like `/api/health`: a device that cannot read its state document cannot count its
 /// sessions or date its start, and a tray must not print a version from a refusal.
 async fn status(State(app): State<AppState>) -> Response {
-    match app.store.load() {
-        Ok(state) => Json(Status {
-            status: "ok",
-            version: app.release.version.clone(),
-            channel: app.release.channel.clone(),
-            pid: std::process::id(),
-            role: app.role.as_str(),
-            scope: "local",
-            release: app.release.version.clone(),
-            uptime_secs: uptime_secs(&state.service.started_at),
-            live_sessions: state
-                .sessions
-                .iter()
-                .filter(|row| !matches!(row.state, SessionState::Reaped | SessionState::Closed))
-                .count(),
-            txns_working: app.txns.working_count(),
-            txns_max: MAX_OPEN_TXNS,
-        })
-        .into_response(),
-        Err(error) => {
-            eprintln!("summrise-device: /api/status is degraded: {error}");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(DegradedHealth {
-                    status: "degraded",
-                    reason: format!("state: {error}"),
-                }),
-            )
-                .into_response()
+    let state = app.store.load();
+    let state_error = state.as_ref().err().map(|error| error.to_string());
+    let (code, degraded) = readiness(state_error.as_deref(), crate::node::pin_persist_degraded());
+    if let Some(degraded) = degraded {
+        match &state {
+            Err(error) => eprintln!("summrise-device: /api/status is degraded: {error}"),
+            Ok(_) => eprintln!(
+                "summrise-device: /api/status is degraded: {}",
+                degraded.reason
+            ),
         }
+        return (code, Json(degraded)).into_response();
     }
+    let state = state.expect("a ready readiness means the store loaded");
+    Json(Status {
+        status: "ok",
+        version: app.release.version.clone(),
+        channel: app.release.channel.clone(),
+        pid: std::process::id(),
+        role: app.role.as_str(),
+        scope: "local",
+        release: app.release.version.clone(),
+        uptime_secs: uptime_secs(&state.service.started_at),
+        live_sessions: state
+            .sessions
+            .iter()
+            .filter(|row| !matches!(row.state, SessionState::Reaped | SessionState::Closed))
+            .count(),
+        txns_working: app.txns.working_count(),
+        txns_max: MAX_OPEN_TXNS,
+    })
+    .into_response()
 }
 
 /// Seconds since `started_at` (the RFC3339 stamp `refresh_start` writes), or `None` when the
@@ -3118,6 +3107,723 @@ mod tests {
     /// tests pass for shape only; the gate ignores it.
     pub(crate) async fn boot_token(_app: Router) -> String {
         "0".repeat(64)
+    }
+
+
+    fn authorize_body(tool: &str) -> Value {
+        json!({ "tool": tool })
+    }
+
+    #[test]
+    fn the_listening_address_is_loopback_only() {
+        let address = loopback_addr(18_080);
+
+        assert_eq!(address.ip(), std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(address.port(), 18_080);
+        assert!(
+            !address.ip().is_unspecified(),
+            "a device API must never listen on 0.0.0.0"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_devices_own_listener_binds_loopback() {
+        let token = token_hex();
+        let fixture = fixture("http-own-listener-loopback", Some(&token));
+
+        let listener = bind(&fixture.config)
+            .await
+            .expect("the device binds its own port");
+        let address = listener
+            .local_addr()
+            .expect("a bound listener has an address");
+
+        assert!(
+            address.ip().is_loopback(),
+            "the device's own TCP surface is loopback, never a wildcard: {address}"
+        );
+        assert_eq!(
+            address.ip(),
+            std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "the loopback interface is 127.0.0.1: {address}"
+        );
+        assert_ne!(
+            address.port(),
+            0,
+            "the OS assigned the ephemeral port: {address}"
+        );
+    }
+
+    #[test]
+    fn a_token_file_is_32_hex_bytes_with_a_tolerated_newline() {
+        assert_eq!(parse_token_file(token_hex().as_bytes()), Some(TOKEN));
+        assert_eq!(
+            parse_token_file(format!("{}\r\n", token_hex()).as_bytes()),
+            Some(TOKEN),
+            "a trailing newline is how editors and installers leave the file"
+        );
+        assert_eq!(
+            parse_token_file(token_hex().to_uppercase().as_bytes()),
+            Some(TOKEN),
+            "hex decoding is case-insensitive"
+        );
+
+        assert_eq!(parse_token_file(b""), None);
+        assert_eq!(parse_token_file(b"abc"), None);
+        assert_eq!(parse_token_file(&[b'g'; 64]), None);
+        assert_eq!(parse_token_file(&[0xff; 64]), None, "not UTF-8");
+    }
+
+    #[test]
+    fn a_decision_is_rendered_as_the_wire_document() {
+        let allow = serde_json::to_value(DecisionDto::from(Decision::Allow))
+            .expect("a decision serializes");
+        assert_eq!(allow, json!({ "decision": "allow" }));
+
+        let ask = serde_json::to_value(DecisionDto::from(Decision::Ask {
+            prompt: "'terminal.create' is destructive and needs approval".to_owned(),
+        }))
+        .expect("a decision serializes");
+        assert_eq!(
+            ask,
+            json!({
+                "decision": "ask",
+                "prompt": "'terminal.create' is destructive and needs approval"
+            })
+        );
+
+        let deny = serde_json::to_value(DecisionDto::from(Decision::Deny {
+            reason: DenyReason::NoGrant,
+        }))
+        .expect("a decision serializes");
+        assert_eq!(deny["decision"], "deny");
+        assert_eq!(deny["reason"]["kind"], "no_grant");
+
+        let cases = [
+            (DenyReason::Anonymous, "anonymous"),
+            (DenyReason::DefaultDeny, "default_deny"),
+            (
+                DenyReason::GrantExpired {
+                    expires_at_ms: 1,
+                    now_ms: 2,
+                },
+                "grant_expired",
+            ),
+            (
+                DenyReason::ToolNotCovered {
+                    tool: "files.write".to_owned(),
+                },
+                "tool_not_covered",
+            ),
+        ];
+        for (reason, kind) in cases {
+            let value = serde_json::to_value(DecisionDto::from(Decision::Deny { reason }))
+                .expect("a decision serializes");
+            assert_eq!(value["reason"]["kind"], kind);
+        }
+    }
+
+    #[test]
+    fn the_comparison_does_not_stop_at_the_first_different_byte() {
+        // A wrong token must fail; a correct one must pass. The timing property itself is asserted
+        // by the implementation (one branch at the end), not by a clock in a test.
+        assert!(constant_time_eq(&TOKEN, &TOKEN));
+        assert!(!constant_time_eq(&TOKEN, &[0x00; 32]));
+        assert!(!constant_time_eq(&TOKEN, &[0x5a; 31]));
+        assert!(!constant_time_eq(&TOKEN, &[]));
+        assert!(constant_time_eq(&[], &[]));
+    }
+
+    #[tokio::test]
+    async fn the_server_binds_the_loopback_interface() {
+        let fixture = fixture("bind", None);
+
+        let listener = bind(&fixture.config).await.expect("the port is bindable");
+        let address = listener
+            .local_addr()
+            .expect("the bound address is readable");
+
+        assert_eq!(
+            address.ip(),
+            std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "the device API binds 127.0.0.1, never a network interface: {address}"
+        );
+    }
+
+    #[tokio::test]
+    async fn health_answers_without_a_token_file() {
+        let fixture = fixture("health", None);
+
+        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            body["channel"], "stable",
+            "a standalone start opted into nothing, so it follows stable"
+        );
+        assert_eq!(
+            body["pid"].as_u64(),
+            Some(u64::from(std::process::id())),
+            "health names the process the operator would restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn health_carries_the_browse_field_without_failing() {
+        let fixture = fixture("health-browse-field", None);
+
+        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        let browse = &body["browse"];
+        assert!(browse.is_object(), "browse is an object, not a string");
+        for field in [
+            "mode",
+            "state",
+            "pid",
+            "rss_mb",
+            "contexts",
+            "pages",
+            "last_error",
+        ] {
+            assert!(
+                browse.get(field).is_some(),
+                "the browse health shape names `{field}`"
+            );
+        }
+        assert!(browse["mode"].is_string());
+        assert!(browse["state"].is_string());
+        assert!(browse["contexts"].is_u64());
+        assert!(browse["pages"].is_u64());
+        // `pid`, `rss_mb` and `last_error` are nullable: an unreachable broker reports nulls and a
+        // reason instead of making this endpoint fail.
+        assert!(browse["pid"].is_null() || browse["pid"].is_u64());
+        assert!(browse["rss_mb"].is_null() || browse["rss_mb"].is_f64());
+        assert!(browse["last_error"].is_null() || browse["last_error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn health_and_status_expose_only_working_transaction_capacity() {
+        let fixture = fixture("health-txn-capacity", None);
+        let (app, txns) = fixture.app_and_txns();
+        txns.begin(
+            Holder::install(),
+            "purpose must stay private",
+            Some(SessionRef::new("session-must-stay-private")),
+            None,
+            now_ms(),
+        )
+        .expect("the fixture has capacity");
+
+        for path in ["/api/health", "/api/status"] {
+            let (status, body) = send(app.clone(), get(path, None)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["txns_working"], 1, "{path}: {body}");
+            assert_eq!(body["txns_max"], summrise_core::MAX_OPEN_TXNS);
+            for private in ["purpose", "session", "author", "by", "txns"] {
+                assert!(
+                    body.get(private).is_none(),
+                    "{path} leaks {private}: {body}"
+                );
+            }
+            assert!(!body.to_string().contains("purpose must stay private"));
+            assert!(!body.to_string().contains("session-must-stay-private"));
+        }
+    }
+
+    #[tokio::test]
+    async fn health_reports_the_release_version_not_the_crate_version() {
+        let fixture = fixture_with_release(
+            "health-release",
+            None,
+            Some("9.9.9"),
+            Some("b1946ac92492d2347c6235b4d2611184"),
+            None,
+        );
+        assert_ne!(env!("CARGO_PKG_VERSION"), "9.9.9");
+
+        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["version"], "9.9.9",
+            "health names the release the launcher started, not this build's compile time: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn health_reports_the_channel_the_sidecar_named() {
+        let fixture = fixture_with_release(
+            "health-channel",
+            None,
+            Some("9.9.9"),
+            Some("b1946ac92492d2347c6235b4d2611184"),
+            Some(Channel::Canary),
+        );
+
+        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["channel"], "canary",
+            "a canary build must not be labelled stable by health either: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn state_follows_the_release_flags() {
+        let fixture = fixture_with_release(
+            "state-release",
+            Some(&token_hex()),
+            Some("9.9.9"),
+            Some("b1946ac92492d2347c6235b4d2611184"),
+            Some(Channel::Canary),
+        );
+        crate::serve::ensure_state(&fixture.store, true, 1_794_045_000_000)
+            .expect("startup writes the release facts");
+
+        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["install"]["version"], "9.9.9");
+        assert_eq!(
+            body["install"]["channel"], "canary",
+            "the state document records the channel the launcher booted: {body}"
+        );
+        assert_eq!(body["baseline"]["version"], "9.9.9");
+        assert_eq!(
+            body["baseline"]["sha256"],
+            "b1946ac92492d2347c6235b4d2611184"
+        );
+        assert_eq!(body["lastVerdict"]["detail"], "started 9.9.9");
+    }
+
+    #[tokio::test]
+    async fn state_without_a_token_is_401() {
+        let fixture = fixture("state-no-token", None);
+
+        let (status, body) = send(fixture.app(), get("/api/state", None)).await;
+
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, json!({ "error": "unauthorized" }));
+    }
+
+    #[tokio::test]
+    async fn state_with_a_wrong_token_is_401() {
+        let fixture = fixture("state-wrong-token", Some(&token_hex()));
+        let wrong = "00".repeat(32);
+
+        let (status, body) = send(fixture.app(), get("/api/state", Some(&wrong))).await;
+
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, json!({ "error": "unauthorized" }));
+    }
+
+    #[tokio::test]
+    async fn state_with_a_malformed_bearer_token_is_401() {
+        let fixture = fixture("state-malformed-token", Some(&token_hex()));
+
+        for presented in ["not-hex", &"5a".repeat(31), ""] {
+            let (status, _) = send(fixture.app(), get("/api/state", Some(presented))).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "'{presented}'");
+        }
+    }
+
+    #[tokio::test]
+    async fn state_with_the_install_token_returns_the_saved_document() {
+        let fixture = fixture("state-ok", Some(&format!("{}\n", token_hex())));
+        let state = fixture.saved_state();
+
+        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::to_value(&state).expect("a state is JSON"));
+    }
+
+    #[tokio::test]
+    async fn state_with_no_file_yet_returns_the_initial_document() {
+        let fixture = fixture("state-absent", Some(&token_hex()));
+
+        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["schema"], 1);
+        assert_eq!(body["install"]["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(body["sessions"], json!([]));
+        assert_eq!(body["update"]["phase"], "idle");
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_state_file_is_a_500_not_a_fresh_document() {
+        let fixture = fixture("state-corrupt", Some(&token_hex()));
+        fs::write(fixture.store.state_path(), "{ not a document").expect("the fixture is written");
+
+        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["error"], "state_unavailable");
+    }
+
+    /// C2: health is a readiness answer. A device that cannot read its state document cannot record
+    /// a session, so it must not answer `ok` to the launcher's probes or to its own watchdog while
+    /// `/api/state` reports the same failure.
+    #[tokio::test]
+    async fn a_corrupt_state_file_at_runtime_makes_health_degraded_and_names_the_state_error() {
+        let fixture = fixture("health-degraded", Some(&token_hex()));
+        // A clean start first: at startup a torn document is quarantined and rebuilt (see
+        // `a_corrupt_state_file_is_quarantined_and_rebuilt`). This tests the other half — the
+        // document is corrupted while the device runs, a torn write or a disk that lied — and the
+        // API must say so instead of inventing a document.
+        crate::serve::ensure_state(&fixture.store, true, 1_794_045_000_000)
+            .expect("a clean start writes the document");
+        fs::write(fixture.store.state_path(), "{ not a document")
+            .expect("the corrupt fixture is written");
+
+        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["status"], "degraded");
+        let reason = body["reason"]
+            .as_str()
+            .unwrap_or_else(|| panic!("degraded health names the failure: {body}"));
+        assert!(
+            reason.starts_with("state: "),
+            "the reason is the state's error: {reason}"
+        );
+        assert!(
+            reason.contains("state file is corrupt"),
+            "the reason names the document, not a generic refusal: {reason}"
+        );
+
+        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["error"], "state_unavailable");
+    }
+
+    /// The answer follows the file: once the operator replaces the corrupt document, health is
+    /// `ok` again without a restart. A pinned poison flag would leave the device degraded forever.
+    #[tokio::test]
+    async fn health_recovers_when_the_state_file_is_replaced_with_a_valid_one() {
+        let fixture = fixture("health-recovered", Some(&token_hex()));
+        fs::write(fixture.store.state_path(), "{ not a document")
+            .expect("the corrupt fixture is written");
+
+        let (status, _) = send(fixture.app(), get("/api/health", None)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let state = fixture.store.initial();
+        fixture
+            .store
+            .save(&state)
+            .expect("a valid document replaces the corrupt one");
+
+        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    // ── /api/status: the document the desktop tray's poll parses ────────────────────────────────────
+    //
+    // The tray fetches this path every 30 s and hands the
+    // raw body to the shell policy's `refreshTrayHealth`. The field names are the policy's, not this
+    // file's taste: `release`, `uptime_secs`, `live_sessions` are what its committed wasm reads
+    // (`test/shell-policy-wasm.test.mjs` pins the same literal from the JavaScript side).
+
+    #[tokio::test]
+    async fn the_status_route_answers_the_lifecycle_document_the_tray_parses() {
+        let fixture = fixture("status-tray", Some(&token_hex()));
+
+        // The tray sends the install's bearer when it has one (`authHeaders()`); the route is tokenless
+        // like `/api/health`, so a bearer must not change the answer, and its absence must not either.
+        let (status, body) = send(fixture.app(), get("/api/status", Some(&token_hex()))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            send(fixture.app(), get("/api/status", None)).await.0,
+            StatusCode::OK,
+            "a tokenless loopback poll is the tray with no token configured"
+        );
+
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            body["release"], body["version"],
+            "the policy reads `release`"
+        );
+        assert_eq!(body["channel"], "stable");
+        assert_eq!(body["pid"].as_u64(), Some(u64::from(std::process::id())));
+        let uptime = body["uptime_secs"]
+            .as_u64()
+            .expect("a fresh process has an uptime");
+        assert!(
+            uptime <= 2,
+            "no state file means this process started now: {body}"
+        );
+        assert_eq!(body["live_sessions"], 0);
+
+        let mut keys: Vec<&str> = body
+            .as_object()
+            .expect("a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "channel",
+                "live_sessions",
+                "pid",
+                "release",
+                "role",
+                "scope",
+                "status",
+                "txns_max",
+                "txns_working",
+                "uptime_secs",
+                "version"
+            ],
+            "the tray's policy reads its lifecycle facts plus count-only transaction capacity: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_status_route_reads_the_start_time_and_sessions_the_state_document_carries() {
+        let fixture = fixture("status-facts", None);
+        let mut state = fixture.store.load().expect("the fixture state loads");
+        let started = chrono::Utc::now() - chrono::Duration::seconds(204);
+        state.service.started_at = started.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        for (id, row_state) in [
+            ("session-1", SessionState::Attached),
+            ("ssh-1", SessionState::Detached),
+            ("serial-old", SessionState::Reaped),
+            ("pty-old", SessionState::Closed),
+        ] {
+            state.sessions.push(SessionRow {
+                id: id.to_owned(),
+                kind: SessionKind::Pty,
+                state: row_state,
+            });
+        }
+        fixture.store.save(&state).expect("the fixture state saves");
+
+        let (status, body) = send(fixture.app(), get("/api/status", None)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let uptime = body["uptime_secs"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the recorded start is parsed: {body}"));
+        assert!(
+            (203..=206).contains(&uptime),
+            "about 204 s since the recorded start: {body}"
+        );
+        assert_eq!(
+            body["live_sessions"], 2,
+            "a reaped or closed row is not a live session: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_status_route_refuses_when_the_state_document_is_unreadable() {
+        let fixture = fixture("status-degraded", Some(&token_hex()));
+        crate::serve::ensure_state(&fixture.store, true, 1_794_045_000_000)
+            .expect("a clean start writes the document");
+        fs::write(fixture.store.state_path(), "{ not a document")
+            .expect("the corrupt fixture is written");
+
+        let (status, body) = send(fixture.app(), get("/api/status", None)).await;
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["status"], "degraded");
+        assert!(
+            body.get("release").is_none() && body.get("version").is_none(),
+            "a refusal must not carry a version the tray would print: {body}"
+        );
+        let reason = body["reason"].as_str().expect("the failure is named");
+        assert!(
+            reason.starts_with("state: ") && reason.contains("state file is corrupt"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_pin_persist_failure_makes_health_degraded_with_a_closed_reason() {
+        let (code, degraded) = readiness(None, Some("pin_io"));
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+        let degraded = degraded.expect("a pin write failure degrades readiness");
+        assert_eq!(degraded.status, "degraded");
+        assert!(
+            degraded.reason.contains("pin: pin_io"),
+            "the reason names the closed pin code: {}",
+            degraded.reason
+        );
+        for forbidden in ["abababababababababababababababab", "workspace-pin", "/tmp/"] {
+            assert!(
+                !degraded.reason.contains(forbidden),
+                "the reason names no workspace, epoch or path: {}",
+                degraded.reason
+            );
+        }
+
+        let (code, degraded) = readiness(None, None);
+        assert_eq!(code, StatusCode::OK);
+        assert!(degraded.is_none(), "a healthy state and pin are 200 ok");
+
+        // A state failure still wins and names the state, exactly as before.
+        let (code, degraded) = readiness(Some("state file is corrupt"), Some("pin_io"));
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+        let degraded = degraded.expect("a state failure degrades readiness");
+        assert!(
+            degraded.reason.starts_with("state: "),
+            "the state failure keeps its own reason: {}",
+            degraded.reason
+        );
+    }
+
+    #[tokio::test]
+    async fn a_status_route_with_an_unreadable_start_time_still_answers_the_rest() {
+        let fixture = fixture("status-no-start", None);
+        let mut state = fixture.store.load().expect("the fixture state loads");
+        state.service.started_at = "not a time".to_owned();
+        fixture.store.save(&state).expect("the fixture state saves");
+
+        let (status, body) = send(fixture.app(), get("/api/status", None)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        assert!(
+            body["uptime_secs"].is_null(),
+            "an unreadable start time is omitted, not invented: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn authorize_requires_the_install_token() {
+        let fixture = fixture("authorize-no-token", Some(&token_hex()));
+        let body = authorize_body("terminal.create");
+
+        let (status, response) = send(fixture.app(), post("/api/authorize", None, body)).await;
+
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(response, json!({ "error": "unauthorized" }));
+    }
+
+    #[tokio::test]
+    async fn the_mcp_token_gate_runs_before_the_body_limit() {
+        let fixture = fixture("mcp-token-before-limit", Some(&token_hex()));
+        let request = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                header::CONTENT_LENGTH,
+                (crate::mcp::MAX_BODY_BYTES + 1).to_string(),
+            )
+            .body(Body::empty())
+            .expect("the request builds");
+
+        let response = fixture
+            .app()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "an unauthenticated oversized body is refused by the token gate, not collected first"
+        );
+    }
+
+    #[tokio::test]
+    async fn authorize_allows_a_known_tool_as_the_owner() {
+        let fixture = fixture("authorize-owner", Some(&token_hex()));
+
+        // The registry is the table the device serves, so iterating it is what keeps this test from
+        // sampling: a tool added to `CAPABILITIES` is covered the day it is added, and a tool the
+        // registry declares but authorize refuses fails here.
+        for tool in summrise_core::registry::CAPABILITIES
+            .iter()
+            .flat_map(|capability| capability.tools)
+            .map(|definition| definition.name)
+        {
+            let (status, response) = send(
+                fixture.app(),
+                post("/api/authorize", Some(&token_hex()), authorize_body(tool)),
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::OK, "{tool}");
+            assert_eq!(
+                response,
+                json!({ "decision": "allow" }),
+                "the install token is the owner, and rule 1 precedes the destructive question: {tool}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn authorize_denies_an_unknown_tool() {
+        let fixture = fixture("authorize-unknown", Some(&token_hex()));
+
+        for tool in [
+            "",
+            "terminal",
+            // The pre-release names are not aliases: the tools are terminal.create and friends now.
+            "terminal.pty",
+            "terminal.pty.create",
+            "terminalx.pty",
+            "browser.delete",
+            "files.delete",
+            "shell",
+        ] {
+            let (status, response) = send(
+                fixture.app(),
+                post("/api/authorize", Some(&token_hex()), authorize_body(tool)),
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::OK, "{tool:?}");
+            assert_eq!(response["decision"], "deny", "{tool:?}");
+            assert_eq!(
+                response["reason"]["kind"], "default_deny",
+                "{} is not in the device's table: {response}",
+                tool
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn authorize_rejects_a_spoofed_owner_or_destructive_or_clock_field() {
+        let fixture = fixture("authorize-spoofed", Some(&token_hex()));
+        let spoofed = [
+            json!({ "tool": "terminal.create", "subject": { "kind": "owner" } }),
+            json!({ "tool": "terminal.create", "transport": "relay" }),
+            json!({ "tool": "terminal.create", "destructive": false }),
+            json!({ "tool": "terminal.create", "approval": "granted" }),
+            json!({ "tool": "terminal.create", "now_ms": 1 }),
+        ];
+
+        for body in spoofed {
+            let (status, text) = send_raw(
+                fixture.app(),
+                post("/api/authorize", Some(&token_hex()), body.clone()),
+            )
+            .await;
+
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the body {body} carries a fact the device establishes, not the caller: {text}"
+            );
+            assert!(
+                text.contains("unknown field"),
+                "the deserializer is what rejects {body}: {text}"
+            );
+        }
     }
 
     /// A loopback server that serves a router with `ConnectInfo`, as production does: the panel's

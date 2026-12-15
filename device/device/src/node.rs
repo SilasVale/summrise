@@ -35,16 +35,23 @@ mod error;
 pub(crate) use self::error::NodeError;
 
 mod workspace_pin;
-pub(crate) use self::workspace_pin::{PinMismatch, WorkspacePin};
+pub(crate) use self::workspace_pin::{PersistedPin, PinMismatch, WorkspacePin};
+
+mod pin_file;
+// PinStore/PinFileError are named by the pin tests until boot wiring reads them.
+#[allow(unused_imports)]
+pub(crate) use self::pin_file::{PinFileError, PinStore};
 
 mod epoch;
-#[cfg(test)]
-pub(crate) use self::epoch::EPOCH_TEST_LOCK;
 #[allow(unused_imports)] // raise/confirm are named by the inline tests only
 pub(crate) use self::epoch::{
-    admit_credential_epoch, admit_epoch, confirm, confirm_pin, current_pin, raise, raise_pin,
-    seed_pin, EpochRefusal,
+    admit_credential_epoch, admit_credential_epoch_with, admit_epoch, boot_pin, confirm,
+    confirm_pin, confirm_pin_with, current_pin, load_or_seed, merge_pin, merge_pin_with,
+    persisted_floor, pin_persist_degraded, process_floor_from, process_min_epoch, raise, raise_pin,
+    raise_pin_with, seed_pin, EpochRefusal, PinUpdateError, SeededPin,
 };
+#[cfg(test)]
+pub(crate) use self::epoch::{process_floor_for_test, EPOCH_TEST_LOCK};
 
 #[cfg(test)]
 mod tests;
