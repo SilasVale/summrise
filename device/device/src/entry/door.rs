@@ -75,14 +75,19 @@ pub struct DoorState {
     /// (device-addressed route lookup + dial credential material); until then
     /// this seam stays unwired in the real door and exercised by fixtures.
     pub terminal_streams: Option<Arc<dyn super::upstream::TerminalStreamOpener>>,
+    /// S3b: the fleet the hub entry's `/events` follows (the hub's own journal plus one
+    /// `events.follow` per online node). `None` is a closed 503 before any SSE byte — there is
+    /// no console fallback.
+    pub events: Option<Arc<dyn super::events::EventFleet>>,
 }
 
 /// One feed's registry key: the matrix row plus its instance parameters.
+///
+/// `/events` is not a registry key: S3b gives every viewer its own feed and cursor, so only the
+/// shared terminal feed and the (retiring) ops-frames feed remain in the registry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[allow(dead_code)] // door 面临时豁免 (N5): 键变体仅测试构造, 摘除随真 handler 落码
 pub(crate) enum FeedKey {
-    /// `GET /events` (events.stream, Control).
-    Events,
     /// `GET /ops/frames` (ops.frames, Target).
     OpsFrames,
     /// `GET /terminal/:device/:session/stream` (terminal.stream, Target).
@@ -295,10 +300,12 @@ pub(crate) fn c36_route_id(name: &'static str) -> RouteId {
 // N5: 翻转前两 arm 同形占位; 每翻一行即消除一处 (allow 不需要: clippy 不报 if_same_then_else).
 fn stream_router(state: DoorState) -> Router {
     let mut router = Router::new();
-    // 索引 0 events.stream (Control): GET /events.
+    // 索引 0 events.stream (Control): GET /events. S3b: the per-viewer console-free feed
+    // (the stream is mounted on the hub entry's own router; the local entry mounts the same
+    // engine self-only at `http/events_local.rs`).
     let id = c36_route_id("events.stream");
     router = if C36_MOUNTED[0] {
-        // N6: the real handler; the placeholder arm below stays as the rollback face.
+        // N6 -> S3b: the real handler; the placeholder arm below stays as the rollback face.
         router.route("/events", get(super::events::events_stream_handler))
     } else {
         router.route(

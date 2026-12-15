@@ -53,7 +53,7 @@ pub async fn serve(
         restart,
         plugins,
         update_check,
-        bus,
+        bus.clone(),
         txn_boot.as_str(),
     );
     // The restart thread bypasses the async shutdown drain, so the pre-exit step closes every still
@@ -78,7 +78,7 @@ pub async fn serve(
                 control_state,
                 ..
             } = hub;
-            entry::serve_entry(&config, auth, Some(control_state))
+            entry::serve_entry(&config, auth, Some(control_state), bus)
                 .await
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
         }

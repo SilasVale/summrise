@@ -145,6 +145,7 @@ pub(crate) async fn serve_entry(
     config: &Config,
     facts: HubAuthFacts,
     control: Option<summrise_control::serve::ControlState>,
+    bus: Option<Arc<summrise_bus::Bus>>,
 ) -> Result<Option<door::EntryDoor>, EntryError> {
     if config.role.role != Role::Hub {
         return Ok(None);
@@ -184,6 +185,13 @@ pub(crate) async fn serve_entry(
         Arc::new(entry.allowed_hosts.clone()),
         Arc::new(now),
     ));
+    // S3b: the hub entry's fleet follows the hub's own journal in-process plus one
+    // `events.follow` per fleet device the presence source lists online. Without a local
+    // journal there is no source at all: `/events` answers closed 503, never a console fallback.
+    let self_device = identity.public_hex();
+    let events = bus
+        .clone()
+        .map(|bus| events::hub::hub_fleet(config, control.clone(), &auth, bus, self_device));
     let state = door::DoorState {
         page: Arc::new(summrise_console_page::StaticPage::new(&release.version)),
         identity: Arc::new(identity),
@@ -208,6 +216,7 @@ pub(crate) async fn serve_entry(
         // No mesh terminal opener is wired in production yet (S2 pending): the
         // terminal handler's console fallback is the live path (C5a-S3 seam).
         terminal_streams: None,
+        events,
     };
     let router = door::public_router(state);
     door::serve(entry.bind, router).await.map(Some)

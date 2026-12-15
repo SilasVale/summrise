@@ -1,22 +1,25 @@
-//! How a refusal is rendered: the auth gate, capacity and upstream failures, each as the
+//! How a refusal is rendered: the auth gate and the per-viewer capacity bound, each as the
 //! entry error the page already reads.
 //!
 //! Split from `entry/events.rs` (first cut). `super::*` brings the parent imports.
 
-use super::*;
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::Response;
+
+use crate::entry::auth::AuthError;
+use crate::entry::door::entry_error;
+use crate::entry::routes::RouteId;
 
 /// The closed answer for an auth refusal, in the door's error shape with its route.
 ///
-/// The same mapping the one-shot relay in [`super::proxy`] applies; that helper is private to a
-/// file this slice must not edit, so the small match is restated here rather than moved.
+/// The same mapping the one-shot relay applies; the small match is restated here rather than
+/// reaching into another module's private helper.
 pub(crate) fn auth_refusal(error: &AuthError, route: RouteId) -> Response {
     let status = match error {
         AuthError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         AuthError::CrossOrigin => StatusCode::FORBIDDEN,
         AuthError::BadRequest => StatusCode::BAD_REQUEST,
         AuthError::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        AuthError::Upstream(UpstreamError::Unavailable) => StatusCode::SERVICE_UNAVAILABLE,
-        AuthError::Upstream(UpstreamError::Timeout) => StatusCode::GATEWAY_TIMEOUT,
         _ => StatusCode::UNAUTHORIZED,
     };
     entry_error(status, error.code(), Some(route))
@@ -36,30 +39,4 @@ pub(crate) fn capacity_refusal(route: RouteId) -> Response {
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
     response
-}
-
-/// The closed answer for a failed upstream open, before any SSE byte is written.
-pub(crate) fn upstream_refusal(error: &UpstreamError, route: RouteId) -> Response {
-    match error {
-        UpstreamError::Unavailable => entry_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "entry_upstream_unavailable",
-            Some(route),
-        ),
-        UpstreamError::Timeout => entry_error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "entry_upstream_timeout",
-            Some(route),
-        ),
-        UpstreamError::Refused(_) => entry_error(
-            StatusCode::BAD_GATEWAY,
-            "entry_upstream_refused",
-            Some(route),
-        ),
-        UpstreamError::Malformed => entry_error(
-            StatusCode::BAD_GATEWAY,
-            "entry_upstream_malformed",
-            Some(route),
-        ),
-    }
 }

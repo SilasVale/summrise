@@ -70,18 +70,41 @@ pub(crate) struct Ingress<'a> {
 /// exception to "bound, never refuse": it is the join key, so a row that could not carry it
 /// exactly would be worse than no row.
 pub(crate) async fn record(audit: &Audit, ingress: Ingress<'_>) -> bool {
-    if !is_request_id(ingress.request_id) {
+    record_route(
+        audit,
+        ingress.request_id,
+        ingress.target,
+        ingress.route.as_str(),
+        ingress.status,
+        ingress.bytes,
+        ingress.latency_ms,
+    )
+    .await
+}
+
+/// Write the same one ingress row for a relay whose route is not a matrix row (S3b's remote
+/// `events.follow` dial uses the internal route name; no matrix row carries it).
+pub(crate) async fn record_route(
+    audit: &Audit,
+    request_id: &str,
+    target: &str,
+    route: &str,
+    status: u16,
+    bytes: u64,
+    latency_ms: u64,
+) -> bool {
+    if !is_request_id(request_id) {
         return false;
     }
     let row = EntryRouteRow {
         ts_ms: crate::http::now_ms(),
         kind: KIND,
-        trace: ingress.request_id,
-        target: bound(ingress.target, TARGET_MAX),
-        route: ingress.route.as_str(),
-        status: ingress.status,
-        bytes: ingress.bytes,
-        latency_ms: ingress.latency_ms,
+        trace: request_id,
+        target: bound(target, TARGET_MAX),
+        route,
+        status,
+        bytes,
+        latency_ms,
     };
     audit.record_entry_route(&row).await
 }

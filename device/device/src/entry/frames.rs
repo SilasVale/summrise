@@ -695,7 +695,10 @@ mod tests {
         // by the shared cap, not the per-feed one.
         let mut elsewhere = Vec::new();
         for route in [
-            FeedKey::Events,
+            FeedKey::Terminal {
+                device: "x".to_owned(),
+                session: "x".to_owned(),
+            },
             FeedKey::Terminal {
                 device: "d".to_owned(),
                 session: "s".to_owned(),

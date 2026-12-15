@@ -971,23 +971,37 @@ async fn handle_channel(
                 )
                 .await
                 {
-                    stream::StreamOpen::Opened {
-                        session,
-                        cursor,
-                        audit_id,
-                    } => {
+                    stream::StreamOpen::Opened(opened) => {
                         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        let handle = tokio::spawn(stream::run_terminal_stream(
-                            server.clone(),
-                            peer.clone(),
-                            device_id.to_owned(),
-                            frame.id,
-                            session,
-                            cursor,
-                            audit_id,
-                            Arc::clone(&send),
-                            Arc::clone(&cancelled),
-                        ));
+                        let handle = match opened {
+                            stream::OpenedStream::Terminal {
+                                session,
+                                cursor,
+                                audit_id,
+                            } => tokio::spawn(stream::run_terminal_stream(
+                                server.clone(),
+                                peer.clone(),
+                                device_id.to_owned(),
+                                frame.id,
+                                session,
+                                cursor,
+                                audit_id,
+                                Arc::clone(&send),
+                                Arc::clone(&cancelled),
+                            )),
+                            stream::OpenedStream::Events { cursor, audit_id } => {
+                                tokio::spawn(stream::run_event_follow(
+                                    server.clone(),
+                                    peer.clone(),
+                                    device_id.to_owned(),
+                                    frame.id,
+                                    cursor,
+                                    audit_id,
+                                    Arc::clone(&send),
+                                    Arc::clone(&cancelled),
+                                ))
+                            }
+                        };
                         producers.insert(frame.id, (handle, cancelled));
                     }
                     stream::StreamOpen::Refuse(payload) => {

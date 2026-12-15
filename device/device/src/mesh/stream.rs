@@ -1,4 +1,4 @@
-//! The mesh target's stream production (C5a-S3, terminal lane).
+//! The mesh target's stream production (C5a-S3 terminal stream + S3b journal follow).
 //!
 //! One `Kind::Req` frame carrying an `entry` (`stream.request`) open is admitted
 //! once — the same route/principal/peer doors as the unary pass, in
@@ -8,17 +8,23 @@
 //! unary answer's exact shape, and exactly one audit begin/end pair spanning the
 //! whole stream (begin at open, end at the terminal frame or on disconnect).
 //!
-//! Only the terminal route is produced here. `/events` is deferred to S3b (the
-//! human-activity feed at the hub entry, with its fan-in/cursor/id semantics still
-//! to be designed) and keeps its current handler meanwhile; `/ops/frames` is
-//! retired with the Ops surface (final-architecture 2026-12-15 §1.3). A stream
-//! open naming another route is refused closed, never silently answered unary.
+//! Two internal routes are produced here:
 //!
-//! The SSE byte shape is the console terminal stream's golden shape, replicated
-//! by the producer (design Q7, Lead recommendation): `output` events carry
-//! `{data, cursor}`, `end` carries `{cursor, exit_code, signal}`, and a mid-stream
-//! read fault carries `{sentence, status}` and ends the stream — as the console
-//! pump in `device/console/src/http/terminal_stream.rs` emits them today.
+//! - `terminal.stream` (`terminal.read`): the console terminal stream's SSE byte
+//!   shape, replicated by the producer (design Q7, Lead recommendation): `output`
+//!   events carry `{data, cursor}`, `end` carries `{cursor, exit_code, signal}`, and
+//!   a mid-stream read fault carries `{sentence, status}` and ends the stream — as
+//!   the console pump in `device/console/src/http/terminal_stream.rs` emits them
+//!   today.
+//! - `events.follow` (`journal.read`, S3b): one journal follow on the node's own
+//!   `summrise-bus`, streamed as the JSON objects of [`crate::entry::events::wire`]
+//!   (`hello` first, then an optional `reset`, verbatim journal `row`s and a
+//!   `heartbeat` every [`crate::entry::events::wire::NODE_HEARTBEAT`]). The hub's
+//!   entry dials it and merges it into `/events`.
+//!
+//! A stream open naming another route is refused closed, never silently answered
+//! unary. `/ops/frames` is retired with the Ops surface (final-architecture
+//! 2026-12-15 §1.3).
 
 use super::*;
 
@@ -31,13 +37,18 @@ use summrise_protocol::{
 };
 
 use crate::capabilities::terminal::{PtyError, SessionId};
+use crate::entry::events::wire;
 use crate::mcp::Arrival;
 
 /// The tool a terminal stream performs and is audited under: the read its chunks
 /// come from, named as the console's follow names it.
 pub(super) const STREAM_TOOL: &str = "terminal.read";
 
-/// The one stream route this lane produces.
+/// The tool the journal follow performs and is audited under: the journal capability's
+/// page read (no new grant vocabulary).
+pub(crate) const EVENT_TOOL: &str = wire::EVENT_FOLLOW_TOOL;
+
+/// The terminal stream route this target produces.
 const TERMINAL_STREAM_ROUTE: &str = "terminal.stream";
 
 /// Bytes of terminal output one parked read may carry into one chunk. The mesh
@@ -66,18 +77,38 @@ pub(super) fn is_stream_open(payload: &Value) -> bool {
 /// What answering one stream open decided.
 pub(super) enum StreamOpen {
     /// Admit and produce: the producer task owns everything from here.
-    Opened {
-        session: SessionId,
-        cursor: u64,
-        audit_id: u64,
-    },
+    Opened(OpenedStream),
     /// Refuse before any chunk: send this `Kind::Res` payload.
     Refuse(Value),
 }
 
+/// The admitted stream a producer will run.
+pub(super) enum OpenedStream {
+    /// A terminal session follow under `terminal.read`.
+    Terminal {
+        /// The session whose ring the producer reads.
+        session: SessionId,
+        /// The byte cursor the follow resumes from.
+        cursor: u64,
+        /// The open audit line's id; the producer closes it.
+        audit_id: u64,
+    },
+    /// A journal follow under `journal.read`.
+    Events {
+        /// The `from_seq` cursor the follow starts at (0 = bounded tail).
+        cursor: u64,
+        /// The open audit line's id; the producer closes it.
+        audit_id: u64,
+    },
+}
+
 /// Answer one stream-open frame up to (but not including) production: validate
-/// the closed `entry.request.v1` shape, run the one admission, check the named
-/// session and cursor can be read, and open the stream's one audit pair.
+/// the closed `entry.request.v1` shape, run the one admission, check the route's
+/// own preconditions can be read, and open the stream's one audit pair.
+///
+/// Route dispatch: `terminal.stream` is the terminal producer under
+/// `terminal.read`; `events.follow` is the journal follow under `journal.read`.
+/// Any other route is refused closed, never answered unary.
 ///
 #[allow(clippy::too_many_arguments)] // one argument per admission fact, as answer()
 pub(super) async fn answer_stream_open(
@@ -90,72 +121,134 @@ pub(super) async fn answer_stream_open(
     id_in_use: bool,
 ) -> StreamOpen {
     let request_id = frame.payload.get("id").cloned().unwrap_or(Value::Null);
-    let refuse = |server: &DeviceServer, kind: &'static str, message: &'static str| {
-        let server = server.clone();
-        let peer = peer.to_owned();
-        let request_id = request_id.clone();
-        async move {
-            server
-                .audit_refused(STREAM_TOOL, kind, Arrival::Mesh, Some(&peer))
-                .await;
-            StreamOpen::Refuse(json!({
-                "id": request_id,
-                "error": remote::jsonrpc_error(
-                    request_id,
-                    remote::GRANT_REFUSAL_CODE,
-                    message,
-                ),
-            }))
-        }
-    };
+    let refuse =
+        |server: &DeviceServer, tool: &'static str, kind: &'static str, message: &'static str| {
+            let server = server.clone();
+            let peer = peer.to_owned();
+            let request_id = request_id.clone();
+            async move {
+                server
+                    .audit_refused(tool, kind, Arrival::Mesh, Some(&peer))
+                    .await;
+                StreamOpen::Refuse(json!({
+                    "id": request_id,
+                    "error": remote::jsonrpc_error(
+                        request_id,
+                        remote::GRANT_REFUSAL_CODE,
+                        message,
+                    ),
+                }))
+            }
+        };
 
     let Some(entry_value) = frame.payload.get("entry") else {
-        return refuse(server, "malformed", "the stream request is malformed").await;
+        return refuse(
+            server,
+            STREAM_TOOL,
+            "malformed",
+            "the stream request is malformed",
+        )
+        .await;
     };
     let call: EntryCall = match serde_json::from_value::<EntryCall>(entry_value.clone()) {
         Ok(call) if call.op == ENTRY_OP_STREAM_REQUEST => call,
-        _ => return refuse(server, "malformed", "the stream request is malformed").await,
+        _ => {
+            return refuse(
+                server,
+                STREAM_TOOL,
+                "malformed",
+                "the stream request is malformed",
+            )
+            .await
+        }
     };
     if call.validate().is_err() {
-        return refuse(server, "malformed", "the stream request is malformed").await;
+        return refuse(
+            server,
+            STREAM_TOOL,
+            "malformed",
+            "the stream request is malformed",
+        )
+        .await;
     }
     let body = &call.body;
     let text = |name: &str| body.get(name).and_then(Value::as_str);
-    if text("route") != Some(TERMINAL_STREAM_ROUTE) {
-        return refuse(
-            server,
-            "unsupported_route",
-            "this stream route is not served over the mesh yet",
-        )
-        .await;
-    }
+    let route_name = text("route").unwrap_or_default();
+    // The route decides the tool its refusals and its audit pair are named under: a malformed
+    // open (before any route is read) stays on the stream's historical tool; a follow is
+    // `journal.read`, the read it performs.
+    let tool: &'static str = if route_name == wire::EVENT_FOLLOW_ROUTE {
+        EVENT_TOOL
+    } else {
+        STREAM_TOOL
+    };
     let path = text("path").unwrap_or_default().to_owned();
     let method = text("method").unwrap_or("GET").to_owned();
-    // `/terminal/:device/:session/stream`: the device segment must name this
-    // device (the route door already binds the route's target here; the path is
-    // the caller's own claim and gets the same expected-device check S1 makes).
-    let segments: Vec<&str> = path.split('/').collect();
-    let (path_device, path_session) = match segments.as_slice() {
-        ["", "terminal", device, session, "stream"] => (*device, *session),
+    let cursor = body.get("cursor").and_then(Value::as_u64).unwrap_or(0);
+
+    enum RouteKind {
+        Terminal(SessionId),
+        Events,
+    }
+    let kind = match route_name {
+        TERMINAL_STREAM_ROUTE => {
+            // `/terminal/:device/:session/stream`: the device segment must name this
+            // device (the route door already binds the route's target here; the path is
+            // the caller's own claim and gets the same expected-device check S1 makes).
+            let segments: Vec<&str> = path.split('/').collect();
+            let (path_device, path_session) = match segments.as_slice() {
+                ["", "terminal", device, session, "stream"] => (*device, *session),
+                _ => {
+                    return refuse(
+                        server,
+                        STREAM_TOOL,
+                        "malformed",
+                        "the stream path is malformed",
+                    )
+                    .await;
+                }
+            };
+            if path_device != device_id {
+                return refuse(
+                    server,
+                    STREAM_TOOL,
+                    "grant_device_mismatch",
+                    "the stream names a different device",
+                )
+                .await;
+            }
+            let Some(session) = SessionId::parse(path_session) else {
+                return refuse(
+                    server,
+                    STREAM_TOOL,
+                    "malformed",
+                    "the stream session id is malformed",
+                )
+                .await;
+            };
+            RouteKind::Terminal(session)
+        }
+        wire::EVENT_FOLLOW_ROUTE => {
+            // `/events`: the page route the follow serves; the binding carries the cursor.
+            if method != "GET" || path != wire::EVENT_FOLLOW_PATH {
+                return refuse(server, tool, "malformed", "the follow request is malformed").await;
+            }
+            RouteKind::Events
+        }
         _ => {
-            return refuse(server, "malformed", "the stream path is malformed").await;
+            return refuse(
+                server,
+                STREAM_TOOL,
+                "unsupported_route",
+                "this stream route is not served over the mesh yet",
+            )
+            .await;
         }
     };
-    if path_device != device_id {
-        return refuse(
-            server,
-            "grant_device_mismatch",
-            "the stream names a different device",
-        )
-        .await;
-    }
-    let Some(session) = SessionId::parse(path_session) else {
-        return refuse(server, "malformed", "the stream session id is malformed").await;
-    };
-    let cursor = body.get("cursor").and_then(Value::as_u64).unwrap_or(0);
     if id_in_use {
         return refuse(
             server,
+            tool,
             "stream_id_in_use",
             "this frame id already carries a stream",
         )
@@ -166,7 +259,7 @@ pub(super) async fn answer_stream_open(
         Ok(frame) => frame,
         Err(error) => {
             eprintln!("summrise-device: a mesh peer sent a malformed stream frame: {error}");
-            return refuse(server, "malformed", "the stream request is malformed").await;
+            return refuse(server, tool, "malformed", "the stream request is malformed").await;
         }
     };
     let route = route_enabled
@@ -205,12 +298,12 @@ pub(super) async fn answer_stream_open(
             revocations: server.revocations(),
         }),
         &binding,
-        STREAM_TOOL,
+        tool,
     ) {
         Ok(admitted) => admitted,
         Err(refusal) => {
             server
-                .audit_refused(STREAM_TOOL, refusal.detail(), Arrival::Mesh, Some(peer))
+                .audit_refused(tool, refusal.detail(), Arrival::Mesh, Some(peer))
                 .await;
             return StreamOpen::Refuse(json!({
                 "id": request_id,
@@ -223,41 +316,89 @@ pub(super) async fn answer_stream_open(
         }
     };
 
-    // The named session and cursor must be readable before the pair opens: an
-    // unknown session or a dropped/ahead cursor is a pre-open refusal (a `Res`
-    // error and one refused audit pair), never a stream that faults at seq 0.
-    if let Err(error) = server
-        .terminal_registry()
-        .read_with_limit(&session, cursor, Some(0))
-    {
-        let kind = match &error {
-            PtyError::UnknownSession { .. } => "unknown_session",
-            PtyError::CursorTooOld { .. } => "cursor_too_old",
-            PtyError::CursorAhead { .. } => "cursor_ahead",
-            _ => "stream_refused",
-        };
-        return refuse(server, kind, "the terminal stream cannot be opened").await;
-    }
-
-    let args = json!({ "session": session.as_str(), "cursor": cursor }).to_string();
-    let Some(audit_id) = server
-        .audit_stream_open(STREAM_TOOL, Arrival::Mesh, Some(peer), Some(&args))
-        .await
-    else {
-        // The unary audit gate's rule: no begin line, no work.
-        return StreamOpen::Refuse(json!({
-            "id": request_id,
-            "error": remote::jsonrpc_error(
-                request_id,
-                remote::GRANT_REFUSAL_CODE,
-                "the audit log is unwritable",
-            ),
-        }));
-    };
-    StreamOpen::Opened {
-        session,
-        cursor,
-        audit_id,
+    match kind {
+        RouteKind::Terminal(session) => {
+            // The named session and cursor must be readable before the pair opens: an
+            // unknown session or a dropped/ahead cursor is a pre-open refusal (a `Res`
+            // error and one refused audit pair), never a stream that faults at seq 0.
+            if let Err(error) =
+                server
+                    .terminal_registry()
+                    .read_with_limit(&session, cursor, Some(0))
+            {
+                let kind = match &error {
+                    PtyError::UnknownSession { .. } => "unknown_session",
+                    PtyError::CursorTooOld { .. } => "cursor_too_old",
+                    PtyError::CursorAhead { .. } => "cursor_ahead",
+                    _ => "stream_refused",
+                };
+                return refuse(
+                    server,
+                    STREAM_TOOL,
+                    kind,
+                    "the terminal stream cannot be opened",
+                )
+                .await;
+            }
+            let args = json!({ "session": session.as_str(), "cursor": cursor }).to_string();
+            let Some(audit_id) = server
+                .audit_stream_open(STREAM_TOOL, Arrival::Mesh, Some(peer), Some(&args))
+                .await
+            else {
+                // The unary audit gate's rule: no begin line, no work.
+                return StreamOpen::Refuse(json!({
+                    "id": request_id,
+                    "error": remote::jsonrpc_error(
+                        request_id,
+                        remote::GRANT_REFUSAL_CODE,
+                        "the audit log is unwritable",
+                    ),
+                }));
+            };
+            StreamOpen::Opened(OpenedStream::Terminal {
+                session,
+                cursor,
+                audit_id,
+            })
+        }
+        RouteKind::Events => {
+            // The journal must exist and the cursor must be answerable before the pair opens:
+            // a device with no journal, or a cursor past its end, is a pre-open refusal (a
+            // `Res` error and one refused audit pair), never a stream that faults at seq 0.
+            let Some(bus) = server.bus() else {
+                return refuse(
+                    server,
+                    EVENT_TOOL,
+                    "journal_fault",
+                    "this device has no event journal",
+                )
+                .await;
+            };
+            if wire::plan_follow(&bus, cursor).is_err() {
+                return refuse(
+                    server,
+                    EVENT_TOOL,
+                    "cursor_ahead",
+                    "the journal cursor is ahead of this device",
+                )
+                .await;
+            }
+            let args = json!({ "cursor": cursor }).to_string();
+            let Some(audit_id) = server
+                .audit_stream_open(EVENT_TOOL, Arrival::Mesh, Some(peer), Some(&args))
+                .await
+            else {
+                return StreamOpen::Refuse(json!({
+                    "id": request_id,
+                    "error": remote::jsonrpc_error(
+                        request_id,
+                        remote::GRANT_REFUSAL_CODE,
+                        "the audit log is unwritable",
+                    ),
+                }));
+            };
+            StreamOpen::Opened(OpenedStream::Events { cursor, audit_id })
+        }
     }
 }
 
@@ -426,6 +567,229 @@ pub(super) async fn run_terminal_stream(
             break;
         }
         // Empty and alive: the parked read timed out quietly; park again.
+    }
+    server
+        .audit_stream_close(audit_id, outcome.0, outcome.1, Arrival::Mesh, Some(&peer))
+        .await;
+}
+
+/// Produce one admitted journal follow until the entry goes away, the peer is revoked, a row
+/// is too large to send, or the journal's broadcast ends.
+///
+/// Owns the stream's audit end: exactly one `end` line is written here, on every exit path.
+/// Every chunk is one JSON object of [`crate::entry::events::wire`]; `hello` is always first.
+#[allow(clippy::too_many_arguments)] // one argument per fact the producer owns
+pub(super) async fn run_event_follow(
+    server: DeviceServer,
+    peer: String,
+    device_id: String,
+    frame_id: u64,
+    cursor: u64,
+    audit_id: u64,
+    send: Arc<tokio::sync::Mutex<summrise_mesh::ChannelSendHalf>>,
+    cancelled: Arc<AtomicBool>,
+) {
+    let mut seq: u64 = 0;
+    let mut outcome: (bool, Option<&'static str>) = (true, None);
+    let close = |outcome: (bool, Option<&'static str>)| outcome;
+
+    let Some(bus) = server.bus() else {
+        let _ = send_stream_frame(
+            &send,
+            frame_id,
+            terminal_frame(seq, StreamKind::Error, Some("journal_fault")),
+        )
+        .await;
+        let outcome = close((false, Some("journal_fault")));
+        server
+            .audit_stream_close(audit_id, outcome.0, outcome.1, Arrival::Mesh, Some(&peer))
+            .await;
+        return;
+    };
+    let plan = match wire::plan_follow(&bus, cursor) {
+        Ok(plan) => plan,
+        Err(_) => {
+            let _ = send_stream_frame(
+                &send,
+                frame_id,
+                terminal_frame(seq, StreamKind::Error, Some("journal_fault")),
+            )
+            .await;
+            server
+                .audit_stream_close(
+                    audit_id,
+                    false,
+                    Some("journal_fault"),
+                    Arrival::Mesh,
+                    Some(&peer),
+                )
+                .await;
+            return;
+        }
+    };
+
+    // `hello` is always the first chunk: the hub's open handshake, carrying the journal bounds
+    // and the sequence the follow starts at.
+    let hello = serde_json::to_vec(&wire::hello_message(&device_id, &plan)).unwrap_or_default();
+    if !send_stream_frame(&send, frame_id, chunk_frame(seq, &hello)).await {
+        server
+            .audit_stream_close(
+                audit_id,
+                false,
+                Some("stream_closed"),
+                Arrival::Mesh,
+                Some(&peer),
+            )
+            .await;
+        return;
+    }
+    seq += 1;
+
+    // The lost range (when the cursor fell behind) is announced before any retained row, so a
+    // reconnecting page counts the hole before the rows that survived arrive.
+    if let Some(reset) = plan.reset {
+        let bytes = serde_json::to_vec(&wire::reset_message(&reset)).unwrap_or_default();
+        if !send_stream_frame(&send, frame_id, chunk_frame(seq, &bytes)).await {
+            server
+                .audit_stream_close(
+                    audit_id,
+                    false,
+                    Some("stream_closed"),
+                    Arrival::Mesh,
+                    Some(&peer),
+                )
+                .await;
+            return;
+        }
+        seq += 1;
+    }
+
+    // Subscribe AFTER the hello/reset chunks so the replay slice starts exactly at `start_seq`
+    // and nothing published in between is missed (the subscription's replay reads the record
+    // now, and its broadcast half carries anything later).
+    let mut subscription = match bus.subscribe(plan.start_seq) {
+        Ok(subscription) => subscription,
+        Err(_) => {
+            let _ = send_stream_frame(
+                &send,
+                frame_id,
+                terminal_frame(seq, StreamKind::Error, Some("journal_fault")),
+            )
+            .await;
+            server
+                .audit_stream_close(
+                    audit_id,
+                    false,
+                    Some("journal_fault"),
+                    Arrival::Mesh,
+                    Some(&peer),
+                )
+                .await;
+            return;
+        }
+    };
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + wire::NODE_HEARTBEAT,
+        wire::NODE_HEARTBEAT,
+    );
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The channel reader flips `cancelled` when the entry goes away; this tick is what lets a
+    // quiet follow notice that within the reader's bounded join (the same 1 s park the terminal
+    // producer uses) and write its one audit end.
+    let mut cancel_tick = tokio::time::interval(STREAM_PARK);
+    cancel_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    cancel_tick.tick().await;
+
+    'produce: loop {
+        if cancelled.load(Ordering::SeqCst) {
+            outcome = (false, Some("stream_closed"));
+            break;
+        }
+        // Revocation is re-checked before publish and before every heartbeat (S3 Q6): a peer
+        // revoked while this follow runs never receives the next row or heartbeat.
+        if server.revocations().is_revoked(&peer) || server.revocations().is_revoked(&device_id) {
+            let _ = send_stream_frame(
+                &send,
+                frame_id,
+                terminal_frame(seq, StreamKind::Error, Some("revoked_peer")),
+            )
+            .await;
+            outcome = (false, Some("revoked_peer"));
+            break;
+        }
+        tokio::select! {
+            _ = cancel_tick.tick() => {
+                if cancelled.load(Ordering::SeqCst) {
+                    outcome = (false, Some("stream_closed"));
+                    break 'produce;
+                }
+            }
+            _ = heartbeat.tick() => {
+                let bytes = serde_json::to_vec(&wire::heartbeat_message()).unwrap_or_default();
+                if !send_stream_frame(&send, frame_id, chunk_frame(seq, &bytes)).await {
+                    outcome = (false, Some("stream_closed"));
+                    break 'produce;
+                }
+                seq += 1;
+            }
+            next = subscription.next() => match next {
+                Some(envelope) => {
+                    if server.revocations().is_revoked(&peer)
+                        || server.revocations().is_revoked(&device_id)
+                    {
+                        let _ = send_stream_frame(
+                            &send,
+                            frame_id,
+                            terminal_frame(seq, StreamKind::Error, Some("revoked_peer")),
+                        )
+                        .await;
+                        outcome = (false, Some("revoked_peer"));
+                        break 'produce;
+                    }
+                    let bytes = match serde_json::to_vec(&wire::row_message(&envelope)) {
+                        Ok(bytes) => bytes,
+                        Err(_) => {
+                            let _ = send_stream_frame(
+                                &send,
+                                frame_id,
+                                terminal_frame(seq, StreamKind::Error, Some("journal_fault")),
+                            )
+                            .await;
+                            outcome = (false, Some("journal_fault"));
+                            break 'produce;
+                        }
+                    };
+                    // An oversized row is a typed failure, never a truncated row: the mesh frame
+                    // cap (1 MiB) must hold the base64 chunk plus the JSON frame around it.
+                    if bytes.len() > wire::EVENT_ROW_MAX_BYTES {
+                        let _ = send_stream_frame(
+                            &send,
+                            frame_id,
+                            terminal_frame(seq, StreamKind::Error, Some("event_row_too_large")),
+                        )
+                        .await;
+                        outcome = (false, Some("event_row_too_large"));
+                        break 'produce;
+                    }
+                    if !send_stream_frame(&send, frame_id, chunk_frame(seq, &bytes)).await {
+                        outcome = (false, Some("stream_closed"));
+                        break 'produce;
+                    }
+                    seq += 1;
+                }
+                // The journal's broadcast ended: the one clean end, never expected in a running
+                // process.
+                None => {
+                    let _ = send_stream_frame(
+                        &send,
+                        frame_id,
+                        terminal_frame(seq, StreamKind::End, None),
+                    )
+                    .await;
+                    break 'produce;
+                }
+            }
+        }
     }
     server
         .audit_stream_close(audit_id, outcome.0, outcome.1, Arrival::Mesh, Some(&peer))
