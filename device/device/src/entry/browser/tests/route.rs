@@ -206,6 +206,7 @@ async fn a_console_answer_with_a_signed_grant_is_consumed_as_a_route() {
             credential: &credential,
             service: &service,
             workspace: &workspace(),
+            device: None,
         })
         .await
         .expect("a signed route");
@@ -220,6 +221,61 @@ async fn a_console_answer_with_a_signed_grant_is_consumed_as_a_route() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0.as_deref(), Some("Bearer srm_test"));
     assert_eq!(seen[0].1, json!({ "service": "state.get" }));
+    let body = seen[0].1.to_string();
+    assert!(
+        !body.contains(&workspace()),
+        "the browser's workspace never leaves the entry: {body}"
+    );
+    assert!(
+        !body.contains("proof"),
+        "the browser's credential never leaves the entry: {body}"
+    );
+}
+
+/// **S2a: A NAMED DEVICE RIDES BESIDE THE SERVICE, AND NOTHING ELSE LEAVES.** When the caller
+/// already named the device (`/mcp/:id`, the S3 terminal path), the ask carries that one device
+/// id beside the service - the bearer and the no-credential/no-workspace rule are unchanged, so
+/// the console can answer for exactly that device instead of picking among holders.
+#[tokio::test]
+async fn a_console_answer_for_a_named_device_carries_the_device_in_the_ask() {
+    let grant = route_to(&target_peer());
+    let (origin, seen) = console_door((
+        200,
+        json!({
+            "resolution": "resolved",
+            "device": target_peer(),
+            "route": serde_json::to_value(&grant).expect("a wire shape"),
+        }),
+    ))
+    .await;
+    let routes = ConsoleRoute {
+        origin,
+        token: "srm_test".to_owned(),
+        client: reqwest::Client::new(),
+        subkey: trust(),
+    };
+    let service = ServiceName::parse("state.get").expect("a service name");
+    let credential = credential_for(&target_peer(), &call_request(1));
+
+    let route = routes
+        .route(RouteRequest {
+            credential: &credential,
+            service: &service,
+            workspace: &workspace(),
+            device: Some(&target_peer()),
+        })
+        .await
+        .expect("a signed route");
+    assert_eq!(route.grant.route_grant.target, target_peer());
+
+    let seen = seen.lock().expect("the request record");
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0.as_deref(), Some("Bearer srm_test"));
+    assert_eq!(
+        seen[0].1,
+        json!({ "service": "state.get", "device": target_peer() }),
+        "the named device rides beside the service, and no other member joins"
+    );
     let body = seen[0].1.to_string();
     assert!(
         !body.contains(&workspace()),

@@ -145,4 +145,44 @@ impl ChannelRegistry {
             online.contains(device_id) && admits(device_id)
         })
     }
+
+    /// The peer door's named-device lookup: this one device's own row, kept only when it is
+    /// online in `workspace` and `admits` says this caller may reach it.
+    ///
+    /// The per-device read decides first whether this device holds `name` at all; only then is
+    /// presence read, with the same read-time pruning `route_service` applies: a device whose
+    /// channel is not online has its row in this workspace dropped on this read and answers
+    /// `Unknown` - never another holder, and no other workspace's row is touched. `admits`
+    /// narrows it exactly as `resolve_peer` narrows its holders: a named device that does not
+    /// hold the name, or may not be reached, is `Unknown`, indistinguishable from a name nobody
+    /// serves. One named device can never be `Ambiguous`, and a name nobody registered never
+    /// touches presence.
+    pub(crate) fn resolve_peer_device<F>(
+        &self,
+        workspace: &WorkspaceId,
+        device_id: &str,
+        name: &ServiceName,
+        admits: F,
+    ) -> crate::directory::D2dResolution
+    where
+        F: Fn(&str) -> bool,
+    {
+        let holds = lock(&self.directory)
+            .resolve(workspace, device_id, name)
+            .is_some();
+        if !holds {
+            return crate::directory::D2dResolution::Unknown;
+        }
+        if !self.online_for(workspace, device_id) {
+            // A half-open or closed socket is not serving its names: forget this workspace's
+            // row, never route to it.
+            lock(&self.directory).remove(workspace, device_id);
+            return crate::directory::D2dResolution::Unknown;
+        }
+        if admits(device_id) {
+            crate::directory::D2dResolution::Resolved(device_id.to_owned())
+        } else {
+            crate::directory::D2dResolution::Unknown
+        }
+    }
 }
