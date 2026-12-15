@@ -16,14 +16,16 @@ The hub is the device runtime:
   the same endpoint as `<namespace>.<tool>`, under the same token and in the same record.
 - **`summrise-launch`** starts, restarts, updates and repairs the app. It is the only process that
   writes `<install>/summrise-device.exe`, so an update cannot race the process it replaces.
-- **`summrise-console`** is the window and the door: it enrolls devices, serves the operator page,
-  proxies MCP to each device, mints tokens, and reads each device's live tool list for the page. It
-  does not execute tools and does not own plugin state.
-- **`summrise-shell`** is the P1 fallback window process in the user's session (`--panel`). The
-  visible P1 host is the Electron app **`device/desktop-electron`** (`SummriseDesktop.exe`): its
-  tray and main window over the hub entry/local page, plus the helper the device calls to launch
-  Chrome or capture that session's screen (`summrise-helper.exe`, owned by the Electron host). P2
-  removes the Rust fallback UI and `--panel`.
+- **`summrise-console`** is the window and the door: it signs the operator in and keeps the console
+  session, proxies MCP to each device, reads each device's live tool list for the page, and reads
+  the operation's audit and journal rows. It does not serve the page, execute tools or own plugin
+  state.
+- **`summrise-helper`** is the Electron-owned Windows native child: it launches Chrome in the
+  user's session and captures that session's screen, under a lease from the desktop host. The one
+  visible desktop shell is Electron, **`device/desktop-electron`** (`SummriseDesktop.exe`, pinned
+  Electron/Chromium, no WebView2 requirement): its tray and main window over the hub entry/local
+  page, its helper host, browser sessions and embedded views. The old Rust desktop shell and
+  its window-only fallback are gone.
 
 ## The console
 
@@ -61,14 +63,14 @@ a unique service; several machines offering the name are refused as ambiguous ra
 and the token's allow-list narrows the matches first (#190). The fleet list and the page's device
 picker draw the same names under each machine (#191).
 
-The page is its own role. `summrise-console-page` serves the committed `dist/index.html` and icon by
-default; `SUMMRISE_CONSOLE_PAGE_DIR` points it at a runtime directory instead, stamped with the same
-version and ops mode. The override is served only behind the signed `page-subkey.json` +
-`page-manifest.json` chain: `root_public_key` is the pin (the console grant key's public half), the
-epoch floor is `SUMMRISE_PAGE_MANIFEST_MIN_EPOCH`, and every request re-verifies. A failed
-verification is a request-time 500, never the embedded page; a configured directory with no pin
-fails startup, and no signing producer ships, so the embedded page is the only servable one. A UI
-change still deploys without rebuilding or restarting the console, once the directory is re-signed.
+**The device entry is the page's origin.** `summrise-console-page` is the embedded static role: the
+committed `dist/index.html` and the brand mark (plus its 16/32 px faces) are compiled in with
+`include_str!`/`include_bytes!`, and `static_router` serves them at `/`, `/app`, `/favicon.ico` and
+`/assets/icon*.png`. The hub entry serves that page at its public origin and every local entry at
+its loopback address; the entry owns `/events` (gated on an entry assertion) and `/next` (the
+login-code route C5c-2 wires). There is no page directory, no signed page-subkey/manifest chain and
+no runtime page override: a page change ships in the next signed device release. The console
+mounts none of these paths and answers every page-shaped path with a plain 404 (C5c-3).
 
 **The data-plane cutover is staged.** A node-to-node call can travel the console relay (the
 console forwards every frame) or a mesh route (the caller dials the callee with a signed
@@ -80,12 +82,37 @@ rollback, and the default), `shadow` (the relay answers, a route is observed bes
 (`features.data_plane`). Until the P5 mesh data plane ships there is no route issuer, so every
 call stays on the relay: the flag is staged, never a silent switch, and `legacy` is the rollback.
 
+**Journal events (`/events`) are entry-local and console-free (S3b).** Each device's
+`summrise-bus` journal is the only authority for its rows; no console process, console relay or
+shared upstream feed sits on the path. The hub entry's `GET /events` (cookie-gated, one verify
+per open) follows the hub's own journal in-process and, for every other workspace device the
+control presence seam lists online, one `events.follow` stream over the mesh: the node's
+`events.follow` internal route (`Kind::Req` open, `Kind::Stream` chunks carrying `hello` +
+optional `reset` + verbatim journal `row` + `heartbeat`) is admitted by the target under
+`journal.read` with the entry's portable principal credential (assertion from the browser cookie,
+proof bound to `mcp:<device>` and `GET /events {"cursor":N}`). One `journal.read` allow begin/end
+pair spans a follow; a refused open is one denied pair. The entry's merged stream is per viewer
+and per cursor: the page's preserved wire (`snapshot` with no id, `device`, `reset`, `lagged`) with
+a composite per-device `id: ev1.<base64url(map)>` (legacy `device:<d>:<seq>` tolerated, `?from=`
+dropped). The entry writes one `entry_route` ingress row per remote dial attempt (`route:
+events.follow`) and never a decision or a target audit pair. The local entry mounts the same
+engine self-only behind the local gate (no cookie, no sign-in, no dials). `activity`, `started`,
+`finished`, `fleet` and `token` are no longer emitted by the entry; the console page-host
+`/events` glue that used to gate them is already gone (C5c-3), and the console's remaining relay
+rows retire with S5/M2. The fleet seam (`entry/events/fleet.rs`) reads the hub control role's
+registered devices + presence source (`control.presence()`) and mints routes through
+`route_for_browser`; S4b's tri-state read presence maps `Online` to a follow and `Unknown` to a
+real dial attempt (never a fabricated online row), and `Offline` to no dial. Until the presence
+source, service directory and route broker are attached to the hub runtime (S4b/S5), the
+production hub entry's fleet is self-only — never a fabricated online device and never a console
+fallback.
+
 **The console process location is staged too (P6-D2).** The live console this release is the
 Windows task `SummriseConsole` on DESKTOP-9VH92BJ. A Linux staging instance
 (`summrise-console-staging.service`) can run beside it on the always-on host, on a spare loopback
 port and a separate data directory, so a passive mirror can compare page, `/health` and the MCP
 door without serving a call. The flip to a Linux default is a separate operator-gated step after
-the mirror soak; the Windows console and its page directory stay the fallback until then.
+the mirror soak; the Windows console stays the fallback until then.
 
 **The broker hop is pinned over TLS, and only that hop changed.** In phase 2b a mesh client pins
 the broker's Ed25519 key over TLS 1.3 (`https://` with `#pin=`, or a configured `BrokerTrust`);
@@ -96,27 +123,19 @@ does not authenticate clients, hide metadata from the broker host, or rate-limit
 
 ## Console roles (A2)
 
-The console process plays four roles - page host, directory, token minting and relay (the
-architecture design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
-§8 A2). They share one process, one `Console` value and one `router()` (both in
-`device/console/src/http.rs`) and one audit record; the boundary below is who owns which state,
-not yet a process boundary. Line numbers drift as the file grows, so this section cites symbols,
-not lines (r48 audit m2).
+The console process plays three roles - directory, token minting and relay (the architecture
+design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
+§8 A2); the page host is the device entry's, not the console's (C5c-3). They share one process, one
+`Console` value and one `router()` (both in `device/console/src/http.rs`) and one audit record; the
+boundary below is who owns which state, not yet a process boundary. Line numbers drift as the file
+grows, so this section cites symbols, not lines (r48 audit m2).
 
 | Role | What it answers | State it owns | Persisted |
 |---|---|---|---|
-| Page host | The operator page, its icon and the `/events` stream | The stamped page (embedded `dist` or the `SUMMRISE_CONSOLE_PAGE_DIR` override), the ops-mode stamp, each stream's cursor. No secret. | No |
 | Directory | Which devices serve a service name, inside one workspace | The names each live channel registered, bounded 64 per device and 4096 total (`directory.rs`) | No |
 | Token minting | Permanent API tokens: create, rotate, revoke; the grant they exchange for | `tokens.json` (hashes only), the Ed25519 grant key, the workspace policy and grants | Yes |
 | Relay | MCP calls, terminal and frame streams to devices over their outbound channel | Device sockets and presence, in-flight calls, streams, transactions, frame feeds. The only stateful hop. | No |
 
-- **Page host.** The routes are the page crate (`device/console-page/src/lib.rs`): `router`,
-  `root`, `react_page`, `favicon`, `icon` and `event_stream`, over the `Page` value whose runtime
-  directory is read when the page is built. The console mounts it from `Console::router` in
-  `device/console/src/http.rs`, and the glue it cannot own lives in
-  `device/console/src/http/page_host.rs`: the `PageSource` reads, the version/ops stamp and the
-  `operator_gate` over `/events`. The page is handed those reads and
-  nothing else - not the workspace registry, not the tokens, not the signing key.
 - **Directory.** `device/console/src/directory.rs` is the in-memory map keyed by
   `(workspace, device)`, with `register`/`replace`/`remove`/`resolve`/`list`/`holders`. The
   relay's channel registry (`device/console/src/channels.rs`) feeds it from the device
@@ -144,14 +163,14 @@ registers every role's routes, so the roles are separated by state ownership rat
 process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs`)
 and expire on the relay's presence check, so the directory cannot be read without the relay.
 Token minting shares the grant key with the relay's MCP door, and creating a token reads a
-device's live tool list through the relay (`read_live_tools`, `http/tools.rs`). The page host's
-routes are the one role already outside the console crate (`summrise-console-page`); the console
-keeps only the reads in `page_host.rs`.
+device's live tool list through the relay (`read_live_tools`, `http/tools.rs`). The page host is
+not a console role: the static page crate (`summrise-console-page`) is mounted by the device entry,
+which owns `/events` and `/next`.
 
-**Split in this pass.** The page-host glue moved from `http.rs` into
-`device/console/src/http/page_host.rs` (the `PageSource` reads, the page build/stamp and the
-`/events` gate): a module boundary with no behavior change. The directory and token minting are
-not split yet: the directory is presence-gated by the relay, and the minting route depends on the
+**Page host moved out (C5c-3).** The console's page glue — the mount of the page router, its reads
+and the `/events` gate — is deleted with the console page; the entry serves the page and the static
+role carries no reads, no directory stamp and no secret. The directory and token minting are not
+split yet: the directory is presence-gated by the relay, and the minting route depends on the
 relay and on the device registry, so a move now would either duplicate those facts or reach into
 the relay - the service-directory step (A3/A4) is when that boundary is worth cutting. The relay
 stays whole by design: it is the only stateful hop.
@@ -192,15 +211,17 @@ device/
   launch/            the supervisor and the only writer of the app binary
   device/            the app: capabilities, local HTTP/MCP, the console channel, the plugin host
   console/           the window: operator sessions, enrollment, tokens, the device channel, audit, React page
-  console-page/      the page role: the built page, its assets, and the live event stream
+  console-page/      the embedded static page role: the built page and its brand assets (the entry serves it)
   console-logic/     the console page's decisions, in Rust
   mesh/              the device-to-device mesh: pinned QUIC identities, frames, a signed rendezvous
   release/           the signed release document, channels, revocation lists, the signer
   plugin-host/       one MCP child per plugin, one lifecycle and one log
   plugin-sdk/        Rust client for the per-plugin capability broker
   kiln/              Summrise-owned remote compile orchestration
-  shell/             P1 fallback window (`--panel`, WebView2) and helper; removed P2
-  desktop-electron/  the P1 Electron desktop host: tray, hub/local main window, helper owner
+  helper/            the Electron-owned native child (summrise-helper.exe): Chrome launch, screen capture
+  desktop-electron/  the Electron desktop shell: tray, hub/local main window, helper host, browser sessions
+  summrise-shell-policy/  boot/menu/session/control/tray policy, committed wasm consumed by the Electron tree
+  summrise-url-policy/    URL/origin/certificate policy, committed wasm consumed by the Electron tree
   ui/                the design tokens both surfaces render through
   winsec/            the DACL the device's files live under on Windows
   winsys/            the Windows calls safe crates cannot make
@@ -237,59 +258,30 @@ so the address bar settles on the real destination after one navigation.
 
 ## Console HTTP routes
 
-The console serves one HTTP surface from two roles: the control role in
-`device/console/src/http/console.rs` and the page role in `device/console-page/src/events.rs`. The
-complete table — 73 method+path pairs, each with its auth class, purpose and response shape, grouped by
-area, plus every public route and its justification (including the intentional unauthenticated
-diagnostic exemption `/ops/health`) — is [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the
-contract; that page is the map, kept in step with it.
+The console serves one HTTP surface from its control role in
+`device/console/src/http/console.rs`: **31 method+path pairs over 31 paths**. The complete table —
+each row's auth class, purpose and response shape, grouped by area, plus every public route and its
+justification (including the intentional unauthenticated diagnostic exemption `/ops/health`) — is
+[CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the contract; that page is the map, kept in
+step with it. The page and its brand assets are not console routes: the device entry is their
+origin (see above).
 
 ## The C1 principal assertion
 
-The console holds the workspace root key; a device holds the pin. C1 lets the console hand a
-caller a short-lived, portable credential the device verifies offline, so a call can name a
-principal without a second round trip and without the console deciding the call. It is additive
-and optional: `SUMMRISE_C1_ASSERTIONS=1` mounts the mint (`POST /principal/assertion`), and
-`SUMMRISE_C1_VERIFY=1` makes a device read the credential frame member. With either flag off the
-legacy path is byte-identical, and the session, token and grant paths are untouched.
+The workspace root key signs short-lived, portable principal assertions and a device verifies them
+offline: a call can name a principal without the device trusting the console for the decision.
+Since C5b M3b the assertion mint and its key live in the control role (`summrise-control`), mounted
+in-process by the hub entry; the console no longer serves `POST /principal/assertion`, and
+[CONSOLE-ROUTES.md](CONSOLE-ROUTES.md) carries no mint row. The console keeps only the forwarding
+side of the credential on its MCP frame path (`SUMMRISE_C1_ASSERTIONS=1`), and a device reads the
+credential frame member with `SUMMRISE_C1_VERIFY=1`; with either flag off the legacy path is
+unchanged, and the session, token and grant paths are untouched.
 
-The end-to-end chain and the tests that prove each hop:
-
-| Hop | What moves | Proving tests | Command |
-|---|---|---|---|
-| **mint** | A verified console session or `srm_` token becomes one root-signed `AssertionEnvelope`; claims come from console state, never the request; one `auth` audit row, nothing persisted. | `a_session_principal_gets_a_signed_assertion_for_its_workspace`, `a_member_assertion_names_member_and_an_operator_names_operator`, `the_assertion_carries_the_current_grant_epoch_and_policy`, `an_assertion_is_never_written_to_audit_or_disk`, `a_token_backed_request_projects_its_services_and_a_session_omits_them` | `cargo test -p summrise-console --test workspace assertion` + `cargo test -p summrise-console --test workspace a_token_backed` |
-| **forward** | The console carries the credential in one bounded header on both outbound frame senders, and never as a second local authority. | `a_principal_credential_is_forwarded_on_the_standard_mcp_frame`, `a_principal_request_carries_the_credential_and_no_grant_or_token`, `a_principal_follow_carries_the_credential_too`, `a_principal_header_is_read_whole_and_bound_to_its_holder`, `two_credential_values_are_refused_not_ranked`, `a_malformed_or_doubled_authority_is_refused_before_any_frame` | `cargo test -p summrise-console --lib a_principal` + `cargo test -p summrise-console --lib two_credential_values` + `cargo test -p summrise-console --lib a_malformed_or_doubled` |
-| **verify** | The device checks the root signature, the holder proof, the pin and the claims offline; each refusal is a distinct fieldless code. | `a_root_signed_assertion_with_a_holder_proof_is_admitted`, `an_assertion_signed_by_another_key_is_refused`, `a_tampered_claim_breaks_the_signature`, `a_proof_for_another_assertion_is_refused`, `a_proof_signed_by_another_holder_key_is_refused`, `a_grant_signature_does_not_verify_as_an_assertion`, `every_refusal_has_a_distinct_code_and_no_id` | `cargo test -p summrise-device --bin summrise-device principal` |
-| **audit pair** | One admitted call is one `authorize` pass, one journal pair (`call.started`/`call.finished`) and one audit pair (`begin`/`end`) at the callee; no credential or principal id is written. | `an_assertion_frame_is_one_policy_pass_and_one_call_record`, `a_principal_credential_is_not_a_second_local_authorize`, `the_principal_credential_is_never_written_to_the_audit_or_the_denial_log` | `cargo test -p summrise-device --bin summrise-device an_assertion_frame_is_one_policy_pass_and_one_call_record` + `cargo test -p summrise-console --lib principal_credential` |
-
-The flag-off half is a route that is not registered (`the_flag_off_route_is_not_registered` in
-`workspace.rs`, `the_c1_mint_row_is_absent_when_its_flag_is_off` in `console.rs`) and a frame
-member an old device ignores (`the_legacy_dual_read_is_unchanged_by_the_principal_path` in
-`device/device/src/principal.rs`, `the_flag_off_ignores_the_principal_header_and_answers_exactly_as_today`
-in `device/console/src/http.rs`). Each runs alone:
-
-```bash
-cargo test -p summrise-console --test workspace the_flag_off_route_is_not_registered
-cargo test -p summrise-console --test console the_c1_mint_row_is_absent_when_its_flag_is_off
-cargo test -p summrise-console --lib the_flag_off_ignores_the_principal_header_and_answers_exactly_as_today
-cargo test -p summrise-device --bin summrise-device the_legacy_dual_read_is_unchanged_by_the_principal_path
-```
-
-[CONSOLE-ROUTES.md](CONSOLE-ROUTES.md) carries the mint's row; the router-auth matrix in
-`device/console/tests/console.rs` drives every documented row with the flag on and proves the row
-absent with it off.
-
-**UNVERIFIED.** Three parts of C1 need a live operator window or a browser, and neither can run
-on the build host:
-
-- **epoch** (C1-5) - raising and revoking a principal's epoch end to end; only the pure
-  `epoch_outcome` tests exist today.
-- **holder** (C1-6) - the browser's in-memory WebCrypto holder key; the browser gate cannot run
-  here (Chrome starts, CDP never answers).
-- **operator** (C1-8) - a real two-device lab call with a live console flag restart, signed
-  device binaries, node re-enrollment, a live epoch bump and the flags-off rollback.
-
-Until those are recorded, the table proves the code path, not a deployed fleet.
+| Hop | What moves | Proving tests |
+|---|---|---|
+| **forward** | The console carries the credential in one bounded header on both outbound frame senders, and never as a second local authority. | `a_principal_credential_is_forwarded_on_the_standard_mcp_frame`, `a_principal_request_carries_the_credential_and_no_grant_or_token`, `a_principal_follow_carries_the_credential_too`, `a_principal_header_is_read_whole_and_bound_to_its_holder`, `two_credential_values_are_refused_not_ranked`, `a_malformed_or_doubled_authority_is_refused_before_any_frame` |
+| **verify** | The device checks the root signature, the holder proof, the pin and the claims offline; each refusal is a distinct fieldless code. | `a_root_signed_assertion_with_a_holder_proof_is_admitted`, `an_assertion_signed_by_another_key_is_refused`, `a_tampered_claim_breaks_the_signature`, `a_proof_for_another_assertion_is_refused`, `a_proof_signed_by_another_holder_key_is_refused`, `a_grant_signature_does_not_verify_as_an_assertion`, `every_refusal_has_a_distinct_code_and_no_id` |
+| **audit pair** | One admitted call is one `authorize` pass, one journal pair (`call.started`/`call.finished`) and one audit pair (`begin`/`end`) at the callee; no credential or principal id is written. | `an_assertion_frame_is_one_policy_pass_and_one_call_record`, `a_principal_credential_is_not_a_second_local_authorize`, `the_principal_credential_is_never_written_to_the_audit_or_the_denial_log` |
 
 ## Presence and bounded credential age
 
@@ -438,7 +430,7 @@ contract, not a deployed enablement.
 - `docs/RELEASE.md` — how a release is published, deployed and verified against the world.
 - `docs/superpowers/specs/` — the designs and decisions, including the ones that were reversed.
 - `device/console-page/web/` — the React page and its screenshot harness; the built `dist/index.html` is
-  committed and embedded in the console binary.
+  committed and embedded in the device and console binaries (the console role remains until C5e).
 - `device/device/src/panel.rs` — the device's panel vocabulary and standalone action pages; the rendered page retired in panel-retirement S4, and the local surface is the React page at `/`.
 - `docs/OPERATIONS.md` — build, test, install, update and onboarding commands.
 

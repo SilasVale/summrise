@@ -1301,11 +1301,15 @@ mod tests {
             runtime.control_state.fact_sink().is_some(),
             "the same sink is attached to the role"
         );
-        let door =
-            crate::entry::serve_entry(&config, runtime.auth, Some(runtime.control_state.clone()))
-                .await
-                .expect("the hub entry binds")
-                .expect("a hub has an entry");
+        let door = crate::entry::serve_entry(
+            &config,
+            runtime.auth,
+            Some(runtime.control_state.clone()),
+            None,
+        )
+        .await
+        .expect("the hub entry binds")
+        .expect("a hub has an entry");
         let answer = crate::entry::test_support::http(
             door.address,
             &crate::entry::test_support::get("localhost", "/health"),

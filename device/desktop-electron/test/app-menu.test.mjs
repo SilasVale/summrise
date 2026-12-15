@@ -1,6 +1,6 @@
 // THE SHORTCUT MENU'S TABLE AND TEMPLATE (G8-A).
 //
-// The ten rows are the Rust shell's (`device/shell/src/menu.rs:40-111`) — Session then Window — and
+// The ten rows are the desktop shortcut table — Session then Window — and
 // the shortcuts are NOT system-wide hotkeys: `main.ts` installs this table as an application menu and
 // hides the menu bar until Alt asks for it. This file pins the table itself (labels, chords, actions,
 // unique/parseable accelerators), the one-click-one-dispatch contract of `buildAppMenu`, the window
@@ -19,8 +19,8 @@ const { sections, rows, buildAppMenu, steppedZoom, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP
 const ROOT = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, ROOT), "utf8");
 
-// The Rust shell's rows, verbatim (`device/shell/src/menu.rs:40-111`): ids, labels, chords, actions.
-const RUST_ROWS = [
+// The desktop's rows, verbatim: ids, labels, chords, actions.
+const MENU_ROWS = [
   { id: "new-pty", label: "New Terminal", accelerator: "CmdOrCtrl+Shift+T", action: "new-pty" },
   { id: "new-ssh", label: "New SSH Connection\u2026", accelerator: "CmdOrCtrl+Shift+S", action: "new-ssh" },
   { id: "new-serial", label: "New Serial Connection\u2026", accelerator: "CmdOrCtrl+Shift+P", action: "new-serial" },
@@ -33,12 +33,12 @@ const RUST_ROWS = [
   { id: "toggle-devtools", label: "Open Developer Tools", accelerator: "CmdOrCtrl+Shift+I", action: "toggle-devtools" },
 ];
 
-test("the menu table is the Rust shell's ten rows, label for label and chord for chord", () => {
+test("the menu table is the desktop's ten rows, label for label and chord for chord", () => {
   assert.deepEqual(sections(), [
-    { label: "Session", rows: RUST_ROWS.slice(0, 4) },
-    { label: "Window", rows: RUST_ROWS.slice(4) },
-  ], "two sections, four Session rows and six Window rows, in the Rust shell's display order");
-  assert.deepEqual(rows(), RUST_ROWS, "the flattened table is the ten rows exactly");
+    { label: "Session", rows: MENU_ROWS.slice(0, 4) },
+    { label: "Window", rows: MENU_ROWS.slice(4) },
+  ], "two sections, four Session rows and six Window rows, in the desktop's display order");
+  assert.deepEqual(rows(), MENU_ROWS, "the flattened table is the ten rows exactly");
   assert.equal(rows().length, 10);
 });
 
@@ -74,10 +74,10 @@ test("each row's click dispatches its own action exactly once", () => {
   for (const section of buildAppMenu((action) => all.push(action))) {
     for (const item of section.submenu) item.click();
   }
-  assert.deepEqual(all, RUST_ROWS.map((row) => row.action));
+  assert.deepEqual(all, MENU_ROWS.map((row) => row.action));
 });
 
-test("stepped zoom is the Rust shell's: ten-percent steps clamped to 0.5–2.0", () => {
+test("stepped zoom is the desktop's: ten-percent steps clamped to 0.5–2.0", () => {
   assert.equal(ZOOM_MIN, 0.5);
   assert.equal(ZOOM_MAX, 2.0);
   assert.equal(ZOOM_STEP, 0.1);

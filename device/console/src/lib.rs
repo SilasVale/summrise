@@ -1,6 +1,6 @@
 //! The operator-side console: one service that authenticates the operator, keeps the console
-//! session, forwards an operator's MCP exchange over the device's own outbound channel, and hosts
-//! the page.
+//! session, forwards an operator's MCP exchange over the device's own outbound channel, and reads
+//! the operation's records. It serves no page: the device entry is the page origin since C5c-3.
 //!
 //! The control plane (hosted workspace stores, enrollment, the device registry, grants, tokens,
 //! workspace/member routes, mesh status and the principal-assertion mint) lives in
@@ -11,9 +11,9 @@
 //! actions and `denials.db` for failed authentication); a legacy `audit.jsonl`/`denials.jsonl` is
 //! imported once on first open.
 //!
-//! It also serves one embedded page at `/` (the React page in `device/console-page/web`, built by Vite
-//! into `dist/index.html` and embedded at compile time): the operator's face on the same routes. The
-//! page holds no secret and keeps the session it is given in memory.
+//! The embedded page itself lives in `summrise-console-page` as a static role (the built page and
+//! its brand assets) and is served by the device entry at `/`, `/app`, the icon paths and `/events`;
+//! the console neither mounts nor links that crate any more.
 //!
 //! Everything testable is here in the library; `main.rs` is only the command line and the listener.
 

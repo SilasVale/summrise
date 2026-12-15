@@ -13,17 +13,18 @@ The workspace has twenty-one members (`device/Cargo.toml`), six of which own dec
 | `release` | the signed release document and its channels; **the one update decision** (`select`); the offline `summrise-release sign` tool | nothing at runtime |
 | `launch` | the app binary and its baseline; the SCM service; the swap; the repair log | `<install>/summrise-device.exe`, `<install>/baseline/{current,previous,pending}/*`, `<install>/versions/<version>/*`, `<install>/current.txt`, `<install>/previous.txt`, `<install>/swap.result.json`, `<install>/repair.log`, `<data>/token`, `<data>/console.json` (console **and** mesh facts), `<data>/launcher.pid`, `<data>/app.pid` |
 | `device` | the running app: sessions, HTTP/MCP, console and mesh channels, update staging | `<data>/state.json`, `<data>/device.lock`, `<data>/device.pid`, `<data>/identity.key`, `<data>/console-token.json`, `<data>/console.json` (the console half; mesh fields are preserved), `<install>/summrise-device.new.exe`, `<install>/summrise-device.new.json`, `<install>/versions/<version>/*` (the versioned stage), `<install>/swap.request.json`, `<data>/events.jsonl`, `<data>/memory.jsonl`, `<data>/runs.jsonl`, `<data>/known_hosts.json`, `<data>/monitors.json`, `<data>/workspace/` |
-| `console` | the operator's control plane: the embedded operator page, auth, device registry, grant signing, the device channel, the `/mcp` proxy and `/mcp/all` aggregate, the audit index | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.db`, `<data>/denials.db` (a legacy `audit.jsonl`/`denials.jsonl` is imported once) |
+| `console` | the operator's control plane: auth, device registry, grant signing, the device channel, the `/mcp` proxy and `/mcp/all` aggregate, the audit index | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.db`, `<data>/denials.db` (a legacy `audit.jsonl`/`denials.jsonl` is imported once) |
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
 and its change feed), `control` (the hub role's hosted control stores and in-process control
-router), `console-page` (the page role), `plugin-host` and `plugin-sdk` (the plugin
-subsystem), `kiln` (remote compile), `shell` (P1 fallback window/helper; removed in P2),
-`desktop-electron` (the P1 visible surface: Electron tray and hub/local window, helper owner), `ui`
-(the design tokens), `winsec` and `winsys` (the Windows platform), `summrise-shell-policy` and
-`summrise-url-policy` (Rust decisions compiled to wasm and loaded by `device/desktop-electron`;
-the fallback shell also uses the shell policy), and `xtask` (the build and contract commands).
+router), `console-page` (the embedded static page role), `plugin-host` and `plugin-sdk` (the plugin
+subsystem), `kiln` (remote compile), `helper` (`summrise-helper.exe`, the Electron-owned native
+child), `desktop-electron` (the Electron desktop shell: tray, hub/local window, helper host,
+browser sessions), `ui` (the design tokens), `winsec` and `winsys` (the Windows platform),
+`summrise-shell-policy` and `summrise-url-policy` (Rust decisions compiled to committed wasm and
+consumed by `device/desktop-electron`; their Rust tests are the decisions' record), and `xtask`
+(the build and contract commands).
 
 `console-logic` is not a member: it has its own manifest (`device/console-logic/Cargo.toml`) and
 holds the operator page's pure decisions, built to wasm for `device/console-page/web`.
@@ -294,10 +295,11 @@ and it recovers without a restart the moment the document is replaced.
 
 ## The operator page (`GET /`)
 
-The console serves the React page: `device/console-page/web` is built by Vite into one self-contained
-`dist/index.html`, and the `console-page` crate embeds and serves it; `/next` is a 303 shim that
-redeems a login code and hands the browser to it. The page asks for the operator token, exchanges it
-at `POST /auth`, and keeps the session token in memory, not in browser storage.
+The device entry serves the React page: `device/console-page/web` is built by Vite into one
+self-contained `dist/index.html`, the `console-page` crate embeds it as its static page role, and
+the entry serves it at `/` and `/app` (the console serves none of it); `/next` is the entry's
+login-code route, and a `?code=` query on `/` is forwarded to it. The page asks for the operator
+token, exchanges it at `POST /auth`, and keeps the session token in memory, not in browser storage.
 
 A token can name several devices (`POST /tokens` with `device_ids`), and `POST /mcp/all` is the one
 standard MCP endpoint those tokens use: every tool takes a required `device` argument and every call

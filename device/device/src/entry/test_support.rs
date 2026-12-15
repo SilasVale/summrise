@@ -158,6 +158,7 @@ pub(crate) fn state() -> DoorState {
             super::stream::MAX_VIEWERS_TOTAL,
         )),
         terminal_streams: None,
+        events: None,
     }
 }
 
@@ -221,6 +222,7 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
             super::stream::MAX_VIEWERS_TOTAL,
         )),
         terminal_streams: None,
+        events: None,
     };
     AuthDoor {
         state,
@@ -500,6 +502,7 @@ pub(crate) async fn control_door() -> ControlDoor {
             super::stream::MAX_VIEWERS_TOTAL,
         )),
         terminal_streams: None,
+        events: None,
     };
     let door = door::serve(
         "127.0.0.1:0".parse().expect("an address"),

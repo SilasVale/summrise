@@ -2,7 +2,7 @@
 //!
 //! `wasm-pack build --target nodejs` writes a CommonJS glue module next to the `.wasm`, and `main.ts`
 //! requires that glue. Five things about this file are deliberate, and the first four are the ones
-//! `agent/summrise-url-policy/src/wasm.rs` records — this crate inherits them rather than re-deriving
+//! `device/summrise-url-policy/src/wasm.rs` records — this crate inherits them rather than re-deriving
 //! them:
 //!
 //! **1. `js_name` ON EVERY EXPORT, SPELLED THE WAY THE TYPESCRIPT SPELLED IT.** wasm-bindgen does NOT

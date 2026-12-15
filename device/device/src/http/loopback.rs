@@ -12,6 +12,9 @@
 pub(crate) const LOOPBACK_ROUTES: &[&str] = &[
     "/",
     "/journal/read",
+    // `/events` is mounted on both listeners with different scope and gates (hub aggregate vs
+    // local self-only); the shared list below proves the public door's own names are unchanged.
+    "/events",
     "/session",
     "/health",
     "/api/panel/update",

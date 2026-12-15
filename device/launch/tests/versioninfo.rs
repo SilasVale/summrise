@@ -79,7 +79,7 @@ fn every_stamping_build_script_includes_the_one_shared_emitter() {
     let wrappers = [
         device.join("device/build.rs"),
         device.join("launch/build.rs"),
-        device.join("shell/build.rs"),
+        device.join("helper/build.rs"),
     ];
     let sources: Vec<String> = wrappers
         .iter()
@@ -101,7 +101,7 @@ fn every_stamping_build_script_includes_the_one_shared_emitter() {
     );
     assert_eq!(
         sources[1], sources[2],
-        "the launch and shell build scripts drifted apart"
+        "the launch and helper build scripts drifted apart"
     );
 }
 
@@ -114,7 +114,7 @@ fn the_three_executables_render_one_version_policy() {
     let rendered: Vec<String> = [
         "summrise-device.exe",
         "summrise-launch.exe",
-        "summrise-shell.exe",
+        "summrise-helper.exe",
     ]
     .into_iter()
     .map(|filename| render_version_rc(n, &full, filename))
@@ -122,7 +122,7 @@ fn the_three_executables_render_one_version_policy() {
     for (rc, filename) in rendered.iter().zip([
         "summrise-device.exe",
         "summrise-launch.exe",
-        "summrise-shell.exe",
+        "summrise-helper.exe",
     ]) {
         assert!(rc.contains("FILEVERSION 2,0,49,0"), "{}", rc);
         assert!(rc.contains("PRODUCTVERSION 2,0,49,0"), "{}", rc);
