@@ -101,9 +101,14 @@
 #   session, HTTP, state, api, URL policy and read-path clusters into
 #   browse/broker/*.rs; broker.rs keeps only the assembly and its test module
 #   (measured 82 production lines, cap 90 = ceil10).
+# - 2026-12-15 console-logic S0: 8630 -> 8371. The designated shared helpers
+#   (plus is_js_word_char/is_js_whitespace, which grouped_value/js_trim call)
+#   moved verbatim to device/console-logic/src/value.rs (184 production
+#   lines); 8371 is the measured production count at the split's tip
+#   (scripts/check-monolith-ratchet.py).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
-device/console-logic/src/lib.rs 8630
+device/console-logic/src/lib.rs 8371
 device/device/src/http.rs 500
 device/device/src/capabilities/terminal.rs 200 minus-test-mods
 device/plugin-host/src/host.rs 56

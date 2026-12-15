@@ -40,7 +40,9 @@ mod run_link;
 mod terminal_tabs;
 mod token_fact;
 mod tools_read;
+mod value;
 mod window_sentences;
+
 pub use ops_time::{ops_clock_json, ops_lease_text_json, ops_zone_json};
 pub use run_link::{run_link_hash_json, run_parse_link_json};
 pub use terminal_tabs::{
@@ -48,6 +50,11 @@ pub use terminal_tabs::{
 };
 pub use token_fact::{token_fact_json, token_label_json};
 pub use tools_read::tools_read_state_json;
+pub(crate) use value::{
+    grouped_value, is_js_whitespace, is_js_word_char, is_record, js_number_string,
+    js_template_text, js_trim, js_truthy, js_truthy_value, json_field, line_field, num_field,
+    num_value, parse_json_or_null, parse_line_array, str_field, to_json_string,
+};
 
 pub use window_sentences::{
     cap_sentence, hub_window_sentence, match_clause_json, window_loading_sentence,
@@ -117,35 +124,6 @@ pub fn retry_sentence(attempts: u32, reason: &str) -> String {
 // interpolation spells numbers with JS `String(number)`, whose exponential thresholds differ
 // from Rust's `Display`. Those JS semantics are spelled out below rather than approximated.
 
-/// JS `String(value)` for a number (radix 10): shortest digits, decimal notation for
-/// `1e-6 <= |value| < 1e21`, exponential (`1e+21`, `1.5e-7`) outside it, `NaN`/`Infinity`
-/// words, and `-0` spelled `0`.
-fn js_number_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    let magnitude = value.abs();
-    if magnitude >= 1e21 || magnitude < 1e-6 {
-        // Rust's LowerExp gives the same shortest mantissa digits JS uses; only the
-        // exponent's sign and padding differ (`1e21` here, `1e+21` in JS).
-        let exponential = format!("{magnitude:e}");
-        let (mantissa, exponent) = exponential
-            .split_once('e')
-            .expect("LowerExp has an exponent");
-        let exponent: i32 = exponent.parse().expect("LowerExp exponent is an integer");
-        let exponent_sign = if exponent >= 0 { "+" } else { "-" };
-        return format!("{sign}{mantissa}e{exponent_sign}{}", exponent.abs());
-    }
-    format!("{value}")
-}
-
 /// JS `String(value).padStart(width, "0")` for the number strings above (ASCII: bytes are
 /// UTF-16 units, so width counts characters exactly as JS counts them here).
 fn js_pad_start(value: f64, width: usize) -> String {
@@ -173,33 +151,6 @@ fn js_max_zero(value: f64) -> f64 {
     } else {
         0.0
     }
-}
-
-fn is_js_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
-
-/// `String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ",")` simulated directly: a comma lands
-/// before position `i` when the position is not a word boundary and the digit run starting
-/// there is a positive multiple of three ending at a non-digit (or the string's end) — the
-/// only length for which the lookahead's `(\d{3})+(?!\d)` can match.
-fn grouped_value(count: f64) -> String {
-    let text = js_number_string(count);
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() + text.len() / 3);
-    for (index, c) in chars.iter().enumerate() {
-        if index > 0 && is_js_word_char(chars[index - 1]) == is_js_word_char(*c) {
-            let mut run = 0;
-            while index + run < chars.len() && chars[index + run].is_ascii_digit() {
-                run += 1;
-            }
-            if run >= 3 && run % 3 == 0 {
-                out.push(',');
-            }
-        }
-        out.push(*c);
-    }
-    out
 }
 
 /// `HH:MM` from local hour/minute components a JS `Date` supplied.
@@ -663,14 +614,6 @@ fn json_number(value: &Value) -> Option<f64> {
     value.as_f64().filter(|number| number.is_finite())
 }
 
-/// A field of a JSON object, or `null` when the value is not an object or the field is absent.
-///
-/// JS reads a missing field and a field of a non-object as `undefined`, which every check in the
-/// old code treated like a non-number; `null` is that same absence here.
-fn json_field<'a>(object: &'a Value, key: &str) -> &'a Value {
-    object.get(key).unwrap_or(&Value::Null)
-}
-
 /// Whether this console process began inside `[began_at, back_at]` (upper end included).
 fn console_restarted_in(began_at: f64, back_at: f64, console_started_at: Option<f64>) -> bool {
     match console_started_at {
@@ -874,11 +817,6 @@ fn audit_failed(status: f64, ok: Option<bool>, detail: Option<&str>) -> bool {
         || detail.is_some_and(|detail| detail.starts_with("jsonrpc error"))
 }
 
-/// A string field of a JSON line: `None` where the field is absent, null or not a string.
-fn line_field<'a>(line: &'a Value, key: &str) -> Option<&'a str> {
-    line.get(key).and_then(Value::as_str)
-}
-
 /// `line.token_id != null` (JS loose inequality): present and not null, whatever its type.
 fn token_present(line: &Value) -> bool {
     line.get("token_id").is_some_and(|token| !token.is_null())
@@ -1048,19 +986,6 @@ pub fn activity_counts_json(lines_json: &str, start_ms: f64) -> String {
 // one trace, the counts it adds up to and the one sentence under the window. `joinMarks.ts` keeps
 // the public types, the wording constants and the map lookup (`markOf`) the rows read per render;
 // `readFailureSentence` keeps the `HttpError` the platform sends.
-
-/// Whether a JSON value is truthy the way JavaScript's `if` reads it.
-fn js_truthy_value(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(number) => number
-            .as_f64()
-            .is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
 
 /// Whether a JSON array holds `needle` (JS `Array.prototype.includes` over strings).
 fn array_includes(value: Option<&Value>, needle: &str) -> bool {
@@ -1485,20 +1410,6 @@ pub fn process_start_ms_json(device_json: &str) -> String {
 // and the status it returned. `activityMerge.ts` keeps the public types and the sentences; the
 // merge, the cap and the window's counts are decided here.
 
-/// A JSON value as JS spells it in a template literal (`${value}`): `undefined` for an absent
-/// field, `null` for a null one, and a number in JS's own number spelling.
-fn js_template_text(value: Option<&Value>) -> String {
-    match value {
-        None => "undefined".to_string(),
-        Some(Value::Null) => "null".to_string(),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(true)) => "true".to_string(),
-        Some(Value::Bool(false)) => "false".to_string(),
-        Some(Value::Number(number)) => js_number_string(number.as_f64().unwrap_or(f64::NAN)),
-        Some(other) => other.to_string(),
-    }
-}
-
 /// The merge's identity for one line: `${ts_ms}-${tool ?? ""}-${status}`.
 fn activity_key(line: &Value) -> String {
     let tool = match line.get("tool") {
@@ -1558,14 +1469,6 @@ fn merge_activity_window(audit: &[Value], live: &[Value], limit: usize) -> Value
         "boundaries": boundaries,
         "repeats": repeats,
     })
-}
-
-/// A JSON array of lines; text that is not one is no lines (the page has nothing to merge).
-fn parse_line_array(text: &str) -> Vec<Value> {
-    match serde_json::from_str::<Value>(text) {
-        Ok(Value::Array(lines)) => lines,
-        _ => Vec::new(),
-    }
 }
 
 /// The merged window as JSON: `{"lines":[…],"repeats":N}`.
@@ -2156,10 +2059,6 @@ fn pin_value(pin: &EntryPin) -> Value {
     json!({ "device_id": pin.device_id, "spki_sha256": pin.spki_sha256 })
 }
 
-fn to_json_string(value: &Value) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
-}
-
 fn is_lower_hex_len(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -2170,30 +2069,6 @@ fn is_hex64(s: &str) -> bool {
 
 fn is_hex128(s: &str) -> bool {
     is_lower_hex_len(s, 128)
-}
-
-/// Whether `c` is in JS `String.prototype.trim`'s set (WhiteSpace + line terminators + FEFF).
-/// Rust's `trim` follows Unicode's White_Space property, which lacks U+FEFF; the JS set is the
-/// one the old validator used, so it is spelled out here.
-fn is_js_whitespace(c: char) -> bool {
-    matches!(
-        c,
-        '\t'..='\r'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
-    )
-}
-
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(is_js_whitespace)
 }
 
 /// Normalize a presented host the way the door normalizes `Host`: port stripped, brackets off,
@@ -2620,50 +2495,11 @@ pub fn entry_identity_pin_decision(
 // is an object — inputs outside the types take the soft branch noted at each site rather than
 // the `TypeError` the TypeScript threw on a shape it never declared.
 
-/// The JSON `number` for an `f64`, or `null` for a non-finite one (unreachable from JSON text).
-fn num_value(value: f64) -> Value {
-    Number::from_f64(value).map_or(Value::Null, Value::Number)
-}
-
-/// Parse JSON text the shell stringified; a failure answers `null` (fail-soft, never a panic).
-fn parse_json_or_null(text: &str) -> Value {
-    serde_json::from_str(text).unwrap_or(Value::Null)
-}
-
-/// A field only when it is a string (JS `typeof value === "string"`).
-fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    match value.get(key) {
-        Some(Value::String(text)) => Some(text),
-        _ => None,
-    }
-}
-
-/// A field only when it is a number (JS `typeof value === "number"`), as `f64`.
-fn num_field(value: &Value, key: &str) -> Option<f64> {
-    value.get(key).and_then(Value::as_f64)
-}
-
-/// JS `typeof value === "object" && value !== null && !Array.isArray(value)` on a JSON value.
-fn is_record(value: &Value) -> bool {
-    value.is_object()
-}
-
 /// A non-empty string, or `None` when absent/not one (liveActivity's `textOf`).
 fn text_of(value: Option<&Value>) -> Option<String> {
     match value {
         Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
         _ => None,
-    }
-}
-
-/// JS truthiness of a JSON value: `false`, `0`, `""`, `null` and absent are falsy.
-fn js_truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::Bool(true)) => true,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
     }
 }
 
