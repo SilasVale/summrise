@@ -1,30 +1,24 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { HttpError, type Created, type Device, type LiveTool } from "./api";
+import { HttpError, type Created, type Device } from "./api";
 import { ConnectSheet } from "./ConnectSheet";
+import type { CatalogueTool } from "./useToolCatalogue";
 
 const mocks = vi.hoisted(() => ({
-  liveTools: vi.fn(),
   tokens: vi.fn(),
   createToken: vi.fn(),
   rotateToken: vi.fn(),
   revokeToken: vi.fn()
 }));
 
-// The live read's failure state, as the mocked hook hands it to the form: an offline machine's
-// 503 (error + offline) and a list the console could not read. A test sets it; `beforeEach` resets.
-const liveState = vi.hoisted(() => ({
-  error: null as string | null,
-  offline: false,
-  loading: false,
-  retrying: false,
-  retry: vi.fn()
-}));
-
-// The registry `/tools` answer, as the mocked catalogue hook hands it to the form. A test may
-// replace it with unread (`null`) flags to exercise the honest unknown sentence.
+// The static catalogue's state, as the mocked hook hands it to the form. A test may replace the
+// tools (unread `null` flags) or the state (loading / fallback + error) to exercise the wording.
 const catalogue = vi.hoisted(() => ({
-  tools: [] as { name: string; destructive: boolean | null }[]
+  tools: [] as CatalogueTool[],
+  source: "registry" as "registry" | "fallback",
+  loading: false,
+  error: null as string | null,
+  retry: vi.fn()
 }));
 
 vi.mock("./api", async (importOriginal) => {
@@ -41,25 +35,12 @@ vi.mock("./api", async (importOriginal) => {
   };
 });
 
-vi.mock("./useLiveTools", () => ({
-  // The live catalogue belongs to a machine; the fleet form (no device) has none.
-  useLiveTools: (deviceId: string | null) => ({
-    tools: deviceId === null ? [] : mocks.liveTools(),
-    stale: false,
-    error: deviceId === null ? null : liveState.error,
-    offline: deviceId === null ? false : liveState.offline,
-    loading: deviceId === null ? false : liveState.loading,
-    retrying: deviceId === null ? false : liveState.retrying,
-    retried: null,
-    retry: liveState.retry
-  })
-}));
-
-vi.mock("./useToolCatalogue", () => ({
-  // A stable array: the real hook returns state, and an effect that depends on it must not re-run
-  // every render.
-  useToolCatalogue: () => catalogue.tools
-}));
+vi.mock("./useToolCatalogue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./useToolCatalogue")>();
+  // A stable state object: the real hook returns state, and an effect that depends on it must not
+  // re-run every render.
+  return { ...actual, useToolCatalogue: () => catalogue };
+});
 
 const WORKSHOP: Device = {
   id: "dev-workshop",
@@ -69,18 +50,15 @@ const WORKSHOP: Device = {
   last_seen_ms: 1
 };
 
-function tool(name: string, capability: string, destructive: boolean): LiveTool {
+function tool(name: string, capability: string, destructive: boolean | null): CatalogueTool {
   return {
     name,
     description: "",
-    inputSchema: { type: "object", properties: {} },
     source: "builtin",
     capability,
     destructive
   };
 }
-
-const TOOLS = [tool("files.read", "files", false), tool("terminal.write", "terminal", true)];
 
 const ATTIC: Device = {
   id: "dev-attic",
@@ -101,16 +79,11 @@ const CREATED: Created = {
 };
 
 beforeEach(() => {
-  catalogue.tools = [
-    { name: "files.read", destructive: false },
-    { name: "terminal.write", destructive: true }
-  ];
-  liveState.error = null;
-  liveState.offline = false;
-  liveState.loading = false;
-  liveState.retrying = false;
-  liveState.retry.mockReset();
-  mocks.liveTools.mockReturnValue(TOOLS);
+  catalogue.tools = [tool("files.read", "files", false), tool("terminal.write", "terminal", true)];
+  catalogue.source = "registry";
+  catalogue.loading = false;
+  catalogue.error = null;
+  catalogue.retry.mockReset();
   mocks.tokens.mockResolvedValue([]);
   mocks.createToken.mockReset();
   mocks.rotateToken.mockReset();
@@ -317,12 +290,11 @@ describe("ConnectSheet", () => {
     // A record minted from this form must carry the three verbs that group work, even though the
     // device's answer predates them: the default preset is the whole catalogue, and the catalogue
     // the form falls back to includes the control plane.
-    mocks.liveTools.mockReturnValue([]);
     catalogue.tools = [
-      { name: "files.read", destructive: false },
-      { name: "txn.begin", destructive: false },
-      { name: "txn.commit", destructive: false },
-      { name: "txn.abort", destructive: false }
+      tool("files.read", "files", false),
+      tool("txn.begin", "txn", false),
+      tool("txn.commit", "txn", false),
+      tool("txn.abort", "txn", false)
     ];
     draw({ initialSection: "tokens" });
     fireEvent.change(within(tokenForm()).getByLabelText("Name"), {
@@ -491,18 +463,16 @@ describe("ConnectSheet", () => {
   });
 
   it("never claims zero when the catalogue's destructive flags were not read", () => {
-    catalogue.tools = [
-      { name: "files.read", destructive: null },
-      { name: "terminal.write", destructive: null }
-    ];
+    catalogue.tools = [tool("files.read", "files", null), tool("terminal.write", "terminal", null)];
     draw({ device: null, devices: [WORKSHOP], initialSection: "tokens" });
 
-    const count = within(tokenForm()).getByText(/2 tools ·/);
+    const count = within(tokenForm()).getByText(/2 tools/);
     expect(count).toHaveTextContent(
-      "2 tools · the count of tools that can change a machine is read from a machine"
+      "2 tools (console registry) · the count of tools that can change a machine is read from the console registry"
     );
     // The measured bug: the fallback's unread flags were printed as a fact of zero.
     expect(count.textContent).not.toContain("0 can change");
+    expect(count.textContent).not.toContain("read from a machine");
   });
 
   it("dims the endpoint and disables Copy while the machine is offline", () => {
@@ -512,19 +482,11 @@ describe("ConnectSheet", () => {
     expect(screen.getByText(`http://localhost:3000/mcp/${WORKSHOP.id}`)).toHaveClass("dim");
   });
 
-  it("labels an offline machine's fallback count as the console registry's, on every preset", () => {
-    // The measured DESKTOP-14RJCR8 shape: `/fleet/<id>/tools` answers 503, `/tools` answers the
-    // 46-tool registry with 15 destructive flags, and the default preset printed the registry's
-    // count as the machine's. The clock is pinned so the silence is exact.
+  it("counts an offline machine from the served static catalogue and still covers it", () => {
+    // D1/O21: the catalogue is the console's registry, not the machine's live `tools/list`, so an
+    // offline machine no longer needs a fallback note or a Retry. It stays covered and marked.
     const now = Date.UTC(2026, 10, 6, 12, 0, 0);
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    mocks.liveTools.mockReturnValue([]);
-    liveState.error = "this machine is not connected; connect it, then try again";
-    liveState.offline = true;
-    catalogue.tools = Array.from({ length: 46 }, (_, index) => ({
-      name: index < 15 ? `terminal.change${index}` : `files.read${index}`,
-      destructive: index < 15
-    }));
     const asleep: Device = {
       ...WORKSHOP,
       online: false,
@@ -534,127 +496,74 @@ describe("ConnectSheet", () => {
     try {
       draw({ device: asleep, devices: [asleep], initialSection: "tokens" });
 
-      // The default preset is All tools: the fallback note is drawn before any Choose tools… press.
       expect(
-        within(tokenForm()).getByText(
-          "46 tools (console registry; the machine is offline) · 15 can change this machine"
-        )
+        within(tokenForm()).getByText("2 tools · 1 can change this machine")
       ).toBeInTheDocument();
       expect(
         within(tokenForm()).getByText(
           "This token will cover workshop (offline, last seen 2h ago)."
         )
       ).toBeInTheDocument();
-      expect(
-        within(tokenForm()).getByText(/The machine is offline\. This form counts the static fallback/)
-      ).toBeInTheDocument();
+      expect(within(tokenForm()).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(within(tokenForm()).queryByText(/static fallback|last tool list|live list/i)).toBeNull();
 
-      // Non-destructive and the checklist keep the same note: it is about the catalogue, not the grid.
-      for (const preset of ["Non-destructive", "Choose tools…"]) {
+      // The count is about the catalogue, not the grid: every preset keeps stating it.
+      fireEvent.click(within(tokenForm()).getByRole("button", { name: "Non-destructive" }));
+      expect(within(tokenForm()).getByText("1 tool · 0 can change this machine")).toBeInTheDocument();
+      for (const preset of ["Choose tools…", "All tools"]) {
         fireEvent.click(within(tokenForm()).getByRole("button", { name: preset }));
-        expect(
-          within(tokenForm()).getByText(/This form counts the static fallback/)
-        ).toBeInTheDocument();
+        expect(within(tokenForm()).getByText("2 tools · 1 can change this machine")).toBeInTheDocument();
       }
     } finally {
       clock.mockRestore();
     }
   });
 
-  it("uses the last live list when the offline machine's list is already known", () => {
-    // The hook keeps the last good catalogue across a failed read. That list is still the machine's
-    // last one, so the count says where it came from and the static-fallback note does not apply.
-    liveState.error = "this machine is not connected; connect it, then try again";
-    liveState.offline = true;
-    const asleep: Device = { ...WORKSHOP, online: false };
-
-    draw({ device: asleep, devices: [asleep], initialSection: "tokens" });
-
-    expect(
-      within(tokenForm()).getByText(
-        "2 tools (last tool list the console read; the machine is offline) · 1 can change this machine"
-      )
-    ).toBeInTheDocument();
-    expect(within(tokenForm()).queryByText(/static fallback/)).not.toBeInTheDocument();
-  });
-
-  it("labels an online machine's unreadable live list as the console registry's", () => {
-    // A machine the fleet still marks online can fail its live read (a device tool error); the
-    // count is the registry's for the same reason, and the note does not call the machine offline.
-    mocks.liveTools.mockReturnValue([]);
-    liveState.error = "the machine's tool list could not be read";
-
+  it("labels the fallback catalogue as the console registry's and offers no Retry", () => {
+    catalogue.tools = [tool("files.read", "files", null), tool("terminal.write", "terminal", null)];
+    catalogue.source = "fallback";
+    catalogue.error = "the console registry could not be read";
     draw({ initialSection: "tokens" });
 
     expect(
       within(tokenForm()).getByText(
-        "2 tools (console registry; the machine's live list could not be read) · 1 can change this machine"
+        "2 tools (console registry; the registry could not be read) · " +
+          "the count of tools that can change a machine is read from the console registry"
       )
     ).toBeInTheDocument();
-    expect(
-      within(tokenForm()).getByText(
-        /The machine's token list could not be read\. Retry, or check that the machine is online\./
-      )
-    ).toBeInTheDocument();
-    expect(
-      within(tokenForm()).getByText("This token will cover workshop.")
-    ).toBeInTheDocument();
-  });
-
-  it("labels a registry count as reading the machine's live list, with no Retry yet", () => {
-    // The read has not answered: the form may count the registry to stay usable, but it must say
-    // that the machine's list is still on the wire rather than wear the count as the machine's.
-    mocks.liveTools.mockReturnValue([]);
-    liveState.loading = true;
-
-    draw({ initialSection: "tokens" });
-
-    expect(
-      within(tokenForm()).getByText(
-        "2 tools (console registry; reading the machine's live list) · 1 can change this machine"
-      )
-    ).toBeInTheDocument();
+    expect(within(tokenForm()).getByText("This token will cover workshop.")).toBeInTheDocument();
+    // The form does not own a second read or a Retry, and never calls the fallback a live list.
     expect(within(tokenForm()).queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(within(tokenForm()).queryByText(/static fallback/)).toBeNull();
-  });
-
-  it("draws one notice and one Retry for a failed live read, then reads again", () => {
-    mocks.liveTools.mockReturnValue([]);
-    liveState.error = "the machine's tool list could not be read";
-
-    draw({ initialSection: "tokens" });
-
-    const notice = within(tokenForm()).getByRole("status");
-    expect(notice).toHaveTextContent(
-      "The machine's token list could not be read. Retry, or check that the machine is online. This form counts the static fallback; " +
-        "the console refuses a plugin tool it cannot verify."
-    );
-    expect(within(tokenForm()).getAllByRole("button", { name: "Retry" })).toHaveLength(1);
-    fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
-    expect(liveState.retry).toHaveBeenCalledTimes(1);
-  });
-
-  it("says a failed refresh over the last live list, with one Retry", () => {
-    // The hook keeps the last good catalogue: that list is still the machine's last one, so the
-    // count names it and the failure is one notice rather than a fallback note.
-    liveState.error = "the console could not read the machine's tools";
-
-    draw({ initialSection: "tokens" });
-
     expect(
-      within(tokenForm()).getByText(
-        "2 tools (last tool list the console read; it could not be refreshed) · " +
-          "1 can change this machine"
-      )
-    ).toBeInTheDocument();
-    const notice = within(tokenForm()).getByRole("status");
-    expect(notice).toHaveTextContent(
-      "The machine's token list could not be read. Retry, or check that the machine is online. This form counts the last tool list " +
-        "the console read."
+      within(tokenForm()).queryByText(/static fallback|last tool list|live list|live catalogue/i)
+    ).toBeNull();
+    // The unread flags cannot be offered as "Non-destructive".
+    expect(within(tokenForm()).getByRole("button", { name: "Non-destructive" })).toBeDisabled();
+  });
+
+  it("says the registry is reading, with no zero count and no Retry", () => {
+    catalogue.tools = [];
+    catalogue.loading = true;
+    catalogue.source = "fallback";
+    draw({ initialSection: "tokens" });
+
+    expect(within(tokenForm()).getByText("Reading the console's tool registry…")).toBeInTheDocument();
+    expect(within(tokenForm()).queryByText(/0 tools/)).toBeNull();
+    expect(within(tokenForm()).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(tokenForm()).queryByText(/live list|static fallback/i)).toBeNull();
+  });
+
+  it("names the console registry when a served catalogue's flags were partly unread", () => {
+    catalogue.tools = [tool("files.read", "files", false), tool("terminal.write", "terminal", null)];
+    draw({ initialSection: "tokens" });
+
+    const count = within(tokenForm()).getByText(/2 tools/);
+    expect(count).toHaveTextContent(
+      "2 tools (console registry) · the count of tools that can change a machine is read from the console registry"
     );
-    expect(within(tokenForm()).queryByText(/static fallback/)).not.toBeInTheDocument();
-    fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
-    expect(liveState.retry).toHaveBeenCalledTimes(1);
+    expect(count).not.toHaveTextContent(/0 can change|read from a machine/);
+    expect(within(tokenForm()).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(tokenForm()).queryByText(/last tool list|live list/i)).toBeNull();
   });
 
   it("drops the client block to a Copied sentence", async () => {

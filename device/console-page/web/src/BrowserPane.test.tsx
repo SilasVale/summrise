@@ -64,6 +64,27 @@ describe("BrowserPane", () => {
     callToolMock.mockImplementation(async (_grant, name, args) => answerFor(name, args));
   });
 
+  it("renders the browser controls and Page input for a machine, with no takeover card", async () => {
+    // D4: the old Ops takeover card retired with Ops. Device > Screen keeps the MCP-driven browser
+    // controls and Page input, and the pane sends no /ops/ request.
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    try {
+      render(<BrowserPane grant={grant} deviceId="dev-1" />);
+      await screen.findByText("1 page.");
+      expect(screen.getByRole("heading", { name: "Navigate" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Page input" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Refresh view" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Open new tab" })).toBeInTheDocument();
+      expect(screen.getByLabelText("Text to type into the focused field")).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Takeover" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /take over browser/i })).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   describe("operation context", () => {
     type Operation = "open" | "navigate" | "close" | "stop" | "click" | "type" | "capture";
     type Change = "device" | "grant" | "offline" | "ABA";

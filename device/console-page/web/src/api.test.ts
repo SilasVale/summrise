@@ -128,42 +128,38 @@ describe("the answers", () => {
         status: 503,
         statusText: "Service Unavailable",
         json: {
-          error: "device_offline",
-          message: "this machine is not connected; connect it, then try again"
+          error: "console_unavailable",
+          message: "the console is still starting; try again"
         }
       })
     );
-    const failure = await failureOf(api.liveTools("dev-1"));
+    const failure = await failureOf(api.tools());
     expect(failure).toBeInstanceOf(HttpError);
     expect(failure).toMatchObject({
       status: 503,
-      code: "device_offline",
-      message: "this machine is not connected; connect it, then try again"
+      code: "console_unavailable",
+      message: "the console is still starting; try again"
     });
   });
 
-  it("reads the selected device's live catalogue from its own route", async () => {
+  it("reads the static tool registry from /tools with its flags and descriptions", async () => {
+    // D1/O21: the page's one catalogue is `GET /tools`; there is no per-device `/fleet/:id/tools`
+    // read any more.
     fetchMock.mockResolvedValue(
       answer({
-        json: {
-          tools: [
-            {
-              name: "terminal.create",
-              description: "open a shell",
-              inputSchema: { type: "object", properties: {} },
-              source: "builtin",
-              capability: "terminal",
-              destructive: true
-            }
-          ]
-        }
+        json: [
+          { name: "terminal.create", destructive: true, description: "open a shell" },
+          { name: "files.read", destructive: false }
+        ]
       })
     );
 
-    const result = await api.liveTools("dev one");
-    expect(result.tools[0].name).toBe("terminal.create");
-    expect(result.tools[0].capability).toBe("terminal");
-    expect(lastRequest().path).toBe("/fleet/dev%20one/tools");
+    const result = await api.tools();
+    expect(result).toEqual([
+      { name: "terminal.create", destructive: true, description: "open a shell" },
+      { name: "files.read", destructive: false }
+    ]);
+    expect(lastRequest().path).toBe("/tools");
   });
 
   it("falls back to statusText when a failing answer is empty", async () => {
