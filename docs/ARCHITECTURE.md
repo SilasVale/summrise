@@ -19,11 +19,12 @@ The hub is the device runtime:
 - **`summrise-console`** is the window and the door: it enrolls devices, serves the operator page,
   proxies MCP to each device, mints tokens, and reads each device's live tool list for the page. It
   does not execute tools and does not own plugin state.
-- **`summrise-shell`** is the P1 fallback window process in the user's session (`--panel`). The
-  visible P1 host is the Electron app **`device/desktop-electron`** (`SummriseDesktop.exe`): its
-  tray and main window over the hub entry/local page, plus the helper the device calls to launch
-  Chrome or capture that session's screen (`summrise-helper.exe`, owned by the Electron host). P2
-  removes the Rust fallback UI and `--panel`.
+- **`summrise-helper`** is the Electron-owned Windows native child: it launches Chrome in the
+  user's session and captures that session's screen, under a lease from the desktop host. The one
+  visible desktop shell is Electron, **`device/desktop-electron`** (`SummriseDesktop.exe`, pinned
+  Electron/Chromium, no WebView2 requirement): its tray and main window over the hub entry/local
+  page, its helper host, browser sessions and embedded views. The old Rust desktop shell and
+  its window-only fallback are gone.
 
 ## The console
 
@@ -199,8 +200,10 @@ device/
   plugin-host/       one MCP child per plugin, one lifecycle and one log
   plugin-sdk/        Rust client for the per-plugin capability broker
   kiln/              Summrise-owned remote compile orchestration
-  shell/             P1 fallback window (`--panel`, WebView2) and helper; removed P2
-  desktop-electron/  the P1 Electron desktop host: tray, hub/local main window, helper owner
+  helper/            the Electron-owned native child (summrise-helper.exe): Chrome launch, screen capture
+  desktop-electron/  the Electron desktop shell: tray, hub/local main window, helper host, browser sessions
+  summrise-shell-policy/  boot/menu/session/control/tray policy, committed wasm consumed by the Electron tree
+  summrise-url-policy/    URL/origin/certificate policy, committed wasm consumed by the Electron tree
   ui/                the design tokens both surfaces render through
   winsec/            the DACL the device's files live under on Windows
   winsys/            the Windows calls safe crates cannot make
@@ -438,7 +441,7 @@ contract, not a deployed enablement.
 - `docs/RELEASE.md` — how a release is published, deployed and verified against the world.
 - `docs/superpowers/specs/` — the designs and decisions, including the ones that were reversed.
 - `device/console-page/web/` — the React page and its screenshot harness; the built `dist/index.html` is
-  committed and embedded in the console binary.
+  committed and embedded in the device and console binaries (the console role remains until C5e).
 - `device/device/src/panel.rs` — the device's panel vocabulary and standalone action pages; the rendered page retired in panel-retirement S4, and the local surface is the React page at `/`.
 - `docs/OPERATIONS.md` — build, test, install, update and onboarding commands.
 

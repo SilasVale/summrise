@@ -21,7 +21,7 @@ fn usage_line(mode: &str) -> &'static str {
             "usage: summrise-stage stage --signer PATH --out PATH --version X.Y.Z \
 --channel stable|canary --source-sha SHA --mirror URL --launcher-pubkey HEX \
 --release-pubkey HEX --release-source-root PATH --launch PATH --device PATH \
---console PATH --shell PATH --setup PATH --launcher-seed PATH --release-seed PATH \
+--console PATH --setup PATH --launcher-seed PATH --release-seed PATH \
 [--min-version X.Y.Z] [--expected-cli-sha256 HEX --expected-cli-bytes N]"
         }
         "verify" => {
@@ -81,7 +81,6 @@ fn help_text(mode: &str) -> String {
 --launch PATH        built launcher artifact
 --device PATH        built device artifact
 --console PATH       built console artifact
---shell PATH         built shell artifact
 --setup PATH         built setup artifact
 --launcher-seed PATH launcher signing seed file
 --release-seed PATH  release signing seed file
@@ -248,7 +247,6 @@ fn run_stage(args: &[String]) -> ExitCode {
         "launch",
         "device",
         "console",
-        "shell",
         "setup",
         "launcher-seed",
         "release-seed",
@@ -258,7 +256,6 @@ fn run_stage(args: &[String]) -> ExitCode {
         "launch",
         "device",
         "console",
-        "shell",
         "setup",
         "launcher-seed",
         "release-seed",
@@ -275,7 +272,6 @@ fn run_stage(args: &[String]) -> ExitCode {
             parsed.path("launch"),
             parsed.path("device"),
             parsed.path("console"),
-            parsed.path("shell"),
             parsed.path("setup"),
         ],
         launcher_seed: parsed.path("launcher-seed"),

@@ -174,7 +174,7 @@ echo "== building the runtime for $target"
 # is `sc start`'s 1060 (measured 2026-11-06 on a real install, and the CI-built installer links the
 # same way). `+crt-static` makes the launcher and the app depend on system DLLs only.
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
-cargo xwin build --release --target "$target" -p summrise-launch -p summrise-device -p summrise-console -p summrise-shell
+cargo xwin build --release --target "$target" -p summrise-launch -p summrise-device -p summrise-console -p summrise-helper
 bin="target/$target/release"
 mkdir -p "$out"
 
@@ -200,7 +200,7 @@ const asar = require("@electron/asar");
 const [archive, version] = process.argv.slice(2);
 const files = asar.listPackage(archive).map((p) => p.replace(/\\/g, "/"));
 const required = [
-  "src/main.js", "src/helper-host.js", "src/fallback-shell.js", "src/hub-entry.js",
+  "src/main.js", "src/helper-host.js", "src/hub-entry.js",
   "src/cli-exit.js", "src/window-state.js", "src/self-check.js", "src/offline.html",
 ];
 for (const need of required) {
@@ -223,7 +223,7 @@ echo "== desktop payload: $desktop_source"
 sha256sum "$desktop_source/SummriseDesktop.exe" "$desktop_source/resources/app.asar" 2>/dev/null || true
 
 if [[ -n "$authenticode_signer" ]]; then
-    for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-shell.exe summrise-helper.exe; do
+    for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-helper.exe; do
         sign_file "$bin/$file"
     done
     # P1: the Electron image is signed AFTER pe-face; the icon/VERSIONINFO resources stay intact.
@@ -312,8 +312,8 @@ if [ -n "$makensis" ]; then
     if [ -n "${SUMMRISE_BROWSER_SOURCE:-}" ]; then
         browser_args=(-DBROWSER_SOURCE="$SUMMRISE_BROWSER_SOURCE")
     fi
-    # P1: no WebView2 bootstrapper is fetched or bundled; Electron ships its own Chromium and the
-    # setup only logs the machine's WebView2 state for the Rust fallback.
+    # P2: no WebView2 bootstrapper is fetched or bundled and there is no WebView2 requirement;
+    # Electron ships its own Chromium and the setup only logs the machine's runtime state.
     (cd installer && "$makensis" -DVERSION="$version" -DPORT="$port" \
         -DCHANNEL="$channel" -DSOURCE="$source_dir" \
         -DDESKTOP_SOURCE="$desktop_source_arg" "${browser_args[@]}" summrise.nsi)

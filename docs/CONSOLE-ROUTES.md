@@ -3,7 +3,7 @@
 The console's remaining HTTP surface, one row per method and path: **39 pairs over 39 paths** —
 32 registered by the console's control role in `device/console/src/http/console.rs`
 (`Console::control_route_table()`) and 7 by the page role in
-`device/console-page/src/events.rs` (`router()`). The server-rendered Rust shell rows were removed;
+`device/console-page/src/events.rs` (`router()`). The server-rendered rows were removed;
 the React page is the only operator surface.
 
 This file is the map; the source is the contract. When a route is added, removed or re-gated,

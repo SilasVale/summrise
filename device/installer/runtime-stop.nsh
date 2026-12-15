@@ -84,13 +84,13 @@ Function StopRuntime
     ${EndIf}
   ${LoopUntil} $7 == "1"
   FileWrite $6 "stop: app waited out after $2 attempt(s)$\r$\n"
-  ; The tray is a per-user process, not the service: close it before its image is replaced, and the
-  ; login Run entry (plus the start-shell task at the end of the section) starts the new one.
+  ; A STALE OLD RUST TRAY IS STILL A PROCESS. `summrise-shell.exe` is retired, but an upgrade from
+  ; a pre-P2 install may have it running; close it before images are replaced. It is never started
+  ; again: the login Run entry and the start-shell task start the Electron desktop host.
   !insertmacro RuntimeExec 'taskkill /F /IM summrise-shell.exe'
   Pop $0
-  ; Electron is the P1 surface: close the desktop app and its helper, and prove both images are
-  ; released before any root payload copy. The Rust fallback helper is the same helper image, so
-  ; one cleanup covers both owners.
+  ; Close the Electron desktop host and its native helper, and prove both images are released
+  ; before any root payload copy. One cleanup covers the only owner pair.
   Call StopDesktopHelper
   ${If} $R5 != "1"
     StrCpy $R6 "0"
@@ -125,8 +125,8 @@ FunctionEnd
 ; Desktop + helper cleanup: stop `SummriseDesktop.exe` (the Electron surface) and
 ; `summrise-helper.exe`, then wait (bounded: 3.5 s deadline / 4 s budget, sticky $R5) until both
 ; are absent from the process table AND both images are released. The image checks cover the
-; Electron image under `desktop\` and the flat fallback/helper image. A query failure or an
-; exhausted budget refuses replacement ($R5 = 0) rather than copying over a live image.
+; Electron image under `desktop\` and the flat helper image. A query failure or an exhausted
+; budget refuses replacement ($R5 = 0) rather than copying over a live image.
 Function ${PREFIX}StopDesktopHelper
   StrCpy $R5 "0"
   ; NOTE: NSIS System `.rN` writes to the plain variable `$N`, not `$RN` (see WinVer.nsh).

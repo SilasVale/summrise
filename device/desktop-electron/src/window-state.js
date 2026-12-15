@@ -17,9 +17,9 @@
 //
 // THE COORDINATES ARE DIP, ALWAYS. `screen` workAreas and `BrowserWindow` x/y/width/height are
 // device-independent pixels, so nothing here multiplies or divides by a display's `scaleFactor`:
-// a saved record means the same thing when the operator changes Windows display scaling. (The Rust
-// shell's `device/shell/src/app/window.rs` stores physical pixels and clamps against the virtual-
-// desktop union; this file is the Electron shell's own contract, not a port of that one.)
+// a saved record means the same thing when the operator changes Windows display scaling. (The
+// retired WebView2 surface stored physical pixels and clamped against the virtual-desktop union; this
+// file is the desktop host's own contract, not a port of that one.)
 //
 // NO THIRD-PARTY DEPENDENCY. The package has no runtime dependencies and none is added for window
 // state: this is hand-written CJS with a `window-state.d.ts` twin for `main.ts`, the same pattern as
@@ -28,8 +28,8 @@
 //
 // THE FILE IS `%LOCALAPPDATA%\Summrise\desktop-window.json` (falling back to
 // `<userData>\desktop-window.json` when LOCALAPPDATA is missing or empty, e.g. a non-Windows dev
-// box). It sits in the same directory as the Rust shell's `window.json` but is a DIFFERENT file:
-// the two shells never read each other's geometry, and neither touches the device data directory.
+// box). It sits beside the device's own state but is a DIFFERENT file: the desktop and the device
+// never read each other's geometry, and neither touches the other's data directory.
 //
 // EVERY ENTRY POINT IS TOTAL. `readWindowState` never throws: a missing, unreadable, malformed,
 // wrong-version or half-corrupt file answers the defaults, and one bad window key never discards the
@@ -42,12 +42,12 @@ const fs = require("fs");
 const path = require("path");
 
 const STATE_VERSION = 1;
-// First-run size = the Electron shell's existing 1200x800 (not the Rust shell's 1280x840): the
-// route-A window has always opened at this size, and first launch should not change its look.
+// First-run size = the desktop host's existing 1200x800: the route-A window has always opened at
+// this size, and first launch should not change its look.
 const WINDOW_DEFAULT = Object.freeze({ width: 1200, height: 800 });
 // The minimum usable window: the host page's narrow breakpoint is 760 px and the device page still
-// responds at 390 px, so 800x600 leaves a workable viewport below the 36 px title bar. The Rust
-// shell's 960x640 belongs to a different (WebView2 console) window, so it is not copied here.
+// responds at 390 px, so 800x600 leaves a workable viewport below the 36 px title bar. The retired
+// WebView2 console window's 960x640 belongs to a different window, so it is not copied here.
 const WINDOW_MIN = Object.freeze({ width: 800, height: 600 });
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 2.0;

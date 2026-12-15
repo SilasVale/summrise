@@ -1,8 +1,8 @@
 // SESSION DEEP LINKS AS PURE DATA AND DECISIONS (G8-B).
 //
-// The target is the MAIN window; P0 has no console window, so `src/console-links.ts` carries no
-// console-window branches or identifiers. This suite pins the four Rust fragments character for
-// character, the JSON-literal hash script, the hash-vs-load decision table, and the module's purity
+// The target is the MAIN window; the host has no console window, so `src/console-links.ts` carries
+// no console-window branches or identifiers. This suite pins the four Session fragments character
+// for character, the JSON-literal hash script, the hash-vs-load decision table, and the module's purity
 // (no Electron import, no console-window code path).
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -14,7 +14,7 @@ const { SESSION_FRAGMENTS, sessionFragment, hashScript, deepLinkTarget } = requi
 const ROOT = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, ROOT), "utf8");
 
-test("the four session rows are the Rust shell's four fragments, character for character", () => {
+test("the four session rows are the four fragments, character for character", () => {
   assert.deepEqual(SESSION_FRAGMENTS, {
     "new-pty": "#device/terminal/new=local",
     "new-ssh": "#device/terminal/new=ssh",
@@ -29,7 +29,7 @@ test("the four session rows are the Rust shell's four fragments, character for c
     "new-ssh": "#device/terminal/new=ssh",
     "new-serial": "#device/terminal/new=serial",
     "new-browser": "#device/browser/open=about%3Ablank",
-  }), "the Rust constants verbatim (the device page's surface-link reader matches them)");
+  }), "the constants verbatim (the device page's surface-link reader matches them)");
 });
 
 test("the hash script is a JSON literal: a quote cannot become script", () => {

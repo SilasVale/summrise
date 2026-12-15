@@ -41,8 +41,8 @@ ${Using:StrFunc} UnStrRep
 !ifndef SOURCE
   !error "SOURCE is required (-DSOURCE=<dir with summrise-launch.exe and the signed sidecar>)"
 !endif
-; The Electron surface is required: a Rust-only setup would install a shell the login Run entry no
-; longer starts, and silently fall back to a surface P2 removes.
+; The Electron desktop payload is required: the login Run entry and shortcuts start it, and the
+; native helper has no owner without it.
 !ifndef DESKTOP_SOURCE
   !error "DESKTOP_SOURCE is required (-DDESKTOP_SOURCE=<dir with SummriseDesktop.exe>)"
 !endif
@@ -127,7 +127,7 @@ Var EnrollCode
 !define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "Review the details below. Setup log: $TEMP\summrise-setup.log"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Summrise is installed"
-!define MUI_FINISHPAGE_TEXT "${PRODUCT} ${VERSION} is installed and the device service is running.$\r$\n$\r$\nNext: open https://console.saisi.online -> Machines -> Add a machine.$\r$\nOn this PC: tray Summrise -> Open panel -> Enroll this machine.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log$\r$\n$\r$\nChoose Finish to close setup."
+!define MUI_FINISHPAGE_TEXT "${PRODUCT} ${VERSION} is installed and the device service is running.$\r$\n$\r$\nNext: open https://console.saisi.online -> Machines -> Add a machine.$\r$\nOn this PC: tray Summrise -> Open local page (this machine) -> Enroll this machine.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log$\r$\n$\r$\nChoose Finish to close setup."
 !insertmacro MUI_PAGE_FINISH
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "Remove Summrise from this machine.$\r$\nThe device service and program files will be removed. A separate prompt lets you choose whether to delete device data."
 !define MUI_UNCONFIRMPAGE_TEXT_LOCATION "Program folder"
@@ -691,7 +691,6 @@ Section "Summrise runtime" SecRuntime
   File /oname=summrise-launch.exe "${SOURCE}\summrise-launch.exe"
   File /oname=summrise-device.exe "${SOURCE}\summrise-device.exe"
   File /oname=summrise-console.exe "${SOURCE}\summrise-console.exe"
-  File /oname=summrise-shell.exe "${SOURCE}\summrise-shell.exe"
   File /oname=summrise-helper.exe "${SOURCE}\summrise-helper.exe"
   ${IfNot} ${FileExists} "$INSTDIR\summrise-helper.exe"
     FileWrite $6 "helper: missing after copy; refusing incomplete install$\r$\n"
@@ -699,18 +698,13 @@ Section "Summrise runtime" SecRuntime
     SetErrorLevel 1
     Abort
   ${EndIf}
-  ; **THE FALLBACK'S BINARY MUST BE THERE WHEN THE COPY IS DONE.** `File` is compile-time packaging,
-  ; so a release that omitted `summrise-shell.exe` fails at makensis; this runtime check catches the
-  ; other case — a copy that did not land (a locked or denied path) — before the setup reports a
-  ; successful install whose fallback tray row would spawn nothing.
-  ${IfNot} ${FileExists} "$INSTDIR\summrise-shell.exe"
-    FileWrite $6 "shell: summrise-shell.exe missing after the copy; the fallback would be a dead click$\r$\n"
-    FileClose $6
-    SetErrorLevel 1
-    Abort
-  ${EndIf}
-  FileWrite $6 "shell: summrise-shell.exe present$\r$\n"
-  ; **THE ELECTRON DESKTOP PAYLOAD IS THE SURFACE; THE FLAT SHELL IS THE P1 FALLBACK.** The
+  ; **THE RUST SHELL IS RETIRED; A STALE IMAGE FROM AN OLD INSTALL IS REMOVED.** `StopRuntime`
+  ; already killed a running `summrise-shell.exe` (and any stale old tray loses the
+  ; `Local\SummriseShell` lease to the Electron helper). Deleting the old image here means an
+  ; upgrade from 2.0.x/P1 leaves no shell binary that could be started later; a clean install has
+  ; nothing to delete. Nothing is copied here: the Electron desktop payload is the surface.
+  Delete "$INSTDIR\summrise-shell.exe"
+  ; **THE ELECTRON DESKTOP PAYLOAD IS THE SURFACE.** The
   ; desktop directory is replaced as a whole only after StopRuntime proved both `SummriseDesktop.exe`
   ; and `summrise-helper.exe` are gone and their images released (runtime-stop.nsh). Removing the old
   ; directory first prevents old and new DLLs/resources mixing across generations. The payload is
@@ -756,18 +750,18 @@ Section "Summrise runtime" SecRuntime
     Abort
   ${EndIf}
   FileWrite $6 "desktop payload: SummriseDesktop.exe and resources\app.asar present$\r$\n"
-  ; **WEBVIEW2 IS ONLY THE RUST FALLBACK'S RENDERER NOW.** Electron carries its own Chromium; the
-  ; `--panel` fallback shell still opens a WebView2 window. The setup no longer bundles Microsoft's
-  ; Evergreen bootstrapper (the bootstrapper define is gone from CI/publish): it records the runtime state for the
-  ; fallback's operator and leaves installation to Windows Update/the surface's own error page. The
-  ; machine-wide runtime registers under WOW6432Node even on 64-bit Windows.
+  ; **WEBVIEW2 IS INFORMATIONAL ONLY.** Electron carries its own Chromium, so the product has no
+  ; WebView2 requirement. The setup no longer bundles Microsoft's Evergreen bootstrapper (the
+  ; bootstrapper define is gone from CI/publish): it records the runtime state for the operator and
+  ; leaves installation to Windows Update. The machine-wide runtime registers under WOW6432Node
+  ; even on 64-bit Windows.
   ClearErrors
   ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
   ${If} ${Errors}
     StrCpy $0 ""
   ${EndIf}
   ${If} $0 == ""
-    FileWrite $6 "webview2 runtime: not registered; the Electron surface carries its own Chromium and the Rust fallback will name its absence$\r$\n"
+    FileWrite $6 "webview2 runtime: not registered; Electron carries its own Chromium (no WebView2 requirement)$\r$\n"
   ${Else}
     FileWrite $6 "webview2 runtime: '$0'$\r$\n"
   ${EndIf}
@@ -786,7 +780,8 @@ Section "Summrise runtime" SecRuntime
   ; starts it in the logged-in user's session at every login, with no elevation and no second
   ; credential. Zero arguments: the default is to show the window (`SUMMRISE_START_VISIBLE=0` is the
   ; per-user tray-first switch). The value name stays `SummriseShell` so no old/new pair can both
-  ; start; the target is the Electron surface, never the flat Rust fallback.
+  ; start; the target is the Electron surface. A stale flat Rust shell is deleted above and never
+  ; started.
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell" '"$INSTDIR\desktop\SummriseDesktop.exe"'
 
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${PRODUCT}"
@@ -1017,11 +1012,12 @@ Section "Summrise runtime" SecRuntime
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ; The stop above killed the tray so its image could be replaced. The login Run entry only covers
-  ; the next sign-in; start it now in the logged-on user's session so an upgrade does not look like a
-  ; vanished product. The one-shot task only supplies SYSTEM's SeTcb privilege: the launcher itself
-  ; starts the shell with the user's token, environment and `winsta0\\default`. A failure here is
-  ; logged, not fatal: the next sign-in still starts it.
+  ; The stop above killed the Electron host and helper so their images could be replaced. The login
+  ; Run entry only covers the next sign-in; start the Electron host now in the logged-on user's
+  ; session so an upgrade does not look like a vanished product. The one-shot task only supplies
+  ; SYSTEM's SeTcb privilege: the launcher itself starts `desktop\SummriseDesktop.exe` with the
+  ; user's token, environment and `winsta0\\default`. A failure here is logged, not fatal: the next
+  ; sign-in still starts it.
   FileOpen $9 "$INSTDIR\start-shell.cmd" w
   FileWrite $9 "@echo off$\r$\n"
   FileWrite $9 "$\"$INSTDIR\summrise-launch.exe$\" --start-shell --install $\"$INSTDIR$\"$\r$\n"
@@ -1076,8 +1072,8 @@ Section "Summrise runtime" SecRuntime
   ; These two common links belong to the installer and are repaired on every successful install.
   ; SetOutPath supplies the shortcut's working directory; targets stay under the stable root.
   ; The target is the Electron desktop app with ZERO arguments (the default is to show the window);
-  ; the working directory is the desktop payload beside it. `--panel` stays an explicit operator
-  ; argument for the P1 Rust fallback only and is never written into a link.
+  ; the working directory is the desktop payload beside it. No surface flag is written into a link
+  ; (a stale fallback flag on an old link is ignored by the host).
   StrCpy $R0 "$INSTDIR\desktop\SummriseDesktop.exe"
   StrCpy $R1 ""
   SetOutPath "$INSTDIR\desktop"
@@ -1153,6 +1149,8 @@ Section "Uninstall"
     SetErrorLevel 1
     Abort
   ${EndIf}
+  ; A stale old Rust tray from an upgraded install must not keep running after the Electron surface
+  ; is removed; the Electron host and its helper were just stopped by StopDesktopHelper.
   nsExec::Exec 'taskkill /F /IM summrise-shell.exe'
   nsExec::ExecToStack '"$INSTDIR\summrise-launch.exe" --uninstall-service'
   Pop $0
@@ -1184,6 +1182,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Summrise.lnk"
   Delete "$INSTDIR\repair.cmd"
   Delete "$INSTDIR\summrise-launch.exe"
+  ; `summrise-shell.exe` is retired and only a stale pre-P2 upgrade can have it; delete defensively.
   Delete "$INSTDIR\summrise-shell.exe"
   Delete "$INSTDIR\summrise-helper.exe"
   Delete "$INSTDIR\summrise-device.exe"
