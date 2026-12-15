@@ -9210,6 +9210,11 @@ try {
           await page.getByRole('button', { name: 'Connect a client', exact: true }).first().click();
           const connectDialog = page.getByRole('dialog', { name: 'Connect a client' });
           await connectDialog.waitFor({ timeout: waitBudget(10_000) });
+          // Escape closes only the dialog that OWNS the modal stack (Sheet reads its top role
+          // through state, and `aria-modal="true"` is the page's own signal that it has taken
+          // it). Pressing Escape on first paint raced that render and was ignored; the sheet
+          // then stayed open for the full wait. Wait for the page to say the sheet is top.
+          await page.locator('.sheet[role="dialog"][aria-modal="true"]').waitFor({ timeout: waitBudget(10_000) });
           await page.keyboard.press('Escape');
           await connectDialog.waitFor({ state: 'detached' });
         }

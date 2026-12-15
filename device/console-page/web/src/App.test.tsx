@@ -54,6 +54,7 @@ const mocks = vi.hoisted(() => ({
   workspace: vi.fn(),
   setWorkspacePolicy: vi.fn(),
   grantWorkspaceDevice: vi.fn(),
+  revokeWorkspaceDevice: vi.fn(),
   meshReadiness: vi.fn(),
   principalPrepare: vi.fn(),
 }));
@@ -88,6 +89,7 @@ vi.mock("./api", () => ({
     workspace: mocks.workspace,
     setWorkspacePolicy: mocks.setWorkspacePolicy,
     grantWorkspaceDevice: mocks.grantWorkspaceDevice,
+    revokeWorkspaceDevice: mocks.revokeWorkspaceDevice,
     principal: { prepare: mocks.principalPrepare }
   },
   meshReadiness: mocks.meshReadiness,
@@ -372,6 +374,7 @@ beforeEach(() => {
   });
   mocks.setWorkspacePolicy.mockReset();
   mocks.grantWorkspaceDevice.mockReset();
+  mocks.revokeWorkspaceDevice.mockReset();
   mocks.audit.mockResolvedValue([]);
   mocks.auditRange.mockResolvedValue({ lines: [] });
   // The day read is its own route now. Tests that care about the difference set it; everyone else

@@ -2515,4 +2515,5 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 .workspace-granted ul { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--sp-1); }
 .workspace-granted li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); padding: var(--sp-1-5) var(--sp-2); border: 1px solid var(--line); border-radius: var(--radius-sm2); background: var(--canvas); }
 .workspace-granted li .mono { overflow-wrap: anywhere; }
+.workspace-granted li > .notice { flex-basis: 100%; }
 .workspace-grant-form { display: grid; gap: var(--sp-2); max-width: 36rem; }
