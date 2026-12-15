@@ -94,7 +94,8 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
             &identity,
             None,
             crate::http::now_ms().max(0) as u64,
-        )?;
+        )
+        .map_err(|error| crate::hub::HubError::refused(error.code(), error.to_string()))?;
     }
     // The hub role opens its control role before anything binds: a node returns `None` without
     // touching the control store or the entry port, and a hub whose control role cannot open
@@ -1097,6 +1098,58 @@ mod tests {
         assert!(
             block.contains("BrowserPackPin::default()"),
             "the start path must pass the production pin, not a synthetic one: {block}"
+        );
+    }
+
+    /// **BOOT ORDER IS THE CUSTODY FLOOR.** The persisted floor must be installed before
+    /// `hub::open` opens the control role and before any entry door can bind. A source-reading
+    /// test because the real wiring lives in `run()`; it pins the exact statements and order,
+    /// so deleting or moving the preload fails here instead of silently booting a hub under a
+    /// stale floor.
+    #[test]
+    fn the_hub_boot_installs_the_persisted_floor_before_hub_open_and_any_entry() {
+        const STARTUP: &str = include_str!("startup.rs");
+        let boot_block = STARTUP
+            .find("if hub_boot_pin {")
+            .expect("the hub boot preloads the persisted floor");
+        let boot_pin = STARTUP[boot_block..]
+            .find("crate::node::boot_pin(")
+            .expect("the hub boot installs the persisted floor through node::boot_pin")
+            + boot_block;
+        let boot_pin_block = &STARTUP[boot_block..(boot_pin + 400).min(STARTUP.len())];
+        assert!(
+            boot_pin_block.contains("None,\n            crate::http::now_ms().max(0) as u64,"),
+            "the hub preloads the persisted floor only (no console credential): {boot_pin_block}"
+        );
+        assert!(
+            boot_pin_block.contains("HubError::refused(error.code()"),
+            "a corrupt persisted pin refuses the hub boot with its closed code: {boot_pin_block}"
+        );
+        let hub_open = STARTUP
+            .find("let hub = crate::hub::open(&config)?;")
+            .expect("the start path opens the hub role");
+        let http_serve = STARTUP
+            .find("crate::http::serve(")
+            .expect("the start path serves");
+        assert!(
+            boot_pin < hub_open,
+            "the persisted floor is installed before hub::open ({boot_pin} < {hub_open})"
+        );
+        assert!(
+            hub_open < http_serve,
+            "the hub control role opens before serving can bind any entry door"
+        );
+        // The entry bind itself is inside http::serve, after the opened hub is matched.
+        const HTTP_SERVE: &str = include_str!("../http/serve.rs");
+        let entry = HTTP_SERVE
+            .find("entry::serve_entry(")
+            .expect("http::serve mounts the hub entry");
+        let listener = HTTP_SERVE
+            .find("let listener = bind(&config).await?;")
+            .expect("http::serve binds the local listener");
+        assert!(
+            entry < listener,
+            "the entry door is served before the loopback listener binds (a refused hub binds nothing)"
         );
     }
 }
