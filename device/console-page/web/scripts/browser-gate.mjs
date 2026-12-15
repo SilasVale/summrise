@@ -3224,13 +3224,25 @@ try {
   const skeleton = await page.evaluate(() => {
     const list = document.querySelector('.skeleton-list');
     if (!list) return null;
+    // The Skeleton atom names its live region through `aria-labelledby` + visually hidden text
+    // (`ui/Skeleton.tsx`: the hidden label is the region's NAME); the older hand-rolled skeletons
+    // on this page carried `aria-label` directly. Read the accessible name either way, so the
+    // "names no read" assertion below reads the name the page actually exposes rather than
+    // passing only on one attribute spelling of it.
+    const accessibleName = (node) => {
+      const ariaLabel = node.getAttribute('aria-label');
+      if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
+      const ids = (node.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
+      const labelledBy = ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ').trim();
+      return labelledBy || null;
+    };
     const rows = [...list.children].filter((c) => /skeleton-row/.test(c.className));
     const firstRow = rows[0] ?? null;
     const bar = firstRow?.querySelector('.skeleton') ?? null;
     const rowStyle = firstRow ? getComputedStyle(firstRow) : null;
     return {
       role: list.getAttribute('role'),
-      label: list.getAttribute('aria-label'),
+      label: accessibleName(list),
       w: Math.round(list.getBoundingClientRect().width),
       h: Math.round(list.getBoundingClientRect().height),
       rows: rows.length,
@@ -3260,7 +3272,7 @@ try {
   }
   step(
     `a fleet read held ${HELD_MS} ms drew a RENDERED skeleton ${skeleton.w}x${skeleton.h}: ` +
-      `role="${skeleton.role}" aria-label=${JSON.stringify(skeleton.label)}, ${skeleton.rows} rows, ` +
+      `role="${skeleton.role}" name=${JSON.stringify(skeleton.label)}, ${skeleton.rows} rows, ` +
       `radius ${skeleton.rowRadius}, pad ${skeleton.rowPad}, gap ${skeleton.gap}, bar ${skeleton.barRadius}`
   );
   // Release the hold and let the real fleet arrive; the zero-fleet leg below starts from a clean state.
