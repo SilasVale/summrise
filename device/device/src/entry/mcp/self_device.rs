@@ -52,6 +52,10 @@ pub(crate) struct SelfDevice {
     key: Option<VerifyingKey>,
     wire_id: String,
     peer_id: String,
+    /// The hosted workspace pin `(workspace, epoch)` the entry verified against. A hub has no
+    /// console enrollment credential, so its boot-scoped `node::current_pin()` has only the
+    /// persisted floor; the self door takes the verified entry pin instead.
+    pin: Option<crate::node::WorkspacePin>,
 }
 
 impl SelfDevice {
@@ -62,12 +66,14 @@ impl SelfDevice {
         key: Option<VerifyingKey>,
         wire_id: impl Into<String>,
         peer_id: impl Into<String>,
+        pin: Option<crate::node::WorkspacePin>,
     ) -> Self {
         SelfDevice {
             server,
             key,
             wire_id: wire_id.into(),
             peer_id: peer_id.into(),
+            pin,
         }
     }
 
@@ -187,13 +193,16 @@ impl SelfExecutor for SelfDevice {
         frame.subkey = principal_subkey.cloned();
         frame.trace = Some(trace.to_owned());
         let target = format!("mcp:{}", self.peer_id);
-        let door = self.server.c1_verify().then(|| {
-            crate::remote::PrincipalDoor::new(
-                &target,
-                self.server.principal_replay(),
-                self.key,
-            )
-        });
+        let door = self
+            .server
+            .c1_verify()
+            .then(|| crate::remote::PrincipalDoor {
+                target: &target,
+                pin: self.pin.clone(),
+                replay: self.server.principal_replay(),
+                root_key: self.key,
+                subkey_min_epoch: crate::node::process_min_epoch(),
+            });
         let admitted = crate::remote::admit_mesh(
             &frame,
             &self.peer_id,
@@ -243,9 +252,9 @@ mod tests {
     use crate::entry::test_support;
     use crate::mcp::Audit;
     use crate::test_support::TempDir;
+    use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
     use summrise_core::grant::{canonical_message, Grant};
-    use ed25519_dalek::{Signer, SigningKey};
 
     const NOW_MS: i64 = 1_700_000_000_000;
 
@@ -276,14 +285,17 @@ mod tests {
     fn server() -> (Arc<DeviceServer>, TempDir) {
         let dir = TempDir::new("s4-self-device");
         let config = test_support::config(dir.as_ref());
-        let server = Arc::new(DeviceServer::new(&config, crate::capabilities::terminal::Limits::default()));
+        let server = Arc::new(DeviceServer::new(
+            &config,
+            crate::capabilities::terminal::Limits::default(),
+        ));
         (server, dir)
     }
 
     fn executor(server: Arc<DeviceServer>) -> SelfDevice {
         let wire = "aa".repeat(32);
         let peer = "bb".repeat(32);
-        SelfDevice::new(server, Some(signing().verifying_key()), wire, peer)
+        SelfDevice::new(server, Some(signing().verifying_key()), wire, peer, None)
     }
 
     #[tokio::test]
@@ -291,7 +303,11 @@ mod tests {
         let (server, _dir) = server();
         let self_device = executor(server);
         let mcp = json!({"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}});
-        let grant = signed_grant(&"bb".repeat(32), &[], (crate::http::now_ms() as u64) + 60_000);
+        let grant = signed_grant(
+            &"bb".repeat(32),
+            &[],
+            (crate::http::now_ms() as u64) + 60_000,
+        );
         let trace = "0123456789abcdef0123456789abcdef";
         let answer = self_device
             .execute_grant(mcp, &grant, None, trace)
@@ -299,7 +315,10 @@ mod tests {
             .expect("self execution never maps to a forward transport error");
         assert_eq!(answer["jsonrpc"], "2.0");
         assert_eq!(answer["id"], 7);
-        assert!(answer["result"]["tools"].is_array(), "real DeviceServer answer: {answer}");
+        assert!(
+            answer["result"]["tools"].is_array(),
+            "real DeviceServer answer: {answer}"
+        );
     }
 
     #[tokio::test]
@@ -307,7 +326,11 @@ mod tests {
         let (server, dir) = server();
         let self_device = executor(server);
         let mcp = json!({"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}});
-        let grant = signed_grant(&"dd".repeat(32), &[], (crate::http::now_ms() as u64) + 60_000);
+        let grant = signed_grant(
+            &"dd".repeat(32),
+            &[],
+            (crate::http::now_ms() as u64) + 60_000,
+        );
         let trace = "0123456789abcdef0123456789abcdef";
         let answer = self_device
             .execute_grant(mcp, &grant, None, trace)
@@ -319,7 +342,10 @@ mod tests {
         // The target's one refusal audit row is written by the same admission path a mesh peer
         // takes; no `mcp` success row is invented here.
         let audit = std::fs::read_to_string(dir.join("events.jsonl")).unwrap_or_default();
-        assert!(audit.contains("deny"), "target refusal row written: {audit}");
+        assert!(
+            audit.contains("deny"),
+            "target refusal row written: {audit}"
+        );
     }
 
     #[tokio::test]
@@ -333,7 +359,10 @@ mod tests {
             (crate::http::now_ms() as u64) + 60_000,
         );
         let trace = "fedcba9876543210fedcba9876543210";
-        let answer = self_device.execute_grant(mcp, &grant, None, trace).await.unwrap();
+        let answer = self_device
+            .execute_grant(mcp, &grant, None, trace)
+            .await
+            .unwrap();
         assert_eq!(answer["id"], 9);
         // Either the tool answers or the device refuses the path; both prove the handle ran under
         // the grant (never a transport error from the forwarder).
@@ -348,6 +377,7 @@ mod tests {
             Some(signing().verifying_key()),
             "aa".repeat(32),
             "bb".repeat(32),
+            None,
         );
         assert_eq!(self_device.wire_id(), "aa".repeat(32));
         assert_eq!(self_device.peer_id(), "bb".repeat(32));
@@ -359,14 +389,24 @@ mod tests {
         let (server, dir) = server();
         let self_device = executor(server);
         let mcp = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
-        let grant = signed_grant(&"bb".repeat(32), &[], (crate::http::now_ms() as u64) + 60_000);
+        let grant = signed_grant(
+            &"bb".repeat(32),
+            &[],
+            (crate::http::now_ms() as u64) + 60_000,
+        );
         let trace = "00000000000000000000000000000000";
-        let answer = self_device.execute_grant(mcp, &grant, None, trace).await.unwrap();
+        let answer = self_device
+            .execute_grant(mcp, &grant, None, trace)
+            .await
+            .unwrap();
         assert_eq!(answer["result"], json!({}));
         // `ping` is a local answer at the target and writes no target pair; the audit file is
         // still the hub's own.
         let audit = std::fs::read_to_string(dir.join("events.jsonl")).unwrap_or_default();
-        assert!(!audit.contains("mcp"), "no mcp row from the target's local ping: {audit}");
+        assert!(
+            !audit.contains("mcp"),
+            "no mcp row from the target's local ping: {audit}"
+        );
         let _ = Audit::new(dir.as_ref());
         let _ = NOW_MS;
     }

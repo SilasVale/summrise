@@ -29,5 +29,5 @@ pub(crate) use door::*;
 pub(crate) use facts::*;
 #[cfg(test)]
 pub(crate) use route::*;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) use target::handle as target_handle;

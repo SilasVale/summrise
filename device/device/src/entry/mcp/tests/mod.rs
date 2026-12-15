@@ -26,9 +26,7 @@ use super::control::{
     DeviceRef, GrantRefusalCode, IssuedRoute, McpControl, PrepareRefusal, Prepared, Resolution,
     TokenFacts, TokenRefusal, WireRefusal,
 };
-use super::forward::{
-    Dialed, ForwardError, GrantDialer,
-};
+use super::forward::{Dialed, ForwardError, GrantDialer};
 use super::self_device::SelfExecutor;
 use super::state::McpState;
 use crate::entry::subkey::SubkeyTrust;
@@ -51,11 +49,21 @@ pub(crate) fn device(wire_tag: &str, peer_tag: &str, name: Option<&str>) -> Devi
     }
 }
 
-/// A fleet token: `device_ids = None` (opens `/mcp/all`).
+/// A fleet token (opens `/mcp/all`); `devices` is the token's fleet scope.
 pub(crate) fn fleet_facts(id: &str, devices: Vec<DeviceRef>, tools: &[&str]) -> TokenFacts {
     TokenFacts {
         id: id.to_owned(),
-        device_ids: None,
+        fleet: true,
+        device_ids: if devices.is_empty() {
+            None
+        } else {
+            Some(
+                devices
+                    .iter()
+                    .map(|device| device.wire_id.clone())
+                    .collect(),
+            )
+        },
         device_id: String::new(),
         tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         allow_destructive: false,
@@ -66,11 +74,12 @@ pub(crate) fn fleet_facts(id: &str, devices: Vec<DeviceRef>, tools: &[&str]) -> 
     }
 }
 
-/// A device token: `device_ids = Some([wire_id])` and `device_id = wire_id`.
+/// A device token: `device_id = wire_id` and no fleet scope.
 pub(crate) fn device_facts(id: &str, device: &DeviceRef, tools: &[&str]) -> TokenFacts {
     TokenFacts {
         id: id.to_owned(),
-        device_ids: Some(vec![device.wire_id.clone()]),
+        fleet: false,
+        device_ids: None,
         device_id: device.wire_id.clone(),
         tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         allow_destructive: false,
@@ -283,7 +292,9 @@ pub(crate) struct FakeControl {
     pub online: Mutex<Option<DeviceRef>>,
     pub resolutions: Mutex<HashMap<String, Resolution>>,
     pub wire_devices: Mutex<HashMap<String, Result<DeviceRef, WireRefusal>>>,
-    pub grants: Mutex<HashMap<String, Result<(GrantEnvelope, Option<SubkeyCertificate>), GrantRefusalCode>>>,
+    pub grants: Mutex<
+        HashMap<String, Result<(GrantEnvelope, Option<SubkeyCertificate>), GrantRefusalCode>>,
+    >,
     pub prepare_override: Mutex<Option<Result<Prepared, PrepareRefusal>>>,
     pub issue_override: Mutex<Option<Result<IssuedRoute, PrepareRefusal>>>,
     pub calls: Mutex<Vec<String>>,
@@ -316,11 +327,17 @@ impl FakeControl {
     }
 
     pub(crate) fn token(&self, secret: &str, facts: TokenFacts) {
-        self.tokens.lock().unwrap().insert(secret.to_owned(), Ok(facts));
+        self.tokens
+            .lock()
+            .unwrap()
+            .insert(secret.to_owned(), Ok(facts));
     }
 
     pub(crate) fn token_refused(&self, secret: &str, refusal: TokenRefusal) {
-        self.tokens.lock().unwrap().insert(secret.to_owned(), Err(refusal));
+        self.tokens
+            .lock()
+            .unwrap()
+            .insert(secret.to_owned(), Err(refusal));
     }
 
     pub(crate) fn calls(&self) -> Vec<String> {
@@ -335,7 +352,12 @@ impl FakeControl {
         self.denied.lock().unwrap().clone()
     }
 
-    pub(crate) fn grant_for(&self, target: &DeviceRef, facts: &TokenFacts, now_ms: u64) -> GrantEnvelope {
+    pub(crate) fn grant_for(
+        &self,
+        target: &DeviceRef,
+        facts: &TokenFacts,
+        now_ms: u64,
+    ) -> GrantEnvelope {
         let grant = Grant {
             device_id: target.peer_id.clone(),
             tools: facts.tools.clone(),
@@ -404,7 +426,10 @@ fn hex(bytes: &[u8]) -> String {
 #[axum::async_trait]
 impl McpControl for FakeControl {
     fn authenticate_token(&self, secret: &str, _now_ms: u64) -> Result<TokenFacts, TokenRefusal> {
-        self.calls.lock().unwrap().push("authenticate_token".to_owned());
+        self.calls
+            .lock()
+            .unwrap()
+            .push("authenticate_token".to_owned());
         self.tokens
             .lock()
             .unwrap()
@@ -414,11 +439,11 @@ impl McpControl for FakeControl {
     }
 
     fn opens_device(&self, facts: &TokenFacts) -> bool {
-        facts.device_ids.is_some()
+        !facts.fleet
     }
 
     fn opens_aggregate(&self, facts: &TokenFacts) -> bool {
-        facts.device_ids.is_none()
+        facts.fleet
     }
 
     fn scoped_devices(&self, _facts: &TokenFacts, _now_ms: u64) -> Vec<DeviceRef> {
@@ -432,7 +457,10 @@ impl McpControl for FakeControl {
     }
 
     fn resolve(&self, _facts: &TokenFacts, requested: &str, _now_ms: u64) -> Resolution {
-        self.calls.lock().unwrap().push(format!("resolve:{requested}"));
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("resolve:{requested}"));
         self.resolutions
             .lock()
             .unwrap()
@@ -442,7 +470,10 @@ impl McpControl for FakeControl {
     }
 
     fn resolve_wire_device(&self, wire_id: &str, _now_ms: u64) -> Result<DeviceRef, WireRefusal> {
-        self.calls.lock().unwrap().push(format!("resolve_wire_device:{wire_id}"));
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("resolve_wire_device:{wire_id}"));
         self.wire_devices
             .lock()
             .unwrap()
@@ -457,7 +488,10 @@ impl McpControl for FakeControl {
         _device_id: &str,
         _now_ms: u64,
     ) -> Result<(GrantEnvelope, Option<SubkeyCertificate>), GrantRefusalCode> {
-        self.calls.lock().unwrap().push("verify_grant_bearer".to_owned());
+        self.calls
+            .lock()
+            .unwrap()
+            .push("verify_grant_bearer".to_owned());
         self.grants
             .lock()
             .unwrap()
@@ -484,7 +518,10 @@ impl McpControl for FakeControl {
         target: &DeviceRef,
         now_ms: u64,
     ) -> Result<IssuedRoute, PrepareRefusal> {
-        self.calls.lock().unwrap().push("issue_route_for_browser".to_owned());
+        self.calls
+            .lock()
+            .unwrap()
+            .push("issue_route_for_browser".to_owned());
         if let Some(overridden) = self.issue_override.lock().unwrap().clone() {
             return overridden;
         }
@@ -647,7 +684,10 @@ pub(crate) fn request_with_principal(
 }
 
 /// Replace the authorization header on a request.
-pub(crate) fn with_bearer(mut request: axum::http::Request<Body>, bearer: &str) -> axum::http::Request<Body> {
+pub(crate) fn with_bearer(
+    mut request: axum::http::Request<Body>,
+    bearer: &str,
+) -> axum::http::Request<Body> {
     request.headers_mut().insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {bearer}")).expect("a header value"),

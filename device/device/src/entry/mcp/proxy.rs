@@ -49,13 +49,20 @@ fn parse_wrapper(body: &[u8]) -> Result<ProxyBody, Response> {
     };
     // S1's closed answer for a legacy grant: presence is the refusal, even an empty one.
     if object.contains_key("grant") {
-        return Err(closed_error("unsupported_authority", StatusCode::BAD_REQUEST));
+        return Err(closed_error(
+            "unsupported_authority",
+            StatusCode::BAD_REQUEST,
+        ));
     }
     let device_id = match object.get("device_id").and_then(Value::as_str) {
         Some(id) if !id.is_empty() => id.to_owned(),
         _ => return Err(closed_error("malformed", StatusCode::BAD_REQUEST)),
     };
-    let Some(request) = object.get("request").filter(|value| value.is_object()).cloned() else {
+    let Some(request) = object
+        .get("request")
+        .filter(|value| value.is_object())
+        .cloned()
+    else {
         return Err(closed_error("malformed", StatusCode::BAD_REQUEST));
     };
     if call_id(&request).is_none() || requested_service(&request).is_none() {
@@ -102,11 +109,10 @@ pub(crate) async fn handle(state: &McpState, request: Request<Body>) -> Response
             return closed_error("unknown", StatusCode::FORBIDDEN);
         }
     };
-    let binding = RequestBinding::PageApi {
-        method: "POST",
-        path: "/mcp",
-        body: Some(&parsed.wrapper),
-    };
+    // The proof is bound to the inner JSON-RPC request, exactly S1's target semantics: the
+    // target and self admission passes verify the same credential against `Mcp` over the
+    // forwarded request, so a proof the entry accepts is one the target can accept unchanged.
+    let binding = RequestBinding::Mcp(&parsed.request);
     if let Err(refusal) = verify_principal_at_entry(
         state,
         &credential,

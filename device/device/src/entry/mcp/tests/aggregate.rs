@@ -1,14 +1,14 @@
 //! C3: `POST /mcp/all` handler goldens and forward behavior.
 
 use axum::body::Body;
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, Request};
 use serde_json::{json, Value};
 
 use super::super::aggregate;
 use super::super::control::{DeviceRef, Resolution};
 use super::super::wire::{MAX_BODY_BYTES, PROTOCOL_VERSION};
 use super::{
-    device, device_facts, directory_has, fleet_facts, hex_encode, read_response, request,
+    device, directory_has, fleet_facts, hex_encode, read_response, request,
     token_string, with_bearer, Env,
 };
 
@@ -161,7 +161,6 @@ async fn shape_gate_401_family_is_exact_and_calls_no_control() {
 
 #[tokio::test]
 async fn token_refusals_t1_t4_are_exact_and_write_one_control_denial_each() {
-    let env = Env::new();
     let cases = [
         (super::super::control::TokenRefusal::Unknown, "unknown_api_token",
          "the bearer token is not one this console issued, or it was revoked; mint a new fleet token for /mcp/all"),

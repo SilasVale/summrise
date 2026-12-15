@@ -8,9 +8,7 @@
 //! audit rows call the device; the **peer id** is the 64-lower-hex mesh identity that a route,
 //! frame, ingress target and admission name. A [`DeviceRef`] carries both.
 
-use summrise_protocol::{
-    GrantEnvelope, Role, RouteGrantEnvelope, SubkeyCertificate,
-};
+use summrise_protocol::{GrantEnvelope, Role, RouteGrantEnvelope, SubkeyCertificate};
 
 /// One device as S4's control facts describe it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +38,12 @@ impl DeviceRef {
 pub(crate) struct TokenFacts {
     /// The token record's id (never the secret).
     pub id: String,
-    /// The explicit device allow-list; `None` is a fleet token (every registered device in scope).
+    /// Whether the record opens the aggregate door (`/mcp/all`): a fleet token. A device token
+    /// opens `/mcp/<device_id>` only.
+    pub fleet: bool,
+    /// A fleet token's explicit device allow-list; absent on a device token. The control role's
+    /// fleet tokens carry the list they were minted with (which may be empty only if the scope
+    /// itself was); the door decision is [`TokenFacts::fleet`], never this shape.
     pub device_ids: Option<Vec<String>>,
     /// The one device a device token names; empty for a fleet token.
     pub device_id: String,

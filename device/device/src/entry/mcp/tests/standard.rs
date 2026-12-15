@@ -1,16 +1,16 @@
 //! C4: `POST /mcp/:device` handler goldens: token branch, grant branch and S1 principal compat.
 
 use axum::body::Body;
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, Request};
 use serde_json::{json, Value};
 
 use super::super::control::{
-    DeviceRef, GrantRefusalCode, Resolution, TokenFacts, TokenRefusal, WireRefusal,
+    DeviceRef, GrantRefusalCode, TokenFacts, TokenRefusal, WireRefusal,
 };
 use super::super::credentials::device_door;
 use super::super::standard;
 use super::{
-    device, device_facts, fleet_facts, hex_encode, json_body, principal_header, read_response,
+    device, device_facts, fleet_facts, hex_encode, principal_header, read_response,
     request, request_with_principal, token_string, with_bearer, Env,
 };
 use summrise_protocol::{GrantEnvelope, PrincipalCredential};

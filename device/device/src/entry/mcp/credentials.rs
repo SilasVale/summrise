@@ -56,15 +56,10 @@ pub(crate) fn device_door(device_id: &str) -> String {
 /// The endpoint a token opens, as a 401 names it: `/mcp/all` for a fleet token, the device door
 /// for a device token.
 pub(crate) fn token_door(facts: &TokenFacts) -> String {
-    match facts.device_ids {
-        None => "/mcp/all".to_owned(),
-        Some(_) => {
-            if facts.device_id.is_empty() {
-                "/mcp/all".to_owned()
-            } else {
-                device_door(&facts.device_id)
-            }
-        }
+    if facts.fleet {
+        "/mcp/all".to_owned()
+    } else {
+        device_door(&facts.device_id)
     }
 }
 
@@ -160,7 +155,10 @@ pub(crate) fn invalid_bearer(door: &str, reason: &str) -> WireError {
 
 /// A grant-shaped bearer on `/mcp/all`: the aggregate door takes a fleet token only.
 pub(crate) fn grant_on_aggregate(door: &str) -> WireError {
-    invalid_bearer(door, "a grant is not accepted here; /mcp/all takes a fleet token")
+    invalid_bearer(
+        door,
+        "a grant is not accepted here; /mcp/all takes a fleet token",
+    )
 }
 
 /// The 401 for a token refusal on `/mcp/all` (T1–T4).
@@ -170,7 +168,9 @@ pub(crate) fn aggregate_token_unauthorized(door: &str, refusal: TokenRefusal) ->
             "the bearer token is not one this console issued, or it was revoked; mint a new \
              fleet token for /mcp/all"
         }
-        TokenRefusal::Expired => "the bearer token has expired; mint a new fleet token for /mcp/all",
+        TokenRefusal::Expired => {
+            "the bearer token has expired; mint a new fleet token for /mcp/all"
+        }
         TokenRefusal::StaleEpoch => {
             "the bearer token is stale: the workspace's grants were rotated after it was \
              minted; mint a new fleet token for /mcp/all"
@@ -205,7 +205,9 @@ pub(crate) fn device_token_unauthorized(door: &str, refusal: TokenRefusal) -> Wi
              minted; mint a new one for {door}"
         ),
         TokenRefusal::Member => {
-            format!("this token's role is read-only; mint a token with the operator role for {door}")
+            format!(
+                "this token's role is read-only; mint a token with the operator role for {door}"
+            )
         }
     };
     invalid_bearer(door, &reason)
@@ -223,7 +225,9 @@ pub(crate) fn device_wrong_endpoint(door: &str) -> WireError {
 pub(crate) fn device_token_mismatch(door: &str, token_door: &str) -> WireError {
     invalid_bearer(
         door,
-        &format!("this token is for {token_door}; it is not accepted at another machine's endpoint"),
+        &format!(
+            "this token is for {token_door}; it is not accepted at another machine's endpoint"
+        ),
     )
 }
 
@@ -274,6 +278,7 @@ mod tests {
     fn token_door_is_aggregate_for_fleet_and_device_for_device_token() {
         let mut facts = TokenFacts {
             id: "t".into(),
+            fleet: true,
             device_ids: None,
             device_id: String::new(),
             tools: vec![],
@@ -284,7 +289,7 @@ mod tests {
             role: summrise_protocol::Role::Operator,
         };
         assert_eq!(token_door(&facts), "/mcp/all");
-        facts.device_ids = Some(vec!["0123456789abcdef".to_owned()]);
+        facts.fleet = false;
         facts.device_id = "0123456789abcdef".to_owned();
         assert_eq!(token_door(&facts), "/mcp/0123456789ab…");
         assert_eq!(
@@ -296,7 +301,10 @@ mod tests {
     #[test]
     fn bearer_value_requires_the_bearer_scheme_but_not_a_particular_case() {
         assert_eq!(bearer_value(&auth_headers("Bearer srm_x")), Some("srm_x"));
-        assert_eq!(bearer_value(&auth_headers("bearer   srm_x  ")), Some("srm_x"));
+        assert_eq!(
+            bearer_value(&auth_headers("bearer   srm_x  ")),
+            Some("srm_x")
+        );
         assert_eq!(bearer_value(&auth_headers("Basic abc")), None);
         assert_eq!(bearer_value(&HeaderMap::new()), None);
     }
@@ -357,7 +365,9 @@ mod tests {
 
     #[tokio::test]
     async fn shape_401_missing_and_not_bearer_carry_the_bare_challenge() {
-        let missing = bearer_unauthorized("/mcp/all", BearerProblem::Missing, "a fleet token (srm_…)").into_response();
+        let missing =
+            bearer_unauthorized("/mcp/all", BearerProblem::Missing, "a fleet token (srm_…)")
+                .into_response();
         assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             missing.headers().get(header::WWW_AUTHENTICATE).unwrap(),
@@ -370,7 +380,12 @@ mod tests {
                 "message": "this is the MCP door at /mcp/all; the request carried no bearer token. Send a fleet token (srm_…) as \"Authorization: Bearer …\""
             })
         );
-        let not_bearer = bearer_unauthorized("/mcp/all", BearerProblem::NotBearer, "a fleet token (srm_…)").into_response();
+        let not_bearer = bearer_unauthorized(
+            "/mcp/all",
+            BearerProblem::NotBearer,
+            "a fleet token (srm_…)",
+        )
+        .into_response();
         assert_eq!(
             body_json(not_bearer).await["message"],
             "this is the MCP door at /mcp/all; the Authorization header is not a Bearer token. Send a fleet token (srm_…) as \"Authorization: Bearer …\""
@@ -379,7 +394,12 @@ mod tests {
 
     #[tokio::test]
     async fn shape_401_unreadable_and_grant_on_aggregate_carry_invalid_token() {
-        let unreadable = bearer_unauthorized("/mcp/all", BearerProblem::Unreadable, "a fleet token (srm_…)").into_response();
+        let unreadable = bearer_unauthorized(
+            "/mcp/all",
+            BearerProblem::Unreadable,
+            "a fleet token (srm_…)",
+        )
+        .into_response();
         assert_eq!(
             unreadable.headers().get(header::WWW_AUTHENTICATE).unwrap(),
             "Bearer realm=\"summrise-console\", error=\"invalid_token\""
@@ -389,7 +409,10 @@ mod tests {
             "this is the MCP door at /mcp/all; the bearer value is neither a grant nor a token this console issued. Send a fleet token (srm_…) as \"Authorization: Bearer …\""
         );
         let grant = grant_on_aggregate("/mcp/all").into_response();
-        assert_eq!(grant.headers().get(header::WWW_AUTHENTICATE).unwrap(), "Bearer realm=\"summrise-console\", error=\"invalid_token\"");
+        assert_eq!(
+            grant.headers().get(header::WWW_AUTHENTICATE).unwrap(),
+            "Bearer realm=\"summrise-console\", error=\"invalid_token\""
+        );
         assert_eq!(
             body_json(grant).await["message"],
             "this is the MCP door at /mcp/all; a grant is not accepted here; /mcp/all takes a fleet token"
@@ -455,7 +478,8 @@ mod tests {
             body_json(wrong).await["message"],
             "this is the MCP door at /mcp/0123456789ab…; this token is for /mcp/all; a device endpoint takes a device token for that machine"
         );
-        let mismatch = device_token_mismatch("/mcp/0123456789ab…", "/mcp/abcdef012345…").into_response();
+        let mismatch =
+            device_token_mismatch("/mcp/0123456789ab…", "/mcp/abcdef012345…").into_response();
         assert_eq!(
             body_json(mismatch).await["message"],
             "this is the MCP door at /mcp/0123456789ab…; this token is for /mcp/abcdef012345…; it is not accepted at another machine's endpoint"
