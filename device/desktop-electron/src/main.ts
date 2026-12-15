@@ -28,12 +28,22 @@
 // url-policy predicate, THIS file evaluates the predicate and passes its answer in — the two crates
 // must not depend on each other, because each glue compiles its own `.wasm` and the port state would
 // exist twice.
-import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, Notification, session, dialog, shell, clipboard } from "electron";
+import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, Notification, session, screen, dialog, shell, clipboard } from "electron";
 import * as path from "path";
 import * as fs from "fs";
 import * as http from "http";
 import { startHelperHost, HelperHost } from "./helper-host";
 import { windowChrome, chromeMode } from "./window-chrome";
+// WINDOW STATE (G9): where the two shell windows remember their DIP geometry, maximized/fullscreen
+// state and page zoom. The pure rules live in the hand-written `src/window-state.js` (+ `.d.ts`
+// twin), which owns the state file format. The file is `%LOCALAPPDATA%\Summrise\desktop-window.json`
+// — beside the Rust shell's `window.json`, but a DIFFERENT file (the shells never share geometry),
+// and never the device data directory.
+import {
+  windowStatePath, readWindowState, restoreWindowRecord, recordWindow, saveWindowRecord,
+  WINDOW_DEFAULT, WINDOW_MIN, SAVE_DEBOUNCE_MS,
+  type WindowKey, type DisplayArea, type RestoredWindow,
+} from "./window-state";
 
 import {
   isBaseOrigin, frameUrlOk, controlOriginOk, sanitizeBrowserUrl, certBypassAllowed, agentBase,
@@ -87,6 +97,11 @@ import { installRootFrom } from "./install-root";
 // its `src` is four levels below it. `<install>\etc\config.yaml` (token, agent port) and every other
 // install-root-relative path derive from this one const.
 const INSTALL_ROOT = installRootFrom(__dirname);
+// WINDOW STATE (G9) paths and the field rollback switch. Lazily evaluated: `app.getPath("userData")`
+// runs only when a window is built or flushed, never at module load. `SUMMRISE_WINDOW_STATE=0`
+// disables both restoring and saving and leaves the state file untouched.
+const windowStateFile = (): string => windowStatePath(process.env, app.getPath("userData"));
+const WINDOW_STATE_ENABLED = process.env.SUMMRISE_WINDOW_STATE !== "0";
 // THE SELF-CHECK IS A HOST-OWNED READ over those same paths (see the route branch below). It is its
 // own module — fs/crypto and nothing else — so the facts it composes are testable without Electron.
 import { collectSelfCheck, SELF_CHECK_METHOD, SELF_CHECK_PATH } from "./self-check";
@@ -279,13 +294,80 @@ function ipcHandle<A extends unknown[], R>(channel: string, fn: (...args: A) => 
 /** Whether the hide-to-tray notification has been shown (once per launch). */
 let hideNotified = false;
 
+/** The screen workAreas in DIP, primary display first and the rest deduplicated. `scaleFactor` is
+ *  deliberately not read: Electron's `screen`/`BrowserWindow` geometry is already DIP, and
+ *  `restoreWindowRecord` never rescales it. */
+function displayAreas(): DisplayArea[] {
+  const areas: DisplayArea[] = [];
+  const seen = new Set<string>();
+  for (const display of [screen.getPrimaryDisplay(), ...screen.getAllDisplays()]) {
+    const workArea = display?.workArea;
+    if (!workArea) continue;
+    const key = `${workArea.x},${workArea.y},${workArea.width},${workArea.height}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    areas.push({ x: workArea.x, y: workArea.y, width: workArea.width, height: workArea.height });
+  }
+  return areas;
+}
+
+/** The restored state for one shell window (`main` or `host`). Read fresh at every window creation
+ *  (the host is rebuilt per open); with the kill switch set no file is read at all. */
+function restoredWindow(key: WindowKey): RestoredWindow {
+  if (!WINDOW_STATE_ENABLED) return restoreWindowRecord(null, displayAreas(), WINDOW_DEFAULT);
+  return restoreWindowRecord(readWindowState(windowStateFile())[key], displayAreas(), WINDOW_DEFAULT);
+}
+
+/** Set `minWidth`/`minHeight` only when the restored dimension is at least the minimum: a workArea
+ *  smaller than the minimum must not make the window un-fittable. */
+function minWindowSize(bounds: { width: number; height: number }): { minWidth?: number; minHeight?: number } {
+  return {
+    ...(bounds.width >= WINDOW_MIN.width ? { minWidth: WINDOW_MIN.width } : {}),
+    ...(bounds.height >= WINDOW_MIN.height ? { minHeight: WINDOW_MIN.height } : {}),
+  };
+}
+
+/** Persist one shell window's state (G9). `resize`/`move` debounce by SAVE_DEBOUNCE_MS;
+ *  maximize/unmaximize/fullscreen transitions and `close` (hide-to-tray still fires `close`) flush
+ *  immediately. The flush is also pushed into `stopUi`, so `before-quit` writes the hidden windows'
+ *  last geometry before the process exits. It is idempotent and a no-op for a destroyed window, and
+ *  a failed write is swallowed: persistence never blocks quit. With `SUMMRISE_WINDOW_STATE=0`
+ *  nothing is bound and the state file is never touched. */
+function bindWindowState(target: BrowserWindow, key: WindowKey): void {
+  if (!WINDOW_STATE_ENABLED) return;
+  let timer: NodeJS.Timeout | undefined;
+  const flush = (): void => {
+    if (timer) { clearTimeout(timer); timer = undefined; }
+    try {
+      if (!target || target.isDestroyed()) return;
+      let zoom = 1;
+      try { zoom = target.webContents.getZoomFactor(); } catch { zoom = 1; }
+      saveWindowRecord(windowStateFile(), key, recordWindow(target, zoom));
+    } catch { /* geometry persistence is best-effort and must never block quit */ }
+  };
+  const soon = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, SAVE_DEBOUNCE_MS);
+    timer.unref(); // a pending geometry save never keeps the process alive
+  };
+  target.on("resize", soon);
+  target.on("move", soon);
+  target.on("maximize", flush);
+  target.on("unmaximize", flush);
+  target.on("enter-full-screen", flush);
+  target.on("leave-full-screen", flush);
+  target.on("close", flush);
+  stopUi.push(flush);
+}
+
 /** Build (or rebuild) the host window. The ONLY window with a preload and the only frame `frameOk`
  *  accepts by sender. */
 function createHostWindow(): BrowserWindow {
   hostReady = false;
+  const saved = restoredWindow("host");
   const host = new BrowserWindow({
-    width: 1200,
-    height: 800,
+    ...saved.bounds,
+    ...minWindowSize(saved.bounds),
     title: "Summrise Browser",
     show: false,
     backgroundColor: "#f3f0e8",
@@ -301,6 +383,13 @@ function createHostWindow(): BrowserWindow {
       backgroundThrottling: false,
     },
   });
+  // Restore the remembered presentation. Maximize before the first show so the window never flashes
+  // at its normal size; apply fullscreen on first paint (a fullscreen constructor can flash); apply
+  // the zoom factor once on the first finished load, so a later navigation keeps the operator's own
+  // zoom. `saved` is read fresh for every host window creation.
+  if (saved.maximized) host.maximize();
+  if (saved.fullscreen) host.once("ready-to-show", () => { if (!host.isDestroyed()) host.setFullScreen(true); });
+  host.webContents.once("did-finish-load", () => { try { host.webContents.setZoomFactor(saved.zoomFactor); } catch { /* gone */ } });
   // THE HOST DOCUMENT IS ONE LOCAL FILE. A navigation away from it is never the point and a popup
   // would be an unmanaged window; both are refused.
   host.webContents.on("will-navigate", (event) => { event.preventDefault(); });
@@ -325,6 +414,7 @@ function createHostWindow(): BrowserWindow {
     try { if (dshSlot.state().visible) dshSlot.place(null); } catch { /* the view may already be gone */ }
   });
   host.once("ready-to-show", () => { if (phase === "running") hostReady = true; });
+  bindWindowState(host, "host");
   return host;
 }
 
@@ -892,8 +982,11 @@ if (gotTheLock) {
 
     // ── THE MAIN WINDOW: a DEVICE PAGE, and NO PRELOAD. This is the B1 review item: the main window
     // loads the Rust page, so if it carried the preload that page could drive the host. It does not.
+    const saved = restoredWindow("main");
     win = new BrowserWindow({
-      width: 1200, height: 800, title: "Summrise",
+      ...saved.bounds,
+      ...minWindowSize(saved.bounds),
+      title: "Summrise",
       // NO WHITE FLASH: created hidden, shown on the first paint. backgroundColor paints that first
       // frame in the page's own paper instead of Chromium's white.
       show: false,
@@ -912,6 +1005,14 @@ if (gotTheLock) {
         backgroundThrottling: false,
       },
     });
+    // Restore the remembered presentation: maximize before the first show (no normal-size flash);
+    // fullscreen on first paint; the zoom factor once on the first finished load, so the device-page
+    // load loop and later navigations keep the operator's own zoom. `bindWindowState` goes in before
+    // the show handler below, in the same tick as the constructor.
+    if (saved.maximized) win.maximize();
+    if (saved.fullscreen) win.once("ready-to-show", () => { if (win && !win.isDestroyed()) win.setFullScreen(true); });
+    win.webContents.once("did-finish-load", () => { try { win?.webContents.setZoomFactor(saved.zoomFactor); } catch { /* gone */ } });
+    bindWindowState(win, "main");
     // The other half of show:false — the first paint shows the window. Registered in the same tick as
     // the constructor, before any load can happen, so there is no window in which the event is missed.
     win.once("ready-to-show", () => { if (phase === "running" && START_VISIBLE) win?.show(); });

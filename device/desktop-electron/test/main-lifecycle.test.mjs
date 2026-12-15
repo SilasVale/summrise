@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,9 @@ import { setTimeout as delay } from "node:timers/promises";
 const facade = new URL("./fixtures/main-process.mjs", import.meta.url);
 async function start(t, config = {}) {
   const root = await mkdtemp(join(tmpdir(), "summrise-main-"));
-  const child = fork(facade, [], { env: { ...process.env, MAIN_FIXTURE: JSON.stringify(config), MAIN_PRIVATE_ROOT: root }, silent: true });
+  // `SUMMRISE_WINDOW_STATE` is pinned per test: an ambient `=0` must not silently turn the
+  // window-state tests into kill-switch tests, while `config.env` can still set it explicitly.
+  const child = fork(facade, [], { env: { ...process.env, SUMMRISE_WINDOW_STATE: "", ...(config.env || {}), MAIN_FIXTURE: JSON.stringify(config), MAIN_PRIVATE_ROOT: root }, silent: true });
   const events = []; let errors = ""; let output = "";
   child.on("message", event => events.push(event));
   child.stderr.on("data", bytes => { errors += bytes; });
@@ -30,7 +33,7 @@ async function start(t, config = {}) {
   });
   await until(es => es.some(e => e.kind === "loaded") || child.exitCode !== null);
   assert.equal(child.exitCode, null, errors);
-  return { events, child, send, until, output: () => output, closed };
+  return { events, child, send, until, output: () => output, closed, root };
 }
 const ui = events => events.filter(e => ["window", "tray", "fallback", "show", "dialog", "listen"].includes(e.kind));
 
@@ -190,4 +193,155 @@ test("self_check_prints_one_document_without_building_any_surface", async t => {
     assert.equal(doc.checks.find(c => c.name === name)?.ok, true, name);
   }
   assert.equal(f.events.some(e => ["window", "tray", "helper", "listen"].includes(e.kind)), false);
+});
+
+// ── WINDOW STATE (G9) ────────────────────────────────────────────────────────────────────────────
+// The state file is `<root>/Summrise/desktop-window.json` because the fixture points LOCALAPPDATA at
+// MAIN_PRIVATE_ROOT. These tests fork the real `main.js`, so they pin the wiring the pure-module
+// suite cannot: restore at BrowserWindow construction, save on close, flush on quit, and the field
+// kill switch.
+const statePath = root => join(root, "Summrise", "desktop-window.json");
+const seedState = (root, keys) => {
+  mkdirSync(join(root, "Summrise"), { recursive: true });
+  writeFileSync(statePath(root), JSON.stringify({ version: 1, ...keys }), "utf8");
+};
+const savedState = root => JSON.parse(readFileSync(statePath(root), "utf8"));
+const windowOptions = (f, title) => f.events.find(e => e.kind === "window" && e.options?.title === title);
+
+test("a_saved_window_state_is_restored_at_creation", async t => {
+  const f = await start(t);
+  seedState(f.root, { main: { x: 40, y: 30, width: 1000, height: 700, maximized: false, fullscreen: false, zoomFactor: 1.1 } });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  assert.ok(main, "the main window is created");
+  assert.equal(main.options.x, 40, "the remembered x is restored as DIP");
+  assert.equal(main.options.y, 30);
+  assert.equal(main.options.width, 1000);
+  assert.equal(main.options.height, 700);
+  assert.equal(main.options.minWidth, 800, "the minimum size is set because the restored size is above it");
+  assert.equal(main.options.minHeight, 600);
+  f.send("finish-load");
+  await f.until(es => es.some(e => e.kind === "set-zoom-factor" && e.id === main.id));
+  assert.equal(f.events.find(e => e.kind === "set-zoom-factor" && e.id === main.id).factor, 1.1,
+    "the remembered zoom factor is applied on the first did-finish-load");
+});
+
+test("the_host_window_restores_its_own_record", async t => {
+  const f = await start(t);
+  seedState(f.root, {
+    main: { x: 40, y: 30, width: 1000, height: 700, maximized: false, fullscreen: false, zoomFactor: 1 },
+    host: { x: 120, y: 80, width: 900, height: 650, maximized: false, fullscreen: false, zoomFactor: 1 },
+  });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  f.send("second", { argv: ["--browser"] });
+  f.send("paint");
+  await f.until(es => es.some(e => e.kind === "show"));
+  const host = windowOptions(f, "Summrise Browser");
+  const main = windowOptions(f, "Summrise");
+  assert.ok(host && main, "both the host and the main window are created");
+  assert.equal(host.options.x, 120, "the host window restores the host record");
+  assert.equal(host.options.y, 80);
+  assert.equal(host.options.width, 900);
+  assert.equal(host.options.height, 650);
+  assert.notDeepEqual(
+    [host.options.x, host.options.y, host.options.width, host.options.height],
+    [main.options.x, main.options.y, main.options.width, main.options.height],
+    "the host window never borrows the main window's record (and vice versa)",
+  );
+  assert.equal(f.events.filter(e => e.kind === "window").length, 2, "opening the host reuses the window created at boot");
+});
+
+test("a_maximized_window_restores_maximized_before_showing", async t => {
+  const f = await start(t);
+  seedState(f.root, { main: { x: 40, y: 30, width: 1000, height: 700, maximized: true, fullscreen: false, zoomFactor: 1 } });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  assert.ok(main, "the main window is created");
+  f.send("paint");
+  await f.until(es => es.some(e => e.kind === "show" && e.id === main.id));
+  const maximizeAt = f.events.findIndex(e => e.kind === "maximize" && e.id === main.id);
+  const showAt = f.events.findIndex(e => e.kind === "show" && e.id === main.id);
+  assert.ok(maximizeAt > -1, "the remembered maximized state is applied");
+  assert.ok(showAt > -1, "the main window still shows on its first paint");
+  assert.ok(maximizeAt < showAt, "maximize happens before show, so the window never flashes at its normal size");
+  // Sibling rule: fullscreen wins over maximized and is applied on first paint. A file carrying both
+  // flags must not maximize the window; it enters fullscreen from the ready-to-show tick.
+  const g = await start(t);
+  seedState(g.root, { main: { x: 40, y: 30, width: 1000, height: 700, maximized: true, fullscreen: true, zoomFactor: 1 } });
+  g.send("ready");
+  await g.until(es => es.some(e => e.kind === "tray"));
+  const fullMain = windowOptions(g, "Summrise");
+  assert.ok(fullMain, "the main window is created for the fullscreen record");
+  g.send("paint");
+  await g.until(es => es.some(e => e.kind === "show" && e.id === fullMain.id));
+  assert.equal(g.events.some(e => e.kind === "maximize" && e.id === fullMain.id), false,
+    "fullscreen wins over maximized: the window is not maximized first");
+  const fullAt = g.events.findIndex(e => e.kind === "set-fullscreen" && e.id === fullMain.id && e.flag === true);
+  const fullShowAt = g.events.findIndex(e => e.kind === "show" && e.id === fullMain.id);
+  assert.ok(fullAt > -1, "the remembered fullscreen state is applied");
+  assert.ok(fullAt < fullShowAt, "fullscreen is set in ready-to-show before the window is shown");
+});
+
+test("closing_a_window_saves_its_geometry", async t => {
+  const f = await start(t, { normalBounds: { x: 111, y: 222, width: 1010, height: 710 } });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  f.send("close");
+  await f.until(es => es.filter(e => e.kind === "hide").length >= 2);
+  const saved = savedState(f.root);
+  assert.deepEqual(saved.main, {
+    x: 111, y: 222, width: 1010, height: 710,
+    maximized: false, fullscreen: false, zoomFactor: 1,
+  }, "closing the main window writes its normal bounds and state to the state file");
+});
+
+test("quit_flushes_state_for_hidden_windows", async t => {
+  const f = await start(t);
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  f.send("second", { argv: ["--browser"] });
+  f.send("paint");
+  await f.until(es => es.some(e => e.kind === "show"));
+  f.send("close");
+  await f.until(es => es.filter(e => e.kind === "hide").length >= 2);
+  assert.equal(existsSync(statePath(f.root)), true, "close already writes while the windows hide");
+  // Delete the close-written file so the quit path itself has to flush both hidden windows.
+  rmSync(statePath(f.root), { force: true });
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+  const saved = savedState(f.root);
+  assert.equal(saved.version, 1);
+  assert.ok(saved.main, "quit flushes the hidden main window's geometry");
+  assert.ok(saved.host, "quit flushes the hidden host window's geometry");
+});
+
+test("the_window_state_kill_switch_writes_nothing", async t => {
+  // Scenario A: no state file at all — ready, close and quit must not create one.
+  const f = await start(t, { env: { SUMMRISE_WINDOW_STATE: "0" } });
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  f.send("close");
+  await f.until(es => es.filter(e => e.kind === "hide").length >= 2);
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+  assert.equal(existsSync(statePath(f.root)), false, "SUMMRISE_WINDOW_STATE=0 writes no state file");
+  // Scenario B: a good record is already on disk — the kill switch neither restores nor overwrites it.
+  const g = await start(t, { env: { SUMMRISE_WINDOW_STATE: "0" } });
+  seedState(g.root, { main: { x: 40, y: 30, width: 1000, height: 700, maximized: false, fullscreen: false, zoomFactor: 1.1 } });
+  const before = readFileSync(statePath(g.root), "utf8");
+  g.send("ready");
+  await g.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(g, "Summrise");
+  assert.ok(main);
+  assert.notEqual(main.options.x, 40, "with the kill switch set the saved position is not restored");
+  assert.equal(main.options.width, 1200);
+  assert.equal(main.options.height, 800);
+  g.send("close");
+  await g.until(es => es.filter(e => e.kind === "hide").length >= 2);
+  g.send("quit");
+  await g.until(es => es.some(e => e.kind === "allowed-exit"));
+  assert.equal(readFileSync(statePath(g.root), "utf8"), before, "with the kill switch set the state file is left byte-for-byte untouched");
 });

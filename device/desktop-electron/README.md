@@ -28,6 +28,23 @@ device does not serve; shipping it means building the SPA and adding a compatibi
 mapping each page onto the device's capabilities). Until then the window shows the device's own
 local page at `/`, and the tray/health facts come from the device.
 
+## Window state (G9)
+
+The main (device page) window and the host (Browser/Harness) window each remember their own place,
+size, maximized/fullscreen state and page zoom in `%LOCALAPPDATA%\Summrise\desktop-window.json`
+(falling back to `<userData>\desktop-window.json` when `LOCALAPPDATA` is unset or empty). The file
+sits beside the Rust shell's `%LOCALAPPDATA%\Summrise\window.json` but is a different file: the two
+shells never share geometry, and nothing here is scaled by a display's `scaleFactor` — all values
+are DIP. A missing, unreadable, corrupt or wrong-version file falls back to the 1200x800 centred
+default; a position whose rectangle does not overlap a single display's workArea by at least 64 DIP
+on each axis is re-centred; a partly offscreen position is shifted back onto its workArea; sizes
+are clamped to 800x600..workArea; a maximized window saves `getNormalBounds()`; fullscreen wins
+over maximized; zoom is clamped to 0.5–2.0 and applied once on the first `did-finish-load`. The
+format and placement rules live in `src/window-state.js` (hand-written CJS with a `.d.ts` twin; no
+new dependency). `SUMMRISE_WINDOW_STATE=0` is the field rollback switch: it disables both restoring
+and saving and leaves the state file untouched. Deleting the file returns to the default. Geometry
+is validated at window creation only; a monitor unplugged while the app runs is left to the OS.
+
 ## Commands
 
 ```
@@ -45,4 +62,5 @@ sources and are gitignored — never commit them. `tsconfig.json` carries `"excl
 tsc otherwise excludes the output directory from its own inputs (TS18003) when `outDir` is `src`;
 the `include` is already narrowed to `src/**/*.ts`, so nothing extra is pulled in. Hand-written
 JS with no `.ts` twin (`host.js`, `tray-menu.js`, `device-page.js`, `device-port.js`,
-`install-root.js`, `self-check.js`, the policy WASM loaders) stays tracked as before.
+`install-root.js`, `window-state.js`, `self-check.js`, the policy WASM loaders) stays tracked as
+before; `window-state.d.ts` is its typed twin for `main.ts`, the same pattern as `device-port`.

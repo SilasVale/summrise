@@ -6,6 +6,9 @@ const require = createRequire(import.meta.url);
 const nodeExe = process.execPath;
 const config = JSON.parse(process.env.MAIN_FIXTURE);
 const record = (kind, data = {}) => process.send?.({ kind, ...data });
+// Window state lives under `%LOCALAPPDATA%\Summrise`: point LOCALAPPDATA at the per-test private
+// root so the state file is `<root>/Summrise/desktop-window.json`, never the real user's profile.
+process.env.LOCALAPPDATA = process.env.MAIN_PRIVATE_ROOT;
 const windows = [];
 const ipcHandlers = new Map();
 let controlHandler;
@@ -40,20 +43,27 @@ Object.assign(app, {
 class Contents extends EventEmitter {
   session = { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} };
   url = "about:blank";
+  zoom = 1;
   setWindowOpenHandler() {} isDestroyed() { return false; }
   getURL() { return this.url; } getTitle() { return "fixture"; }
   loadURL(url) { this.url = url; record("view-load", { url }); return Promise.resolve(); }
   send() {} canGoBack() { return false; } canGoForward() { return false; }
-  setZoomFactor() {} getZoomFactor() { return 1; }
+  setZoomFactor(factor) { this.zoom = factor; record("set-zoom-factor", { id: this.id, factor }); }
+  getZoomFactor() { return this.zoom; }
 }
 class Window extends EventEmitter {
   webContents = new Contents();
   contentView = { addChildView() {}, removeChildView() {} };
   dead = false;
+  maximized = false;
+  fullscreen = false;
   constructor(options) {
     super();
     if (config.windowThrows) throw new Error("fixture window failure");
     this.id = windows.length; windows.push(this); record("window", { id: this.id, options });
+    this.options = options;
+    // Give the contents its window id so a `set-zoom-factor` record names the window it applied to.
+    this.webContents.id = this.id;
   }
   loadFile(file, options) { this.webContents.url = `file://${file}`; record("file", { id: this.id, file, options }); return Promise.resolve(); }
   loadURL(url) {
@@ -66,10 +76,35 @@ class Window extends EventEmitter {
   focus() { record("focus", { id: this.id }); } hide() { record("hide", { id: this.id }); }
   destroy() { this.dead = true; record("destroy", { id: this.id }); }
   getBounds() { return { x: 0, y: 0, width: 1200, height: 800 }; }
+  // Window-state fixture: the normal (restore-to) bounds are the constructed bounds unless a test
+  // pins a recognisable rectangle with MAIN_FIXTURE.normalBounds. `maximize`/`setFullScreen` only
+  // record; they do not re-emit the Electron events, so a restore cannot look like a user action.
+  getNormalBounds() {
+    return config.normalBounds || {
+      x: this.options?.x ?? 0, y: this.options?.y ?? 0,
+      width: this.options?.width ?? 1200, height: this.options?.height ?? 800,
+    };
+  }
+  maximize() { this.maximized = true; record("maximize", { id: this.id }); }
+  unmaximize() { this.maximized = false; record("unmaximize", { id: this.id }); }
+  isMaximized() { return this.maximized; }
+  isFullScreen() { return this.fullscreen; }
+  setFullScreen(flag) { this.fullscreen = !!flag; record("set-fullscreen", { id: this.id, flag: !!flag }); }
 }
 class Tray extends EventEmitter { constructor() { super(); record("tray"); } setToolTip() {} setContextMenu(menu) { trayMenu = menu; record("tray-menu"); } }
 class View { constructor() { record("view"); } webContents = new Contents(); setBounds() {} setVisible() {} }
+// `screen` speaks the real Electron shape: each Display carries a `workArea` (DIP). Tests can shape
+// the displays with MAIN_FIXTURE.displays, accepting either bare workAreas or Display-like objects.
+const displays = (config.displays || [{ x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1 }]).map((d, i) => {
+  const area = d.workArea || d;
+  return {
+    id: d.id ?? i + 1,
+    workArea: { x: area.x, y: area.y, width: area.width, height: area.height },
+    scaleFactor: d.scaleFactor ?? area.scaleFactor ?? 1,
+  };
+});
 const electron = { app, BrowserWindow: Window, WebContentsView: View, Tray,
+  screen: { getPrimaryDisplay: () => displays[0], getAllDisplays: () => displays },
   Menu: { setApplicationMenu() {}, buildFromTemplate: rows => rows },
   nativeImage: { createEmpty() { return {}; }, createFromPath() { return { getSize: () => ({ width: 32, height: 32 }), isEmpty: () => false }; } },
   ipcMain: { handle(channel, handler) { ipcHandlers.set(channel, handler); } }, Notification: class { show() { record("notification"); } },
@@ -119,6 +154,7 @@ process.on("message", message => {
   if (message.action === "second") app.emit("second-instance", {}, message.argv || []);
   if (message.action === "quit") app.quit();
   if (message.action === "paint") for (const win of windows) win.emit("ready-to-show");
+  if (message.action === "finish-load") for (const win of windows) win.webContents.emit("did-finish-load");
   if (message.action === "close") for (const win of windows) win.emit("close", { preventDefault() { record("close-prevented", { id: win.id }); } });
   if (message.action === "late-tray") { for (const row of trayMenu) if (row.label !== "Quit") row.click?.(); }
   if (message.action === "late-ipc") {
