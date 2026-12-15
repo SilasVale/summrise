@@ -1,9 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
+
+/// The panel's drawing source as the tree lays it out today: `panel.rs`, the `panel_workspace`
+/// parent and its modules. The crate's own test module is left out, as its source-scan gate reads
+/// the renderer only up to the test module: a negative assertion there names the strings this test
+/// forbids, and a whole-file scan would read that prose as a declaration.
+function panelSources() {
+  const modules = readdirSync(new URL("../device/src/panel_workspace/", root))
+    .filter((name) => name.endsWith(".rs") && name !== "tests.rs")
+    .sort();
+  return [
+    ["panel.rs", "../device/src/panel.rs"],
+    ["panel_workspace.rs", "../device/src/panel_workspace.rs"],
+    ...modules.map((name) => [name, `../device/src/panel_workspace/${name}`]),
+  ].map(([name, path]) => [name, read(path)]);
+}
 
 /// The raw `TOKENS` string, without the Rust that surrounds it: a negative assertion in the crate's
 /// own test names the strings this test forbids, and a whole-file scan would read that prose as a
@@ -25,12 +40,18 @@ test("one_palette_is_declared_once", () => {
   assert.doesNotMatch(sheet, /data-theme/, "the shared sheet answers no chosen theme");
   assert.equal(sheet.match(/:root/g)?.length, 1, "the shared sheet has one root");
 
-  const panel = read("../device/src/panel.rs");
-  assert.doesNotMatch(panel, /button\s+id="theme"/, "the device panel offers no theme toggle");
-  assert.doesNotMatch(panel, /Toggle light\/dark/, "the device panel offers no theme label");
-  assert.doesNotMatch(panel, /localStorage/, "the device panel stores no theme choice");
-  assert.doesNotMatch(panel, /dataset\.theme/, "the device panel applies no theme");
-  assert.match(panel, /chip ok/, "the panel's status rows are chips");
+  const panel = panelSources();
+  for (const [name, source] of panel) {
+    assert.doesNotMatch(source, /button\s+id="theme"/, `${name} offers no theme toggle`);
+    assert.doesNotMatch(source, /Toggle light\/dark/, `${name} offers no theme label`);
+    assert.doesNotMatch(source, /localStorage/, `${name} stores no theme choice`);
+    assert.doesNotMatch(source, /dataset\.theme/, `${name} applies no theme`);
+  }
+  assert.match(
+    panel.map(([, source]) => source).join("\n"),
+    /chip ok/,
+    "the panel's status rows are chips",
+  );
 });
 
 /// THE SHELL'S FIRST FRAME IS THE PAGE'S CANVAS, IN BOTH SOURCES. `main.js` is what Electron runs and
