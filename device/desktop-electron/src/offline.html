@@ -85,8 +85,8 @@
   <main aria-labelledby="heading">
     <header><p class="eyebrow">Connection recovery</p><h1 id="heading">Device is not answering</h1><p id="note" role="status">Retrying automatically</p></header>
     <div class="recovery-layout">
-      <section class="requested-device" aria-labelledby="requested-heading"><p class="status">Waiting for device</p><h2 id="requested-heading">Requested device</h2><dl><dt>Device address</dt><dd id="address">This machine</dd></dl><button id="retry" type="button" aria-describedby="note">Retry now</button></section>
-      <aside class="recovery-help" aria-labelledby="recovery-heading"><h2 id="recovery-heading">Automatic recovery</h2><p>The requested page opens as soon as the device answers.</p><p class="hint">This page retries on its own. If the device stays silent, check that the Summrise device service is running on the machine this window belongs to.</p></aside>
+      <section class="requested-device" aria-labelledby="requested-heading"><p class="status">Waiting for device</p><h2 id="requested-heading">Requested device</h2><dl><dt>Device address</dt><dd id="address">This machine</dd><dt>Hub origin</dt><dd id="hub">Not configured; local entry only</dd><dt>Local entry</dt><dd id="local">This machine</dd></dl><button id="retry" type="button" aria-describedby="note">Retry now</button></section>
+      <aside class="recovery-help" aria-labelledby="recovery-heading"><h2 id="recovery-heading">Automatic recovery</h2><p>The requested page opens as soon as the hub or this machine's local entry answers.</p><p class="hint">This page retries on its own. If nothing answers, check that the Summrise device service is running on the machine this window belongs to and that the hub origin is reachable.</p></aside>
     </div>
   </main>
 </div>
@@ -96,9 +96,14 @@
     "use strict";
     var query = new URLSearchParams(location.search);
     var address = query.get("address") || "this machine";
+    var hub = query.get("hub") || "";
+    var local = query.get("local") || "";
     document.getElementById("address").textContent = address;
-    document.getElementById("note").textContent =
-      "Retrying automatically. The local page opens as soon as the device answers.";
+    document.getElementById("hub").textContent = hub || "Not configured; local entry only";
+    document.getElementById("local").textContent = local || "this machine";
+    document.getElementById("note").textContent = hub
+      ? "Retrying automatically. The hub is tried first; this machine's local entry opens as soon as the device answers."
+      : "Retrying automatically. The local page opens as soon as the device answers.";
     document.getElementById("retry").addEventListener("click", function () {
       location.reload();
     });

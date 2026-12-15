@@ -14,7 +14,9 @@
 //   * 6/6 icon images byte-equal to icon.ico (count follows the icon file);
 //   * the eight VERSIONINFO strings exact, at the exe's one string language;
 //   * SquirrelAwareVersion=1 preserved;
-//   * electron-builder's INTEGRITY(ELECTRONASAR) entry preserved;
+//   * electron-builder's INTEGRITY(ELECTRONASAR) entry preserved and its hash equal to
+//     the SHA-256 of the shipped `resources\app.asar` header (Electron's asar integrity
+//     hashes the header, not the whole archive);
 //   * with --baseline, every non-icon/non-version resource entry byte-identical and
 //     the exe length unchanged.
 //
@@ -67,6 +69,20 @@ function parseArgs(argv) {
 
 function sha256(buffer) {
   return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+/** Electron's asar integrity hashes the asar HEADER JSON string, not the whole archive.
+ *  Parse the same two pickles electron-builder's `hashHeader` reads (the 8-byte size
+ *  pickle followed by the header pickle) and return the SHA-256 of the header string. */
+function asarHeaderHash(archivePath) {
+  const data = fs.readFileSync(archivePath);
+  if (data.length < 16) throw new Error("asar too short for a header");
+  const headerSize = data.readUInt32LE(4);
+  if (headerSize < 8 || 8 + headerSize > data.length) throw new Error("asar header size out of range");
+  const headerBuf = data.subarray(8, 8 + headerSize);
+  const stringLength = headerBuf.readUInt32LE(4);
+  if (8 + stringLength > headerBuf.length) throw new Error("asar header string length out of range");
+  return sha256(headerBuf.subarray(8, 8 + stringLength));
 }
 
 function readFile(label, file) {
@@ -283,15 +299,31 @@ if (integrity[0]) {
     check("INTEGRITY body", false, `not JSON: ${error.message}`);
   }
   if (body) {
+    const entryFile = typeof body[0]?.file === "string" ? body[0].file.replace(/\\/g, "/") : "";
     const ok =
       Array.isArray(body) &&
       body.length === 1 &&
-      body[0]?.file === "resources/app.asar" &&
+      entryFile === "resources/app.asar" &&
       body[0]?.alg === "SHA256" &&
       typeof body[0]?.value === "string" &&
       /^[0-9a-f]{64}$/.test(body[0].value);
     check("INTEGRITY body", ok, `expected the resources/app.asar SHA256 entry, got ${JSON.stringify(body)}`);
-    if (ok) note(`  INTEGRITY ELECTRONASAR resources/app.asar SHA256 ${body[0].value}`);
+    if (ok) {
+      note(`  INTEGRITY ELECTRONASAR ${body[0].file} SHA256 ${body[0].value}`);
+      // electron-builder writes this hash from the asar header; prove the shipped asar
+      // still matches it (the negative run against an unfaced exe fails earlier anyway).
+      const archivePath = path.join(path.dirname(exePath), ...entryFile.split("/"));
+      try {
+        const actual = asarHeaderHash(archivePath);
+        check(
+          "INTEGRITY hash matches the shipped asar header",
+          actual === body[0].value,
+          `entry ${body[0].value}, asar header ${actual}`,
+        );
+      } catch (error) {
+        check("INTEGRITY hash matches the shipped asar header", false, `cannot read ${archivePath}: ${error.message}`);
+      }
+    }
   }
 }
 

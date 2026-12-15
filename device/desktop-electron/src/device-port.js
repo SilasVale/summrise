@@ -1,11 +1,13 @@
 "use strict";
 // Where the device says it listens.
 //
-// The legacy agent answered `/api/status` on its own config.yaml port (18080 by default). The device
-// writes the port it actually bound to two files: `%ProgramData%\SummriseHelper\device.port` (the copy
-// the logged-in user can read) and `<data>\device.port` (SYSTEM/Administrators). This module is the one
-// place the Electron shell resolves that number; the legacy env/config fallback stays in main.js for a
-// machine that still runs the old agent.
+// The device's canonical local-entry port is 7737 (`SUMMRISE_PORT`, fleet convention since
+// 2026-11-04; canary 18090). The device writes the port it actually bound to two files:
+// `%ProgramData%\SummriseHelper\device.port` (the copy the logged-in user can read) and
+// `<data>\device.port` (SYSTEM/Administrators). This module reads that number; the full precedence
+// — `SUMMRISE_PORT` > this `device.port` > pre-first-run `config.yaml server.port` > 7737 — is
+// resolved in `hub-entry.js` (`localEntryBase`), which is what `main.ts` and the G7 tests use.
+// `18080` was the pre-1.3/legacy default and is not a fallback here.
 const fs = require("fs");
 const path = require("path");
 

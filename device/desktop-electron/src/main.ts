@@ -5,11 +5,13 @@
 // holds no page server, no SPA, no shim and no page translation.
 //
 // TWO WINDOWS, ONE PRIVILEGED FRAME:
-//   * the MAIN window loads the device-local React page at `/` (the `/activity` and `/panel`
-//     documents retired 2026-12-14; the tray's "Open local page" row re-opens `/`) or the static
-//     `offline.html` when the device does not answer. It has NO preload, so a device page — or
-//     anything a device page navigates to — cannot reach IPC at all. The remote console does NOT
-//     load here (degraded probe door: system browser — see `shell-diagnostics.js`).
+//   * the MAIN window loads the product HUB origin first (`https://console.saisi.online/` by
+//     deployment record; `--hub-origin`/`SUMMRISE_HUB_ORIGIN`/local `/session`/`hub-origin.txt`
+//     can name another) and falls back to this machine's LOCAL entry
+//     (`http://127.0.0.1:<SUMMRISE_PORT>/`, 7737 by default) or the static `offline.html` when
+//     neither answers. The local entry is local scope on every machine, including the hub host.
+//     The main window has NO preload, so a hub page, a local page — or anything either navigates
+//     to — cannot reach IPC at all. There is no remote-console probe and no console window.
 //   * the HOST window (`hostWin`) is hidden at boot and loads `src/host.html`. It is the ONLY frame
 //     with `preload.js`, and it hosts the two native `WebContentsView`s: the browser an AI also
 //     drives over CDP :9333, and the harness on this machine's loopback. The tray's "Browser" and
@@ -58,7 +60,7 @@ import {
   setAgentPort, parseAgentPort, setDshPort, dshBase, dshOrigins, isDshUrl,
 } from "./summrise_url_policy";
 import {
-  deviceToken, tokenCacheFresh, authorization, resolveAgentPort, resolveDshPort,
+  deviceToken, tokenCacheFresh, authorization, resolveDshPort,
   trayIconName, windowIconName, usesAppUserModelId, aumidReport, agentHostLabel, shellConstants,
   forbiddenFrame, cdpEndpoint,
   dshTarget, embeddedPopupTarget, embeddedRecoverUrl, shownUrl, dshPopupTarget, dshHome,
@@ -131,18 +133,28 @@ function authHeaders(): Record<string, string> {
   const value = authorization(agentToken());
   return value ? { authorization: value } : {};
 }
-// Agent bind port (custom-port installs): explicit SUMMRISE_AGENT_PORT env first, then the agent's
-// config.yaml server.port, else the canonical 18080. Resolved once at boot before any probe/window;
-// the Rust URL policy's predicates follow via setAgentPort.
+// Agent bind port (custom-port installs): SUMMRISE_PORT (the device's own precedence), then the
+// written device.port, then the pre-first-run config.yaml server.port, else 7737. Resolved once at
+// boot before any probe/window; the Rust URL policy's predicates follow via setAgentPort.
 import { readDevicePort } from "./device-port";
+// THE ENTRY DECISIONS (G7): hub-origin precedence + validation, the local-entry port, the hub
+// `/health` probe, the three-way target choice and the document tripwire. Pure CJS, no Electron,
+// pinned by `test/hub-entry.test.mjs`; this file owns WHEN they run.
+import {
+  parseHubOriginArg, readHubOriginFile, readLocalSessionHubOrigin, resolveHubOrigin,
+  localEntryBase, chooseEntryTarget, probeHub,
+  isHubEntryPage, isLocalEntryPage, isAdmittedEntryPage,
+  DEFAULT_HUB_ORIGIN, DEFAULT_LOCAL_PORT,
+  type HubOriginFileState, type LocalSessionHubOrigin, type EntryTarget,
+} from "./hub-entry";
 // START-VISIBLE BY DEFAULT (operator route-A decision, 2026-12-15): the window shows at launch.
 // `SUMMRISE_START_VISIBLE=0` restores the old tray-first start; `--show` is still accepted and is
 // now an affirmation, not the trigger. Closing the window still hides to the tray (see below).
 const START_VISIBLE = process.env.SUMMRISE_START_VISIBLE !== "0";
 /** `--browser`/`--harness` open the thin host window on that tab (the tray is hidden by Windows 11 by
  *  default and the deploy needs to photograph the panes). A SECOND instance routes them too. The
- *  default page is the device-local page at `/`; the tray's "Open local page" row is its door, and
- *  its "Open console" row is the degraded remote-console probe (system browser, local fallback). */
+ *  default page is the hub entry when configured and reachable, else this machine's local entry;
+ *  the tray's "Open hub" and "Open local page (this machine)" rows are the two doors. */
 type DesktopPhase = "waiting" | "running" | "closing" | "quit-ready";
 type StartupIntent = "main" | "browser" | "harness" | "fallback";
 let phase: DesktopPhase = "waiting";
@@ -163,15 +175,10 @@ function requestIntent(intent: StartupIntent): void {
   if (phase === "waiting") startupIntents.push(intent);
   else dispatchIntent(intent);
 }
-import { isDevicePage } from "./device-page";
-// THE DIAGNOSTICS TRIO + CONSOLE PROBE ARE THEIR OWN MODULE (hand-written JS, like device-page):
-// configured-console resolution/probe and the diagnostics/About texts, mirroring the Rust shell's
-// `console.rs`/`app/clipboard.rs`/`app/about.rs` cases. This file owns only WHEN they run (tray
-// rows) and what opening/copying does (system browser / clipboard / dialog).
-import {
-  resolveConfiguredConsole, consoleLabel, probeTcp, chooseConsoleTarget,
-  shellLogFolder, diagnosticsText, aboutText,
-} from "./shell-diagnostics";
+// THE DIAGNOSTICS TRIO ARE THEIR OWN MODULE (hand-written JS): the diagnostics/About texts and the
+// log folder, naming the configured hub origin and the local entry. This file owns only WHEN they
+// run (tray rows) and what copying/opening does (clipboard / dialog / folder).
+import { shellLogFolder, diagnosticsText, aboutText } from "./shell-diagnostics";
 // THE FALLBACK TRIGGER IS ITS OWN MODULE: the path derivation and the detached `--panel` spawn are
 // testable without Electron, and this file owns only WHEN to call them (a tray row or `--fallback`).
 import { launchFallbackShell } from "./fallback-shell";
@@ -188,14 +195,92 @@ import {
 // the normal launch/quit paths below are untouched.
 import { flushThenExit } from "./cli-exit";
 
-function bootAgentPort(): number {
-  const fromDevice = readDevicePort();
-  if (fromDevice) return fromDevice;
-  let fromConfig: number | undefined;
+/** The pre-first-run config.yaml `server.port`, when readable. A device writes its actual bound
+ *  port to `device.port`; this covers boot before the first write. */
+function configServerPort(): number | undefined {
   try {
-    fromConfig = parseAgentPort(fs.readFileSync(path.join(INSTALL_ROOT, "etc", "config.yaml"), "utf8")) ?? undefined;
-  } catch { /* no local config — default below */ }
-  return resolveAgentPort(process.env.SUMMRISE_AGENT_PORT, fromConfig);
+    return parseAgentPort(fs.readFileSync(path.join(INSTALL_ROOT, "etc", "config.yaml"), "utf8")) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** The local entry base: SUMMRISE_PORT > device.port > config.yaml server.port > 7737. */
+function resolveLocalEntry(): string {
+  return localEntryBase({
+    env: process.env,
+    configPort: configServerPort(),
+    devicePortFile: readDevicePort(),
+    defaultPort: DEFAULT_LOCAL_PORT,
+  });
+}
+function bootAgentPort(): number {
+  const parsed = new URL(resolveLocalEntry());
+  return Number.parseInt(parsed.port || (parsed.protocol === "https:" ? "443" : "80"), 10);
+}
+/** The boot-selected entry configuration. `hubOrigin` null means no hub: local entry only. */
+interface EntryConfig {
+  hubOrigin: string | null;
+  hubSource: string;
+  hubError: string;
+  localEntry: string;
+}
+let entryConfig: EntryConfig = {
+  hubOrigin: null,
+  hubSource: "default",
+  hubError: "",
+  localEntry: resolveLocalEntry(),
+};
+let lastEntryConfigLog = "";
+function logEntryConfig(config: EntryConfig): void {
+  const key = `${config.hubOrigin ?? "none"}|${config.hubSource}|${config.hubError}|${config.localEntry}`;
+  if (key === lastEntryConfigLog) return;
+  lastEntryConfigLog = key;
+  if (config.hubOrigin) {
+    console.log(`[summrise] hub origin: ${config.hubOrigin} (source: ${config.hubSource})`);
+  } else {
+    const why = config.hubError ? `: ${config.hubError}` : "";
+    console.log(`[summrise] hub origin: not configured (source: ${config.hubSource}${why}); local entry only`);
+  }
+}
+/**
+ * Resolve the hub origin by the documented precedence WITHOUT fetching the hub.
+ *
+ * `allowSession` is false for the window smoke: it must stay deterministic and local, so it reads
+ * only argv/env/file. Boot and self-check read the local entry's `GET /session` (no hub fetch):
+ * the session answer is authoritative once the local entry answers, and a boot before that falls
+ * through to `etc\hub-origin.txt` and then the product default. `--hub-origin`/env decide without
+ * any network or file read.
+ */
+async function resolveEntryConfig(allowSession: boolean): Promise<EntryConfig> {
+  const localEntry = resolveLocalEntry();
+  const arg = parseHubOriginArg(process.argv);
+  const envPresent = Object.prototype.hasOwnProperty.call(process.env, "SUMMRISE_HUB_ORIGIN")
+    && process.env.SUMMRISE_HUB_ORIGIN !== undefined;
+  let sessionHubOrigin: LocalSessionHubOrigin | undefined;
+  let fileState: HubOriginFileState | undefined;
+  if (!arg.present && !envPresent) {
+    if (allowSession) {
+      sessionHubOrigin = await readLocalSessionHubOrigin(localEntry);
+      if (sessionHubOrigin.state !== "named" && sessionHubOrigin.state !== "invalid") {
+        fileState = readHubOriginFile(process.env, INSTALL_ROOT);
+      }
+    } else {
+      fileState = readHubOriginFile(process.env, INSTALL_ROOT);
+    }
+  }
+  const resolved = resolveHubOrigin({
+    argv: process.argv,
+    env: process.env,
+    sessionHubOrigin,
+    fileState,
+    productDefault: DEFAULT_HUB_ORIGIN,
+  });
+  return {
+    hubOrigin: resolved.origin,
+    hubSource: resolved.source,
+    hubError: resolved.error ?? "",
+    localEntry,
+  };
 }
 // Remote-verifiable icon facts (GET /api/shell/icon-status on the 9444 control server): every surface
 // records what it resolved so the console can read it back.
@@ -257,18 +342,38 @@ let hostReady = false;
  *  the offline page carries it in its query, and the eventual load uses it. */
 type DevicePage = "local";
 let desiredPage: DevicePage = "local";
+/** The entry the load loop last chose; `selectedEntryUrl()` is the tripwire's snap-back target. */
+let selectedEntry: EntryTarget = { kind: "offline" };
+/** `auto` = hub first then local (the boot loop); `local` = the operator's explicit local choice
+ *  (the tray row), which the automatic hub retry must not override. */
+let entryPreference: "auto" | "local" = "auto";
+/** Generation token: a slow probe from an old tick must not hijack a newer explicit tray choice. */
+let entryGeneration = 0;
+let lastEntrySelectionLog = "";
 const hostPageFile = path.join(__dirname, "host.html");
 const offlinePageFile = path.join(__dirname, "offline.html");
 const offlinePageName = path.basename(offlinePageFile);
 
-/** The device-local React page on the agent's actual origin (`/` — root-flipped 2026-12-14). */
-function devicePageUrl(): string {
-  return new URL("/", agentBase()).toString();
+/** The local entry (this machine, local scope) — the fallback and the window smoke's page. */
+function localEntryUrl(): string {
+  return entryConfig.localEntry;
 }
-/** The device's own pages (`/`, `/app`, the `/console-app` alias — see `device-page.js`) on the
- *  agent's origin — that is, pages this window may keep. */
-function onDevicePage(url: string): boolean {
-  return isBaseOrigin(url) && isDevicePage(url, agentBase());
+/** The tripwire's snap-back target: the selected hub entry, else the local entry. */
+function selectedEntryUrl(): string {
+  return selectedEntry.kind === "hub" && selectedEntry.url ? selectedEntry.url : entryConfig.localEntry;
+}
+/** Log the chosen entry only when it changes (retry ticks re-evaluate without spamming). */
+function logEntrySelection(target: EntryTarget, hubOrigin: string | null, localEntry: string): void {
+  const key = target.kind === "offline" ? "offline" : `${target.kind} ${target.url}`;
+  if (key === lastEntrySelectionLog) return;
+  lastEntrySelectionLog = key;
+  if (target.kind === "hub") {
+    console.log(`[summrise] entry: hub ${target.url}`);
+  } else if (target.kind === "local") {
+    console.log(`[summrise] entry: local ${target.url}`);
+  } else {
+    console.log(`[summrise] entry: offline (hub ${hubOrigin ?? "not configured"} unreachable; local entry ${localEntry})`);
+  }
 }
 /** Whether a URL is the static offline file (with or without its `?address=` query). Matched by the
  *  parsed file name rather than an exact string prefix: the same file is spelled `file:///C:/…` on
@@ -509,7 +614,10 @@ function deliverSessionLink(action: SessionAction): void {
   }
   const currentUrl = win.webContents.getURL();
   const target = deepLinkTarget({
-    mainPageAdmitted: onDevicePage(currentUrl),
+    mainPageAdmitted: isAdmittedEntryPage(currentUrl, {
+      hubOrigin: entryConfig.hubOrigin,
+      agentBase: entryConfig.localEntry,
+    }),
     offline: isOfflinePage(currentUrl),
   });
   if (target === "hash") {
@@ -518,9 +626,9 @@ function deliverSessionLink(action: SessionAction): void {
     console.log(`[summrise] session link: ${fragment} -> main-page`);
     return;
   }
-  // Offline, foreign or unloaded: load the intended entry URL WITH the fragment, then focus. P0 uses
-  // the device page; P1 selects the hub/local entry URL here.
-  void win.loadURL(devicePageUrl() + fragment).catch(() => { /* the load loop retries */ });
+  // Offline, foreign or unloaded: load the intended entry URL WITH the fragment, then focus. The
+  // intended entry is the selected hub entry when one was chosen, else the local entry.
+  void win.loadURL(selectedEntryUrl() + fragment).catch(() => { /* the load loop retries */ });
   focusMain();
   console.log(`[summrise] session link: ${fragment} -> load`);
 }
@@ -623,20 +731,20 @@ function openFallbackShell(): void {
 const CHECK_MODE: CheckMode | null = checkMode(process.argv);
 /** The Node-visible stand-in for the Rust shell's numeric session id (see `sessionRefusal`). */
 const SESSION_NAME = process.env.SESSIONNAME;
-function runCliCheck(mode: CheckMode): void {
+async function runCliCheck(mode: CheckMode): Promise<void> {
   // The same custom-port resolution the normal boot does before any window or probe: the checks
   // read the same origin predicates, so they must see the same ports.
   const agentPort = bootAgentPort();
   const dshPort = bootDshPort();
   setAgentPort(agentPort);
   setDshPort(dshPort);
-  if (mode === "self-check") runSelfCheck(agentPort, dshPort);
+  if (mode === "self-check") await runSelfCheck(agentPort, dshPort);
   else runCheckWindow();
 }
 
 /** `--self-check`: no window, every decision reported as one JSON document on stdout, and the exit
  *  code is the same verdict for a caller that cannot read stdout. */
-function runSelfCheck(agentPort: number, dshPort: number): void {
+async function runSelfCheck(agentPort: number, dshPort: number): Promise<void> {
   const configPath = path.join(INSTALL_ROOT, "etc", "config.yaml");
   const helperPath = path.join(INSTALL_ROOT, "summrise-helper.exe");
   const shellPath = path.join(INSTALL_ROOT, "summrise-shell.exe");
@@ -651,7 +759,12 @@ function runSelfCheck(agentPort: number, dshPort: number): void {
     JSON.parse(shellConstants());
     policyConstantsOk = true;
   } catch { /* the wasm table did not load */ }
-  const devicePage = devicePageUrl();
+  // Resolve the hub origin and local entry without fetching the hub: argv/env decide without
+  // network or file reads; otherwise the local entry's /session (authoritative) or the recorded
+  // file decides, then the product default. The local entry is 7737 (or the custom device port).
+  const entry = await resolveEntryConfig(true);
+  const localEntry = entry.localEntry;
+  const devicePage = localEntry;
   const items = selfCheckItems({
     platform: process.platform,
     sessionName: SESSION_NAME,
@@ -666,6 +779,10 @@ function runSelfCheck(agentPort: number, dshPort: number): void {
     agentBase: agentBase(),
     devicePage,
     devicePageIsBaseOrigin: isBaseOrigin(devicePage),
+    hubOrigin: entry.hubOrigin,
+    hubOriginSource: entry.hubSource,
+    hubOriginError: entry.hubError,
+    localEntry,
     policyConstantsOk,
     agentPort,
     dshPort,
@@ -680,8 +797,8 @@ function runSelfCheck(agentPort: number, dshPort: number): void {
 
 /** `--check-window`: the Rust shell's installer smoke, on Electron. Session 0 is refused by name
  *  with exit 2 before a window is built; an interactive session builds the main window on the
- *  default device page, pins the tripwire decisions, and exits 0. A window that cannot be built or
- *  a page that cannot load exits 1. */
+ *  LOCAL entry (deterministic, no hub probe and no window-state read), pins the local tripwire
+ *  decisions, and exits 0. A window that cannot be built or a page that cannot load exits 1. */
 function runCheckWindow(): void {
   const refusal = sessionRefusal(process.platform, SESSION_NAME);
   if (refusal) {
@@ -691,7 +808,9 @@ function runCheckWindow(): void {
     return;
   }
   void app.whenReady().then(async () => {
-    const page = devicePageUrl();
+    // D7: the smoke's page is the local loopback entry. Never probe the hub here and never read
+    // the window state file: this smoke must answer from the installed tree alone.
+    const page = resolveLocalEntry();
     console.log(CHECK_WINDOW_LINES.opening(page));
     let checkWin: BrowserWindow;
     try {
@@ -736,7 +855,7 @@ function runCheckWindow(): void {
       if (timer) clearTimeout(timer);
     }
     const loadedUrl = loadOk ? checkWin.webContents.getURL() : null;
-    const items = windowCheckItems({ devicePage: page, agentBase: agentBase(), loadedUrl, loadOk });
+    const items = windowCheckItems({ devicePage: page, agentBase: page, loadedUrl, loadOk });
     if (loadOk) console.log(CHECK_WINDOW_LINES.built(page));
     else console.log(CHECK_WINDOW_LINES.loadFailed(page, error));
     for (const item of items) {
@@ -747,7 +866,7 @@ function runCheckWindow(): void {
   });
 }
 
-if (CHECK_MODE) runCliCheck(CHECK_MODE);
+if (CHECK_MODE) void runCliCheck(CHECK_MODE);
 
 // stage-m: SINGLE-INSTANCE LOCK — a second Summrise exits, and its argv is routed to the running
 // instance: `--browser`/`--harness` open the host window, anything else focuses the main window.
@@ -1075,6 +1194,10 @@ if (gotTheLock) {
     // The harness view's door, pinned the same way and for the same reason: a predicate that ran
     // before this line would check a port nothing is listening on.
     setDshPort(bootDshPort());
+    // Resolve the hub origin + local entry while helper admission runs. This reads the local
+    // entry's /session (not the hub), then the recorded file and the product default; argv/env
+    // decide without a request. It is needed before the main window's tripwire is installed.
+    const bootEntry = resolveEntryConfig(true);
 
     helperHost = startHelperHost({ execPath: process.execPath });
     const admission = await helperHost.ready;
@@ -1090,6 +1213,8 @@ if (gotTheLock) {
       app.quit();
       return;
     }
+    entryConfig = await bootEntry;
+    logEntryConfig(entryConfig);
     phase = "running";
 
     // ── THE HOST WINDOW: created ONCE, after the ports are pinned and BEFORE the browser slot's
@@ -1156,141 +1281,207 @@ if (gotTheLock) {
     // the constructor, before any load can happen, so there is no window in which the event is missed.
     win.once("ready-to-show", () => { if (phase === "running" && START_VISIBLE) win?.show(); });
     win.on("focus", () => { showTrayHintIfPending(); });
-    // A device page may link within its own origin (the offline file is the other admitted document);
-    // anything else is refused. The main window has no bridge, so this is defense in depth — the
-    // tripwire below catches CDP-driven navigation, which bypasses will-navigate.
+    // A hub page may link within the hub origin and a local page within the local origin (the
+    // offline file is the other admitted document); anything else — foreign, lookalike, userinfo,
+    // another port, a retired `/console-app` path or a non-document route — is refused. The main
+    // window has no bridge, so this is defense in depth; the tripwire below catches CDP-driven
+    // navigation, which bypasses will-navigate.
     win.webContents.on("will-navigate", (e, url) => {
-      if (!isBaseOrigin(url) && !isOfflinePage(url)) e.preventDefault();
+      const admitted = isAdmittedEntryPage(url, {
+        hubOrigin: entryConfig.hubOrigin,
+        agentBase: entryConfig.localEntry,
+      });
+      if (!admitted && !isOfflinePage(url)) e.preventDefault();
     });
     // round-258 (device-caught): CDP-driven navigation (an attached playwright/AI) BYPASSES
     // will-navigate — a browser_navigate call hijacked the main window and the panel vanished.
-    // Tripwire: the moment the MAIN window lands anywhere that is not a device page, the offline page
-    // or about:blank, snap it straight back to the requested device page.
+    // Tripwire: the moment the MAIN window lands anywhere that is not an admitted hub/local entry
+    // document, the offline page or about:blank, snap it straight back to the SELECTED entry (hub
+    // when the hub was chosen, else the local entry).
     let snappingBack = false;
     win.webContents.on("did-navigate", (_e, url) => {
       if (phase !== "running" || snappingBack) return;
-      if (isDevicePage(url, agentBase()) || isOfflinePage(url) || url === K.ABOUT_BLANK) return;
+      const admitted = isAdmittedEntryPage(url, {
+        hubOrigin: entryConfig.hubOrigin,
+        agentBase: entryConfig.localEntry,
+      });
+      if (admitted || isOfflinePage(url) || url === K.ABOUT_BLANK) return;
       console.log(tripwireLog(url));
       snappingBack = true;
-      win?.loadURL(devicePageUrl()).catch(() => { /* retry below */ }).finally(() => {
+      win?.loadURL(selectedEntryUrl()).catch(() => { /* retry below */ }).finally(() => {
         if (phase !== "running") return;
         setTimeout(() => { snappingBack = false; }, TRIPWIRE_BACKOFF_MS);
       });
     });
-    // A target=_blank from a device page must NOT get a preload-bearing window; route it to a
+    // A target=_blank from an entry page must NOT get a preload-bearing window; route it to a
     // sandboxed browser session instead.
     win.webContents.setWindowOpenHandler(({ url }) => {
       if (phase === "running") browserOpen(url);
       return { action: "deny" };
     });
 
-    // ── THE DEVICE-PAGE LOAD LOOP ────────────────────────────────────────────────────────────────
-    // `loadDesktop` probes HTTP liveness (agentResponds), not a raw TCP connect: a wedged-but-
-    // listening agent holds the port yet never answers. Alive → the requested device page. Down →
-    // the static offline page plus a policy-owned backoff (`nextRetryMs`, capped) until it answers.
+    // ── THE ENTRY LOAD LOOP: HUB FIRST, THEN LOCAL, THEN OFFLINE ─────────────────────────────────
+    // `loadEntry` resolves the hub origin + local entry fresh (the local /session value is
+    // authoritative once the local entry answers), probes the hub when configured (GET /health) and
+    // the local agent (HTTP /api/health), then chooses hub -> local -> offline. The hub is never
+    // allowed to hang the local entry: a failed probe only means the local fallback is chosen. On a
+    // fallback/offline state a policy-owned backoff (`nextRetryMs`, capped) re-evaluates the hub
+    // first; on the hub itself there is no periodic navigation watchdog. The operator's explicit
+    // "local" tray choice turns off the automatic hub re-try until "Open hub" or a fresh boot.
     let retryMs = RETRY_START_MS;
     let retryTimer: NodeJS.Timeout | null = null;
+    let failureFallbackUsed = false;
     const resetRetry = (): void => { retryMs = RETRY_START_MS; };
     const nextRetry = (): number => { retryMs = nextRetryMs(retryMs); return retryMs; };
     const cancelRetry = (): void => {
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     };
     stopUi.push(cancelRetry);
-    const loadDevicePage = (): void => {
-      if (phase !== "running") return;
-      cancelRetry();
-      void win?.loadURL(devicePageUrl()).catch(() => { /* did-fail-load retries below */ });
+    const offlineQuery = (config: EntryConfig): { address: string; page: DevicePage; hub: string; local: string } => {
+      let address = "";
+      if (config.hubOrigin) {
+        try { address = new URL(config.hubOrigin).host; } catch { address = config.hubOrigin; }
+      } else {
+        address = agentHostLabel(config.localEntry);
+      }
+      return { address, page: desiredPage, hub: config.hubOrigin || "", local: config.localEntry };
     };
-    const loadOfflinePage = (force = false): void => {
+    const loadOfflinePage = (force = false, config: EntryConfig = entryConfig): void => {
       if (phase !== "running") return;
       // DO NOT RE-LOAD A PAGE THAT IS ALREADY SHOWING: the automatic retry is the backoff above and
       // the Retry button is the manual reload. A reload every 2-30 s would flicker and wipe what the
       // page says it observed (the old wait page carried the same guard). `force` is for the ONE case
-      // where the page is stale rather than being retried: the tray asked for the OTHER device page
-      // while offline, and the offline page names the page it will open.
+      // where the page is stale rather than being retried: an explicit tray choice changed what the
+      // page should name. The query keeps `address`/`page` and adds the hub origin and local entry.
       if (!force && isOfflinePage(win?.webContents.getURL() ?? "")) return;
-      void win?.loadFile(offlinePageFile, { query: { address: agentHostLabel(agentBase()), page: desiredPage } })
+      void win?.loadFile(offlinePageFile, { query: offlineQuery(config) })
         .catch(() => { /* the retry loop below is the recovery */ });
     };
     const scheduleRetry = (): void => {
       if (phase !== "running") return;
       cancelRetry();
-      retryTimer = setTimeout(() => { retryTimer = null; void loadDesktop(); }, nextRetry());
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        failureFallbackUsed = false;
+        void loadEntry();
+      }, nextRetry());
     };
-    const loadDesktop = async (): Promise<void> => {
+    /** Re-evaluate the entry target and navigate only when the window is not already on it.
+     *  `afterFailureUrl` excludes the page that just failed from this one evaluation, so a
+     *  mid-load hub failure falls back to the local entry (or offline) instead of retrying the
+     *  same hub immediately; the next backoff tick probes the hub again. */
+    const loadEntry = async (options: { afterFailureUrl?: string; preference?: "auto" | "local" } = {}): Promise<void> => {
       if (phase !== "running") return;
-      const alive = await agentResponds(AGENT_PROBE_BOOT_MS);
-      if (phase !== "running") return;
-      if (alive) {
+      const generation = ++entryGeneration;
+      cancelRetry();
+      if (options.preference) entryPreference = options.preference;
+      const config = await resolveEntryConfig(true);
+      if (phase !== "running" || generation !== entryGeneration) return;
+      entryConfig = config;
+      logEntryConfig(config);
+      const localBase = config.localEntry;
+      const failedHub = !!(options.afterFailureUrl && config.hubOrigin
+        && isHubEntryPage(options.afterFailureUrl, config.hubOrigin));
+      const failedLocal = !!(options.afterFailureUrl && isLocalEntryPage(options.afterFailureUrl, localBase));
+      const hubProbe = entryPreference !== "local" && config.hubOrigin && !failedHub
+        ? probeHub(config.hubOrigin)
+        : Promise.resolve(false);
+      const [hubReachable, localReachableRaw] = await Promise.all([
+        hubProbe,
+        agentResponds(AGENT_PROBE_BOOT_MS),
+      ]);
+      if (phase !== "running" || generation !== entryGeneration) return;
+      const localReachable = failedLocal ? false : localReachableRaw;
+      let target: EntryTarget;
+      if (entryPreference === "local") {
+        target = localReachable ? { kind: "local", url: localBase } : { kind: "offline" };
+      } else {
+        target = chooseEntryTarget({ hubOrigin: config.hubOrigin, hubReachable, localReachable, localBase });
+      }
+      selectedEntry = target;
+      logEntrySelection(target, config.hubOrigin, localBase);
+      const current = win?.webContents.getURL() ?? "";
+      if (target.kind === "hub") {
         resetRetry();
-        loadDevicePage();
+        // Already on an admitted hub document: keep the operator's page/tab (no reload).
+        if (!isHubEntryPage(current, target.url)) {
+          void win?.loadURL(target.url).catch(() => { /* did-fail-load re-evaluates once */ });
+        }
         return;
       }
-      loadOfflinePage();
+      if (target.kind === "local") {
+        if (entryPreference === "auto") scheduleRetry(); else cancelRetry();
+        if (!isLocalEntryPage(current, localBase)) {
+          void win?.loadURL(target.url).catch(() => { /* did-fail-load re-evaluates once */ });
+        }
+        return;
+      }
       scheduleRetry();
+      loadOfflinePage(false, config);
     };
-    /** The tray's local-page row: remember the requested page, bring the window forward, and
-     *  probe/reload through the one loop. If the offline page is showing and the requested page
-     *  CHANGED, reload that page once so its label names the page that will open — otherwise the
-     *  operator reads the old page name until the device answers. */
-    const openDevicePage = (page: DevicePage): void => {
+    /** The tray's "Open local page (this machine)" row: force the local loopback entry (local
+     *  scope) and focus the window. This explicit choice is not overridden by the automatic hub
+     *  retry; "Open hub" or a fresh boot returns to hub-first. */
+    const openLocalEntry = (): void => {
       if (phase !== "running") return;
-      const changed = page !== desiredPage;
-      desiredPage = page;
+      desiredPage = "local";
+      entryPreference = "local";
       focusMain();
-      if (changed && isOfflinePage(win?.webContents.getURL() ?? "")) {
-        loadOfflinePage(true);
-        return;
-      }
-      void loadDesktop();
+      void loadEntry({ preference: "local" });
     };
-    /** The tray's console row (DEGRADED Rust parity): resolve the configured console exactly as
-     *  the Rust shell does, probe it with one bounded TCP connect, open it in the SYSTEM BROWSER
-     *  when it answers, else focus the local page at `/`. The console never loads into the main
-     *  window — its will-navigate/tripwire admit only the device origin (see the module head). */
-    const openConsolePage = async (): Promise<void> => {
+    /** The tray's "Open hub" row: ensure the main window targets the configured hub when it
+     *  answers, else the local entry; focus. Never opens the system browser. */
+    const openHubEntry = async (): Promise<void> => {
       if (phase !== "running") return;
-      const configured = resolveConfiguredConsole();
-      const reachable = configured ? await probeTcp(configured) : false;
-      if (phase !== "running") return; // quit during the probe: the click is spent
-      const target = chooseConsoleTarget(configured, reachable, devicePageUrl());
-      console.log(`[summrise] console door: configured=${consoleLabel(configured)} reachable=${reachable} opens=${configured && target === configured ? "console (system browser)" : "local page"}`);
-      if (configured && target === configured) {
-        void shell.openExternal(configured);
-        return;
-      }
+      entryPreference = "auto";
       focusMain();
-      void loadDesktop();
+      await loadEntry({ preference: "auto" });
+      if (phase === "running") focusMain();
     };
-    /** The facts every diagnostics surface quotes, resolved fresh at the click (the Rust shell
-     *  re-reads its console configuration per window open for the same reason). */
+    /** The facts every diagnostics surface quotes, resolved fresh at the click: the build, last
+     *  health answer, the configured hub origin (or "not configured"), the local entry and the log
+     *  folder. No credential. */
     const shellFacts = () => ({
       version: (typeof app.getVersion === "function" ? app.getVersion() : "") || trayFacts.version || "unknown",
       electronVersion: process.versions.electron || "",
       health: trayHealthLabel || "unknown",
-      consoleUrl: resolveConfiguredConsole(),
-      localUrl: devicePageUrl(),
+      hubOrigin: entryConfig.hubOrigin,
+      hubSource: entryConfig.hubSource,
+      localEntry: entryConfig.localEntry,
       logFolder: shellLogFolder(process.env, app.getPath("userData")),
     });
-    // Retry loop: did-fail-load (the device went down mid-load) re-runs loadDesktop; each failure
-    // schedules exactly one retry. `shouldRetryLoad` excludes ERR_ABORTED and subframe failures,
-    // because a same-URL reload dispatches did-fail-load(-3) on the MAIN frame and subframe failures
-    // fired too — either would stack a second chain with accelerated retry counting.
-    win.webContents.on("did-fail-load", (_e, errorCode, _desc, _url, isMainFrame) => {
+    // A main-frame load failure of a hub/local entry re-evaluates ONCE with that page excluded
+    // (hub fails mid-load → local/offline; local fails → offline). A second failure in the same
+    // chain goes through the policy backoff instead of looping; a successful page resets the flag.
+    // `shouldRetryLoad` excludes ERR_ABORTED and subframe failures (a same-URL reload dispatches
+    // did-fail-load(-3) on the main frame; subframe failures fired too).
+    win.webContents.on("did-fail-load", (_e, errorCode, _desc, url, isMainFrame) => {
       if (!shouldRetryLoad(!!isMainFrame, errorCode)) return;
+      const failedUrl = typeof url === "string" ? url : "";
+      const wasEntry = isAdmittedEntryPage(failedUrl, {
+        hubOrigin: entryConfig.hubOrigin,
+        agentBase: entryConfig.localEntry,
+      });
+      if (!failureFallbackUsed && wasEntry) {
+        failureFallbackUsed = true;
+        void loadEntry({ afterFailureUrl: failedUrl });
+        return;
+      }
       scheduleRetry();
     });
-    // The offline page's own load is ONE more probe (the Retry button reloads it, and the automatic
-    // backoff is already running). If the device answered in the meantime, go straight to the page.
+    // The offline page's own load is one more evaluation (the Retry button reloads it, and the
+    // automatic backoff is already running): evaluate hub first, then local, without reloading the
+    // offline file in place. A successful hub/local document clears the one-shot failure flag.
     win.webContents.on("did-finish-load", () => {
-      if (!isOfflinePage(win?.webContents.getURL() ?? "")) return;
-      void agentResponds(AGENT_PROBE_BOOT_MS).then((alive) => {
-        if (phase !== "running" || !alive || !win || win.isDestroyed()) return;
-        resetRetry();
-        loadDevicePage();
-      });
+      if (phase !== "running") return;
+      const current = win?.webContents.getURL() ?? "";
+      if (isOfflinePage(current)) {
+        void loadEntry();
+        return;
+      }
+      failureFallbackUsed = false;
     });
-    void loadDesktop();
+    void loadEntry();
     // round-259: eagerly create the browser view at startup (hidden) so an attached playwright/AI
     // ALWAYS has its own dedicated page to drive. NO EAGER NAVIGATION: it used to load bing.com on
     // every launch. about:blank is a first-class CDP target, and the user/AI navigates it next
@@ -1350,7 +1541,7 @@ if (gotTheLock) {
     tray.on("click", () => focusMain());
     // stage-n: tray reflects live agent state — tooltip + a status line in the menu, refreshed on a
     // 30s poll and on demand.
-    // stage-n: guards the single loadDesktop re-entry loop (see tray hook).
+    // stage-n: guards the single loadEntry re-entry loop (see tray hook).
     let agentWatchActive = false;
     /** WHAT THE TRAY KNOWS, carried between polls: the facts the last `/api/status` answer left
      *  behind. The RULE — a poll that fails, or an answer that omits a field, KEEPS what the last one
@@ -1405,15 +1596,16 @@ if (gotTheLock) {
       trayLastAnsweredAt = next.lastAnsweredAt;
       const health = next.health;
       trayHealthLabel = health;
-      // The agent died WHILE the main window was showing a device page: re-enter the load loop so the
-      // window swaps to the offline page (and the automatic retry takes over). One loop guard so
-      // repeated tray polls cannot stack retries. The CONJUNCTION is the policy crate's; the ORIGIN
-      // half is this file's `onDevicePage`, evaluated only when the window is live.
+      // The agent died WHILE the main window was showing the LOCAL entry: re-enter the load loop so
+      // the window swaps to the offline page (and the automatic retry takes over). On the hub page
+      // the hub keeps serving; a hub load failure is handled by did-fail-load instead. One loop
+      // guard so repeated tray polls cannot stack retries. The CONJUNCTION is the policy crate's;
+      // the ORIGIN half is this file's `isLocalEntryPage`, evaluated only when the window is live.
       const liveWindow = win && !win.isDestroyed() ? win : null;
       if (trayShouldWatch(running, agentWatchActive, liveWindow !== null,
-          liveWindow ? onDevicePage(liveWindow.webContents.getURL()) : false)) {
+          liveWindow ? isLocalEntryPage(liveWindow.webContents.getURL(), entryConfig.localEntry) : false)) {
         agentWatchActive = true;
-        void loadDesktop();
+        void loadEntry();
       }
       if (running && agentWatchActive) agentWatchActive = false;
       // THE TOOLTIP NAMES THE OBSERVATION, NOT A VERDICT: the crate computes it from one poll with the
@@ -1431,8 +1623,8 @@ if (gotTheLock) {
           case "new-ssh": return { label: row.label, click: () => deliverSessionLink("new-ssh") };
           case "new-serial": return { label: row.label, click: () => deliverSessionLink("new-serial") };
           case "new-browser": return { label: row.label, click: () => deliverSessionLink("new-browser") };
-          case "local": return { label: row.label, click: () => openDevicePage("local") };
-          case "console": return { label: row.label, click: () => { void openConsolePage(); } };
+          case "local": return { label: row.label, click: () => openLocalEntry() };
+          case "hub": return { label: row.label, click: () => { void openHubEntry(); } };
           case "browser": return { label: row.label, click: () => openHost("browser") };
           case "harness": return { label: row.label, click: () => openHost("harness") };
           case "fallback": return { label: row.label, click: () => openFallbackShell() };

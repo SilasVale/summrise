@@ -33,20 +33,26 @@ test("offline.html is self-contained: no src/href assets and a locked-down CSP",
   assert.match(policy, /script-src 'unsafe-inline'/);
 });
 
-test("the inline script renders the requested address and names the local page", () => {
-  const dom = createDom(OFFLINE, { search: "?address=agent%3A8437&page=local" });
+test("the inline script renders the requested address, the hub origin and the local entry", () => {
+  const dom = createDom(OFFLINE, {
+    search: "?address=console.saisi.online&page=local&hub=https%3A%2F%2Fconsole.saisi.online%2F&local=http%3A%2F%2F127.0.0.1%3A7737%2F",
+  });
   dom.runInlineScripts();
-  assert.equal(dom.document.getElementById("address").textContent, "agent:8437");
+  assert.equal(dom.document.getElementById("address").textContent, "console.saisi.online");
+  assert.equal(dom.document.getElementById("hub").textContent, "https://console.saisi.online/");
+  assert.equal(dom.document.getElementById("local").textContent, "http://127.0.0.1:7737/");
   assert.equal(
     dom.document.getElementById("note").textContent,
-    "Retrying automatically. The local page opens as soon as the device answers.",
+    "Retrying automatically. The hub is tried first; this machine's local entry opens as soon as the device answers.",
   );
 });
 
-test("the inline script defaults to this machine and the local page", () => {
+test("the inline script defaults to this machine and an unconfigured hub", () => {
   const dom = createDom(OFFLINE);
   dom.runInlineScripts();
   assert.equal(dom.document.getElementById("address").textContent, "this machine");
+  assert.equal(dom.document.getElementById("hub").textContent, "Not configured; local entry only");
+  assert.equal(dom.document.getElementById("local").textContent, "this machine");
   assert.equal(
     dom.document.getElementById("note").textContent,
     "Retrying automatically. The local page opens as soon as the device answers.",
@@ -63,9 +69,13 @@ test("an unknown page parameter is ignored, never rendered as markup", () => {
 });
 
 test("the requested address is rendered as text, never as markup", () => {
-  const dom = createDom(OFFLINE, { search: "?address=%3Cb%3Ex%3C%2Fb%3E" });
+  const dom = createDom(OFFLINE, { search: "?address=%3Cb%3Ex%3C%2Fb%3E&hub=%3Ci%3Eh%3C%2Fi%3E&local=%3Cu%3El%3C%2Fu%3E" });
   dom.runInlineScripts();
   assert.equal(dom.document.getElementById("address").textContent, "<b>x</b>");
+  assert.equal(dom.document.getElementById("hub").textContent, "<i>h</i>");
+  assert.equal(dom.document.getElementById("local").textContent, "<u>l</u>");
+  assert.equal(dom.document.querySelector("i"), null, "no element was injected from hub");
+  assert.equal(dom.document.querySelector("u"), null, "no element was injected from local");
   assert.equal(dom.document.querySelector("b"), null, "no element was injected");
 });
 

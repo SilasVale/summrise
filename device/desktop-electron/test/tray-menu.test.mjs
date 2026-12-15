@@ -6,17 +6,19 @@ const require = createRequire(import.meta.url);
 const { trayMenuRows } = require("../src/tray-menu.js");
 const { fallbackShellPath, launchFallbackShell } = require("../src/fallback-shell.js");
 
-test("the tray menu carries the four session rows, the local page, the console probe, the two panes, the fallback, diagnostics and quit", () => {
+test("the tray menu carries the four session rows, the hub and local doors, the two panes, the fallback, diagnostics and quit", () => {
   const rows = trayMenuRows({ version: "2.0.3", health: "running" });
   const labels = rows.map((row) => row.label).filter(Boolean);
-  for (const label of ["New Terminal", "New SSH Connection…", "New Serial Connection…", "New Browser Session…", "Open local page", "Open console", "Browser", "Harness", "Open fallback shell (window only)", "Check for updates…", "Copy shell diagnostics", "About Summrise", "Open shell log folder", "Quit Summrise"]) {
+  for (const label of ["New Terminal", "New SSH Connection…", "New Serial Connection…", "New Browser Session…", "Open local page (this machine)", "Open hub", "Browser", "Harness", "Open fallback shell (window only)", "Check for updates…", "Copy shell diagnostics", "About Summrise", "Open shell log folder", "Quit Summrise"]) {
     assert.ok(labels.includes(label), `${label} missing — labels: ${labels.join(", ")}`);
   }
   // The four Session rows sit at the top, in the Rust shell's order, then one separator before the
-  // existing rows. The `console` row stays: it is the degraded remote-console probe, not a window.
+  // existing rows. `hub` replaced the old remote-console probe; both it and `local` target the main
+  // window, never the system browser.
   assert.deepEqual(labels.slice(0, 4), ["New Terminal", "New SSH Connection…", "New Serial Connection…", "New Browser Session…"]);
   assert.equal(rows[4].type, "separator", "the Session block is separated from the existing rows");
-  assert.ok(labels.includes("Open console"), "the console probe row stays until P1/G7");
+  assert.ok(labels.includes("Open hub"), "the hub door replaced the console probe");
+  assert.ok(!labels.includes("Open console"), "there is no remote-console row and no console window");
   // The rows the deleted surfaces used to own are GONE, not merely unused.
   assert.ok(!labels.includes("Open"), "there is no generic 'Open' row — the tray icon's click focuses the main window");
   assert.ok(!labels.includes("Open terminal"), "the terminal died with the SPA");
@@ -42,7 +44,7 @@ test("the actions the shell must implement are exactly these fourteen", () => {
   const actions = trayMenuRows({ version: "2.0.3", health: "running" })
     .map((row) => row.action)
     .filter(Boolean);
-  assert.deepEqual(actions, ["new-pty", "new-ssh", "new-serial", "new-browser", "local", "console", "browser", "harness", "fallback", "update", "diagnostics", "about", "logs", "quit"]);
+  assert.deepEqual(actions, ["new-pty", "new-ssh", "new-serial", "new-browser", "local", "hub", "browser", "harness", "fallback", "update", "diagnostics", "about", "logs", "quit"]);
 
   // The installed shell is a sibling of the `desktop` directory that holds SummriseDesktop.exe.
   const execPath = "C:\\Program Files\\Summrise\\desktop\\SummriseDesktop.exe";
