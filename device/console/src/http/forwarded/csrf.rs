@@ -6,20 +6,15 @@
 
 use axum::http::{header, HeaderMap};
 
-use crate::http::{PROXY_IDENTITY_HEADER, SESSION_COOKIE};
+use crate::http::SESSION_COOKIE;
 
 use super::origin::origin_matches;
 
 /// Whether any ambient credential rides this request (existence only; the
 /// handler still verifies the value): the session cookie in any Cookie
-/// header segment, a configured Access assertion header, or a configured
-/// trusted proxy's identity header.
-fn has_ambient_credential(
-    headers: &HeaderMap,
-    access_configured: bool,
-    trusted_proxy_configured: bool,
-) -> bool {
-    let cookie = headers.get_all(header::COOKIE).iter().any(|value| {
+/// header segment. An edge-supplied identity header is never a credential here.
+fn has_ambient_credential(headers: &HeaderMap) -> bool {
+    headers.get_all(header::COOKIE).iter().any(|value| {
         value.to_str().is_ok_and(|text| {
             text.split(';').any(|part| {
                 part.trim()
@@ -27,10 +22,7 @@ fn has_ambient_credential(
                     .is_some_and(|rest| rest.starts_with('='))
             })
         })
-    });
-    cookie
-        || (access_configured && headers.contains_key(crate::access::ACCESS_HEADER))
-        || (trusted_proxy_configured && headers.contains_key(PROXY_IDENTITY_HEADER))
+    })
 }
 
 /// The CSRF-1 predicate, in order: safe methods pass; a verified entry
@@ -48,8 +40,6 @@ pub(crate) fn csrf_origin_ok(
     headers: &HeaderMap,
     has_entry_principal: bool,
     allowed: Option<&[String]>,
-    access_configured: bool,
-    trusted_proxy_configured: bool,
 ) -> bool {
     use axum::http::Method;
     if matches!(
@@ -73,7 +63,7 @@ pub(crate) fn csrf_origin_ok(
     if bearer {
         return true;
     }
-    if !has_ambient_credential(headers, access_configured, trusted_proxy_configured) {
+    if !has_ambient_credential(headers) {
         return true;
     }
     origin_matches(headers, allowed)

@@ -72,15 +72,8 @@ pub(crate) struct Inner {
     /// The workspace's signed peer-revocation snapshot: bumped on a device removal, read by the
     /// router and delivered to every live device that advertised it.
     pub(super) revocations: crate::revocations::Revocations,
-    /// When set, a verified Cloudflare Access JWT is an operator session.
-    pub(crate) access: Option<crate::access::Access>,
-    /// When set, a request from exactly this peer is the operator named by [`PROXY_IDENTITY_HEADER`].
-    ///
-    /// The header alone is never enough: it is what a reverse proxy says, and the address is what
-    /// makes the proxy the one entitled to say it.
-    pub(crate) trusted_proxy: Option<IpAddr>,
     /// What an authenticated operator may do in `/ops`. Derived at startup; a request header never
-    /// widens it (the legacy headers are believed only from the trusted proxy above).
+    /// widens it.
     pub(crate) ops_policy: OpsPolicy,
     /// The console's own transactions: one device-scope per machine and one per session a person is
     /// using, begun lazily and cached here. Memory only, like the sessions and the device's own book:

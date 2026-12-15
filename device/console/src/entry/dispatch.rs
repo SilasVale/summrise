@@ -64,8 +64,8 @@ impl FeedKey {
 
 /// The identity an entry handler verified, inserted into the request it runs.
 ///
-/// It is insertable only by this module - a header can never produce it - and it ranks below
-/// Access and above an ordinary session in [`crate::http`]'s identity read.
+/// It is insertable only by this module - a header can never produce it - and it ranks before an
+/// ordinary session in [`crate::http`]'s identity read.
 #[derive(Clone, Debug)]
 pub(crate) struct EntryPrincipal {
     /// The email the assertion named, when it named one.

@@ -143,9 +143,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         listener.local_addr()?
     );
 
-    // The peer address is what `--trusted-proxy` compares against, and only the transport knows it.
-    // Serve with connect info so a proxy's `X-Forwarded-User` can be judged against who actually
-    // connected, rather than against a header the caller chose.
+    // The peer address is what a refusal is attributed to, and only the transport knows it: serve
+    // with connect info so the denial log names who actually connected, never a header the caller
+    // chose.
     axum::serve(
         listener,
         console

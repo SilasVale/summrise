@@ -340,7 +340,7 @@ beforeEach(() => {
   mocks.session.mockImplementation(async () =>
     signedIn
       ? { authenticated: true, via: "token" }
-      : { authenticated: false, access: { configured: false, header: false } }
+      : { authenticated: false }
   );
   mocks.health.mockResolvedValue({ version: "0.3.42", devices: 2 });
   // The holder start is the page's optional second authority: a console that does not advertise
@@ -3429,31 +3429,6 @@ describe("App", () => {
     expect(clearInterval).toHaveBeenCalledWith(timer);
   });
 
-  it("follows the edge's sign-out when the console names one", async () => {
-    // Behind Cloudflare Access the console cookie is only half the identity; the answer names the
-    // edge's logout and the page must follow it, or the next request signs the operator back in.
-    const assign = vi.fn();
-    const original = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: { ...original, assign }
-    });
-    try {
-      mocks.logout.mockResolvedValue({
-        access_logout: "https://edge.example/cdn-cgi/access/logout"
-      });
-      await bootAndSignIn();
-      openAccount();
-      fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-      await waitFor(() =>
-        expect(assign).toHaveBeenCalledWith("https://edge.example/cdn-cgi/access/logout")
-      );
-    } finally {
-      Object.defineProperty(window, "location", { configurable: true, value: original });
-      mocks.logout.mockResolvedValue(undefined);
-    }
-  });
-
   it("signs out on the server and clears the fleet", async () => {
     await bootAndSignIn();
     expect(screen.getAllByText("workshop").length).toBeGreaterThan(0);
@@ -3469,30 +3444,6 @@ describe("App", () => {
     expect(document.title).toBe("Sign in · Summrise console");
     expect(screen.queryByText("workshop")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Fleet summary" })).not.toBeInTheDocument();
-  });
-
-  it("signs a proxy identity out of the tab without offering a token it cannot use", async () => {
-    mocks.session.mockImplementation(async () => ({
-      authenticated: true,
-      via: "proxy",
-      email: "13122231591@163.com (DESKTOP-9VH92BJ)"
-    }));
-    render(<App />);
-    await screen.findByRole("heading", { name: "Overview", level: 1 });
-
-    openAccount();
-    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-
-    // The identity is the network's; a local sign-out cannot end it, and the token form would be a
-    // dead end for an operator who never had one. The page says both and offers the way back.
-    expect(mocks.logout).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("heading", { name: "Signed out of this tab" })).toBeInTheDocument();
-    expect(
-      screen.queryByRole("heading", { name: "Sign in to the console" })
-    ).not.toBeInTheDocument();
-    expect(screen.getByText(/tailnet login/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Load the console again" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Operator token")).toBeInTheDocument();
   });
 
   it("clears the page even when the logout request is rejected", async () => {
@@ -4561,5 +4512,151 @@ describe("the hub's day-failure door", () => {
     // counts every caller (the console's failed read, which the day count left out, is drawn).
     expect.soft(screen.queryByText("YESTERDAY FAILED")).toBeNull();
     expect.soft(screen.queryByText("TODAY CONSOLE FAILED")).toBeNull();
+  });
+});
+
+/**
+ * C5c-4: the Access destination is the hub's, and the silent Access/trusted-proxy operator is
+ * retired. The page reads the scope signal from `/session`: local scope hides Access and draws a
+ * hub-only empty state for a direct `#access`; hub scope (absent or explicit) keeps all five.
+ */
+describe("Access is hub-only", () => {
+  const localSession = (extra: Record<string, unknown> = {}) => ({
+    authenticated: true,
+    via: "local",
+    scope: "local",
+    ...extra
+  });
+
+  it("hides Access from the rail and phone bar on a local-scope session", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 639px)",
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }));
+    mocks.session.mockResolvedValue(localSession());
+    render(<App />);
+    await screen.findByRole("heading", { name: "Overview", level: 1 });
+
+    const phoneBar = screen.getByRole("navigation", { name: "Primary tabs" });
+    expect(within(phoneBar).queryByRole("button", { name: "Access" })).toBeNull();
+    expect(
+      within(phoneBar)
+        .getAllByRole("button")
+        .map((button) => button.textContent?.trim())
+    ).toEqual(["Overview", "Machines", "Activity", "Device"]);
+
+    // The phone drawer carries the same rail; open it so the rail is in the accessibility tree.
+    fireEvent.click(screen.getByRole("button", { name: "Navigation" }));
+    const rail = await screen.findByRole("navigation", { name: "Destinations" });
+    expect(within(rail).queryByRole("button", { name: "Access" })).toBeNull();
+    expect(
+      Array.from(rail.querySelectorAll<HTMLButtonElement>(".rail-btn")).map((button) =>
+        button.textContent?.trim()
+      )
+    ).toEqual(["Overview", "Machines", "Activity", "Device"]);
+  });
+
+  it("renders a hub-only empty state for direct #access on local scope, with the hub link", async () => {
+    window.history.replaceState(null, "", "#access");
+    mocks.session.mockResolvedValue(
+      localSession({ hub_origin: "https://hub.example" })
+    );
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Access is on the hub", level: 1 })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Access on the hub" })).toHaveAttribute(
+      "href",
+      "https://hub.example/#access"
+    );
+    // AccessPage is not mounted and none of its reads runs on local scope.
+    const main = document.querySelector("main");
+    expect(main).not.toBeNull();
+    const inMain = within(main!);
+    expect(document.querySelector(".access-page")).toBeNull();
+    expect(inMain.queryByRole("button", { name: "Connect a client" })).toBeNull();
+    expect(inMain.queryByRole("heading", { name: "Access", level: 1 })).toBeNull();
+    for (const read of [
+      mocks.workspace,
+      mocks.tokens,
+      mocks.installer,
+      mocks.grantWorkspaceDevice,
+      mocks.setWorkspacePolicy,
+      mocks.revokeWorkspaceDevice
+    ]) {
+      expect(read).not.toHaveBeenCalled();
+    }
+    expect(document.body.textContent).toMatch(/tokens/i);
+    expect(document.body.textContent).toMatch(/workspace/i);
+    expect(document.body.textContent).toMatch(/grants/i);
+  });
+
+  it.each([undefined, "not-a-url", "javascript:alert(1)"])(
+    "names the hub origin without a dead link when local scope records %s",
+    async (hubOrigin) => {
+      window.history.replaceState(null, "", "#access");
+      mocks.session.mockResolvedValue(
+        localSession(hubOrigin === undefined ? {} : { hub_origin: hubOrigin })
+      );
+      render(<App />);
+
+      expect(
+        await screen.findByRole("heading", { name: "Access is on the hub", level: 1 })
+      ).toBeInTheDocument();
+      const main = document.querySelector("main");
+      expect(main).not.toBeNull();
+      const inMain = within(main!);
+      expect(screen.queryByRole("link", { name: "Open Access on the hub" })).toBeNull();
+      expect(inMain.queryByRole("link")).toBeNull();
+      expect(inMain.getByText(/hub origin/i)).toBeInTheDocument();
+    }
+  );
+
+  it("keeps the five surfaces and the Access page when scope is explicitly hub", async () => {
+    window.history.replaceState(null, "", "#access");
+    mocks.session.mockResolvedValue({
+      authenticated: true,
+      via: "token",
+      scope: "hub"
+    });
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Access", level: 1 })).toBeInTheDocument();
+    const rail = screen.getByRole("navigation", { name: "Destinations" });
+    for (const name of ["Overview", "Machines", "Activity", "Access", "Device"]) {
+      expect(within(rail).getByRole("button", { name })).toBeInTheDocument();
+    }
+    expect(document.querySelector(".access-page")).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "Access is on the hub" })).toBeNull();
+  });
+
+  it("keeps explicit operator-token sign-in with no Access copy even for legacy Access fields", async () => {
+    mocks.session.mockResolvedValue({
+      authenticated: false,
+      access: { configured: true, header: true, error: "bad access token" }
+    });
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to the console", level: 1 })
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Operator token")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Cloudflare|Access/i);
+  });
+
+  it("signs out on the server without following any edge logout URL", async () => {
+    mocks.logout.mockResolvedValue({ ignored: "edge url the page must not follow" });
+    await bootAndSignIn();
+    openAccount();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to the console", level: 1 })
+    ).toBeInTheDocument();
+    expect(mocks.logout).toHaveBeenCalledTimes(1);
+    // The page stays on its own address: an ignored edge URL never replaced it.
+    expect(window.location.hash).toBe("#signin");
   });
 });

@@ -11,14 +11,14 @@ fn csrf_pure_safe_methods_pass_and_state_changing_set_is_closed() {
     for verb in ["GET", "HEAD", "OPTIONS", "TRACE"] {
         let headers = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", CSRF_EVIL_ORIGIN)]);
         assert!(
-            csrf_origin_ok(&csrf_verb(verb), &headers, false, None, false, false),
+            csrf_origin_ok(&csrf_verb(verb), &headers, false, None),
             "G-U1: {verb} is a safe method and must pass"
         );
     }
     for verb in ["PUT", "PATCH", "DELETE", "POST"] {
         let headers = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", CSRF_EVIL_ORIGIN)]);
         assert!(
-            !csrf_origin_ok(&csrf_verb(verb), &headers, false, None, false, false),
+            !csrf_origin_ok(&csrf_verb(verb), &headers, false, None),
             "G-U2: {verb} with a foreign origin and a session cookie is refused"
         );
     }
@@ -32,12 +32,12 @@ fn csrf_pure_safe_methods_pass_and_state_changing_set_is_closed() {
 fn csrf_pure_missing_or_unusable_origin_is_refused() {
     let headers = csrf_map(&[("cookie", CSRF_COOKIE), ("sec-fetch-site", "same-origin")]);
     assert!(
-        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
         "G-U3/D1: cookie POST without Origin is refused even with Sec-Fetch-Site: same-origin"
     );
     let headers = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", "null")]);
     assert!(
-        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
         "G-U4: the literal null origin never matches"
     );
     let mut headers = csrf_map(&[("cookie", CSRF_COOKIE)]);
@@ -46,12 +46,12 @@ fn csrf_pure_missing_or_unusable_origin_is_refused() {
         HeaderValue::from_bytes(&[0xff, 0xfe]).expect("raw bytes"),
     );
     assert!(
-        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
         "G-U15: a non-UTF-8 Origin is refused"
     );
     let headers = csrf_map(&[("cookie", CSRF_COOKIE)]);
     assert!(
-        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
         "G-U18: derivation without a Host header cannot match, so it refuses"
     );
 }
@@ -63,8 +63,8 @@ fn csrf_pure_missing_or_unusable_origin_is_refused() {
 fn csrf_pure_exemptions_and_no_ambient_pass() {
     let headers = csrf_map(&[]);
     assert!(
-        csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
-        "G-U8: no cookie, no Access header, no proxy header: nothing to ride, gate passes"
+        csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
+        "G-U8: no cookie: nothing to ride, gate passes"
     );
     for scheme in ["Bearer x", "bearer x", "BEARER x"] {
         let headers = csrf_map(&[
@@ -73,7 +73,7 @@ fn csrf_pure_exemptions_and_no_ambient_pass() {
             ("origin", CSRF_EVIL_ORIGIN),
         ]);
         assert!(
-            csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
+            csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
             "G-U9: {scheme} exempts even beside a cookie"
         );
     }
@@ -83,40 +83,28 @@ fn csrf_pure_exemptions_and_no_ambient_pass() {
         ("origin", CSRF_EVIL_ORIGIN),
     ]);
     assert!(
-        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
         "G-U10: a non-Bearer Authorization does not exempt"
     );
     let headers = csrf_map(&[("cookie", CSRF_COOKIE), ("origin", CSRF_EVIL_ORIGIN)]);
     assert!(
-        csrf_origin_ok(&csrf_verb("POST"), &headers, true, None, false, false),
+        csrf_origin_ok(&csrf_verb("POST"), &headers, true, None),
         "G-U11: a verified entry principal exempts (extension present)"
     );
 }
 
-/// G-U12/G-U13/G-U14 plus the trusted-proxy trigger: ambient detection is
-/// existence-only across every Cookie header and the Access/proxy headers,
-/// and only when the corresponding feature is configured.
+/// G-U12/G-U14 plus the retired proxy header: the session cookie is the only ambient credential.
+/// An edge-supplied identity header is neither a credential nor an ambient one; detection is
+/// existence-only across every Cookie header segment.
 #[test]
 fn csrf_pure_ambient_triggers() {
-    let headers = csrf_map(&[
-        ("cf-access-jwt-assertion", "x"),
-        ("origin", CSRF_EVIL_ORIGIN),
-    ]);
-    assert!(
-        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, true, false),
-        "G-U12: configured Access plus its header triggers the gate before any session exists"
-    );
-    assert!(
-        csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
-        "G-U13: the same header with Access unconfigured is not ambient"
-    );
     let headers = csrf_map(&[
         ("x-forwarded-user", "operator"),
         ("origin", CSRF_EVIL_ORIGIN),
     ]);
     assert!(
-        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, true),
-        "the proxy identity header triggers only when a trusted proxy is configured"
+        csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
+        "the old trusted-proxy header is never an ambient credential"
     );
     let mut headers = csrf_map(&[("origin", CSRF_EVIL_ORIGIN)]);
     headers.append("cookie", "unrelated=1".parse().expect("a header value"));
@@ -127,7 +115,7 @@ fn csrf_pure_ambient_triggers() {
             .expect("a header value"),
     );
     assert!(
-        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None, false, false),
+        !csrf_origin_ok(&csrf_verb("POST"), &headers, false, None),
         "G-U14: the session cookie in a second Cookie header still triggers"
     );
 }

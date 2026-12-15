@@ -4,12 +4,12 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use super::{
-    default_version, panel_device, parse_switch, validate_frame_upstream, AccessConfig, Config,
-    ConfigError, Flag, OpsPolicy, SubkeyConfig, ACCESS_JWKS_FLAG, BIND_FLAG, DATA_FLAG,
-    DEFAULT_BIND, DEFAULT_PORT, ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_FLAG,
-    MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, OPS_FRAME_DEVICE_FLAG,
-    OPS_FRAME_UPSTREAM_FLAG, OPS_TAKEOVER_FLAG, OPS_VIEW_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG,
-    SUBKEY_KEY_FLAG, SUBKEY_MIN_EPOCH_FLAG, TRUSTED_PROXY_FLAG,
+    default_version, panel_device, parse_switch, validate_frame_upstream, Config, ConfigError,
+    Flag, OpsPolicy, SubkeyConfig, BIND_FLAG, DATA_FLAG, DEFAULT_BIND, DEFAULT_PORT,
+    ENTRY_LISTENER_FLAG, GRANT_KEY_FLAG, MESH_BROKER_FLAG, MESH_BROKER_PIN_FLAG,
+    MESH_BROKER_PIN_NEXT_FLAG, OPERATOR_TOKEN_FLAG, OPS_FRAME_DEVICE_FLAG, OPS_FRAME_UPSTREAM_FLAG,
+    OPS_TAKEOVER_FLAG, OPS_VIEW_FLAG, PORT_FLAG, SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG,
+    SUBKEY_MIN_EPOCH_FLAG,
 };
 
 impl Config {
@@ -32,14 +32,10 @@ impl Config {
         let mut bind = None;
         let mut port = None;
         let mut version = None;
-        let mut access_jwks = None;
-        let mut access_aud = None;
-        let mut access_iss = None;
         let mut mesh_broker = None;
         let mut mesh_broker_pin = None;
         let mut mesh_broker_pin_next = None;
         let mut mesh_broker_allow_insecure = false;
-        let mut trusted_proxy = None;
         let mut ops_view = None;
         let mut ops_takeover = None;
         let mut ops_frame_upstream = None;
@@ -86,9 +82,6 @@ impl Config {
                     })?);
                 }
                 Flag::Version => version = Some(value.to_string_lossy().into_owned()),
-                Flag::AccessJwks => access_jwks = Some(PathBuf::from(value)),
-                Flag::AccessAud => access_aud = Some(value.to_string_lossy().into_owned()),
-                Flag::AccessIssuer => access_iss = Some(value.to_string_lossy().into_owned()),
                 Flag::MeshBroker => mesh_broker = Some(value.to_string_lossy().into_owned()),
                 Flag::MeshBrokerPin => mesh_broker_pin = Some(value.to_string_lossy().into_owned()),
                 Flag::MeshBrokerPinNext => {
@@ -118,24 +111,6 @@ impl Config {
                         expected: error.expected(),
                     })?;
                     ops_frame_device = Some(text);
-                }
-                Flag::TrustedProxy => {
-                    let text = value.to_string_lossy();
-                    let address = text.parse::<IpAddr>().map_err(|_| ConfigError::Invalid {
-                        option: TRUSTED_PROXY_FLAG,
-                        value: text.clone().into_owned(),
-                        expected: "the proxy's IP address (for example 100.85.163.159)",
-                    })?;
-                    // A wildcard would mean "believe any peer that can connect", which is the token
-                    // bypass this flag exists to avoid. Name the proxy, not the network it lives on.
-                    if address.is_unspecified() {
-                        return Err(ConfigError::Invalid {
-                            option: TRUSTED_PROXY_FLAG,
-                            value: text.into_owned(),
-                            expected: "one proxy address, not a wildcard",
-                        });
-                    }
-                    trusted_proxy = Some(address);
                 }
                 Flag::Port => {
                     let text = value.to_string_lossy();
@@ -222,7 +197,6 @@ impl Config {
             port: port.unwrap_or(DEFAULT_PORT),
             version: version.unwrap_or_else(default_version),
             entry_listener: entry_listener.unwrap_or(false),
-            trusted_proxy,
             ops_policy: OpsPolicy {
                 view: ops_view.unwrap_or(true),
                 takeover: ops_takeover.unwrap_or(false),
@@ -259,17 +233,6 @@ impl Config {
             ops_frame_upstream,
             ops_device_token_file,
             ops_frame_device,
-            access: match (access_jwks, access_aud, access_iss) {
-                (None, None, None) => None,
-                (Some(jwks), Some(audience), Some(issuer)) => Some(AccessConfig {
-                    jwks,
-                    audience,
-                    issuer,
-                }),
-                _ => {
-                    return Err(ConfigError::Missing(ACCESS_JWKS_FLAG));
-                }
-            },
         })
     }
 }

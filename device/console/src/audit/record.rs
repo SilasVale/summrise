@@ -83,10 +83,10 @@ pub(crate) struct Entry<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) trace: Option<&'a str>,
     /// The authenticated principal the console derived for this action, when it derived one:
-    /// `session`, `access:<email>` or `proxy:<login>`.
+    /// `session` or `entry`.
     ///
     /// This is attribution from the verified credential, never from a request header or body: a
-    /// caller that names itself in `trace`, a viewer header or a payload cannot write itself here.
+    /// caller that names itself in `trace` or a payload cannot write itself here.
     /// Absent on lines older than the field and on lines with no principal to name (the console's
     /// own polls, a device's channel boundary, an unauthenticated refusal in the denial log).
     #[serde(skip_serializing_if = "Option::is_none")]

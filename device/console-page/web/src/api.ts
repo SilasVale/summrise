@@ -1,5 +1,5 @@
-// The console's HTTP surface, typed. Every call carries the session token once there is one; the
-// Cloudflare Access path needs no token, and /session says which of the two answered.
+// The console's HTTP surface, typed. Every call carries the session once there is one; `/session`
+// says whether the page has an operator, and in which scope (hub or local).
 
 import {
   acceptAssertion,
@@ -35,10 +35,15 @@ export type Session = {
   authenticated: boolean;
   email?: string;
   via?: string;
-  /// What the console made of the Cloudflare Access identity on this request: whether the trust is
-  /// configured, whether the header arrived, and why it was refused. The page draws a login box when
-  /// none of it is an identity, and these three facts are the sentence it can show instead of one.
-  access?: { configured: boolean; header: boolean; error?: string };
+  /// Which generator served this page: `"local"` for a device's loopback local entry, absent or
+  /// `"hub"` for the hub entry. The hub owns the five-surface workspace; a local entry operates
+  /// this device only, so Access is a hub-only destination.
+  scope?: "local" | "hub";
+  /// The hub's public origin, when a local entry recorded one: a signpost for hub-only surfaces,
+  /// never a call the local entry makes. Absent when no origin was recorded.
+  hub_origin?: string;
+  /// This device's own node id, on a local entry.
+  device_id?: string;
 };
 /**
  * One baseline generation the launcher wrote: the version, and the channel it came from.
@@ -300,7 +305,6 @@ export type ConsoleHealth = {
   control_pending?: number;
   control_stuck?: number;
   uptime_s?: number;
-  access_configured?: boolean;
   max_queued_frames?: number;
   features?: HealthFeatures;
 };
@@ -657,9 +661,8 @@ export type AuditLine = {
   evidence?: Record<string, unknown>;
 };
 
-/// The console did not answer with JSON: the edge answered instead — an Access login page after the
-/// session lapsed, or a proxy's error page. The page reloads once through Access rather than telling
-/// the operator to find a token.
+/// The console did not answer with JSON: the edge or a proxy answered instead with its own page.
+/// The page reports the failed read instead of pretending the request reached the console.
 ///
 /// **THE MESSAGE IS A SENTENCE, NOT THE ROUTE (the hundred-and-thirty-seventh list).** `new
 /// NoAnswer(path)` used to put the request path in `message`, and every `describe(cause)` that drew a
@@ -862,13 +865,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(credential)
     }),
-  // Ends the presented session on the server and, behind Cloudflare Access, names the edge's own
-  // logout: clearing only the console cookie is undone by the next request the edge authenticates,
-  // so the page follows `access_logout` when it is there. Best effort as the page signs out; a
-  // failure is not a reason to keep the in-memory session alive in the tab.
-  logout: async () => {
+  // Ends the presented session on the server. Best effort as the page signs out; a failure is not
+  // a reason to keep the in-memory session alive in the tab. The server clears the cookie and
+  // answers `{}`; no edge session exists for the page to follow.
+  logout: async (): Promise<void> => {
     try {
-      return await call<{ access_logout: string | null }>("/logout", { method: "POST" });
+      await call<unknown>("/logout", { method: "POST" });
     } finally {
       forgetPrincipal();
     }
@@ -885,8 +887,8 @@ export const api = {
     },
     forget: forgetPrincipal
   },
-  // `/fleet`, not `/devices`: the device namespace is behind Cloudflare Access's bypass (a
-  // device has no email login), and a bypassed request carries no identity for the page to use.
+  // `/fleet`, not `/devices`: the fleet read is served at `/fleet` by the hub control role;
+  // `/devices` is the registration and device-channel namespace.
   devices: () => call<Device[]>("/fleet"),
   // `device` narrows the read on the server, during the scan: the newest `limit` lines for that
   // machine, not the fleet's newest `limit` filtered afterwards. Omitting it keeps the fleet window.

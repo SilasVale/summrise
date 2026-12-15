@@ -243,7 +243,6 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
                 "devices",
                 "online",
                 "uptime_s",
-                "access_configured",
                 "max_queued_frames",
                 "version",
             ] {
@@ -262,8 +261,10 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
                 "{} says who nobody is",
                 row.label()
             );
-            assert_eq!(probe_body["access"]["configured"], json!(false));
-            assert_eq!(probe_body["access"]["header"], json!(false));
+            assert!(
+                probe_body.get("access").is_none(),
+                "/session carries no Access report: {probe_body}"
+            );
         }
         "/ops/health" => {
             assert_eq!(reply.status, StatusCode::OK, "{}", row.label());

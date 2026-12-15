@@ -1,43 +1,14 @@
-//! The proxy path: who the request is, the origin gate in front of writes, the Access sign-in,
-//! and the one device exchange (`/mcp`) the MCP transports share.
+//! The proxy path: the origin gate in front of writes and the one device exchange (`/mcp`) the
+//! MCP transports share.
 //!
-//! Split from `http.rs` as the proxy cluster: `proxy_operator`, `origin_gate`, `access_sign_in`
-//! and `proxy_reply`. The router in `http.rs` still owns every path registration and the
-//! middleware wiring; `http/mcp.rs` owns the handlers that send an exchange through here.
+//! Split from `http.rs` as the proxy cluster: `origin_gate` and `proxy_reply`. The router in
+//! `http.rs` still owns every path registration and the middleware wiring; `http/mcp.rs` owns the
+//! handlers that send an exchange through here.
 
 use super::*;
 
-impl Inner {
-    /// The operator the reverse proxy named, when it is the proxy that is asking.
-    ///
-    /// Both facts are required: the peer address must be exactly the address `--trusted-proxy`
-    /// names, and the header must be non-empty. Without the flag this is always `None`, so a console
-    /// that was never told to trust a header cannot be talked into trusting one.
-    pub(super) fn proxy_operator(
-        &self,
-        headers: &HeaderMap,
-        peer: Option<IpAddr>,
-    ) -> Option<Operator> {
-        let trusted = self.trusted_proxy?;
-        if peer != Some(trusted) {
-            return None;
-        }
-        let login = headers.get(PROXY_IDENTITY_HEADER)?.to_str().ok()?.trim();
-        if login.is_empty() {
-            return None;
-        }
-        Some(Operator {
-            email: Some(login.to_owned()),
-            via: "proxy",
-            role: Role::Admin,
-            principal: PrincipalId::OWNER,
-        })
-    }
-}
-
-/// CSRF-1: refuse a state-changing request whose ambient credential (the
-/// session cookie, a configured Access assertion, or a configured trusted
-/// proxy's identity header) arrives without an `Origin` the console expects.
+/// CSRF-1: refuse a state-changing request whose ambient credential (the session cookie) arrives
+/// without an `Origin` the console expects.
 ///
 /// The full predicate is [`csrf_origin_ok`]; this middleware only reads the
 /// entry-principal extension, asks the predicate, and turns a refusal into
@@ -59,8 +30,6 @@ pub(super) async fn origin_gate(
         request.headers(),
         has_entry_principal,
         app.allowed_origins.as_deref(),
-        app.access.is_some(),
-        app.trusted_proxy.is_some(),
     ) {
         return next.run(request).await;
     }
@@ -73,76 +42,6 @@ pub(super) async fn origin_gate(
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
-/// Sign the operator in when Cloudflare Access already identified them.
-///
-/// GET `/next` was this layer's only trigger. C5c-3 unmounted the console `/next` row (the entry
-/// serves the page and owns `/next`), so the layer is unreachable on a mounted route now; it is
-/// left in place for C5c-4 to retire with the rest of the silent Access auto-operator rather than
-/// duplicated here. A POST that the edge happens to authenticate still mints nothing.
-pub(super) async fn access_sign_in(
-    State(app): State<AppState>,
-    mut request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    let path = request.uri().path();
-    let is_page = request.method() == axum::http::Method::GET && path == "/next";
-    if !is_page || cookie_session(&app, request.headers()).is_some() {
-        return next.run(request).await;
-    }
-    let (operator, access) = app.identity(request.headers());
-    if operator.map(|operator| operator.via) != Some("access") {
-        // A header that was there and did not verify is the case a person cannot see from the
-        // page: the card says "did not accept", and this line is what proves the edge delivered
-        // anything at all. A header that is absent is not an event — every signed-out visit to a
-        // console without Access would write one.
-        if access.configured && access.header && access.error.is_some() {
-            app.record(
-                "auth",
-                None,
-                StatusCode::UNAUTHORIZED,
-                Some("access refused"),
-            )
-            .await;
-        }
-        return next.run(request).await;
-    }
-
-    let Ok(workspace) = local_workspace(&app) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The sign-in could not be completed.",
-        )
-            .into_response();
-    };
-    let (_session, token) = new_session(
-        &app,
-        "access",
-        &workspace.id,
-        Role::Admin,
-        PrincipalId::OWNER,
-    )
-    .await;
-    let cookie = format!("{SESSION_COOKIE}={}", hex::encode(&token));
-    let combined = match request
-        .headers()
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-    {
-        Some(existing) => format!("{cookie}; {existing}"),
-        None => cookie,
-    };
-    request.headers_mut().insert(
-        header::COOKIE,
-        HeaderValue::from_str(&combined).expect("a session cookie is a valid header value"),
-    );
-    let secure = secure_cookie(&app, request.headers());
-    let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .append(header::SET_COOKIE, session_cookie(&token, secure));
     response
 }
 
