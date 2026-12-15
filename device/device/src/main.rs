@@ -20,6 +20,7 @@
 mod activity_contract;
 mod browse;
 mod capabilities;
+mod ceremony;
 mod check_record;
 mod config;
 mod console;
@@ -82,6 +83,20 @@ use serve::{
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // `--help` lists the serving and one-shot modes (including the custody ceremony flags)
+    // before any configuration is required: an operator checks the landed CLI first.
+    if matches!(
+        args.first().and_then(|argument| argument.to_str()),
+        Some("--help" | "-h" | "help")
+    ) {
+        println!("{}", ceremony::help_text());
+        return ExitCode::SUCCESS;
+    }
+    // The offline custody ceremony (subkey init, holder signing, stopped-hub epoch bump) is a
+    // one-shot before serving: it never starts a listener and never reads `--install`.
+    if ceremony::is_ceremony(&args) {
+        return ceremony::ceremony_main(&args).await;
+    }
     // The hub-move designation is a one-shot; `hub` owns the flag, inventory and exit code.
     if hub::is_designate(&args) {
         return hub::designate_main(&args).await;
