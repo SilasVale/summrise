@@ -32,7 +32,7 @@ for (const producer of ["publisher", "workflow"]) for (const signed of [false, t
     const tool = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const root = process.env.PRODUCER_ROOT, args = process.argv.slice(2), tool = path.basename(process.argv[1]);
-const files = ['summrise-launch','summrise-device','summrise-console','summrise-shell','summrise-helper'];
+const files = ['summrise-launch','summrise-device','summrise-console','summrise-helper'];
 if (tool === 'cargo') {
  if (args.includes('summrise-release')) {
   const signer = '#!/usr/bin/env node\\nconst fs=require("fs"); const a=process.argv.slice(2); fs.writeFileSync(a[a.indexOf("--out")+1], "fixture sidecar");';

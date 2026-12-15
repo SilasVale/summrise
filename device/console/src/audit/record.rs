@@ -204,8 +204,9 @@ impl Audit {
 
     /// The newest `limit` lines for a caller that cannot await.
     ///
-    /// The page role's snapshot seam is synchronous, so it reads through here. The scan is
-    /// [`Audit::newest`]'s — the retained record, newest first — and only the read itself blocks.
+    /// The page role's snapshot seam retired with C5c-3; the scan is [`Audit::newest`]'s — the
+    /// retained record, newest first — and only the read itself blocks.
+    #[allow(dead_code)] // the page-host snapshot seam retired with C5c-3; the record tests still drive it
     pub(crate) fn newest_blocking(&self, limit: usize) -> Vec<Value> {
         self.file.newest_blocking(limit)
     }

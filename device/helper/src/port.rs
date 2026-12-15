@@ -1,9 +1,9 @@
 //! Where the device listens, resolved once at boot.
 //!
-//! `summrise-shell` used to name `127.0.0.1:18090` in three constants. That was right while the port
+//! The helper used to name `127.0.0.1:18090` in three constants. That was right while the port
 //! was a constant of the product; it is a deployment choice now (`--port` on the launcher's service
-//! command line, canonical `7737` since 2026-11-04), and a tray that dials a hardcoded port is a tray
-//! that reports "not running" for a device that is serving.
+//! command line, canonical `7737` since 2026-11-04), and a helper that dials a hardcoded port
+//! reports "not running" for a device that is serving.
 //!
 //! The device writes the port it actually bound to `<data>/device.port`, beside `state.json`. This
 //! reads the environment a test or an operator may set first, then that file — the only source that
@@ -21,16 +21,16 @@ pub const PORT_FILE: &str = "device.port";
 
 /// Where the device also leaves the port for the logged-in user, beside the helper token.
 ///
-/// The data directory's ACL is SYSTEM and Administrators, so a shell running as the user cannot read
+/// The data directory's ACL is SYSTEM and Administrators, so a helper running as the user cannot read
 /// `<data>/device.port`; before this fallback it fell back to [`DEFAULT_PORT`] while the device served
-/// 18090, and every panel and helper registration went to a dead port. `SummriseHelper` inherits
+/// 18090, and every helper registration went to a dead port. `SummriseHelper` inherits
 /// ProgramData's user-read ACL, which is why the device writes the same number there.
 #[cfg(windows)]
 const PUBLIC_PORT_FILE: &str = r"C:\ProgramData\SummriseHelper\device.port";
 
 /// The `<data>` directory the device was installed with: `SUMMRISE_DATA` for a test or a
-/// non-default install, `C:\ProgramData\Summrise` otherwise. The shell reads `device.port` and
-/// `console.json` from it; both are written by the device or the launcher, not by the shell.
+/// non-default install, `C:\ProgramData\Summrise` otherwise. The helper reads `device.port` from
+/// it (and `console.json`, written by the device or the launcher, while the console role remains).
 pub(crate) fn data_dir() -> PathBuf {
     std::env::var_os("SUMMRISE_DATA")
         .map(PathBuf::from)

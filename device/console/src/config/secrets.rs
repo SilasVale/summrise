@@ -84,15 +84,6 @@ pub enum StartupError {
         /// The value as given.
         value: String,
     },
-    /// A page directory is configured but the manifest trust cannot be pinned, so serving it
-    /// would mean serving unverified bytes. Startup fails closed: no pin, no directory page
-    /// (same caliber as the device entry door).
-    PageManifest {
-        /// The configured page directory.
-        path: PathBuf,
-        /// What is wrong with the trust, in one sentence.
-        reason: String,
-    },
 }
 
 impl fmt::Display for StartupError {
@@ -122,9 +113,6 @@ impl fmt::Display for StartupError {
                 write!(f, "enrollment codes {}: {reason}", path.display())
             }
             StartupError::EnvValue { name, value } => write!(f, "{name}: {value}"),
-            StartupError::PageManifest { path, reason } => {
-                write!(f, "page directory {}: {reason}", path.display())
-            }
         }
     }
 }

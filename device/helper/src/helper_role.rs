@@ -1,17 +1,21 @@
-//! Native role admission and lifetime (G3: one Electron owner; P1 keeps the Rust fallback).
+//! Native role admission and lifetime (G3: one owner, the Electron host).
 //!
-//! THE OWNER IS DECIDED BY WHAT IS INSTALLED, NOT BY A FLAG. `<root>\desktop\SummriseDesktop.exe`
-//! present selects the Electron mode: the helper pins its CREATOR PARENT (the Electron main process
-//! in the same session, exact image path, created no later than the helper), and, after admission
-//! and before registration or `ready`, acquires the `Local\SummriseShell` lease (`73` when a live
-//! owner holds it, held until the helper exits). Electron owns the helper; nothing else may start a
-//! second one. Desktop absent is the P1 Rust-fallback mode (removed in P2): the helper pins a live
-//! in-session `summrise-shell.exe` (covering the launch-spawned helper, whose creator is the
-//! one-shot launcher), and production does not compete for the tray's lease.
+//! THE ONLY OWNER IS THE ELECTRON HOST. `<root>\desktop\SummriseDesktop.exe` is the installed
+//! desktop shell; the helper pins its CREATOR PARENT (the Electron main process in the same
+//! session, exact image path, created no later than the helper), and, after admission and before
+//! registration or `ready`, acquires the `Local\SummriseShell` lease (`73` when a live owner holds
+//! it, `Err` -> `70`; held until the helper exits). Electron owns the helper; nothing else may
+//! start a second one. A helper whose parent is not the installed desktop image is refused with
+//! `77` before any lease, registration or `ready` — there is no Rust-fallback owner mode.
 //!
-//! The pinned handle is opened once from snapshot identity and never reopened by PID. Exit codes
-//! are shared by both modes: 64 unknown args (`helper_main.rs`), 70 pin/watch/spawn/registration
-//! failure, 73 the lease is held by another owner, 77 no admissible owner.
+//! THE LEASE NAME STAYS `Local\SummriseShell` although the Rust shell is retired: a stale old
+//! `summrise-shell.exe` left behind by an upgraded install (or an old tray) contends on the same
+//! mutex, so the Electron helper loses to a live old tray and a stale old tray loses to the
+//! Electron helper — never two owners or two trays.
+//!
+//! The pinned handle is opened once from snapshot identity and never reopened by PID. Exit codes:
+//! 64 unknown args (`main.rs`), 70 pin/watch/spawn/registration failure, 73 the lease is held by
+//! another owner, 77 no admissible Electron owner.
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,26 +53,6 @@ impl Drop for Handle {
     }
 }
 
-pub struct PinnedShell {
-    handle: Handle,
-}
-
-/// Which process this helper pins its lifetime to (G3). Electron is the P1 surface; the Rust
-/// fallback exists only while `summrise-shell.exe` still ships (removed in P2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OwnerMode {
-    Electron,
-    RustFallback,
-}
-
-/// `<root>\desktop\SummriseDesktop.exe` present -> Electron; absent -> the Rust fallback.
-pub fn owner_mode(desktop_payload: bool) -> OwnerMode {
-    if desktop_payload {
-        OwnerMode::Electron
-    } else {
-        OwnerMode::RustFallback
-    }
-}
 fn denied() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -99,142 +83,13 @@ pub fn session_id() -> io::Result<u32> {
     }
     Ok(session)
 }
-impl PinnedShell {
-    /// Pin the in-session shell: a live process, in this helper's session, whose full image path
-    /// is exactly `expected_image` (the install root's `summrise-shell.exe`) and which was
-    /// created no later than this helper.
-    ///
-    /// The creator parent is deliberately NOT consulted. The launcher that spawns this helper is
-    /// a one-shot process: it exits as soon as the shell starts, and anchoring the helper's life
-    /// to it would end the helper with the launcher. The trust anchor is the shell process the
-    /// launch already started in this session (the same process that holds the
-    /// `Local\SummriseShell` lease): it is the only process whose lifetime the helper shares,
-    /// and a spoofed parent chain gains nothing because no parent is ever looked at. The scan
-    /// identity is the snapshot row plus the full-image check below, exactly as the old
-    /// parent pin verified its candidate; the handle is opened once here and never reopened.
-    pub fn discover(
-        expected_image: &Path,
-        expected_session: u32,
-        own_created_at: u64,
-    ) -> io::Result<Self> {
-        if expected_session == 0 {
-            return Err(denied());
-        }
-        let expected_name = expected_image
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(denied)?
-            .to_owned();
-        let expected = std::fs::canonicalize(expected_image)?;
-        // SAFETY: no arguments; the returned handle is checked against INVALID_HANDLE_VALUE and,
-        // when valid, takes ownership through `Handle` below.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        if snapshot == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        let snapshot = Handle(snapshot);
-        // SAFETY: PROCESSENTRY32W is plain-old-data (integers and a u16 array), so zero is a valid
-        // value; `dwSize` is set before the call, as the API requires.
-        let mut row: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-        row.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        // SAFETY: `snapshot.0` is a live snapshot handle and `row` is a valid PROCESSENTRY32W whose
-        // `dwSize` names its own size; the call only writes into it.
-        let mut found = unsafe { Process32FirstW(snapshot.0, &mut row) };
-        while found != 0 {
-            let pid = row.th32ProcessID;
-            let name = String::from_utf16_lossy(&row.szExeFile);
-            let name = name.split('\0').next().unwrap_or("").to_owned();
-            if pid != std::process::id() && name.eq_ignore_ascii_case(&expected_name) {
-                if let Some(shell) =
-                    Self::verify_candidate(pid, &expected, expected_session, own_created_at)
-                {
-                    return Ok(shell);
-                }
-            }
-            // SAFETY: as above: live snapshot handle and a valid, size-initialized row.
-            found = unsafe { Process32NextW(snapshot.0, &mut row) };
-        }
-        Err(denied())
-    }
-    /// Open one snapshot candidate and verify the full pin predicate against it: same session,
-    /// created no later than this helper, still alive, and full image exactly the expected
-    /// shell path. Any failed check is a rejected candidate (`None`), not a fatal error: a
-    /// dying earlier shell must not mask the live one the scan reaches next.
-    fn verify_candidate(
-        pid: u32,
-        expected: &Path,
-        expected_session: u32,
-        own_created_at: u64,
-    ) -> Option<Self> {
-        // SAFETY: `pid` is a process id from the snapshot; OpenProcess either returns a valid
-        // handle (taken into `Handle` below) or 0, which is checked. No pointer is involved.
-        let raw = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                0,
-                pid,
-            )
-        };
-        if raw == 0 {
-            return None;
-        }
-        let handle = Handle(raw);
-        let mut session = 0;
-        let mut image = [0u16; 32768];
-        let mut len = image.len() as u32;
-        // SAFETY: `handle.0` is a live process handle with PROCESS_QUERY_LIMITED_INFORMATION,
-        // `image` is a 32 KiB buffer and `len` starts as its length in UTF-16 units, which is
-        // exactly the capacity the call is told it has.
-        let queried =
-            unsafe { QueryFullProcessImageNameW(handle.0, 0, image.as_mut_ptr(), &mut len) };
-        // SAFETY: `pid` is a process id from the snapshot (the OS validates it) and
-        // `session` is a live out-parameter.
-        let in_session =
-            unsafe { ProcessIdToSessionId(pid, &mut session) } != 0 && session == expected_session;
-        // SAFETY: `handle.0` was opened with PROCESS_SYNCHRONIZE and is still owned here; a
-        // zero timeout makes this a non-blocking state read.
-        let alive = unsafe { WaitForSingleObject(handle.0, 0) } == WAIT_TIMEOUT;
-        let created_ok = matches!(created(handle.0), Ok(at) if at <= own_created_at);
-        if queried == 0 || !in_session || !alive || !created_ok {
-            return None;
-        }
-        let actual = std::fs::canonicalize(PathBuf::from(String::from_utf16_lossy(
-            &image[..len as usize],
-        )))
-        .ok()?;
-        if !actual
-            .as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&expected.as_os_str().to_string_lossy())
-        {
-            return None;
-        }
-        Some(Self { handle })
-    }
-    pub fn watch(self: Arc<Self>) -> io::Result<()> {
-        std::thread::Builder::new()
-            .name("helper-shell".into())
-            .spawn(move || {
-                // SAFETY: the closure owns an `Arc` clone of `self`, so the handle stays open for
-                // this wait; INFINITE waits for the shell process to exit, and the return value is
-                // deliberately ignored because either outcome means this helper should exit.
-                unsafe {
-                    WaitForSingleObject(self.handle.0, u32::MAX);
-                }
-                // Independent of lease waits, token reads, and pending HTTP/capture I/O. Only this
-                // process exits; browser descendants keep their own lifetime and profile.
-                crate::note("helper role: shell exited");
-                std::process::exit(0);
-            })?;
-        Ok(())
-    }
-}
 
-/// The Electron owner: the main process that created this helper. Unlike [`PinnedShell`], the
-/// creator parent IS the trust anchor here: the Electron host starts the helper as its child with
-/// piped stdio, so the parent is the process whose lifetime the helper shares (a one-shot launcher
-/// is not the parent in this mode; `--start-shell` never starts a helper when Electron is the
-/// surface). The handle is opened once from snapshot identity and never reopened by PID.
+/// The Electron owner: the main process that created this helper.
+///
+/// The creator parent IS the trust anchor: the Electron host starts the helper as its child with
+/// piped stdio, so the parent is the process whose lifetime the helper shares (the one-shot
+/// launcher never starts a helper; `--start-shell` starts only the Electron host). The handle is
+/// opened once from snapshot identity and never reopened by PID.
 pub struct PinnedParent {
     handle: Handle,
 }
@@ -339,6 +194,9 @@ impl PinnedParent {
     }
 }
 
+/// The one-owner mutex name. Kept as `Local\SummriseShell` after the Rust shell's retirement: a
+/// stale `summrise-shell.exe` on an upgraded install contends on the same name, so neither shell
+/// can run two owners/trays beside the other.
 pub fn production_lease_name() -> Vec<u16> {
     wide("Local\\SummriseShell")
 }
@@ -392,27 +250,18 @@ enum RegistrationSource {
 pub struct RoleContext {
     registration: RegistrationSource,
     lease: Vec<u16>,
-    owner_mode: OwnerMode,
     expected_image: PathBuf,
 }
 impl RoleContext {
     fn production() -> io::Result<Self> {
         let image = std::env::current_exe()?;
         let root = image.parent().ok_or_else(denied)?;
-        // G3: the installed Electron payload decides the owner mode. Desktop present = Electron
-        // (pin desktop\SummriseDesktop.exe, hold the production lease); absent = the P1 Rust
-        // fallback (pin summrise-shell.exe, production does not compete for the lease).
-        let desktop = root.join("desktop").join("SummriseDesktop.exe");
-        let mode = owner_mode(desktop.is_file());
-        let expected_image = match mode {
-            OwnerMode::Electron => desktop,
-            OwnerMode::RustFallback => root.join("summrise-shell.exe"),
-        };
+        // The installed Electron payload fixes the owner: the helper pins
+        // `desktop\SummriseDesktop.exe` under the install root and takes the production lease.
         Ok(Self {
             registration: RegistrationSource::Production,
             lease: production_lease_name(),
-            owner_mode: mode,
-            expected_image,
+            expected_image: root.join("desktop").join("SummriseDesktop.exe"),
         })
     }
     #[cfg(test)]
@@ -429,14 +278,9 @@ impl RoleContext {
         if !addr.ip().is_loopback() {
             return Err(denied());
         }
-        // The fixture stages desktop-present (Electron mode) and desktop-absent (Rust fallback)
-        // layouts; the same installation rule decides which owner the helper pins.
-        let desktop = root.join("desktop").join("SummriseDesktop.exe");
-        let mode = owner_mode(desktop.is_file());
-        let expected_image = match mode {
-            OwnerMode::Electron => desktop,
-            OwnerMode::RustFallback => root.join("summrise-shell.exe"),
-        };
+        // Staged layouts model the installed tree (`desktop\SummriseDesktop.exe`) and a stale
+        // layout with no Electron owner; the same owner rule applies in both: only the parent pin
+        // can admit a helper, and a missing owner refuses with 77.
         Ok(Self {
             registration: RegistrationSource::Fixture(crate::helper_runtime::RegistrationConfig {
                 token_file: root.join("token.fixture"),
@@ -444,8 +288,7 @@ impl RoleContext {
                 interval: Duration::from_millis(100),
             }),
             lease: wide(&format!("Local\\SummriseHelperFixture.{run_id}.Shell")),
-            owner_mode: mode,
-            expected_image,
+            expected_image: root.join("desktop").join("SummriseDesktop.exe"),
         })
     }
 }
@@ -454,17 +297,6 @@ pub fn run() -> i32 {
         Ok(context) => run_in_context(context),
         Err(_) => 77,
     }
-}
-fn pin_shell(shell_image: &Path) -> io::Result<Arc<PinnedShell>> {
-    let session = session_id()?;
-    // SAFETY: GetCurrentProcess returns a pseudo-handle for this process that stays valid for the
-    // process lifetime and must not be closed; `created` only queries it.
-    let shell = PinnedShell::discover(
-        shell_image,
-        session,
-        created(unsafe { GetCurrentProcess() })?,
-    )?;
-    Ok(Arc::new(shell))
 }
 fn pin_parent(expected_image: &Path) -> io::Result<Arc<PinnedParent>> {
     let session = session_id()?;
@@ -477,38 +309,22 @@ fn pin_parent(expected_image: &Path) -> io::Result<Arc<PinnedParent>> {
     )?;
     Ok(Arc::new(parent))
 }
-/// What `run_pinned` watches: the Electron creator parent or the Rust-fallback in-session shell.
-enum PinnedOwner {
-    Parent(Arc<PinnedParent>),
-    Shell(Arc<PinnedShell>),
-}
-impl PinnedOwner {
-    fn watch(self) -> io::Result<()> {
-        match self {
-            Self::Parent(parent) => parent.watch(),
-            Self::Shell(shell) => shell.watch(),
-        }
-    }
-}
 pub fn run_in_context(context: RoleContext) -> i32 {
-    let owner = match context.owner_mode {
-        OwnerMode::Electron => match pin_parent(&context.expected_image) {
-            Ok(parent) => PinnedOwner::Parent(parent),
-            Err(_) => return 77,
-        },
-        OwnerMode::RustFallback => match pin_shell(&context.expected_image) {
-            Ok(shell) => PinnedOwner::Shell(shell),
-            Err(_) => return 77,
-        },
+    // Admission is the parent pin, and it happens before anything else: a helper whose creator is
+    // not the installed Electron host has no owner and exits 77 without touching the lease,
+    // registration or `ready`.
+    let parent = match pin_parent(&context.expected_image) {
+        Ok(parent) => parent,
+        Err(_) => return 77,
     };
-    run_pinned(context, owner)
+    run_pinned(context, parent)
 }
 #[cfg(test)]
 pub fn run_fixture(context: RoleContext) -> i32 {
     run_in_context(context)
 }
-fn run_pinned(context: RoleContext, owner: PinnedOwner) -> i32 {
-    if owner.watch().is_err() {
+fn run_pinned(context: RoleContext, parent: Arc<PinnedParent>) -> i32 {
+    if parent.watch().is_err() {
         return 70;
     }
     if std::thread::Builder::new()
@@ -523,27 +339,14 @@ fn run_pinned(context: RoleContext, owner: PinnedOwner) -> i32 {
     {
         return 70;
     }
-    // THE LEASE, AFTER ADMISSION AND BEFORE REGISTRATION OR `ready` (G3):
-    //   * Electron mode: acquire the lease (production `Local\SummriseShell`; the fixture's per-run
-    //     lease). A live owner wins after the bounded wait -> 73; the acquired lease is held until
-    //     this helper exits; any acquire error -> 70.
-    //   * Rust-fallback mode: production does not compete for the lease (the tray already holds it
-    //     and the pin anchored this helper's life to that lease-holding shell), so only the fixture
-    //     acquires its per-run harness lease, exactly as before P1.
-    let takes_lease = match (context.owner_mode, &context.registration) {
-        (OwnerMode::Electron, _) => true,
-        (OwnerMode::RustFallback, RegistrationSource::Production) => false,
-        #[cfg(test)]
-        (OwnerMode::RustFallback, RegistrationSource::Fixture(_)) => true,
-    };
-    let _lease: Option<RoleLease> = if takes_lease {
-        match RoleLease::acquire(&context.lease, Duration::from_secs(8)) {
-            Ok(Some(lease)) => Some(lease),
-            Ok(None) => return 73,
-            Err(_) => return 70,
-        }
-    } else {
-        None
+    // THE LEASE, AFTER ADMISSION AND BEFORE REGISTRATION OR `ready` (G3): the production helper
+    // acquires `Local\SummriseShell` and a fixture helper its per-run lease. A live owner wins
+    // after the bounded wait -> 73; the acquired lease is held until this helper exits; any
+    // acquire error -> 70. There is no mode that skips the lease.
+    let _lease: RoleLease = match RoleLease::acquire(&context.lease, Duration::from_secs(8)) {
+        Ok(Some(lease)) => lease,
+        Ok(None) => return 73,
+        Err(_) => return 70,
     };
     // Resolve production port/config I/O only after both independent lifetime watchers are armed.
     // A supplied fixture configuration has its own variant and can never fall back to production.
@@ -584,6 +387,14 @@ mod tests {
             "Local\\SummriseShell.LeaseTest.{}.{tag}",
             std::process::id()
         ))
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("summrise-helper-role-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("fixture scratch directory");
+        dir
     }
 
     /// **THE LEASE IS THE SINGLE-INSTANCE DECISION: ONE OWNER, THEN A HANDOFF.** A second acquire
@@ -627,22 +438,10 @@ mod tests {
         assert!(RoleLease::acquire(&inner_nul, Duration::ZERO).is_err());
     }
 
-    /// **THE INSTALLED TREE DECIDES THE OWNER (G3).** A desktop payload selects Electron: the helper
-    /// pins its creator parent and takes the lease. Without it, the P1 Rust fallback is still the
-    /// owner (removed in P2).
-    #[test]
-    fn owner_mode_electron_when_desktop_payload_exists() {
-        assert_eq!(owner_mode(true), OwnerMode::Electron);
-    }
-
-    #[test]
-    fn owner_mode_rust_fallback_without_payload() {
-        assert_eq!(owner_mode(false), OwnerMode::RustFallback);
-    }
-
-    /// **ONE LEASE NAME FOR BOTH MODES.** The Electron helper and the Rust tray must contend on the
-    /// same `Local\SummriseShell` mutex, so "Rust tray while Electron runs" and "second Electron" are
-    /// both refused by the one name; it stays NUL-terminated for `CreateMutexW`.
+    /// **ONE LEASE NAME ACROSS THE UPGRADE.** The Electron helper and a stale old Rust tray must
+    /// contend on the same `Local\SummriseShell` mutex, so "old tray while Electron runs" and
+    /// "second Electron" are both refused by the one name; it stays NUL-terminated for
+    /// `CreateMutexW`.
     #[test]
     fn production_lease_name_is_the_shell_lease() {
         let name = production_lease_name();
@@ -654,7 +453,83 @@ mod tests {
         assert_eq!(
             String::from_utf16_lossy(&name[..name.len() - 1]),
             "Local\\SummriseShell",
-            "the Electron helper and the Rust tray share one lease name"
+            "the Electron helper and any stale old tray share one lease name"
         );
+    }
+
+    /// **THE INSTALLED DESKTOP IMAGE IS THE ONLY OWNER PATH.** Production and fixture contexts pin
+    /// `<root>\desktop\SummriseDesktop.exe`; there is no `summrise-shell.exe` owner mode.
+    #[test]
+    fn the_only_owner_path_is_the_installed_desktop_image() {
+        let production = RoleContext::production().expect("production context");
+        assert!(
+            production
+                .expected_image
+                .ends_with(Path::new("desktop").join("SummriseDesktop.exe")),
+            "production pins the Electron desktop image: {:?}",
+            production.expected_image
+        );
+        assert_eq!(production.lease, production_lease_name());
+        let root = scratch("fixture-owner");
+        let fixture =
+            RoleContext::fixture(&root, "owner-test", "127.0.0.1:9").expect("fixture context");
+        assert!(
+            fixture
+                .expected_image
+                .ends_with(Path::new("desktop").join("SummriseDesktop.exe")),
+            "fixture pins the staged Electron desktop image: {:?}",
+            fixture.expected_image
+        );
+        assert_eq!(
+            String::from_utf16_lossy(&fixture.lease[..fixture.lease.len() - 1]),
+            "Local\\SummriseHelperFixture.owner-test.Shell"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A NON-DESKTOP PARENT IS REFUSED, NOT FALLEN BACK TO.** The pin predicate rejects a parent
+    /// image that is not the expected desktop image, a session-0 owner, and a parent created after
+    /// the helper — every refusal fails closed with 77 before any lease or registration.
+    #[test]
+    fn only_the_desktop_image_in_this_session_created_no_later_can_be_pinned() {
+        let session = session_id().expect("session id");
+        // SAFETY: GetCurrentProcess returns a pseudo-handle for this process that stays valid for
+        // the process lifetime and must not be closed; `created` only queries it.
+        let own = created(unsafe { GetCurrentProcess() }).expect("own creation");
+        let foreign = std::env::temp_dir().join(format!(
+            "summrise-helper-foreign-owner-{}.exe",
+            std::process::id()
+        ));
+        assert!(
+            PinnedParent::discover(&foreign, session, own).is_err(),
+            "a parent whose image is not the installed desktop exe is refused"
+        );
+        assert!(
+            PinnedParent::discover(&foreign, 0, own).is_err(),
+            "session 0 has no admissible parent"
+        );
+        assert!(
+            PinnedParent::discover(&foreign, session, 0).is_err(),
+            "a parent created after the helper is refused"
+        );
+    }
+
+    /// **NO ELECTRON OWNER MEANS 77 BEFORE THE LEASE.** A staged tree without an Electron parent
+    /// (this test process is not `desktop\SummriseDesktop.exe`) refuses with 77 and leaves the
+    /// per-run lease free: the old Rust-fallback admission path no longer exists.
+    #[test]
+    fn a_missing_electron_owner_refuses_with_77_and_no_lease() {
+        let root = scratch("no-owner");
+        let fixture =
+            RoleContext::fixture(&root, "no-owner-test", "127.0.0.1:9").expect("fixture context");
+        let lease = fixture.lease.clone();
+        assert_eq!(run_fixture(fixture), 77);
+        assert!(
+            RoleLease::acquire(&lease, Duration::ZERO)
+                .expect("the per-run lease is well formed")
+                .is_some(),
+            "a refused helper must not take the lease"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

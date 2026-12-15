@@ -108,6 +108,66 @@ async fn a_configured_door_starts_and_serves() {
     );
 }
 
+/// **THE ENTRY IS THE PAGE ORIGIN (C5c-3).** The embedded React page is served at `/` and `/app`
+/// with its version stamp (never the build placeholder), and the brand mark at the four paths a
+/// browser asks for; the console serves none of these.
+#[tokio::test]
+async fn the_page_and_its_assets_are_served_at_the_entry_origin() {
+    let door = test_support::start().await;
+    let marker = r#"<meta name="console-version" content=""#;
+    for path in ["/", "/app"] {
+        let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
+        assert_eq!(test_support::status(&answer), "HTTP/1.1 200 OK", "{path}");
+        let content_type = test_support::header(&answer, "content-type").unwrap_or("");
+        assert!(
+            content_type.starts_with("text/html"),
+            "{path}: content-type {content_type}"
+        );
+        let body = test_support::body(&answer);
+        assert!(body.contains(r#"id="root""#), "{path}: the React root");
+        let at = body.find(marker).expect("the version meta");
+        let claim = &body[at + marker.len()..];
+        let claim = &claim[..claim.find('"').expect("a closed content attribute")];
+        assert_ne!(
+            claim, "__CONSOLE_VERSION__",
+            "{path}: the entry stamps the build version into the meta"
+        );
+        assert!(
+            !body.contains(r#"name="summrise-panel""#),
+            "{path}: the page, not the loopback panel"
+        );
+    }
+    for path in [
+        "/favicon.ico",
+        "/assets/icon.png",
+        "/assets/icon-16.png",
+        "/assets/icon-32.png",
+    ] {
+        let raw = test_support::http_raw(
+            door.address,
+            &test_support::request("localhost", "GET", path, ""),
+        )
+        .await;
+        let split = raw
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("an HTTP head and body");
+        let head = String::from_utf8_lossy(&raw[..split]);
+        let body = &raw[split + 4..];
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{path}: {head}");
+        assert!(
+            head.lines().any(|line| {
+                line.split_once(':').is_some_and(|(key, value)| {
+                    key.eq_ignore_ascii_case("content-type")
+                        && value.trim().starts_with("image/png")
+                })
+            }),
+            "{path}: image/png in {head}"
+        );
+        assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "{path}: a PNG body");
+    }
+}
+
 /// **THE HOST ALLOWLIST IS THE DNS-REBINDING GUARD.** Only an allowed `Host` reaches a
 /// handler; the port is not part of the name and the case is folded, but a suffix is not a
 /// match.

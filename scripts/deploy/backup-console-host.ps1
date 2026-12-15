@@ -578,7 +578,7 @@ function Test-Kit([string]$Dir, [switch]$RequireAudit, [string]$ConsoleDir = 'C:
       $src = [string](Get-ObjProp $receipt 'audit_export_source')
       $route = [string](Get-ObjProp $receipt 'audit_export_route')
       $routeOk = (($route -match '[?&]from=\d+') -and ($route -match '[?&]to=\d+'))
-      if ($src -and ($src -ne 'provided-file') -and (-not $routeOk)) {
+      if (($src -ne 'provided-file') -and ($src -ne 'skipped') -and (-not $routeOk)) {
         $problems += 'backup.json has no audit_export_route with from/to epoch-ms bounds (re-run -ExportAuditOnly with the bounded route)'
       }
       if ($route -and (-not $routeOk)) { $problems += 'backup.json audit_export_route lacks from/to epoch-ms bounds (bare /audit/export returns invalid_range)' }
@@ -605,7 +605,7 @@ function Test-Kit([string]$Dir, [switch]$RequireAudit, [string]$ConsoleDir = 'C:
           if ($mRoute -and (-not (($mRoute -match '[?&]from=\d+') -and ($mRoute -match '[?&]to=\d+')))) { $problems += 'audit-export.meta.json route lacks from/to epoch-ms bounds' }
           if ($route -and $mRoute -and ($mRoute -ne $route)) { $problems += 'audit-export.meta.json route does not match backup.json audit_export_route' }
         }
-      } elseif ($src -and ($src -ne 'provided-file') -and ($src -ne 'skipped')) {
+      } elseif (($src -ne 'provided-file') -and ($src -ne 'skipped')) {
         $problems += 'audit\audit-export.meta.json is missing (needed to prove the audit export route/bounds; re-run -ExportAuditOnly)'
       }
     }
@@ -1055,7 +1055,8 @@ try {
   Write-Host ("PASS backup kit: $kitFull (mode=$mode)")
   Write-Host ("PASS live console exe sha256 $($v.Sha256) ($($v.Size) bytes) matches expected")
   Write-Host ("PASS manifests: console $($v.ManifestEntries) entries, snapshot $($v.SnapshotFiles) files; state JSON $($v.DataJson); state files present $($stateFilePresent.Count)/7 (absent: $(if ($stateFileAbsent.Count) { $stateFileAbsent -join ', ' } else { 'none' })); audit $($v.AuditBytes) bytes$(if ($v.AuditDetail) { ' (' + $v.AuditDetail + ')' } else { '' })")
-  Write-Host ("PASS audit export: source=$auditSource route=$(if ($auditRouteRec) { $auditRouteRec } else { 'n/a' }) bounds=$(if ($null -ne $auditFromRec) { '[' + $auditFromRec + ', ' + $auditToRec + ')' } else { 'n/a' }); meta=$(if (Test-Path -LiteralPath $auditMetaPath -PathType Leaf) { 'audit\audit-export.meta.json' } else { 'absent' })")
+  $boundsText = if ($null -ne $auditFromRec) { '[' + $auditFromRec + ', ' + $auditToRec + ')' } else { 'n/a' }
+  Write-Host ("PASS audit export: source=$auditSource route=$(if ($auditRouteRec) { $auditRouteRec } else { 'n/a' }) bounds=$boundsText; meta=$(if (Test-Path -LiteralPath $auditMetaPath -PathType Leaf) { 'audit\audit-export.meta.json' } else { 'absent' })")
   Write-Host ("PASS kit ACL: $($aclState.Command); owner-only verified on $($aclState.Checked) path(s)")
   Write-Host ("PASS seed-free kit: excluded by name only: " + $(if ($excludedSeedList.Count) { $excludedSeedList -join ', ' } else { 'none detected' }))
   if ($StateOnly) {

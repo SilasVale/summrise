@@ -61,11 +61,7 @@ pub(crate) struct Inner {
     pub(crate) denials: Denials,
     /// The calls the proxy is still waiting on, for the live stream's running line. Memory only:
     /// it is not the audit and nothing here is written to a file.
-    /// Shared with the page role, whose `/events` snapshot names the same in-flight calls.
     pub(crate) running: Arc<crate::running::Running>,
-    /// The page role: the built page and the only three reads it is handed. Built at load so the
-    /// version is stamped before the first request; the router only mounts it.
-    pub(crate) page: Arc<Page>,
     pub(crate) mcp_timeout: Duration,
     pub(crate) now: Now,
     pub(crate) started: Instant,
@@ -132,11 +128,11 @@ const COMPRESS_MIN_BYTES: u16 = 256;
 
 /// What the compression layer may encode: a JSON answer, and nothing else.
 ///
-/// The console carries bodies that must cross untouched: the terminal stream and the page's event
-/// feed are server-sent events (a reader consumes them as they are written, so a coding on top
-/// would have to buffer to buy anything), the page and the brand mark are already compressed by
-/// their own crate, the installer download is a two-hundred-megabyte executable, and a screenshot
-/// is PNG. The allow-list is the content type, not a list of paths: every JSON answer - the MCP
+/// The console carries bodies that must cross untouched: the terminal stream is server-sent events
+/// (a reader consumes them as it is written, so a coding on top would have to buffer to buy
+/// anything), the installer download is a two-hundred-megabyte executable, and a screenshot is
+/// PNG. The page and its brand mark are served by the device entry, not here. The allow-list is
+/// the content type, not a list of paths: every JSON answer - the MCP
 /// door included, which answers JSON by contract and refuses a stream-only client - is covered,
 /// and a route added later is covered without touching this.
 pub(crate) fn compressible() -> impl Predicate {

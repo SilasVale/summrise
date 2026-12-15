@@ -46,8 +46,6 @@ export interface SelfCheckDeps {
     electron?: string | null;
     /** `app.getVersion()` — the Electron package version, not the release version. */
     appVersion?: string | null;
-    /** `<install>\summrise-shell.exe`. */
-    shellPath: string;
     /** `<install>\current.txt`. */
     currentPath: string;
     /** `<install>\previous.txt`. */
@@ -86,12 +84,6 @@ export interface SelfCheckHost {
     app_version: string | null;
 }
 
-export interface SelfCheckShell {
-    path: string;
-    bytes: number | null;
-    sha256: string | null;
-}
-
 export interface SelfCheckInstall {
     current: string | null;
     previous: string | null;
@@ -107,7 +99,6 @@ export interface SelfCheckDocument {
     config: SelfCheckConfig;
     agent: SelfCheckAgent;
     host: SelfCheckHost;
-    shell: SelfCheckShell;
     install: SelfCheckInstall;
 }
 
