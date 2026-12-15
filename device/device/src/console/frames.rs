@@ -181,7 +181,7 @@ pub(super) fn handle_control(
         root_key: *key,
         min_epoch: subkey_min_epoch,
     };
-    let key = match trust.assertion_key(frame.subkey.as_ref(), control.grant_epoch, now_ms) {
+    let key = match trust.document_key(frame.subkey.as_ref(), control.grant_epoch, now_ms) {
         Ok(key) => key,
         Err(_) => return true,
     };

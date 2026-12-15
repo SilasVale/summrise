@@ -199,26 +199,15 @@ pub(crate) fn issue_route_for_configured(
     grant_key: &SigningKey,
     subkey: Option<&crate::assertion::Subkey>,
 ) -> Result<IssuedRoute, GrantRefusal> {
-    let Some(subkey) = subkey else {
-        return Ok(IssuedRoute {
-            envelope: issue_route_for(input, grant_key)?,
-            subkey: None,
-        });
-    };
-    let chained = subkey
-        .certificate
-        .verify_chain(
-            &grant_key.verifying_key(),
-            subkey.min_epoch,
-            input.grant_epoch,
-            input.now_ms,
-        )
-        .map_err(|_| GrantRefusal::SubkeyInvalid)?;
-    if chained != subkey.key.verifying_key() {
-        return Err(GrantRefusal::SubkeyInvalid);
-    }
+    let (signing, certificate) = crate::assertion::subkey_signing_key(
+        grant_key,
+        subkey.map(crate::assertion::Subkey::mint),
+        input.grant_epoch,
+        input.now_ms,
+    )
+    .map_err(|_| GrantRefusal::SubkeyInvalid)?;
     Ok(IssuedRoute {
-        envelope: issue_route_for(input, &subkey.key)?,
-        subkey: Some(subkey.certificate.clone()),
+        envelope: issue_route_for(input, signing)?,
+        subkey: certificate,
     })
 }

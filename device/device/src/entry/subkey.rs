@@ -126,11 +126,12 @@ impl SubkeyTrust {
         }
     }
 
-    /// The key one assertion's signature is checked with.
+    /// A compatibility spelling of [`Self::document_key`] for callers not yet converged.
     ///
     /// No certificate is the ordinary path: the root itself, exactly as before. A certificate
     /// is believed only after the chain verifies, and then it is its subkey - never both, never
-    /// the certificate's say-so alone.
+    /// the certificate's say-so alone. New callers use `document_key`; this name remains until
+    /// its last call sites move.
     pub(crate) fn assertion_key(
         &self,
         certificate: Option<&SubkeyCertificate>,
@@ -205,6 +206,52 @@ mod tests {
             trust(0).assertion_key(Some(&certificate(3, NOW)), 3, NOW),
             Ok(subkey)
         );
+    }
+
+    #[test]
+    fn document_key_is_the_canonical_decision_and_the_compat_spelling_delegates() {
+        let root = SigningKey::from_bytes(&ROOT_SEED).verifying_key();
+        let subkey = SigningKey::from_bytes(&SUBKEY_SEED).verifying_key();
+        let good = certificate(3, NOW);
+        let foreign =
+            summrise_protocol::sign_subkey(&SigningKey::from_bytes(&[0x53; 32]), 3, &subkey, NOW);
+        let cases = [
+            ("no certificate: the root path", None, 3, NOW, Some(root)),
+            (
+                "chained certificate: the subkey",
+                Some(&good),
+                3,
+                NOW,
+                Some(subkey),
+            ),
+            (
+                "another root's certificate: refused",
+                Some(&foreign),
+                3,
+                NOW,
+                None,
+            ),
+            (
+                "expired certificate: refused",
+                Some(&good),
+                3,
+                NOW + summrise_protocol::MAX_SUBKEY_CERT_AGE_MS + 1,
+                None,
+            ),
+        ];
+        for (label, certificate, signed_epoch, now_ms, expected) in cases {
+            let canonical = trust(0).document_key(certificate, signed_epoch, now_ms);
+            let legacy = trust(0).assertion_key(certificate, signed_epoch, now_ms);
+            assert_eq!(
+                legacy, canonical,
+                "{label}: the old assertion_key spelling delegates to document_key"
+            );
+            assert_eq!(
+                canonical.ok(),
+                expected,
+                "{label}: document_key is the canonical decision"
+            );
+        }
     }
 
     #[test]

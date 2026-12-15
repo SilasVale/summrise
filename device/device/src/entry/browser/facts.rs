@@ -105,7 +105,7 @@ pub(crate) fn check_route(
     // route was believed, and re-derived here against the same trust) - a root signature
     // carrying a stray certificate is refused, never fallen back to the root.
     let key = subkey
-        .assertion_key(
+        .document_key(
             route.certificate.as_ref(),
             grant.route_grant.grant_epoch,
             now_ms,

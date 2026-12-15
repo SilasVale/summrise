@@ -27,30 +27,17 @@ fn sign_control_fact(
     now_ms: u64,
 ) -> Option<(String, Option<SubkeyCertificate>)> {
     let message = control.canonical_message();
-    match subkey {
-        None => Some((
-            crate::hex::encode(&grant_key.sign(message.as_bytes()).to_bytes()),
-            None,
-        )),
-        Some(subkey) => {
-            let chained = subkey
-                .certificate
-                .verify_chain(
-                    &grant_key.verifying_key(),
-                    subkey.min_epoch,
-                    control.grant_epoch,
-                    now_ms,
-                )
-                .ok()?;
-            if chained != subkey.key.verifying_key() {
-                return None;
-            }
-            Some((
-                crate::hex::encode(&subkey.key.sign(message.as_bytes()).to_bytes()),
-                Some(subkey.certificate.clone()),
-            ))
-        }
-    }
+    let (signing, certificate) = crate::assertion::subkey_signing_key(
+        grant_key,
+        subkey.map(crate::assertion::Subkey::mint),
+        control.grant_epoch,
+        now_ms,
+    )
+    .ok()?;
+    Some((
+        crate::hex::encode(&signing.sign(message.as_bytes()).to_bytes()),
+        certificate,
+    ))
 }
 
 /// The console's signed current-epoch fact for its one local workspace, as a control-only frame.

@@ -103,7 +103,7 @@ fn admit_route(
     };
     let trust = crate::entry::subkey::SubkeyTrust::from_process(*key);
     let verify_key = trust
-        .assertion_key(
+        .document_key(
             certificate.as_ref(),
             envelope.route_grant.grant_epoch,
             now_ms.max(0) as u64,
