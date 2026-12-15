@@ -24,6 +24,9 @@ p { margin: var(--sp-1-5) 0; }
   --canvas: var(--bg); --row-hover: color-mix(in srgb, var(--ink) 4%, transparent);
   --control-bg: var(--panel); --control-hover-bg: var(--panel-2);
   --ease: cubic-bezier(0.2, 0.6, 0.3, 1); --evidence-bg: var(--term-canvas); --evidence-ink: var(--ink);
+  /* Hit-area floor, separate from the visual --control-h: a target may look 32px and still be
+     tappable at 44. Applied by the pointer-medium block at the end of this file. */
+  --tap-min: 44px;
 }
 ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 h3 { margin: 0; font-size: var(--fs-md); line-height: var(--lh-body); font-weight: var(--fw-semi); }
@@ -2157,27 +2160,6 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .brand-name { display: none; }
   .workspace-sidebar-label, .rail-group-label, .rail-machine-name { display: none; }
 }
-/* The compact sidebar collapses at 640px but touch input continues to 768px. The phone touch
-   floor used to stop at 639px, leaving the whole tablet leg with 32–36px buttons. Apply the same
-   44px floor (landing's preference) to the controls on these surfaces without changing the
-   two-column/large-rail layout the 640–1100px block above keeps. */
-@media (min-width: 640px) and (max-width: 768px) {
-  .brand { min-height: 44px; }
-  main button,
-  main a.btn,
-  main summary,
-  main select,
-  main input:not([type="checkbox"]):not([type="radio"]),
-  main textarea,
-  main .seg button,
-  main .device-tab { min-height: 44px; }
-  /* Class-skinned controls (.mini/.link/.fleet-open set their own 32px) need the same
-     specificity as their base rules, not just `main button`. */
-  main button.mini,
-  main button.link,
-  main button.fleet-open { min-height: 44px; }
-  main .seg button { min-width: 44px; }
-}
 @media (max-width: 1100px) {
   .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
   .machine-work-slot { min-height: 284px; }
@@ -2441,6 +2423,55 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .runs-history .chip,
   .runs-history .runs-duration { white-space: nowrap; }
   .picker li > span.mono { flex: 0 0 auto; white-space: nowrap; }
+}
+
+/* TOUCH IS A POINTER MEDIUM, NOT A WIDTH BAND. The 44px floor used to live in a
+   (min-width:640px) and (max-width:768px) band: the phone got 40, the tablet 44, and a wide touch
+   screen dropped back to 32. A coarse pointer now gets the 44px hit floor, and a fine pointer
+   keeps the desktop 32. The 1024px companion is the documented first version (touch-target spec
+   §7.4): a touch laptop wider than that keeps desktop density until the contract tokens are
+   converged. This block sits after every width band so it wins the cascade on a phone instead of
+   losing to the max-width:639px 40px rules above. */
+@media (pointer: coarse) and (max-width: 1024px) {
+  /* ONE FLOOR FOR EVERY CONTROL, not one patch per control. The phone block above names controls
+     one at a time and stops at 40px; this group overrides all of them at once. It covers every
+     surface because the selector is the control itself, not its page: main, the alert stack, the
+     bottom tab bar, the topbar and its machine/account popovers, the navigation drawer, and every
+     dialog -- the sheet and the modal are portalled to the body, so they are reached by
+     `[role="dialog"]` ancestry only when that role is present, and by the element otherwise.
+     Specificity: the control :is() peaks at `input:not([type]):not([type])` = (0,2,1), and the two
+     :not() guards add (0,2,0), so the compound is (0,4,1). That outranks the phone block's
+     `main button.mini`-style (0,2,1) rules and `.topbar .monitor-chip` (0,2,0) without
+     !important. A disabled control is not a target (WCAG 2.5.8's inactive exception) and keeps
+     its compact size. */
+  :is(button, summary, a[href], select, textarea,
+      input:not([type="checkbox"]):not([type="radio"]),
+      [role="button"], [role="tab"], [role="menuitem"], [role="link"]):not([disabled]):not([aria-disabled="true"]) {
+    min-height: var(--tap-min);
+  }
+  /* A 44px height with a 32px width is not a target. These controls draw a glyph or a one-word
+     label, so their text does not widen the box; a text control's width already follows its text.
+     Two-axis floor is named here rather than on every button: `[role="dialog"]` covers the sheet,
+     the modal and the open drawer (the aside carries role=dialog on a phone). */
+  [role="dialog"] .sheet-close,
+  [role="dialog"] .seg button,
+  .workspace-nav-toggle,
+  .account > summary,
+  .row-menu > summary,
+  .session-tools,
+  .tab-close,
+  .session-menu-row button,
+  main .seg button,
+  main .device-tabs-nudge,
+  .fleet-picker .picker-services .chip {
+    min-width: var(--tap-min);
+  }
+  /* A checkbox is judged by its label -- the box itself may stay 16px -- so the label is the
+     target and it carries the floor. The census maps a checkbox/radio to its closest label. */
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    min-height: var(--tap-min);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .sheet { animation: none; }

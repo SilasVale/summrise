@@ -69,8 +69,10 @@
 .fleet-picker .picker-machine strong { min-width: 0; overflow-wrap: anywhere; }
 .fleet-picker .picker-details { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); }
 .fleet-picker .picker-services { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); }
-/* Secondary text: a service chip is a way to reach the machine, quieter than its name. */
-.fleet-picker .picker-services .chip { min-height: 0; padding: 0 var(--sp-2); color: var(--ink-muted); font-weight: var(--fw-medium); }
+/* Secondary text: a service chip is a way to reach the machine, quieter than its name.
+   It is still a button: it keeps the control floor instead of erasing it with min-height:0
+   (which left a ~19px target, under WCAG 2.5.8's 24px). Touch raises it to the 44px hit floor. */
+.fleet-picker .picker-services .chip { min-height: var(--control-h); padding: 0 var(--sp-2); color: var(--ink-muted); font-weight: var(--fw-medium); }
 .fleet-picker .picker-services .chip:hover { color: var(--ink); border-color: var(--ink); }
 .fleet-picker .picker-services .picker-service-more { color: var(--ink-muted); }
 @media (max-width: 1000px) {
