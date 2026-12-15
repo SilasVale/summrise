@@ -70,6 +70,33 @@ describe("WorkspaceAdmin", () => {
     expect(await screen.findByText(/No machines allowed/)).toBeInTheDocument();
   });
 
+  it("expands the grant form from the empty grant list's action", async () => {
+    mocks.workspace.mockResolvedValue({ ...view, granted: [] });
+    render(<WorkspaceAdmin />);
+    expect(await screen.findByText(/No machines allowed yet/)).toBeInTheDocument();
+    // While nothing is granted the form is a disclosure: the empty state is the call to action.
+    expect(screen.queryByLabelText("Allow a machine")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Allow a machine" }));
+    expect(await screen.findByLabelText("Allow a machine")).toBeInTheDocument();
+  });
+
+  it("opens the grant form when the page's primary action asks for it", async () => {
+    mocks.workspace.mockResolvedValue({ ...view, granted: [] });
+    const { rerender } = render(<WorkspaceAdmin grantAsk={0} />);
+    expect(await screen.findByText(/No machines allowed yet/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Allow a machine")).not.toBeInTheDocument();
+    rerender(<WorkspaceAdmin grantAsk={1} />);
+    expect(await screen.findByLabelText("Allow a machine")).toBeInTheDocument();
+  });
+
+  it("reports the policy in force to the page's status slot", async () => {
+    const onPolicy = vi.fn();
+    render(<WorkspaceAdmin onPolicy={onPolicy} />);
+    expect(await screen.findByText("3 people")).toBeInTheDocument();
+    // The report is an effect over the read's answer, so it lands after the DOM that proves the read.
+    await waitFor(() => expect(onPolicy).toHaveBeenCalledWith("open"));
+  });
+
   it("surfaces a refused read with the server's code and retries it", async () => {
     mocks.workspace.mockRejectedValueOnce(
       new HttpError(403, "workspace_policy_denied", "Only an admin of this workspace may read it.")

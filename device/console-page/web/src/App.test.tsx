@@ -720,6 +720,25 @@ describe("A3 global navigation", () => {
     }
   });
 
+  it("draws Access's policy as its status and opens the grant form from the page's primary action", async () => {
+    signedIn = true;
+    window.history.replaceState(null, "", "#access");
+    render(<App />);
+    const main = await screen.findByRole("main");
+    const header = main.querySelector<HTMLElement>("header.page-head")!;
+    // The status slot is the workspace read's answer, drawn by the page header: one chip, no copy.
+    const status = await waitFor(() => {
+      const slot = header.querySelector<HTMLElement>('[data-slot="status"]');
+      expect(slot).not.toBeNull();
+      return slot!;
+    });
+    expect(within(status).getByText("Open")).toBeInTheDocument();
+    // The header's one primary action opens the grant form; the empty granted region below has
+    // its own call to action, so the query is scoped to the header.
+    fireEvent.click(within(header).getByRole("button", { name: "Allow a machine" }));
+    expect(await within(main).findByLabelText("Allow a machine")).toBeInTheDocument();
+  });
+
   it("opens the phone navigation drawer and returns focus on Escape", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 639px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     await openWorkspace();

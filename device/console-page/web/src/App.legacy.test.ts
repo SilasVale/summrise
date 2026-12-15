@@ -138,6 +138,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
   // The device-rest merge leaves App.tsx byte-identical to the activity base above: its tail is
   // already accepted. The branch's own tail is no longer reachable from the merged tree, and the
   // header says to prune an entry once its tail is unreachable, so no new entry is added.
+  {
+    sha: "dcc5de5f6bd65f5e9893ddd239900134c6a2b098489510c938af3b016f67636f",
+    why: "Access page skeleton on the activity+device stack (refactor/access-anatomy eb98078a): PageHeading carries the policy status slot and the Allow a machine primary, WorkspaceAdmin reports its policy and opens the grant form on ask, onTokensChanged and AccessSetupCard kept - prep/access-anatomy",
+  },
 ];
 
 describe("flag-off legacy page", () => {

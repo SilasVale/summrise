@@ -74,7 +74,17 @@ function grantedLabel(id: string, devices: Device[]): { name: string | null; sho
 
 const DEVICE_ID = /^[0-9a-f]{64}$/i;
 
-export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
+export function WorkspaceAdmin({
+  devices = [],
+  onPolicy,
+  grantAsk = 0
+}: {
+  devices?: Device[];
+  /** Report the policy in force to the page's status slot; null while unread or after a failure. */
+  onPolicy?: (policy: WorkspaceView["policy"] | null) => void;
+  /** The page's primary action asks for the grant form; a new value opens it. */
+  grantAsk?: number;
+}) {
   const [view, setView] = useState<WorkspaceView | null>(null);
   const [loading, setLoading] = useState(true);
   const [readFailure, setReadFailure] = useState<{ code: string; sentence: string } | null>(null);
@@ -86,15 +96,20 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
   const [policyNotice, setPolicyNotice] = useState<string | null>(null);
 
   const [deviceId, setDeviceId] = useState("");
+  // The grant form is a disclosure: an empty grant list draws the call to action instead, and
+  // once there is something granted the form is part of the working area.
+  const [grantOpen, setGrantOpen] = useState(false);
   const [granting, setGranting] = useState(false);
   const [grantFailure, setGrantFailure] = useState<{ code: string; sentence: string } | null>(null);
   const [grantNotice, setGrantNotice] = useState<string | null>(null);
+  const grantInput = useRef<HTMLInputElement>(null);
+  // The ask this mount has already seen: navigating away and back must not replay an old click.
+  const seenAsk = useRef(grantAsk);
 
   const grantInputId = useId();
   const grantHintId = useId();
   const policyHeadingId = useId();
   const grantedHeadingId = useId();
-  const grantInput = useRef<HTMLInputElement>(null);
   const gate = useRequestGate();
 
   const read = useCallback(async () => {
@@ -120,6 +135,26 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
       gate.begin();
     };
   }, [read, gate]);
+
+  // The page's status slot is this read's answer, not a second read: report it up, and clear it
+  // when the section goes away so a stale policy never outlives the page that showed it.
+  useEffect(() => {
+    onPolicy?.(view?.policy ?? null);
+    return () => onPolicy?.(null);
+  }, [view?.policy, onPolicy]);
+
+  // The page's one primary action opens the grant form; only a NEW ask does, so a remount does
+  // not replay a click from an earlier visit.
+  useEffect(() => {
+    if (grantAsk === seenAsk.current) return;
+    seenAsk.current = grantAsk;
+    setGrantOpen(true);
+  }, [grantAsk]);
+
+  // Opening the form is a disclosure, not just a flag: the field is where the next keystroke goes.
+  useEffect(() => {
+    if (grantOpen) grantInput.current?.focus();
+  }, [grantOpen]);
 
   const switchPolicy = async (policy: WorkspaceView["policy"]) => {
     setSavingPolicy(true);
@@ -164,7 +199,6 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
     <section className="panel workspace-admin" aria-labelledby={policyHeadingId} data-slot="content">
       <header className="workspace-admin-head">
         <h2 id={policyHeadingId}>Workspace access</h2>
-        {view && <span className={view.policy === "open" ? "chip" : "chip chip-warn"}>{words?.label}</span>}
       </header>
       <p className="hint">
         Who can reach machines in this workspace, and which machines are allowed under the current
@@ -176,12 +210,14 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
           Reading the workspace policy…
         </p>
       ) : readFailure ? (
-        <Notice action={<button type="button" disabled={loading} onClick={() => void read()}>Retry</button>}>
-          The workspace could not be read: <code>{readFailure.code}</code>
-          {readFailure.sentence !== readFailure.code ? ` — ${readFailure.sentence}` : "."}
-        </Notice>
+        <div data-slot="error">
+          <Notice action={<button type="button" disabled={loading} onClick={() => void read()}>Retry</button>}>
+            The workspace could not be read: <code>{readFailure.code}</code>
+            {readFailure.sentence !== readFailure.code ? ` — ${readFailure.sentence}` : "."}
+          </Notice>
+        </div>
       ) : view && words ? (
-        <>
+        <div className="workspace-admin-body">
           <dl className="workspace-facts">
             <div>
               <dt>Current setting</dt>
@@ -243,7 +279,7 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
                 <p className="hint" data-state="empty">
                   No machines allowed yet. Under Strict, no machine is reachable until you allow one.
                 </p>
-                <button type="button" onClick={() => grantInput.current?.focus()}>
+                <button type="button" onClick={() => setGrantOpen(true)}>
                   Allow a machine
                 </button>
               </>
@@ -263,6 +299,7 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
             )}
           </section>
 
+          {(grantOpen || view.granted.length > 0) && (
           <form className="workspace-grant-form" onSubmit={(event) => void grant(event)}>
             <div className="field">
               <label htmlFor={grantInputId}>Allow a machine</label>
@@ -289,10 +326,11 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
               </button>
             </div>
           </form>
+          )}
 
           {grantFailure && <Refusal what="allow the machine" failure={grantFailure} />}
           {grantNotice && <p className="hint" role="status">{grantNotice}</p>}
-        </>
+        </div>
       ) : null}
     </section>
   );
