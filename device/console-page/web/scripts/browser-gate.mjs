@@ -6447,7 +6447,7 @@ try {
     const tabs = [...document.querySelectorAll('.connect-sheet .connect-tabs button')];
     const panel = document.querySelector('.connect-sheet [role="tabpanel"]');
     const doors = document.querySelectorAll('.connect-sheet [role="tabpanel"][id$="-panel-endpoint"] > p.connect-door');
-    const door = doors.length === 1 && (doors[0].textContent ?? '').includes('takes a device token')
+    const door = doors.length === 1 && (doors[0].textContent ?? '').includes('takes a machine token')
       ? doors[0]
       : null;
     return {
@@ -7286,8 +7286,8 @@ try {
     throw new Error("the fleet's Tokens door opened the sheet on another section");
   }
   const fixedScope = tokensDoor.getByText(
-    "A token's device scope is fixed when it is minted. Rotate keeps it; to cover different " +
-      'machines, mint a new token.'
+    "A token's machine scope is fixed when it is created. Rotate keeps it; to cover different " +
+      'machines, create a new token.'
   );
   await fixedScope.waitFor({ state: 'visible', timeout: 5_000 });
   // **THE FLEET FORM COUNTS THE REGISTRY, NOT A FALSE ZERO.** No machine is selected here, so the
@@ -7470,7 +7470,7 @@ try {
     path: path.join(OUT, '06c-token-cards-390.png')
   });
   step(
-    'from the fleet at 390 the Tokens door opens Access; its Connect sheet states the fixed device scope and the cards stay one column'
+    'from the fleet at 390 the Tokens door opens Access; its Connect sheet states the fixed machine scope and the cards stay one column'
   );
   await clickWorkspace('Activity');
   await page.getByRole('heading', { name: 'Activity' }).waitFor({ timeout: 10_000 });

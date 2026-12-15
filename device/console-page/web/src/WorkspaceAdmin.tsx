@@ -284,7 +284,10 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
               Paste the machine id the console enrolled: 64 hexadecimal characters ({typed.length}/64).
             </p>
             <div className="connect-actions">
-              <button type="submit" className="primary" disabled={!grantable || granting}>
+              {/* Not .primary: Access's one primary action is the heading's Connect a client
+                  (page-anatomy A3, exactly one .primary per destination). This panel's submit
+                  keeps the plain button skin. */}
+              <button type="submit" disabled={!grantable || granting}>
                 {granting ? "Allowing…" : "Allow"}
               </button>
             </div>
