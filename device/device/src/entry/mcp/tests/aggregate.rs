@@ -8,8 +8,8 @@ use super::super::aggregate;
 use super::super::control::{DeviceRef, Resolution};
 use super::super::wire::{MAX_BODY_BYTES, PROTOCOL_VERSION};
 use super::{
-    device, directory_has, fleet_facts, hex_encode, read_response, request,
-    token_string, with_bearer, Env,
+    device, directory_has, fleet_facts, hex_encode, read_response, request, token_string,
+    with_bearer, Env,
 };
 
 const DOOR: &str = "/mcp/all";
@@ -32,7 +32,10 @@ async fn reply(env: &Env, request: Request<Body>) -> (u16, HeaderMap, axum::body
 
 async fn reply_json(env: &Env, request: Request<Body>) -> (u16, Value) {
     let (status, _, bytes) = reply(env, request).await;
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 /// A fleet token over the env's target with the given tools and a valid bearer header.
@@ -50,18 +53,32 @@ async fn hub_gate_answers_hub_only_and_unavailable_before_anything_else() {
     let env = Env::new();
     let mut node = env.state.clone();
     node.role = crate::config::Role::Node;
-    let (status, headers, bytes) = read_response(aggregate::handle(&node, request(DOOR, Some(json!({"x":1}))))).await;
+    let (status, headers, bytes) = read_response(aggregate::handle(
+        &node,
+        request(DOOR, Some(json!({"x":1}))),
+    ))
+    .await;
     assert_eq!(status, 403);
     assert!(headers.get("www-authenticate").is_none());
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"hub_only"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"hub_only"})
+    );
     assert!(env.control.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
 
     let mut no_control = env.state.clone();
     no_control.control = None;
-    let (status, _, bytes) = read_response(aggregate::handle(&no_control, request(DOOR, Some(json!({"x":1}))))).await;
+    let (status, _, bytes) = read_response(aggregate::handle(
+        &no_control,
+        request(DOOR, Some(json!({"x":1}))),
+    ))
+    .await;
     assert_eq!(status, 503);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"unavailable"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"unavailable"})
+    );
     assert!(env.control.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
 }
@@ -77,7 +94,10 @@ async fn content_type_and_accept_are_refused_before_auth_with_no_control_call() 
     // No content-type → 415.
     let (status, _, bytes) = read_response(aggregate::handle(&env.state, bare)).await;
     assert_eq!(status, 415);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"unsupported_media_type"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"unsupported_media_type"})
+    );
 
     // JSON content-type, Accept only SSE → 406.
     let sse = Request::builder()
@@ -90,8 +110,14 @@ async fn content_type_and_accept_are_refused_before_auth_with_no_control_call() 
         .unwrap();
     let (status, _, bytes) = read_response(aggregate::handle(&env.state, sse)).await;
     assert_eq!(status, 406);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"not_acceptable"}));
-    assert!(env.control.calls().is_empty(), "no token lookup before content negotiation");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"not_acceptable"})
+    );
+    assert!(
+        env.control.calls().is_empty(),
+        "no token lookup before content negotiation"
+    );
     assert!(env.ingress_rows().is_empty());
 }
 
@@ -153,7 +179,10 @@ async fn shape_gate_401_family_is_exact_and_calls_no_control() {
         json!({"error":"unauthorized","message":"this is the MCP door at /mcp/all; a grant is not accepted here; /mcp/all takes a fleet token"})
     );
 
-    assert!(env.control.calls().is_empty(), "shape rows never touch control");
+    assert!(
+        env.control.calls().is_empty(),
+        "shape rows never touch control"
+    );
     assert!(env.control.denied().is_empty());
     assert!(env.ingress_rows().is_empty());
     assert!(env.mcp_rows().is_empty());
@@ -240,7 +269,10 @@ async fn a_device_token_at_the_aggregate_door_is_t5_wrong_door_with_one_control_
     );
     assert_eq!(
         env.control.denied(),
-        vec![(Some("tok-dev".to_owned()), "not_an_aggregate_token".to_owned())]
+        vec![(
+            Some("tok-dev".to_owned()),
+            "not_an_aggregate_token".to_owned()
+        )]
     );
     assert!(env.control.used().is_empty());
     assert!(env.ingress_rows().is_empty());
@@ -255,7 +287,10 @@ async fn initialize_is_local_with_the_entry_name_and_the_scope_in_token_order() 
     let (status, body) = reply_json(
         &env,
         with_bearer(
-            request(DOOR, Some(json!({"jsonrpc":"2.0","id":42,"method":"initialize","params":{}}))),
+            request(
+                DOOR,
+                Some(json!({"jsonrpc":"2.0","id":42,"method":"initialize","params":{}})),
+            ),
             &token,
         ),
     )
@@ -264,13 +299,15 @@ async fn initialize_is_local_with_the_entry_name_and_the_scope_in_token_order() 
     assert_eq!(body["jsonrpc"], "2.0");
     assert_eq!(body["id"], 42);
     assert_eq!(body["result"]["protocolVersion"], PROTOCOL_VERSION);
-    assert_eq!(body["result"]["capabilities"]["tools"]["listChanged"], false);
+    assert_eq!(
+        body["result"]["capabilities"]["tools"]["listChanged"],
+        false
+    );
     assert_eq!(body["result"]["serverInfo"]["name"], "summrise-entry");
     assert_eq!(body["result"]["serverInfo"]["version"], "9.9.9");
-    assert!(body["result"]["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("2 Summrise device(s): bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+    assert!(body["result"]["instructions"].as_str().unwrap().contains(
+        "2 Summrise device(s): bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ));
     assert_eq!(env.control.used(), vec!["tok-1".to_owned()]);
     assert!(env.dialer.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
@@ -284,14 +321,26 @@ async fn ping_notification_unknown_method_and_bad_envelopes_are_local() {
 
     let (status, body) = reply_json(
         &env,
-        with_bearer(request(DOOR, Some(json!({"jsonrpc":"2.0","id":"p1","method":"ping"}))), &token),
+        with_bearer(
+            request(
+                DOOR,
+                Some(json!({"jsonrpc":"2.0","id":"p1","method":"ping"})),
+            ),
+            &token,
+        ),
     )
     .await;
-    assert_eq!((status, body), (200, json!({"jsonrpc":"2.0","id":"p1","result":{}})));
+    assert_eq!(
+        (status, body),
+        (200, json!({"jsonrpc":"2.0","id":"p1","result":{}}))
+    );
 
     let (status, _, bytes) = reply(
         &env,
-        with_bearer(request(DOOR, Some(json!({"jsonrpc":"2.0","method":"ping"}))), &token),
+        with_bearer(
+            request(DOOR, Some(json!({"jsonrpc":"2.0","method":"ping"}))),
+            &token,
+        ),
     )
     .await;
     assert_eq!(status, 202);
@@ -299,12 +348,21 @@ async fn ping_notification_unknown_method_and_bad_envelopes_are_local() {
 
     let (status, body) = reply_json(
         &env,
-        with_bearer(request(DOOR, Some(json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}))), &token),
+        with_bearer(
+            request(
+                DOOR,
+                Some(json!({"jsonrpc":"2.0","id":3,"method":"resources/list"})),
+            ),
+            &token,
+        ),
     )
     .await;
     assert_eq!(
         (status, body),
-        (200, json!({"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"method not found"}}))
+        (
+            200,
+            json!({"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"method not found"}})
+        )
     );
 
     // Malformed JSON: 400 -32700.
@@ -324,11 +382,7 @@ async fn ping_notification_unknown_method_and_bad_envelopes_are_local() {
 
     // Wrong jsonrpc version / batch array: 400 -32600 id null.
     for bad in [json!({"jsonrpc":"1.0","id":1,"method":"ping"}), json!([])] {
-        let (status, body) = reply_json(
-            &env,
-            with_bearer(request(DOOR, Some(bad)), &token),
-        )
-        .await;
+        let (status, body) = reply_json(&env, with_bearer(request(DOOR, Some(bad)), &token)).await;
         assert_eq!(status, 400);
         assert_eq!(
             body,
@@ -348,7 +402,10 @@ async fn tools_list_with_no_online_device_is_503_with_retry_hint_and_no_row() {
     let (status, headers, bytes) = reply(
         &env,
         with_bearer(
-            request(DOOR, Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))),
+            request(
+                DOOR,
+                Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})),
+            ),
             &token,
         ),
     )
@@ -403,7 +460,10 @@ async fn tools_list_forwards_strips_groups_filters_permits_adds_device_and_alias
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["runs.exec", "files.read", "runs_exec", "files_read"]);
+    assert_eq!(
+        names,
+        vec!["runs.exec", "files.read", "runs_exec", "files_read"]
+    );
     // device argument injected and required (2 in scope).
     for tool in body["result"]["tools"].as_array().unwrap() {
         assert_eq!(tool["inputSchema"]["required"], json!(["device"]));
@@ -483,7 +543,9 @@ async fn tools_list_malformed_group_filter_is_local_200_minus_32602_with_no_row(
         with_bearer(
             request(
                 DOOR,
-                Some(json!({"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"capability":1}})),
+                Some(
+                    json!({"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"capability":1}}),
+                ),
             ),
             &token,
         ),
@@ -491,7 +553,10 @@ async fn tools_list_malformed_group_filter_is_local_200_minus_32602_with_no_row(
     .await;
     assert_eq!(status, 200);
     assert_eq!(body["error"]["code"], -32602);
-    assert!(body["error"]["message"].as_str().unwrap().contains("non-empty string"));
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("non-empty string"));
     assert!(env.dialer.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
     assert!(env.mcp_rows().is_empty());
@@ -507,13 +572,19 @@ async fn tools_list_over_1024_tools_is_502_bad_gateway_with_one_row_and_no_parti
     let (status, _, bytes) = reply(
         &env,
         with_bearer(
-            request(DOOR, Some(json!({"jsonrpc":"2.0","id":8,"method":"tools/list","params":{}}))),
+            request(
+                DOOR,
+                Some(json!({"jsonrpc":"2.0","id":8,"method":"tools/list","params":{}})),
+            ),
             &token,
         ),
     )
     .await;
     assert_eq!(status, 502);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"bad_gateway"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"bad_gateway"})
+    );
     assert_eq!(env.dialer.calls().len(), 1);
     assert_eq!(env.ingress_rows().len(), 1);
     assert_eq!(env.ingress_rows()[0]["status"], 502);
@@ -524,19 +595,26 @@ async fn tools_list_over_1024_tools_is_502_bad_gateway_with_one_row_and_no_parti
 #[tokio::test]
 async fn tools_list_target_jsonrpc_error_passes_through_200_unshaped() {
     let env = Env::new();
-    env.dialer
-        .set_reply(Ok(json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}})));
+    env.dialer.set_reply(Ok(
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}),
+    ));
     let token = armed(&env, "j1", &["files.read"]);
     let (status, body) = reply_json(
         &env,
         with_bearer(
-            request(DOOR, Some(json!({"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}))),
+            request(
+                DOOR,
+                Some(json!({"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}})),
+            ),
             &token,
         ),
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(body, json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}));
+    assert_eq!(
+        body,
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}})
+    );
     assert_eq!(env.ingress_rows().len(), 1);
     assert_eq!(env.mcp_rows().len(), 1);
 }
@@ -549,11 +627,10 @@ async fn tools_call_resolves_rewrites_the_alias_forwards_without_device_and_writ
         "result":{"content":[{"type":"text","text":"ran"}],"isError":false}
     })));
     let token = armed(&env, "k1", &["runs.exec"]);
-    env.control
-        .resolutions
-        .lock()
-        .unwrap()
-        .insert(env.target.wire_id.clone(), Resolution::Resolved(env.target.clone()));
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
     let (status, body) = reply_json(
         &env,
         with_bearer(
@@ -572,8 +649,14 @@ async fn tools_call_resolves_rewrites_the_alias_forwards_without_device_and_writ
     assert_eq!(body["result"]["content"][0]["text"], "ran");
     let calls = env.dialer.calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].mcp["params"]["name"], "runs.exec", "alias rewritten to the device tool");
-    assert!(calls[0].mcp["params"]["arguments"].get("device").is_none(), "device removed before forwarding");
+    assert_eq!(
+        calls[0].mcp["params"]["name"], "runs.exec",
+        "alias rewritten to the device tool"
+    );
+    assert!(
+        calls[0].mcp["params"]["arguments"].get("device").is_none(),
+        "device removed before forwarding"
+    );
     assert_eq!(calls[0].mcp["params"]["arguments"]["command"], "true");
 
     let ingress = env.ingress_rows();
@@ -595,12 +678,12 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
     let env = Env::new();
     let token = armed(&env, "l1", &["files.read"]);
     // One device in scope: omitted device defaults to it, forwarded without the argument.
-    env.dialer.set_reply(Ok(json!({"jsonrpc":"2.0","id":1,"result":{"content":[]}})));
-    env.control
-        .resolutions
-        .lock()
-        .unwrap()
-        .insert(env.target.wire_id.clone(), Resolution::Resolved(env.target.clone()));
+    env.dialer
+        .set_reply(Ok(json!({"jsonrpc":"2.0","id":1,"result":{"content":[]}})));
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
     let (status, _) = reply_json(
         &env,
         with_bearer(
@@ -627,7 +710,10 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
     .await;
     assert_eq!(status, 400);
     assert_eq!(body["error"]["code"], -32602);
-    assert!(body["error"]["message"].as_str().unwrap().contains("this token reaches 2 devices"));
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("this token reaches 2 devices"));
     assert_eq!(env2.denied_rows().len(), 1);
     assert_eq!(env2.denied_rows()[0]["detail"], "missing_device");
     assert_eq!(env2.denied_rows()[0]["status"], 400);
@@ -645,7 +731,10 @@ async fn tools_call_omitted_device_defaults_to_the_only_scoped_device_and_refuse
     )
     .await;
     assert_eq!(status, 400);
-    assert_eq!(body["error"]["message"], "invalid params: tools/call requires params.arguments.device");
+    assert_eq!(
+        body["error"]["message"],
+        "invalid params: tools/call requires params.arguments.device"
+    );
 }
 
 #[tokio::test]
@@ -694,7 +783,10 @@ async fn resolution_anti_oracle_unknown_out_of_scope_and_revoked_are_byte_identi
             1 => "device_not_permitted",
             _ => "revoked_peer",
         };
-        assert_eq!(denied, &vec![(Some("tok-1".to_owned()), expected.to_owned())]);
+        assert_eq!(
+            denied,
+            &vec![(Some("tok-1".to_owned()), expected.to_owned())]
+        );
     }
 }
 
@@ -706,11 +798,10 @@ async fn resolution_ambiguous_policy_and_ambiguous_service_render_403_minus_3200
     let mut ambiguous = env.target.clone();
     ambiguous.name = Some("Dup".to_owned());
     let second = device("dd", "ee", Some("Dup"));
-    env.control
-        .resolutions
-        .lock()
-        .unwrap()
-        .insert("Dup".to_owned(), Resolution::Ambiguous(vec![ambiguous, second]));
+    env.control.resolutions.lock().unwrap().insert(
+        "Dup".to_owned(),
+        Resolution::Ambiguous(vec![ambiguous, second]),
+    );
     let (status, body) = reply_json(
         &env,
         with_bearer(
@@ -722,13 +813,18 @@ async fn resolution_ambiguous_policy_and_ambiguous_service_render_403_minus_3200
     assert_eq!(status, 403);
     assert_eq!(body["error"]["code"], -32001);
     assert_eq!(body["error"]["data"]["next"]["action"], "use_machine_id");
-    assert_eq!(env.control.denied(), vec![(Some("tok-1".to_owned()), "device_not_permitted".to_owned())]);
+    assert_eq!(
+        env.control.denied(),
+        vec![(Some("tok-1".to_owned()), "device_not_permitted".to_owned())]
+    );
 
     let env = Env::new();
     let token = armed(&env, "n2", &["files.read"]);
     env.control.resolutions.lock().unwrap().insert(
         env.target.wire_id.clone(),
-        Resolution::PolicyDenied { workspace_mismatch: false },
+        Resolution::PolicyDenied {
+            workspace_mismatch: false,
+        },
     );
     let (status, body) = reply_json(
         &env,
@@ -745,7 +841,13 @@ async fn resolution_ambiguous_policy_and_ambiguous_service_render_403_minus_3200
         format!("device {} is not permitted by this workspace's policy; an admin can grant it on the workspace page", env.target.wire_id)
     );
     assert_eq!(body["error"]["data"], json!({"device": env.target.wire_id}));
-    assert_eq!(env.control.denied(), vec![(Some("tok-1".to_owned()), "workspace_policy_denied".to_owned())]);
+    assert_eq!(
+        env.control.denied(),
+        vec![(
+            Some("tok-1".to_owned()),
+            "workspace_policy_denied".to_owned()
+        )]
+    );
 
     let env = Env::new();
     let token = armed(&env, "n3", &["files.read"]);
@@ -765,10 +867,16 @@ async fn resolution_ambiguous_policy_and_ambiguous_service_render_403_minus_3200
     .await;
     assert_eq!(status, 403);
     assert_eq!(body["error"]["code"], -32001);
-    assert!(body["error"]["message"].as_str().unwrap().contains("a service offered by more than one machine"));
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("a service offered by more than one machine"));
     assert_eq!(body["error"]["data"]["service"]["name"], "runs.exec");
     assert_eq!(body["error"]["data"]["next"]["action"], "use_machine_id");
-    assert_eq!(env.control.denied(), vec![(Some("tok-1".to_owned()), "device_not_permitted".to_owned())]);
+    assert_eq!(
+        env.control.denied(),
+        vec![(Some("tok-1".to_owned()), "device_not_permitted".to_owned())]
+    );
     assert!(env.dialer.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
 }
@@ -787,13 +895,20 @@ async fn wrong_door_and_malformed_uri_are_400_minus_32602_denied_pre_control() {
     .await;
     assert_eq!(status, 400);
     assert_eq!(body["error"]["code"], -32602);
-    assert_eq!(body["error"]["message"], "panel:// addresses the device panel; pass mcp:// or a device id/name");
+    assert_eq!(
+        body["error"]["message"],
+        "panel:// addresses the device panel; pass mcp:// or a device id/name"
+    );
     assert_eq!(body["error"]["data"]["service"]["scheme"], "panel");
     assert_eq!(env.denied_rows().len(), 1);
     assert_eq!(env.denied_rows()[0]["detail"], "wrong_door");
     assert_eq!(env.denied_rows()[0]["status"], 400);
     assert_eq!(env.denied_rows()[0]["device_id"], "panel://dev");
-    assert!(env.control.calls().iter().all(|call| !call.starts_with("resolve")));
+    assert!(env
+        .control
+        .calls()
+        .iter()
+        .all(|call| !call.starts_with("resolve")));
 
     let env = Env::new();
     let token = armed(&env, "o2", &["files.read"]);
@@ -807,7 +922,10 @@ async fn wrong_door_and_malformed_uri_are_400_minus_32602_denied_pre_control() {
     .await;
     assert_eq!(status, 400);
     assert_eq!(body["error"]["code"], -32602);
-    assert!(body["error"]["message"].as_str().unwrap().starts_with("invalid service URI mcp://:"));
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("invalid service URI mcp://:"));
     assert_eq!(env.denied_rows()[0]["detail"], "service_uri");
     assert!(env.ingress_rows().is_empty());
 }
@@ -821,11 +939,10 @@ async fn tools_call_to_the_hub_itself_uses_self_execution_with_one_row_and_no_di
         peer_id: env.own_peer.clone(),
     };
     env.control.scoped.lock().unwrap().push(hub_device.clone());
-    env.control
-        .resolutions
-        .lock()
-        .unwrap()
-        .insert(hub_device.wire_id.clone(), Resolution::Resolved(hub_device.clone()));
+    env.control.resolutions.lock().unwrap().insert(
+        hub_device.wire_id.clone(),
+        Resolution::Resolved(hub_device.clone()),
+    );
     let token = armed(&env, "p1", &["files.read"]);
     let (status, body) = reply_json(
         &env,
@@ -844,7 +961,10 @@ async fn tools_call_to_the_hub_itself_uses_self_execution_with_one_row_and_no_di
     let ingress = env.ingress_rows();
     assert_eq!(ingress.len(), 1);
     assert_eq!(ingress[0]["route"], "mcp.aggregate");
-    assert_eq!(ingress[0]["target"], env.own_peer, "self ingress target is own peer");
+    assert_eq!(
+        ingress[0]["target"], env.own_peer,
+        "self ingress target is own peer"
+    );
     assert_eq!(ingress[0]["trace"], self_calls[0].trace);
     let rows = env.mcp_rows();
     assert_eq!(rows.len(), 1);
@@ -856,11 +976,10 @@ async fn tools_call_to_the_hub_itself_uses_self_execution_with_one_row_and_no_di
 async fn overdial_frame_budget_is_413_with_no_row_and_no_dial() {
     let env = Env::new();
     let token = armed(&env, "q1", &["files.read"]);
-    env.control
-        .resolutions
-        .lock()
-        .unwrap()
-        .insert(env.target.wire_id.clone(), Resolution::Resolved(env.target.clone()));
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
     let huge = "x".repeat(1024 * 1024 + 1024);
     let (status, _, bytes) = reply(
         &env,
@@ -877,22 +996,36 @@ async fn overdial_frame_budget_is_413_with_no_row_and_no_dial() {
     )
     .await;
     assert_eq!(status, 413);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"payload_too_large"}));
-    assert!(env.dialer.calls().is_empty(), "budget failure dials nothing");
-    assert!(env.ingress_rows().is_empty(), "budget failure writes no ingress row");
-    assert!(env.mcp_rows().is_empty(), "budget failure writes no mcp row");
-    assert!(env.control.calls().iter().any(|call| call == "prepare"), "the child grant was prepared before measuring");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"payload_too_large"})
+    );
+    assert!(
+        env.dialer.calls().is_empty(),
+        "budget failure dials nothing"
+    );
+    assert!(
+        env.ingress_rows().is_empty(),
+        "budget failure writes no ingress row"
+    );
+    assert!(
+        env.mcp_rows().is_empty(),
+        "budget failure writes no mcp row"
+    );
+    assert!(
+        env.control.calls().iter().any(|call| call == "prepare"),
+        "the child grant was prepared before measuring"
+    );
 }
 
 #[tokio::test]
 async fn dial_failure_is_502_unreachable_with_one_ingress_row_and_no_target_pair() {
     let env = Env::new();
     let token = armed(&env, "r1", &["files.read"]);
-    env.control
-        .resolutions
-        .lock()
-        .unwrap()
-        .insert(env.target.wire_id.clone(), Resolution::Resolved(env.target.clone()));
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
     env.dialer.set_reply(Err(()));
     let (status, _, bytes) = reply(
         &env,
@@ -903,7 +1036,10 @@ async fn dial_failure_is_502_unreachable_with_one_ingress_row_and_no_target_pair
     )
     .await;
     assert_eq!(status, 502);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"unreachable"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"unreachable"})
+    );
     let ingress = env.ingress_rows();
     assert_eq!(ingress.len(), 1);
     assert_eq!(ingress[0]["status"], 502);
@@ -919,11 +1055,10 @@ async fn dial_failure_is_502_unreachable_with_one_ingress_row_and_no_target_pair
 async fn a_broken_peer_answer_is_502_bad_gateway_with_one_row() {
     let env = Env::new();
     let token = armed(&env, "s1", &["files.read"]);
-    env.control
-        .resolutions
-        .lock()
-        .unwrap()
-        .insert(env.target.wire_id.clone(), Resolution::Resolved(env.target.clone()));
+    env.control.resolutions.lock().unwrap().insert(
+        env.target.wire_id.clone(),
+        Resolution::Resolved(env.target.clone()),
+    );
     env.dialer.set_raw_payload(json!({"id": 1}));
     let (status, _, bytes) = reply(
         &env,
@@ -934,7 +1069,10 @@ async fn a_broken_peer_answer_is_502_bad_gateway_with_one_row() {
     )
     .await;
     assert_eq!(status, 502);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"bad_gateway"}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"bad_gateway"})
+    );
     assert_eq!(env.ingress_rows().len(), 1);
     assert_eq!(env.ingress_rows()[0]["status"], 502);
     assert_eq!(env.mcp_rows().len(), 1);
@@ -955,8 +1093,15 @@ async fn inbound_body_over_8_mib_is_413_after_auth_with_no_row() {
         .unwrap();
     let (status, _, bytes) = reply(&env, raw).await;
     assert_eq!(status, 413);
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":"payload_too_large"}));
-    assert_eq!(env.control.used(), vec!["tok-1".to_owned()], "auth ran before the body bound");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"error":"payload_too_large"})
+    );
+    assert_eq!(
+        env.control.used(),
+        vec!["tok-1".to_owned()],
+        "auth ran before the body bound"
+    );
     assert!(env.dialer.calls().is_empty());
     assert!(env.ingress_rows().is_empty());
 }

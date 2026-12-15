@@ -936,15 +936,9 @@ async fn the_hub_entry_control_rows_are_closed_until_mounted() {
     assert_eq!(status_code(&answer), 404, "{answer}");
 }
 
-
 /// One direct dispatch through the door's own demultiplexer (no listener), for the MCP-row
 /// dispatch tests: the row class must never decide who serves an MCP id.
-async fn dispatch_answer(
-    state: DoorState,
-    method: &str,
-    path: &str,
-    body: &str,
-) -> (u16, Value) {
+async fn dispatch_answer(state: DoorState, method: &str, path: &str, body: &str) -> (u16, Value) {
     let request = Request::builder()
         .method(method)
         .uri(path)
@@ -957,7 +951,10 @@ async fn dispatch_answer(
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("a response body");
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 /// A state-less MCP gate state: role and control only, with the ingress audit in a temp dir.
@@ -986,7 +983,11 @@ fn gate_mcp_state(role: crate::config::Role) -> Arc<crate::entry::mcp::McpState>
 /// `503 unavailable`, and none of the three is the old Control/Target relay 501.
 #[tokio::test]
 async fn every_mcp_row_answers_the_hub_without_control_gate_and_never_relays() {
-    for path in ["/mcp", "/mcp/all", "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] {
+    for path in [
+        "/mcp",
+        "/mcp/all",
+        "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ] {
         let mut state = test_support::state();
         state.mcp = Some(gate_mcp_state(crate::config::Role::Hub));
         let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
@@ -996,7 +997,10 @@ async fn every_mcp_row_answers_the_hub_without_control_gate_and_never_relays() {
     for path in ["/mcp", "/mcp/all", "/mcp/x"] {
         let state = test_support::state();
         let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
-        assert_eq!(status, 503, "{path}: state-less fixture is still the hub-without-control gate");
+        assert_eq!(
+            status, 503,
+            "{path}: state-less fixture is still the hub-without-control gate"
+        );
         assert_eq!(body, json!({"error":"unavailable"}), "{path}");
     }
 }
@@ -1026,12 +1030,18 @@ async fn every_mcp_row_is_hub_only_on_a_node_door() {
 /// aggregate row, not `/mcp/:id`, and `/mcp/:id` extracts its path wire id.
 #[tokio::test]
 async fn mcp_rows_dispatch_by_id_before_matrix_class() {
-    for path in ["/mcp/all", "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] {
+    for path in [
+        "/mcp/all",
+        "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ] {
         let mut state = test_support::state();
         state.mcp = Some(gate_mcp_state(crate::config::Role::Hub));
         let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
         assert_eq!(status, 503, "{path}");
         assert_eq!(body["error"], "unavailable", "{path}");
-        assert!(body.get("route").is_none(), "{path} reached the MCP door, not the class fallback");
+        assert!(
+            body.get("route").is_none(),
+            "{path} reached the MCP door, not the class fallback"
+        );
     }
 }

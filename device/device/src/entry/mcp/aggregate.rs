@@ -82,7 +82,9 @@ pub(crate) async fn handle(state: &McpState, request: Request<Body>) -> Response
     };
     if !control.opens_aggregate(&facts) {
         let trace = mint_trace();
-        control.record_denied(&trace, Some(&facts.id), "not_an_aggregate_token").await;
+        control
+            .record_denied(&trace, Some(&facts.id), "not_an_aggregate_token")
+            .await;
         return aggregate_wrong_door(DOOR, &token_door(&facts)).into_response();
     }
     control.record_used(&facts.id, now);

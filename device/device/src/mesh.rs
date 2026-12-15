@@ -550,7 +550,12 @@ impl Dialer {
             subkey: route_subkey.cloned(),
         };
         let payload = crate::entry::mcp::forward::grant_frame_payload(
-            &mcp, grant, grant_subkey, &issued, trace, frame_id,
+            &mcp,
+            grant,
+            grant_subkey,
+            &issued,
+            trace,
+            frame_id,
         )
         .map_err(|_| DialError::UnexpectedAnswer)?;
         self.dial_entry_payload(route, key, frame_id, payload).await

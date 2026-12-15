@@ -90,7 +90,7 @@ pub async fn serve(
                 },
             )
             .await
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
         }
         None => None,
     };

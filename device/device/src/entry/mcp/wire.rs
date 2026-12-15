@@ -378,7 +378,8 @@ mod tests {
         let absent = validate_request(br#"{"jsonrpc":"2.0","method":"ping"}"#).unwrap();
         assert_eq!(absent.id, None);
         assert_eq!(absent.reply_id(), Value::Null);
-        let present_null = validate_request(br#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#).unwrap();
+        let present_null =
+            validate_request(br#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#).unwrap();
         assert_eq!(present_null.id, Some(Value::Null));
         assert_eq!(present_null.reply_id(), Value::Null);
     }
@@ -429,7 +430,10 @@ mod tests {
         let response = WireError::forbidden("workspace_mcp_denied").into_response();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
-        assert_eq!(body_json(response).await, json!({"error":"workspace_mcp_denied"}));
+        assert_eq!(
+            body_json(response).await,
+            json!({"error":"workspace_mcp_denied"})
+        );
     }
 
     #[tokio::test]
@@ -453,7 +457,10 @@ mod tests {
     #[tokio::test]
     async fn bare_challenge_and_invalid_token_challenge_are_distinct() {
         let bare = WireError::unauthorized().challenging().into_response();
-        assert_eq!(bare.headers().get(header::WWW_AUTHENTICATE).unwrap(), BEARER_CHALLENGE);
+        assert_eq!(
+            bare.headers().get(header::WWW_AUTHENTICATE).unwrap(),
+            BEARER_CHALLENGE
+        );
         let invalid = WireError::unauthorized()
             .with_invalid_bearer()
             .into_response();
@@ -471,7 +478,9 @@ mod tests {
             map
         };
         assert!(content_type_is_json(&headers("application/json")));
-        assert!(content_type_is_json(&headers("Application/JSON; charset=utf-8")));
+        assert!(content_type_is_json(&headers(
+            "Application/JSON; charset=utf-8"
+        )));
         assert!(!content_type_is_json(&headers("text/plain")));
         assert!(!content_type_is_json(&HeaderMap::new()));
     }
