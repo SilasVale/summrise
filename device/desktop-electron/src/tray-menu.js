@@ -6,14 +6,15 @@
 // THE FOUR SESSION ROWS ARE THE RUST SHELL'S (G8-A/G8-B): the top of the tray is a copy of the
 // desktop chrome's Session section (`src/app-menu.ts` is the shortcut table; the menu.rs row order is
 // new-pty/new-ssh/new-serial/new-browser), and each row delivers the session deep link to the main
-// window. The `console` row STAYS: it is the degraded remote-console probe (system browser, local
-// fallback) until P1/G7 decides the console's home; no console window exists in this shell.
+// window.
 //
-// TWO SURFACES, TWO WINDOWS: the device's local page at `/` (plus the probed remote console row,
-// degraded: system browser, never the main window — see `shell-diagnostics.js`) and the two panes
-// of the thin host window (Browser, Harness). There is no "Open" row: a row that means "focus
-// whatever is already there" is the tray icon's own click. The retired `/activity` (transcript)
-// and `/panel` documents are gone from the menu with the routes that served them.
+// G7 REPLACED THE REMOTE-CONSOLE ROW WITH `hub`: "Open hub" ensures the main window targets the
+// configured hub if it answers, else the local entry (it never opens the system browser); "Open
+// local page (this machine)" forces the local loopback entry. There is no console window and no
+// remote-console probe. The two panes of the thin host window (Browser, Harness) stay. There is no
+// generic "Open" row: a row that means "focus whatever is already there" is the tray icon's own
+// click. The retired `/activity` (transcript) and `/panel` documents are gone from the menu with
+// the routes that served them.
 //
 // DIAGNOSTICS ROWS (Copy shell diagnostics / About / log folder) are the Rust shell tray's trio
 // in degraded form: the text is composed in `shell-diagnostics.js`, the copy is one clipboard
@@ -31,8 +32,8 @@ function trayMenuRows(facts) {
     { label: "New Serial Connection\u2026", action: "new-serial" },
     { label: "New Browser Session\u2026", action: "new-browser" },
     { type: "separator" },
-    { label: "Open local page", action: "local" },
-    { label: "Open console", action: "console" },
+    { label: "Open local page (this machine)", action: "local" },
+    { label: "Open hub", action: "hub" },
     { label: "Browser", action: "browser" },
     { label: "Harness", action: "harness" },
     // The installed Rust shell, window only: one explicit click, never a boot path. It is a FALLBACK

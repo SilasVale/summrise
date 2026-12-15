@@ -1,32 +1,63 @@
 # summrise-desktop
 
-The legacy Electron local surface, vendored into the product: tray, window, native menu, single
-instance, CDP/browser-session host — the app the operator asked for instead of the Rust/WebView2
-`summrise-shell`.
+The Electron desktop host: tray, main window, native menu, single instance, helper ownership and
+CDP/browser-session host — the P1 surface that replaces the Rust/WebView2 `summrise-shell` as the
+installed app's Run/shortcut target. `summrise-shell.exe --panel` still ships in P1 as the
+window-only fallback and is removed in P2.
 
 ## What is different from the legacy copy
 
-- **It finds the 2.0.0 device, not the legacy agent.** `src/device-port.js` reads
-  `%ProgramData%\SummriseHelper\device.port` (the user-readable copy the device writes), then
-  `<data>\device.port`, then falls back to the legacy `SUMMRISE_AGENT_PORT` / `config.yaml` /
-  18080 path. The app's liveness probe asks the device's `/api/health`.
-- **It loads the device-local page at `/`.** The legacy agent served the panel at `/desktop/`; the
-  device served its own documents at `/activity` and `/panel` until 2026-12-14, when the local
-  React page root-flipped to `/` (with `/app` and the `/console-app` alias). The window opens `/`
-  today and shows at launch (`SUMMRISE_START_VISIBLE=0` restores tray-first start).
-- **The tray carries the Rust shell's diagnostics trio, degraded.** "Open console" resolves the
-  configured console (`SUMMRISE_CONSOLE_URL` / `<data>/console.json` / product default), probes it,
-  and opens it in the system browser — or focuses the local page when nothing answers. "Copy shell
-  diagnostics", "About Summrise" and "Open shell log folder" mirror the Rust tray's rows; this host
-  writes no `shell.log` (the folder is where the fallback Rust shell's log lives).
+- **It finds the device's local entry on the device's own port.** `SUMMRISE_PORT` (7737 by default;
+  18090 on the published canary) > the written `device.port` (`%ProgramData%\SummriseHelper\device.port`
+  then `<data>\device.port`) > the pre-first-run `config.yaml` `server.port` > 7737. The retired
+  18080 default and the hub-entry listener 7736 are never the fallback. The liveness probe asks the
+  device's `/api/health`; the hub probe asks the hub origin's `/health`.
+- **It loads the HUB first and falls back to the LOCAL entry.** By deployment record the hub is
+  `https://console.saisi.online/`; `--hub-origin`, `SUMMRISE_HUB_ORIGIN`, the local entry's
+  `GET /session` `hub_origin` and `<install>\etc\hub-origin.txt` can name another (precedence
+  below). The local entry is `http://127.0.0.1:<device port>/`, local scope on every machine
+  (including the hub host). The window shows at launch (`SUMMRISE_START_VISIBLE=0` restores
+  tray-first start) and falls back to the static offline page when neither answers.
+- **The tray carries the Rust shell's diagnostics trio, degraded.** `Open hub` targets the
+  configured hub when it answers, else the local entry; `Open local page (this machine)` forces the
+  local entry; neither opens the system browser. `Copy shell diagnostics`, `About Summrise` and
+  `Open shell log folder` mirror the Rust tray's rows and name the hub origin and local entry; this
+  host writes no `shell.log` (the folder is where the fallback Rust shell's log lives).
 
 ## What is not done yet
 
-The **legacy panel UI** (`panel-react`) is not wired up. Its pages call the legacy agent's
-`/api/sessions`, `/api/settings`, `/api/workspace/*`, `/api/tools/*` and so on, which the 2.0.0
-device does not serve; shipping it means building the SPA and adding a compatibility layer (or
-mapping each page onto the device's capabilities). Until then the window shows the device's own
-local page at `/`, and the tray/health facts come from the device.
+The **local-scope page behaviour** is the hub-role/C5c lane's, not this host's: the page reads
+`/session.scope` and renders local scope when it is served by the local entry. P1 canary points the
+window at a staging hub entry that answers `/session` (`hub_origin`) and `/health` (2xx JSON); the
+deployment writes the recorded origin before the local entry answers. P2 removes the Rust shell and
+the `--panel` fallback; P1 keeps both fallback and the shell payload shipping.
+
+## Hub entry and local fallback (G7)
+
+`src/hub-entry.js` (hand-written CJS + `.d.ts` twin, no Electron import) owns the decisions and
+`src/main.ts` only runs them:
+
+- **Origin precedence:** `--hub-origin` argv (acceptance/debug only; Run/shortcut pass none) >
+  `SUMMRISE_HUB_ORIGIN` env (present-but-empty = explicitly none) > local `GET /session`
+  `hub_origin` (authoritative once the local entry answers) > `<install>\etc\hub-origin.txt` (one
+  trimmed line) > `https://console.saisi.online/`. A present-but-invalid explicit value, or a
+  broken recorded value, is "not configured" with a named log — it never silently falls through to
+  production. No hub fetch is used to resolve the origin.
+- **Probe:** `GET <hub-origin>/health`, 2.5 s bound, no credentials, only HTTP 2xx with a JSON
+  object body; TLS/DNS/timeout/5xx/non-JSON/redirect all mean unreachable. The local probe is the
+  device's `/api/health` (any HTTP answer = alive).
+- **Target:** hub when configured and reachable; else local when the device answers; else the
+  static offline page. On the local/offline fallback the policy backoff re-evaluates the hub first
+  and returns to it when it answers; the explicit tray "local" choice is not overridden by that
+  retry. A hub load that fails mid-load falls back once to the local entry; the next backoff tick
+  probes the hub again. There is no periodic navigation watchdog while on the hub.
+- **Document allowlist:** hub `/`, `/app` and (while the entry keeps the login-code redirect)
+  `/next`; local `/` and `/app` only. `/console-app*` is retired and refused; `/session`, `/health`,
+  `POST /auth`, `POST /logout` and `/entry/identity` are XHR/subresource routes, never documents.
+  Origin equality is parsed, userinfo is refused, and foreign/lookalike/other-port navigations snap
+  back to the selected entry with the policy tripwire log.
+- **Offline page:** names the hub origin when configured, the local entry, the requested address
+  and the retry behaviour; the Retry button reloads the page.
 
 ## Shortcut menu and tray (G8)
 
@@ -43,17 +74,17 @@ deliberately separate from the embedded views' policy-wasm range.
 
 The tray carries the four Session rows first (same order as the menu: New Terminal, New SSH
 Connection…, New Serial Connection…, New Browser Session…), then a separator and the existing rows:
-`Open local page`, `Open console`, `Browser`, `Harness`, `Open fallback shell (window only)`,
-version/update, health, diagnostics/About/log folder and `Quit Summrise`. `Open console` stays the
-degraded remote-console probe (system browser, local fallback): **there is no console window and no
-console-window code path** — the console's home is P1/G7.
+`Open local page (this machine)`, `Open hub`, `Browser`, `Harness`, `Open fallback shell (window
+only)`, version/update, health, diagnostics/About/log folder and `Quit Summrise`. Both entry rows
+target the main window; there is no remote-console row, no console window and no system-browser
+door for the hub/local entries.
 
 The four Session rows deliver the Rust shell's deep-link fragments (`#device/terminal/new=local`,
 `#device/terminal/new=ssh`, `#device/terminal/new=serial`, `#device/browser/open=about%3Ablank`) to
 the main window. `src/console-links.ts` holds the fragments, the JSON-escaped
-`window.location.hash = <JSON string>` script and the hash-vs-load decision: an admitted device page
-gets the hash through `executeJavaScript`; an offline, foreign or not-yet-loaded main window is first
-loaded at the device page URL plus the fragment, then focused. Delivery never rewrites the hash
+`window.location.hash = <JSON string>` script and the hash-vs-load decision: an admitted hub or
+local entry page gets the hash through `executeJavaScript`; an offline, foreign or not-yet-loaded
+main window is first loaded at the selected entry URL plus the fragment, then focused. Delivery never rewrites the hash
 itself — consuming it is the page's job — so a repeat click triggers the form again.
 `New Browser Session…` first opens a controlled browser-session window through the 9444
 `browserOpen` door and only falls back to the main-window fragment when that door fails or is
@@ -61,7 +92,7 @@ refused.
 
 ## Window state (G9)
 
-The main (device page) window and the host (Browser/Harness) window each remember their own place,
+The main (hub/local entry) window and the host (Browser/Harness) window each remember their own place,
 size, maximized/fullscreen state and page zoom in `%LOCALAPPDATA%\Summrise\desktop-window.json`
 (falling back to `<userData>\desktop-window.json` when `LOCALAPPDATA` is unset or empty). The file
 sits beside the Rust shell's `%LOCALAPPDATA%\Summrise\window.json` but is a different file: the two
@@ -109,8 +140,12 @@ before; `window-state.d.ts` is its typed twin for `main.ts`, the same pattern as
 ## CLI checks (`--self-check`, `--check-window`)
 
 `--self-check` prints one JSON document and exits with its verdict; `--check-window` is the
-installer's window smoke (session refusal by name, the default page, named failures). Neither owns a
-tray, helper, browser slot or 9444 listener, and neither reads or writes `desktop-window.json`. Both
+installer's window smoke (session refusal by name, the LOCAL entry page, named failures). Neither
+owns a tray, helper, browser slot or 9444 listener, and neither reads or writes
+`desktop-window.json`; `--check-window` never probes the hub, and `--self-check` never fetches the
+hub (it reads the local `/session` for the recorded origin, or argv/env/file decide). `--self-check`
+adds `hub-origin` (valid shape or unset, with its source), `local-entry`, `entry-target`, and the
+`hub-tripwire-*` items (required only when a hub origin is configured). Both
 end through `src/cli-exit.js`: stdout's flush barrier is awaited (empty write), with a 1.5 s unref'd
 timeout fallback, and the process exits once with the unchanged code — because on Windows a piped
 stdout write is asynchronous and an immediate exit can truncate the document/lines the installer CI

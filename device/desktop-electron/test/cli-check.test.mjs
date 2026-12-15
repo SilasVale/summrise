@@ -24,11 +24,15 @@ const goodFacts = () => ({
   configPath: "C:\\ProgramData\\Summrise\\etc\\config.yaml",
   configExists: true,
   configReadable: true,
-  agentBase: "http://127.0.0.1:18080",
-  devicePage: "http://127.0.0.1:18080/",
+  agentBase: "http://127.0.0.1:7737",
+  devicePage: "http://127.0.0.1:7737/",
   devicePageIsBaseOrigin: true,
+  hubOrigin: "https://console.saisi.online/",
+  hubOriginSource: "default",
+  hubOriginError: "",
+  localEntry: "http://127.0.0.1:7737/",
   policyConstantsOk: true,
-  agentPort: 18080,
+  agentPort: 7737,
   dshPort: 18081,
   helperPath: "C:\\Program Files\\Summrise\\summrise-helper.exe",
   helperExists: true,
@@ -71,13 +75,55 @@ test("self_check_passes_a_healthy_install_and_reports_every_decision", () => {
     "install-root", "app-payload", "executable", "config", "shell-policy", "url-policy",
     "agent-port", "dsh-port", "default-page", "tripwire-admits-default-page",
     "tripwire-rejects-foreign-page", "tripwire-rejects-lookalike-host",
-    "tripwire-rejects-userinfo", "helper-payload", "shell-payload", "session",
+    "tripwire-rejects-userinfo", "hub-origin", "local-entry", "entry-target",
+    "hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike",
+    "hub-tripwire-rejects-foreign", "helper-payload", "shell-payload", "session",
   ]) {
     assert.ok(byName(items, name), `missing item ${name}`);
   }
   // The lookalike really is a different origin: a prefix match would have admitted it.
   assert.match(byName(items, "tripwire-rejects-lookalike-host").detail, /evil\.example/);
   assert.match(byName(items, "tripwire-rejects-userinfo").detail, /evil/);
+  assert.equal(byName(items, "hub-origin").ok, true);
+  assert.match(byName(items, "hub-origin").detail, /source: default/);
+  assert.equal(byName(items, "local-entry").ok, true);
+  assert.equal(byName(items, "local-entry").required, true);
+  assert.equal(byName(items, "hub-tripwire-admits-hub-origin").required, true);
+  assert.equal(byName(items, "hub-tripwire-rejects-lookalike").required, true);
+  assert.equal(byName(items, "hub-tripwire-rejects-foreign").required, true);
+  assert.match(byName(items, "entry-target").detail, /hub https:\/\/console\.saisi\.online\/ preferred; local http:\/\/127\.0\.0\.1:7737\/ fallback/);
+});
+
+test("self_check reports an unconfigured hub without requiring the hub tripwire items", () => {
+  const items = selfCheckItems({
+    ...goodFacts(),
+    hubOrigin: null,
+    hubOriginSource: "env",
+    hubOriginError: "SUMMRISE_HUB_ORIGIN is present but empty: hub entry disabled",
+  });
+  assert.equal(exitCodeFor(items), 0);
+  assert.equal(byName(items, "hub-origin").ok, true);
+  assert.equal(byName(items, "hub-origin").required, false);
+  assert.match(byName(items, "hub-origin").detail, /not configured \(source: env: SUMMRISE_HUB_ORIGIN is present but empty/);
+  for (const name of ["hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike", "hub-tripwire-rejects-foreign"]) {
+    assert.equal(byName(items, name).required, false, name);
+    assert.equal(byName(items, name).ok, true, name);
+  }
+  assert.match(byName(items, "entry-target").detail, /local http:\/\/127\.0\.0\.1:7737\/ \(no hub configured\)/);
+});
+
+test("a configured hub's broken tripwire is a required self-check failure", () => {
+  // The hub-origin item itself is informational, but a configured hub's allowlist predicates are
+  // required: a bad allowlist cannot pass the self-check silently.
+  const items = selfCheckItems({ ...goodFacts(), hubOrigin: "https://console.saisi.online/" });
+  for (const name of ["hub-tripwire-admits-hub-origin", "hub-tripwire-rejects-lookalike", "hub-tripwire-rejects-foreign"]) {
+    assert.equal(byName(items, name).required, true, name);
+  }
+  // An invalid non-canonical hub string is reported (and not admitted): hub-origin ok=false is
+  // information only, so the exit code still comes from required items.
+  const invalid = selfCheckItems({ ...goodFacts(), hubOrigin: "https://console.saisi.online/app" });
+  assert.equal(byName(invalid, "hub-origin").ok, false);
+  assert.equal(byName(invalid, "hub-origin").required, false);
 });
 
 test("self_check_fails_only_required_items", () => {
@@ -95,7 +141,8 @@ test("self_check_fails_only_required_items", () => {
     { policyConstantsOk: false },
     { devicePageIsBaseOrigin: false },
     { devicePage: "https://example.com/" },
-    { devicePage: "http://127.0.0.1:18080/panel" },
+    { devicePage: "http://127.0.0.1:7737/panel" },
+    { localEntry: "https://example.com/" },
   ]) {
     assert.equal(exitCodeFor(selfCheckItems({ ...goodFacts(), ...broken })), 1, JSON.stringify(broken));
   }
@@ -103,16 +150,16 @@ test("self_check_fails_only_required_items", () => {
 
 test("window_check_items_are_the_page_the_tripwire_and_the_loaded_document", () => {
   const good = windowCheckItems({
-    devicePage: "http://127.0.0.1:18080/",
-    agentBase: "http://127.0.0.1:18080",
-    loadedUrl: "http://127.0.0.1:18080/",
+    devicePage: "http://127.0.0.1:7737/",
+    agentBase: "http://127.0.0.1:7737",
+    loadedUrl: "http://127.0.0.1:7737/",
     loadOk: true,
   });
   assert.equal(exitCodeFor(good), 0);
 
   const notLoaded = windowCheckItems({
-    devicePage: "http://127.0.0.1:18080/",
-    agentBase: "http://127.0.0.1:18080",
+    devicePage: "http://127.0.0.1:7737/",
+    agentBase: "http://127.0.0.1:7737",
     loadedUrl: null,
     loadOk: false,
   });
@@ -120,8 +167,8 @@ test("window_check_items_are_the_page_the_tripwire_and_the_loaded_document", () 
   assert.equal(byName(notLoaded, "page-loaded").ok, false);
 
   const hijacked = windowCheckItems({
-    devicePage: "http://127.0.0.1:18080/",
-    agentBase: "http://127.0.0.1:18080",
+    devicePage: "http://127.0.0.1:7737/",
+    agentBase: "http://127.0.0.1:7737",
     loadedUrl: "https://example.com/",
     loadOk: true,
   });
@@ -146,9 +193,9 @@ test("the_report_is_one_document_whose_verdict_matches_the_exit_code", () => {
   assert.equal(exitCodeFor(selfCheckItems({ ...goodFacts(), execPathExists: false })), fail.exit_code);
 
   const window = JSON.parse(checkReport("check-window", windowCheckItems({
-    devicePage: "http://127.0.0.1:18080/",
-    agentBase: "http://127.0.0.1:18080",
-    loadedUrl: "http://127.0.0.1:18080/",
+    devicePage: "http://127.0.0.1:7737/",
+    agentBase: "http://127.0.0.1:7737",
+    loadedUrl: "http://127.0.0.1:7737/",
     loadOk: true,
   }), { extra: "carried" }));
   assert.equal(window.check, "check-window");
@@ -157,10 +204,10 @@ test("the_report_is_one_document_whose_verdict_matches_the_exit_code", () => {
 
 test("the_window_lines_keep_the_rust_shell_wording", () => {
   // The installer's matcher reads these exact strings; changing one is a contract change.
-  assert.equal(CHECK_WINDOW_LINES.opening("http://127.0.0.1:18080/"),
-    "check-window: opening http://127.0.0.1:18080/");
-  assert.equal(CHECK_WINDOW_LINES.built("http://127.0.0.1:18080/"),
-    "check-window: window and view built for http://127.0.0.1:18080/");
+  assert.equal(CHECK_WINDOW_LINES.opening("http://127.0.0.1:7737/"),
+    "check-window: opening http://127.0.0.1:7737/");
+  assert.equal(CHECK_WINDOW_LINES.built("http://127.0.0.1:7737/"),
+    "check-window: window and view built for http://127.0.0.1:7737/");
   assert.match(CHECK_WINDOW_LINES.failed("page-loaded", "no document loaded"),
     /^check-window: page-loaded: /);
   assert.match(CHECK_WINDOW_LINES.timeout(15000), /within 15000 ms/);

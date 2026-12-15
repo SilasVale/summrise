@@ -11,7 +11,7 @@
 // code they imply. WHAT IT DOES NOT: Electron. `main.ts` supplies the facts and creates the
 // window; every decision here is a pure function so `node --test` can pin it without a display.
 import * as path from "path";
-import { isDevicePage } from "./device-page";
+import { isHubEntryPage, isLocalEntryPage, validateOrigin } from "./hub-entry";
 
 /** The two one-shot checks this host answers. */
 export type CheckMode = "self-check" | "check-window";
@@ -108,6 +108,14 @@ export interface SelfCheckFacts {
   agentBase: string;
   devicePage: string;
   devicePageIsBaseOrigin: boolean;
+  /** The resolved hub origin (canonical, trailing slash) or null when none is configured. */
+  hubOrigin: string | null;
+  /** Which source decided the hub origin (`argv`/`env`/`session`/`file`/`default`). */
+  hubOriginSource: string;
+  /** A named reason when an explicit/recorded value was invalid or explicitly empty. */
+  hubOriginError?: string;
+  /** The local entry base (`http://127.0.0.1:<device port>/`); `devicePage` is `<localEntry>`. */
+  localEntry: string;
   policyConstantsOk: boolean;
   agentPort: number;
   dshPort: number;
@@ -153,6 +161,26 @@ function withUserinfo(url: string): string {
   }
 }
 
+/** A lookalike of the configured hub host: a prefix match would admit it, the parsed-origin
+ *  tripwire must not. */
+function lookalikeHubOrigin(hubOrigin: string): string {
+  try {
+    const u = new URL(hubOrigin);
+    return `${u.protocol}//${u.hostname}.evil.example${u.port ? `:${u.port}` : ""}/`;
+  } catch {
+    return "https://console.saisi.online.evil.example/";
+  }
+}
+
+/** The local entry is the loopback device entry: bare `http://127.0.0.1:<port>/`, never the
+ *  hub-entry listener (7736) and never a remote origin. */
+function localEntryShapeOk(url: string): boolean {
+  const origin = validateOrigin(url);
+  if (!origin) return false;
+  const parsed = new URL(origin);
+  return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && parsed.port !== "7736";
+}
+
 /**
  * The self-check's items, each a decision this host makes at boot. `required` is what the exit
  * code counts: a missing device config or a transition payload is reported, not failed.
@@ -191,12 +219,50 @@ export function selfCheckItems(f: SelfCheckFacts): CheckItem[] {
   // foreign/lookalike/userinfo forms are refused. These are the predicates the window's
   // will-navigate and did-navigate handlers use, checked without a window.
   add("default-page", pathnameOf(f.devicePage) === "/", true, f.devicePage);
-  add("tripwire-admits-default-page", isDevicePage(f.devicePage, f.agentBase), true, f.devicePage);
-  add("tripwire-rejects-foreign-page", !isDevicePage("https://example.com/", f.agentBase), true, "https://example.com/");
+  add("tripwire-admits-default-page", isLocalEntryPage(f.devicePage, f.agentBase), true, f.devicePage);
+  add("tripwire-rejects-foreign-page", !isLocalEntryPage("https://example.com/", f.agentBase), true, "https://example.com/");
   const lookalike = lookalikeHost(f.agentBase);
-  add("tripwire-rejects-lookalike-host", !isDevicePage(lookalike, f.agentBase), true, lookalike);
+  add("tripwire-rejects-lookalike-host", !isLocalEntryPage(lookalike, f.agentBase), true, lookalike);
   const userinfo = withUserinfo(f.devicePage);
-  add("tripwire-rejects-userinfo", !isDevicePage(userinfo, f.agentBase), true, userinfo);
+  add("tripwire-rejects-userinfo", !isLocalEntryPage(userinfo, f.agentBase), true, userinfo);
+
+  // G7: THE HUB ORIGIN, THE LOCAL ENTRY AND THE HUB-SIDE TRIPWIRE. `hub-origin` and `entry-target`
+  // are reported, not failed; a configured hub whose tripwire predicate is broken IS required, so
+  // a bad allowlist cannot pass self-check silently. No hub fetch happens here.
+  const hub = typeof f.hubOrigin === "string" ? validateOrigin(f.hubOrigin) : null;
+  const hubConfigured = hub !== null;
+  const hubDetail = hubConfigured
+    ? `${hub} (source: ${f.hubOriginSource})`
+    : `not configured (source: ${f.hubOriginSource}${f.hubOriginError ? `: ${f.hubOriginError}` : ""})`;
+  add("hub-origin", !f.hubOrigin || hubConfigured, false, hubDetail);
+  add("local-entry", localEntryShapeOk(f.localEntry), true, f.localEntry);
+  add(
+    "entry-target",
+    true,
+    false,
+    hubConfigured
+      ? `hub ${hub} preferred; local ${f.localEntry} fallback`
+      : `local ${f.localEntry} (no hub configured)`,
+  );
+  const hubLookalike = hubConfigured ? lookalikeHubOrigin(hub) : "(not configured)";
+  add(
+    "hub-tripwire-admits-hub-origin",
+    hubConfigured ? isHubEntryPage(hub, hub) : true,
+    hubConfigured,
+    hubConfigured ? hub : "hub origin not configured",
+  );
+  add(
+    "hub-tripwire-rejects-lookalike",
+    hubConfigured ? !isHubEntryPage(hubLookalike, hub) : true,
+    hubConfigured,
+    hubLookalike,
+  );
+  add(
+    "hub-tripwire-rejects-foreign",
+    hubConfigured ? !isHubEntryPage("https://example.com/", hub) : true,
+    hubConfigured,
+    "https://example.com/",
+  );
 
   // TRANSITION PAYLOADS: today the helper is how native capability exists and the Rust shell is
   // the `--panel` fallback. Both are reported; neither fails while that is the design.
@@ -222,12 +288,12 @@ export function windowCheckItems(f: WindowCheckFacts): CheckItem[] {
     items.push({ name, ok, required: true, detail });
   };
   add("default-page", pathnameOf(f.devicePage) === "/", f.devicePage);
-  add("tripwire-admits-default-page", isDevicePage(f.devicePage, f.agentBase), f.devicePage);
-  add("tripwire-rejects-foreign-page", !isDevicePage("https://example.com/", f.agentBase), "https://example.com/");
+  add("tripwire-admits-default-page", isLocalEntryPage(f.devicePage, f.agentBase), f.devicePage);
+  add("tripwire-rejects-foreign-page", !isLocalEntryPage("https://example.com/", f.agentBase), "https://example.com/");
   add("page-loaded", f.loadOk, f.loadedUrl ?? "no document loaded");
   add(
     "loaded-url-is-device-page",
-    f.loadedUrl !== null && isDevicePage(f.loadedUrl, f.agentBase),
+    f.loadedUrl !== null && isLocalEntryPage(f.loadedUrl, f.agentBase),
     f.loadedUrl ?? "no document loaded",
   );
   return items;
