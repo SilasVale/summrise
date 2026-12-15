@@ -5,13 +5,17 @@ Product operations (build, install, onboarding, release) are in [OPERATIONS.md](
 Local operational tools on this host (Linux VM `vm2`, `DSH_HOME=/home/zss/dsh-home`,
 DSH listening on `127.0.0.1:18081`). This file says **how** to run and roll back each tool.
 The **normative** retention policy is `data-retention-policy.md` in the round-18 evidence
-directory; it decides what may be deleted, moved or kept, and §8 restates its normative short
-form. When this runbook and the policy disagree, the policy wins.
+directory (that tree has since been pruned on this host; §8 restates its normative short form).
+It decides what may be deleted, moved or kept. When this runbook and the policy disagree, the
+policy wins.
 
-**Local-only paths.** Round-18 evidence lives under
-`.superpowers/sdd/round36-release/round18/` on this host. `.superpowers/` is gitignored, so
+**Local-only paths.** Round-18 evidence lived under
+`.superpowers/sdd/round36-release/round18/` on this host; the tree was pruned under the
+retention policy (on 2026-12-15 only `svc-directory-slice.md` remained), with archived material
+in `/home/zss/round18-archive-*.tar.zst` and its manifests. `.superpowers/` is gitignored, so
 none of it is part of the repository: paths starting with `.superpowers/` (or `round18/`,
-relative to that directory) are marked **local-only** wherever they appear below.
+relative to that directory) are marked **local-only** wherever they appear below, and a path
+that no longer resolves is historical evidence, not a step that still exists.
 
 ## Tool summary
 

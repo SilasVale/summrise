@@ -65,10 +65,10 @@ workspace, are separate from the console page.
   save a file, the plugin lifecycle, the workspace policy and its device grant, restart the app) through the built page in a
   real Chromium against a loopback fixture; local only for now (no CI step runs it), needing the same built page and Chromium as `gate:browser` above.
 - `node device/console-page/web/scripts/screenshot.mjs <tag>` — the rendered gallery in
-  `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in light and dark
-  (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). The script captures each page
-  twice, once in each theme. Look at it; a change that moves a page nobody meant to touch is
-  the finding.
+  `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in two passes
+  (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). The harness asks for a light and a
+  dark pass, but the page has one light palette, so both render the same theme. Look at it; a
+  change that moves a page nobody meant to touch is the finding.
 - `scripts/build-web.sh --check` — the committed page is the source; the binary cannot ship
   yesterday's UI silently. It *verifies* the committed wasm through the Rust xtask first (a stale
   `LOGIC_SOURCE.sha256` fails the check); rebuilding it is `./device/console-logic/build.sh`.
@@ -96,8 +96,8 @@ through the sidebar/drawer on a phone). The exact widths and breakpoints live in
 `device/console-page/web/src/app.css` (see also the layout notes in `Rail.tsx`) — do not restate the
 numbers here. Device holds eight tabs as one tab bar on `main`: Overview, Terminal, Screen, Files,
 Runs, Tools, Memory and Machine (`integration/stage1` already has six — Overview and Memory retired —
-and this paragraph must be updated when the integration lands); the rail door lands on Terminal and a
-fleet row opens the Machine tab. The selected machine is its
+and this paragraph must be updated when the integration lands); the rail door lands on Terminal, a
+fleet row opens Device → Overview, and the attention row opens the Machine tab. The selected machine is its
 own rail group beside the workspace destinations, so a destination click never loses the machine,
 and exactly one destination/tab carries `aria-current` at a time — there is no second navigation
 rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail

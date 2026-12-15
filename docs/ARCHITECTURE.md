@@ -31,10 +31,10 @@ The console has four global destinations and a workspace for the selected machin
 | **Overview** | The fleet at a glance: machine status, today's activity and access to the selected machine. |
 | **Machines** | The fleet list, machine selection and **Add a machine**. |
 | **Activity** | The record: every call, its sentence, its device and its result; a row opens the evidence behind it. |
-| **Access** | **Endpoint**, **Clients** and **Tokens** for connecting clients and managing their credentials. |
-| **Device** | The selected machine's workspace: **Overview** · Terminal · Screen · Files · Runs · **Tools** · Memory · Machine · **Events**. **Tools** is the whole catalogue — built-in and plugin, grouped by capability — with the plugin list as a section of the same page. |
+| **Access** | **Endpoint** and **Clients and tokens** for connecting clients and managing their credentials. |
+| **Device** | The selected machine's workspace: **Overview** · Terminal · Screen · Files · Runs · **Tools** · Memory · Machine; the **Events** journal is a section inside the workspace, not a tab. **Tools** is the whole catalogue — built-in and plugin, grouped by capability — with the plugin list as a section of the same page. |
 
-**Connect a client** is also a quick sheet with **Endpoint**, **Clients** and **Tokens**. It opens
+**Connect a client** is also a quick sheet with **Endpoint** and **Clients and tokens**. It opens
 from Overview, Device and the account menu. The account menu holds the console version, the console
 URL, the docs link, Tokens and sign out.
 
@@ -60,8 +60,12 @@ picker draw the same names under each machine (#191).
 
 The page is its own role. `summrise-console-page` serves the committed `dist/index.html` and icon by
 default; `SUMMRISE_CONSOLE_PAGE_DIR` points it at a runtime directory instead, stamped with the same
-version and ops mode. A UI change deploys without rebuilding or restarting the console, and an
-unreadable configured directory is an error at request time, never a silent fallback (#178).
+version and ops mode. The override is served only behind the signed `page-subkey.json` +
+`page-manifest.json` chain: `root_public_key` is the pin (the console grant key's public half), the
+epoch floor is `SUMMRISE_PAGE_MANIFEST_MIN_EPOCH`, and every request re-verifies. A failed
+verification is a request-time 500, never the embedded page; a configured directory with no pin
+fails startup, and no signing producer ships, so the embedded page is the only servable one. A UI
+change still deploys without rebuilding or restarting the console, once the directory is re-signed.
 
 **The data-plane cutover is staged.** A node-to-node call can travel the console relay (the
 console forwards every frame) or a mesh route (the caller dials the callee with a signed
@@ -99,7 +103,7 @@ not lines (r48 audit m2).
 | Role | What it answers | State it owns | Persisted |
 |---|---|---|---|
 | Page host | The operator page, its icon and the `/events` stream | The stamped page (embedded `dist` or the `SUMMRISE_CONSOLE_PAGE_DIR` override), the ops-mode stamp, each stream's cursor. No secret. | No |
-| Directory | Which devices serve a service name, inside one workspace | The names each live channel registered, bounded 64 per device and 4096 total (`directory.rs:23-25`) | No |
+| Directory | Which devices serve a service name, inside one workspace | The names each live channel registered, bounded 64 per device and 4096 total (`directory.rs`) | No |
 | Token minting | Permanent API tokens: create, rotate, revoke; the grant they exchange for | `tokens.json` (hashes only), the Ed25519 grant key, the workspace policy and grants | Yes |
 | Relay | MCP calls, terminal and frame streams to devices over their outbound channel | Device sockets and presence, in-flight calls, streams, transactions, frame feeds. The only stateful hop. | No |
 
@@ -123,8 +127,8 @@ not lines (r48 audit m2).
   `hash_token`, and `Tokens` with `create`, `rotate`, `revoke`, `find_by_hash` and `mark_used`.
   The routes are in `device/console/src/http.rs` (`list_tokens`, `create_token`, `rotate_token`,
   `revoke_token`); a presented token is exchanged for a grant there (`live_token`,
-  `token_scope`), and signed by `grants::sign` (`device/console/src/grants.rs`). The grant key is
-  the console's (`Console::grant_key`), and the MCP door verifies it (`grants::verify`).
+  `token_scope`), and signed by `grants::sign` (`device/console/src/grants/`). The grant key is
+  the console's (`Console::grant_key`), and the MCP door verifies it (`grants::verify_configured`).
 - **Relay.** `device/console/src/channels.rs` (`ChannelRegistry`) holds the live sockets,
   in-flight calls, streams and the directory; the device channel route is `device_channel` in
   `device/console/src/http.rs`, the MCP doors are `proxy_mcp`, `standard_mcp` and `aggregate_mcp`,
@@ -134,10 +138,10 @@ not lines (r48 audit m2).
 
 **Coupling points.** One `Inner` (in `device/console/src/http.rs`) holds every role's state, and one router table
 registers every role's routes, so the roles are separated by state ownership rather than by
-process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs:303`)
+process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs`)
 and expire on the relay's presence check, so the directory cannot be read without the relay.
 Token minting shares the grant key with the relay's MCP door, and creating a token reads a
-device's live tool list through the relay (`read_live_tools`, `http.rs:6966`). The page host's
+device's live tool list through the relay (`read_live_tools`, `http/tools.rs`). The page host's
 routes are the one role already outside the console crate (`summrise-console-page`); the console
 keeps only the reads in `page_host.rs`.
 
@@ -226,8 +230,8 @@ navigation; the old names are bookmarks, not a second rail.
 ## Console HTTP routes
 
 The console serves one HTTP surface from two roles: the control role in
-`device/console/src/http.rs` and the page role in `device/console-page/src/lib.rs`. The complete
-table — 70 method+path pairs, each with its auth class, purpose and response shape, grouped by
+`device/console/src/http/console.rs` and the page role in `device/console-page/src/events.rs`. The
+complete table — 73 method+path pairs, each with its auth class, purpose and response shape, grouped by
 area, plus every public route and its justification (including the intentional unauthenticated
 diagnostic exemption `/ops/health`) — is [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the
 contract; that page is the map, kept in step with it.

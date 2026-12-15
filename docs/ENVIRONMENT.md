@@ -94,7 +94,7 @@ authorizes anything: the device still makes the one admission decision and write
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_CONSOLE_PAGE_DIR` | `device/console/src/http/page_host.rs:84` | unset: the embedded page | directory path (an empty value is ignored) | Serves the console page and icon from a runtime directory instead of the embedded build, re-reading it on every request; an unreadable directory is a request-time error, never a silent fallback. | operator | unset |
+| `SUMMRISE_CONSOLE_PAGE_DIR` | `device/console/src/http/page_host.rs:93` | unset: the embedded page | directory path (an empty value is ignored) | Serves the console page and icon from a runtime directory instead of the embedded build, re-reading it on every request. The directory is served only behind the signed `page-subkey.json` + `page-manifest.json` chain: `root_public_key` (the console grant key's public half) is the pin, `SUMMRISE_PAGE_MANIFEST_MIN_EPOCH` the epoch floor, and every request re-verifies. A failed verification is a request-time 500, never the embedded page; a configured directory with no pin fails startup. With no signing producer shipped, leave it unset. | operator | unset |
 | `SUMMRISE_OPS_STREAM_MODE` | `device/console-page/web/src/opsFlag.ts:32` | off | `local`, `relay`, anything else = off | A console-web host/test override for the ops flag when the page was not stamped; no Rust process reads it. | test | unset |
 
 ## Browser and browsing
@@ -116,11 +116,6 @@ authorizes anything: the device still makes the one admission decision and write
 |---|---|---|---|---|---|---|
 | `SUMMRISE_PLUGIN_BROKER_ENDPOINT` | `device/plugin-sdk/src/lib.rs:103`; `device/kiln/src/bin/kiln-plugin.rs:28` | unset: no broker endpoint | endpoint string | The private per-plugin broker endpoint, injected by the host (`device/plugin-host/src/host.rs:664`). | system | n/a |
 | `SUMMRISE_PLUGIN_BROKER_TOKEN` | `device/plugin-sdk/src/lib.rs:107` | unset: no token | token | The broker's per-plugin token, injected by the host (`host.rs:669`). | system | n/a |
-
-## Shell, launcher and desktop
-
-| Flag | Read at | Default | Values | What it turns on | Class | Rollback |
-|---|---|---|---|---|---|---|
 
 ## Build-time seams
 
@@ -188,12 +183,10 @@ binary's identity.
 | `KILN_STATE` | `device/kiln/src/build.rs:188` | `$HOME/.local/share/kiln/state` | directory | The Kiln job store root. | dev | unset |
 | `KILN_SUPERVISOR_BIN` | `device/kiln/src/build.rs:318` | unset: the built binary | path | The supervisor binary Kiln starts. | dev | unset |
 | `KILN_CONFIG` | `device/kiln/src/cli.rs:75` | `$XDG_CONFIG_HOME/kiln/projects.json`, else `$HOME/.config/kiln/projects.json` | path | The owner-only work configuration. | dev | unset |
-| `CHROME` | `scripts/device-ui-browser.mjs:621`; `scripts/layout-gate.mjs:158`; `scripts/perf-gate.mjs:192,532`; a11y harnesses | unset: search `google-chrome`, `chromium`, … | path | The browser executable the UI gates use. | test | unset |
-| `CONSOLE_BROWSER` | `scripts/console-live-check.mjs:54`; `device/console-page/web/scripts/a11y-audit.mjs:1307` (use), `:1312` (message); `device/console-page/web/scripts/screenshot.mjs:2176` | `/usr/bin/google-chrome` in the live check | path | The browser the console harnesses use. | test | unset |
-| `PERF_GATE_CHROME` | `scripts/perf-gate.mjs:192` | unset: `CHROME` or the built-in default | path | A second browser override for the perf gate. | test | unset |
+| `CHROME` | `scripts/layout-gate.mjs:158`; `scripts/perf-gate.mjs:197,537`; `scripts/device-ui-a11y.test.mjs:123` | unset: search `google-chrome`, `chromium`, … | path | The browser executable the UI gates use. | test | unset |
+| `CONSOLE_BROWSER` | `scripts/console-live-check.mjs:54`; `device/console-page/web/scripts/a11y-audit.mjs:1307` (use), `:1312` (message); `device/console-page/web/scripts/screenshot.mjs:2374` (use), `:2382` (message) | `/usr/bin/google-chrome` in the live check | path | The browser the console harnesses use. | test | unset |
+| `PERF_GATE_CHROME` | `scripts/perf-gate.mjs:197` | unset: `CHROME` or the built-in default | path | A second browser override for the perf gate. | test | unset |
 | `PLAYWRIGHT_BROWSERS_PATH` | `scripts/layout-gate.test.mjs:19` | `$HOME/.cache/ms-playwright` | directory | Where Playwright browsers are found. | test | unset |
-| `DEVICE_UI_BROWSER_NO_RETRY` | `scripts/device-ui-browser.mjs:3757` | retry on | `1` | Disables the browser gate's one retry. | test | unset |
-| `PANEL_FIX_CDP_TIMEOUT_MS` | `scripts/device-ui-browser.mjs:726` | `45000` | milliseconds | The CDP command timeout for the panel fix harness. | test | unset |
 | `VITE_SUMMRISE_OPS_STREAM` | `device/console-page/web/src/opsFlag.ts:32` | off | `local`, `relay` | Build-time fallback for the console page's ops flag when the page was not stamped. | test | rebuild |
 | `HELLO_GREETING` | `examples/plugins/hello/plugin.ps1:11` | `hi` | string | The greeting the example plugin prints. | dev | unset |
 
@@ -230,11 +223,10 @@ the value is read:
 | Console gates read at startup (`SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_OPS_STREAM`) | Restart the console: they shape its state and the page's ops stamp before the first request. |
 | Console gates read at the route (`SUMMRISE_P3_CLAIMS`, `SUMMRISE_P4_ROUTER`) | Takes effect on the next request; no restart. |
 | Console delivery and cutover (`SUMMRISE_C4_CONTROL_ACK`, `SUMMRISE_P6_CUTOVER`) | Restart the console: `C4_CONTROL_ACK` is read once (a `OnceLock`) and `P6_CUTOVER` is parsed at startup, where a typo is refused. `/health` re-reads the stage, but that is a report, not the plane a call takes. |
-| The page directory (`SUMMRISE_CONSOLE_PAGE_DIR`) | Restart the console to change the variable: it is read once at startup (`page_host.rs:84`, called from `http.rs:342`). Staged files inside the directory need no restart: the page re-reads the directory on every request (an unreadable directory is a request-time error, never a silent fallback). |
+| The page directory (`SUMMRISE_CONSOLE_PAGE_DIR`) | Restart the console to change the variable: it is read once at startup (`page_host.rs:93`, called from `http/console.rs:106`). Staged files inside the directory need no restart: the page re-reads and re-verifies the directory on every request against the signed manifest chain and the `SUMMRISE_PAGE_MANIFEST_MIN_EPOCH` floor (a failed verification is a request-time 500, never the embedded page). |
 | `SUMMRISE_OPS_STREAM` on the device, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE` | Nothing for the next request or call; an already-running browser keeps the executable and sandbox it started with. |
 | `SUMMRISE_CONSOLE_URL` for the shell | Nothing for the next window; the shell re-reads it on each window open. |
 | `SUMMRISE_LIVE_CONSOLE`, `SUMMRISE_MIRROR_CONSOLE` | Nothing: each invocation of `scripts/mirror-proof-console.sh` reads them. |
-| Desktop flags (`SUMMRISE_START_VISIBLE`, `SUMMRISE_CUSTOM_CAPTION`, `SUMMRISE_AGENT_PORT`, `SUMMRISE_DSH_PORT`, `SUMMRISE_SHELL_EXE`, `SUMMRISE_HELPER_DATA`) | Restart the desktop app. |
 | Compile-time seams (`SUMMRISE_LAUNCHER_PUBKEY`, `SUMMRISE_RELEASE_PUBKEY`, `SUMMRISE_CONSOLE_GRANT_KEY`, `SUMMRISE_BUILD_VERSION`, `SUMMRISE_VERSIONINFO_FILENAME`, `WINDRES`) | Rebuild and re-release. Changing `SUMMRISE_LAUNCHER_PUBKEY` is a full-reinstall boundary, not an update. |
 
 ## Warnings

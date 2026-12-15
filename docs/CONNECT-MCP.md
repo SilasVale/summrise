@@ -31,9 +31,9 @@ sessions and work transactions still exist on the device; they are separate from
 The console page has the same flow without the curl for the token half: **Access → Tokens**, or
 **Connect a client → Tokens** from Overview, Device or the account menu, mints a permanent token
 through the page's own operator session and shows the endpoint and the header. Access and the quick
-sheet both have **Endpoint**, **Clients** and **Tokens** sections. They do not mint grants — those
-are one API call with the operator session, below. The curl is for a script or an operator on a
-machine without the page.
+sheet both have two tabs: **Endpoint**, and **Clients and tokens** (the client configuration and the
+token list in one tab). They do not mint grants — those are one API call with the operator session,
+below. The curl is for a script or an operator on a machine without the page.
 
 ## Mint a grant
 

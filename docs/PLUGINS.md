@@ -309,11 +309,11 @@ Prerequisites: a Windows machine running the hub (the device carries the plugin 
 open, and the example copied to a directory on the device, for example
 `C:\SummrisePlugin\hello`. The plugin path is a path **on the device**, not on the console host.
 
-1. **Install it.** In the console: **Plugins → Add plugin**, paste the absolute path. The path field
-   calls `plugins.inspect` (read-only), so a typo is caught before anything runs: it shows
-   `hello · v0.1.0` or the refusal and its action. Press **Add and run**. The trust sentence is above
-   the button: *This runs the plugin's code with this machine's privileges. Install only code you
-   trust.*
+1. **Install it.** In the console: **Device → Tools → Plugins → Add plugin**, paste the absolute
+   path. The path field calls `plugins.inspect` (read-only), so a typo is caught before anything
+   runs: it shows `hello · v0.1.0` or the refusal and its action. Press **Add and run**. The trust
+   sentence is above the button: *This runs the plugin's code with this machine's privileges.
+   Install only code you trust.*
 
    Or call the same tool through any MCP client:
 
@@ -325,13 +325,13 @@ open, and the example copied to a directory on the device, for example
    The answer is `{"plugin": {...state: "running"...}, "tools": 2}`.
 
 2. **List it.** `plugins.list` returns the record, and `tools/list` now contains `hello.greet` and
-   `hello.echo` after the built-ins. In **Capabilities**, the plugin's tools carry the `plugin:hello`
-   source badge; **Try it** calls them without a client.
+   `hello.echo` after the built-ins. In **Tools on this machine** (Device → Tools), the plugin's
+   tools carry the `plugin:hello` source badge.
 3. **Call it.** `hello.greet` with `{"name":"Ada"}` returns `hi, Ada!`. With no argument it returns
    `hi, world!`; `HELLO_GREETING` from the manifest changes the greeting. Activity shows the call
    under `hello.greet` and the token that made it.
-4. **Remove it.** Plugins → Remove. The process stops, the tools leave `tools/list`, and
-   `C:\SummrisePlugin\hello` is still there.
+4. **Remove it.** Device → Tools → Plugins → Remove. The process stops, the tools leave
+   `tools/list`, and `C:\SummrisePlugin\hello` is still there.
 
 The same path end to end is `scripts/real-plugin-check.ps1`: it adds the example through the deployed
 console, lists the plugin, calls `hello.greet`, reads the log, removes the plugin, proves the tool

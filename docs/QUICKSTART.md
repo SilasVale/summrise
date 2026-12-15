@@ -36,10 +36,10 @@ neither dials 7737 — the symptom that looks like "the tray is dead and 7737 do
 In the console, **Machines → Add a machine**. It mints a one-time code (15 minutes) and prints the
 command that spends it. Either path spends the code once:
 
-- **At the machine:** in the panel, open **Machine → Machine details → Replace the console link →
-  Enrol this machine**, paste the console URL and the code, and press **Enroll**. Tick **Replace an existing enrollment** only to rotate this
-  machine's token. A panel enrollment on a supervised install asks the launcher to restart the app;
-  the page says so.
+- **At the machine:** on the device's local page, open **Device → Machine → Enrol this machine**,
+  paste the console URL and the one-time code, and press **Enroll**. Tick **Replace an existing
+  enrollment** only to rotate this machine's token. A successful enrollment on a supervised
+  install asks the launcher to restart the app; the page says so.
 - **From an elevated command line:**
 
   ```bat
@@ -73,8 +73,8 @@ record.
 
 ## 4. Connect a client
 
-**Access** and the **Connect a client** quick sheet both have three sections: **Endpoint**, **Clients**,
-**Tokens**.
+**Access** and the **Connect a client** quick sheet both have two tabs: **Endpoint** and **Clients
+and tokens** (the token list and the client configuration share the second tab).
 
 1. **Endpoint** gives this machine's MCP URL, with Copy:
 
@@ -255,11 +255,12 @@ need a working transaction. The install owner may begin a device-scope transacti
 transaction. The file is protected to the service account and administrators; treat it as this
 machine's password.
 
-The panel's **Use this machine** section shows the loopback endpoint, built from the device's actual
-port (`http://127.0.0.1:<port>/mcp` — `18090` on the published canary builds, not the old `18080`
-default), the token file's path and read command, and a client configuration with
-the value left out — the page is served to anyone on loopback, so it does not print the secret. Send
-the 64 characters as the bearer, without the file's trailing newline:
+The device-local page's **Connect a client on this machine** section (the Machine tab) shows the
+loopback endpoint, built from the device's actual port (`http://127.0.0.1:<port>/mcp` — `18090` on
+the published canary builds, not the old `18080` default), the token file's path and read command,
+and a client configuration with the value left out — the page is served to anyone on loopback, so
+it does not print the secret. Send the 64 characters as the bearer, without the file's trailing
+newline:
 
 ```http
 Authorization: Bearer <contents of C:\ProgramData\Summrise\token>

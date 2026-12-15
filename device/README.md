@@ -20,7 +20,8 @@ The other members are libraries and surfaces: `protocol` (the wire), `record` an
 and its change feed), `console-page` (the page role), `plugin-host` and `plugin-sdk` (the plugin
 subsystem), `kiln` (remote compile), `shell` (the tray and window), `ui` (the design tokens),
 `winsec` and `winsys` (the Windows platform), `summrise-shell-policy` and `summrise-url-policy`
-(the Electron shell's wasm policy), and `xtask` (the build and contract commands).
+(retained Rust decisions of the retired Electron shell; no in-tree consumer builds or loads them),
+and `xtask` (the build and contract commands).
 
 `console-logic` is not a member: it has its own manifest (`device/console-logic/Cargo.toml`) and
 holds the operator page's pure decisions, built to wasm for `device/console-page/web`.
@@ -298,8 +299,9 @@ at `POST /auth`, and keeps the session token in memory, not in browser storage.
 
 A token can name several devices (`POST /tokens` with `device_ids`), and `POST /mcp/all` is the one
 standard MCP endpoint those tokens use: every tool takes a required `device` argument and every call
-still becomes an ordinary per-device sixty-second grant. The fleet page's **Fleet tokens** link
-mints, lists and revokes these tokens; the per-device card creates one-device tokens only.
+still becomes an ordinary per-device sixty-second grant. Mint, list and revoke these tokens in one
+place, the **Connect a client** sheet's **Clients and tokens** tab, choosing **this machine** or
+**all machines** as the scope; there is no separate fleet-token page.
 
 ### Historical (before 2026-11-04): the maud page at `/`
 
@@ -427,7 +429,8 @@ the launcher key cannot be applied as an update. That split is the point of the 
   deadline at join time, never a per-connection cost.
 - The console has no state route: the page at `/` reads a device through the `state.get` tool over
   `/mcp` (see “Reading a device's state”), and adding a console state route would be a second data
-  path and a second thing to authorize. The full route table is `device/console/src/http.rs`.
+  path and a second thing to authorize. The full route table is `device/console/src/http/console.rs`
+  (`router()`), mapped in `docs/CONSOLE-ROUTES.md`.
 - The console does not generate the device's identity: `--enroll` uses `<data>/identity.key`, which
   is also the device's mesh peer id. A hand registration can use any key (the channel authenticates
   with the returned token), but only `identity.key` is the mesh name.

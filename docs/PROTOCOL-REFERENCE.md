@@ -2,7 +2,7 @@
 
 The versioned shapes the console, the device and the plugin host share, one section per
 shape. The source of truth is the code, not this page: the types live in
-`device/protocol/src/` (`service.rs`, `enrollment.rs`, `lib.rs`, `resolve.rs`, `route.rs`,
+`device/protocol/src/` (`service/`, `enrollment.rs`, `lib.rs`, `resolve.rs`, `route.rs`,
 `principal.rs`), and the golden fixtures in `device/protocol/tests/fixtures/` are the byte
 shapes both ends build against (`device/protocol/tests/golden.rs`). Where this page and the
 code disagree, the code wins.

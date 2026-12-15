@@ -1,8 +1,8 @@
 # Console HTTP routes
 
 The console's complete HTTP surface, one row per method and path: **73 pairs** — 66 registered
-by the control role in `device/console/src/http.rs` (`router()`) and 7 by the page role in
-`device/console-page/src/lib.rs` (`router()`). One of the 73 is flag-gated: the C1 mint row is
+by the control role in `device/console/src/http/console.rs` (`router()`) and 7 by the page role in
+`device/console-page/src/events.rs` (`router()`). One of the 73 is flag-gated: the C1 mint row is
 mounted only when `SUMMRISE_C1_ASSERTIONS=1` (it is not a route at all when its flag is off).
 The server-rendered Rust shell rows were removed; the React page is the only operator surface.
 

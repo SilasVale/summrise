@@ -63,8 +63,8 @@ Five promises, in the order an operator feels them. Each names the code that kee
 3. **Record and brake — handing it over stays reversible.** Every call is an audit row; a token names
    its tools and whether destructive calls are allowed, and is revoked in one action. The operator
    opens the same machine's terminal or screen and takes the keyboard back; the workspace is the
-   brake, not a queue that asks permission after the fact. *(the JSON audit; token scope; the Device
-   destination.)*
+   brake, not a queue that asks permission after the fact. *(the audit record, `audit.db`; token
+   scope; the Device destination.)*
 4. **Operations — the machine maintains itself.** The launcher owns the app binary: verifies at boot,
    repairs what is missing, swaps only against a signed release document. A bad network is a design
    input. *(summrise-launch; release signatures; the repair path.)*
@@ -146,8 +146,9 @@ is a constraint on a change, not a mood.
 10. **Deletion is part of the design.** Every addition names what it replaces. The default answer to
     "and also" is no.
 11. **Measured, not argued.** Contrast and type are a Rust test; landing is
-    `scripts/layout-gate.mjs`; the console page is compared at 360/390/800/1280 in light and dark
-    by `device/console-page/web/scripts/screenshot.mjs`; and the destinations are pinned by
+    `scripts/layout-gate.mjs`; the console page is captured at 360/390/800/1280 in two passes
+    (the page has one light palette) by `device/console-page/web/scripts/screenshot.mjs`; and the
+    destinations are pinned by
     `device/console-page/web/src/layoutContract.test.ts`. A change that moves a page nobody
     meant to touch is a finding.
 12. **One destination, one question.** A destination answers exactly one question its operator

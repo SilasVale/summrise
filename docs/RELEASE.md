@@ -13,9 +13,9 @@ They share a version number because they are released together, but a *device* r
 
 Three library crates ship inside those binaries rather than as artifacts of their own: `summrise-bus` (the
 journal and its sequence), `summrise-plugin-host` (the supervised plugin host) and `summrise-console-page` (the
-page role). The workspace's unit-test and clippy jobs name every crate, and the installer builds the four exes
-— `summrise-launch`, `summrise-device`, `summrise-console`, `summrise-shell` — with an existence check before
-`makensis` runs. `verify-release.sh` is the tool that keeps those
+page role). The workspace's unit-test and clippy jobs name every crate, and the installer builds the five exes
+— `summrise-launch`, `summrise-device`, `summrise-console`, `summrise-shell`, `summrise-helper` — with an
+existence check before `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
 > **2026-12-12 前瞻注记（L3047）**：下一版 release 记录的 known limits 若沿用 2.0.46 节句式，须写明：`runs_exit` 的 `:863` refusal-marker flake 已在 main 修复（`05442aba`），不再适用 rerun-once 条款；`finalize_check_cli` 的 stdin EPIPE flake 已修复（`4f155a4b`）。以当版 release notes 的 known limits 为准。（2.0.46 节原文为发布时记录，不回写。）
@@ -1059,7 +1059,7 @@ The console binary carries the page and, for every registered device, the standa
    the registry size. The console binds `100.74.250.98:19000`; loopback is refused (`os error 10061`),
    so use that bind address or the public console URL — never `127.0.0.1`.
 2. The page at `http://<console-host>:19000/` (or `https://console.saisi.online/`): sign in, open
-   **Home → Connect a client** (or the account menu) and use the **Tokens** section's **Create token**; it shows the endpoint and the header once.
+   **Home → Connect a client** (or the account menu), open the **Clients and tokens** tab and press **New token** (the form is **Create a token**); it shows the endpoint and the header once.
    A session grant is the same call through `POST /grants`, not a page.
 3. The endpoint: use the card's header (or a grant minted through the loopback `/grants`) and send
    `initialize`, `tools/list` and one `tools/call`. The data directory's `audit.db` records
