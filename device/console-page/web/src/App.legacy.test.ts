@@ -123,6 +123,14 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "186169128317a09f945aea89b83a2b128a76050747f7391ab83835f9b508f377",
     why: "integration/stage3: failures-filter merged over the Stage 2 page (the day-failure doors keep the branch's full filter reset through enterActivity; the day window is half-open [midnight, now)) - fix/failures-filter 1e06451a",
   },
+  {
+    sha: "bde6afbed0720dc810e46f5228c6acb859dabdadb1eb14a19877bf270b833414",
+    why: "fix/terminal-a11y: the phone bottom bar drops its aria-current while the drawer covers it, so one visible navigation set carries one marker - 56258070",
+  },
+  {
+    sha: "6944eb0a7ad9a318e304724dcfc913039dbde04271558c8542bafed1a11ab3eb",
+    why: "integration/stage3: terminal-a11y merged over the Stage 2 page (the bottom bar keeps PRIMARY_PAGES and drops its marker while the drawer covers it; screenReaderMode and the dialog fixes land on the surviving tree) - fix/terminal-a11y b22b7ec1",
+  },
 ];
 
 describe("flag-off legacy page", () => {

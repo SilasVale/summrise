@@ -876,6 +876,7 @@ export function AuditTable({
           </div>
           <div className="table-scroll" tabIndex={0} role="region" aria-label="Audit lines">
           <table className="audit-table">
+            <caption className="sr-only">Audit lines</caption>
             <thead>
               <tr>
                 <th scope="col">When</th>

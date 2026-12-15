@@ -1463,15 +1463,16 @@ export function ActivityTimeline(props: {
                     return (
                       <Fragment key={`stretch-${key}`}>
                         {footer && (
-                          <li className="timeline-stretch" aria-label="one stretch of work ends">
+                          // `listitem` cannot be named: an aria-label here is dropped by every
+                          // screen reader. The sentence goes inside the row as sr-only text.
+                          <li className="timeline-stretch">
+                            <span className="sr-only">one stretch of work ends </span>
                             <span className="timeline-stretch-text">{stretchText(footer)}</span>
                           </li>
                         )}
                         {header && (
-                          <li
-                            className="timeline-stretch is-header"
-                            aria-label="the stretch below begins"
-                          >
+                          <li className="timeline-stretch is-header">
+                            <span className="sr-only">the stretch below begins </span>
                             <span className="timeline-stretch-text">{stretchText(header)}</span>
                           </li>
                         )}
@@ -1550,7 +1551,9 @@ export function ActivityTimeline(props: {
             </p>
           )}
           {props.machine?.olderError != null && (
-            <p className="hint timeline-machine-error">
+            // A failed page is the answer to a button the operator pressed: it is announced
+            // assertively, like the fault it is, rather than sitting silently below the rows.
+            <p className="hint timeline-machine-error" role="alert">
               The older rows could not be read:{" "}
               {props.machine.olderError.replace(/\.$/, "")}.
             </p>

@@ -1464,7 +1464,12 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     const zoom = Number(style(document.documentElement).zoom) || 1;
     const box = (el) => ({ width: el.getBoundingClientRect().width / zoom, height: el.getBoundingClientRect().height / zoom });
     const roots = !overlay && !selector ? [root, document.querySelector('.topbar'), document.querySelector('nav.rail')].filter(Boolean) : [root];
-    const elements = roots.flatMap((region) => [...region.querySelectorAll('*')]);
+    const elements = roots.flatMap((region) => [...region.querySelectorAll('*')])
+      // xterm's screen-reader layer is a visually hidden mirror of the terminal rows: its text is
+      // painted `color: transparent` under a `scaleX()` row transform. Nobody reads it by sight,
+      // so a contrast measurement of it is meaningless, and its transform is not a paint-geometry
+      // defect to report. Skipping exactly this subtree keeps every visible element measured.
+      .filter((el) => !el.closest('.xterm-accessibility'));
     const text = elements.filter((el) => visible(el) &&
       ([...el.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()) || el.matches('input:not([type="checkbox"]):not([type="radio"]), textarea')));
     if (text.length < 2) throw new Error('Active content has no readable text');

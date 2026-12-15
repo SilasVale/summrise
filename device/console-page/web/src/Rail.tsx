@@ -60,14 +60,21 @@ const ICONS: Record<Page, string> = {
  * It is rendered only under 640px and is named separately from the rail so tests and the browser
  * gate can still address the drawer's `Destinations` navigation unambiguously.
  */
-export function MobileTabBar({ page, onPage }: { page: Page; onPage: (page: Page) => void }) {
+export function MobileTabBar({ page, onPage, navigationOpen = false }: {
+  page: Page;
+  onPage: (page: Page) => void;
+  /** The drawer is open over this bar: the drawer's rail is the visible navigation set. */
+  navigationOpen?: boolean;
+}) {
   return (
     <nav className="mobile-tabbar" aria-label="Primary tabs">
       {PRIMARY_PAGES.map((entry) => (
         <button key={entry} type="button" className="mobile-tab" data-destination={entry}
           // `aria-current` is per navigation landmark, not per document: this bar marks the
           // destination it is showing, and the rail marks its own (at most one marker in each).
-          aria-current={entry === page ? "page" : undefined}
+          // While the drawer covers this bar, the drawer's rail is the visible set, so this
+          // bar carries no marker at all.
+          aria-current={!navigationOpen && entry === page ? "page" : undefined}
           onClick={() => onPage(entry)}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d={ICONS[entry]} />

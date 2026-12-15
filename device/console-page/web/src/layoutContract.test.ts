@@ -574,6 +574,22 @@ describe("S5 light layout contract", () => {
     expect(grandfathered).toEqual([]);
   });
 
+  it("keeps at most one aria-current per navigation landmark, drawer open or not", () => {
+    for (const navigationOpen of [false, true]) {
+      const container = dom(createElement(Fragment, null,
+        createElement(Rail, { page: "activity", onPage: () => {} }),
+        createElement(MobileTabBar, { page: "activity", onPage: () => {}, navigationOpen })));
+      const navs = [...container.querySelectorAll("nav")];
+      expect(navs.length).toBeGreaterThanOrEqual(2);
+      for (const nav of navs) {
+        expect(nav.querySelectorAll("[aria-current]").length).toBeLessThanOrEqual(1);
+      }
+      // While the drawer covers the bottom bar the bar drops its marker: one visible set, one
+      // current item, instead of two current-page markers in one DOM.
+      expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(navigationOpen ? 1 : 2);
+    }
+  });
+
   it("renders page and tool headings as native semantic levels", () => {
     const container = dom(createElement(Fragment, null,
       createElement(PageHeading, { title: "Workspace overview", description: "A readable introduction" }),

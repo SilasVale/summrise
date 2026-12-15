@@ -11,6 +11,15 @@ import { describe, expect, it } from "vitest";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const source = (name: string) => readFileSync(path.join(here, name), "utf8");
 
+/** The source with whole-line `//` comments removed: a comment that names an attribute the code
+ *  must not use can neither satisfy nor trip a guard. */
+function codeOf(name: string): string {
+  return source(name)
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("//"))
+    .join("\n");
+}
+
 /** Every non-test source file a JSX attribute guard must cover. */
 const jsxSources = readdirSync(here)
   .filter((name) => name.endsWith(".tsx") && !name.includes(".test."))
@@ -67,6 +76,62 @@ describe("console a11y audit guards", () => {
     }
   });
 
+  it("announces the status sentences that are not className=\"error\" paragraphs", () => {
+    const cases: [string, RegExp, RegExp][] = [
+      ["ActivityTimeline.tsx", /timeline-machine-error/, /role="alert"/],
+      ["PluginList.tsx", /plugin-error/, /role="status"/]
+    ];
+    for (const [file, needle, role] of cases) {
+      const hits = windows(file, needle);
+      expect(hits.length, `${file} draws ${needle}`).toBeGreaterThan(0);
+      for (const hit of hits) {
+        expect(hit.text, `${file}:${hit.line} must announce its state`).toMatch(role);
+      }
+    }
+  });
+
+  it("enables xterm's screen reader layer without nesting a second live region", () => {
+    const code = codeOf("TerminalWorkspace.tsx");
+    expect(code).toMatch(/screenReaderMode:\s*true/);
+    const index = code.indexOf('className="term-host"');
+    expect(index, "TerminalWorkspace.tsx draws the xterm mount").toBeGreaterThan(-1);
+    const host = tagAt(code, index);
+    expect(host, "the mount tag is found").not.toBe("");
+    // xterm inserts the role=list row tree and the assertive live region itself; a log role or
+    // aria-live on the mount would announce every line twice.
+    expect(host).toMatch(/role="group"/);
+    expect(host).not.toMatch(/role="log"|aria-live/);
+  });
+
+  it("keeps the terminal tablist to tabs: one panel id, close out of the tab order", () => {
+    const code = codeOf("TerminalWorkspace.tsx");
+    // Only the selected tab names a panel: the stage renders exactly that panel.
+    expect(code).toMatch(/aria-controls=\{tab\.key === active \? `terminal-panel-\$\{index\}` : undefined\}/);
+    const index = code.indexOf('className="tab-close"');
+    expect(index, "the tab close button is drawn").toBeGreaterThan(-1);
+    expect(tagAt(code, index)).toMatch(/tabIndex=\{-1\}/);
+    // Delete is the keyboard path that the removed Tab stop used to provide.
+    expect(code).toMatch(/event\.key === "Delete"/);
+    expect(code).toMatch(/aria-keyshortcuts="Delete"/);
+  });
+
+  it("rings every focusable scroll region with the design system ring", () => {
+    const css = source("app.css");
+    const rule = css.match(/\.runs-history:focus-visible,[^{]*\{[^}]*\}/);
+    expect(rule, "the scroll regions share one focus rule").toBeTruthy();
+    for (const selector of [".runs-history", ".ops-timeline-scroll", ".activity-inspector-body",
+      ".files-diff-text", ".terminal-screens"]) {
+      expect(rule![0], `${selector} is a tab stop`).toContain(`${selector}:focus-visible`);
+    }
+    expect(rule![0]).toMatch(/outline:\s*2px solid var\(--focus-ring\)/);
+  });
+
+  it("captions the tables that had no name", () => {
+    expect(source("AuditTable.tsx")).toContain('<caption className="sr-only">Audit lines</caption>');
+    expect(source("SystemPage.tsx")).toContain('<caption className="sr-only">Processes on this machine</caption>');
+    expect(source("ConnectSheet.tsx")).toContain('<caption className="sr-only">Token list</caption>');
+  });
+
   it("scopes every column header in the audit, process and run tables", () => {
     for (const file of ["AuditTable.tsx", "SystemPage.tsx", "RunsPage.tsx"]) {
       const headers = windows(file, /<th\b/);
@@ -79,7 +144,7 @@ describe("console a11y audit guards", () => {
 
   it("names only elements that can carry a name", () => {
     for (const file of jsxSources) {
-      for (const tag of openingTags(file, /<(div|p|span)\b/g)) {
+      for (const tag of openingTags(file, /<(div|p|span|li)\b/g)) {
         if (!tag.text.includes("aria-label")) continue;
         expect(tag.text, `${file}:${tag.line} puts aria-label on a generic element with no role`)
           .toMatch(/\brole=(?:"(?!presentation|none")|\{[^}]*")/);

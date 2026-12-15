@@ -26,8 +26,11 @@ export function getSequentialFocusable(root: HTMLElement | null): HTMLElement[] 
 const bodyLocks = new WeakMap<HTMLElement, { count: number; overflow: string }>();
 
 /** Shared presentation isolation for Modal and Sheet portals. */
-export function useDialogIsolation(ref: RefObject<HTMLElement | null>, top: boolean) {
+export function useDialogIsolation(ref: RefObject<HTMLElement | null>, top: boolean, active = true) {
   useEffect(() => {
+    // A carrier that stays mounted while closed keeps the page scrollable and its background
+    // interactive; only an open dialog owns the body and inerts what is behind it.
+    if (!active) return;
     const body = ref.current?.ownerDocument.body;
     if (!body) return;
     const lock = bodyLocks.get(body) ?? { count: 0, overflow: body.style.overflow };
@@ -40,11 +43,11 @@ export function useDialogIsolation(ref: RefObject<HTMLElement | null>, top: bool
         bodyLocks.delete(body);
       }
     };
-  }, [ref]);
+  }, [ref, active]);
 
   useEffect(() => {
     const dialog = ref.current;
-    if (!top || !dialog) return;
+    if (!active || !top || !dialog) return;
     const previous = new Map<HTMLElement, string | null>();
     const restore = (element: HTMLElement, value: string | null) => {
       if (value === null) element.removeAttribute("inert");
@@ -78,7 +81,7 @@ export function useDialogIsolation(ref: RefObject<HTMLElement | null>, top: bool
       observer.disconnect();
       for (const [element, value] of previous) restore(element, value);
     };
-  }, [ref, top]);
+  }, [ref, top, active]);
 }
 
 // One dialog at a time, Escape closes it, focus goes to the first field, Tab stays inside, and the

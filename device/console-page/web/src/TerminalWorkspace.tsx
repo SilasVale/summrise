@@ -710,6 +710,19 @@ export function TerminalWorkspace({
   const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.key === active));
   const tabStopKey = tabs[activeIndex]?.key;
   const onTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    // The close button is out of the Tab order (a tablist holds tabs, and every "Close …"
+    // stop between them also broke arrow navigation). Delete is its keyboard path, the way a
+    // closable tab is closed in an editor; the button still works for pointer users.
+    if (event.key === "Delete" || event.key === "Backspace") {
+      const closable = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>("button.tab-main:not([disabled])")
+      );
+      const at = closable.indexOf(event.target as HTMLButtonElement);
+      if (at < 0) return;
+      event.preventDefault();
+      setClosing(tabs[at]);
+      return;
+    }
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     const buttons = Array.from(
       event.currentTarget.querySelectorAll<HTMLButtonElement>("button.tab-main:not([disabled])")
@@ -1124,6 +1137,20 @@ export function TerminalWorkspace({
       const term = new Terminal({
         convertEol: true,
         cursorBlink: true,
+        // xterm's own accessibility layer (xterm.d.ts:244: "When on this will expose supporting
+        // elements in the DOM to support NVDA on Windows and VoiceOver on macOS"). Without it the
+        // terminal is a canvas: a screen-reader user can type into the helper textarea but never
+        // hears the answer. The layer mirrors the visible rows into a role="list" tree and
+        // announces new output through an assertive live region, so this host must NOT also be a
+        // role="log"/aria-live wrapper - that would announce every line twice.
+        //
+        // Cost, from xterm's AccessibilityManager: the parser emits one a11y character event per
+        // output character, and each render/scroll refreshes at most one debounced batch of
+        // visible rows (translateToString over the rows). Announcements stop after 20 rows and the
+        // layer says "too much output" instead of reading a build log forever; 20_000 lines of
+        // scrollback and the renderer are unchanged. Measure with the browser gate if output ever
+        // becomes the bottleneck - jsdom cannot price a real frame.
+        screenReaderMode: true,
         // The legacy panel kept this much: a build log or a long AI session is read by scrolling
         // back, and xterm's default of 1000 lines is a few minutes of a chatty shell.
         scrollback: 20_000,
@@ -2380,17 +2407,17 @@ export function TerminalWorkspace({
           {tabs.length > 0 && (
             <div className="tabbar" role="tablist" aria-label="Terminal sessions" onKeyDown={onTabKeyDown}>
               {tabs.map((tab, index) => (
-                <span
-                  key={tab.key}
-                  role="presentation"
-                  className={"tab" + (tab.key === active ? " tab-active" : "")}
-                >
+                <span key={tab.key} className={"tab" + (tab.key === active ? " tab-active" : "")}>
                   <button
                     type="button"
                     role="tab"
                     id={`terminal-section-${index}`}
-                    aria-controls={`terminal-panel-${index}`}
+                    // Only the active tab has a panel: the stage renders one panel for it. A
+                    // non-active tab pointing at an id that is not in the DOM is a broken
+                    // reference, not a promise.
+                    aria-controls={tab.key === active ? `terminal-panel-${index}` : undefined}
                     aria-selected={tab.key === active}
+                    aria-keyshortcuts="Delete"
                     tabIndex={tab.key === tabStopKey ? 0 : -1}
                     className="tab-main"
                     onClick={() => setActive(tab.key)}
@@ -2412,6 +2439,7 @@ export function TerminalWorkspace({
                   <button
                     type="button"
                     className="tab-close"
+                    tabIndex={-1}
                     aria-label={`Close ${tabLabels.get(tab.key)}`}
                     onClick={() => setClosing(tab)}
                   />
@@ -2604,6 +2632,12 @@ export function TerminalWorkspace({
               <div
                 key={tab.key}
                 className="term-host"
+                // The accessible output is xterm's, not this wrapper's: screenReaderMode puts the
+                // role="list" row tree and the assertive live region inside this mount point. The
+                // group only names which session's output is here; adding role="log" or
+                // aria-live here would nest a second live region around xterm's.
+                role="group"
+                aria-label={`Terminal output: ${tabLabels.get(tab.key)}`}
                 hidden={tab.key !== active}
                 ref={(element) => {
                   if (element) hosts.current.set(tab.key, element);

@@ -710,6 +710,7 @@ function TokensSection({
             tabIndex={0}
           >
             <table className="token-table">
+              <caption className="sr-only">Token list</caption>
               <thead>
                 <tr>
                   <th scope="col">Name</th>
