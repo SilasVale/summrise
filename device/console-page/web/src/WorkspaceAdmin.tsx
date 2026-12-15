@@ -5,7 +5,7 @@ import { useRequestGate } from "./requests";
 import { Notice } from "./ui/Notice";
 
 /**
- * The workspace's trust profile, and the two admin acts that change it.
+ * The workspace's trust profile, and the three admin acts that change it.
  *
  * **THE PROFILE IS ONE FACT WITH A WIDE SHADOW.** Under `open` every principal of the workspace
  * reaches every enrolled device; under `strict` only the devices granted below are reachable. The
@@ -21,6 +21,12 @@ import { Notice } from "./ui/Notice";
  * stable machine code (`workspace_policy_denied`, `invalid_device_id`, `grant_limit_reached`, …);
  * the page prints that code beside its own sentence, so an operator can quote the fact rather than
  * a guess at it.
+ *
+ * **A REVOKE IS CONFIRMED IN THE ROW, AND DOES NOT OVERPROMISE.** Removing a grant makes the
+ * device refused on its next request under Strict and is reversible by granting it again; a grant
+ * already issued stays valid until its own expiry, and under Open the row no longer admits anything
+ * anyway. The question says exactly that, and the control is a danger button (never the page's one
+ * accent), because the write is destructive and remains one step.
  */
 
 /** The profile in force, in the page's words: a label and what it means for reach. */
@@ -34,6 +40,13 @@ function policyWords(policy: WorkspaceView["policy"]): { label: string; reach: s
         label: "Strict",
         reach: "Only the machines you allow below are reachable."
       };
+}
+
+/** What revoking one device's grant does, in the page's words, given the policy in force. */
+function revokeQuestion(policy: WorkspaceView["policy"], who: string): string {
+  return policy === "open"
+    ? "Revoke this device's grant? Under Open every enrolled device is reachable anyway, so this only removes the row. Granting the device again restores the record."
+    : `Revoke this device's grant? Under Strict, ${who} is refused on its next request. A grant already issued stays valid until it expires; granting the device again restores access.`;
 }
 
 /** What a failed call is, as the two things the page can honestly print: a code and a sentence. */
@@ -106,10 +119,30 @@ export function WorkspaceAdmin({
   // The ask this mount has already seen: navigating away and back must not replay an old click.
   const seenAsk = useRef(grantAsk);
 
+  // One armed row at a time: `revokingId` is the grant whose question is open, and `revoking` is
+  // the write currently in flight. A failure leaves the question armed so the operator can retry.
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState(false);
+  const [revokeFailure, setRevokeFailure] = useState<{ code: string; sentence: string } | null>(null);
+  const [revokeNotice, setRevokeNotice] = useState<string | null>(null);
+
+  // The three writes each answer with the whole view, so only one may be in flight: a second
+  // answer could otherwise land after the first and put a stale policy, grant list or count on
+  // screen. The state flags drive the disabled buttons; `writeInFlight` is the authoritative
+  // guard for the handlers, because two events can arrive before React re-renders the controls.
+  const busy = savingPolicy || granting || revoking;
+  const writeInFlight = useRef(false);
+  // Focus bookkeeping: a cancelled question returns focus to the row trigger that opened it, and
+  // a successful revoke (whose row is gone) hands it to the notice that reports the outcome.
+  const revokeTriggers = useRef(new Map<string, HTMLButtonElement>());
+  const restoreFocusTo = useRef<string | null>(null);
+  const revokeNoticeRef = useRef<HTMLParagraphElement | null>(null);
+
   const grantInputId = useId();
   const grantHintId = useId();
   const policyHeadingId = useId();
   const grantedHeadingId = useId();
+  const revokeQuestionBaseId = useId();
   const gate = useRequestGate();
 
   const read = useCallback(async () => {
@@ -156,7 +189,25 @@ export function WorkspaceAdmin({
     if (grantOpen) grantInput.current?.focus();
   }, [grantOpen]);
 
+  // A question closed by Cancel unmounts the Cancel button that held focus; hand focus back to
+  // the surviving row trigger. A successful revoke removes that trigger too and the notice effect
+  // below takes over instead.
+  useEffect(() => {
+    if (revokingId !== null) return;
+    const id = restoreFocusTo.current;
+    if (id === null) return;
+    restoreFocusTo.current = null;
+    revokeTriggers.current.get(id)?.focus();
+  }, [revokingId]);
+
+  useEffect(() => {
+    if (revokeNotice === null) return;
+    revokeNoticeRef.current?.focus();
+  }, [revokeNotice]);
+
   const switchPolicy = async (policy: WorkspaceView["policy"]) => {
+    if (writeInFlight.current) return;
+    writeInFlight.current = true;
     setSavingPolicy(true);
     setPolicyFailure(null);
     setPolicyNotice(null);
@@ -168,6 +219,7 @@ export function WorkspaceAdmin({
     } catch (cause) {
       setPolicyFailure(workspaceFailure(cause));
     } finally {
+      writeInFlight.current = false;
       setSavingPolicy(false);
     }
   };
@@ -175,7 +227,8 @@ export function WorkspaceAdmin({
   const grant = async (event: FormEvent) => {
     event.preventDefault();
     const id = deviceId.trim().toLowerCase();
-    if (!DEVICE_ID.test(id)) return;
+    if (!DEVICE_ID.test(id) || writeInFlight.current) return;
+    writeInFlight.current = true;
     setGranting(true);
     setGrantFailure(null);
     setGrantNotice(null);
@@ -187,8 +240,43 @@ export function WorkspaceAdmin({
     } catch (cause) {
       setGrantFailure(workspaceFailure(cause));
     } finally {
+      writeInFlight.current = false;
       setGranting(false);
     }
+  };
+
+  const revoke = async (id: string) => {
+    if (writeInFlight.current) return;
+    writeInFlight.current = true;
+    setRevoking(true);
+    setRevokeFailure(null);
+    setRevokeNotice(null);
+    try {
+      const next = await api.revokeWorkspaceDevice(id);
+      setView(next);
+      setRevokingId(null);
+      setRevokeNotice(`Revoked ${shortId(id)}.`);
+    } catch (cause) {
+      setRevokeFailure(workspaceFailure(cause));
+    } finally {
+      writeInFlight.current = false;
+      setRevoking(false);
+    }
+  };
+
+  const armRevoke = (id: string) => {
+    if (writeInFlight.current) return;
+    setRevokingId(id);
+    setRevokeFailure(null);
+    setRevokeNotice(null);
+  };
+
+  const cancelRevoke = (id: string) => {
+    if (writeInFlight.current) return;
+    setRevokingId(null);
+    setRevokeFailure(null);
+    setRevokeNotice(null);
+    restoreFocusTo.current = id;
   };
 
   const typed = deviceId.trim();
@@ -242,8 +330,12 @@ export function WorkspaceAdmin({
                 key={policy}
                 type="button"
                 aria-pressed={view.policy === policy}
-                disabled={savingPolicy}
-                onClick={() => setPending(policy === view.policy ? null : policy)}
+                aria-disabled={busy}
+                disabled={busy}
+                onClick={() => {
+                  if (writeInFlight.current) return;
+                  setPending(policy === view.policy ? null : policy);
+                }}
               >
                 {policyWords(policy).label}
               </button>
@@ -258,12 +350,21 @@ export function WorkspaceAdmin({
               <button
                 type="button"
                 className="primary"
-                disabled={savingPolicy}
+                aria-disabled={busy}
+                disabled={busy}
                 onClick={() => void switchPolicy(pending)}
               >
                 {savingPolicy ? "Switching…" : "Confirm switch"}
               </button>
-              <button type="button" disabled={savingPolicy} onClick={() => setPending(null)}>
+              <button
+                type="button"
+                aria-disabled={busy}
+                disabled={busy}
+                onClick={() => {
+                  if (writeInFlight.current) return;
+                  setPending(null);
+                }}
+              >
                 Cancel
               </button>
             </div>
@@ -272,7 +373,14 @@ export function WorkspaceAdmin({
           {policyFailure && <Refusal what="switch the policy" failure={policyFailure} />}
           {policyNotice && <p className="hint" role="status">{policyNotice}</p>}
 
-          <section className="workspace-granted" aria-labelledby={grantedHeadingId}>
+          {revokeFailure && <Refusal what="revoke the device grant" failure={revokeFailure} />}
+          {revokeNotice && (
+            <p className="hint" role="status" tabIndex={-1} ref={revokeNoticeRef}>
+              {revokeNotice}
+            </p>
+          )}
+
+          <section className="workspace-granted" aria-labelledby={grantedHeadingId} aria-busy={busy}>
             <h3 id={grantedHeadingId}>Allowed machines</h3>
             {view.granted.length === 0 ? (
               <>
@@ -287,11 +395,55 @@ export function WorkspaceAdmin({
               <ul>
                 {view.granted.map((id) => {
                   const label = grantedLabel(id, devices);
+                  const who = label.name ?? label.short;
+                  const armed = revokingId === id;
+                  const questionId = `${revokeQuestionBaseId}-${id}`;
                   return (
                     <li key={id}>
                       <span className="mono">{label.short}</span>
                       {label.name !== null && <span>{label.name}</span>}
                       <span className="chip">Allowed</span>
+                      <button
+                        type="button"
+                        ref={(node) => {
+                          if (node) revokeTriggers.current.set(id, node);
+                          else revokeTriggers.current.delete(id);
+                        }}
+                        aria-label={`Revoke grant for ${label.name ?? label.short}`}
+                        aria-expanded={armed}
+                        aria-controls={armed ? questionId : undefined}
+                        aria-disabled={busy}
+                        disabled={busy}
+                        onClick={() => armRevoke(id)}
+                      >
+                        Revoke
+                      </button>
+                      {armed && (
+                        <div className="notice">
+                          {/* The live region wraps only the question: the buttons it describes
+                              are not announced as part of the status message. */}
+                          <span id={questionId} role="status">
+                            {revokeQuestion(view.policy, who)}
+                          </span>
+                          <button
+                            type="button"
+                            className="danger"
+                            aria-disabled={busy}
+                            disabled={busy}
+                            onClick={() => void revoke(id)}
+                          >
+                            {revoking ? "Revoking…" : "Revoke grant"}
+                          </button>
+                          <button
+                            type="button"
+                            aria-disabled={busy}
+                            disabled={busy}
+                            onClick={() => cancelRevoke(id)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
                     </li>
                   );
                 })}
@@ -324,7 +476,7 @@ export function WorkspaceAdmin({
               {/* Not .primary: Access's one primary action is the heading's Connect a client
                   (page-anatomy A3, exactly one .primary per destination). This panel's submit
                   keeps the plain button skin. */}
-              <button type="submit" disabled={!grantable || granting}>
+              <button type="submit" aria-disabled={!grantable || busy} disabled={!grantable || busy}>
                 {granting ? "Allowing…" : "Allow"}
               </button>
             </div>

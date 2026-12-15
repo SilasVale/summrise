@@ -1113,6 +1113,11 @@ export const api = {
     call<WorkspaceView>("/workspace/grants", {
       method: "POST",
       body: JSON.stringify({ device_id })
+    }),
+  revokeWorkspaceDevice: (device_id: string) =>
+    call<WorkspaceView>("/workspace/grants/revoke", {
+      method: "POST",
+      body: JSON.stringify({ device_id })
     })
 };
 

@@ -367,6 +367,15 @@ function apiReply(request, url) {
     if (!state.workspace.granted.includes(draft.device_id)) state.workspace.granted.push(draft.device_id);
     return json({ id: 'journey-workspace-0001', name: 'Journey workspace', principals: 2, granted: [...state.workspace.granted], policy: state.workspace.policy });
   }
+  if (method === 'POST' && pathname === '/workspace/grants/revoke') {
+    const draft = bodyOf(request);
+    if (typeof draft.device_id !== 'string' || !/^[a-f0-9]{64}$/.test(draft.device_id)) {
+      return json({ error: 'invalid_device_id' }, 400);
+    }
+    // Removing an absent grant is a success, exactly as the console's own revoke is idempotent.
+    state.workspace.granted = state.workspace.granted.filter((id) => id !== draft.device_id);
+    return json({ id: 'journey-workspace-0001', name: 'Journey workspace', principals: 2, granted: [...state.workspace.granted], policy: state.workspace.policy });
+  }
   if (method === 'GET' && pathname === '/tokens') return json([]);
   if (method === 'POST' && pathname === '/mcp') {
     const call = bodyOf(request)?.request?.params;
@@ -1007,11 +1016,11 @@ await runScenario({
 // ---------------------------------------------------------------------------------------------
 await runScenario({
   id: 'DM18+DM19',
-  title: 'Workspace policy switch and device grant',
-  expectedNetwork: [/\/workspace\/grants$/],
+  title: 'Workspace policy switch, device grant and its revoke',
+  expectedNetwork: [/\/workspace\/grants$/, /\/workspace\/grants\/revoke$/],
   precondition: 'Signed in; Access page; workspace policy open, no devices granted',
-  expected: 'A policy switch asks first and Cancel keeps the old policy; confirming updates the header chip and facts; allowing a 64-hex id adds it to the allowed list; a malformed id cannot be submitted; an unknown device is refused with a readable code'
-}, async ({ act, check }) => {
+  expected: 'A policy switch asks first and Cancel keeps the old policy; confirming updates the header chip and facts; allowing a 64-hex id adds it to the allowed list; a malformed id cannot be submitted; an unknown device is refused with a readable code; the allowed row can be revoked behind an in-row confirm whose Cancel sends nothing and whose confirm removes the row and says so'
+}, async ({ act, check, scenario }) => {
   await workspace('Access');
   act('open the Access page', "rail button 'Access'");
   await page.getByRole('heading', { name: 'Workspace access', exact: true, level: 2 }).waitFor();
@@ -1081,7 +1090,95 @@ await runScenario({
   expect(await page.locator('.workspace-granted li').count() === 1, 'the refused allow changed the allowed list');
   expect(state.workspace.granted.length === 1 && state.workspace.granted[0] === MAIN_ID, 'the fixture recorded a grant the refusal should not have made');
   check('the refusal titles the stable code and the list is unchanged', '.workspace-admin .error');
-  return 'The switch asked before changing and Cancel kept Open; confirming moved the chip, facts and notice to Strict; the allow form added the device; a malformed id was unsubmittable; the unknown device was refused with workspace_grant_denied (titled on the refusal line) and no list change.';
+
+  // DM19's clean-up half: the allowed row carries a Revoke button that asks in the row. Cancel
+  // sends nothing and keeps the row; the confirmed revoke sends the canonical id once, removes the
+  // row and reports which device it was.
+  const grantedRow = page.locator('.workspace-granted li').filter({ hasText: shortId(MAIN_ID) });
+  const revokeTrigger = grantedRow.getByRole('button', { name: `Revoke grant for ${MAIN_NAME}`, exact: true });
+  await revokeTrigger.click();
+  act('open the row revoke question', `granted row button 'Revoke grant for ${MAIN_NAME}'`);
+  const revokeQuestion = grantedRow.locator('.notice');
+  await revokeQuestion.waitFor();
+  const questionText = (await revokeQuestion.innerText()).replace(/\s+/g, ' ');
+  expect(questionText.includes("Revoke this device's grant?"), 'the row did not ask before revoking');
+  expect(
+    questionText.includes(`Under Strict, ${MAIN_NAME} is refused on its next request`),
+    'the revoke question does not state the Strict consequence'
+  );
+  expect(
+    questionText.includes('A grant already issued stays valid until it expires'),
+    'the revoke question does not say an issued grant stays valid until it expires'
+  );
+  expect((await revokeTrigger.getAttribute('aria-expanded')) === 'true', 'the revoke trigger did not report its question open');
+  check('the question sits in the row, names the device and its Strict consequence, and the trigger says expanded', '.workspace-granted li .notice');
+
+  // The armed question and its row buttons are the widest thing this control draws: at the four
+  // design widths the control must not overflow its own box and the buttons must stay in the
+  // viewport. The pictures are kept for a person to look at (M-3 in the review).
+  for (const size of [
+    { width: 1280, height: 900 },
+    { width: 800, height: 900 },
+    { width: 390, height: 844 },
+    { width: 360, height: 844 }
+  ]) {
+    await page.setViewportSize(size);
+    await revokeQuestion.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(150);
+    const overflow = await page.evaluate(() => {
+      const admin = document.querySelector('.workspace-admin');
+      const row = document.querySelector('.workspace-granted li');
+      const doc = document.documentElement;
+      const buttons = [...document.querySelectorAll('.workspace-granted li button')];
+      const rightmost = Math.max(...buttons.map((button) => button.getBoundingClientRect().right), 0);
+      return {
+        page: doc.scrollWidth - doc.clientWidth,
+        admin: admin ? admin.scrollWidth - admin.clientWidth : 0,
+        row: row ? row.scrollWidth - row.clientWidth : 0,
+        buttonRight: rightmost - window.innerWidth
+      };
+    });
+    expect(overflow.page <= 1, `Access scrolls sideways at ${size.width}: ${overflow.page} px`);
+    expect(overflow.admin <= 1, `the workspace control overflows at ${size.width}: ${overflow.admin} px`);
+    expect(overflow.row <= 1, `the armed revoke row overflows at ${size.width}: ${overflow.row} px`);
+    expect(overflow.buttonRight <= 1, `an armed revoke button sits past the viewport at ${size.width}: ${overflow.buttonRight} px`);
+    scenario.shots.push(await screenshot('DM18+DM19', `armed-${size.width}`));
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await revokeQuestion.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(150);
+  check('the armed revoke row and its buttons fit at 1280, 800, 390 and 360', '.workspace-granted li .notice');
+
+  await revokeQuestion.getByRole('button', { name: 'Cancel', exact: true }).click();
+  act('cancel the row revoke', "row question button 'Cancel'");
+  await revokeQuestion.waitFor({ state: 'hidden' });
+  expect(findHttp('POST', /\/workspace\/grants\/revoke$/).length === 0, 'Cancel still sent POST /workspace/grants/revoke');
+  expect((await page.locator('.workspace-granted li').count()) === 1, 'Cancel removed the granted row');
+  expect((await revokeTrigger.getAttribute('aria-expanded')) === 'false', 'the revoke trigger stayed expanded after Cancel');
+  await page.waitForFunction(
+    (name) => document.activeElement?.getAttribute('aria-label') === name,
+    `Revoke grant for ${MAIN_NAME}`
+  );
+  check('Cancel sent no revoke, kept the row, and returned focus to the row trigger', '.workspace-granted li');
+
+  await revokeTrigger.click();
+  act('open the row revoke question again', `granted row button 'Revoke grant for ${MAIN_NAME}'`);
+  await revokeQuestion.waitFor();
+  await revokeQuestion.getByRole('button', { name: 'Revoke grant', exact: true }).click();
+  act('confirm the revoke', "row question button 'Revoke grant'");
+  await page.getByText(`Revoked ${shortId(MAIN_ID)}.`, { exact: true }).waitFor();
+  await grantedRow.waitFor({ state: 'detached' });
+  const revokeCalls = findHttp('POST', /\/workspace\/grants\/revoke$/);
+  expect(revokeCalls.length === 1, `revoke ran ${revokeCalls.length} times`);
+  expect(revokeCalls[0]?.body?.device_id === MAIN_ID, `the revoke asked for ${JSON.stringify(revokeCalls[0]?.body)}`);
+  expect((await page.locator('.workspace-granted li').count()) === 0, 'the revoked row did not disappear');
+  expect(await page.getByText(/No machines allowed yet/).isVisible(), 'the empty allowed list did not say so');
+  await page.waitForFunction(
+    (text) => document.activeElement?.textContent?.trim() === text,
+    `Revoked ${shortId(MAIN_ID)}.`
+  );
+  check('the confirmed revoke removed the row, named the device, and handed focus to the notice', '.workspace-granted');
+  return 'The switch asked before changing and Cancel kept Open; confirming moved the chip, facts and notice to Strict; the allow form added the device; a malformed id was unsubmittable; the unknown device was refused with workspace_grant_denied (titled on the refusal line) and no list change; the allowed row revoke asked in place, Cancel sent nothing and returned focus, and confirming sent the canonical id once, removed the row and reported it.';
 });
 
 // ---------------------------------------------------------------------------------------------

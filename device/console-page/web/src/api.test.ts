@@ -464,4 +464,22 @@ describe("the endpoints", () => {
     expect(headers(init)["content-type"]).toBe("application/json");
     expect(init.body).toBe(JSON.stringify({ device_id: id }));
   });
+
+  it("revokeWorkspaceDevice POSTs exactly the device id and returns the whole view", async () => {
+    const id = "c".repeat(64);
+    const served = {
+      id: "a".repeat(64),
+      name: "Acme",
+      policy: "strict",
+      principals: 2,
+      granted: []
+    };
+    fetchMock.mockResolvedValue(answer({ json: served }));
+    await expect(api.revokeWorkspaceDevice(id)).resolves.toEqual(served);
+    const { path, init } = lastRequest();
+    expect(path).toBe("/workspace/grants/revoke");
+    expect(init.method).toBe("POST");
+    expect(headers(init)["content-type"]).toBe("application/json");
+    expect(init.body).toBe(JSON.stringify({ device_id: id }));
+  });
 });
