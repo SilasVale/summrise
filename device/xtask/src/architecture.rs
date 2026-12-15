@@ -18,7 +18,7 @@
 //!   `cannot read {path}: {error}` (Slice 1 D1 precedent); Node's libuv
 //!   sentences necessarily differ.
 //! - C-A4 (adopted, = D-A4): violation sorting uses byte order. Verified:
-//!   for every pair of the 21 RULES names, byte order and JS `localeCompare`
+//!   for every pair of the 22 RULES names, byte order and JS `localeCompare`
 //!   agree in sign (checked against node over the full name set). Names
 //!   outside the set could theoretically diverge (hyphen weighting) and are
 //!   an accepted risk registered below.
@@ -34,7 +34,7 @@
 //!   embeds V8 `JSON.parse`'s (`is not JSON: …`,
 //!   `cargo metadata printed invalid JSON: …`). Surfaces and exit codes are
 //!   identical; the parenthesised detail necessarily differs between parsers.
-//! - D-A4: `localeCompare` is byte order (see C-A4). Equal on the 19-name
+//! - D-A4: `localeCompare` is byte order (see C-A4). Equal on the 20-name
 //!   RULES set, pairwise verified; exotic names outside the set are the
 //!   accepted residual risk. Also: a cargo process killed by a signal is
 //!   reported as `signal {number}` where Node reports `signal {name}`.
