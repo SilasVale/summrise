@@ -701,15 +701,31 @@ cmp -- "$FIXTURE_ROOT/device/console-page/web/dist/index.html" "$FIXTURE_ROOT/co
 set -euo pipefail
 case "$1" in
   run)
-    # build-web.sh runs the console-logic gate via cargo xtask whenever cargo is on PATH
-    # (checks slice 1); emulate its success. Anything else is a contract change: fail loud.
-    seen_xtask=0; seen_logic=0
-    for arg; do
-      if [[ "$arg" == summrise-xtask ]]; then seen_xtask=1; fi
-      if [[ "$arg" == console-logic ]]; then seen_logic=1; fi
+    # build-web.sh runs the page's xtask gates via cargo whenever cargo is on PATH: the
+    # console-logic wasm freshness check always, and payload-contract --check when it is invoked
+    # with --check. Emulate their success and record which gate ran; the manifest must be this
+    # tree's Cargo.toml. Anything else is a contract change: fail loud.
+    manifest=""; seen_xtask=0; seen_logic=0; seen_payload=0; seen_check=0
+    while [[ "$#" -gt 0 ]]; do
+      case "$1" in
+        --manifest-path) manifest="$2"; shift 2 ;;
+        summrise-xtask) seen_xtask=1; shift ;;
+        console-logic) seen_logic=1; shift ;;
+        payload-contract) seen_payload=1; shift ;;
+        --check) seen_check=1; shift ;;
+        *) shift ;;
+      esac
     done
-    if [[ $seen_xtask != 1 || $seen_logic != 1 ]]; then exit 96; fi
-    printf 'web:logic\n' >> "$FIXTURE_CALLS"
+    if [[ "$manifest" != "$FIXTURE_ROOT/device/Cargo.toml" || $seen_xtask != 1 ]]; then exit 96; fi
+    if [[ $seen_logic == 1 && $seen_payload == 1 ]]; then exit 96; fi
+    if [[ $seen_payload == 1 ]]; then
+      if [[ $seen_check != 1 ]]; then exit 96; fi
+      printf 'web:payload\n' >> "$FIXTURE_CALLS"
+    elif [[ $seen_logic == 1 ]]; then
+      printf 'web:logic\n' >> "$FIXTURE_CALLS"
+    else
+      exit 96
+    fi
     ;;
   build|xwin)
     printf 'cargo:%s\n' "$1" >> "$FIXTURE_CALLS"
@@ -834,7 +850,7 @@ fn publisher_rejects_stale_console_before_compiling_or_publishing() {
     assert!(!text(&out).contains("No such file or directory"));
     assert_eq!(
         fs::read_to_string(fixture.dir.join("calls")).unwrap(),
-        "web:logic\nweb:build\nweb:diff\n"
+        "web:logic\nweb:payload\nweb:build\nweb:diff\n"
     );
     assert_eq!(
         fs::read(fixture.dir.join("device/console-page/web/dist/index.html")).unwrap(),
@@ -853,7 +869,7 @@ fn publisher_attests_final_setup_bytes_and_mirrors_the_pair() {
     expect_code(&out, 0);
     assert_eq!(
         fs::read_to_string(fixture.dir.join("calls")).unwrap(),
-        "web:logic\nweb:build\nweb:diff\ncargo:build\ncargo:xwin\n"
+        "web:logic\nweb:payload\nweb:build\nweb:diff\ncargo:build\ncargo:xwin\n"
     );
     let name = QUALIFIED.trim_start_matches('/');
     let sidecar_name = sidecar_path(QUALIFIED).trim_start_matches('/').to_owned();

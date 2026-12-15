@@ -363,25 +363,35 @@ cat >"$FAKE/bin/cargo" <<'SH'
 #!/usr/bin/env bash
 # A stand-in for the two cargo calls this tree makes. `cargo xwin build` writes the console exe the
 # stage script expects, with the page embedded like include_str! does; FAKE_STALE_PAGE embeds a page
-# from another build. `cargo run ... -p summrise-xtask -- console-logic` is the page-vs-source gate
-# build-web.sh --check runs: the real xtask byte-checks the wasm logic, which cannot run in a fake
-# tree with no wasm toolchain, so this branch asserts what it can (the expected manifest and
-# subcommand, and a committed page) instead of silently accepting any invocation.
+# from another build. `cargo run ... -p summrise-xtask -- console-logic` and
+# `... -- payload-contract --check` are the page-vs-source and payload-contract gates build-web.sh
+# --check runs: the real xtask byte-checks the wasm logic and the generated contract, which cannot
+# run in a fake tree with no wasm toolchain, so this branch asserts what it can (the expected
+# manifest and subcommand, --check for payload-contract, and a committed page for console-logic)
+# instead of silently accepting any invocation.
 if [ "${1:-}" = run ]; then
-    manifest="" subcommand=""
+    manifest="" subcommand="" check=0
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --manifest-path) manifest="$2"; shift 2 ;;
             console-logic) subcommand=console-logic; shift ;;
+            payload-contract) subcommand=payload-contract; shift ;;
+            --check) check=1; shift ;;
             *) shift ;;
         esac
     done
-    case "$manifest" in
-        */device/Cargo.toml) ;;
-        *) echo "fake cargo run: unexpected manifest path: $manifest" >&2; exit 1 ;;
+    fake_root="$(cd "$(dirname "$0")/.." && pwd)"
+    [ "$manifest" = "$fake_root/device/Cargo.toml" ] ||
+        { echo "fake cargo run: unexpected manifest path: $manifest" >&2; exit 1; }
+    case "$subcommand" in
+        console-logic) ;;
+        payload-contract)
+            [ "$check" = 1 ] ||
+                { echo "fake cargo run: payload-contract must carry --check" >&2; exit 1; }
+            exit 0
+            ;;
+        *) echo "fake cargo run: unsupported xtask subcommand" >&2; exit 1 ;;
     esac
-    [ "$subcommand" = console-logic ] ||
-        { echo "fake cargo run: unsupported xtask subcommand" >&2; exit 1; }
     page="${manifest%/device/Cargo.toml}/device/console-page/web/dist/index.html"
     [ -f "$page" ] || { echo "console-logic: cannot read the committed page" >&2; exit 1; }
     exit 0
