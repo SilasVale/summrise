@@ -122,11 +122,7 @@ impl ConsoleEndpoint {
                 let key = console_key.ok_or_else(|| ConsoleError::CredentialKey {
                     path: token_file.clone(),
                 })?;
-                let min_epoch = crate::entry::subkey::min_epoch_from(
-                    std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
-                        .ok()
-                        .as_deref(),
-                );
+                let min_epoch = crate::node::process_min_epoch();
                 crate::enroll::verify_credential_chained(
                     &envelope,
                     subkey_certificate.as_ref(),

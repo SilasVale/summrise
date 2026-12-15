@@ -4,6 +4,7 @@
 //! Split from `node.rs` by cluster.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::{PinMismatch, WorkspacePin};
@@ -144,6 +145,46 @@ pub(crate) fn admit_epoch(
 
 static EPOCH_PIN: OnceLock<Mutex<Option<WorkspacePin>>> = OnceLock::new();
 
+/// The persisted floor: the highest epoch a boot restored from, or a production pin write
+/// installed in, the workspace pin file. It only rises; tests default to 0 and never install a
+/// global store.
+static PERSISTED_FLOOR: AtomicU64 = AtomicU64::new(0);
+
+/// The persisted floor this process knows: 0 until a boot restores one or a production write
+/// raises it.
+pub(crate) fn persisted_floor() -> u64 {
+    PERSISTED_FLOOR.load(Ordering::SeqCst)
+}
+
+/// Raise the process's persisted floor; never lowers it.
+///
+/// Private to this module on purpose: only the boot install and the production pin-movement
+/// wrappers may call it. The explicit `*_with` surfaces and [`super::PinStore::record`] never
+/// touch the global, so a unit test cannot pollute another test's floor.
+#[allow(dead_code)] // installed by the boot and the production wrappers added in the next steps
+fn set_persisted_floor(epoch: u64) {
+    PERSISTED_FLOOR.fetch_max(epoch, Ordering::SeqCst);
+}
+
+/// The process floor as one pure decision: the deployment flag floor and the persisted floor,
+/// whichever is higher.
+///
+/// A malformed deployment value revokes nothing (0, the documented O5 semantics) and still never
+/// lowers the persisted floor.
+pub(crate) fn process_floor_from(env_value: Option<&str>, persisted: u64) -> u64 {
+    crate::entry::subkey::min_epoch_from(env_value).max(persisted)
+}
+
+/// The floor every duty reads: the deployment flag and the persisted floor, whichever is higher.
+///
+/// The deployment flag is read at the call, as before; the persisted floor is this process's
+/// atomic, restored at boot and raised by a production pin write. The entry trust, grant
+/// admission, control facts, enrollment, revocations and the entry door all read this one seam.
+pub(crate) fn process_min_epoch() -> u64 {
+    let env = std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG).ok();
+    process_floor_from(env.as_deref(), persisted_floor())
+}
+
 /// The one lock for tests that read or move the process-wide pin.
 ///
 /// The pin is a process global, so tests in different modules of this binary (the console's
@@ -151,6 +192,37 @@ static EPOCH_PIN: OnceLock<Mutex<Option<WorkspacePin>>> = OnceLock::new();
 /// another's stale refusal. Test-only; no production path takes it.
 #[cfg(test)]
 pub(crate) static EPOCH_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Raises the persisted floor for one test and restores the previous value when dropped.
+///
+/// It holds [`EPOCH_TEST_LOCK`] for its whole life, so tests that set a floor never race each
+/// other or a test that moves the process pin; tests never install a global store and never
+/// depend on execution order.
+#[cfg(test)]
+pub(crate) struct ProcessFloorGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: u64,
+}
+
+#[cfg(test)]
+impl Drop for ProcessFloorGuard {
+    fn drop(&mut self) {
+        PERSISTED_FLOOR.store(self.previous, Ordering::SeqCst);
+    }
+}
+
+/// Set the process's persisted floor for one test; drop the guard to restore the previous value.
+#[cfg(test)]
+pub(crate) fn process_floor_for_test(epoch: u64) -> ProcessFloorGuard {
+    let lock = EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let previous = PERSISTED_FLOOR.swap(epoch, Ordering::SeqCst);
+    ProcessFloorGuard {
+        _lock: lock,
+        previous,
+    }
+}
 
 fn pin_state() -> &'static Mutex<Option<WorkspacePin>> {
     EPOCH_PIN.get_or_init(|| Mutex::new(None))

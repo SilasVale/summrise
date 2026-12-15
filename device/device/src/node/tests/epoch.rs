@@ -181,3 +181,25 @@ fn an_offline_device_that_never_confirms_refuses_equal_epoch_and_the_rest_is_bou
         Err(crate::remote::GrantRefusal::CredentialAge)
     );
 }
+
+// ---- M5 P3: the process floor is the deployment flag and the persisted floor, whichever is higher ----
+
+#[test]
+fn the_process_floor_is_the_deployment_flag_with_no_persisted_epoch() {
+    assert_eq!(process_floor_from(Some("7"), 0), 7);
+    assert_eq!(process_floor_from(None, 0), 0);
+}
+
+#[test]
+fn the_process_floor_is_the_higher_persisted_epoch() {
+    assert_eq!(process_floor_from(Some("7"), 9), 9);
+    assert_eq!(process_floor_from(None, 9), 9);
+    assert_eq!(process_floor_from(Some("9"), 7), 9);
+}
+
+#[test]
+fn a_malformed_deployment_flag_revokes_nothing_and_keeps_the_persisted_floor() {
+    assert_eq!(process_floor_from(Some("seven"), 9), 9);
+    assert_eq!(process_floor_from(Some(""), 9), 9);
+    assert_eq!(process_floor_from(Some("-1"), 9), 9);
+}
