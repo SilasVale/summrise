@@ -149,6 +149,23 @@ pub(crate) fn help_text() -> String {
     .join("\n")
 }
 
+/// Handle stdout `--help` and the one-shot ceremony modes before any serving configuration is
+/// parsed. `None` means this invocation is not a help/ceremony one: the caller continues to the
+/// other modes and the serving start. A returned exit code ends the process with no listener.
+pub(crate) async fn one_shot(args: &[OsString]) -> Option<ExitCode> {
+    if matches!(
+        args.first().and_then(|argument| argument.to_str()),
+        Some("--help" | "-h" | "help")
+    ) {
+        println!("{}", help_text());
+        return Some(ExitCode::SUCCESS);
+    }
+    if is_ceremony(args) {
+        return Some(ceremony_main(args).await);
+    }
+    None
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

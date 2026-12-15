@@ -95,6 +95,10 @@
 # (check-record into check_record.rs). The merge keeps main's serve/ destinations
 # (the branch copies were pure moves of the same code); the merged main.rs
 # measures 186 production lines; cap 1600 -> 190 (ceil10).
+# Down move (2026-12-16, M4a custody lane): main.rs 190 -> 188. The `--help` alias
+# and ceremony dispatch moved to ceremony::one_shot and the `--check-record` arm
+# moved to check_record::run_from_args; 188 is the measured production count at
+# this tip (scripts/check-monolith-ratchet.py).
 #
 # Cap history (downward moves after the baseline):
 # - 2026-12-13 broker.rs: 1580 -> 90. The broker split chain (task-159) moved the
@@ -122,7 +126,7 @@ device/device/src/capabilities/terminal.rs 200 minus-test-mods
 device/plugin-host/src/host.rs 56
 device/console/src/ops/frames.rs 1930
 device/device/src/capabilities/runs.rs 471
-device/device/src/main.rs 190
+device/device/src/main.rs 188
 device/console/src/audit.rs 1590
 device/device/src/browse/broker.rs 90
 device/device/src/update.rs 60
