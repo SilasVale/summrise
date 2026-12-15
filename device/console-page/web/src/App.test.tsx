@@ -18,11 +18,11 @@ import { runLink } from "./run-link";
 // The shell is driven against a mocked HTTP surface: no request leaves jsdom, and the sign-in state is a
 // flag here rather than a server. `api.signIn` flips it, so the following `api.session` reports the
 // session the real console would have created.
-// The rail's machine destination and the device tab share the word `Machine`, so a query that wants
+// The rail's device destination reads `Device` while the device tab still reads `Machine`, so a query that wants
 // the rail names the rail's own navigation rather than the first button with that name.
-const railMachine = () =>
+const railDevice = () =>
   within(screen.getByRole("navigation", { name: "Destinations" })).getByRole("button", {
-    name: "Machine"
+    name: "Device"
   });
 
 const mocks = vi.hoisted(() => ({
@@ -562,7 +562,7 @@ describe("A3 global navigation", () => {
   it("keeps the terminal mounted across the dedicated global destinations", async () => {
     await openWorkspace();
     selectDevice("workshop");
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     const workspace = await screen.findByTestId("workspace");
     const global = screen.getByRole("navigation", { name: "Destinations" });
     for (const [label, hash] of [["Machines", "#machines"], ["Access", "#access"], ["Overview", "#home"]]) {
@@ -572,7 +572,7 @@ describe("A3 global navigation", () => {
       expect(workspace).toHaveAttribute("data-visible", "no");
       expect(workspace.closest(".terminal-page")).toHaveAttribute("hidden");
     }
-    fireEvent.click(within(global).getByRole("button", { name: "Machine" }));
+    fireEvent.click(within(global).getByRole("button", { name: "Device" }));
     expect(screen.getByTestId("workspace")).toBe(workspace);
     expect(workspace).toHaveAttribute("data-visible", "yes");
     expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
@@ -675,7 +675,7 @@ describe("A3 global navigation", () => {
     const trigger = screen.getByRole("button", { name: "Navigation" });
     fireEvent.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "Workspace navigation" });
-    const last = within(dialog).getByRole("button", { name: "Machine" });
+    const last = within(dialog).getByRole("button", { name: "Device" });
     const first = within(dialog).getByRole("button", { name: "Close navigation" });
     expect(screen.getByRole("main", { hidden: true })).toHaveAttribute("inert");
     expect(document.body.style.overflow).toBe("hidden");
@@ -1938,7 +1938,7 @@ describe("App", () => {
 
     // Device without a machine is the picker, and the tab names it rather than a tab that is not
     // drawn (audit-40 F7).
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     await waitFor(() => expect(document.title).toBe("Choose a machine · Summrise console"));
 
     fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
@@ -1958,7 +1958,7 @@ describe("App", () => {
       "Machines",
       "Activity",
       "Access",
-      "Machine"
+      "Device"
     ]);
     // The two retired destinations are a tab inside Device now, not rail seats of their own.
     expect(within(rail).queryByRole("button", { name: "Capabilities" })).toBeNull();
@@ -3008,7 +3008,7 @@ describe("App", () => {
       screen.getByText(/straight to a machine's own endpoint is not/)
     ).toBeInTheDocument();
 
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     // **THERE IS NO TERMINAL WITHOUT A MACHINE (audit-40 F7).** The picker is the page: its title
     // is the question, the tab strip is not drawn, and Connect waits with it.
     expect(
@@ -3088,7 +3088,7 @@ describe("App", () => {
     expect(localStorage.getItem("summrise.selected.device")).toBe(workshop.id);
     await waitFor(() => expect(window.location.hash).toBe("#home"));
 
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     const workspace = await screen.findByTestId("workspace");
     expect(workspace).toHaveAttribute("data-visible", "yes");
     expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
@@ -3103,7 +3103,7 @@ describe("App", () => {
   it("keeps the selected machine visible on every Device tab", async () => {
     await bootAndSignIn();
     selectDevice("workshop");
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
 
     expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
     for (const tab of ["Overview", "Files", "Screen", "Runs", "Tools", "Machine", "Terminal"]) {
@@ -3118,7 +3118,7 @@ describe("App", () => {
   it("shows the machine's version once per surface: the header chip, and not the page again", async () => {
     await bootAndSignIn();
     selectDevice("workshop");
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     await screen.findByRole("heading", { name: "workshop", level: 1 });
 
     // The header is the one copy. The shell and the Machine tab draw no second one.
@@ -3139,7 +3139,7 @@ describe("App", () => {
     await bootAndSignIn();
     selectDevice("workshop");
 
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     fireEvent.click(screen.getByRole("button", { name: "Tools" }));
 
     expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
@@ -3250,7 +3250,7 @@ describe("App", () => {
     await fleetCounts(1, 2, 1);
     selectDevice("workshop");
 
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     fireEvent.click(screen.getByRole("button", { name: "Tools" }));
     expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
 
@@ -3265,7 +3265,7 @@ describe("App", () => {
   it("keeps the workspace mounted, hidden, across a destination change", async () => {
     await bootAndSignIn();
     selectDevice("workshop");
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
 
     const workspace = await screen.findByTestId("workspace");
     expect(mocks.grant).not.toHaveBeenCalled();
@@ -3283,7 +3283,7 @@ describe("App", () => {
     expect(workspace).toHaveAttribute("data-visible", "no");
     expect(workspace.closest(".terminal-page")).toHaveAttribute("hidden");
 
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     expect(screen.getByTestId("workspace")).toBe(workspace);
     expect(workspace).toHaveAttribute("data-visible", "yes");
     expect(workspace.closest(".terminal-page")).not.toHaveAttribute("hidden");
@@ -3945,7 +3945,7 @@ describe("App", () => {
     // URI in the picker's display but hands the console the bare name it has always taken.
     mocks.devices.mockResolvedValue([{ ...workshop, services: ["files"] }, attic]);
     const view = await bootAndSignIn();
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     fireEvent.click(await screen.findByRole("button", { name: "Choose service files on workshop" }));
 
     expect(localStorage.getItem("summrise.selected.device")).toBe("files");
@@ -3957,7 +3957,7 @@ describe("App", () => {
     mocks.devices.mockResolvedValue([{ ...workshop, services: ["files"] }, attic]);
     const view = await bootAndSignIn();
     await waitFor(() => expect(mocks.health).toHaveBeenCalled());
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     fireEvent.click(await screen.findByRole("button", { name: "Choose service files on workshop" }));
 
     expect(localStorage.getItem("summrise.selected.device")).toBe("mcp://files");
@@ -4025,7 +4025,7 @@ describe("App", () => {
     mocks.devices.mockReturnValue(answer.promise);
     const view = await signInWithoutFleet();
 
-    fireEvent.click(railMachine());
+    fireEvent.click(railDevice());
     // **THE DEVICE PICKER'S READING STATE IS THE ATOM, NOT THE SENTENCE (the ninety-seventh list).** The
     // sentence is still there — as the atom's `aria-label` — so both the machine and a person still read it, and
     // the page now reserves the shape of the three rows that are about to arrive instead of drawing one line.

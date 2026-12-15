@@ -11,7 +11,7 @@ export const PAGE_LABELS: Record<Page, string> = {
   machines: "Machines",
   activity: "Activity",
   access: "Access",
-  device: "Machine"
+  device: "Device"
 };
 
 export const DEVICE_TAB_LABELS: Record<DeviceTab, string> = {
