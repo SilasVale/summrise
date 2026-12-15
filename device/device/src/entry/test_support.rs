@@ -44,6 +44,8 @@ pub(crate) fn test_facts(control: Arc<FakeControlPlane>) -> HubAuthFacts {
         control: control as Arc<dyn ControlPlane>,
         root_key: Some(root.verifying_key()),
         subkey: None,
+        subkey_certificate: None,
+        subkey_min_epoch: 0,
         workspace_pin: Some(("07".repeat(16), 1)),
     }
 }
@@ -196,6 +198,8 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
         Arc::clone(&control) as Arc<dyn ControlPlane>,
         Some(root.verifying_key()),
         None,
+        None,
+        0,
         Some(("07".repeat(16), 1)),
         AUTH_DOOR_TARGET.to_owned(),
         Arc::new(vec!["localhost".to_owned()]),

@@ -111,6 +111,13 @@ fn pinned_root() -> Result<VerifyingKey, HubError> {
     })
 }
 
+/// The epoch floor the control role opens under: the configured deployment floor and the
+/// process's persisted/credential floor (M5 `process_min_epoch`), whichever is higher. Never a
+/// second environment read: the process floor is the one M5 seam.
+fn floor(configured: u64) -> u64 {
+    configured.max(crate::node::process_min_epoch())
+}
+
 /// The control-role configuration this deployment's role facts name.
 fn control_config(config: &Config) -> Result<ControlConfig, HubError> {
     let deployment = &config.role.control;
@@ -118,7 +125,7 @@ fn control_config(config: &Config) -> Result<ControlConfig, HubError> {
     let subkey = SubkeyConfig {
         key_file: deployment.subkey_key_path(data),
         certificate_file: deployment.subkey_certificate_path(data),
-        min_epoch: deployment.min_epoch,
+        min_epoch: floor(deployment.min_epoch),
     };
     let mut control = ControlConfig::for_store(data, subkey);
     control.control_dir = deployment.store_path(data);
@@ -172,12 +179,16 @@ fn runtime_from_role(
 ) -> HubRuntime {
     let workspace = role.workspace_id().as_hex();
     let epoch = role.grant_epoch();
-    let subkey = role.subkey().key.verifying_key();
+    let subkey = role.subkey();
+    let subkey_key = subkey.key.verifying_key();
+    let subkey_min_epoch = subkey.min_epoch;
     HubRuntime {
         auth: HubAuthFacts {
             control: Arc::new(LocalControlPlane),
             root_key: Some(root_key),
-            subkey: Some(subkey),
+            subkey: Some(subkey_key),
+            subkey_certificate: Some(subkey.certificate),
+            subkey_min_epoch,
             workspace_pin: Some((workspace, epoch)),
         },
         identity: Arc::new(identity),
@@ -306,12 +317,18 @@ pub(crate) async fn designate_with_root(
     let identity = crate::identity::load_or_mint(data).map_err(|error| {
         HubError::Custody(format!("the device identity cannot be used: {error}"))
     })?;
+    // The one-shot reads the persisted pin floor exactly as the hub boot loads it, so the
+    // certificate is checked under the same floor the serving hub will open with. Read-only: the
+    // one-shot installs no process global and writes no pin file (the serving boot installs the
+    // saved floor through `node::boot_pin` before `hub::open`).
+    let persisted = crate::node::load_or_seed(data, &identity, None, now_ms)
+        .map_err(|error| HubError::Custody(format!("the persisted pin floor is unusable: {error}")))?;
     let hub_node_id = identity.public_hex();
     let deployment = &role_config.control;
     let subkey = SubkeyConfig {
         key_file: deployment.subkey_key_path(data),
         certificate_file: deployment.subkey_certificate_path(data),
-        min_epoch: deployment.min_epoch,
+        min_epoch: floor(deployment.min_epoch).max(persisted.floor),
     };
     let mut control = ControlConfig::for_store(data, subkey);
     control.control_dir = deployment.store_path(data);
