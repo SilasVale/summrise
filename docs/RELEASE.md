@@ -6,7 +6,7 @@ Three version streams ship from this repository and none of them is deployed by 
 |---|---|---|
 | **device runtime** | `summrise-launch` + `summrise-device`, the Windows service | the installer, or the device's own update check against the mirror |
 | **console** | `summrise-console`, the operator's surface | built here, fetched by the host and swapped by `scripts/stage-console-deploy.bash` (see `docs/console-deploy.md`) |
-| **console page** | React 19, built into one HTML file and embedded in the console binary | inside the console binary — no separate deploy, no Node at runtime |
+| **console page** | React 19, built into one HTML file and embedded in the signed runtime binaries (device local page + console hub page; console until C5e) | inside the device/console binaries — no separate deploy, no Node at runtime |
 
 They share a version number because they are released together, but a *device* release does not redeploy a
 *console*, and a console deploy does not touch a device.
