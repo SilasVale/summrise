@@ -144,6 +144,8 @@ pub(super) async fn register_device(
 
     app.record("register", Some(&device.id), StatusCode::OK, None)
         .await;
+    // A registered machine is a new row in the fleet the page holds.
+    app.audit.publish_fleet_changed();
 
     let (enrollment, subkey) = if control_plane::claims_enabled() {
         let workspace = app.principal().workspace.as_hex();
