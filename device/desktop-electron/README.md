@@ -137,6 +137,28 @@ JS with no `.ts` twin (`host.js`, `tray-menu.js`, `device-page.js`, `device-port
 `install-root.js`, `window-state.js`, `self-check.js`, the policy WASM loaders) stays tracked as
 before; `window-state.d.ts` is its typed twin for `main.ts`, the same pattern as `device-port`.
 
+## Release payload (version injection, face, sign)
+
+The committed `package.json` is the `0.2.0` placeholder; CI and `publish-canary.bash` inject the
+release version through electron-builder's `extraMetadata` (deep-merged into the packaged
+`package.json`, so `app.getVersion()` and the tray About read `$VERSION`), build with
+`-c.win.signAndEditExecutable=false`, then let `pe-face.mjs` write the brand icon and PE
+`FileVersion`/`ProductVersion` `$VERSION.0`:
+
+```
+npm run dist -- --win dir -c.win.signAndEditExecutable=false -c.extraMetadata.version="$VERSION"
+node scripts/pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$VERSION"
+node scripts/probe-pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$VERSION.0"
+python ../../scripts/check-windows-versioninfo.py --expect "$VERSION.0" dist/win-unpacked/SummriseDesktop.exe
+```
+
+`probe-pe-face.mjs` and the independent Python VERSIONINFO reader are the proof; the asar must
+carry `package.json` at `$VERSION` and the built `src/*.js` (the CI/publish steps check both).
+**Authenticode-sign `SummriseDesktop.exe` only after `pe-face.mjs`** — signing first would pin an
+unfaced image whose icon/version resources are then stale. `installer.yml` and
+`publish-canary.bash` own this pipeline; see `docs/OPERATIONS.md` ("The Electron desktop host
+(P1)").
+
 ## CLI checks (`--self-check`, `--check-window`)
 
 `--self-check` prints one JSON document and exits with its verdict; `--check-window` is the
