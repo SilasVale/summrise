@@ -2,6 +2,7 @@
 // the device, the device runs the shell. Nothing here has a second credential, and every keystroke is
 // a line in the device's audit.
 import { terminalClassifyBody, terminalDefaultDelivery, terminalNotJson, terminalToolFailure } from "./logic";
+import { fetchWithTimeout } from "./net/timeouts";
 
 /**
  * What a page needs to call a device.
@@ -63,7 +64,9 @@ export async function callTool(
 ): Promise<string> {
   let response: Response;
   try {
-    response = await fetch("/mcp", {
+    // A tool call is `long`, not `read`: its work IS the wait (a run may execute for its own
+    // 10-minute ceiling), and a deadline shorter than that would abort a healthy call.
+    response = await fetchWithTimeout("/mcp", {
       method: "POST",
       // The session cookie rides along; nothing here holds a credential.
       headers: { "content-type": "application/json" },
@@ -75,7 +78,7 @@ export async function callTool(
         ...(options.poll ? { poll: true } : {}),
         request: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }
       })
-    });
+    }, "long");
   } catch (cause) {
     // Losing the response does not prove that the request failed to reach the device.
     throw new ToolError(cause instanceof Error ? cause.message : String(cause), 0);
