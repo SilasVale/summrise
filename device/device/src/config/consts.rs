@@ -90,6 +90,14 @@ pub const SUBKEY_KEY_FILE_FLAG: &str = "--subkey-key-file";
 /// The flag naming the epoch subkey certificate file (dev/test override).
 pub const SUBKEY_CERTIFICATE_FILE_FLAG: &str = "--subkey-certificate-file";
 
+/// The flag naming the workspace root anchor public key file (dev/test override of
+/// `control.root_public_key_file`, and the operator flag the deploy unit may pass).
+///
+/// A hub-only fact: on a node it is a configuration error like the entry and subkey flags. The
+/// file holds one 64-lowercase-hex Ed25519 public key (optional trailing newline); when the
+/// build pins a real key too, the two must agree.
+pub const ROOT_PUBLIC_KEY_FILE_FLAG: &str = "--root-public-key-file";
+
 /// The flag naming the accepted revocation floor (dev/test override of `control.min_epoch`).
 pub const SUBKEY_MIN_EPOCH_FLAG: &str = "--subkey-min-epoch";
 

@@ -88,13 +88,7 @@ fn verify_with(
     now_ms: u64,
     current_epoch: u64,
 ) -> Result<VerifyAuthority, VerifyError> {
-    let authority = if summrise_core::grant::verify(
-        &envelope.grant,
-        &envelope.signature,
-        root_anchor,
-    )
-    .is_ok()
-    {
+    let authority = if root_acceptance_arm(root_anchor, envelope) {
         // The pinned root signed it: the path every pre-subkey grant and both defaults take.
         VerifyAuthority::Root
     } else {
@@ -137,4 +131,13 @@ fn verify_with(
         return Err(VerifyError::StaleEpoch);
     }
     Ok(authority)
+}
+
+/// **The root-acceptance arm (M4b retires it).** A grant signed by the workspace root itself,
+/// with no certificate, verifies under the root anchor exactly as before the epoch subkey
+/// existed. It is isolated in this one named function so M4b deletes exactly this branch and
+/// leaves the subkey chain as the only authority; M4a adds no other root-accept path here or in
+/// any device door.
+fn root_acceptance_arm(root_anchor: &VerifyingKey, envelope: &GrantEnvelope) -> bool {
+    summrise_core::grant::verify(&envelope.grant, &envelope.signature, root_anchor).is_ok()
 }

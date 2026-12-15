@@ -74,20 +74,50 @@ impl HubRuntime {
 }
 
 /// Why the hub role could not open.
+///
+/// A named custody refusal carries its closed code and operator-facing detail; `Display` prints
+/// the code exactly once (`{code}: {detail}`), and the detail never repeats a code. The one-shot
+/// usage error is the operator's flag mistake, not a custody refusal.
 #[derive(Debug)]
 pub(crate) enum HubError {
-    /// The custody chain, the pinned root, the identity or a control-role bootstrap file could
-    /// not be used.
-    Custody(String),
+    /// The custody chain, the store, the identity or a control-role bootstrap file could not be
+    /// used: the closed refusal code and its detail.
+    Refused {
+        /// The closed refusal code (`root_anchor_missing`, `subkey_chain_invalid`, ...).
+        code: &'static str,
+        /// What was refused, without repeating the code.
+        detail: String,
+    },
     /// The one-shot `--designate-hub` command was given an unusable invocation.
     Usage(String),
+}
+
+impl HubError {
+    /// A named custody refusal.
+    pub(crate) fn refused(code: &'static str, detail: impl Into<String>) -> Self {
+        HubError::Refused {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    /// The closed refusal code, or `None` for the usage error.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn code(&self) -> Option<&'static str> {
+        match self {
+            HubError::Refused { code, .. } => Some(code),
+            HubError::Usage(_) => None,
+        }
+    }
 }
 
 impl fmt::Display for HubError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            HubError::Custody(detail) => {
-                write!(f, "the hub control role cannot open: {detail}")
+            HubError::Refused { code, detail } => {
+                // The code is the first token and appears exactly once: a boot failure prints
+                // one error line, and operators and tests key on that closed name.
+                write!(f, "{code}: {detail}")
             }
             HubError::Usage(detail) => write!(f, "--designate-hub: {detail}"),
         }
@@ -113,8 +143,18 @@ impl ControlPlane for LocalControlPlane {
 
 /// The audit bridge: the control role's action rows go to the hub's one `events.jsonl`, like
 /// every other hub audit row (the console's `ControlAudit` adapter is the same shape).
-struct DeviceControlAudit {
+pub(crate) struct DeviceControlAudit {
     audit: Arc<crate::mcp::Audit>,
+}
+
+impl DeviceControlAudit {
+    /// The bridge over the data directory's one audit log (the hub boot and the offline
+    /// ceremony both record their control rows there).
+    pub(crate) fn new(data: &Path) -> Self {
+        Self {
+            audit: Arc::new(crate::mcp::Audit::new(data)),
+        }
+    }
 }
 
 impl ControlAudit for DeviceControlAudit {
@@ -185,13 +225,20 @@ fn control_state_for(
         .with_fact_sink(fact_sink)
 }
 
-/// The build-pinned workspace root the subkey chain is checked against.
-fn pinned_root() -> Result<VerifyingKey, HubError> {
-    crate::console::pinned_console_key().map_err(|error| {
-        HubError::Custody(format!(
-            "the workspace root key pin is unavailable: {error}"
-        ))
-    })
+/// The build's compiled workspace root pin, when this build carries a real one.
+///
+/// A placeholder build (no `SUMMRISE_CONSOLE_GRANT_KEY` at build time) is `None`: a configured
+/// root anchor is then the anchor. A malformed compiled key is a refused build fact, never a
+/// silent placeholder.
+pub(crate) fn build_root_pin() -> Result<Option<VerifyingKey>, HubError> {
+    match crate::console::pinned_console_key() {
+        Ok(key) => Ok(Some(key)),
+        Err(crate::console::KeyError::Placeholder) => Ok(None),
+        Err(crate::console::KeyError::BadKey) => Err(HubError::refused(
+            "root_anchor_malformed",
+            "the build's SUMMRISE_CONSOLE_GRANT_KEY is not an Ed25519 public key",
+        )),
+    }
 }
 
 /// The epoch floor the control role opens under: the configured deployment floor and the
@@ -201,10 +248,12 @@ fn floor(configured: u64) -> u64 {
     configured.max(crate::node::process_min_epoch())
 }
 
-/// The control-role configuration this deployment's role facts name.
-fn control_config(config: &Config) -> Result<ControlConfig, HubError> {
-    let deployment = &config.role.control;
-    let data = &config.data;
+/// The control-role configuration the role facts name (store, custody paths, root anchor and
+/// the configured/process floor), without the hub entry's mesh-broker coordinates. Shared by
+/// the hub boot, the one-shot designation and the offline epoch bump so all three read the same
+/// custody paths and floor.
+pub(crate) fn control_config_from_role(data: &Path, role_config: &RoleConfig) -> ControlConfig {
+    let deployment = &role_config.control;
     let subkey = SubkeyConfig {
         key_file: deployment.subkey_key_path(data),
         certificate_file: deployment.subkey_certificate_path(data),
@@ -212,36 +261,79 @@ fn control_config(config: &Config) -> Result<ControlConfig, HubError> {
     };
     let mut control = ControlConfig::for_store(data, subkey);
     control.control_dir = deployment.store_path(data);
+    control.root_public_key_file = deployment.root_anchor_path(data);
+    control
+}
+
+/// The control-role configuration this deployment's role facts name, with the mesh broker the
+/// control plane mints routes against.
+fn control_config(config: &Config) -> Result<ControlConfig, HubError> {
+    let mut control = control_config_from_role(&config.data, &config.role);
     control.mesh_broker = config.mesh_broker.clone();
     control.mesh_broker_trust = crate::mesh::broker_trust(config).map_err(|error| {
-        HubError::Custody(format!("the mesh broker trust facts are unusable: {error}"))
+        HubError::refused(
+            "hub_mesh_config_invalid",
+            format!("the mesh broker trust facts are unusable: {error}"),
+        )
     })?;
     Ok(control)
 }
 
 /// Open the hub role when `config` names it; a node returns `Ok(None)` without touching any
 /// control path or the entry port.
+///
+/// The workspace root anchor is resolved from the configured `control.root_public_key_file` (or
+/// `--root-public-key-file`) and the compiled build pin: the build pin is a cross-check, never
+/// the only source, and no anchor anywhere refuses `root_anchor_missing`.
 pub(crate) fn open(config: &Config) -> Result<Option<HubRuntime>, HubError> {
     if config.role.role != Role::Hub {
         return Ok(None);
     }
-    let root_key = pinned_root()?;
+    let build_pin = build_root_pin()?;
     let now = crate::http::now_ms().max(0) as u64;
-    Ok(Some(open_with_root(config, root_key, now)?))
+    Ok(Some(open_with_pin(config, build_pin, now)?))
+}
+
+/// Open the hub role against an explicit build pin (`None` = placeholder build) and clock: the
+/// production anchor resolution path, testable without a compiled key or the wall clock.
+pub(crate) fn open_with_pin(
+    config: &Config,
+    build_pin: Option<VerifyingKey>,
+    now_ms: u64,
+) -> Result<HubRuntime, HubError> {
+    let control = control_config(config)?;
+    let root_key = control
+        .load_root_anchor(build_pin)
+        .map_err(|error| HubError::refused(error.code(), error.to_string()))?;
+    open_with_control(config, control, root_key, now_ms)
 }
 
 /// Open the hub role against an explicit root anchor and clock (the test seam; the production
-/// caller is [`open`] with the build pin and the wall clock).
+/// caller is [`open`] with the resolved anchor and the wall clock).
+#[cfg(test)]
 pub(crate) fn open_with_root(
     config: &Config,
     root_key: VerifyingKey,
     now_ms: u64,
 ) -> Result<HubRuntime, HubError> {
+    let control = control_config(config)?;
+    open_with_control(config, control, root_key, now_ms)
+}
+
+/// Open the hub role over a resolved configuration and root anchor.
+fn open_with_control(
+    config: &Config,
+    control: ControlConfig,
+    root_key: VerifyingKey,
+    now_ms: u64,
+) -> Result<HubRuntime, HubError> {
     let identity = crate::identity::load_or_mint(&config.data).map_err(|error| {
-        HubError::Custody(format!("the device identity cannot be used: {error}"))
+        HubError::refused(
+            "hub_identity_unusable",
+            format!("the device identity cannot be used: {error}"),
+        )
     })?;
     let hub_node_id = identity.public_hex();
-    let control = control_config(config)?;
     let role = Arc::new(
         ControlRole::open(
             &control.control_dir,
@@ -251,7 +343,7 @@ pub(crate) fn open_with_root(
             OpenMode::Open,
             now_ms,
         )
-        .map_err(|error| HubError::Custody(error.to_string()))?,
+        .map_err(|error| HubError::refused(error.code(), error.to_string()))?,
     );
     let fact_sink = Arc::new(PendingFactSink::default());
     let control_state = control_state_for(config, &role, Arc::clone(&fact_sink));
@@ -364,6 +456,11 @@ fn parse_designate_args(args: &[OsString]) -> Result<DesignateArgs, HubError> {
                     crate::config::SUBKEY_CERTIFICATE_FILE_FLAG,
                 )?));
             }
+            crate::config::ROOT_PUBLIC_KEY_FILE_FLAG => {
+                overrides.root_public_key_file = Some(PathBuf::from(value(
+                    crate::config::ROOT_PUBLIC_KEY_FILE_FLAG,
+                )?));
+            }
             crate::config::SUBKEY_MIN_EPOCH_FLAG => {
                 let raw = value(crate::config::SUBKEY_MIN_EPOCH_FLAG)?;
                 let parsed = raw
@@ -401,9 +498,9 @@ pub(crate) async fn designate_from_args(args: &[OsString]) -> Result<String, Hub
                 .to_owned(),
         ));
     }
-    let root_key = pinned_root()?;
+    let build_pin = build_root_pin()?;
     let now = crate::http::now_ms().max(0) as u64;
-    designate_with_root(&parsed.data, &role_config, root_key, now).await
+    designate_with_pin(&parsed.data, &role_config, build_pin, now).await
 }
 
 /// Whether the invocation names the one-shot `--designate-hub` mode.
@@ -428,8 +525,31 @@ pub(crate) async fn designate_main(args: &[OsString]) -> std::process::ExitCode 
     }
 }
 
+/// Bind the store to this hub's own node id under the build pin (`None` = placeholder build) and
+/// clock: the production anchor resolution path of the one-shot.
+pub(crate) async fn designate_with_pin(
+    data: &Path,
+    role_config: &RoleConfig,
+    build_pin: Option<VerifyingKey>,
+    now_ms: u64,
+) -> Result<String, HubError> {
+    let identity = crate::identity::load_or_mint(data).map_err(|error| {
+        HubError::refused(
+            "hub_identity_unusable",
+            format!("the device identity cannot be used: {error}"),
+        )
+    })?;
+    let control = control_config_from_role(data, role_config);
+    let root_key = control
+        .load_root_anchor(build_pin)
+        .map_err(|error| HubError::refused(error.code(), error.to_string()))?;
+    designate_with_control(data, &identity, &control, root_key, now_ms).await
+}
+
 /// Bind the store to this hub's own node id under an explicit root anchor and clock (the test
-/// seam; the production caller is [`designate_from_args`] with the build pin and the wall clock).
+/// seam; the production caller is [`designate_from_args`] with the resolved anchor and the wall
+/// clock).
+#[cfg(test)]
 pub(crate) async fn designate_with_root(
     data: &Path,
     role_config: &RoleConfig,
@@ -437,24 +557,35 @@ pub(crate) async fn designate_with_root(
     now_ms: u64,
 ) -> Result<String, HubError> {
     let identity = crate::identity::load_or_mint(data).map_err(|error| {
-        HubError::Custody(format!("the device identity cannot be used: {error}"))
+        HubError::refused(
+            "hub_identity_unusable",
+            format!("the device identity cannot be used: {error}"),
+        )
     })?;
+    let control = control_config_from_role(data, role_config);
+    designate_with_control(data, &identity, &control, root_key, now_ms).await
+}
+
+/// The shared designation body: load the persisted pin floor read-only (the serving boot
+/// installs it through `node::boot_pin` before `hub::open`), open the store in
+/// [`OpenMode::Designate`], publish the current epoch fact to the sink seam, and print the
+/// inventory. The one-shot never starts a listener and never bumps the epoch.
+async fn designate_with_control(
+    data: &Path,
+    identity: &Identity,
+    control: &ControlConfig,
+    root_key: VerifyingKey,
+    now_ms: u64,
+) -> Result<String, HubError> {
     // The one-shot reads the persisted pin floor exactly as the hub boot loads it, so the
     // certificate is checked under the same floor the serving hub will open with. Read-only: the
     // one-shot installs no process global and writes no pin file (the serving boot installs the
     // saved floor through `node::boot_pin` before `hub::open`).
-    let persisted = crate::node::load_or_seed(data, &identity, None, now_ms).map_err(|error| {
-        HubError::Custody(format!("the persisted pin floor is unusable: {error}"))
-    })?;
+    let persisted = crate::node::load_or_seed(data, identity, None, now_ms)
+        .map_err(|error| HubError::refused(error.code(), error.to_string()))?;
     let hub_node_id = identity.public_hex();
-    let deployment = &role_config.control;
-    let subkey = SubkeyConfig {
-        key_file: deployment.subkey_key_path(data),
-        certificate_file: deployment.subkey_certificate_path(data),
-        min_epoch: floor(deployment.min_epoch).max(persisted.floor),
-    };
-    let mut control = ControlConfig::for_store(data, subkey);
-    control.control_dir = deployment.store_path(data);
+    let mut control = control.clone();
+    control.subkey.min_epoch = control.subkey.min_epoch.max(persisted.floor);
     let role = ControlRole::open(
         &control.control_dir,
         &control,
@@ -463,7 +594,7 @@ pub(crate) async fn designate_with_root(
         OpenMode::Designate,
         now_ms,
     )
-    .map_err(|error| HubError::Custody(error.to_string()))?;
+    .map_err(|error| HubError::refused(error.code(), error.to_string()))?;
     // The designation publishes the current epoch fact through the sink; delivery over the
     // mesh is M4a P7 (the one-shot has no listener and no mesh dial here). TODO(M5-P7).
     let fact_sink = Arc::new(PendingFactSink::default());
@@ -693,6 +824,261 @@ mod tests {
     }
 
     #[test]
+    fn the_hub_control_floor_is_the_max_of_the_configured_and_the_persisted_pin_floor() {
+        // A boot-installed persisted/process floor above the configured floor is the floor the
+        // hub opens under: the epoch-1 certificate is revoked.
+        let guard = crate::node::process_floor_for_test(2);
+        let (_dir, config) = fixture("hub-floor-process");
+        let error = open_with_root(&config, root().verifying_key(), NOW)
+            .expect_err("a persisted floor above the certificate epoch refuses the hub");
+        assert_eq!(error.code(), Some("subkey_chain_invalid"));
+        assert_eq!(
+            error.to_string().matches("subkey_chain_invalid").count(),
+            1,
+            "one code printed once: {error}"
+        );
+        drop(guard);
+
+        // Without the persisted floor the configured floor 1 admits epoch 1 and the opened role
+        // reports that same floor to the entry facts.
+        let runtime =
+            open_with_root(&config, root().verifying_key(), NOW).expect("epoch 1 opens at floor 1");
+        assert_eq!(runtime.control.subkey().min_epoch, 1);
+        assert_eq!(runtime.auth.subkey_min_epoch, 1);
+        drop(runtime);
+
+        // A workspace at epoch 2 with its epoch-2 certificate opens under a persisted floor 2
+        // even though the configured floor is 1: the floor is the max, not the config alone.
+        let (_dir2, config2) = fixture("hub-floor-epoch2");
+        let certificate =
+            summrise_protocol::sign_subkey(&root(), 2, &subkey().verifying_key(), NOW - 1_000);
+        write_private(
+            &config2.data.join("control/subkey.cert.json"),
+            &serde_json::to_string(&certificate.to_value()).expect("cert json"),
+        );
+        let identity = crate::identity::load_or_mint(&config2.data).expect("identity");
+        let mut workspace = summrise_control::workspace::Workspace::fresh();
+        workspace.id = summrise_control::workspace::WorkspaceId::from_seed(7);
+        workspace.grant_epoch = 2;
+        workspace.hub = Some(identity.public_hex());
+        summrise_control::store::workspace::store::persist(
+            &config2.data.join("control/workspace.json"),
+            &workspace,
+        )
+        .expect("persist the epoch-2 workspace");
+        let guard = crate::node::process_floor_for_test(2);
+        let runtime = open_with_root(&config2, root().verifying_key(), NOW)
+            .expect("floor 2 admits the epoch-2 certificate");
+        assert_eq!(runtime.control.grant_epoch(), 2);
+        assert_eq!(runtime.control.subkey().min_epoch, 2);
+        assert_eq!(runtime.auth.subkey_min_epoch, 2);
+        drop(runtime);
+        drop(guard);
+    }
+
+    fn write_root_anchor(data: &Path, key: &VerifyingKey) -> PathBuf {
+        let dir = data.join("secrets");
+        fs::create_dir_all(&dir).expect("the secrets dir");
+        let path = dir.join("root.pub");
+        fs::write(&path, format!("{}\n", hex(key.as_bytes()))).expect("the anchor file");
+        path
+    }
+
+    fn with_anchor_file(mut config: Config, relative: &str) -> Config {
+        config.role.control.root_public_key_file = Some(PathBuf::from(relative));
+        config
+    }
+
+    #[test]
+    fn the_hub_resolves_its_root_anchor_from_the_configured_file_and_the_build_pin() {
+        let (_dir, config) = fixture("hub-anchor");
+        let anchor = root().verifying_key();
+        write_root_anchor(&config.data, &anchor);
+        let config = with_anchor_file(config, "secrets/root.pub");
+
+        // Placeholder build + configured anchor: the configured file is the anchor.
+        let runtime = open_with_pin(&config, None, NOW)
+            .expect("a configured anchor opens a placeholder build");
+        assert_eq!(runtime.auth.root_key, Some(anchor));
+        assert_eq!(
+            runtime.auth.subkey_certificate.as_ref().map(|c| c.epoch),
+            Some(1),
+            "the entry facts carry the configured subkey certificate"
+        );
+        assert_eq!(
+            runtime.auth.subkey_min_epoch, 1,
+            "the entry's chain floor is the hub's opened floor"
+        );
+        drop(runtime);
+
+        // Real build pin equal to the configured anchor: cross-check passes.
+        let runtime = open_with_pin(&config, Some(anchor), NOW)
+            .expect("a configured anchor equal to the real build pin opens");
+        assert_eq!(runtime.auth.root_key, Some(anchor));
+        drop(runtime);
+
+        // Configured anchor differs from the real build pin: refuse `root_anchor_mismatch`.
+        let other = SigningKey::from_bytes(&[0x44; 32]).verifying_key();
+        let error = open_with_pin(&config, Some(other), NOW)
+            .expect_err("a configured anchor that disagrees with the build pin refuses");
+        assert_eq!(error.code(), Some("root_anchor_mismatch"));
+        assert!(error.to_string().starts_with("root_anchor_mismatch: "));
+        assert_eq!(
+            error.to_string().matches("root_anchor_mismatch").count(),
+            1,
+            "the code is printed once: {error}"
+        );
+
+        // Missing configured file: unreadable.
+        let missing = with_anchor_file(fixture("hub-anchor-missing").1, "secrets/absent.pub");
+        let error = open_with_pin(&missing, None, NOW).expect_err("a missing anchor file refuses");
+        assert_eq!(error.code(), Some("root_anchor_unreadable"));
+        assert!(error.to_string().starts_with("root_anchor_unreadable: "));
+
+        // Malformed configured file: malformed.
+        let (_bad_dir, bad_config) = fixture("hub-anchor-bad");
+        fs::create_dir_all(bad_config.data.join("secrets")).expect("secrets dir");
+        fs::write(bad_config.data.join("secrets/root.pub"), "not-a-key\n").expect("bad anchor");
+        let bad = with_anchor_file(bad_config, "secrets/root.pub");
+        let error = open_with_pin(&bad, None, NOW).expect_err("a malformed anchor file refuses");
+        assert_eq!(error.code(), Some("root_anchor_malformed"));
+        assert!(error.to_string().starts_with("root_anchor_malformed: "));
+
+        // No configured anchor and a placeholder build: `root_anchor_missing`, code once.
+        let (_none_dir, no_anchor) = fixture("hub-anchor-none");
+        let error = open_with_pin(&no_anchor, None, NOW).expect_err("no anchor anywhere refuses");
+        assert_eq!(error.code(), Some("root_anchor_missing"));
+        assert!(error.to_string().starts_with("root_anchor_missing: "));
+        assert_eq!(
+            error.to_string().matches("root_anchor_missing").count(),
+            1,
+            "{error}"
+        );
+        // No configured anchor with a real build pin: the build pin is the anchor.
+        let runtime =
+            open_with_pin(&no_anchor, Some(anchor), NOW).expect("the build pin is a usable anchor");
+        assert_eq!(runtime.auth.root_key, Some(anchor));
+    }
+
+    #[test]
+    fn the_hub_boot_refusal_codes_are_closed_and_printed_once() {
+        let assert_code = |error: HubError, code: &str| {
+            assert_eq!(error.code(), Some(code), "code: {error}");
+            let text = error.to_string();
+            assert!(
+                text.starts_with(code),
+                "the display starts with the code: {text}"
+            );
+            assert_eq!(
+                text.matches(code).count(),
+                1,
+                "one code printed once, not twice: {text}"
+            );
+            text
+        };
+
+        // Broken subkey chain: a certificate for another root.
+        let (_dir, config) = fixture("hub-code-chain");
+        let foreign = summrise_protocol::sign_subkey(
+            &SigningKey::from_bytes(&[0x45; 32]),
+            1,
+            &subkey().verifying_key(),
+            NOW - 1_000,
+        );
+        write_private(
+            &config.data.join("control/subkey.cert.json"),
+            &serde_json::to_string(&foreign.to_value()).expect("cert json"),
+        );
+        let error = open_with_root(&config, root().verifying_key(), NOW)
+            .expect_err("a foreign chain refuses");
+        assert_code(error, "subkey_chain_invalid");
+
+        // Floor above the workspace epoch.
+        let (_dir, config) = fixture("hub-code-floor");
+        let mut config = config;
+        config.role.control.min_epoch = 2;
+        let error = open_with_root(&config, root().verifying_key(), NOW)
+            .expect_err("a revoked epoch refuses");
+        assert_code(error, "subkey_chain_invalid");
+
+        // Seed is not the certificate's key.
+        let (_dir, config) = fixture("hub-code-key");
+        write_private(
+            &config.data.join("control/subkey.seed"),
+            &format!("{}\n", hex(&[0x46; 32])),
+        );
+        let error = open_with_root(&config, root().verifying_key(), NOW)
+            .expect_err("a mismatched seed refuses");
+        assert_code(error, "subkey_key_mismatch");
+
+        // Missing seed file.
+        let (_dir, config) = fixture("hub-code-seed");
+        fs::remove_file(config.data.join("control/subkey.seed")).expect("remove seed");
+        let error = open_with_root(&config, root().verifying_key(), NOW)
+            .expect_err("a missing seed refuses");
+        assert_code(error, "subkey_key_unreadable");
+
+        // A second open while the first holds the store lock.
+        let (_dir, config) = fixture("hub-code-locked");
+        let _held = open_with_root(&config, root().verifying_key(), NOW).expect("first open");
+        let error = open_with_root(&config, root().verifying_key(), NOW).expect_err("second open");
+        let text = assert_code(error, "hub_store_locked");
+        assert!(text.contains("already open"), "{text}");
+
+        // Another host's identity against a hub-bound store.
+        let (_dir, config) = fixture("hub-code-mismatch");
+        let first = open_with_root(&config, root().verifying_key(), NOW).expect("hub A opens");
+        let bound_to = first.control.hub_node_id().to_owned();
+        drop(first);
+        identity_seed_file(&config.data, OTHER_IDENTITY_SEED);
+        let error = open_with_root(&config, root().verifying_key(), NOW)
+            .expect_err("another hub identity refuses");
+        let text = assert_code(error, "hub_mismatch");
+        assert!(text.contains("bound to hub node"), "{text}");
+        assert!(text.contains(&bound_to), "{text}");
+
+        // An unbound store (minimal workspace without `hub`).
+        let (_dir, config) = fixture("hub-code-unbound");
+        let mut workspace = summrise_control::workspace::Workspace::fresh();
+        workspace.id = summrise_control::workspace::WorkspaceId::from_seed(9);
+        summrise_control::store::workspace::store::persist(
+            &config.data.join("control/workspace.json"),
+            &workspace,
+        )
+        .expect("persist unbound workspace");
+        let error = open_with_root(&config, root().verifying_key(), NOW)
+            .expect_err("an unbound store refuses");
+        assert_code(error, "hub_unbound");
+    }
+
+    #[test]
+    fn designate_resolves_the_root_anchor_and_refuses_a_build_pin_mismatch() {
+        let (_dir, config) = fixture("hub-designate-anchor");
+        let anchor = root().verifying_key();
+        write_root_anchor(&config.data, &anchor);
+        let config = with_anchor_file(config, "secrets/root.pub");
+        let other = SigningKey::from_bytes(&[0x47; 32]).verifying_key();
+        let error = futures_lite_block(designate_with_pin(
+            &config.data,
+            &config.role,
+            Some(other),
+            NOW,
+        ))
+        .expect_err("a configured anchor that disagrees with the build pin refuses");
+        assert_eq!(error.code(), Some("root_anchor_mismatch"));
+        assert!(!config.data.join("control/workspace.json").exists());
+
+        // Placeholder build + configured anchor: designation binds the store.
+        let inventory =
+            futures_lite_block(designate_with_pin(&config.data, &config.role, None, NOW))
+                .expect("a configured anchor alone designates");
+        assert!(inventory.starts_with("hub designated:"), "{inventory}");
+        let runtime = open_with_pin(&config, None, NOW).expect("the designated store opens");
+        let identity = crate::identity::load_or_mint(&config.data).expect("the identity");
+        assert_eq!(runtime.control.workspace().hub, Some(identity.public_hex()));
+    }
+
+    #[test]
     fn designate_on_a_fresh_store_binds_reports_inventory_and_writes_one_row() {
         let (_dir, config) = fixture("hub-designate-fresh");
         let root_key = root().verifying_key();
@@ -821,16 +1207,24 @@ mod tests {
 
     /// The real 9VH legacy console state (minimal `workspace.json` `{id,name}`, 14 legacy token
     /// rows, 4 device rows) is copied read-only into a temp data dir and put through the hub
-    /// designation then open path. The source snapshot is never written.
+    /// designation then open path. The source snapshot is never written; when the local survey
+    /// snapshot is absent (CI), the committed **sanitized** fixture of the same shape replaces
+    /// it - no real device key or token hash is committed.
     #[test]
     fn a_real_legacy_console_state_copy_designates_and_opens() {
-        let source = Path::new("/mnt/build/m6-survey/9vh-state");
-        if !source.join("workspace.json").is_file() {
-            eprintln!(
-                "summrise-device: 9VH legacy-state snapshot absent; skipping the real-copy test"
-            );
-            return;
-        }
+        let real = Path::new("/mnt/build/m6-survey/9vh-state");
+        let sanitized =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-console-state");
+        let (source, provenance) = if real.join("workspace.json").is_file() {
+            (real, "real 9VH snapshot copy")
+        } else {
+            (sanitized.as_path(), "sanitized legacy fixture")
+        };
+        assert!(
+            source.join("workspace.json").is_file(),
+            "the sanitized legacy fixture is committed: {}",
+            source.display()
+        );
         let dir = crate::test_support::TempDir::new("hub-9vh");
         let data = dir.join("data");
         let control = data.join("control");
@@ -877,7 +1271,7 @@ mod tests {
             root_key,
             NOW,
         ))
-        .expect("the legacy store designates");
+        .unwrap_or_else(|error| panic!("the legacy store ({provenance}) designates: {error}"));
         assert!(inventory.starts_with("hub designated:"), "{inventory}");
         assert!(inventory.contains("epoch=1"), "{inventory}");
         assert!(

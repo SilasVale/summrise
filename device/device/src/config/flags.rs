@@ -13,8 +13,8 @@ use super::{
     ConfigError, CONSOLE_TOKEN_FLAG, CONSOLE_URL_FLAG, ENTRY_BIND_FLAG, ENTRY_HOST_FLAG,
     ENTRY_TRUSTED_PROXY_FLAG, MESH_BROKERS_FLAG, MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG,
     MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, MESH_RELAYS_FLAG, MESH_RELAY_FLAG,
-    MESH_STUN_FLAG, ROLE_FLAG, SUBKEY_CERTIFICATE_FILE_FLAG, SUBKEY_KEY_FILE_FLAG,
-    SUBKEY_MIN_EPOCH_FLAG,
+    MESH_STUN_FLAG, ROLE_FLAG, ROOT_PUBLIC_KEY_FILE_FLAG, SUBKEY_CERTIFICATE_FILE_FLAG,
+    SUBKEY_KEY_FILE_FLAG, SUBKEY_MIN_EPOCH_FLAG,
 };
 
 /// The flags the app accepts, so an unknown argument can be refused by name.
@@ -45,6 +45,7 @@ pub(super) enum Flag {
     Role,
     SubkeyKeyFile,
     SubkeyCertificateFile,
+    RootPublicKeyFile,
     SubkeyMinEpoch,
 }
 
@@ -76,6 +77,7 @@ impl Flag {
             ROLE_FLAG => Some(Flag::Role),
             SUBKEY_KEY_FILE_FLAG => Some(Flag::SubkeyKeyFile),
             SUBKEY_CERTIFICATE_FILE_FLAG => Some(Flag::SubkeyCertificateFile),
+            ROOT_PUBLIC_KEY_FILE_FLAG => Some(Flag::RootPublicKeyFile),
             SUBKEY_MIN_EPOCH_FLAG => Some(Flag::SubkeyMinEpoch),
             _ => None,
         }
@@ -108,6 +110,7 @@ impl Flag {
             Flag::Role => ROLE_FLAG,
             Flag::SubkeyKeyFile => SUBKEY_KEY_FILE_FLAG,
             Flag::SubkeyCertificateFile => SUBKEY_CERTIFICATE_FILE_FLAG,
+            Flag::RootPublicKeyFile => ROOT_PUBLIC_KEY_FILE_FLAG,
             Flag::SubkeyMinEpoch => SUBKEY_MIN_EPOCH_FLAG,
         }
     }
