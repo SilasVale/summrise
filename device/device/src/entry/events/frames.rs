@@ -197,7 +197,7 @@ mod tests {
             value["device_event"]["event"]["payload"]["tool"],
             "state.get"
         );
-        assert_eq!(text.ends_with("\n\n"), true);
+        assert!(text.ends_with("\n\n"));
     }
 
     #[test]

@@ -206,11 +206,9 @@ impl Reader {
     /// Wait for one heartbeat, failing on anything else.
     async fn heartbeat(&mut self) -> Duration {
         let started = tokio::time::Instant::now();
-        loop {
-            match self.next().await {
-                Read::Message(NodeMessage::Heartbeat) => return started.elapsed(),
-                other => panic!("expected a heartbeat, got {other:?}"),
-            }
+        match self.next().await {
+            Read::Message(NodeMessage::Heartbeat) => started.elapsed(),
+            other => panic!("expected a heartbeat, got {other:?}"),
         }
     }
 }
