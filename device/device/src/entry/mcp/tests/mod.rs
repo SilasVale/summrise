@@ -23,8 +23,8 @@ use summrise_protocol::{
 
 use super::audit::tests::RecordedAudit;
 use super::control::{
-    DeviceRef, GrantRefusalCode, IssuedRoute, McpControl, PrepareRefusal, Prepared, Resolution,
-    TokenFacts, TokenRefusal, WireRefusal,
+    BridgeMintRefusal, DeviceRef, GrantRefusalCode, IssuedRoute, McpControl, MintedAssertion,
+    PageAuthority, PrepareRefusal, Prepared, Resolution, TokenFacts, TokenRefusal, WireRefusal,
 };
 use super::forward::{Dialed, ForwardError, GrantDialer};
 use super::self_device::SelfExecutor;
@@ -530,6 +530,21 @@ impl McpControl for FakeControl {
             return Err(PrepareRefusal::BadFacts);
         }
         Ok(self.route_for(target, now_ms))
+    }
+
+    fn mint_page_bridge(
+        &self,
+        _authority: &PageAuthority,
+        _target_peer: &str,
+        _holder_hex: &str,
+        _ttl_ms: u64,
+        _now_ms: u64,
+    ) -> Result<MintedAssertion, BridgeMintRefusal> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push("mint_page_bridge".to_owned());
+        Err(BridgeMintRefusal::Unavailable)
     }
 
     fn record_used(&self, token_id: &str, _now_ms: u64) {

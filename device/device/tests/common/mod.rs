@@ -1,4 +1,5 @@
-//! Shared O23 fixture for the S4 hub-origin proof and the S4b journal fan-out proof.
+//! Shared O23 fixture for the S4 hub-origin proof, the O18 page bridge proof and the S4b journal
+//! fan-out proof.
 //!
 //! Two real `summrise-device` processes (a hub and a target node) joined through an in-process
 //! mesh broker on loopback, with the hub's control store seeded through `summrise_control`'s
@@ -7,6 +8,14 @@
 //! the hub entry is driven over plain loopback HTTP. Node B boots its workspace pin from a seeded
 //! enrollment credential (the M5 pin source); its console URL is a dead loopback port and no
 //! channel is ever opened, because a node without a pinned workspace refuses every principal.
+//!
+//! **Node B's pin is data-only fixture setup.** The enrollment credential in
+//! `<node data>/console-token.json` and the dead loopback URL in `console.json` are just the two
+//! files M5's boot reads; no console process or channel is started, and no production path is
+//! altered. M5 D8 makes a persisted `workspace-pin.json` floor-only (no credential pin body) until
+//! a later boot source exists, so the real restart path must still be covered by a dedicated test
+//! once that pin source lands. This fixture deliberately keeps the enrollment credential as
+//! test data rather than adding a production hack; see the S4/O18 report addendum for the handoff.
 //!
 //! ## Build-time root pin
 //!
@@ -66,7 +75,7 @@ use summrise_mesh::broker::Broker;
 use summrise_mesh::relay::RelayServer;
 use summrise_protocol::{
     canonical_json, sign_subkey, AssertionEnvelope, Audience, HolderProof, Policy,
-    PrincipalAssertion, PrincipalCredential, ProofEnvelope, Role as ProtocolRole,
+    PrincipalAssertion, PrincipalCredential, ProofEnvelope, Role as ProtocolRole, ServiceName,
     ASSERTION_VERSION, PROOF_VERSION,
 };
 
@@ -87,6 +96,8 @@ pub const NODE_SEED: [u8; 32] = [0x34; 32];
 pub const GHOST_SEED: [u8; 32] = [0x45; 32];
 /// The holder key of the fixture's `/mcp` principal credentials.
 pub const HOLDER_SEED: [u8; 32] = [0x46; 32];
+/// The page-holder key of the fixture's O18 page-door credentials.
+pub const PAGE_HOLDER_SEED: [u8; 32] = [0x47; 32];
 
 /// How long each child process may take to answer health.
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -769,6 +780,158 @@ impl Fixture {
         serde_json::to_string(&credential).expect("a credential serializes")
     }
 
+    /// A real-shape O18 page credential: control-signed under the epoch subkey for the page's
+    /// ephemeral holder key, `page:<random 32 hex>` proof target (what `principal.ts`'s
+    /// `pageTarget()` makes), `PageApi` binding over `POST /mcp` plus `wrapper`, operator role.
+    pub fn page_header(&self, wrapper: &Value) -> String {
+        let now = now_ms();
+        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
+        page_credential_header(&PageCredentialSpec {
+            workspace: &self.workspace_hex,
+            wrapper,
+            page_target: &page_target,
+            audience: Audience::Workspace,
+            role: ProtocolRole::Operator,
+            issued_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: now + 60_000,
+            services: None,
+            allow_destructive: false,
+            tamper: PageTamper::None,
+        })
+    }
+
+    /// The same page credential with the entry's own page target (`page:<hub peer prefix>`).
+    pub fn page_header_entry_page(&self, wrapper: &Value) -> String {
+        let now = now_ms();
+        let page_target = format!("page:{}", &self.hub_id[..32]);
+        page_credential_header(&PageCredentialSpec {
+            workspace: &self.workspace_hex,
+            wrapper,
+            page_target: &page_target,
+            audience: Audience::Workspace,
+            role: ProtocolRole::Operator,
+            issued_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: now + 60_000,
+            services: None,
+            allow_destructive: false,
+            tamper: PageTamper::None,
+        })
+    }
+
+    /// A page credential naming a role (`member` is refused at the MCP entry; operator/admin pass).
+    pub fn page_header_for_role(&self, wrapper: &Value, role: ProtocolRole) -> String {
+        let now = now_ms();
+        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
+        page_credential_header(&PageCredentialSpec {
+            workspace: &self.workspace_hex,
+            wrapper,
+            page_target: &page_target,
+            audience: Audience::Workspace,
+            role,
+            issued_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: now + 60_000,
+            services: None,
+            allow_destructive: false,
+            tamper: PageTamper::None,
+        })
+    }
+
+    /// A page credential whose assertion is bound to another door (`device:<peer>`), not the
+    /// page door its proof names.
+    pub fn wrong_target_page_header(&self, wrapper: &Value) -> String {
+        let now = now_ms();
+        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
+        page_credential_header(&PageCredentialSpec {
+            workspace: &self.workspace_hex,
+            wrapper,
+            page_target: &page_target,
+            audience: Audience::Device(self.node_id.clone()),
+            role: ProtocolRole::Operator,
+            issued_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: now + 60_000,
+            services: None,
+            allow_destructive: false,
+            tamper: PageTamper::None,
+        })
+    }
+
+    /// A page credential whose assertion expired a minute ago (`403 unauthorized`).
+    pub fn expired_page_header(&self, wrapper: &Value) -> String {
+        let now = now_ms();
+        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
+        page_credential_header(&PageCredentialSpec {
+            workspace: &self.workspace_hex,
+            wrapper,
+            page_target: &page_target,
+            audience: Audience::Workspace,
+            role: ProtocolRole::Operator,
+            issued_at_ms: now.saturating_sub(120_000),
+            expires_at_ms: now.saturating_sub(60_000),
+            services: None,
+            allow_destructive: false,
+            tamper: PageTamper::None,
+        })
+    }
+
+    /// A page credential whose holder proof signature was corrupted (`403 unauthorized`).
+    pub fn tampered_page_header(&self, wrapper: &Value) -> String {
+        let now = now_ms();
+        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
+        page_credential_header(&PageCredentialSpec {
+            workspace: &self.workspace_hex,
+            wrapper,
+            page_target: &page_target,
+            audience: Audience::Workspace,
+            role: ProtocolRole::Operator,
+            issued_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: now + 60_000,
+            services: None,
+            allow_destructive: false,
+            tamper: PageTamper::ProofSignature,
+        })
+    }
+
+    /// A page credential whose assertion signature was corrupted (`403 unauthorized`).
+    pub fn tampered_assertion_page_header(&self, wrapper: &Value) -> String {
+        let now = now_ms();
+        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
+        page_credential_header(&PageCredentialSpec {
+            workspace: &self.workspace_hex,
+            wrapper,
+            page_target: &page_target,
+            audience: Audience::Workspace,
+            role: ProtocolRole::Operator,
+            issued_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: now + 60_000,
+            services: None,
+            allow_destructive: false,
+            tamper: PageTamper::AssertionSignature,
+        })
+    }
+
+    /// A page credential with a custom authority (services narrowing / destructive consent).
+    pub fn page_header_with_authority(
+        &self,
+        wrapper: &Value,
+        services: Option<Vec<ServiceName>>,
+        allow_destructive: bool,
+    ) -> String {
+        let now = now_ms();
+        let page_target = format!("page:{:032x}", NEXT.fetch_add(1, Ordering::Relaxed));
+        page_credential_header(&PageCredentialSpec {
+            workspace: &self.workspace_hex,
+            wrapper,
+            page_target: &page_target,
+            audience: Audience::Workspace,
+            role: ProtocolRole::Operator,
+            issued_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: now + 60_000,
+            services,
+            allow_destructive,
+            tamper: PageTamper::None,
+        })
+    }
+
     /// The hub entry URL.
     pub fn broker_url(&self) -> &str {
         &self.broker_url
@@ -1132,6 +1295,119 @@ fn build_principal_credential(
 fn principal_header_for(target_peer: &str, wrapper: &Value, workspace: &str, now: u64) -> String {
     let credential = build_principal_credential(target_peer, wrapper, workspace, now);
     serde_json::to_string(&credential).expect("a credential serializes")
+}
+
+// ---------------------------------------------------------------------------------------------
+// O18 page-door credential helpers (`page:<32 hex>` target, `PageApi` binding)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageTamper {
+    None,
+    ProofSignature,
+    AssertionSignature,
+}
+
+struct PageCredentialSpec<'a> {
+    workspace: &'a str,
+    wrapper: &'a Value,
+    page_target: &'a str,
+    audience: Audience,
+    role: ProtocolRole,
+    issued_at_ms: u64,
+    expires_at_ms: u64,
+    services: Option<Vec<ServiceName>>,
+    allow_destructive: bool,
+    tamper: PageTamper,
+}
+
+fn flip_hex_first(hex_text: String) -> String {
+    let mut bytes = hex_text.into_bytes();
+    bytes[0] = if bytes[0] == b'0' { b'1' } else { b'0' };
+    String::from_utf8(bytes).expect("hex is ASCII")
+}
+
+/// Build a page-door principal credential with the real page shape:
+/// control subkey-signed assertion for the page's ephemeral holder key, `page:<32 hex>` proof
+/// target, and a holder proof bound to `POST\n/mcp\n<canonical wrapper>`. The epoch subkey
+/// certificate rides as the credential's `subkey` sibling, exactly as `principalFetch` sends it.
+fn page_credential_header(spec: &PageCredentialSpec<'_>) -> String {
+    let root = SigningKey::from_bytes(&ROOT_SEED);
+    let subkey = SigningKey::from_bytes(&SUBKEY_SEED);
+    let holder = SigningKey::from_bytes(&PAGE_HOLDER_SEED);
+    let claims = PrincipalAssertion {
+        v: ASSERTION_VERSION,
+        workspace: spec.workspace.to_owned(),
+        principal: "00".repeat(16),
+        role: spec.role,
+        services: spec.services.clone(),
+        grant_epoch: 1,
+        issued_at_ms: spec.issued_at_ms,
+        expires_at_ms: spec.expires_at_ms,
+        audience: spec.audience.clone(),
+        policy: Policy::Open,
+        holder: hex(holder.verifying_key().as_bytes()),
+        allow_destructive: spec.allow_destructive,
+        nonce: format!(
+            "{:016x}{:016x}",
+            spec.issued_at_ms,
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ),
+    };
+    let mut assertion_signature = hex(&subkey
+        .sign(claims.canonical_message().as_bytes())
+        .to_bytes());
+    if spec.tamper == PageTamper::AssertionSignature {
+        assertion_signature = flip_hex_first(assertion_signature);
+    }
+    let assertion_hash = {
+        let mut hasher = Sha256::new();
+        hasher.update(claims.canonical_message().as_bytes());
+        hasher.update(b"\n");
+        hasher.update(assertion_signature.as_bytes());
+        hex(&hasher.finalize())
+    };
+    let request_hash = sha256_hex(&format!(
+        "POST\n/mcp\n{}",
+        canonical_json(spec.wrapper.clone())
+    ));
+    let proof = HolderProof {
+        v: PROOF_VERSION,
+        assertion_hash,
+        nonce: format!(
+            "{:016x}{:016x}",
+            now_ms(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ),
+        issued_at_ms: now_ms(),
+        target: spec.page_target.to_owned(),
+        request_hash,
+    };
+    let mut proof_signature = hex(&holder.sign(proof.canonical_message().as_bytes()).to_bytes());
+    if spec.tamper == PageTamper::ProofSignature {
+        proof_signature = flip_hex_first(proof_signature);
+    }
+    let certificate = sign_subkey(
+        &root,
+        1,
+        &subkey.verifying_key(),
+        now_ms().saturating_sub(1_000),
+    );
+    let credential = PrincipalCredential {
+        assertion: AssertionEnvelope {
+            assertion: claims,
+            signature: assertion_signature,
+        },
+        proof: ProofEnvelope {
+            proof,
+            signature: proof_signature,
+        },
+    };
+    let mut body = serde_json::to_value(&credential).expect("a credential serializes");
+    body.as_object_mut()
+        .expect("a credential object")
+        .insert("subkey".to_owned(), certificate.to_value());
+    serde_json::to_string(&body).expect("a credential serializes")
 }
 
 // ---------------------------------------------------------------------------------------------

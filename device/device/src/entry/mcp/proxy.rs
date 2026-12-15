@@ -1,9 +1,11 @@
 //! `POST /mcp`: the operator/principal proxy.
 //!
 //! Principal header only (a bearer, cookie or session beside it is not an authority and is
-//! ignored); body `{device_id, request, grant?, poll?}`; verified at the entry for `mcp:<peer>`
-//! against the page's `POST\n/mcp\n<canonical body>` proof, then forwarded as the inner `request`
-//! through the shared principal/self seam. No local answers, ever: `initialize`, `ping`,
+//! ignored); body `{device_id, request, grant?, poll?}`. A portable principal is verified at the
+//! entry for `mcp:<peer>` against the inner request (`Mcp`) and forwarded unchanged. An O18
+//! page-door credential (proof target `page:<32 hex>`, `PageApi` binding over the exact wrapper)
+//! is verified by the page door and bridged to a short-lived target-bound child credential before
+//! entering the same shared principal/self seam. No local answers, ever: `initialize`, `ping`,
 //! notifications and unknown methods all reach the target, and `poll` is accepted and ignored.
 
 use axum::body::Body;
@@ -15,6 +17,7 @@ use serde_json::{json, Value};
 use super::audit::Caller;
 use super::control::WireRefusal;
 use super::forward::{forward_principal, issue_route_for_target, PrincipalCall};
+use super::page_bridge::{bridge_page_credential, is_page_credential, BridgedCredential};
 use super::principal_gate::verify_principal_at_entry;
 use super::state::McpState;
 use super::wire::{WireError, MAX_BODY_BYTES};
@@ -111,20 +114,44 @@ pub(crate) async fn handle(state: &McpState, request: Request<Body>) -> Response
             return closed_error("unknown", StatusCode::FORBIDDEN);
         }
     };
-    // The proof is bound to the inner JSON-RPC request, exactly S1's target semantics: the
-    // target and self admission passes verify the same credential against `Mcp` over the
-    // forwarded request, so a proof the entry accepts is one the target can accept unchanged.
-    let binding = RequestBinding::Mcp(&parsed.request);
-    if let Err(refusal) = verify_principal_at_entry(
-        state,
-        &credential,
-        certificate.as_ref(),
-        &binding,
-        &target.peer_id,
-        now,
-    ) {
-        return refusal.into_response();
-    }
+    // Two credential shapes reach this door:
+    // - a portable principal, bound to this target (`mcp:<peer>`) over the inner request, keeps
+    //   its exact existing verification and is forwarded unchanged;
+    // - a page-door credential (the page's own `page:<32 hex>` target and `PageApi` binding over
+    //   the wrapper) is verified by the page door and bridged into a short-lived target-bound
+    //   child credential before it enters the same shared forward/target-admission path.
+    let bridged: BridgedCredential;
+    let (principal, principal_subkey) = if is_page_credential(&credential) {
+        bridged = match bridge_page_credential(
+            state,
+            control.as_ref(),
+            &credential,
+            &parsed.wrapper,
+            &parsed.request,
+            &target,
+            now,
+        ) {
+            Ok(value) => value,
+            Err(error) => return error.into_response(),
+        };
+        (&bridged.credential, bridged.subkey.as_ref())
+    } else {
+        // The proof is bound to the inner JSON-RPC request, exactly S1's target semantics: the
+        // target and self admission passes verify the same credential against `Mcp` over the
+        // forwarded request, so a proof the entry accepts is one the target can accept unchanged.
+        let binding = RequestBinding::Mcp(&parsed.request);
+        if let Err(refusal) = verify_principal_at_entry(
+            state,
+            &credential,
+            certificate.as_ref(),
+            &binding,
+            &target.peer_id,
+            now,
+        ) {
+            return refusal.into_response();
+        }
+        (&credential, certificate.as_ref())
+    };
     let route = match issue_route_for_target(state, control.as_ref(), &target, now).await {
         Ok(route) => route,
         Err(response) => return response,
@@ -133,8 +160,8 @@ pub(crate) async fn handle(state: &McpState, request: Request<Body>) -> Response
     let call = PrincipalCall {
         target: &target,
         route_id: proxy_route(),
-        principal: &credential,
-        principal_subkey: certificate.as_ref(),
+        principal,
+        principal_subkey,
         route: route.as_ref(),
         mcp: parsed.request,
         caller: Caller::Console,

@@ -403,22 +403,79 @@ impl EntryAuth {
             enforce_confirm: false,
             pin_confirmed: false,
         };
-        let admitted = match crate::principal::verify_with_key_for_request(
-            &credential,
+        let admitted = self
+            .verify_against_trust(&credential, context, binding)
+            .map_err(|refusal| AuthError::Refused(refusal.code()))?;
+        Ok(Verified {
+            principal_id: admitted.principal,
+            workspace,
+            role: admitted.role,
+            epoch: admitted.grant_epoch,
+            expires_at_ms: admitted.expires_at_ms,
+        })
+    }
+
+    /// Verify a page-door principal credential presented in the request header, bound to the
+    /// exact `POST /mcp` wrapper the page sent.
+    ///
+    /// The page's portable holder key proves the assertion for a page door target (`page:<32
+    /// hex>`, chosen by the page and validated by the wire proof shape) with a `PageApi` binding
+    /// over the wrapper. Everything else is the same offline pass the cookie door runs: workspace
+    /// pin, root/subkey chain, holder signature, audience, time, epoch, policy and replay. Returns
+    /// the admitted claims so the bridge can check the target door's role rule and mint a
+    /// target-bound child credential without widening them.
+    pub(crate) fn verify_page_credential(
+        &self,
+        credential: &PrincipalCredential,
+        wrapper: &Value,
+    ) -> Result<crate::principal::AdmittedPrincipal, AuthError> {
+        let target = credential.proof.proof.target.as_str();
+        if !target.starts_with("page:") {
+            return Err(AuthError::Refused(
+                crate::principal::PrincipalRefusal::AudienceMismatch.code(),
+            ));
+        }
+        let binding = RequestBinding::PageApi {
+            method: "POST",
+            path: "/mcp",
+            body: Some(wrapper),
+        };
+        let pin = self
+            .workspace_pin
+            .as_ref()
+            .map(|(workspace, epoch)| (workspace.as_str(), *epoch));
+        let context = AssertionContext {
+            workspace_pin: pin,
+            target,
+            now_ms: self.now_ms(),
+            enforce_max_age: false,
+            enforce_confirm: false,
+            pin_confirmed: false,
+        };
+        self.verify_against_trust(credential, context, &binding)
+            .map_err(|refusal| AuthError::Refused(refusal.code()))
+    }
+
+    /// Run one verifier pass over the entry's pinned root, with the one ordered subkey retry:
+    /// root first; only a signature failure retries under the pinned epoch subkey after its
+    /// root-signed certificate is re-checked at the assertion's own epoch under the floor and
+    /// expiry. Nothing before the signature step has a side effect, so the retry is one decision
+    /// and at most one pass can reach the replay insert.
+    fn verify_against_trust(
+        &self,
+        credential: &PrincipalCredential,
+        context: AssertionContext<'_>,
+        binding: &RequestBinding<'_>,
+    ) -> Result<crate::principal::AdmittedPrincipal, crate::principal::PrincipalRefusal> {
+        match crate::principal::verify_with_key_for_request(
+            credential,
             context,
             binding,
             &self.replay,
             self.root_key.as_ref(),
         ) {
-            // The root did not sign it: a pinned epoch subkey may have. Only the signature step
-            // failed, and nothing before the replay log has a side effect, so the retry is still
-            // one decision - at most one pass can reach the replay insert. The subkey is never
-            // trusted bare: its root-signed certificate is re-checked here at the assertion's own
-            // epoch under the configured floor and expiry, and only a chain that names the
-            // configured key is tried.
             Err(crate::principal::PrincipalRefusal::BadSignature) => {
-                let bad =
-                    || AuthError::Refused(crate::principal::PrincipalRefusal::BadSignature.code());
+                let bad = || crate::principal::PrincipalRefusal::BadSignature;
                 let (Some(root), Some(subkey), Some(certificate)) = (
                     self.root_key.as_ref(),
                     self.subkey.as_ref(),
@@ -430,15 +487,15 @@ impl EntryAuth {
                     .verify_chain(
                         root,
                         self.subkey_min_epoch,
-                        envelope.assertion.grant_epoch,
-                        now,
+                        credential.assertion.assertion.grant_epoch,
+                        context.now_ms,
                     )
                     .map_err(|_| bad())?;
                 if chained != *subkey {
                     return Err(bad());
                 }
                 crate::principal::verify_with_key_for_request(
-                    &credential,
+                    credential,
                     context,
                     binding,
                     &self.replay,
@@ -447,14 +504,6 @@ impl EntryAuth {
             }
             other => other,
         }
-        .map_err(|refusal| AuthError::Refused(refusal.code()))?;
-        Ok(Verified {
-            principal_id: admitted.principal,
-            workspace,
-            role: admitted.role,
-            epoch: admitted.grant_epoch,
-            expires_at_ms: admitted.expires_at_ms,
-        })
     }
 }
 
