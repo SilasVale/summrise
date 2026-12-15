@@ -213,6 +213,8 @@ jobs:
           cargo test --manifest-path device/console-logic/Cargo.toml
       - name: the wasm logic matches its sources
         run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic
+      - name: the wasm payload contract matches its Rust declarations
+        run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- payload-contract --check
       - name: the c6 channel-gap contract matches its fixture
         run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- c6-contract
       - name: the run-limits contract matches its surfaces
@@ -325,6 +327,23 @@ jobs:
       - name: sign in, open a pty, read the marker back, and count the token rows
         working-directory: device/console-page/web
         run: npm run gate:browser
+      # THE THREE-STEP RULE IS WALKED, NOT ARGUED (docs/PRODUCT.md rule 13). Seven common tasks,
+      # each from its own start destination, counting only trusted human actions: typing is not a
+      # step, submitting is, a sheet is the step that opened it, and a jump is a step. Report-only
+      # while the two audited failures wait for their redesign; deleting `continue-on-error` (and
+      # `--report-only`) is the one change that makes it blocking. The JSON sequence is printed on
+      # failure, so a red run is its own evidence.
+      - name: walk the common tasks and count their steps
+        working-directory: device/console-page/web
+        continue-on-error: true
+        run: npm run gate:flow -- --report-only
+      # **MOTION EXPLAINS CHANGE AND STOPS UNDER REDUCED MOTION.** motion-gate.mjs already drove
+      # 30+ genuine views with reduced motion and failed on any element still moving, but neither
+      # CI nor pre-push ran it: `package.json` had the script and nothing invoked it. The browser
+      # installed above is the same one it launches, so the step costs a run, not an install.
+      - name: motion explains change and stops under reduced motion
+        working-directory: device/console-page/web
+        run: npm run gate:motion
 
   device-windows:
     name: device (the Windows lifecycle)

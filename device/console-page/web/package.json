@@ -11,8 +11,9 @@
     "test:vitest": "vitest run",
     "typecheck": "tsc --noEmit",
     "gate:browser": "node scripts/browser-gate.mjs",
-    "gate:motion": "node scripts/motion-gate.mjs",
-    "gate:destructive": "node scripts/destructive-journey.mjs"
+    "gate:destructive": "node scripts/destructive-journey.mjs",
+    "gate:flow": "node scripts/flow-gate.mjs",
+    "gate:motion": "node scripts/motion-gate.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

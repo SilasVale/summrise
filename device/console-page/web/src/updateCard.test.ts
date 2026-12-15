@@ -56,7 +56,7 @@ describe("updateRows — the panel's UPDATES grid, one version per row", () => {
     });
     expect(rows[3]).toMatchObject({ text: "canary" });
     // ONE VERSION PER ROW, AND THIS VERSION ON ONE ROW: no `Running`/`Last target` row repeats it.
-    expect(rows.filter((row) => row.text.includes("0.3.290"))).toHaveLength(1);
+    expect(rows.filter((row) => (row.text ?? "").includes("0.3.290"))).toHaveLength(1);
     expect(rows.map((row) => row.label)).not.toContain("Running");
     expect(rows.map((row) => row.label)).not.toContain("Last target");
     // `Last outcome applied` under `Applied 0.3.290` adds nothing: the applied row says it, and
@@ -324,8 +324,8 @@ describe("updateRows — the running version against the staged release", () => 
       text: "0.3.292 · ahead of the release 0.3.291"
     });
     // No other row repeats the running version or the release.
-    expect(rows.filter((row) => row.text.includes("0.3.292"))).toHaveLength(1);
-    expect(rows.filter((row) => row.text.includes("0.3.291"))).toHaveLength(1);
+    expect(rows.filter((row) => (row.text ?? "").includes("0.3.292"))).toHaveLength(1);
+    expect(rows.filter((row) => (row.text ?? "").includes("0.3.291"))).toHaveLength(1);
   });
 
   it("says a machine on the release is current, without writing the number twice", () => {

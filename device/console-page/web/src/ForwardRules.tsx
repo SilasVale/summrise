@@ -8,10 +8,18 @@ import {
   type ForwardHealthRead,
   type ForwardRow
 } from "./forwardApi";
-import { spanText } from "./age";
 import { useLiveTools } from "./useLiveTools";
 import { useRequestGate } from "./requests";
 import type { Grant } from "./terminal";
+import { EmptyState } from "./ui/EmptyState";
+import { ErrorLine } from "./ui/ErrorLine";
+import { Notice } from "./ui/Notice";
+import { Skeleton } from "./ui/Skeleton";
+import {
+  forwardCarriedSentence as carriedSentence,
+  forwardListenSentence as listenSentence,
+  forwardRuleState as stateOf
+} from "./logic";
 
 /**
  * The machine's forward rules: what is listening, what it carries, and the two acts that change it.
@@ -35,41 +43,6 @@ import type { Grant } from "./terminal";
  * `not listening · 3 bind attempts · last error: …` while another reads `listening for 2 h · 41 carried`
  * — and the first is the one that needs a person.
  */
-
-/** How a rule's state is labelled. A chip carries a WORD, never a colour alone. */
-function stateOf(rule: ForwardRow): { label: string; className: string } {
-  if (rule.listening) return { label: "Listening", className: "chip chip-ok" };
-  if (rule.last_error !== null) return { label: "Not listening", className: "chip chip-bad" };
-  return { label: "Starting", className: "chip chip-warn" };
-}
-
-/**
- * How long this rule has been bound, measured AGAINST THE MOMENT THE LIST WAS READ.
- *
- * **`since_ms` IS THE DEVICE'S CLOCK AND `Date.now()` IS THE BROWSER'S.** Subtracting one from the
- * other is a number that looks like an age and is not one: a device two minutes ahead makes every
- * rule read "bound 2 m" the instant it binds, and one two minutes behind makes it read "bound 0 s"
- * for two minutes. The read's own moment — taken when the console asked, on the console's clock —
- * removes the skew for every row of one read at once.
- */
-function listenSentence(rule: ForwardRow, readAtMs: number): string {
-  if (!rule.listening || rule.since_ms === null) {
-    return rule.attempts === 0 ? "binding now" : `${rule.attempts} bind attempts`;
-  }
-  // A device clock AHEAD of the console's yields a negative age, and a negative span is not a
-  // measurement: it is the two clocks disagreeing, so the sentence says the one thing it knows.
-  const span = readAtMs - rule.since_ms;
-  if (span < 0) return "bound (this machine's clock is ahead of the console's)";
-  return `bound ${spanText(span)}`;
-}
-
-function carriedSentence(count: number): string {
-  // **"CARRIED", NOT "CONNECTIONS".** The device's own doc says the count is both directions ended
-  // without an error — a connection that was accepted and refused is a log line, not a count. A
-  // page that said "connections" would make the number mean "arrived" while the device means "worked".
-  return `${count} ${count === 1 ? "connection" : "connections"} carried`;
-}
-
 
 export function ForwardRules({
   grant,
@@ -182,35 +155,28 @@ export function ForwardRules({
         // Measured 2026-11-11 by the card-level pass: this `.empty-state` sits inside `.system-section` and measured
         // **1.000** — a card painted the card's own colour, 962x147 of hairline around nothing. The atom records two
         // shapes; a block inside a card takes the one with no surface of its own.
-        <section className="empty-state in-card">
-          <h3>Older build</h3>
-          <p className="hint">
-            This machine does not advertise the forward tools yet. It needs a newer Summrise to
-            carry rules. Forward support is not enabled on this build.
-          </p>
-        </section>
+        <EmptyState inCard title="Older build"
+          sentence="This machine does not advertise the forward tools yet. It needs a newer Summrise to carry rules. Forward support is not enabled on this build." />
       ) : offline ? (
         <p className="hint">
           The machine is offline; the rules it carries are read when it answers.
         </p>
       ) : readError !== null ? (
-        <div className="notice" role="status">
-          <span>{readError}</span>
-          <button type="button" disabled={reading} onClick={() => void read()}>
-            {reading ? "Reading…" : "Retry"}
-          </button>
-        </div>
+        <Notice action={<button type="button" disabled={reading} onClick={() => void read()}>
+          {reading ? "Reading…" : "Retry"}
+        </button>}>{readError}</Notice>
       ) : rows === null ? (
-        <div className="skeleton-list" aria-label="Reading the forward rules" role="status">
-          {[0, 1].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+        <Skeleton label="Reading the forward rules">
+          {[0, 1, 2].map((row) => (
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       ) : rows.length === 0 ? (
-        <section className="empty-state">
+        <EmptyState action={
+          <button type="button" disabled={reading} onClick={() => void read()}>
+            {reading ? "Checking…" : "Check again"}
+          </button>
+        }>
           <p className="hint">
             No forward rules configured. A rule takes a port on this machine and carries it through
             one SSH connection to a host that opens nothing of its own.
@@ -224,7 +190,7 @@ export function ForwardRules({
             A rule is written on the machine itself — <code>forwards.json</code> in its data
             directory — and appears here once the machine carries it.
           </p>
-        </section>
+        </EmptyState>
       ) : (
         <div className="forward-list">
           {rows.map((rule) => {
@@ -254,7 +220,7 @@ export function ForwardRules({
                     {chip.detail !== null && <> · {chip.detail}</>}
                     {observed !== null && <> · {observed}</>}
                   </p>
-                  {rule.last_error !== null && <p className="error" role="alert">{rule.last_error}</p>}
+                  {rule.last_error !== null && <ErrorLine>{rule.last_error}</ErrorLine>}
                 </div>
               </article>
             );

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { deviceStateFailure, readDeviceState, type DeviceSelf } from "./stateApi";
 import type { Grant } from "./terminal";
+import { Notice } from "./ui/Notice";
 
 /**
  * **WHAT THE MACHINE SAYS ABOUT ITSELF (the hundred-and-seventy-seventh list).**
@@ -57,12 +58,9 @@ export function DeviceSelfView(props: { grant: Grant; online?: boolean }) {
     <details className="card-details self-view" open>
       <summary>The machine's own record</summary>
       {failed !== null && (
-        <div className="notice" role="status">
-          <span>{failed}</span>
-          <button type="button" disabled={reading || props.online === false} onClick={() => void read()}>
-            {reading ? "Retrying…" : "Retry"}
-          </button>
-        </div>
+        <Notice action={<button type="button" disabled={reading || props.online === false} onClick={() => void read()}>
+          {reading ? "Retrying…" : "Retry"}
+        </button>}>{failed}</Notice>
       )}
       {props.online === false && self === null && failed === null && (
         <p className="hint">The machine is offline, so its own record cannot be read.</p>

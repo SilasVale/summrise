@@ -85,16 +85,17 @@ The console is one hub per machine, not a control panel of features:
 - **Machines** is the fleet list, machine selection and **Add a machine**.
 - **Activity** is the record: every call, its sentence, its token, its device and its result, with the
   evidence behind the row.
-- **Access** is **Endpoint**, **Clients and tokens**, and the workspace access policy: how a client
-  connects, what its credentials may do, and who in this workspace may reach which machines.
-- **Device** is the operator's hands, and the machine's own answer: eight tabs today, **Overview ·
-  Terminal · Screen · Files · Runs · Tools · Memory · Machine**, landing on Terminal (the
-  integration branch in flight reduces this to six — Terminal · Screen · Files · Runs · Tools ·
-  Machine — once it lands). **Tools** is every tool the device
-  advertises — built-in and plugin, grouped by capability — with the plugin list as a section of the
-  same answer.
+- **Access** is the workspace's reachability and credential management: which tokens exist, what
+  each may reach, and how to rotate or revoke one.
+- **Device** is the operator's hands, and the machine's own answer: Terminal · Screen · Files · Runs ·
+  **Tools** · Machine. **Tools** is every tool the device advertises — built-in and plugin, grouped by
+  capability — with the plugin list as a section of the same answer.
 
-**Connect is a sheet, not a surface**: a verb with a focused job (endpoint, client config, tokens).
+Overview and Memory are not Device tabs: Overview is Home's question (and the Machine tab's live
+facts), Memory is a capability Tools owns as its `#tools-memory` section. Their old addresses
+(`#device/overview`, `#device/memory`) still resolve to the destination that answers them.
+
+**Connect is a sheet, not a surface**: a verb with a focused job (endpoint, client config, one mint).
 The fifth destination is **Device**, and the **Machine** tab inside it is the selected machine's own
 page, not a second destination. The fleet is Home's zero state; the account menu holds the identity,
 the console version, Connect a client, Tokens, Copy console URL, Documentation and Sign out (Settings
@@ -153,11 +154,13 @@ is a constraint on a change, not a mood.
     meant to touch is a finding.
 12. **One destination, one question.** A destination answers exactly one question its operator
     arrived with, and its name is that question: Overview asks what the hub is doing, Machines
-    which machine this is, Activity what happened, Access who may connect, Device what to do on
-    the selected machine. A destination that needs two sentences is two destinations, the count
-    does not grow without a deletion (rule 10), and the Device workspace holds eight tabs today,
-    from Overview through Machine (the integration branch in flight reduces this to six once it
-    lands). The list, the questions and the tab count are pinned in
+    which machine to work on, Activity what happened, Access who may connect, Device what to do
+    on the selected machine. If a sentence cannot state a destination's task, it is a section of
+    another destination, not a destination. A destination that needs two sentences is two
+    destinations, the count does not grow without a deletion (rule 10), and the number of tabs is
+    a consequence of this rule, not a target. The Device workspace holds six tabs: Terminal,
+    Screen, Files, Runs, Tools and Machine (Overview and Memory retired). The list, the questions
+    and the tab count are pinned in
     `docs/superpowers/specs/layout-contract.json` and checked by
     `device/console-page/web/src/layoutContract.test.ts`.
 13. **A common task is three steps.** From the destination where a common task starts to the

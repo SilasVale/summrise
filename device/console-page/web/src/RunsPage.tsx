@@ -6,6 +6,7 @@ import { clockTime, exactMoment, isoDate, message } from "./format";
 import { useRequestGate } from "./requests";
 import { age } from "./age";
 import { callTool, type Grant } from "./terminal";
+import { Skeleton } from "./ui/Skeleton";
 import "./styles/records.css";
 import {
   HISTORY_LIMIT,
@@ -22,6 +23,15 @@ import {
 } from "./runFormat";
 import { runLimitDetail, runLimitation } from "./runHonesty";
 import { readRunStatus, type StatusRead } from "./runStatus";
+import { ErrorLine } from "./ui/ErrorLine";
+
+/**
+ * One failure line: the page's sentence, with the route's own answer kept as the line's title.
+ */
+type Failure = { text: string; detail: string };
+
+/** The history read's own words, kept in one place: the skeleton stands while they are the note. */
+const HISTORY_READING = "Reading the machine's run history…";
 
 /**
  * Runs, as a page: the history of the last runs and the record one kept.
@@ -35,6 +45,7 @@ import { readRunStatus, type StatusRead } from "./runStatus";
  * browser, memory and monitors. The history keeps no output bodies, so this page never grows an
  * output box for a past run: it says why there is nothing to show instead.
  */
+
 export function RunsPage({
   grant,
   focusRunId = null,
@@ -50,13 +61,13 @@ export function RunsPage({
 }) {
   const offline = deviceOnline === false;
   const [history, setHistory] = useState<RunRecord[]>([]);
-  const [historyNote, setHistoryNote] = useState("Reading the machine's run history…");
-  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyNote, setHistoryNote] = useState(HISTORY_READING);
+  const [historyError, setHistoryError] = useState<Failure | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [detail, setDetail] = useState<RunRecord | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<Failure | null>(null);
   // A status check is one separate, bounded question about the open run. Its answer is a
   // `StatusRead`, not a `RunRecord`, so it is never merged into the record above.
   const [status, setStatus] = useState<StatusRead | null>(null);
@@ -120,7 +131,10 @@ export function RunsPage({
     } catch (cause) {
       if (historyGate.stale(ticket)) return;
       if (!listed.current) setHistoryNote("The machine's run history could not be read.");
-      setHistoryError("Could not read the run history: " + message(cause));
+      setHistoryError({
+        text: "The run history could not be read. Refresh the history, or check that the machine is online.",
+        detail: message(cause)
+      });
     } finally {
       if (!historyGate.stale(ticket)) setLoadingHistory(false);
     }
@@ -137,7 +151,7 @@ export function RunsPage({
     listed.current = false;
     focused.current = null;
     setHistory([]);
-    setHistoryNote("Reading the machine's run history…");
+    setHistoryNote(HISTORY_READING);
     setHistoryError(null);
     setDetail(null);
     setDetailId(null);
@@ -196,7 +210,10 @@ export function RunsPage({
       } catch (cause) {
         if (detailGate.stale(ticket)) return;
         setDetail(null);
-        setDetailError("Could not read run " + row.id + ": " + message(cause));
+        setDetailError({
+          text: `Run ${row.id} could not be read. Choose it again, or refresh the history.`,
+          detail: message(cause)
+        });
       } finally {
         // A superseded answer cannot release the request that replaced it.
         if (!detailGate.stale(ticket)) {
@@ -301,7 +318,7 @@ export function RunsPage({
           </>
         }
       />
-      {historyError && <p className="error" role="alert">{historyError}</p>}
+      {historyError && <ErrorLine title={historyError.detail}>{historyError.text}</ErrorLine>}
       {historyError && listed.current && (
         <p className="hint">Showing the last successful history read; these records have not been refreshed.</p>
       )}
@@ -310,11 +327,18 @@ export function RunsPage({
           Reading run {detailId}…
         </p>
       )}
-      {detailError && <p className="error" role="alert">{detailError}</p>}
+      {detailError && <p className="error" role="alert" title={detailError.detail}>{detailError.text}</p>}
 
       <div className="runs-workarea">
         <section className="runs-history-pane" aria-label="Recent runs">
           <h3>Recent runs</h3>
+          {history.length === 0 && (loadingHistory || historyNote === HISTORY_READING) && (
+            <Skeleton label="Reading the machine's run history">
+              {[0, 1, 2].map((row) => (
+                <Skeleton.Row key={row} />
+              ))}
+            </Skeleton>
+          )}
           {history.length > 0 && (
             <div className="scroll runs-history" role="region" aria-label="Run history table" tabIndex={0} aria-busy={loadingHistory}>
               <table>
@@ -534,12 +558,15 @@ export function RunsPage({
             <div className="runs-retention">
               <h3>No retained output</h3>
               <p className="hint">
-                
+
                 This is the record the history kept. The machine stores each stream's size, not its
                 bytes, so a past run has no stdout or stderr to fetch: output is shown only for a run
                 that has just finished under Tools → Run a command, and every earlier run's output is
                 gone.
               </p>
+              <a className="btn" href="#device/tools">
+                Run a command
+              </a>
             </div>
           </section>
         )}
@@ -547,6 +574,9 @@ export function RunsPage({
         {!detail && (
           <aside className="runs-unselected">
             <h3>Run record</h3>
+            {/* THE RUN LIST BESIDE THIS PANE IS THE ACTION: every row opens this record. A
+                Choose a run button here would be a second copy of that list, so the sentence
+                names the choice instead (copy-audit #22 kept as PARTIAL). */}
             <p className="hint">Choose a command to inspect its exit, timing and stream sizes. Past runs retain metadata only; output bodies are unavailable.</p>
           </aside>
         )}

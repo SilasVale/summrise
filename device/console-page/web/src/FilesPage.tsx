@@ -14,6 +14,8 @@ import { useRequestGate } from "./requests";
 import { downloadFile } from "./download";
 import { FileDiffPane } from "./FileDiffPane";
 import { callTool, type Grant } from "./terminal";
+import { ErrorLine } from "./ui/ErrorLine";
+import { Skeleton } from "./ui/Skeleton";
 import "./styles/records.css";
 
 /** What a listed entry is: the three values `files.list`'s `kind` can take. */
@@ -35,6 +37,15 @@ type Open =
   | { path: string; mode: "refused"; sentence: string }
   | { path: string; mode: "too-large"; len: number | null; sentence: string | null }
   | { path: string; mode: "base64"; data: string };
+
+/**
+ * One failure line.
+ *
+ * `text` is the page's own sentence: what failed and what the operator can do next. `detail` is the
+ * route's answer kept as the line's title, where the device's words stay available as evidence
+ * without becoming the page's voice.
+ */
+type Failure = { text: string; detail?: string };
 
 /// The device's cap on one `files.read`/`files.write` payload; uploads are refused here first.
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -76,7 +87,7 @@ export function FilesPage({
   const [filter, setFilter] = useState("");
   const [note, setNote] = useState("Reading the machine's files root…");
   const [loadingDir, setLoadingDir] = useState(false);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listError, setListError] = useState<Failure | null>(null);
   // The root's first listing failed: there is no folder here that a write could target. Only the
   // first read sets this — a failed refresh leaves the previous readable listing (and its write
   // controls) where they are. A successful listing, a new root, or a new grant clears it.
@@ -84,7 +95,7 @@ export function FilesPage({
 
   const [open, setOpen] = useState<Open | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<Failure | null>(null);
   const [saving, setSaving] = useState(false);
   /** The close question is up: the editor is dirty, and Close must not drop the draft silently. */
   const [closing, setClosing] = useState(false);
@@ -94,7 +105,7 @@ export function FilesPage({
   const [creating, setCreating] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [actionNote, setActionNote] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<Failure | null>(null);
 
   // Whether this grant has produced a listing yet. A failed first read has nothing to keep showing;
   // a failed refresh must leave the previous entries (and the directory they belong to) where they
@@ -149,7 +160,10 @@ export function FilesPage({
           setNote("The machine's files could not be read.");
           setRootUnreadable(true);
         }
-        setListError("Could not list " + displayPath(wanted) + ": " + message(cause));
+        setListError({
+          text: `${wanted === "" ? "The files root" : "The folder " + displayFile(wanted)} could not be read. Refresh the list, or check that the machine is online.`,
+          detail: message(cause)
+        });
       } finally {
         if (!listGate.stale(ticket)) setLoadingDir(false);
       }
@@ -257,7 +271,10 @@ export function FilesPage({
         setOpen({ path, mode: "refused", sentence });
       } else {
         setOpen(null);
-        setFileError("Could not open " + displayFile(path) + ": " + sentence);
+        setFileError({
+          text: `The file ${displayFile(path)} could not be opened. Try again.`,
+          detail: sentence
+        });
       }
     } finally {
       if (!fileGate.stale(ticket)) setOpening(null);
@@ -283,9 +300,10 @@ export function FilesPage({
       }
       // The refusal card stays where it is: this second read failing is extra information, not a
       // reason to throw away the sentence the device gave for the first one.
-      setFileError(
-        "Could not read " + displayFile(path) + " as base64: " + sentence
-      );
+      setFileError({
+        text: `The file ${displayFile(path)} could not be read as base64. Try again.`,
+        detail: sentence
+      });
     } finally {
       if (!fileGate.stale(ticket)) setOpening(null);
     }
@@ -334,7 +352,10 @@ export function FilesPage({
       if (parentOf(path) === dirRef.current) await read(dirRef.current);
     } catch (cause) {
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
-      setFileError("Could not save " + displayFile(path) + ": " + message(cause));
+      setFileError({
+        text: `The file ${displayFile(path)} could not be saved. Your draft is still here; try again.`,
+        detail: message(cause)
+      });
     } finally {
       if (!mutationGate.stale(ticket) && viewRef.current.grant === grant && viewRef.current.root === root && !viewRef.current.offline) setSaving(false);
     }
@@ -350,7 +371,7 @@ export function FilesPage({
     const problem = nameProblem(name);
     if (problem !== null) {
       setActionNote(null);
-      setActionError("The folder was not created: " + problem + ".");
+      setActionError({ text: "The folder was not created: " + problem + "." });
       return;
     }
     const folder = dir;
@@ -366,7 +387,10 @@ export function FilesPage({
       if (dirRef.current === folder) await read(folder);
     } catch (cause) {
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
-      setActionError("Could not create " + displayFile(path) + ": " + message(cause));
+      setActionError({
+        text: `The folder ${displayFile(path)} could not be created. Check its name, then try again.`,
+        detail: message(cause)
+      });
     } finally {
       if (!mutationGate.stale(ticket) && viewRef.current.grant === grant && viewRef.current.root === root && !viewRef.current.offline) setCreating(false);
     }
@@ -386,15 +410,15 @@ export function FilesPage({
     const problem = nameProblem(name);
     if (problem !== null) {
       setActionNote(null);
-      setActionError("The file was not uploaded: " + problem + ".");
+      setActionError({ text: "The file was not uploaded: " + problem + "." });
       return;
     }
     if (file.size > MAX_FILE_BYTES) {
       // The device would refuse this too; saying it here saves the round trip and names the limit.
       setActionNote(null);
-      setActionError(
-        `${name} is ${bytes(file.size)}; an upload is capped at 1 MiB (1,048,576 bytes), so it was not sent to the machine.`
-      );
+      setActionError({
+        text: `${name} is ${bytes(file.size)}; an upload is capped at 1 MiB (1,048,576 bytes), so it was not sent to the machine.`
+      });
       return;
     }
 
@@ -412,7 +436,10 @@ export function FilesPage({
       if (dirRef.current === folder) await read(folder);
     } catch (cause) {
       if (mutationGate.stale(ticket) || viewRef.current.grant !== grant || viewRef.current.root !== root || viewRef.current.offline) return;
-      setActionError("Could not upload " + name + ": " + message(cause));
+      setActionError({
+        text: `The file ${name} could not be uploaded. Check it and try again.`,
+        detail: message(cause)
+      });
     } finally {
       if (!mutationGate.stale(ticket) && viewRef.current.grant === grant && viewRef.current.root === root && !viewRef.current.offline) setUploading(false);
     }
@@ -493,6 +520,10 @@ export function FilesPage({
                   </span>
                 )}
                 {current ? (
+                  // `aria-current` is scoped to one navigation set: this breadcrumb marks the
+                  // location inside the "Files" navigation, while DevicePageShell's machine tab
+                  // marks the page inside the machine tab list. ARIA allows one current item per
+                  // set, so both may exist at once; they never compete for the same marker.
                   <span className="files-crumb-current" aria-current="location">
                     {crumb.name}
                   </span>
@@ -514,7 +545,7 @@ export function FilesPage({
 
       <div className="files-workarea">
         <section className="files-browser" aria-label="Folder contents" aria-busy={loadingDir}>
-          {listError && <p className="error" role="alert">{listError}</p>}
+          {listError && <ErrorLine title={listError.detail}>{listError.text}</ErrorLine>}
           {listError && listed.current && (
             <p className="hint">Showing the last successful listing for {displayPath(dir)}.</p>
           )}
@@ -542,7 +573,15 @@ export function FilesPage({
           </div>
 
           <div className="files-summary">
-            <p className="hint">{note}</p>
+            {loadingDir && entries.length === 0 ? (
+              <Skeleton label="Reading the machine's files root">
+                {[0, 1, 2].map((row) => (
+                  <Skeleton.Row key={row} />
+                ))}
+              </Skeleton>
+            ) : (
+              <p className="hint">{note}</p>
+            )}
             {offline && listed.current && (
               <p className="hint" role="status">Showing the last readable folder while offline. Your draft is kept.</p>
             )}
@@ -564,7 +603,7 @@ export function FilesPage({
           ) : null}
 
           {actionNote && <p className="hint" role="status">{actionNote}</p>}
-          {actionError && <p className="error" role="alert">{actionError}</p>}
+          {actionError && <ErrorLine title={actionError.detail}>{actionError.text}</ErrorLine>}
 
           {/* The list has no tab stop of its own: every row below is a focusable button, and
               focusing one scrolls it into view. A list is not a control. */}
@@ -670,16 +709,21 @@ export function FilesPage({
           </div>
         </section>
         <section className="files-editor-area" aria-label="File workspace">
-          {opening !== null && <p className="hint" role="status">Reading {displayFile(opening)}…</p>}
-          {fileError && <p className="error" role="alert">{fileError}</p>}
+          {opening !== null && (
+            <Skeleton label={`Reading ${displayFile(opening)}…`} className="files-reading">
+              <Skeleton.Block height={96} />
+              <Skeleton.Text lines={4} />
+            </Skeleton>
+          )}
+          {fileError && <ErrorLine title={fileError.detail}>{fileError.text}</ErrorLine>}
 
           {open && (
             <section className="files-viewer">
               <header>
                 <div className="files-file-heading">
                   <strong className="mono">{displayFile(open.path)}</strong>
-                  {open.mode === "text" && (
-                    <p className="hint" aria-live="polite">{dirty ? "Unsaved changes." : "No unsaved changes."}</p>
+                  {open.mode === "text" && dirty && (
+                    <p className="hint" aria-live="polite">Unsaved changes.</p>
                   )}
                 </div>
                 <div className="actions">
@@ -786,9 +830,10 @@ export function FilesPage({
                         try {
                           download(open.path, open.data);
                         } catch (cause) {
-                          setFileError(
-                            "Could not decode " + displayFile(open.path) + " for download: " + message(cause)
-                          );
+                          setFileError({
+                            text: `The file ${displayFile(open.path)} could not be decoded for download. Open it again and retry the download.`,
+                            detail: message(cause)
+                          });
                         }
                       }}
                     >
@@ -804,6 +849,10 @@ export function FilesPage({
             <div className="files-unselected">
               <span className="records-empty-mark" aria-hidden="true">▤</span>
               <h3>File workspace</h3>
+              {/* THE LIST BESIDE THIS PANE IS THE ACTION: its file names are buttons and this
+                  pane is the answer to pressing one. A Browse files button here would repeat
+                  that list, so the sentence names the choice instead (copy-audit #19 kept as
+                  PARTIAL). */}
               <p className="hint">Choose a file to read its contents. Text files up to 1 MiB open in the editor.</p>
             </div>
           )}
@@ -924,6 +973,9 @@ function listNote(rows: Entry[]): string {
   if (rows.length === 0) {
     // THE CONTROLS ARE BELOW THIS SENTENCE, and the sentence used to say "above": it named a
     // direction the page does not have. Naming the two controls is true at every width.
+    // NO SECOND BUTTON: the add form is the next block of this same section ("Add to this
+    // folder"), not a menu or another page, so a button in the note would draw the same two
+    // controls twice (copy-audit #18 kept as PARTIAL, per the Lead's ruling).
     return "This folder is empty. Use New folder or Upload a file to add something.";
   }
   const folders = rows.filter((entry) => entry.kind === "directory").length;

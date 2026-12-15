@@ -49,8 +49,8 @@ console is the React page at `/` and `/app`; `/next` survives only as the one ro
 `--login-link` code and lands on `/` (`login_link` in `device/console/src/http.rs`). The maud pages
 behind it were deleted on 2026-11-04 (`docs/OPERATIONS.md`); do not resurrect them — the flag-gated
 server-rendered shell that briefly sat behind `SUMMRISE_CONSOLE_RUST_PAGE=1` was removed when the
-React page became the only operator surface. The device's own local page at `/`, and the gated Ops
-workspace, are separate from the console page.
+React page became the only operator surface. The device's own local page at `/` is separate from
+the console page.
 
 **THE PAGE'S LOOK IS TESTED, NOT ARGUED.** A styling change that skips these is a guess:
 
@@ -91,19 +91,16 @@ workspace, are separate from the console page.
 (`docs/PRODUCT.md`, "The five surfaces"; labels in `device/console-page/web/src/Rail.tsx`). There is no
 status strip on the hub shell and no sixth destination without a deletion in the same change. The
 rail is a labelled sidebar at wide widths, an icon rail in the mid band, and a bottom tab bar below
-640 px carrying the four global pages (Home · Machines · Activity · Access; Device stays reachable
-through the sidebar/drawer on a phone). The exact widths and breakpoints live in
+640 px carrying the five primary destinations (Overview · Machines · Activity · Access · Device),
+with the sidebar as a labelled drawer. The exact widths and breakpoints live in
 `device/console-page/web/src/app.css` (see also the layout notes in `Rail.tsx`) — do not restate the
-numbers here. Device holds eight tabs as one tab bar on `main`: Overview, Terminal, Screen, Files,
-Runs, Tools, Memory and Machine (`integration/stage1` already has six — Overview and Memory retired —
-and this paragraph must be updated when the integration lands); the rail door lands on Terminal, a
-fleet row opens Device → Overview, and the attention row opens the Machine tab. The selected machine is its
+numbers here. Device holds six tabs as one tab bar: Terminal, Screen, Files, Runs, Tools and Machine
+(Overview and Memory retired); the rail door lands on Terminal, a fleet row opens Device → Terminal,
+and the attention row opens the Machine tab. The selected machine is its
 own rail group beside the workspace destinations, so a destination click never loses the machine,
 and exactly one destination/tab carries `aria-current` at a time — there is no second navigation
 rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail
 labels the fifth destination **Device**, as the product statement calls it; the **Machine** tab
-inside it keeps its own name. The gated Ops workspace (`opsStreamEnabled` in
-`device/console-page/web/src/opsFlag.ts`, used by
-`device/console-page/web/src/App.tsx`) is an alternate tree with its own status bar; do not
-generalise it into the hub shell (`integration/stage1` already retired it — delete this paragraph
-when the integration lands).
+inside it keeps its own name. The gated Ops workspace that was an alternate shell with its own
+status bar retired on 2026-12-14; its browser takeover card now lives on Device > Screen, and no Ops
+tree may be mounted beside the hub shell again.

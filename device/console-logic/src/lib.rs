@@ -36,6 +36,8 @@ use wasm_bindgen::prelude::*;
 
 mod fleet_record;
 mod ops_time;
+mod page_helpers;
+mod payload;
 mod recovery;
 mod run_link;
 mod terminal_tabs;
@@ -43,8 +45,13 @@ mod token_fact;
 mod tools_read;
 mod value;
 mod window_sentences;
-
-pub use ops_time::{ops_clock_json, ops_lease_text_json, ops_zone_json};
+pub use ops_time::ops_lease_text_json;
+pub use page_helpers::{
+    bounded_machines_json, device_journal_indexes_json, forward_carried_sentence,
+    forward_listen_sentence_json, forward_rule_state_json, machine_label_json,
+    monitor_aggregate_json, ops_health_json, plugin_failure_text, plugin_state_class,
+    plugin_tools_text, sentence_names_kind,
+};
 pub(crate) use recovery::json_number;
 pub use recovery::recovery_story_json;
 pub use run_link::{run_link_hash_json, run_parse_link_json};
@@ -670,6 +677,17 @@ fn audit_failed(status: f64, ok: Option<bool>, detail: Option<&str>) -> bool {
         || detail.is_some_and(|detail| detail.starts_with("jsonrpc error"))
 }
 
+/// Whether a moment is inside the half-open window `[from_ms, to_ms)`.
+///
+/// THE ONE DAY RULE (the failure-filter lane). The day `/audit/day` counts and the "today" scope
+/// every filter applies must be the same interval, or a door's number and the rows behind it
+/// disagree at the edges: a line exactly at the upper end used to count in the day and not in the
+/// range. The lower end is inclusive, the upper exclusive, and a moment that is not a number
+/// (a line with no `ts_ms`) is in no window.
+fn in_day_window(ts_ms: f64, from_ms: f64, to_ms: f64) -> bool {
+    ts_ms >= from_ms && ts_ms < to_ms
+}
+
 /// `line.token_id != null` (JS loose inequality): present and not null, whatever its type.
 fn token_present(line: &Value) -> bool {
     line.get("token_id").is_some_and(|token| !token.is_null())
@@ -677,10 +695,12 @@ fn token_present(line: &Value) -> bool {
 
 /// The day's window in the four buckets, each with its failures.
 ///
-/// `start_ms` is the shell's local midnight: a JS `Date` calendar conversion, which is why it is
-/// given rather than computed here. A boundary is skipped before anything is counted, and the
-/// bucket chain is the page's precedence: a poll is not a call, and a call is not unattributed.
-fn activity_counts(lines: &[Value], start_ms: f64) -> Value {
+/// `start_ms` and `end_ms` are the half-open day window `[start_ms, end_ms)`: the shell supplies
+/// the console host's midnight (`/audit/day`'s `day_start_ms`) and the moment the read is taken,
+/// because a JS `Date` calendar conversion is the platform's, not this crate's. A boundary is
+/// skipped before anything is counted, and the bucket chain is the page's precedence: a poll is
+/// not a call, and a call is not unattributed.
+fn activity_counts(lines: &[Value], start_ms: f64, end_ms: f64) -> Value {
     let mut client = 0u64;
     let mut client_failed = 0u64;
     let mut console = 0u64;
@@ -690,12 +710,12 @@ fn activity_counts(lines: &[Value], start_ms: f64) -> Value {
     let mut unattributed = 0u64;
     let mut unattributed_failed = 0u64;
     for line in lines {
-        // JS comparisons are false for NaN/undefined: a missing moment is not "before start".
+        // JS comparisons are false for NaN/undefined: a missing moment is in no window.
         let ts_ms = line
             .get("ts_ms")
             .and_then(Value::as_f64)
             .unwrap_or(f64::NAN);
-        if ts_ms < start_ms {
+        if !in_day_window(ts_ms, start_ms, end_ms) {
             continue;
         }
         let tool = line_field(line, "tool");
@@ -818,16 +838,26 @@ pub fn activity_audit_failed(status: f64, ok_false: bool, detail: Option<String>
     )
 }
 
+/// Whether a moment is inside the half-open day window `[from_ms, to_ms)`.
+///
+/// The failure filters and the day's count both narrow to "today"; this is that one narrowing, so
+/// the door's number and the rows it opens on cannot disagree at the boundary.
+#[wasm_bindgen]
+pub fn activity_in_day_window(ts_ms: f64, from_ms: f64, to_ms: f64) -> bool {
+    in_day_window(ts_ms, from_ms, to_ms)
+}
+
 /// A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
 ///
-/// `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
-/// is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+/// `lines_json` is `JSON.stringify` of the audit lines and `[start_ms, end_ms)` is the day window
+/// (`/audit/day`'s midnight to the read's moment). Text that is not an array counts as no lines:
+/// the page has nothing to count, never a guessed bucket.
 #[wasm_bindgen]
-pub fn activity_counts_json(lines_json: &str, start_ms: f64) -> String {
+pub fn activity_counts_json(lines_json: &str, start_ms: f64, end_ms: f64) -> String {
     let parsed: Value = serde_json::from_str(lines_json).unwrap_or(Value::Null);
     match parsed.as_array() {
-        Some(lines) => activity_counts(lines, start_ms).to_string(),
-        None => activity_counts(&[], start_ms).to_string(),
+        Some(lines) => activity_counts(lines, start_ms, end_ms).to_string(),
+        None => activity_counts(&[], start_ms, end_ms).to_string(),
     }
 }
 
@@ -4524,33 +4554,59 @@ fn version_text(running: &str, release: Option<&Value>) -> String {
     }
 }
 
+/// A text row of the update card.
+fn update_text_row(key: &str, label: &str, text: impl Into<String>) -> payload::UpdateRow {
+    payload::UpdateRow {
+        key: key.to_string(),
+        label: label.to_string(),
+        text: Some(text.into()),
+        exact: None,
+        absent: None,
+        at_ms: None,
+    }
+}
+
+/// A row that states the page's own absent words, not a device fact.
+fn update_absent_row(key: &str, label: &str, text: impl Into<String>) -> payload::UpdateRow {
+    payload::UpdateRow {
+        key: key.to_string(),
+        label: label.to_string(),
+        text: Some(text.into()),
+        exact: None,
+        absent: Some(true),
+        at_ms: None,
+    }
+}
+
 /// A row for a moment, left for the shell to spell in the operator's timezone (`momentRow`).
-fn moment_row(key: &str, label: &str, at_ms: Option<&Value>) -> Value {
+fn moment_row(key: &str, label: &str, at_ms: Option<&Value>) -> payload::UpdateRow {
     if let Some(at) = at_ms
         .and_then(Value::as_f64)
         .filter(|at| at.is_finite() && *at > 0.0)
     {
-        return json!({ "key": key, "label": label, "atMs": num_value(at) });
+        return payload::UpdateRow {
+            key: key.to_string(),
+            label: label.to_string(),
+            text: None,
+            exact: None,
+            absent: None,
+            at_ms: Some(at),
+        };
     }
-    json!({ "key": key, "label": label, "text": "not recorded", "absent": true })
+    update_absent_row(key, label, "not recorded")
 }
 
 /// The check row, with the one qualification a missing record needs (`checkRow`).
-fn check_row(check_at: Option<&Value>, result_at: Option<&Value>) -> Value {
+fn check_row(check_at: Option<&Value>, result_at: Option<&Value>) -> payload::UpdateRow {
     let row = moment_row("check", "Last check", check_at);
-    if row.get("absent") != Some(&Value::Bool(true)) {
+    if row.absent != Some(true) {
         return row;
     }
     if result_at
         .and_then(Value::as_f64)
         .is_some_and(|at| at.is_finite() && at > 0.0)
     {
-        return json!({
-            "key": "check",
-            "label": "Last check",
-            "text": "not recorded before this update",
-            "absent": true,
-        });
+        return update_absent_row("check", "Last check", "not recorded before this update");
     }
     row
 }
@@ -4599,7 +4655,7 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
             .is_some_and(|at| at.is_finite() && at < start),
         _ => false,
     };
-    let mut rows: Vec<Value> = Vec::new();
+    let mut rows: Vec<payload::UpdateRow> = Vec::new();
 
     if let Some(last) = last {
         let applied_row = match (&applied, &running) {
@@ -4608,26 +4664,26 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
         };
         if applied_row {
             // The applied version is the one running: the answer leads, and nothing repeats it.
-            rows.push(json!({
-                "key": "applied",
-                "label": "Applied",
-                "text": version_text(running.as_deref().unwrap_or(""), release),
-            }));
+            rows.push(update_text_row(
+                "applied",
+                "Applied",
+                version_text(running.as_deref().unwrap_or(""), release),
+            ));
         } else {
             if let Some(running) = &running {
                 let rollback_is_running = rolled_back
                     .as_ref()
                     .is_some_and(|back| version_equal_text(Some(running), Some(back)));
                 if !rollback_is_running {
-                    rows.push(json!({
-                        "key": "running",
-                        "label": "Running",
-                        "text": version_text(running, release),
-                    }));
+                    rows.push(update_text_row(
+                        "running",
+                        "Running",
+                        version_text(running, release),
+                    ));
                 }
             }
             if let Some(target) = &target {
-                rows.push(json!({ "key": "target", "label": "Last target", "text": target }));
+                rows.push(update_text_row("target", "Last target", target.clone()));
             }
         }
         // An applied row that leads already says the outcome.
@@ -4636,7 +4692,7 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
             if before_start {
                 text.push_str(" · before this start");
             }
-            rows.push(json!({ "key": "outcome", "label": "Last outcome", "text": text }));
+            rows.push(update_text_row("outcome", "Last outcome", text));
         }
         if let Some(rolled_back) = &rolled_back {
             let rollback_is_running = running
@@ -4647,18 +4703,18 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
             } else {
                 rolled_back.clone()
             };
-            rows.push(json!({ "key": "rolled_back_to", "label": "Rolled back to", "text": text }));
+            rows.push(update_text_row("rolled_back_to", "Rolled back to", text));
         }
         rows.push(moment_row("result", "Last result", last.get("at_ms")));
     } else if verdict.is_some() && !detail.is_empty() {
         // The verdict is the result when no swap answer was folded in.
         let verdict = verdict.expect("checked above");
         if let Some(running) = &running {
-            rows.push(json!({
-                "key": "running",
-                "label": "Running",
-                "text": version_text(running, release),
-            }));
+            rows.push(update_text_row(
+                "running",
+                "Running",
+                version_text(running, release),
+            ));
         }
         let mut context = Map::new();
         context.insert(
@@ -4675,23 +4731,23 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| detail.to_string());
-        rows.push(json!({
-            "key": "verdict",
-            "label": "Result",
-            "text": format!("{} · {}", js_value_string(verdict.get("outcome")), line),
-        }));
+        rows.push(update_text_row(
+            "verdict",
+            "Result",
+            format!("{} · {}", js_value_string(verdict.get("outcome")), line),
+        ));
     } else {
         // A story with no record: the panel's rows still say what is absent.
         if let Some(running) = &running {
-            rows.push(json!({
-                "key": "running",
-                "label": "Running",
-                "text": version_text(running, release),
-            }));
+            rows.push(update_text_row(
+                "running",
+                "Running",
+                version_text(running, release),
+            ));
         }
-        rows.push(json!({ "key": "target", "label": "Last target", "text": "not recorded", "absent": true }));
-        rows.push(json!({ "key": "outcome", "label": "Last outcome", "text": "not recorded", "absent": true }));
-        rows.push(json!({ "key": "result", "label": "Last result", "text": "not recorded", "absent": true }));
+        rows.push(update_absent_row("target", "Last target", "not recorded"));
+        rows.push(update_absent_row("outcome", "Last outcome", "not recorded"));
+        rows.push(update_absent_row("result", "Last result", "not recorded"));
     }
 
     rows.push(check_row(
@@ -4701,13 +4757,23 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
         last.and_then(|last| last.get("at_ms")),
     ));
     let channel = update_channel_value(device);
-    rows.push(json!({
-        "key": "channel",
-        "label": "Channel",
-        "text": channel.clone().unwrap_or_else(|| "not reported".to_string()),
-        "absent": channel.is_none(),
-    }));
-    rows
+    rows.push(payload::UpdateRow {
+        key: "channel".to_string(),
+        label: "Channel".to_string(),
+        text: Some(
+            channel
+                .clone()
+                .unwrap_or_else(|| "not reported".to_string()),
+        ),
+        exact: None,
+        absent: Some(channel.is_none()),
+        at_ms: None,
+    });
+    // The rows are built as the contract type and cross the export boundary as JSON values,
+    // which is what the callers and the tests read.
+    rows.into_iter()
+        .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
+        .collect()
 }
 
 /// The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
@@ -5025,31 +5091,27 @@ fn machine_counts(read: &Value, contributed: f64) -> Value {
         && !answer.is_null()
         && js_truthy(answer.get("journal"))
         && !js_truthy(answer.get("unknown"));
-    let mut counts = Map::new();
-    counts.insert("contributed".to_string(), num_value(contributed));
-    if let Some(state) = read.get("state") {
-        counts.insert("state".to_string(), state.clone());
-    }
-    counts.insert("unknown".to_string(), Value::Bool(unknown));
-    counts.insert("journal".to_string(), Value::Bool(journal));
-    if let Some(error) = read.get("error") {
-        counts.insert("error".to_string(), error.clone());
-    }
-    for (key, field) in [
-        ("more", "more"),
-        ("paged", "paged"),
-        ("readingOlder", "readingOlder"),
-    ] {
-        counts.insert(
-            key.to_string(),
-            Value::Bool(matches!(read.get(field), Some(Value::Bool(true)))),
-        );
-    }
-    counts.insert(
-        "olderError".to_string(),
-        read.get("olderError").cloned().unwrap_or(Value::Null),
-    );
-    Value::Object(counts)
+    let counts = payload::MachineCounts {
+        contributed,
+        state: read
+            .get("state")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        unknown,
+        journal,
+        // The inner Option keeps "the key was absent" apart from "the key was null".
+        error: read
+            .get("error")
+            .map(|error| error.as_str().map(str::to_string)),
+        more: matches!(read.get("more"), Some(Value::Bool(true))),
+        paged: matches!(read.get("paged"), Some(Value::Bool(true))),
+        reading_older: matches!(read.get("readingOlder"), Some(Value::Bool(true))),
+        older_error: read
+            .get("olderError")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    };
+    serde_json::to_value(counts).unwrap_or(Value::Null)
 }
 
 /// The line under the timeline, or `null` when there is nothing to say (`machineSentence`).
@@ -5380,7 +5442,7 @@ fn terminal_delivery_json(
     kind: &str,
     message: Option<String>,
     code: Option<Value>,
-    delivery: &str,
+    delivery: payload::TerminalDelivery,
     text: Option<String>,
 ) -> String {
     to_json_string(&json!({
@@ -5416,7 +5478,7 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
             "device_error",
             Some(first.unwrap_or_else(|| "the machine refused".to_string())),
             None,
-            "answered",
+            payload::TerminalDelivery::Answered,
             None,
         );
     }
@@ -5429,11 +5491,11 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
                     && matches!(body.get("delivery"), Some(Value::String(d)) if d == "not_sent")
                     && PRE_SEND_CODES.contains(&code.as_str());
                 let delivery = if proven_not_sent {
-                    "not_sent"
+                    payload::TerminalDelivery::NotSent
                 } else if (400.0..500.0).contains(&status) {
-                    "answered"
+                    payload::TerminalDelivery::Answered
                 } else {
-                    "outcome_unknown"
+                    payload::TerminalDelivery::OutcomeUnknown
                 };
                 return terminal_delivery_json(
                     "string_error",
@@ -5454,9 +5516,9 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
                 _ => None,
             };
             let delivery = if status < 500.0 {
-                "answered"
+                payload::TerminalDelivery::Answered
             } else {
-                "outcome_unknown"
+                payload::TerminalDelivery::OutcomeUnknown
             };
             return terminal_delivery_json("object_error", message, code, delivery, None);
         }
@@ -5465,9 +5527,9 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
         // The shell raises this through ToolError's default delivery (from_device=false),
         // which is the same derivation spelled here so the decision reads whole.
         let delivery = if (400.0..500.0).contains(&status) {
-            "answered"
+            payload::TerminalDelivery::Answered
         } else {
-            "outcome_unknown"
+            payload::TerminalDelivery::OutcomeUnknown
         };
         return terminal_delivery_json(
             "http_error",
@@ -5477,7 +5539,13 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
             None,
         );
     }
-    terminal_delivery_json("result", None, None, "answered", first)
+    terminal_delivery_json(
+        "result",
+        None,
+        None,
+        payload::TerminalDelivery::Answered,
+        first,
+    )
 }
 
 /// The sentence for a non-JSON answer: a web page names who answered and the status (the
@@ -6234,124 +6302,6 @@ pub fn epoch_aggregate_control_json(counts_json: Option<String>) -> String {
         )]));
     }
     "[]".to_string()
-}
-
-// ── Frame parsing (the pure half of frame.ts) ───────────────────────────────────────────────
-//
-// The `/ops/frames` envelope is the wire's own JSON shape: these functions only recognise it
-// and copy the fields the viewport reads, never inventing one. The socket, the object URL and
-// the DOM stay in the TypeScript shell.
-
-/// JS `value !== null && typeof value === "object" && !Array.isArray(value)`.
-fn frame_record(value: &Value) -> Option<&Map<String, Value>> {
-    match value {
-        Value::Object(map) => Some(map),
-        _ => None,
-    }
-}
-
-fn parse_raw(raw_json: &str) -> Value {
-    serde_json::from_str(raw_json).unwrap_or(Value::Null)
-}
-
-/// The envelope as the stream reads it, or nothing when the message is not an object at all.
-#[wasm_bindgen]
-pub fn frame_parse_envelope_json(raw_json: &str) -> Option<String> {
-    let raw = parse_raw(raw_json);
-    frame_record(&raw).map(|_| to_json_string(&raw))
-}
-
-/// A target list: a redacted viewer's entries keep their id and gain no fabricated title or url.
-#[wasm_bindgen]
-pub fn frame_parse_targets_json(raw_json: &str) -> Option<String> {
-    let raw = parse_raw(raw_json);
-    let envelope = frame_record(&raw)?;
-    let inner = envelope
-        .get("targets")
-        .and_then(frame_record)
-        .unwrap_or(envelope);
-    if let Some(Value::String(error)) = inner.get("error") {
-        if !error.is_empty() {
-            return Some(to_json_string(&json!({ "available": [], "error": error })));
-        }
-    }
-    let rows: &[Value] = match inner.get("available") {
-        Some(Value::Array(rows)) => rows,
-        _ => &[],
-    };
-    let mut available: Vec<Value> = Vec::new();
-    for row in rows {
-        let Some(entry) = frame_record(row) else {
-            continue;
-        };
-        let Some(Value::String(id)) = entry.get("id") else {
-            continue;
-        };
-        if id.is_empty() {
-            continue;
-        }
-        let mut target = Map::new();
-        target.insert("id".to_string(), Value::String(id.clone()));
-        if let Some(Value::String(title)) = entry.get("title") {
-            target.insert("title".to_string(), Value::String(title.clone()));
-        }
-        if let Some(Value::String(url)) = entry.get("url") {
-            target.insert("url".to_string(), Value::String(url.clone()));
-        }
-        available.push(Value::Object(target));
-    }
-    let current = match inner.get("current") {
-        Some(Value::String(current)) if !current.is_empty() => Some(current.clone()),
-        _ => None,
-    };
-    Some(match current {
-        None => to_json_string(&json!({ "available": available })),
-        Some(current) => to_json_string(&json!({ "available": available, "current": current })),
-    })
-}
-
-/// `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal, or nothing.
-#[wasm_bindgen]
-pub fn frame_parse_error_json(raw_json: &str) -> Option<String> {
-    let raw = parse_raw(raw_json);
-    let envelope = frame_record(&raw)?;
-    let Some(Value::String(code)) = envelope.get("error") else {
-        return None;
-    };
-    if code.is_empty() {
-        return None;
-    }
-    let mut error = Map::new();
-    error.insert("code".to_string(), Value::String(code.clone()));
-    if let Some(Value::String(required)) = envelope.get("required") {
-        error.insert("required".to_string(), Value::String(required.clone()));
-    }
-    Some(to_json_string(&Value::Object(error)))
-}
-
-/// `{"control":"target","applied":true,...}` -> a typed control ack, or nothing.
-#[wasm_bindgen]
-pub fn frame_parse_control_json(raw_json: &str) -> Option<String> {
-    let raw = parse_raw(raw_json);
-    let envelope = frame_record(&raw)?;
-    if !matches!(envelope.get("control"), Some(Value::String(control)) if control == "target") {
-        return None;
-    }
-    let mut control = Map::new();
-    control.insert(
-        "applied".to_string(),
-        Value::Bool(matches!(envelope.get("applied"), Some(Value::Bool(true)))),
-    );
-    if let Some(Value::String(target)) = envelope.get("target") {
-        control.insert("target".to_string(), Value::String(target.clone()));
-    }
-    if let Some(Value::Number(gen)) = envelope.get("gen") {
-        control.insert("gen".to_string(), Value::Number(gen.clone()));
-    }
-    if let Some(Value::String(reason)) = envelope.get("reason") {
-        control.insert("reason".to_string(), Value::String(reason.clone()));
-    }
-    Some(to_json_string(&Value::Object(control)))
 }
 
 // ── Tool catalogue decisions (the pure decisions of capabilities.ts) ────────────────────────
@@ -7502,85 +7452,6 @@ fn surface_parse_hash_value(hash: &str, machine_selected: bool, tabs: &[String])
     surface_legacy(name)
 }
 
-// ── Ops merge decisions (the first-cut pure halves of opsMerge.ts) ───────────────────────────
-//
-// The Ops timeline's event merge and row grouping are decided here. The order's primary keys
-// are Rust's — lifecycle rank, then `seq`, then `at_ms`, all stable — and the final
-// `localeCompare` id tie-break stays at the TypeScript seam (ICU collation), which stable
-// re-sorts the merged list with the full old comparator; the grouping then runs over that
-// end order in Rust. Virtualized windowing is the second cut and stays TypeScript here.
-// Events cross the seam as their JSON values, lossless for the wire's JSON objects.
-
-/// An event's lifecycle rank: its server `source_rank` when recorded, else the lifecycle's
-/// place (`recorded` < `relayed` < `reported`), else last.
-fn ops_rank(event: &Value) -> f64 {
-    match event.get("source_rank") {
-        Some(value) if !value.is_null() => value.as_f64().unwrap_or(f64::NAN),
-        _ => match event.get("lifecycle").and_then(Value::as_str) {
-            Some("recorded") => 0.0,
-            Some("relayed") => 1.0,
-            Some("reported") => 2.0,
-            _ => 3.0,
-        },
-    }
-}
-
-/// A numeric event field, NaN when the wire sent none — JS comparisons against NaN read
-/// equal, and the chained comparisons below fall through the same way.
-fn ops_number(event: &Value, key: &str) -> f64 {
-    event.get(key).and_then(Value::as_f64).unwrap_or(f64::NAN)
-}
-
-/// The sequence a half of an event answers to: its `end_seq` when recorded, else its `seq`.
-fn ops_seq_key(event: &Value) -> f64 {
-    match event.get("end_seq") {
-        Some(value) if !value.is_null() => value.as_f64().unwrap_or(f64::NAN),
-        _ => ops_number(event, "seq"),
-    }
-}
-
-/// An event's wire id; a row the wire sent without a string id groups under the empty id.
-fn ops_event_id(event: &Value) -> &str {
-    event.get("id").and_then(Value::as_str).unwrap_or("")
-}
-
-/// Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
-/// the `localeCompare` id tie-break on top). A late half replaces its earlier one in place
-/// when its end-or-seq key reaches the cached copy's — equal keys replace, later arrival wins.
-#[wasm_bindgen]
-pub fn ops_merge_events_json(events_json: &str) -> String {
-    let events: Value = serde_json::from_str(events_json).unwrap_or(Value::Null);
-    let Value::Array(events) = events else {
-        return "[]".to_string();
-    };
-    let mut order: Vec<Value> = Vec::new();
-    let mut positions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for event in events {
-        let id = ops_event_id(&event).to_string();
-        match positions.get(&id) {
-            None => {
-                positions.insert(id, order.len());
-                order.push(event);
-            }
-            Some(&index) => {
-                if ops_seq_key(&event) >= ops_seq_key(&order[index]) {
-                    order[index] = event;
-                }
-            }
-        }
-    }
-    let num_cmp = |left: f64, right: f64| {
-        left.partial_cmp(&right)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    };
-    order.sort_by(|left, right| {
-        num_cmp(ops_rank(left), ops_rank(right))
-            .then_with(|| num_cmp(ops_number(left, "seq"), ops_number(right, "seq")))
-            .then_with(|| num_cmp(ops_number(left, "at_ms"), ops_number(right, "at_ms")))
-    });
-    to_json_string(&Value::Array(order))
-}
-
 /// O12: a wire id is not a label — the first eight UTF-16 units with an ellipsis when the id
 /// runs past twelve (the ops sheet's own cut, distinct from the format family's).
 fn ops_short_id(id: &str) -> String {
@@ -7599,293 +7470,6 @@ fn ops_short_id(id: &str) -> String {
 #[wasm_bindgen]
 pub fn ops_short_id_json(id: &str) -> String {
     ops_short_id(id)
-}
-
-/// A non-empty string field of one event, empty when absent (an empty string means "not
-/// recorded"; it is never printed as a raw placeholder).
-fn ops_group_field(event: &Value, key: &str) -> String {
-    event
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("")
-        .to_string()
-}
-
-/// Lay already-merged events out as session → txn → call → step rows, in the order given:
-/// events with no session fold into one collapsed `Unassigned` group, and each group names
-/// itself by its short id or says what is missing.
-#[wasm_bindgen]
-pub fn ops_group_events_json(merged_events_json: &str) -> String {
-    let events: Value = serde_json::from_str(merged_events_json).unwrap_or(Value::Null);
-    let Value::Array(events) = events else {
-        return "[]".to_string();
-    };
-    // (session, [(txn, [(call, [steps])])]) in first-seen order at every level.
-    let mut sessions: Vec<(String, Vec<(String, Vec<(String, Vec<Value>)>)>)> = Vec::new();
-    for event in &events {
-        let session_field = ops_group_field(event, "session");
-        let session = if session_field.is_empty() {
-            "Unassigned".to_string()
-        } else {
-            session_field
-        };
-        let txn = ops_group_field(event, "txn");
-        let call = ops_group_field(event, "call");
-        let session_at = match sessions.iter().position(|(known, _)| known == &session) {
-            Some(at) => at,
-            None => {
-                sessions.push((session.clone(), Vec::new()));
-                sessions.len() - 1
-            }
-        };
-        let txn_at = match sessions[session_at]
-            .1
-            .iter()
-            .position(|(known, _)| known == &txn)
-        {
-            Some(at) => at,
-            None => {
-                sessions[session_at].1.push((txn.clone(), Vec::new()));
-                sessions[session_at].1.len() - 1
-            }
-        };
-        let call_at = match sessions[session_at].1[txn_at]
-            .1
-            .iter()
-            .position(|(known, _)| known == &call)
-        {
-            Some(at) => at,
-            None => {
-                sessions[session_at].1[txn_at]
-                    .1
-                    .push((call.clone(), Vec::new()));
-                sessions[session_at].1[txn_at].1.len() - 1
-            }
-        };
-        sessions[session_at].1[txn_at].1[call_at]
-            .1
-            .push(event.clone());
-    }
-    let unassigned = "Unassigned";
-    let mut rows: Vec<Value> = Vec::new();
-    for (session, txns) in &sessions {
-        let mut session_row = json!({
-            "key": format!("s:{session}"),
-            "level": 0,
-            "kind": "session",
-            "label": if session == unassigned {
-                unassigned.to_string()
-            } else {
-                format!("Session {}", ops_short_id(session))
-            },
-        });
-        if session != unassigned {
-            session_row["detail"] = Value::String(session.clone());
-        }
-        rows.push(session_row);
-        for (txn, calls) in txns {
-            let mut txn_row = json!({
-                "key": format!("t:{session}:{txn}"),
-                "level": 1,
-                "kind": "txn",
-                "label": if txn.is_empty() {
-                    "No transaction".to_string()
-                } else {
-                    format!("Transaction {}", ops_short_id(txn))
-                },
-            });
-            if !txn.is_empty() {
-                txn_row["detail"] = Value::String(txn.clone());
-            }
-            rows.push(txn_row);
-            for (call, steps) in calls {
-                let mut call_row = json!({
-                    "key": format!("c:{session}:{txn}:{call}"),
-                    "level": 2,
-                    "kind": "call",
-                    "label": if call.is_empty() {
-                        "No call".to_string()
-                    } else {
-                        format!("Call {}", ops_short_id(call))
-                    },
-                });
-                if !call.is_empty() {
-                    call_row["detail"] = Value::String(call.clone());
-                }
-                rows.push(call_row);
-                for event in steps {
-                    rows.push(json!({
-                        "key": format!("e:{}", ops_event_id(event)),
-                        "level": 3,
-                        "kind": "step",
-                        "label": event.get("ui_card").and_then(Value::as_str).unwrap_or(""),
-                        "event": event.clone(),
-                    }));
-                }
-            }
-        }
-    }
-    to_json_string(&Value::Array(rows))
-}
-
-/// Whether a JSON value is exactly the number zero, as `=== 0` read it.
-fn ops_is_zero(value: Option<&Value>) -> bool {
-    value.and_then(Value::as_f64) == Some(0.0)
-}
-
-/// The closed seven-key empty-state selection, or nothing when there is content to show.
-#[wasm_bindgen]
-pub fn ops_empty_key_json(input_json: &str) -> Option<String> {
-    let input: Value = serde_json::from_str(input_json).unwrap_or(Value::Null);
-    let flag = |key: &str| js_truthy(input.get(key));
-    let calls_zero = ops_is_zero(input.get("calls"));
-    let key = if !flag("readable") {
-        "E3"
-    } else if ops_is_zero(input.get("sessions")) {
-        "E7"
-    } else if flag("filterActive") && calls_zero {
-        "E5"
-    } else if calls_zero && flag("reportedOnly") {
-        "E2"
-    } else if calls_zero {
-        "E1"
-    } else if !flag("managedChrome") {
-        "E6"
-    } else if flag("capReached") {
-        "E4"
-    } else {
-        return None;
-    };
-    Some(key.to_string())
-}
-
-/// A conservative first-paint row height until the real element height has been measured:
-/// a step card is tall, a session header taller than the rest.
-#[wasm_bindgen]
-pub fn ops_row_height_json(row_json: &str) -> f64 {
-    let row: Value = serde_json::from_str(row_json).unwrap_or(Value::Null);
-    ops_estimate_height(&row)
-}
-
-/// The height estimate above, over an already-parsed row (the windowing below reuses it).
-fn ops_estimate_height(row: &Value) -> f64 {
-    if row.get("kind").and_then(Value::as_str) == Some("step") {
-        return 96.0;
-    }
-    if row.get("level").and_then(Value::as_f64) == Some(0.0) {
-        30.0
-    } else {
-        24.0
-    }
-}
-
-// ── Ops virtual windowing decisions (the second-cut pure halves of opsMerge.ts) ──────────────
-//
-// Fixed-height and variable-height window math are decided here: which rows are mounted for a
-// scroll position and viewport, and the pixel spacers above and below them. Rows cross as
-// JSON values and measured heights as a key→number record; the ResizeObserver that measures
-// them and the DOM scroll reads stay with the caller, and first-paint estimates reuse the
-// first cut's `ops_estimate_height`. Only the bounds cross this seam (as with the session
-// spine): the shell slices its own row objects, so row identity survives the trip. Scroll
-// metrics are the finite numbers the DOM reports;
-// the JS `Math.max`/`Math.min`/slice semantics below mirror the old code at those edges.
-
-/// JS `Math.max`: a NaN operand makes the result NaN, never the other operand.
-fn ops_js_max(left: f64, right: f64) -> f64 {
-    if left.is_nan() || right.is_nan() {
-        f64::NAN
-    } else {
-        left.max(right)
-    }
-}
-
-/// JS `Math.min`: a NaN operand makes the result NaN.
-fn ops_js_min(left: f64, right: f64) -> f64 {
-    if left.is_nan() || right.is_nan() {
-        f64::NAN
-    } else {
-        left.min(right)
-    }
-}
-
-/// Windowed rendering at a fixed row height: only the visible rows plus overscan are ever
-/// mounted. A non-positive row height falls back to 28 px, as it did.
-#[wasm_bindgen]
-pub fn ops_virtual_window_json(
-    rows_json: &str,
-    scroll_top: f64,
-    viewport_height: f64,
-    row_height: f64,
-    overscan: f64,
-) -> String {
-    let rows: Vec<Value> = match serde_json::from_str::<Value>(rows_json) {
-        Ok(Value::Array(rows)) => rows,
-        _ => Vec::new(),
-    };
-    let safe_row = if row_height > 0.0 { row_height } else { 28.0 };
-    let top = ops_js_max(0.0, scroll_top);
-    let start = ops_js_max(0.0, (top / safe_row).floor() - overscan);
-    let visible = (ops_js_max(0.0, viewport_height) / safe_row).ceil() + overscan * 2.0;
-    let end = ops_js_min(rows.len() as f64, start + visible);
-    to_json_string(&json!({
-        "start": start,
-        "end": end,
-        "total": rows.len(),
-    }))
-}
-
-/// Variable-height windowing: real heights (measured by the caller) replace the estimates,
-/// offsets accumulate from those heights, and the mounted window is the rows the pixel
-/// budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
-/// is absent, zero, negative or NaN reads as no measurement and takes the estimate.
-#[wasm_bindgen]
-pub fn ops_virtual_window_heights_json(
-    rows_json: &str,
-    scroll_top: f64,
-    viewport_height: f64,
-    heights_json: &str,
-    overscan_px: f64,
-) -> String {
-    let rows: Vec<Value> = match serde_json::from_str::<Value>(rows_json) {
-        Ok(Value::Array(rows)) => rows,
-        _ => Vec::new(),
-    };
-    let heights: Value = serde_json::from_str(heights_json).unwrap_or(Value::Null);
-    let mut offsets: Vec<f64> = vec![0.0];
-    for row in &rows {
-        let key = row.get("key").and_then(Value::as_str).unwrap_or("");
-        let measured = heights.get(key).and_then(Value::as_f64);
-        let height = match measured {
-            Some(value) if value > 0.0 => value,
-            _ => ops_estimate_height(row),
-        };
-        let next = offsets.last().copied().unwrap_or(0.0) + height;
-        offsets.push(next);
-    }
-    let total = offsets[rows.len()];
-    let top = ops_js_max(0.0, scroll_top - overscan_px);
-    let bottom = ops_js_min(
-        total,
-        scroll_top + ops_js_max(0.0, viewport_height) + overscan_px,
-    );
-    let mut start = 0;
-    while start < rows.len() && offsets[start + 1] <= top {
-        start += 1;
-    }
-    let mut end = start;
-    while end < rows.len() && offsets[end] < bottom {
-        end += 1;
-    }
-    let top_px = offsets[start];
-    let bottom_px = ops_js_max(0.0, total - offsets[end]);
-    to_json_string(&json!({
-        "start": start,
-        "end": end,
-        "total": rows.len(),
-        "topPx": top_px,
-        "bottomPx": bottom_px,
-    }))
 }
 
 // ── Typed-text decision (the pure decision of terminalInput.ts) ──────────────────────────────
@@ -8077,6 +7661,15 @@ pub fn terminal_batcher_after_drain_json(pending: bool, has_buffered: bool) -> b
 // the two refusal-sentence readings, and the transcript file's fixed assembly. Encoding
 // spellings and the export timestamp stay the seam's, as with the surface links.
 
+/// JS `Math.max`: a NaN operand makes the result NaN, never the other operand.
+fn ops_js_max(left: f64, right: f64) -> f64 {
+    if left.is_nan() || right.is_nan() {
+        f64::NAN
+    } else {
+        left.max(right)
+    }
+}
+
 /// The route the console serves, with the session encoded into its two path segments and the
 /// replay offset floored and clamped at zero the way `Math.max`/`Math.floor` spelled it.
 #[wasm_bindgen]
@@ -8096,33 +7689,74 @@ pub fn terminal_stream_path_json(
     )
 }
 
-/// Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
-/// when it would halve a surrogate pair. A non-positive size hands the text back whole, as
-/// before. Sizes are the write-slice budget (or tests' small integers): the old loop could
-/// not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
-/// would-be slice advances one unit instead of hanging — unreachable under that contract.
+/// The UTF-16 end offsets cutting `text` into slices of at most `size` units, moving a boundary
+/// back one unit when it would halve a surrogate pair. The pump slices the caller's own text at
+/// these offsets, so the answer is O(slices) numbers instead of a JSON-escaped copy of the text.
+/// A non-positive size hands the text back whole: one bound, its UTF-16 length.
 #[wasm_bindgen]
-pub fn terminal_split_slices_json(text: &str, size: f64) -> String {
+pub fn terminal_split_bounds_json(text: &str, size: f64) -> String {
+    let total: usize = text.encode_utf16().count();
     if !(size > 0.0) {
-        return to_json_string(&json!([text]));
+        return to_json_string(&json!([total]));
     }
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let total = units.len() as f64;
-    let mut slices: Vec<Value> = Vec::new();
+    // The cuts are code-unit offsets, so the only fact needed about the text is whether an
+    // offset falls inside a surrogate pair. The offsets never decrease, so one forward walk
+    // answers every one of them; no Vec<u16> copy of the text is made.
+    let mut chars = Utf16Chars::new(text);
+    let mut bounds: Vec<Value> = Vec::new();
     let mut start: usize = 0;
-    while (start as f64) < total {
-        let end_float = (start as f64 + size).min(total);
+    while start < total {
+        let end_float = ((start as f64) + size).min(total as f64);
         let mut end = end_float.trunc() as usize;
-        if end < units.len() && end > start && (0xdc00..=0xdfff).contains(&units[end]) {
-            end -= 1;
+        if end < total && end > start {
+            let (char_start, char_len) = chars.at(end);
+            if char_len == 2 && end == char_start + 1 {
+                end -= 1;
+            }
         }
         if end == start {
             end = start + 1;
         }
-        slices.push(Value::String(String::from_utf16_lossy(&units[start..end])));
+        bounds.push(json!(end));
         start = end;
     }
-    to_json_string(&Value::Array(slices))
+    to_json_string(&Value::Array(bounds))
+}
+
+/// A one-pass walk of a string's chars that answers, for non-decreasing UTF-16 offsets, the
+/// start and length (in UTF-16 units) of the char covering the offset.
+struct Utf16Chars<'a> {
+    chars: std::str::Chars<'a>,
+    start: usize,
+    len: usize,
+}
+
+impl<'a> Utf16Chars<'a> {
+    fn new(text: &'a str) -> Self {
+        Utf16Chars {
+            chars: text.chars(),
+            start: 0,
+            len: 0,
+        }
+    }
+
+    /// Advance to the char covering `index`; callers never ask for a smaller index.
+    fn at(&mut self, index: usize) -> (usize, usize) {
+        while self.start + self.len <= index {
+            match self.chars.next() {
+                Some(ch) => {
+                    self.start += self.len;
+                    self.len = ch.len_utf16();
+                }
+                None => {
+                    self.start += self.len;
+                    self.len = 0;
+                    break;
+                }
+            }
+        }
+        (self.start, self.len)
+    }
 }
 
 /// The ASCII digits at `bytes[index..]`, as (their end index, their text), when there is at
@@ -8723,8 +8357,9 @@ mod tests {
     #[test]
     fn activity_counts_splits_a_day_into_the_four_buckets() {
         let start = 1_000.0;
+        let end = 1_008.0;
         let lines = vec![
-            // Yesterday's row: the header counts today, not the window's whole span.
+            // Yesterday's row (before the cut): the header counts today, not the window's span.
             json!({ "ts_ms": 999.0, "kind": "mcp", "status": 200, "caller": "client", "tool": "a" }),
             json!({ "ts_ms": 1_000.0, "kind": "mcp", "status": 200, "caller": "client", "tool": "b" }),
             json!({ "ts_ms": 1_001.0, "kind": "mcp", "status": 500, "caller": "client", "tool": "c" }),
@@ -8734,9 +8369,15 @@ mod tests {
             json!({ "ts_ms": 1_005.0, "kind": "mcp", "status": 200, "tool": "f" }),
             json!({ "ts_ms": 1_006.0, "kind": "device", "status": 200, "caller": "console", "tool": "device.left" }),
             json!({ "ts_ms": 1_007.0, "kind": "mcp", "status": 200, "detail": "jsonrpc error -1", "tool": "g" }),
+            // The window is half-open: the moment it ends is not in it (a clock-skewed future
+            // row must not be counted as today), and neither is anything after it.
+            json!({ "ts_ms": 1_008.0, "kind": "mcp", "status": 500, "caller": "client", "tool": "h" }),
+            json!({ "ts_ms": 1_009.0, "kind": "mcp", "status": 500, "caller": "client", "tool": "i" }),
+            // A row with no moment is in no window.
+            json!({ "kind": "mcp", "status": 500, "caller": "client", "tool": "j" }),
         ];
         assert_eq!(
-            activity_counts(&lines, start),
+            activity_counts(&lines, start, end),
             json!({
                 "client": 3,
                 "clientFailed": 1,
@@ -8748,6 +8389,17 @@ mod tests {
                 "unattributedFailed": 1,
             })
         );
+    }
+
+    #[test]
+    fn activity_in_day_window_is_half_open() {
+        // The lower end belongs to the day, the upper end does not: `[from, to)`.
+        assert!(in_day_window(1_000.0, 1_000.0, 2_000.0));
+        assert!(in_day_window(1_999.0, 1_000.0, 2_000.0));
+        assert!(!in_day_window(2_000.0, 1_000.0, 2_000.0));
+        assert!(!in_day_window(999.0, 1_000.0, 2_000.0));
+        // A line with no moment (NaN) is in no window, which is the JS comparison's answer too.
+        assert!(!in_day_window(f64::NAN, 1_000.0, 2_000.0));
     }
 
     #[test]
@@ -8763,12 +8415,13 @@ mod tests {
             "unattributedFailed": 0,
         })
         .to_string();
-        assert_eq!(activity_counts_json("not json", 0.0), empty);
-        assert_eq!(activity_counts_json("null", 0.0), empty);
+        assert_eq!(activity_counts_json("not json", 0.0, 1.0), empty);
+        assert_eq!(activity_counts_json("null", 0.0, 1.0), empty);
         // A null token_id is no token; a string one is.
         let counted: Value = serde_json::from_str(&activity_counts_json(
             r#"[{"ts_ms":1,"kind":"mcp","status":200,"token_id":null},{"ts_ms":1,"kind":"mcp","status":200,"token_id":"t"}]"#,
             0.0,
+            2.0,
         ))
         .unwrap();
         assert_eq!(counted["unattributed"], json!(1));
@@ -11595,92 +11248,6 @@ mod tests {
     }
 
     #[test]
-    fn frame_parsers_recognise_only_the_documented_shapes() {
-        // Only an object is an envelope.
-        for raw in ["null", "[]", "\"x\"", "5", "true"] {
-            assert_eq!(frame_parse_envelope_json(raw), None, "raw={raw}");
-        }
-        let envelope: Value =
-            serde_json::from_str(&frame_parse_envelope_json(r#"{"a":1}"#).unwrap()).unwrap();
-        assert_eq!(envelope["a"], json!(1));
-    }
-
-    #[test]
-    fn frame_targets_keep_ids_and_drop_invented_fields() {
-        let targets = |text: &str| {
-            serde_json::from_str::<Value>(
-                &frame_parse_targets_json(text).unwrap_or_else(|| "null".to_string()),
-            )
-            .unwrap()
-        };
-        let parsed = targets(
-            r#"{"targets":{"available":[{"id":"a","title":"T","url":"u"},{"id":""},{"id":7},{"title":"only"}],"current":"a"}}"#,
-        );
-        assert_eq!(
-            parsed["available"],
-            json!([{"id":"a","title":"T","url":"u"}])
-        );
-        assert_eq!(parsed["current"], json!("a"));
-        // An empty current is not a current.
-        let no_current = targets(r#"{"targets":{"available":[],"current":""}}"#);
-        assert_eq!(no_current.get("current"), None);
-        // An error names the failed fetch and is never an empty success.
-        let failed = targets(r#"{"targets":{"error":"boom","available":[{"id":"a"}]}}"#);
-        assert_eq!(failed["available"], json!([]));
-        assert_eq!(failed["error"], json!("boom"));
-        // No `targets` member: the envelope itself is the payload.
-        assert_eq!(
-            targets(r#"{"available":[{"id":"x"}]}"#)["available"],
-            json!([{"id":"x"}])
-        );
-        assert_eq!(frame_parse_targets_json("[]"), None);
-    }
-
-    #[test]
-    fn frame_error_and_control_envelopes_are_typed() {
-        let error = |text: &str| {
-            frame_parse_error_json(text).map(|json| serde_json::from_str::<Value>(&json).unwrap())
-        };
-        assert_eq!(
-            error(r#"{"error":"capability_refused","required":"ops:takeover"}"#),
-            Some(json!({"code":"capability_refused","required":"ops:takeover"}))
-        );
-        // A required member is kept as a string even when empty; other shapes are dropped.
-        assert_eq!(
-            error(r#"{"error":"x","required":""}"#),
-            Some(json!({"code":"x","required":""}))
-        );
-        assert_eq!(
-            error(r#"{"error":"x","required":5}"#),
-            Some(json!({"code":"x"}))
-        );
-        assert_eq!(error(r#"{"error":""}"#), None);
-        assert_eq!(error(r#"{"error":5}"#), None);
-        assert_eq!(error("{}"), None);
-
-        let control = |text: &str| {
-            frame_parse_control_json(text).map(|json| serde_json::from_str::<Value>(&json).unwrap())
-        };
-        assert_eq!(
-            control(
-                r#"{"control":"target","applied":true,"target":"cdp-2","gen":43,"reason":"r"}"#
-            ),
-            Some(json!({"applied":true,"target":"cdp-2","gen":43,"reason":"r"}))
-        );
-        // `applied` is strictly true; a non-target control is not an ack.
-        assert_eq!(
-            control(r#"{"control":"target"}"#),
-            Some(json!({"applied":false}))
-        );
-        assert_eq!(
-            control(r#"{"control":"target","applied":"yes"}"#),
-            Some(json!({"applied":false}))
-        );
-        assert_eq!(control(r#"{"control":"other","applied":true}"#), None);
-        assert_eq!(control("null"), None);
-    }
-
-    #[test]
     fn capability_groups_keep_the_given_order_and_name_their_metadata() {
         // Pre-sorted by the caller, as localeCompare would: the group order is first-seen.
         let tools = json!([
@@ -13147,306 +12714,10 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         );
     }
 
-    fn ops_merged(events_json: &str) -> Value {
-        serde_json::from_str(&ops_merge_events_json(events_json)).unwrap()
-    }
-
-    fn ops_ids(merged: &Value) -> Vec<String> {
-        merged
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|event| event["id"].as_str().unwrap().to_string())
-            .collect()
-    }
-
     #[test]
-    fn ops_merge_dedups_by_id_with_the_late_half_winning() {
-        // A late end replaces its earlier half, in either arrival order.
-        let begin = r#"{"id":"e1","seq":1,"lifecycle":"recorded","at_ms":10,"status":"running"}"#;
-        let end =
-            r#"{"id":"e1","seq":2,"end_seq":2,"lifecycle":"recorded","at_ms":10,"status":"ok"}"#;
-        for events in [format!("[{end},{begin}]"), format!("[{begin},{end}]")] {
-            let merged = ops_merged(&events);
-            assert_eq!(merged.as_array().unwrap().len(), 1, "{events}");
-            assert_eq!(merged[0]["status"], json!("ok"), "{events}");
-        }
-        // A half whose end-or-seq key falls short of the cached copy's does not replace it.
-        let stale_end =
-            r#"{"id":"e1","seq":9,"end_seq":0,"lifecycle":"recorded","at_ms":10,"status":"stale"}"#;
-        let merged = ops_merged(&format!("[{begin},{stale_end}]"));
-        assert_eq!(merged[0]["status"], json!("running"));
-        // Equal keys replace — the later arrival is the later half.
-        let same_key = r#"{"id":"e1","seq":1,"lifecycle":"recorded","at_ms":10,"status":"later"}"#;
-        let merged = ops_merged(&format!("[{begin},{same_key}]"));
-        assert_eq!(merged[0]["status"], json!("later"));
-        assert_eq!(ops_merge_events_json("[]"), "[]");
-        assert_eq!(ops_merge_events_json("null"), "[]");
-    }
-
-    #[test]
-    fn ops_merge_orders_by_rank_then_seq_then_moment() {
-        // Rank first, by source_rank or lifecycle: never raw timestamp across sources.
-        let events = r#"[
-            {"id":"a","seq":9,"source_rank":1,"lifecycle":"reported","at_ms":0},
-            {"id":"b","seq":3,"source_rank":0,"lifecycle":"reported","at_ms":99999},
-            {"id":"c","seq":1,"lifecycle":"relayed","at_ms":5},
-            {"id":"d","seq":1,"lifecycle":"recorded","at_ms":7},
-            {"id":"e","seq":1,"lifecycle":"mystery","at_ms":1}
-        ]"#;
-        assert_eq!(ops_ids(&ops_merged(events)), ["d", "b", "c", "a", "e"]);
-        // Seq breaks ties inside one rank, the moment inside equal seq; full ties keep the
-        // arrival order here — the seam's localeCompare pass is the final word (oracle-pinned).
-        let tied = r#"[
-            {"id":"z","seq":2,"lifecycle":"recorded","at_ms":5},
-            {"id":"y","seq":2,"lifecycle":"recorded","at_ms":5},
-            {"id":"x","seq":1,"lifecycle":"recorded","at_ms":9}
-        ]"#;
-        assert_eq!(ops_ids(&ops_merged(tied)), ["x", "z", "y"]);
-        // A null source_rank falls back to the lifecycle rank.
-        let null_rank = r#"[
-            {"id":"p","seq":1,"source_rank":null,"lifecycle":"reported","at_ms":0},
-            {"id":"q","seq":1,"lifecycle":"recorded","at_ms":0}
-        ]"#;
-        assert_eq!(ops_ids(&ops_merged(null_rank)), ["q", "p"]);
-    }
-
-    #[test]
-    fn ops_group_lays_out_session_txn_call_step_rows() {
-        let merged = r#"[
-            {"id":"a","session":"s1","txn":"t1","call":"c1","ui_card":"terminal"},
-            {"id":"b","session":"s1","txn":"t1","call":"c2","ui_card":"file_op"},
-            {"id":"c","ui_card":"terminal"},
-            {"id":"d","session":"s1","ui_card":"terminal"}
-        ]"#;
-        let rows: Value = serde_json::from_str(&ops_group_events_json(merged)).unwrap();
-        let kinds: Vec<&str> = rows
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["kind"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                "session", "txn", "call", "step", "call", "step", "txn", "call", "step", "session",
-                "txn", "call", "step"
-            ]
-        );
-        assert_eq!(rows[0]["label"], json!("Session s1"));
-        assert_eq!(rows[0]["detail"], json!("s1"));
-        assert_eq!(rows[6]["label"], json!("No transaction"));
-        assert!(rows[6].get("detail").is_none());
-        assert_eq!(rows[7]["label"], json!("No call"));
-        // The sessionless event folds into the one collapsed Unassigned group, named as such.
-        let unassigned: Vec<&Value> = rows
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["label"] == json!("Unassigned"))
-            .collect();
-        assert_eq!(unassigned.len(), 1);
-        assert!(unassigned[0].get("detail").is_none());
-        // Step rows carry their event and the wire id key.
-        assert_eq!(rows[3]["key"], json!("e:a"));
-        assert_eq!(rows[3]["event"]["id"], json!("a"));
-        assert_eq!(ops_group_events_json("[]"), "[]");
-    }
-
-    #[test]
-    fn ops_group_labels_use_the_eight_unit_short_form() {
-        let session = "session-0123456789abcdef0123456789abcdef";
-        let merged = format!(
-            r#"[{{"id":"a","session":"{session}","txn":"txn-0123456789abcdef0123456789abcdef","call":"call-0123456789abcdef0123456789abcdef","ui_card":"terminal"}}]"#
-        );
-        let rows: Value = serde_json::from_str(&ops_group_events_json(&merged)).unwrap();
-        assert_eq!(rows[0]["label"], json!("Session session-…"));
-        assert_eq!(rows[0]["detail"], json!(session));
-        assert_eq!(rows[1]["label"], json!("Transaction txn-0123…"));
-        assert_eq!(rows[2]["label"], json!("Call call-012…"));
+    fn ops_short_id_cuts_the_label_past_twelve_units() {
         assert_eq!(ops_short_id("0123456789ab"), "0123456789ab");
         assert_eq!(ops_short_id("0123456789abc"), "01234567…");
-    }
-
-    #[test]
-    fn ops_empty_key_selects_exactly_one_closed_key() {
-        let key = |input: &str| ops_empty_key_json(input);
-        let base = r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#;
-        assert_eq!(key(base), None);
-        assert_eq!(
-            key(
-                r#"{"readable":false,"sessions":0,"calls":0,"reportedOnly":true,"capReached":true,"filterActive":true,"managedChrome":false}"#
-            ),
-            Some("E3".to_string())
-        );
-        assert_eq!(
-            key(
-                r#"{"readable":true,"sessions":0,"calls":1,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#
-            ),
-            Some("E7".to_string())
-        );
-        assert_eq!(
-            key(
-                r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":false,"capReached":false,"filterActive":true,"managedChrome":true}"#
-            ),
-            Some("E5".to_string())
-        );
-        assert_eq!(
-            key(
-                r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":true,"capReached":false,"filterActive":false,"managedChrome":true}"#
-            ),
-            Some("E2".to_string())
-        );
-        assert_eq!(
-            key(
-                r#"{"readable":true,"sessions":1,"calls":0,"reportedOnly":false,"capReached":false,"filterActive":false,"managedChrome":true}"#
-            ),
-            Some("E1".to_string())
-        );
-        assert_eq!(
-            key(
-                r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":true,"filterActive":false,"managedChrome":false}"#
-            ),
-            Some("E6".to_string())
-        );
-        assert_eq!(
-            key(
-                r#"{"readable":true,"sessions":1,"calls":1,"reportedOnly":false,"capReached":true,"filterActive":false,"managedChrome":true}"#
-            ),
-            Some("E4".to_string())
-        );
-    }
-
-    #[test]
-    fn ops_row_height_estimates_step_and_header_rows() {
-        assert_eq!(ops_row_height_json(r#"{"kind":"step","level":3}"#), 96.0);
-        assert_eq!(ops_row_height_json(r#"{"kind":"session","level":0}"#), 30.0);
-        assert_eq!(ops_row_height_json(r#"{"kind":"call","level":2}"#), 24.0);
-        assert_eq!(ops_row_height_json(r#"{"kind":"txn","level":1}"#), 24.0);
-    }
-
-    fn ops_window(
-        rows_json: &str,
-        scroll_top: f64,
-        viewport: f64,
-        row_height: f64,
-        overscan: f64,
-    ) -> Value {
-        serde_json::from_str(&ops_virtual_window_json(
-            rows_json, scroll_top, viewport, row_height, overscan,
-        ))
-        .unwrap()
-    }
-
-    fn ops_window_len(window: &Value) -> usize {
-        let start = window["start"].as_f64().unwrap();
-        let end = window["end"].as_f64().unwrap();
-        if end <= start {
-            0
-        } else {
-            (end.min(window["total"].as_f64().unwrap()) - start) as usize
-        }
-    }
-
-    #[test]
-    fn ops_virtual_window_mounts_only_the_visible_rows_plus_overscan() {
-        let rows: Vec<String> = (0..100)
-            .map(|i| format!(r#"{{"key":"r{i}","level":2,"kind":"call"}}"#))
-            .collect();
-        let rows_json = format!("[{}]", rows.join(","));
-        let window = ops_window(&rows_json, 280.0, 112.0, 28.0, 2.0);
-        assert_eq!(window["start"], json!(8.0));
-        assert_eq!(window["end"], json!(16.0));
-        assert_eq!(window["total"], json!(100));
-        assert_eq!(ops_window_len(&window), 8);
-        // At the very top and with a negative scroll the window starts at the first row, and
-        // a viewport of zero still mounts the overscan pair around it.
-        for scroll in [0.0, -50.0] {
-            let window = ops_window(&rows_json, scroll, 0.0, 28.0, 6.0);
-            assert_eq!(window["start"], json!(0.0), "scroll {scroll}");
-            assert_eq!(window["end"], json!(12.0), "scroll {scroll}");
-        }
-        // Scrolled past the end everything is clamped to the last rows, then to none past it.
-        let past = ops_window(&rows_json, 1_000_000.0, 112.0, 28.0, 2.0);
-        assert_eq!(past["start"], json!(35712.0));
-        assert_eq!(past["end"], json!(100.0));
-        assert_eq!(ops_window_len(&past), 0);
-        // A non-positive row height falls back to 28 px, as it did.
-        let fallback = ops_window(&rows_json, 280.0, 112.0, 0.0, 2.0);
-        assert_eq!(fallback["start"], json!(8.0));
-        // An empty fleet windows to an empty slice at 0..0.
-        let empty = ops_window("[]", 100.0, 100.0, 28.0, 6.0);
-        assert_eq!(empty["total"], json!(0));
-        assert_eq!(empty["start"], json!(0.0));
-        assert_eq!(ops_window_len(&empty), 0);
-    }
-
-    #[test]
-    fn ops_virtual_window_heights_accumulate_offsets_and_spacers() {
-        // Eight measured rows of 28 px, one expanded to 220: the window shifts above it.
-        let rows: Vec<String> = (0..8)
-            .map(|i| format!(r#"{{"key":"r{i}","level":2,"kind":"call"}}"#))
-            .collect();
-        let rows_json = format!("[{}]", rows.join(","));
-        let flat = format!(
-            "{{{}}}",
-            (0..8)
-                .map(|i| format!(r#""r{i}":28"#))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        let expanded = flat.replace("\"r0\":28", "\"r0\":220");
-        let uniform: Value = serde_json::from_str(&ops_virtual_window_heights_json(
-            &rows_json, 200.0, 80.0, &flat, 40.0,
-        ))
-        .unwrap();
-        let measured: Value = serde_json::from_str(&ops_virtual_window_heights_json(
-            &rows_json, 200.0, 80.0, &expanded, 40.0,
-        ))
-        .unwrap();
-        assert_eq!(uniform["topPx"], json!(140.0));
-        assert_eq!(measured["topPx"], json!(0.0));
-        assert_eq!(measured["start"], json!(0));
-        assert!(measured["end"].as_f64().unwrap() > 0.0);
-        // Spacer conservation: top + window + bottom is the fleet's total height.
-        let window_height: f64 = (measured["start"].as_u64().unwrap()
-            ..measured["end"].as_u64().unwrap())
-            .map(|index| if index == 0 { 220.0 } else { 28.0 })
-            .sum();
-        assert_eq!(
-            measured["topPx"].as_f64().unwrap()
-                + window_height
-                + measured["bottomPx"].as_f64().unwrap(),
-            220.0 + 7.0 * 28.0
-        );
-        // A row with no measurement, a zero, a negative or NaN takes its estimate (24 here).
-        let estimated: Value = serde_json::from_str(&ops_virtual_window_heights_json(
-            r#"[{"key":"a","level":2,"kind":"call"},{"key":"b","level":2,"kind":"call"},{"key":"c","level":3,"kind":"step"}]"#,
-            0.0,
-            10_000.0,
-            r#"{"a":0,"b":-5,"c":null}"#,
-            0.0,
-        ))
-        .unwrap();
-        assert_eq!(estimated["bottomPx"], json!(0.0));
-        assert_eq!(estimated["end"], json!(3));
-        // Past the end: every row above the window, no spacer below it.
-        let past: Value = serde_json::from_str(&ops_virtual_window_heights_json(
-            &rows_json, 100_000.0, 80.0, &flat, 40.0,
-        ))
-        .unwrap();
-        assert_eq!(past["start"], json!(8));
-        assert_eq!(past["end"], json!(8));
-        assert_eq!(past["topPx"], json!(224.0));
-        assert_eq!(past["bottomPx"], json!(0.0));
-        // Empty fleet: total height zero, spacers zero, nothing mounted.
-        let empty: Value = serde_json::from_str(&ops_virtual_window_heights_json(
-            "[]", 100.0, 100.0, "{}", 240.0,
-        ))
-        .unwrap();
-        assert_eq!(empty["topPx"], json!(0.0));
-        assert_eq!(empty["bottomPx"], json!(0.0));
-        assert_eq!(empty["start"], json!(0));
     }
 
     fn typed(input: &str) -> Option<String> {
@@ -13618,22 +12889,93 @@ since 2026-10-22 10:55; the 50,000-record scan bound cut it; 44 of the 993 calls
         );
     }
 
+    /// The pre-retirement slice loop, kept as the oracle: the export it lived in is gone, the
+    /// equivalence it pinned is not.
+    fn oracle_split_slices(text: &str, size: f64) -> Vec<String> {
+        if !(size > 0.0) {
+            return vec![text.to_string()];
+        }
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let total = units.len() as f64;
+        let mut slices: Vec<String> = Vec::new();
+        let mut start: usize = 0;
+        while (start as f64) < total {
+            let end_float = (start as f64 + size).min(total);
+            let mut end = end_float.trunc() as usize;
+            if end < units.len() && end > start && (0xdc00..=0xdfff).contains(&units[end]) {
+                end -= 1;
+            }
+            if end == start {
+                end = start + 1;
+            }
+            slices.push(String::from_utf16_lossy(&units[start..end]));
+            start = end;
+        }
+        slices
+    }
+
     #[test]
-    fn terminal_split_slices_never_halves_a_surrogate_pair() {
-        let parse = |text: &str, size: f64| -> Vec<String> {
-            serde_json::from_str(&terminal_split_slices_json(text, size)).unwrap()
+    fn terminal_split_bounds_are_the_slice_ends_the_pump_needs() {
+        // The display pump now receives end offsets and slices the caller's own text, so only
+        // O(slices) numbers cross the seam. The pre-retirement slice loop is the oracle: rebuilding
+        // slices from the bounds (lossy, exactly as it did) must equal it for every size it
+        // accepted, including the fractional and non-finite ones outside the pump's contract.
+        let bounds = |text: &str, size: f64| -> Vec<usize> {
+            serde_json::from_str(&terminal_split_bounds_json(text, size)).unwrap()
         };
-        assert_eq!(parse("", 4.0), Vec::<String>::new());
-        assert_eq!(parse("hello world", 5.0), ["hello", " worl", "d"]);
-        assert_eq!(parse("hello", 0.0), ["hello"]);
-        assert_eq!(parse("hello", -3.0), ["hello"]);
-        // A pair straddling the cut moves the boundary back: "ab😀cd" is 6 UTF-16 units.
-        assert_eq!(parse("ab😀cd", 3.0), ["ab", "😀c", "d"]);
-        assert_eq!(parse("ab😀cd", 4.0), ["ab😀", "cd"]);
-        assert_eq!(parse("😀😀😀", 4.0), ["😀😀", "😀"]);
-        // An exact fit ends cleanly with no trailing empty slice.
-        assert_eq!(parse("abcd", 4.0), ["abcd"]);
-        assert_eq!(parse("abcdefgh", 4.0), ["abcd", "efgh"]);
+        let rebuilt = |text: &str, size: f64| -> Vec<String> {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let mut start = 0;
+            bounds(text, size)
+                .into_iter()
+                .map(|end| {
+                    let slice = String::from_utf16_lossy(&units[start..end]);
+                    start = end;
+                    slice
+                })
+                .collect()
+        };
+        let old = oracle_split_slices;
+        for text in [
+            "",
+            "hello world",
+            "ab😀cd",
+            "😀😀😀",
+            "tööls",
+            "a\u{1b}[31mred",
+        ] {
+            for size in [
+                0.0,
+                -3.0,
+                0.5,
+                1.0,
+                1.5,
+                2.0,
+                3.0,
+                4.0,
+                5.0,
+                64.0,
+                65_536.0,
+                f64::INFINITY,
+                f64::NAN,
+            ] {
+                assert_eq!(
+                    rebuilt(text, size),
+                    old(text, size),
+                    "text={text:?} size={size}"
+                );
+            }
+        }
+        // The documented matrix, as explicit end offsets.
+        assert_eq!(bounds("", 4.0), Vec::<usize>::new());
+        assert_eq!(bounds("hello world", 5.0), [5, 10, 11]);
+        assert_eq!(bounds("hello", 0.0), [5]);
+        assert_eq!(bounds("hello", -3.0), [5]);
+        assert_eq!(bounds("ab😀cd", 3.0), [2, 5, 6]);
+        assert_eq!(bounds("ab😀cd", 4.0), [4, 6]);
+        assert_eq!(bounds("😀😀😀", 4.0), [4, 6]);
+        assert_eq!(bounds("abcd", 4.0), [4]);
+        assert_eq!(bounds("abcdefgh", 4.0), [4, 8]);
     }
 
     #[test]

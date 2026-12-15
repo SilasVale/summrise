@@ -14,8 +14,17 @@ import {
   type PluginSummary
 } from "./pluginApi";
 import { Sheet } from "./Sheet";
+import {
+  pluginFailureText,
+  pluginStateClass as stateClass,
+  pluginToolsText as toolsText
+} from "./logic";
 import { toolsReadState } from "./toolsRead";
+import { EmptyState } from "./ui/EmptyState";
+import { ErrorLine } from "./ui/ErrorLine";
+import { Notice } from "./ui/Notice";
 import type { LiveToolsState } from "./useLiveTools";
+import { Skeleton } from "./ui/Skeleton";
 
 const LOG_LINES = 200;
 const GUIDE_URL = "https://github.com/SilasVale/summrise/blob/main/docs/PLUGINS.md";
@@ -26,36 +35,6 @@ const STATE_LABEL: Record<PluginRecord["state"], string> = {
   stopped: "Stopped",
   failed: "Failed"
 };
-
-function stateClass(state: PluginRecord["state"]): string {
-  if (state === "running") return "chip-ok";
-  if (state === "starting") return "chip-warn";
-  if (state === "failed") return "chip-bad";
-  return "";
-}
-
-function toolsText(count: number): string {
-  return `${count} tool${count === 1 ? "" : "s"}`;
-}
-
-/**
- * A validation failure as a sentence, never as its wire code.
- *
- * The device answers `{ code, message, action }`, and some paths fill `message` with the code itself
- * (`NO_MANIFEST`), which the operator then reads as the whole explanation. A known code whose
- * message is only that code gets the sentence that says what is wrong and what to do; anything the
- * device actually explained is kept verbatim, and the code stays in the element's `title`.
- */
-const FAILURE_SENTENCE: Record<string, string> = {
-  NO_MANIFEST: "No plugin.json in that folder. Choose the folder that contains plugin.json."
-};
-
-function pluginFailureText(failure: PluginFailure): string {
-  if (failure.code !== null && failure.message === failure.code) {
-    return FAILURE_SENTENCE[failure.code] ?? failure.message;
-  }
-  return failure.message;
-}
 
 /// The plugin list for one machine, read through the operator's own `/mcp` session.
 function usePlugins(deviceId: string | null, enabled: boolean) {
@@ -208,14 +187,11 @@ export function PluginList({
 
       {read === "reading" ||
         (live.loading && live.error === null && !offline && remote.error === null && remote.plugins.length === 0) ? (
-        <div className="skeleton-list" aria-label="Reading the plugin list" role="status">
+        <Skeleton label="Reading the plugin list">
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       ) : offline && remote.plugins.length === 0 ? (
         <p className="hint">The console has no plugin list from this machine yet.</p>
       ) : live.error !== null && remote.plugins.length === 0 ? (
@@ -224,36 +200,21 @@ export function PluginList({
         // in a second sentence (audit-43 F9).
         <p className="hint">Plugins need the tool list; Retry above.</p>
       ) : known && !supported ? (
-        <section className="empty-state">
-          <h3>Older build</h3>
-          <p className="hint">This machine needs a newer Summrise to host plugins.</p>
-          <button type="button" onClick={onMachine}>
-            Open Machine
-          </button>
-        </section>
+        <EmptyState title="Older build" sentence="This machine needs a newer Summrise to host plugins."
+          action={<button type="button" onClick={onMachine}>Open Machine</button>} />
       ) : remote.loading && remote.plugins.length === 0 ? (
-        <div className="skeleton-list" aria-label="Reading the plugin list" role="status">
+        <Skeleton label="Reading the plugin list">
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       ) : remote.error ? (
-        <div className="notice" role="status">
-          <span>{remote.error}</span>
-          <button type="button" onClick={() => void remote.reload()}>
-            Retry
-          </button>
-        </div>
+        <Notice title={remote.error} action={<button type="button" onClick={() => void remote.reload()}>Retry</button>}>
+          The plugin list could not be read. Retry, or check that the machine is online.
+        </Notice>
       ) : remote.plugins.length === 0 ? (
-        <section className="empty-state">
-          <p className="hint">No plugins yet. Add one when a built-in cannot do the job.</p>
-          <button type="button" className="primary" onClick={() => setAdding(true)}>
-            Add plugin
-          </button>
-        </section>
+        <EmptyState sentence="No plugins yet. Add one when a built-in cannot do the job."
+          action={<button type="button" className="primary" onClick={() => setAdding(true)}>Add plugin</button>} />
       ) : (
         <div className="plugin-list">
           {remote.plugins.map((plugin) => (
@@ -271,7 +232,10 @@ export function PluginList({
                 </p>
                 {plugin.description && <p className="hint">{plugin.description}</p>}
                 {plugin.state === "failed" && plugin.last_error && (
-                  <p className="plugin-error">{plugin.last_error}</p>
+                  // Data-borne, persistent per-row state: polite, so a list of failed plugins
+                  // does not interrupt the page as it loads. The restart action's own error is
+                  // the assertive one below.
+                  <p className="plugin-error" role="status">{plugin.last_error}</p>
                 )}
               </div>
               <aside className="plugin-inspection" aria-label={`${plugin.name} configuration and actions`}>
@@ -321,20 +285,14 @@ export function PluginList({
       )}
 
       {actionError && (
-        <div className="notice" role="status">
-          <span>{actionError}</span>
-          <button type="button" onClick={() => setActionError(null)}>
-            Dismiss
-          </button>
-        </div>
+        <Notice title={actionError} action={<button type="button" onClick={() => setActionError(null)}>Dismiss</button>}>
+          The plugin action did not finish. Read the plugin's log, then try again.
+        </Notice>
       )}
       {added && (
-        <div className="notice" role="status">
-          <span>{added}</span>
-          <button type="button" onClick={() => setAdded(null)}>
-            Dismiss
-          </button>
-        </div>
+        <Notice action={<button type="button" onClick={() => setAdded(null)}>Dismiss</button>}>
+          {added}
+        </Notice>
       )}
 
       {adding && (
@@ -391,6 +349,11 @@ function AddPluginSheet({
   const [error, setError] = useState<string | null>(null);
   const ticket = useRef(0);
   const mounted = useRef(false);
+  // The one read per path. The debounce and blur both ask for the same manifest, and a second ask
+  // while the first is in flight flips the sheet back to "Reading the manifest…" and disables
+  // Add and run under the operator's click. A settled valid answer is not asked again either; an
+  // invalid one may be retried because the directory can change without the path changing.
+  const read = useRef<{ path: string; state: "reading" | "valid" | "invalid" } | null>(null);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -402,18 +365,29 @@ function AddPluginSheet({
 
   const validate = async () => {
     const wanted = path.trim();
-    const mine = ++ticket.current;
     if (wanted === "") {
+      ticket.current += 1;
+      read.current = null;
       setCheck({ state: "idle" });
       return;
     }
+    const previous = read.current;
+    if (previous !== null && previous.path === wanted && previous.state !== "invalid") return;
+    const mine = ++ticket.current;
+    read.current = { path: wanted, state: "reading" };
     setCheck({ state: "checking" });
     setError(null);
     try {
       const summary = await inspectPlugin(deviceId, wanted);
-      if (mine === ticket.current) setCheck({ state: "valid", path: wanted, summary });
+      if (mine === ticket.current) {
+        read.current = { path: wanted, state: "valid" };
+        setCheck({ state: "valid", path: wanted, summary });
+      }
     } catch (cause) {
-      if (mine === ticket.current) setCheck({ state: "invalid", failure: pluginFailure(cause) });
+      if (mine === ticket.current) {
+        read.current = { path: wanted, state: "invalid" };
+        setCheck({ state: "invalid", failure: pluginFailure(cause) });
+      }
     }
   };
 
@@ -480,6 +454,7 @@ function AddPluginSheet({
             value={path}
             onChange={(event) => {
               ticket.current += 1;
+              read.current = null;
               setPath(event.target.value);
               setCheck({ state: "idle" });
               setError(null);
@@ -513,7 +488,7 @@ function AddPluginSheet({
             ) : null}
           </div>
         )}
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && <ErrorLine><span title={error}>The plugin could not be added. Check the path and its manifest, then try again.</span></ErrorLine>}
 
         <details className="plugin-about">
           <summary>What is a plugin?</summary>
@@ -590,7 +565,11 @@ function RemovePluginSheet({
           registration; the source directory stays where it is.
         </p>
         {plugin.path && <p className="mono plugin-path">{plugin.path}</p>}
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && (
+          <p className="error" role="alert" title={error}>
+            The plugin could not be removed. Try Remove again, or close this sheet and read its log.
+          </p>
+        )}
       </div>
     </Sheet>
   );
@@ -669,7 +648,11 @@ function LogsSheet({
       }
     >
       <div className="plugin-logs">
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && (
+          <p className="error" role="alert" title={error}>
+            The log could not be read. Close this sheet and open it again.
+          </p>
+        )}
         <pre className="logs mono" ref={body}>
           {lines === null ? "Reading the log…" : lines.length === 0 ? "" : text}
         </pre>
@@ -677,6 +660,11 @@ function LogsSheet({
           <div className="hint">
             <p>No output yet.</p>
             <p>The plugin has not written anything since it started.</p>
+            {plugin.state !== "starting" && (
+              <button type="button" onClick={() => void read()}>
+                Refresh
+              </button>
+            )}
           </div>
         )}
       </div>

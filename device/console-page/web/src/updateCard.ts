@@ -1,6 +1,7 @@
 import type { DeviceUpdate, HostFacts } from "./api";
 import { clockTimeSeconds, exactMoment, isoDate } from "./format";
-import { updateCardRows } from "./logic";
+import { updateCardRows, type UpdateRow } from "./logic";
+export type { UpdateRow } from "./logic";
 import type { Release } from "./versions";
 
 /** The target a version row measures against: the number and where it came from. */
@@ -37,18 +38,6 @@ type ReleaseTarget = Pick<Release, "version" | "from">;
  * A record the device did not report says `not recorded`, and a channel it never named says `not
  * reported` — the page's own absent words, never a guessed value.
  */
-export type UpdateRow = {
-  key: string;
-  /** The panel's label for the fact, so the console's card reads like the device's own. */
-  label: string;
-  /** The value as text. For a moment this is the console's clock; `exact` carries the instant. */
-  text: string;
-  /** The exact instant behind a moment row, for its `<time>` title. */
-  exact?: string;
-  /** True for the page's absent words (`not recorded`, `not reported`), not a device fact. */
-  absent?: boolean;
-};
-
 /** The fleet fields the update story reads; the same shape `Device` and the tests carry. */
 export type UpdatePageDevice = {
   /** The version the surface's chip shows, for the verdict fallback's age. */

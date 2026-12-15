@@ -15,12 +15,15 @@ import { seenAgo } from "./format";
  */
 export function OfflineNotice({
   lastSeenMs,
-  detail
+  detail,
+  onRetry
 }: {
   /** When the console last heard from the machine; `null`/absent when it never has. */
   lastSeenMs?: number | null;
   /** The sentence for this surface, after the machine's state: what cannot happen until it returns. */
   detail: string;
+  /** Check the machine list again: the retry the surrounding page already owns, when it has one. */
+  onRetry?: () => void;
 }) {
   const lastSeen = typeof lastSeenMs === "number" ? seenAgo(lastSeenMs) : null;
   return (
@@ -28,6 +31,14 @@ export function OfflineNotice({
       <strong>This machine is offline.</strong>{" "}
       {lastSeen ? `Last seen ${lastSeen}. ` : ""}
       {detail}
+      {onRetry && (
+        <>
+          {" "}
+          <button type="button" onClick={onRetry}>
+            Check again
+          </button>
+        </>
+      )}
     </p>
   );
 }

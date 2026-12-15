@@ -221,7 +221,9 @@ describe("ScreenPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Capture screen" }));
 
-    expect(await screen.findByText(/input desktop/)).toHaveClass("error");
+    const failure = await screen.findByTitle(/input desktop/);
+    expect(failure).toHaveClass("error");
+    expect(failure).toHaveTextContent("The screen could not be captured.");
     expect(screen.getByText(/helper in session 2 could not see a displayed desktop/)).toBeInTheDocument();
     expect(screen.getByText(/Unlock the machine or connect that session/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
@@ -253,7 +255,7 @@ describe("ScreenPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Capture screen" }));
 
-    const refusal = await screen.findByText("no per-user helper is running on this device");
+    const refusal = await screen.findByTitle("no per-user helper is running on this device");
     expect(refusal).toHaveClass("error");
     expect(screen.getByText(/running in the signed-in user's desktop session/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
@@ -271,7 +273,7 @@ describe("ScreenPage", () => {
     expect(await screen.findByRole("img", { name: "the machine's screen" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Capture screen" }));
-    expect(await screen.findByText("the session is locked")).toBeInTheDocument();
+    expect(await screen.findByTitle("the session is locked")).toBeInTheDocument();
     // An older picture under a refusal would read as the screen the device just failed to take.
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });

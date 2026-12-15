@@ -1,14 +1,16 @@
 /**
- * O1-L3 live takeover control. A single click only OPENS the confirmation step; the POST is sent
- * by a second, deliberate action. The receipt shown afterwards is the one the L2 API read back
- * from audit.jsonl: an audited ownership *request*, never a claim that the device switched.
+ * Live takeover control, on Device > Screen. A single click only OPENS the confirmation step; the
+ * POST is sent by a second, deliberate action. The receipt shown afterwards is the one the API read
+ * back from audit.jsonl: an audited ownership *request*, never a claim that the device switched.
  */
 import { useId, useState } from "react";
-import "./opsTakeover.css";
-import type { OpsTakeoverResponse } from "./opsApi";
-import { shortId } from "./opsMerge";
-import { leaseText } from "./opsTime";
-import type { OpsTakeoverRequest } from "./opsTypes";
+import "./styles/takeover.css";
+import {
+  leaseText,
+  takeoverShortId,
+  type TakeoverRequest,
+  type TakeoverResponse
+} from "./takeoverApi";
 
 type Stage = "review" | "confirm" | "pending" | "audited" | "refused";
 
@@ -56,8 +58,8 @@ export function deviceAckCopy(deviceAck: string): DeviceAckCopy {
 export interface TakeoverConfirmProps {
   target: string;
   leaseMs?: number;
-  /** Bound to L2 `POST /ops/takeover` by the caller; confirmation is enforced there too. */
-  api: (request: OpsTakeoverRequest) => Promise<OpsTakeoverResponse>;
+  /** Bound to `POST /ops/takeover` by the caller; confirmation is enforced there too. */
+  api: (request: TakeoverRequest) => Promise<TakeoverResponse>;
 }
 
 /**
@@ -90,13 +92,13 @@ export function TakeoverConfirm({ target, leaseMs, api }: TakeoverConfirmProps) 
   const confirmId = useId();
   const [stage, setStage] = useState<Stage>("review");
   const [checked, setChecked] = useState(false);
-  const [answer, setAnswer] = useState<OpsTakeoverResponse>();
+  const [answer, setAnswer] = useState<TakeoverResponse>();
   const [error, setError] = useState<string>();
   const ack = answer ? deviceAckCopy(answer.device_ack) : undefined;
   const refusal = stage === "refused" ? refusalCopy(error ?? "takeover_refused") : undefined;
-  const request: OpsTakeoverRequest = {
+  const request: TakeoverRequest = {
     target,
-    // The lease is part of the request, not just the caption: L2's `/ops/takeover` answers 403
+    // The lease is part of the request, not just the caption: the endpoint answers 403
     // `invalid_takeover` when it is missing, so omitting it would make every takeover fail while
     // the card still promises "Lease 30_000 ms".
     lease_ms: leaseMs ?? 30_000
@@ -117,55 +119,55 @@ export function TakeoverConfirm({ target, leaseMs, api }: TakeoverConfirmProps) 
   };
 
   return (
-    <section className="ops-takeover-confirm" aria-label="Takeover browser"
+    <section className="takeover-confirm" aria-label="Takeover browser"
       data-takeover-stage={stage} data-takeover-target={target}>
       {/* O13: short id in the heading, full id in title; the lease is a duration. */}
-      <h3 className="ops-takeover-confirm-title" title={target}>Browser takeover · {shortId(target)}</h3>
-      <p className="ops-takeover-confirm-scope" data-lease-ms={leaseMs ?? 30_000}>
+      <h3 className="takeover-confirm-title" title={target}>Browser takeover · {takeoverShortId(target)}</h3>
+      <p className="takeover-confirm-scope" data-lease-ms={leaseMs ?? 30_000}>
         Lease {leaseText(leaseMs ?? 30_000)} · existing operator session
       </p>
 
       {stage === "audited" && answer && ack ? (
         <>
-          <p className="ops-takeover-confirm-state" data-device-ack={answer.device_ack}
+          <p className="takeover-confirm-state" data-device-ack={answer.device_ack}
             data-device-ack-state={ack.state}>
             {ack.text}
           </p>
-          <p className="ops-takeover-confirm-receipt" data-receipt-trace={answer.receipt.trace}
+          <p className="takeover-confirm-receipt" data-receipt-trace={answer.receipt.trace}
             data-audited={answer.receipt.audited ? "true" : "false"}>
             Audited receipt · trace <code>{answer.receipt.trace}</code> ·{" "}
             {answer.receipt.audited ? "audit line recorded" : "audit line not recorded"}
           </p>
-          <p className="ops-takeover-confirm-note">{ack.note}</p>
-          <button type="button" className="ops-takeover-confirm-btn" onClick={() => {
+          <p className="takeover-confirm-note">{ack.note}</p>
+          <button type="button" className="takeover-confirm-btn" onClick={() => {
             setStage("review"); setChecked(false); setAnswer(undefined);
           }}>Done</button>
         </>
       ) : (
         <>
           {stage === "pending" && (
-            <p className="ops-takeover-confirm-pending" role="status">
+            <p className="takeover-confirm-pending" role="status">
               Receipt pending · no ownership confirmed
             </p>
           )}
           {stage === "refused" && refusal && (
-            <p className="ops-takeover-confirm-error" role="alert" title={error ?? "takeover_refused"}>
+            <p className="takeover-confirm-error" role="alert" title={error ?? "takeover_refused"}>
               Takeover refused. {refusal.reason} {refusal.next}
             </p>
           )}
           {stage === "review" ? (
-            <button type="button" className="ops-takeover-confirm-btn"
+            <button type="button" className="takeover-confirm-btn"
               onClick={() => setStage("confirm")}>Take over browser</button>
           ) : (
-            <div className="ops-takeover-confirm-steps" role="group" aria-label="Confirm takeover">
-              <label className="ops-takeover-confirm-label" htmlFor={confirmId}>
+            <div className="takeover-confirm-steps" role="group" aria-label="Confirm takeover">
+              <label className="takeover-confirm-label" htmlFor={confirmId}>
                 <input id={confirmId} type="checkbox" checked={checked}
                   onChange={(event) => setChecked(event.target.checked)} />
                 Confirm browser takeover
               </label>
-              <button type="button" className="ops-takeover-confirm-btn"
+              <button type="button" className="takeover-confirm-btn"
                 disabled={!checked || stage === "pending"} onClick={send}>Confirm takeover</button>
-              <button type="button" className="ops-takeover-confirm-btn secondary"
+              <button type="button" className="takeover-confirm-btn secondary"
                 onClick={() => { setStage("review"); setChecked(false); }}>Cancel</button>
             </div>
           )}

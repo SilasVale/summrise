@@ -24,6 +24,9 @@ p { margin: var(--sp-1-5) 0; }
   --canvas: var(--bg); --row-hover: color-mix(in srgb, var(--ink) 4%, transparent);
   --control-bg: var(--panel); --control-hover-bg: var(--panel-2);
   --ease: cubic-bezier(0.2, 0.6, 0.3, 1); --evidence-bg: var(--term-canvas); --evidence-ink: var(--ink);
+  /* Hit-area floor, separate from the visual --control-h: a target may look 32px and still be
+     tappable at 44. Applied by the pointer-medium block at the end of this file. */
+  --tap-min: 44px;
 }
 ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 h3 { margin: 0; font-size: var(--fs-md); line-height: var(--lh-body); font-weight: var(--fw-semi); }
@@ -103,17 +106,6 @@ main.terminal-main { display: grid; grid-template-rows: auto minmax(0, 1fr); ali
   border-bottom-color: transparent; font-weight: var(--fw-semi);
 }
 .device-tab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
-.device-tabs-nudge {
-  position: absolute; top: 0; bottom: 1px; z-index: 2; display: grid; place-items: center;
-  width: var(--control-h); padding: 0; border: 0; margin: 0; color: var(--ink); font: inherit;
-  font-size: var(--fs-lg); line-height: var(--lh-mark); cursor: pointer; min-height: var(--control-h);
-  min-width: var(--control-h);
-}
-/* S5 §0: no decorative gradients. The scroll hint is an inked chevron on the white ground. */
-.device-tabs-nudge.left { left: 0; background: var(--bg); }
-.device-tabs-nudge.right { right: 0; background: var(--bg); }
-.device-tabs-nudge:hover { color: var(--accent); }
-.device-tabs-nudge:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
 .rail-btn[aria-current="page"] svg { color: var(--sidebar-focus); }
 .page-head h1 { font-size: var(--fs-xl); line-height: var(--lh-page); font-weight: var(--fw-display); }
 .device-tabs::-webkit-scrollbar { display: none; }
@@ -143,6 +135,7 @@ main[data-ui-density="workspace"] .page { max-width: none; }
 .page-heading-copy { display: grid; gap: var(--sp-2); min-width: 0; }
 .page-head[data-heading-level="2"] .page-title { font-size: var(--fs-lg); line-height: var(--lh-section); font-weight: var(--fw-semi); }
 .page-description { margin: 0; max-width: var(--measure); font-size: var(--fs-md); line-height: var(--lh-body); color: var(--muted); }
+.page-status { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
 .page-kicker {
   margin: 0; font-size: var(--fs-sm); line-height: var(--lh-body); font-weight: var(--fw-semi);
   letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--accent);
@@ -167,17 +160,6 @@ main[data-ui-density="workspace"] .page { max-width: none; }
 /* S5 §7 phone navigation: four primary tabs pinned to the bottom. The topbar "Navigation"
    button stays as the drawer's overflow door for the selected-machine section. */
 .mobile-tabbar { display: none; }
-.metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-4); min-width: 0; margin: 0; }
-.metric-card {
-  display: grid; align-content: start; gap: var(--sp-2); min-width: 0; padding: var(--sp-5);
-  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
-}
-.metric-label { margin: 0; font-size: var(--fs-sm); line-height: var(--lh-body); font-weight: var(--fw-medium); color: var(--muted); }
-.metric-value {
-  margin: 0; font-size: var(--fs-metric); line-height: var(--lh-metric); font-weight: var(--fw-display);
-  letter-spacing: var(--tracking-display); font-variant-numeric: tabular-nums; color: var(--ink);
-}
-.metric-note { margin: 0; font-size: var(--fs-sm); line-height: var(--lh-body); color: var(--faint); }
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--sp-5); align-items: start; min-width: 0; }
 .dashboard-main { display: grid; align-content: start; gap: var(--sp-5); min-width: 0; }
 /* The fleet read swaps a skeleton for the machine cards in this one slot. Reserving the card
@@ -539,6 +521,22 @@ input[aria-invalid="true"]:focus, select[aria-invalid="true"]:focus, textarea[ar
 .card-details > summary:hover { color: var(--ink); background: var(--surface-chip); }
 .card-details > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
 .card-details[open] { flex-basis: 100%; }
+/* The installer's new home on Access: a disclosure, so the common screen stays two panels. */
+.access-setup { display: grid; gap: var(--sp-2); }
+.access-setup > summary {
+  min-height: var(--control-h); display: flex; align-items: center; cursor: pointer;
+  font-size: var(--fs-base); font-weight: var(--fw-medium); color: var(--ink-muted);
+}
+.access-setup > summary:hover { color: var(--ink); }
+.access-setup[open] > summary { margin-bottom: var(--sp-2); }
+.access-setup > .hint { margin: 0; }
+.access-setup .installer.installer-strip { display: grid; gap: var(--sp-3); min-width: 0; }
+.access-setup .installer-strip .hint { margin: 0; overflow-wrap: anywhere; }
+.access-setup .installer-strip .btn { width: 100%; white-space: normal; }
+/* A phone's summary is a touch target: the contract's 40 px, not the desktop control height. */
+@media (max-width: 639px) {
+  .access-setup > summary { min-height: 40px; }
+}
 .card-details-body { display: grid; gap: var(--sp-2); margin-top: var(--sp-2); padding-top: var(--sp-2); border-top: 1px solid var(--line-soft); }
 .dot { width: 0.55rem; height: 0.55rem; border-radius: var(--radius-pill); flex: none; background: var(--ink-faint); }
 .dot-ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
@@ -553,6 +551,14 @@ input[aria-invalid="true"]:focus, select[aria-invalid="true"]:focus, textarea[ar
 table { width: 100%; border-collapse: collapse; }
 .table-scroll { max-width: 100%; overflow-x: auto; }
 .table-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-xs); box-shadow: none; }
+/* The five focusable scroll regions are tab stops of their own (they scroll with the arrow keys),
+   so they carry the design system's 2px ring like .table-scroll instead of the UA default. A
+   scroll region is not a button: no radius change, just the ring. */
+.runs-history:focus-visible,
+.ops-timeline-scroll:focus-visible,
+.activity-inspector-body:focus-visible,
+.files-diff-text:focus-visible,
+.terminal-screens:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
 th {
   text-align: left; padding: var(--sp-1-5) var(--sp-2); border-bottom: 1px solid var(--line); position: sticky;
   top: 0; background: var(--surface); z-index: 1; font-size: var(--fs-sm); font-weight: var(--fw-medium);
@@ -560,10 +566,10 @@ th {
 }
 td { text-align: left; padding: var(--sp-1-5) var(--sp-2); border-bottom: 1px solid var(--line); }
 tr:last-child td { border-bottom: 0; }
-.code {
+.code, .config {
   margin: var(--sp-2) 0 0; padding: var(--sp-2-5) var(--sp-3); border-radius: var(--radius-xs);
   background: var(--surface-recessed); border: 1px solid var(--line); font-family: var(--font-mono);
-  font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: var(--fs-sm); max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .offline-notice {
   margin: 0; padding: var(--sp-2) var(--sp-3);
@@ -619,7 +625,7 @@ tr:last-child td { border-bottom: 0; }
 }
 .sheet {
   width: 600px; max-width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--panel);
-  border-left: 1px solid var(--line); box-shadow: var(--elev-2); animation: sheet-in 180ms var(--ease);
+  border-left: 1px solid var(--line); box-shadow: var(--elev-2); animation: sheet-in var(--dur-interaction) var(--ease);
 }
 .sheet-head { display: flex; align-items: center; gap: var(--sp-2); border-bottom: 1px solid var(--line); padding: var(--sp-4) var(--sp-5); }
 .sheet-head h2 { margin-right: auto; font-size: var(--fs-lg); min-width: 0; overflow-wrap: anywhere; }
@@ -849,7 +855,7 @@ tr:last-child td { border-bottom: 0; }
 .live-list { list-style: none; margin: 0; padding: 0; }
 .live-entry {
   display: flex; align-items: baseline; gap: var(--sp-2); padding: var(--sp-2) 0;
-  border-bottom: 1px solid var(--line); font-size: var(--fs-sm); animation: live-in 160ms var(--ease) both;
+  border-bottom: 1px solid var(--line); font-size: var(--fs-sm); animation: live-in var(--dur-interaction) var(--ease) both;
 }
 .live-entry:last-child { border-bottom: 0; }
 .live-entry-dot { width: 5px; height: 5px; border-radius: var(--radius-pill); flex: none; align-self: center; }
@@ -865,11 +871,15 @@ tr:last-child td { border-bottom: 0; }
   font-size: var(--fs-sm); font-weight: var(--fw-semi); text-transform: uppercase;
   letter-spacing: var(--tracking-label); color: var(--ink-muted); display: none;
 }
-.home-verdict {
-  margin: var(--sp-1-5) 0 0; max-width: 40ch; color: var(--ink); font-size: var(--fs-xl);
-  line-height: var(--lh-tight); font-weight: var(--fw-semi); letter-spacing: var(--tracking-display);
-  text-wrap: balance;
+/* The fleet verdict: one line where four equal metric cards used to be. */
+.home-fleet-summary { display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap; }
+.home-verdict-line {
+  margin: 0; color: var(--ink); font-size: var(--fs-md); line-height: var(--lh-body);
+  font-weight: var(--fw-medium); font-variant-numeric: tabular-nums;
 }
+.home-verdict-line > span { white-space: nowrap; }
+.home-actions { margin-left: auto; }
+.machines-content { display: grid; gap: var(--sp-5); min-width: 0; }
 .attention { display: grid; border-left: 3px solid var(--warn); }
 .attention h2 { margin: 0; color: var(--ink-muted); }
 .attention-release { font-size: var(--fs-sm); }
@@ -941,14 +951,6 @@ tr:last-child td { border-bottom: 0; }
 .overview-door:hover { border-color: var(--line-strong); }
 .overview-door-title { font-size: var(--fs-base); font-weight: var(--fw-semi); }
 .overview-door-note { font-size: var(--fs-sm); color: var(--ink-muted); }
-.machine-summary { display: grid; border-left: 3px solid var(--accent); }
-.machine-summary h2 { margin: 0; color: var(--ink); font-size: var(--fs-md); font-weight: var(--fw-semi); }
-.machine-summary-who {
-  margin: 0; display: flex; align-items: baseline; gap: var(--sp-1-5); flex-wrap: wrap;
-  font-size: var(--fs-sm); color: var(--ink-muted);
-}
-.machine-summary-counts { margin: 0; }
-.machine-summary-actions { display: flex; align-items: center; gap: var(--sp-2-5); flex-wrap: wrap; }
 .overview-page { display: grid; min-width: 0; }
 .overview-head { display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; min-width: 0; }
 .overview-head h2 { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semi); letter-spacing: var(--tracking-tight); }
@@ -1066,7 +1068,15 @@ tr:last-child td { border-bottom: 0; }
   padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line);
 }
 .filter-block { display: grid; gap: var(--sp-1-5); min-width: 0; }
-.activity-filters-toggle { display: none; }
+.activity-filters-toggle {
+  display: flex; width: fit-content; align-items: baseline; gap: var(--sp-2); min-height: 32px;
+  margin: 0; padding: 0 var(--sp-2-5); border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm2); background: var(--surface); color: var(--ink); font: inherit;
+  font-size: var(--fs-sm); cursor: pointer;
+}
+.activity-filters-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
+.activity-filters-toggle[aria-expanded="true"] { background: var(--surface-chip); }
+.activity-filters-count { color: var(--ink-muted); font-size: var(--fs-sm); }
 .filter-label {
   font-size: var(--fs-sm); font-weight: var(--fw-semi); text-transform: uppercase;
   letter-spacing: var(--tracking-label); color: var(--ink-muted);
@@ -1369,6 +1379,8 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
 }
 .session-card-goal-by { flex: none; color: var(--ink-faint); font-size: var(--fs-sm); }
 .session-card-screen { margin: var(--sp-2) 0 0; }
+.session-card-screen > summary { cursor: pointer; }
+.session-card-screen[open] > summary { margin-bottom: var(--sp-1); }
 .session-card-screen .session-card-label { display: flex; gap: var(--sp-2); align-items: baseline; }
 .session-screen {
   margin: var(--sp-1) 0 0; padding: var(--sp-2); border-radius: var(--radius-sm2);
@@ -1543,7 +1555,8 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
 .runs-stream pre {
   margin: var(--sp-1) 0 0; padding: var(--sp-2-5) var(--sp-3); max-height: 22rem; overflow: auto;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-xs);
-  font-family: var(--font-mono); font-size: var(--fs-sm); white-space: pre; tab-size: 4;
+  font-family: var(--font-mono); font-size: var(--fs-sm); white-space: pre-wrap;
+  overflow-wrap: anywhere; tab-size: 4;
 }
 .runs-history { max-height: 22rem; background: var(--surface-recessed); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .runs-detail-command { display: grid; gap: var(--sp-1); }
@@ -1625,7 +1638,7 @@ button.files-name:hover { background: transparent; color: var(--accent); text-de
   width: 100%; min-height: 18rem; padding: var(--sp-2) var(--sp-2-5); resize: vertical;
   border: 1px solid var(--line-strong); border-radius: var(--radius-sm2); background: var(--surface);
   color: var(--ink); font-family: var(--font-mono); font-size: var(--fs-sm); line-height: var(--lh-body);
-  white-space: pre; overflow: auto; tab-size: 4;
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; overflow-x: hidden; tab-size: 4;
 }
 .files-actions { justify-content: flex-end; display: flex; align-items: center; gap: var(--sp-2); flex: none; }
 .runs-field .field-help { font-size: var(--fs-sm); color: var(--ink-muted); }
@@ -1728,6 +1741,18 @@ summary:focus-visible { border-radius: var(--radius-xs); outline: 2px solid var(
 .chip-ok { background: var(--bg); border-color: var(--line); color: var(--ok); }
 .chip-warn { background: var(--bg); border-color: var(--line); color: var(--warn); }
 .chip-bad { background: var(--bg); border-color: var(--line); color: var(--error); }
+/* The shared connection verdict (ConnectionState.tsx). The level colours the word and the
+   icon, never a fill, and every level has its own glyph, so the state never rests on colour. */
+.connection-state { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); color: var(--ink-muted); font-size: var(--fs-base); min-width: 0; }
+.connection-state-icon { flex: none; font-weight: var(--fw-bold); line-height: 1; }
+.connection-state-label { color: var(--ink); font-weight: var(--fw-medium); white-space: nowrap; }
+.connection-state-sentence { color: var(--ink-muted); min-width: 0; }
+.connection-state.level-ok .connection-state-icon { color: var(--ok); }
+.connection-state.level-notice .connection-state-icon { color: var(--ink-muted); }
+.connection-state.level-warn .connection-state-icon, .connection-state.level-warn .connection-state-label { color: var(--warn); }
+.connection-state.level-bad .connection-state-icon, .connection-state.level-bad .connection-state-label { color: var(--error); }
+.connection-state.is-compact { gap: var(--sp-1); min-height: var(--control-h); padding: var(--sp-0-5) var(--sp-2); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--bg); white-space: nowrap; }
+.connection-state-retry { min-height: auto; padding: var(--sp-0-5) var(--sp-2); font-size: var(--fs-sm); }
 /* L3043: the global monitor chip (topbar) reuses .chip; the wrap only lays the chip and its
    opt-in Alerts toggle side by side, and the pressed toggle carries the line-strong edge. */
 .monitor-chip-wrap { display: inline-flex; align-items: center; gap: var(--sp-2); }
@@ -1833,6 +1858,18 @@ span.files-name { color: var(--ink-muted); }
    track instead of forcing it. */
 .skeleton-name { width: 60%; max-width: 11rem; height: 0.9rem; }
 .skeleton-line { width: 90%; max-width: 22rem; }
+/* The atom's other shapes (src/ui/Skeleton.tsx): a text stack whose line widths vary by position so
+   it reads as a paragraph, and a fixed-height block for a viewer or record card. */
+.skeleton-text { display: grid; gap: var(--sp-2); min-width: 0; }
+.skeleton-text .skeleton-line:nth-child(2n) { width: 78%; }
+.skeleton-text .skeleton-line:nth-child(3n) { width: 64%; }
+.skeleton-block { width: 100%; border-radius: var(--radius-sm); }
+/* A light pulse, and only when the reader has not asked for reduced motion: the atom carries no
+   shimmer under `reduce`, so a loading state is never the thing that moves on that page. */
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton { animation: skeleton-pulse 1.8s ease-in-out infinite; }
+  @keyframes skeleton-pulse { 50% { opacity: 0.55; } }
+}
 .tool-detail { display: grid; gap: var(--sp-3); min-width: 0; }
 .tool-meta { margin: 0; color: var(--ink-muted); font-size: var(--fs-sm); }
 .chips { display: flex; gap: var(--sp-1); flex-wrap: wrap; }
@@ -2004,11 +2041,16 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .token-table tr.token-record-row td { padding: var(--sp-2) 0 0; background: transparent; }
   .token-table .token-record { grid-template-columns: 6rem minmax(0, 1fr); }
   .token-id { flex-wrap: wrap; white-space: normal; }
+  .token-facts, .token-expires, .token-created { white-space: normal; overflow-wrap: anywhere; }
+  .token-actions { flex-wrap: wrap; white-space: normal; }
   .token-table tr.is-managed { background: var(--accent-soft); border-radius: var(--radius-xs); }
   .token-table tr.is-managed td { background: transparent; }
+  /* The facts line is a sentence, not an unbreakable token: at card width a nowrap line ran
+     past the scroller and its text was clipped away. It wraps like the name and the scope do,
+     and it may not size itself to max-content inside the card's start-aligned grid. */
+  .token-facts { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
 }
 @container fleet-table (max-width: 639px) {
-  .fleet-table-wrap { background: transparent; border: 0; border-radius: 0; overflow: visible; }
   .fleet-table { display: block; }
   .fleet-table tbody { display: block; }
   .fleet-table tr { display: block; }
@@ -2061,29 +2103,6 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .brand-name { display: none; }
   .rail-group-label, .rail-machine-name { display: none; }
 }
-/* The compact sidebar collapses at 640px but touch input continues to 768px. The phone touch
-   floor used to stop at 639px, leaving the whole tablet leg with 32–36px buttons. Apply the same
-   44px floor (landing's preference) to the controls on these surfaces without changing the
-   two-column/large-rail layout the 640–1100px block above keeps. */
-@media (min-width: 640px) and (max-width: 768px) {
-  .brand { min-height: 44px; }
-  main button,
-  main a.btn,
-  main summary,
-  main select,
-  main input:not([type="checkbox"]):not([type="radio"]),
-  main textarea,
-  main .seg button,
-  main .device-tab,
-  main .device-tabs-nudge { min-height: 44px; }
-  /* Class-skinned controls (.mini/.link/.fleet-open set their own 32px) need the same
-     specificity as their base rules, not just `main button`. */
-  main button.mini,
-  main button.link,
-  main button.fleet-open { min-height: 44px; }
-  main .seg button,
-  main .device-tabs-nudge { min-width: 44px; }
-}
 @media (max-width: 1100px) {
   .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
   .machine-work-slot { min-height: 284px; }
@@ -2115,6 +2134,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
     position: absolute; inset: 0; margin: 0; align-content: flex-start;
   }
   .fleet-table tbody tr { position: relative; }
+  .fleet-table-wrap { background: transparent; border: 0; border-radius: 0; overflow: visible; }
   .fleet-actions { position: relative; z-index: 1; }
   .fleet-name { flex: 1; }
   .fleet-work { flex-basis: 100%; }
@@ -2226,15 +2246,12 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .filter-block { width: 100%; }
   .timeline-search { width: 100%; }
   .timeline-search input { width: 100%; }
-  .home-verdict { font-size: var(--fs-xl); max-width: none; }
   .attention { padding: var(--sp-3-5); }
   .attention-row { display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: var(--sp-2); }
   .attention-row .dot { grid-column: 1; grid-row: 1; margin-top: var(--sp-1-5); }
   .attention-body { grid-column: 2; min-width: 0; }
   .attention-open { grid-column: 2; justify-self: start; }
   .installer-strip .hint { margin-left: 0; flex-basis: 100%; }
-  .machine-summary { padding: var(--sp-3) var(--sp-3-5); }
-  .machine-summary-actions .primary { flex: 1 1 auto; }
   .overview-page { gap: var(--sp-4); }
   .files-filter { margin-left: 0; width: 100%; }
   .files-filter input { width: 100%; }
@@ -2245,6 +2262,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   main button.link,
   main .connect-config > summary,
   main button.mini,
+  main .token-disclosure,
   main .service-add > summary { min-height: 40px; }
   main input:not([type="checkbox"]):not([type="radio"]) { min-height: 40px; }
   main select { min-height: 40px; }
@@ -2286,10 +2304,11 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   }
   .workspace-frame[data-nav-open="true"] .workspace-sidebar { transform: none; }
   .workspace-sidebar.is-open { transform: none; }
-  /* Four S5 tabs, safe-area aware. The bar occupies its own shell row; nothing scrolls under it. */
+  /* Five S5 tabs (four destinations + the machine door), safe-area aware. The bar occupies its own
+     shell row; nothing scrolls under it. */
   .mobile-tabbar {
     grid-area: tabbar; width: 100%;
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
     position: static; z-index: auto;
     padding: var(--sp-1) var(--sp-2) calc(var(--sp-2) + env(safe-area-inset-bottom, 0px));
     background: var(--bg); border-top: 1px solid var(--line);
@@ -2302,6 +2321,9 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .mobile-tabbar .mobile-tab[aria-current="page"] {
     border-color: var(--ink); color: var(--ink); font-weight: var(--fw-semi);
   }
+  /* The tab bar is one shell row: 4px pad + 48px tab + 8px pad + 1px border = 61px. A toast
+     pinned at 2.6rem covered its lower edge; keep it clear of the bar and the safe area. */
+  .toast { bottom: calc(61px + env(safe-area-inset-bottom, 0px) + var(--sp-2)); }
   .workspace-content { padding-bottom: 0; }
   /* The in-flow tab bar needs no scroll clearance; the native snap margin is enough. */
   .fleet-table tbody tr { scroll-margin-bottom: var(--sp-4); }
@@ -2313,11 +2335,10 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .topbar-inner { height: 64px; padding: 0 var(--sp-4); gap: var(--sp-2); }
   .workspace-breadcrumb { display: none; }
   .page { padding: var(--sp-4); gap: var(--sp-5); }
-  .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
   .metric-card { padding: var(--sp-4); }
   .machine-work-slot { min-height: 332px; }
   .device-layout { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
-  .device-nav { position: relative; flex-direction: row; overflow-x: auto; padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
+  .device-nav { position: relative; flex-direction: row; flex-wrap: wrap; overflow-x: visible; padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
   .device-nav button { white-space: nowrap; flex: 0 0 auto; min-height: 40px; }
   .device-nav a { white-space: nowrap; flex: 0 0 auto; min-height: 40px; }
   button { min-height: 40px; }
@@ -2328,18 +2349,74 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   input:not([type="checkbox"]):not([type="radio"]) { min-height: 40px; }
   .check { min-height: 40px; }
 }
-/* ux-audit-console.md P0/P1 and ux-responsive-matrix.md: at 320/390 the Device tab strip hid
-   Tools, Memory and Machine behind a hidden scrollbar, content sat under the fixed bottom rail,
-   and "exit 0" / "42 ms" / "pty" broke one character per line. */
-@media (max-width: 480px) {
+/* ux-audit-console.md P0/P1 and ux-responsive-matrix.md: the Device tab strip hid its last
+   destinations behind a hidden scrollbar across the whole phone band, content sat under the
+   fixed bottom rail, and "exit 0" / "42 ms" / "pty" broke one character per line. The strip
+   wraps for the whole 481–767 band too (stage1 wrapped only up to 639), so no tab is ever
+   behind a scroll: the chevron mechanism that announced the hidden edges is gone with it. */
+@media (max-width: 767px) {
   .device-tabs { flex-wrap: wrap; overflow-x: visible; overflow-y: visible; }
+}
+/* The tab's 50% sizing keeps stage1's ≤639 band: widening the wrap does not resize tabs,
+   and the fix's .device-tabs-nudge rule is not taken (that element no longer exists). */
+@media (max-width: 639px) {
   .device-tab { flex: 1 1 calc(50% - var(--sp-1)); min-width: 0; text-align: center; }
-  .device-tabs-nudge { display: none; }
+}
+@media (max-width: 480px) {
   /* The tab bar is a shell row now; the page keeps the normal S5 gutter at its bottom edge. */
   .page { padding-bottom: var(--sp-4); }
   .runs-history .chip,
   .runs-history .runs-duration { white-space: nowrap; }
   .picker li > span.mono { flex: 0 0 auto; white-space: nowrap; }
+}
+
+/* TOUCH IS A POINTER MEDIUM, NOT A WIDTH BAND. The 44px floor used to live in a
+   (min-width:640px) and (max-width:768px) band: the phone got 40, the tablet 44, and a wide touch
+   screen dropped back to 32. A coarse pointer now gets the 44px hit floor, and a fine pointer
+   keeps the desktop 32. The 1024px companion is the documented first version (touch-target spec
+   §7.4): a touch laptop wider than that keeps desktop density until the contract tokens are
+   converged. This block sits after every width band so it wins the cascade on a phone instead of
+   losing to the max-width:639px 40px rules above. */
+@media (pointer: coarse) and (max-width: 1024px) {
+  /* ONE FLOOR FOR EVERY CONTROL, not one patch per control. The phone block above names controls
+     one at a time and stops at 40px; this group overrides all of them at once. It covers every
+     surface because the selector is the control itself, not its page: main, the alert stack, the
+     bottom tab bar, the topbar and its machine/account popovers, the navigation drawer, and every
+     dialog -- the sheet and the modal are portalled to the body, so they are reached by
+     `[role="dialog"]` ancestry only when that role is present, and by the element otherwise.
+     Specificity: the control :is() peaks at `input:not([type]):not([type])` = (0,2,1), and the two
+     :not() guards add (0,2,0), so the compound is (0,4,1). That outranks the phone block's
+     `main button.mini`-style (0,2,1) rules and `.topbar .monitor-chip` (0,2,0) without
+     !important. A disabled control is not a target (WCAG 2.5.8's inactive exception) and keeps
+     its compact size. */
+  :is(button, summary, a[href], select, textarea,
+      input:not([type="checkbox"]):not([type="radio"]),
+      [role="button"], [role="tab"], [role="menuitem"], [role="link"]):not([disabled]):not([aria-disabled="true"]) {
+    min-height: var(--tap-min);
+  }
+  /* A 44px height with a 32px width is not a target. These controls draw a glyph or a one-word
+     label, so their text does not widen the box; a text control's width already follows its text.
+     Two-axis floor is named here rather than on every button: `[role="dialog"]` covers the sheet,
+     the modal and the open drawer (the aside carries role=dialog on a phone). */
+  [role="dialog"] .sheet-close,
+  [role="dialog"] .seg button,
+  .workspace-nav-toggle,
+  .account > summary,
+  .row-menu > summary,
+  .session-tools,
+  .tab-close,
+  .session-menu-row button,
+  main .seg button,
+  main .device-tabs-nudge,
+  .fleet-picker .picker-services .chip {
+    min-width: var(--tap-min);
+  }
+  /* A checkbox is judged by its label -- the box itself may stay 16px -- so the label is the
+     target and it carries the floor. The census maps a checkbox/radio to its closest label. */
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    min-height: var(--tap-min);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .sheet { animation: none; }
@@ -2423,199 +2500,6 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
     100% { box-shadow: 0 0 0 0 transparent; }
 
 }
-
-/* ==========================================================================
-   Ops workspace (M0, gated by SUMMRISE_OPS_STREAM). S5: white canvas, opaque
-   cards, hairlines, soft shadow, ink focus ring. No blur, no gradient, no
-   decorative grey dot. Every container is min-width:0 so 390 never overflows.
-   ========================================================================== */
-.ops-workspace {
-  --ops-row: 28px;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 100vh;
-  background: var(--bg);
-  color: var(--ink);
-  overflow-x: hidden;
-}
-.ops-workspace *, .ops-workspace *::before, .ops-workspace *::after { box-sizing: border-box; }
-.ops-workspace :focus-visible { outline: 2px solid var(--ink); outline-offset: var(--sp-0-5); }
-.ops-workspace main:focus { outline: none; }
-
-.ops-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-2) var(--sp-4);
-  min-width: 0;
-  padding: var(--sp-3) var(--sp-5);
-  border-bottom: 1px solid var(--line);
-  background: var(--panel);
-}
-.ops-status-identity, .ops-status-right { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
-.ops-status-right { margin-left: auto; flex-wrap: wrap; }
-.ops-status-brand { font-weight: var(--fw-semi); }
-.ops-status-machine, .ops-status-session, .ops-status-run { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ops-status-sep { color: var(--muted); }
-.ops-status-health { display: inline-flex; align-items: center; gap: var(--sp-1-5); color: var(--muted); }
-/* Muted by default: an unknown health is never drawn as a green "all good" dot. */
-.ops-status-health-dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--muted); }
-.ops-status-health[data-health="online"] .ops-status-health-dot { background: var(--ok); }
-.ops-status-health[data-health="degraded"] .ops-status-health-dot { background: var(--warn); }
-.ops-status-health[data-health="offline"] .ops-status-health-dot { background: var(--danger); }
-.ops-status-health-reason { color: var(--muted); }
-.ops-status-attention { color: var(--warn); }
-.ops-modes { display: inline-flex; gap: var(--sp-0-5); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); padding: var(--sp-0-5); }
-.ops-mode { min-height: var(--control-h); border: 0; border-radius: var(--radius-pill); background: transparent; padding: 0 var(--sp-3); cursor: pointer; }
-.ops-mode[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
-.ops-live-region { flex-basis: 100%; margin: 0; min-height: 1.2em; color: var(--muted); font-size: var(--fs-xs); }
-
-.ops-body { display: grid; grid-template-columns: 168px minmax(0, 1fr) 300px; gap: var(--sp-4); min-width: 0; padding: var(--sp-4) var(--sp-5); }
-.ops-rail { min-width: 0; border-right: 1px solid var(--line); padding-right: var(--sp-3); }
-.ops-rail-items, .ops-rail-context { display: flex; flex-direction: column; gap: var(--sp-1); }
-.ops-rail-context { margin-top: var(--sp-4); }
-.ops-rail-label { margin: 0 0 var(--sp-1); color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: var(--tracking-label); }
-.ops-rail-btn { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--control-h); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink); padding: 0 var(--sp-2); text-align: left; cursor: pointer; }
-.ops-rail-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-on-soft); font-weight: var(--fw-semi); }
-.ops-machine-drawer { margin-top: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); overflow-wrap: anywhere; }
-.ops-machine-drawer p { margin: 0 0 var(--sp-1); font-size: var(--fs-xs); }
-.ops-machine-drawer-close { min-height: var(--control-h); margin: 0 0 var(--sp-1); padding: 0 var(--sp-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); font-size: var(--fs-xs); cursor: pointer; }
-
-/* The legacy shell's `main { grid-area: main }` is for its named workspace grid. In the ops grid it
-   invents implicit tracks and collapses the artifact column, so the ops main opts out of it. */
-.ops-main { grid-area: auto; min-width: 0; max-width: 100%; }
-.ops-toolbar { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-bottom: var(--sp-3); }
-.ops-filter { min-height: var(--control-h); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--panel); padding: 0 var(--sp-2); font-size: var(--fs-xs); cursor: pointer; }
-.ops-filter[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-.ops-filter:disabled { cursor: default; opacity: 0.55; }
-
-.ops-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); font-size: var(--fs-xs); }
-.ops-banner[data-announce="alert"] { border-color: var(--danger); }
-.ops-banner-action { min-height: var(--control-h); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); cursor: pointer; }
-
-.ops-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); max-width: 100%; }
-.ops-empty::before, .ops-empty::after { content: none; }
-.ops-empty-icon { color: var(--ink); }
-.ops-empty-message { margin: 0; max-width: 52ch; color: var(--ink); line-height: var(--lh-body); }
-.ops-empty-action { min-height: var(--control-h); border: 1px solid var(--ink); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); padding: 0 var(--sp-3); cursor: pointer; }
-
-.ops-timeline { min-width: 0; max-width: 100%; }
-.ops-playhead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); font-size: var(--fs-xs); color: var(--muted); }
-.ops-playhead-line { flex: 1 1 calc(2 * var(--sp-1)); min-width: calc(2 * var(--sp-1)); border-top: 1px solid var(--line-strong); }
-.ops-playhead-paused button, .ops-banner-action { color: var(--ink); }
-.ops-timeline-scroll { max-height: 70vh; overflow: auto; overscroll-behavior: contain; min-width: 0; }
-.ops-rows { list-style: none; margin: 0; padding: 0; }
-.ops-group { margin: var(--sp-0-5) 0; }
-.ops-group-toggle { min-height: var(--ops-row); border: 0; background: transparent; color: var(--muted); padding: 0 var(--sp-1); cursor: pointer; font-size: var(--fs-xs); }
-.ops-group[data-level="0"] .ops-group-toggle { color: var(--ink); font-weight: var(--fw-semi); }
-.ops-tail { margin: var(--sp-3) 0; color: var(--muted); font-size: var(--fs-xs); }
-
-.ops-card { margin: var(--sp-1) 0 var(--sp-1) var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); padding: var(--sp-2) var(--sp-3); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.ops-card-head { display: flex; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
-.ops-card-toggle { flex: 1 1 auto; min-width: 0; display: block; border: 0; background: transparent; text-align: left; padding: 0; cursor: pointer; color: var(--ink); }
-.ops-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); min-width: 0; font-size: var(--fs-xs); }
-.ops-summary-time { color: var(--muted); font-variant-numeric: tabular-nums; }
-.ops-status-dot { display: inline-block; width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--muted); }
-.ops-status-dot[data-status="ok"] { background: var(--ok); }
-.ops-status-dot[data-status="running"] { background: var(--accent); }
-.ops-status-dot[data-status="failed"], .ops-status-dot[data-status="denied"] { background: var(--danger); }
-.ops-status-dot[data-status="timed_out"], .ops-status-dot[data-status="cancelled"] { background: var(--warn); }
-.ops-summary-kind { font-weight: var(--fw-semi); }
-.ops-summary-verb { color: var(--muted); overflow-wrap: anywhere; }
-.ops-summary-duration, .ops-lifecycle { color: var(--muted); }
-.ops-frame-link { flex: 0 0 auto; min-height: calc(2 * var(--sp-1)); border: 0; background: transparent; color: var(--ink); cursor: pointer; }
-.ops-frame-link[data-active-frame="true"] { font-weight: var(--fw-bold); text-decoration: underline; }
-.ops-no-frame { flex: 0 0 auto; color: var(--muted); font-size: var(--fs-2xs); }
-.ops-card-body { margin-top: var(--sp-2); border-top: 1px solid var(--line); padding-top: var(--sp-2); min-width: 0; }
-.ops-card-result, .ops-card-error { margin: 0 0 var(--sp-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
-.ops-card-error { color: var(--danger); }
-.ops-card-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--sp-2); margin: 0; }
-.ops-field { min-width: 0; }
-.ops-field dt { margin: 0; color: var(--muted); font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: var(--tracking-label); }
-.ops-field dd { margin: var(--sp-0-5) 0 0; font-size: var(--fs-xs); overflow-wrap: anywhere; }
-.ops-card-links { display: flex; flex-wrap: wrap; gap: var(--sp-3); list-style: none; margin: var(--sp-2) 0 0; padding: 0; }
-.ops-card-links a, .ops-artifact-open { color: var(--ink); }
-.ops-card-receipt { margin: var(--sp-2) 0 0; color: var(--ok); font-size: var(--fs-xs); }
-
-.ops-interactive { margin-top: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
-.ops-interactive p { margin: 0 0 var(--sp-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
-.ops-interactive-title { font-weight: var(--fw-semi); }
-.ops-interactive-scope, .ops-interactive-rationale, .ops-interactive-expires { color: var(--muted); }
-.ops-interactive-receipt { color: var(--ok); }
-.ops-interactive-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
-.ops-decision { min-height: var(--control-h); min-width: 40px; border-radius: var(--radius-sm); padding: 0 var(--sp-3); cursor: pointer; }
-.ops-decision.allow { background: var(--ink); color: var(--accent-fg); border: 1px solid var(--ink); }
-.ops-decision.deny { border: 1px solid var(--ink); background: transparent; color: var(--ink); }
-.ops-decision.cancel { border: 0; background: transparent; color: var(--muted); }
-.ops-decision:disabled { opacity: .55; cursor: not-allowed; }
-/* D3: the global button:hover:not(:disabled) rule (0,2,1) outranks these ink-filled
-   controls (0,2,0) and would repaint them near-white under unchanged white text. */
-.ops-decision.allow:hover:not(:disabled),
-.ops-filter[aria-pressed="true"]:hover:not(:disabled),
-.ops-mode[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-fg); }
-.ops-confirm-label { display: flex; flex-direction: column; gap: var(--sp-1); font-size: var(--fs-xs); margin-bottom: var(--sp-2); }
-.ops-confirm-input { min-height: var(--control-h); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); padding: 0 var(--sp-2); }
-
-.ops-artifacts { min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); padding: var(--sp-3); }
-.ops-artifacts-heading { margin: 0 0 var(--sp-2); font-size: var(--fs-md); }
-.ops-artifact-kicker { margin: 0; color: var(--muted); font-size: var(--fs-2xs); letter-spacing: var(--tracking-label); }
-.ops-artifact-title { margin: var(--sp-1) 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.ops-artifact-summary { margin: 0 0 var(--sp-2); color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
-.ops-artifact-diffstat { margin: 0 0 var(--sp-2); font-variant-numeric: tabular-nums; }
-.ops-artifact-empty { margin: 0; color: var(--muted); font-size: var(--fs-xs); }
-.ops-artifact-sheet { display: none; }
-.ops-appbar { display: none; }
-
-@media (min-width: 1280px) {
-  .ops-body { grid-template-columns: 200px minmax(0, 1fr) 360px; max-width: 1440px; margin: 0 auto; }
-}
-@media (max-width: 639px) {
-  .ops-status { padding: var(--sp-2) var(--sp-3); gap: var(--sp-1) var(--sp-2); }
-  .ops-status-right { margin-left: 0; width: 100%; }
-  .ops-status-identity { width: 100%; flex-wrap: wrap; }
-  .ops-status-machine, .ops-status-session, .ops-status-run { max-width: 40vw; }
-  .ops-live-region { min-height: 0; }
-  .ops-body { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3) calc(24px + env(safe-area-inset-bottom, 0px)); }
-  .ops-rail { border-right: 0; border-bottom: 1px solid var(--line); padding: 0 0 var(--sp-2); }
-  .ops-rail-items { flex-direction: row; flex-wrap: wrap; }
-  .ops-rail-btn { width: auto; }
-  .ops-rail-context { margin-top: 0; }
-  .ops-machine-drawer { max-width: 100%; }
-  .ops-artifact-pane { display: none; }
-  .ops-timeline-scroll { max-height: none; }
-  .ops-card { margin-left: 0; padding: var(--sp-2); }
-  .ops-appbar { display: flex; position: static; order: 2;gap: var(--sp-1); min-height: calc(56px + env(safe-area-inset-bottom, 0px)); padding: var(--sp-2) var(--sp-3) env(safe-area-inset-bottom, 0px); border-top: 1px solid var(--line); background: var(--panel); }
-  .ops-appbar button { flex: 1 1 0; min-width: 0; min-height: 40px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); font-size: var(--fs-xs); }
-  .ops-appbar button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-on-soft); }
-  .ops-artifact-sheet { display: block; position: fixed; inset: auto 0 0 0; z-index: 30; max-height: 55vh; overflow: auto; border-top: 1px solid var(--line); border-radius: var(--radius) var(--radius) 0 0; background: var(--panel); box-shadow: var(--shadow-pop); padding-bottom: env(safe-area-inset-bottom, 0px); }
-  .ops-artifact-sheet[hidden] { display: none; }
-  .ops-sheet-inner { position: relative; padding: var(--sp-3); }
-  .ops-sheet-grip { width: 36px; height: 3px; margin: 0 auto var(--sp-2); background: var(--line-strong); }
-  .ops-sheet-close { position: absolute; top: var(--sp-2); right: var(--sp-3); min-height: var(--control-h); border: 0; background: transparent; color: var(--ink); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ops-workspace *, .ops-workspace *::before, .ops-workspace *::after { animation: none !important; transition: none !important; }
-}
-@media (forced-colors: active) {
-  .ops-mode[aria-pressed="true"], .ops-filter[aria-pressed="true"], .ops-decision.allow { border: var(--sp-0-5) solid CanvasText; }
-  .ops-status-health-dot, .ops-status-dot { forced-color-adjust: none; }
-}
-
-/* M0-T5 review fixes: honest unwired/pending states, takeover seam, variable-height rows. */
-.ops-unwired { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); max-width: 100%; }
-.ops-unwired p { margin: 0; line-height: var(--lh-body); }
-.ops-unwired-note { color: var(--muted); font-size: var(--fs-xs); }
-.ops-unwired-retry { align-self: flex-start; }
-.ops-gaps { margin: 0 0 var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--warn); border-radius: var(--radius); color: var(--warn); font-size: var(--fs-xs); }
-.ops-receipt-pending { margin: var(--sp-2) 0 0; color: var(--muted); font-size: var(--fs-xs); }
-.ops-takeover { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
-.ops-takeover-btn { min-height: var(--control-h); min-width: 40px; border: 1px solid var(--ink); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); cursor: pointer; }
-.ops-takeover-btn:disabled { opacity: .55; cursor: not-allowed; }
-.ops-takeover-note { color: var(--muted); font-size: var(--fs-xs); }
-.ops-row-step { min-width: 0; }
 
 /* R37: the workspace trust profile and its two admin writes, on the Access page. */
 .workspace-admin { display: grid; gap: var(--sp-3); }

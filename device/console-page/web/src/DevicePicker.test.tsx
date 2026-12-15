@@ -47,7 +47,7 @@ describe("DevicePicker", () => {
     // `p.hint` — the same sentence, in a 52 px card where three 60 px rows were about to arrive.
     const status = screen.getByRole("status");
     expect(status).toHaveClass("skeleton-list");
-    expect(status).toHaveAttribute("aria-label", "Reading the machine list");
+    expect(status).toHaveAccessibleName("Reading the machine list");
     expect(status.querySelectorAll(".skeleton-row")).toHaveLength(3);
     expect(screen.queryByText(/No machines are enrolled yet/)).toBeNull();
   });
@@ -72,7 +72,17 @@ describe("DevicePicker", () => {
   });
 
   it("states the enrollment sentence only when a successful read brought no machines", () => {
-    render(<DevicePicker devices={[]} onChoose={vi.fn()} fleetRead={{ state: "ready" }} />);
+    const onAddMachine = vi.fn();
+    const onRetry = vi.fn();
+    render(
+      <DevicePicker
+        devices={[]}
+        onChoose={vi.fn()}
+        fleetRead={{ state: "ready" }}
+        onAddMachine={onAddMachine}
+        onRetry={onRetry}
+      />
+    );
 
     // **THE EMPTY PAGE SAYS THE FACT, THEN THE DOOR (the ninety-eighth list).** Measured with `/fleet`
     // answering `[]`: this drew ONE 18 px line inside the card's own 16 px — a box hugging its sentence like
@@ -90,6 +100,12 @@ describe("DevicePicker", () => {
     // the atom's content and no second surface — the page's `.card` paints the box.)
     expect(document.querySelector(".picker-empty")).not.toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
+    // **THE WAY OUT IS A REAL ACTION, NOT A LABEL (C10).** The sentence says where machines come
+    // from; the button is that verb, and the list's own reread is the second.
+    fireEvent.click(screen.getByRole("button", { name: "Add a machine" }));
+    expect(onAddMachine).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh the list" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a last known list on the page while the read is pending or failed", () => {

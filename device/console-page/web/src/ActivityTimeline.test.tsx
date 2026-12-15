@@ -84,7 +84,8 @@ function evidencePanel(): HTMLElement {
 
 /** Open the only closed row on the page; the row itself is the control. */
 function openRow() {
-  fireEvent.click(screen.getByRole("button", { expanded: false }));
+  // Scoped to the record: the filter disclosure is another aria-expanded control.
+  fireEvent.click(within(screen.getByRole("region", { name: "Evidence" })).getByRole("button", { expanded: false }));
 }
 
 describe("A3 selected activity evidence", () => {
@@ -109,7 +110,8 @@ describe("A3 selected activity evidence", () => {
     expect(within(inspector).getByText("inspector-second.txt")).toBeInTheDocument();
     expect(firstButton).not.toHaveAttribute("aria-expanded", "true");
     expect(secondButton).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getAllByRole("button", { expanded: true })).toHaveLength(1);
+    // One expanded row in the record; the filter disclosure is the page's other one.
+    expect(within(record).getAllByRole("button", { expanded: true })).toHaveLength(1);
   });
 
   it("closes by its control or Escape and returns focus to the selected row", () => {
@@ -458,7 +460,9 @@ describe("ActivityTimeline", () => {
     expect(screen.getByText("cargo test")).toBeInTheDocument();
     expect(screen.getByText("Output")).toBeInTheDocument();
     expect(screen.getByText(/PASS 441 tests/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { expanded: true })).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Evidence" })).getByRole("button", { expanded: true })
+    ).toBeInTheDocument();
   });
 
   it("says an audit row has no evidence instead of drawing an empty panel", () => {
@@ -1412,6 +1416,20 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
   });
 });
 
+describe("ActivityTimeline's filter disclosure", () => {
+  it("folds the filter fields behind one button on a wide screen too, and reopens them", () => {
+    render(<ActivityTimeline lines={[fromAlpha]} devices={devices} />);
+    const toggle = screen.getByRole("button", { name: /^Filters/ });
+    // The desktop opens the row by default; the button is the same disclosure the phone has.
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("searchbox", { name: "Search activity" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByRole("searchbox", { name: "Search activity" })).toBeInTheDocument();
+  });
+});
+
 /**
  * THE PHONE'S FILTER BLOCK IS THE RECORD'S FOE. At 390 the two dated `old id` chips took two full
  * rows above the first record, which started at y=600 — below the fold of the page's own head and
@@ -1603,7 +1621,11 @@ describe("ActivityTimeline's day door", () => {
       line({ ts_ms: Date.UTC(2026, 10, 5, 9, 2, 0), device_id: alpha, sentence: "A call that worked", tool: "files.read" }),
       line({ ts_ms: Date.UTC(2026, 10, 5, 9, 1, 0), device_id: alpha, sentence: "A call that failed", tool: "runs.exec", status: 500 })
     ];
-    render(<ActivityTimeline lines={lines} devices={devices} />);
+    // The chip is the day's failure filter: name the day these rows belong to, or the browser's
+    // own "today" (the runner's) would rightly drop them.
+    render(
+      <ActivityTimeline lines={lines} devices={devices} dayStartMs={Date.UTC(2026, 10, 5, 0, 0, 0)} />
+    );
     const control = screen.getByRole("button", { name: "Failures only" });
     expect(control).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(control);
@@ -1635,6 +1657,39 @@ describe("ActivityTimeline's day door", () => {
     fireEvent.click(screen.getByText("Ran a command"));
     fireEvent.click(screen.getByRole("button", { name: "All rows" }));
     expect(onFilterTool).toHaveBeenCalledWith("runs.exec");
+  });
+});
+
+/**
+ * **THE FAILURE FILTER'S DATE SCOPE.** The control's own test proves it turns `aria-pressed` on;
+ * this proves WHAT it keeps. The hub's door promises "today's failed calls" and the number beside
+ * it is `/audit/day`'s local day, so the rows it opens on must be the day's failures - not every
+ * failed row the fetched window happens to hold.
+ */
+describe("ActivityTimeline's Failures only and the day it promises", () => {
+  const midnight = Date.UTC(2026, 10, 5, 0, 0, 0);
+  const noon = midnight + 12 * 60 * 60_000;
+  // Newest first, as the window arrives: one failed and one succeeded row on each side of the cut.
+  const crossDay = [
+    line({ ts_ms: noon - 60_000, device_id: alpha, sentence: "TODAY FAILED", tool: "runs.exec", status: 500 }),
+    line({ ts_ms: noon - 120_000, device_id: alpha, sentence: "TODAY SUCCEEDED", tool: "files.read", status: 200, ok: true }),
+    line({ ts_ms: midnight - 60 * 60_000, device_id: alpha, sentence: "YESTERDAY FAILED", tool: "runs.exec", status: 500 }),
+    line({ ts_ms: midnight - 2 * 60 * 60_000, device_id: alpha, sentence: "YESTERDAY SUCCEEDED", tool: "files.read", status: 200, ok: true })
+  ];
+  // The chip is the day's failure filter, not the status predicate alone. Expected: only the
+  // rows `/audit/day` counted.
+  it("keeps exactly the day's failed rows, not every failed row in the window", () => {
+    render(
+      <ActivityTimeline lines={crossDay} devices={devices} nowMs={noon} dayStartMs={midnight} />
+    );
+    // Before the filter both days are drawn: the day is a label, not a scope.
+    expect(screen.getByText("TODAY FAILED")).toBeInTheDocument();
+    expect(screen.getByText("YESTERDAY FAILED")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Failures only" }));
+    expect(screen.getByText("TODAY FAILED")).toBeInTheDocument();
+    expect(screen.queryByText("TODAY SUCCEEDED")).toBeNull();
+    // The day count this control is opened from never counted yesterday; the filter must not either.
+    expect(screen.queryByText("YESTERDAY FAILED")).toBeNull();
   });
 });
 

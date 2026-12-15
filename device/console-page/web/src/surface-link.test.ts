@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSurfaceHash, surfaceHash } from "./surface-link";
+import { machineFromHash, parseSurfaceHash, surfaceHash } from "./surface-link";
 
 describe("surface links", () => {
   it("lands the shell tray's #updates anchor on the Machine tab", () => {
@@ -31,12 +31,22 @@ describe("surface links", () => {
       page: "device",
       tab: "terminal"
     });
-    for (const tab of ["overview", "terminal", "screen", "files", "runs", "tools", "machine"] as const) {
+    for (const tab of ["terminal", "screen", "files", "runs", "tools", "machine"] as const) {
       expect(parseSurfaceHash(surfaceHash({ page: "device", tab }))).toEqual({
         page: "device",
         tab
       });
     }
+  });
+
+  it("lands a retired Device tab's bookmark on the destination that answers it now", () => {
+    // Overview's question is answered by Machine; the address still resolves, and the writer
+    // normalizes it, so the bar shows the real destination after one navigation.
+    expect(parseSurfaceHash("#device/overview")).toEqual({ page: "device", tab: "machine" });
+    expect(surfaceHash(parseSurfaceHash("#device/overview")!)).toBe("#device/machine");
+    // Memory is the memory capability's browser, and Tools is the capability plane.
+    expect(parseSurfaceHash("#device/memory")).toEqual({ page: "device", tab: "tools" });
+    expect(surfaceHash(parseSurfaceHash("#device/memory")!)).toBe("#device/tools");
   });
 
   it("round-trips a tool sheet on the Tools tab, including a namespaced plugin tool", () => {
@@ -127,6 +137,24 @@ describe("surface links", () => {
     expect(parseSurfaceHash("#activity?from=abc&to=2")).toBeNull();
     expect(parseSurfaceHash("#activity?from=1")).toBeNull();
     expect(parseSurfaceHash("#activity?to=1")).toBeNull();
+  });
+
+  it("carries the machine beside the destination, and restores it", () => {
+    const surface = { page: "device", tab: "files", machine: "dev-workshop-0001" } as const;
+    expect(surfaceHash(surface)).toBe("#device/files?machine=dev-workshop-0001");
+    expect(parseSurfaceHash(surfaceHash(surface))).toEqual(surface);
+    expect(machineFromHash(surfaceHash(surface))).toBe("dev-workshop-0001");
+    expect(machineFromHash("#device/files")).toBeNull();
+    // A service address is a machine name too: it survives one encode/decode.
+    const address = { page: "device", tab: "runs", machine: "mcp://workshop/console" } as const;
+    expect(parseSurfaceHash(surfaceHash(address))).toEqual(address);
+    // Activity keeps its range query; the machine rides after it without eating it.
+    const ranged = { page: "activity", range: { from: 1, to: 2 }, machine: "m" } as const;
+    expect(surfaceHash(ranged)).toBe("#activity?from=1&to=2&machine=m");
+    expect(parseSurfaceHash(surfaceHash(ranged))).toEqual(ranged);
+    // An unreadable machine query is not silently dropped: the grammar still refuses the rest.
+    expect(parseSurfaceHash("#device/files?machine=")).toBeNull();
+    expect(parseSurfaceHash("#device/files?machine=m&from=1")).toBeNull();
   });
 
   it("reads the two one-shot tray links and refuses anything that is not one", () => {

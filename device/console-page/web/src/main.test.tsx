@@ -29,11 +29,11 @@ describe("Boot", () => {
     render(<Boot wasm={wasm} />);
 
     expect(screen.getByRole("status")).toHaveTextContent("Starting the console…");
-    expect(screen.queryByText(/Checking this door/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Checking this console/)).not.toBeInTheDocument();
 
     ready();
 
-    expect(await screen.findByText(/Checking this door/)).toBeInTheDocument();
+    expect(await screen.findByText(/Checking this console/)).toBeInTheDocument();
     expect(screen.queryByText(/Starting the console/)).not.toBeInTheDocument();
   });
 
@@ -55,10 +55,10 @@ describe("EntryGate", () => {
     render(<EntryGate />);
 
     const panel = await screen.findByRole("alert");
-    expect(panel).toHaveTextContent("This door’s identity did not check out");
+    expect(panel).toHaveTextContent("This console's identity did not check out");
     expect(panel).toHaveTextContent("wasm trap while checking the nonce");
     expect(panel).toHaveTextContent("Do not sign in here");
     expect(panel).toHaveTextContent("reload the console");
-    expect(screen.queryByText(/Checking this door/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Checking this console/)).not.toBeInTheDocument();
   });
 });

@@ -46,7 +46,7 @@ import {
 import { message } from "./format";
 import { OfflineNotice } from "./OfflineNotice";
 import { Modal } from "./Modal";
-import { PageHeading } from "./PageHeading";
+import { ErrorLine } from "./ui/ErrorLine";
 import {
   connectArguments,
   documentIsVisible,
@@ -124,6 +124,15 @@ const FAULT_LABELS: Record<FaultKind, string> = {
   read: "read failed",
   write: "not sent"
 };
+
+/**
+ * One line that reports an outcome.
+ *
+ * `text` is the page's own sentence: what failed and what the operator can do next. `detail` is the
+ * route's answer kept as the line's title. The terminal keeps working around these lines; none is a
+ * dialog, and none takes the keyboard.
+ */
+type StatusLine = { text: string; detail?: string };
 
 /**
  * How often an empty session list is re-read.
@@ -293,8 +302,15 @@ function lastTypedLine(
  *
  * **IT IS A SNAPSHOT, NOT A WINDOW**: the card reads once per session and again when asked. A live tail belongs to the terminal
  * below, which already streams; a second stream in the card would be two answers to one question.
+ *
+ * **IT READS WHEN ASKED, NOT WHEN DRAWN (the progressive-disclosure rule).** The card sits beside the terminal whenever a
+ * session is attached, so a read on mount would be one `terminal.screen` device call per session switch for a snapshot nobody
+ * opened. The native disclosure is the request: the read runs when it is opened (or when "Read again" is pressed), and the
+ * body is rendered only while it is open. "Visible" is `open && visible` -- the disclosure is expanded and the workspace it
+ * lives in is the one on screen (`TerminalWorkspace` already knows that; a hidden tab does not read).
  */
-function SessionScreen({ grant, session }: { grant: Grant; session: string }) {
+function SessionScreen({ grant, session, visible }: { grant: Grant; session: string; visible: boolean }) {
+  const [open, setOpen] = useState(false);
   const [lines, setLines] = useState<string[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [reading, setReading] = useState(false);
@@ -336,24 +352,34 @@ function SessionScreen({ grant, session }: { grant: Grant; session: string }) {
   }, [grant, session]);
 
   useEffect(() => {
+    if (!open || !visible) return;
     void read();
-  }, [read]);
+  }, [open, visible, read]);
 
   return (
-    <div className="session-card-screen">
-      <p className="session-card-label">
-        The session's screen
-        <button type="button" className="link" disabled={reading} onClick={() => void read()}>
-          {reading ? "Reading…" : "Read again"}
-        </button>
-      </p>
-      {failed && <p className="hint">The session's screen could not be read.</p>}
-      {!failed && lines !== null && lines.length === 0 && (
-        <p className="hint">The session has produced no output yet.</p>
+    <details
+      className="session-card-screen"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="session-card-screen-summary">
+        <span className="session-card-label">The session's screen</span>
+      </summary>
+      {open && (
+        <>
+          <p className="session-card-label">
+            <button type="button" className="link" disabled={reading} onClick={() => void read()}>
+              {reading ? "Reading…" : "Read again"}
+            </button>
+          </p>
+          {failed && <p className="hint">The session's screen could not be read.</p>}
+          {!failed && lines !== null && lines.length === 0 && (
+            <p className="hint">The session has produced no output yet. Type a command to start.</p>
+          )}
+          {!failed && lines !== null && lines.length > 0 && <pre className="session-screen">{lines.join("\n")}</pre>}
+          {!failed && lines === null && <p className="hint">Reading the session's screen…</p>}
+        </>
       )}
-      {!failed && lines !== null && lines.length > 0 && <pre className="session-screen">{lines.join("\n")}</pre>}
-      {!failed && lines === null && <p className="hint">Reading the session's screen…</p>}
-    </div>
+    </details>
   );
 }
 
@@ -477,13 +503,15 @@ function SessionCard({
   deviceId,
   grant,
   sessionEntry,
-  tokenNames
+  tokenNames,
+  visible
 }: {
   machine: string;
   tab: Tab;
   liveLines: readonly LiveLine[];
   deviceId: string;
   grant?: Grant;
+  visible: boolean;
   /**
    * The device's row for this session, when the page has read one. `undefined` is not "no goal":
    * it is the page not having an answer, and the card says so.
@@ -549,8 +577,9 @@ function SessionCard({
         )}
       </p>
       <SessionEndRecord key={tab.session} sessionId={tab.session} />
-      {/* The screen tail sits under the card's facts: what the session looks like, read without attaching. */}
-      {grant !== undefined && <SessionScreen grant={grant} session={tab.session} />}
+      {/* The screen tail sits under the card's facts: what the session looks like, read without
+          attaching -- and only once its disclosure asks, never on mere mount. */}
+      {grant !== undefined && <SessionScreen key={tab.session} grant={grant} session={tab.session} visible={visible} />}
     </section>
   );
 }
@@ -626,7 +655,7 @@ export function TerminalWorkspace({
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [faults, setFaults] = useState<Record<string, Fault>>({});
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<StatusLine | null>(null);
   /**
    * The jump's answer, in its own line so it can be a live region. The general `status` line also
    * reports presets and exports and stays a plain paragraph; mixing the two would announce those.
@@ -662,11 +691,13 @@ export function TerminalWorkspace({
   const [documentShown, setDocumentShown] = useState(documentIsVisible);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsRef = useRef<HTMLDetailsElement>(null);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listError, setListError] = useState<StatusLine | null>(null);
   const [presets, setPresets] = useState<SavedConnection[]>([]);
   // A preference of the operator, not of a tab: every xterm and every tab opened later uses it.
   const [fontSize, setFontSize] = useState(() => loadFontSize(fontStorage()));
   const [connect, setConnect] = useState<Connect | null>(null);
+  /** The default shell is being created; the button that asked for it must not ask twice. */
+  const [starting, setStarting] = useState(false);
   /** A per-tab counter that replaces its feed: Try again's way to reopen a stream that was closed. */
   const [feedRestarts, setFeedRestarts] = useState<Record<string, number>>({});
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
@@ -682,6 +713,19 @@ export function TerminalWorkspace({
   const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.key === active));
   const tabStopKey = tabs[activeIndex]?.key;
   const onTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    // The close button is out of the Tab order (a tablist holds tabs, and every "Close …"
+    // stop between them also broke arrow navigation). Delete is its keyboard path, the way a
+    // closable tab is closed in an editor; the button still works for pointer users.
+    if (event.key === "Delete" || event.key === "Backspace") {
+      const closable = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>("button.tab-main:not([disabled])")
+      );
+      const at = closable.indexOf(event.target as HTMLButtonElement);
+      if (at < 0) return;
+      event.preventDefault();
+      setClosing(tabs[at]);
+      return;
+    }
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     const buttons = Array.from(
       event.currentTarget.querySelectorAll<HTMLButtonElement>("button.tab-main:not([disabled])")
@@ -1096,6 +1140,20 @@ export function TerminalWorkspace({
       const term = new Terminal({
         convertEol: true,
         cursorBlink: true,
+        // xterm's own accessibility layer (xterm.d.ts:244: "When on this will expose supporting
+        // elements in the DOM to support NVDA on Windows and VoiceOver on macOS"). Without it the
+        // terminal is a canvas: a screen-reader user can type into the helper textarea but never
+        // hears the answer. The layer mirrors the visible rows into a role="list" tree and
+        // announces new output through an assertive live region, so this host must NOT also be a
+        // role="log"/aria-live wrapper - that would announce every line twice.
+        //
+        // Cost, from xterm's AccessibilityManager: the parser emits one a11y character event per
+        // output character, and each render/scroll refreshes at most one debounced batch of
+        // visible rows (translateToString over the rows). Announcements stop after 20 rows and the
+        // layer says "too much output" instead of reading a build log forever; 20_000 lines of
+        // scrollback and the renderer are unchanged. Measure with the browser gate if output ever
+        // becomes the bottleneck - jsdom cannot price a real frame.
+        screenReaderMode: true,
         // The legacy panel kept this much: a build log or a long AI session is read by scrolling
         // back, and xterm's default of 1000 lines is a few minutes of a chatty shell.
         scrollback: 20_000,
@@ -1730,17 +1788,37 @@ export function TerminalWorkspace({
             ]
       );
       setActive(session);
-      setStatus("");
+      setStatus(null);
       return null;
     } catch (cause) {
       const sentence = message(cause);
-      setStatus("Could not open: " + sentence);
+      setStatus({
+        text: "Could not open the session. Check the connection details, then try again.",
+        detail: sentence
+      });
       return sentence;
     }
   };
 
   const openDialog = (prefill: Partial<ConnectDraft>, name: string | null) => {
     setConnect({ draft: { ...NEW_CONNECT, ...prefill }, name, error: null, busy: false });
+  };
+
+  /**
+   * **NEW SESSION IS THE SHELL, NOT A FORM.** The button opened the connect dialog whose kind was
+   * already `pty` and which asked nothing else, so the operator confirmed the page's own default
+   * before anything happened (the flow audit's step 4). The dialog stays for the connections that
+   * do need a form: an SSH host or a serial port, a preset that still needs its credential, and a
+   * tray link that may only open the form. The default goes straight to `terminal.create`.
+   */
+  const startDefaultSession = async () => {
+    if (offline || starting) return;
+    setStarting(true);
+    try {
+      await openWith({ kind: "pty" }, null);
+    } finally {
+      setStarting(false);
+    }
   };
 
   const patchConnect = (patch: Partial<ConnectDraft>) => {
@@ -1787,7 +1865,7 @@ export function TerminalWorkspace({
       );
       return;
     }
-    setStatus(`Opening "${saved.name}"…`);
+    setStatus({ text: `Opening "${saved.name}"…` });
     if (saved.kind === "serial") {
       void openWith({ kind: "serial", port: saved.port_path, baud: saved.baud ?? 115200 }, saved.name);
       return;
@@ -1815,7 +1893,7 @@ export function TerminalWorkspace({
       setPresets((previous) => [...previous, saved]);
       setPresetError(null);
       setPresetDialog(false);
-      setStatus(`Preset "${saved.name}" saved.`);
+      setStatus({ text: `Preset "${saved.name}" saved.` });
     } catch (cause) {
       setPresetError(message(cause));
     }
@@ -1825,15 +1903,18 @@ export function TerminalWorkspace({
     try {
       await api.removeConnection(grant.deviceId, saved.id);
       setPresets((previous) => previous.filter((entry) => entry.id !== saved.id));
-      setStatus(`Forgot "${saved.name}".`);
+      setStatus({ text: `Forgot "${saved.name}".` });
     } catch (cause) {
       // A preset already gone is the state the operator asked for; anything else leaves the row in
       // place so a second Forget is possible and the page does not claim a remove that did not happen.
       if (cause instanceof HttpError && cause.status === 404) {
         setPresets((previous) => previous.filter((entry) => entry.id !== saved.id));
-        setStatus(`"${saved.name}" was already gone.`);
+        setStatus({ text: `"${saved.name}" was already gone.` });
       } else {
-        setStatus(`Could not forget "${saved.name}": ${message(cause)}`);
+        setStatus({
+          text: `Could not forget "${saved.name}". Try again.`,
+          detail: message(cause)
+        });
       }
     }
   };
@@ -1892,14 +1973,18 @@ export function TerminalWorkspace({
         return new Map(sessions.map((entry) => [entry.id, entry]));
       });
       if (announce) {
-        setStatus(
-          sessions.length === 0
-            ? "No open session on this machine."
-            : `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this machine.`
-        );
+        setStatus({
+          text:
+            sessions.length === 0
+              ? "No open session on this machine."
+              : `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this machine.`
+        });
       }
     } catch (cause) {
-      setListError("Could not read this machine's sessions. " + terminalFault(cause));
+      setListError({
+        text: "Could not read this machine's sessions. Try again, or reload and sign in again if it keeps failing.",
+        detail: terminalFault(cause)
+      });
     } finally {
       setListing(false);
     }
@@ -2010,9 +2095,10 @@ export function TerminalWorkspace({
       // A session already gone is closed. Any other failure means the device may still be running
       // it; keep the tab so the sentence, the id and a second Close all stay on screen.
       if (!(cause instanceof ToolError && cause.status === 404)) {
-        setStatus(
-          `Could not close ${tabLabel(tab, Date.now())}: ${message(cause)}. The session may still be open.`
-        );
+        setStatus({
+          text: `Could not close ${tabLabel(tab, Date.now())}. The session may still be open; try again.`,
+          detail: message(cause)
+        });
         return;
       }
     }
@@ -2115,13 +2201,14 @@ export function TerminalWorkspace({
         "text/plain"
       );
       const exported = Math.max(0, transcript.to - transcript.from);
-      setStatus(
-        transcript.dropped > 0
-          ? `Exported ${exported} bytes; ${transcript.dropped} bytes are no longer retained by the machine.`
-          : `Exported ${exported} bytes.`
-      );
+      setStatus({
+        text:
+          transcript.dropped > 0
+            ? `Exported ${exported} bytes; ${transcript.dropped} bytes are no longer retained by the machine.`
+            : `Exported ${exported} bytes.`
+      });
     } catch (cause) {
-      setStatus("Could not export: " + message(cause));
+      setStatus({ text: "Could not export the terminal transcript. Try again.", detail: message(cause) });
     }
   };
 
@@ -2140,6 +2227,11 @@ export function TerminalWorkspace({
   const findStep = (direction: "next" | "previous") => {
     const search = activeSearch();
     if (!search || findTerm === "") return;
+    // A press is the search; the debounce armed by typing would repeat it 120 ms later.
+    if (findTimer.current !== null) {
+      window.clearTimeout(findTimer.current);
+      findTimer.current = null;
+    }
     const options = { decorations: searchDecorations() };
     const hit =
       direction === "next" ? search.findNext(findTerm, options) : search.findPrevious(findTerm, options);
@@ -2173,6 +2265,8 @@ export function TerminalWorkspace({
   // spread out before stepping through them, and short enough to feel immediate on a 20 000-line
   // buffer. Emptying the field takes the highlights away instead of leaving the last term's marks.
   const lastFindTerm = useRef("");
+  /** The armed debounce, so a manual step can cancel the automatic one it supersedes. */
+  const findTimer = useRef<number | null>(null);
   useEffect(() => {
     if (!findOpen) {
       lastFindTerm.current = "";
@@ -2191,11 +2285,22 @@ export function TerminalWorkspace({
       return;
     }
     lastFindTerm.current = findTerm;
-    const timer = window.setTimeout(() => {
+    // The tab this search was typed for. A tab switch clears the decorations of the tab it leaves
+    // (the effect above), but a debounce already armed would still fire on that tab's addon 120 ms
+    // later and draw them again; the bar follows the tab, so the queued search does too.
+    const scheduledFor = activeRef.current;
+    findTimer.current = window.setTimeout(() => {
+      findTimer.current = null;
+      if (activeRef.current !== scheduledFor) return;
       const hit = search.findNext(findTerm, { decorations: searchDecorations() });
       setFindMiss(!hit);
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (findTimer.current !== null) {
+        window.clearTimeout(findTimer.current);
+        findTimer.current = null;
+      }
+    };
   }, [findOpen, findTerm, activeSearch]);
 
   /** Put the bar away, taking the decorations it drew with it, and give the keys back to the session. */
@@ -2218,7 +2323,6 @@ export function TerminalWorkspace({
 
   return (
     <div className={"terminal-workspace" + (tabs.length === 0 ? " terminal-workspace-empty" : "")}>
-      <PageHeading level={2} title="Terminal" kicker="Machine workspace" description="Sessions, output and recorded activity on this machine." />
       {/* THE MACHINE'S STATE IS THE FIRST FACT ON THE PAGE, not a sentence produced after a failed
           call. An offline machine is why a page can be legitimately empty, and saying so here is the
           difference between "the console is broken" and "the machine will be back". */}
@@ -2228,7 +2332,11 @@ export function TerminalWorkspace({
           detail="A shell cannot start until it reconnects; the console keeps trying on its own."
         />
       )}
-      {status && <p className={status.startsWith("Could not") ? "error" : "hint"}>{status}</p>}
+      {status && (
+        <p className={status.text.startsWith("Could not") ? "error" : "hint"} title={status.detail}>
+          {status.text}
+        </p>
+      )}
 
       {/* The jump's success or miss is the one answer here a screen reader must hear: it arrives
           after a click and has no other visible focus change. It is its own status region so the
@@ -2252,11 +2360,21 @@ export function TerminalWorkspace({
                 <button
                   type="button"
                   className="primary"
-                  disabled={offline}
+                  disabled={offline || starting}
                   title={offline ? "The machine is offline; a session can start when it reconnects" : undefined}
+                  onClick={() => void startDefaultSession()}
+                >
+                  {starting ? "Opening…" : "New session"}
+                </button>
+                {/* The dialog is for the connections that need a form; the shell above is not one. */}
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={offline}
+                  title="Open the connection form for an SSH host or a serial port"
                   onClick={() => openDialog({}, null)}
                 >
-                  New session
+                  Connect…
                 </button>
                 <button
                   type="button"
@@ -2270,7 +2388,7 @@ export function TerminalWorkspace({
               </div>
             </div>
             {listError ? (
-              <p className="error" role="alert">{listError}</p>
+              <p className="error" role="alert" title={listError.detail}>{listError.text}</p>
             ) : available.length > 0 ? (
               <SessionPicker entries={available} onAttach={attachTo} />
             ) : listing ? (
@@ -2282,6 +2400,10 @@ export function TerminalWorkspace({
                 No session is open on this machine. A shell can start when the machine reconnects.
               </p>
             ) : (
+              // THE New session BUTTON IS IN THIS SECTION'S HEAD, directly above: the sentence
+              // names it rather than drawing a second one. The offline branch above says the
+              // same thing without promising a control the page has disabled (copy-audit #27
+              // kept as PARTIAL).
               <p className="hint">
                 No session is open on this machine. <strong>New session</strong> opens a shell; it
                 appears here once it is running.
@@ -2292,7 +2414,7 @@ export function TerminalWorkspace({
           <details className="terminal-presets">
             <summary>Saved connections{presets.length > 0 ? ` (${presets.length})` : ""}</summary>
             <div className="terminal-section-head">
-              <span className="hint">Remembered hosts, ports and serial lines.</span>
+              <span className="hint">The hosts, ports and serial lines you saved.</span>
               <button type="button" className="mini" onClick={() => setPresetDialog(true)}>
                 Save a preset
               </button>
@@ -2333,17 +2455,17 @@ export function TerminalWorkspace({
           {tabs.length > 0 && (
             <div className="tabbar" role="tablist" aria-label="Terminal sessions" onKeyDown={onTabKeyDown}>
               {tabs.map((tab, index) => (
-                <span
-                  key={tab.key}
-                  role="presentation"
-                  className={"tab" + (tab.key === active ? " tab-active" : "")}
-                >
+                <span key={tab.key} className={"tab" + (tab.key === active ? " tab-active" : "")}>
                   <button
                     type="button"
                     role="tab"
                     id={`terminal-section-${index}`}
-                    aria-controls={`terminal-panel-${index}`}
+                    // Only the active tab has a panel: the stage renders one panel for it. A
+                    // non-active tab pointing at an id that is not in the DOM is a broken
+                    // reference, not a promise.
+                    aria-controls={tab.key === active ? `terminal-panel-${index}` : undefined}
                     aria-selected={tab.key === active}
+                    aria-keyshortcuts="Delete"
                     tabIndex={tab.key === tabStopKey ? 0 : -1}
                     className="tab-main"
                     onClick={() => setActive(tab.key)}
@@ -2365,6 +2487,7 @@ export function TerminalWorkspace({
                   <button
                     type="button"
                     className="tab-close"
+                    tabIndex={-1}
                     aria-label={`Close ${tabLabels.get(tab.key)}`}
                     onClick={() => setClosing(tab)}
                   />
@@ -2382,6 +2505,7 @@ export function TerminalWorkspace({
                 grant={grant}
                 sessionEntry={sessionsById.get(activeTab.session)}
                 tokenNames={tokenNames}
+                visible={visible}
               />
             )}
           </div>
@@ -2435,6 +2559,16 @@ export function TerminalWorkspace({
                     </button>
                     <button
                       type="button"
+                      disabled={offline}
+                      onClick={() => {
+                        closeTools();
+                        openDialog({}, null);
+                      }}
+                    >
+                      Connect…
+                    </button>
+                    <button
+                      type="button"
                       disabled={!activeTab}
                       onClick={() => {
                         closeTools();
@@ -2483,11 +2617,11 @@ export function TerminalWorkspace({
             <button
               type="button"
               className="primary"
-              disabled={offline}
+              disabled={offline || starting}
               title={offline ? "The machine is offline; a session can start when it reconnects" : undefined}
-              onClick={() => openDialog({}, null)}
+              onClick={() => void startDefaultSession()}
             >
-              New session
+              {starting ? "Opening…" : "New session"}
             </button>
 
           </div>
@@ -2556,6 +2690,12 @@ export function TerminalWorkspace({
               <div
                 key={tab.key}
                 className="term-host"
+                // The accessible output is xterm's, not this wrapper's: screenReaderMode puts the
+                // role="list" row tree and the assertive live region inside this mount point. The
+                // group only names which session's output is here; adding role="log" or
+                // aria-live here would nest a second live region around xterm's.
+                role="group"
+                aria-label={`Terminal output: ${tabLabels.get(tab.key)}`}
                 hidden={tab.key !== active}
                 ref={(element) => {
                   if (element) hosts.current.set(tab.key, element);
@@ -2754,7 +2894,7 @@ export function TerminalWorkspace({
             <p className="hint">A shell runs on the machine as its own user. Nothing else is needed.</p>
           )}
 
-          {connect.error && <p className="error" role="alert">{connect.error}</p>}
+          {connect.error && <ErrorLine>{connect.error}</ErrorLine>}
           <div className="modal-actions">
             <button type="button" onClick={() => setConnect(null)}>Cancel</button>
             <button type="button" className="primary" disabled={connect.busy} onClick={() => void submitConnect()}>

@@ -17,25 +17,42 @@ export function activity_audit_failed(status, ok_false, detail) {
 /**
  * A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
  *
- * `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
- * is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+ * `lines_json` is `JSON.stringify` of the audit lines and `[start_ms, end_ms)` is the day window
+ * (`/audit/day`'s midnight to the read's moment). Text that is not an array counts as no lines:
+ * the page has nothing to count, never a guessed bucket.
  * @param {string} lines_json
  * @param {number} start_ms
+ * @param {number} end_ms
  * @returns {string}
  */
-export function activity_counts_json(lines_json, start_ms) {
+export function activity_counts_json(lines_json, start_ms, end_ms) {
     let deferred2_0;
     let deferred2_1;
     try {
         const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.activity_counts_json(ptr0, len0, start_ms);
+        const ret = wasm.activity_counts_json(ptr0, len0, start_ms, end_ms);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
+}
+
+/**
+ * Whether a moment is inside the half-open day window `[from_ms, to_ms)`.
+ *
+ * The failure filters and the day's count both narrow to "today"; this is that one narrowing, so
+ * the door's number and the rows it opens on cannot disagree at the boundary.
+ * @param {number} ts_ms
+ * @param {number} from_ms
+ * @param {number} to_ms
+ * @returns {boolean}
+ */
+export function activity_in_day_window(ts_ms, from_ms, to_ms) {
+    const ret = wasm.activity_in_day_window(ts_ms, from_ms, to_ms);
+    return ret !== 0;
 }
 
 /**
@@ -582,6 +599,25 @@ export function audit_window_span_json(lines_json) {
 }
 
 /**
+ * @param {string} devices_json
+ * @returns {string}
+ */
+export function bounded_machines_json(devices_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(devices_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.bounded_machines_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  * @param {string} lines_json
  * @param {number} limit
@@ -680,6 +716,28 @@ export function capability_groups_json(sorted_tools_json) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * @param {string} lines_json
+ * @param {string | null} [device_id]
+ * @returns {string}
+ */
+export function device_journal_indexes_json(lines_json, device_id) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        var ptr1 = isLikeNone(device_id) ? 0 : passStringToWasm0(device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len1 = WASM_VECTOR_LEN;
+        const ret = wasm.device_journal_indexes_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
 
@@ -1395,71 +1453,59 @@ export function format_span_text(span_ms) {
 }
 
 /**
- * `{"control":"target","applied":true,...}` -> a typed control ack, or nothing.
- * @param {string} raw_json
- * @returns {string | undefined}
+ * @param {number} count
+ * @returns {string}
  */
-export function frame_parse_control_json(raw_json) {
-    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.frame_parse_control_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+export function forward_carried_sentence(count) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.forward_carried_sentence(count);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
-    return v2;
 }
 
 /**
- * The envelope as the stream reads it, or nothing when the message is not an object at all.
- * @param {string} raw_json
- * @returns {string | undefined}
+ * @param {string} rule_json
+ * @param {number} read_at_ms
+ * @returns {string}
  */
-export function frame_parse_envelope_json(raw_json) {
-    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.frame_parse_envelope_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+export function forward_listen_sentence_json(rule_json, read_at_ms) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(rule_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.forward_listen_sentence_json(ptr0, len0, read_at_ms);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
-    return v2;
 }
 
 /**
- * `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal, or nothing.
- * @param {string} raw_json
- * @returns {string | undefined}
+ * @param {string} rule_json
+ * @returns {string}
  */
-export function frame_parse_error_json(raw_json) {
-    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.frame_parse_error_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+export function forward_rule_state_json(rule_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(rule_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.forward_rule_state_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
-    return v2;
-}
-
-/**
- * A target list: a redacted viewer's entries keep their id and gain no fabricated title or url.
- * @param {string} raw_json
- * @returns {string | undefined}
- */
-export function frame_parse_targets_json(raw_json) {
-    const ptr0 = passStringToWasm0(raw_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.frame_parse_targets_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    }
-    return v2;
 }
 
 /**
@@ -1838,6 +1884,25 @@ export function machine_counts_json(read_json, contributed) {
 }
 
 /**
+ * @param {string} device_json
+ * @returns {string}
+ */
+export function machine_label_json(device_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(device_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.machine_label_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The console's rows and the machine's, one newest-first list (`mergeMachineRows`).
  * @param {string} console_lines_json
  * @param {string} machine_rows_json
@@ -2018,57 +2083,36 @@ export function merge_fleet_rows_json(console_json, rows_json) {
 }
 
 /**
- * The local clock reading with its zone named, from the components and offset the seam read.
- * @param {number} hours
- * @param {number} minutes
- * @param {number} seconds
- * @param {number} offset_minutes
+ * @param {string} targets_json
  * @returns {string}
  */
-export function ops_clock_json(hours, minutes, seconds, offset_minutes) {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-        const ret = wasm.ops_clock_json(hours, minutes, seconds, offset_minutes);
-        deferred1_0 = ret[0];
-        deferred1_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-}
-
-/**
- * The closed seven-key empty-state selection, or nothing when there is content to show.
- * @param {string} input_json
- * @returns {string | undefined}
- */
-export function ops_empty_key_json(input_json) {
-    const ptr0 = passStringToWasm0(input_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.ops_empty_key_json(ptr0, len0);
-    let v2;
-    if (ret[0] !== 0) {
-        v2 = getStringFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    }
-    return v2;
-}
-
-/**
- * Lay already-merged events out as session → txn → call → step rows, in the order given:
- * events with no session fold into one collapsed `Unassigned` group, and each group names
- * itself by its short id or says what is missing.
- * @param {string} merged_events_json
- * @returns {string}
- */
-export function ops_group_events_json(merged_events_json) {
+export function monitor_aggregate_json(targets_json) {
     let deferred2_0;
     let deferred2_1;
     try {
-        const ptr0 = passStringToWasm0(merged_events_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const ptr0 = passStringToWasm0(targets_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.ops_group_events_json(ptr0, len0);
+        const ret = wasm.monitor_aggregate_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * @param {boolean} wired
+ * @param {string | null} [source_states_json]
+ * @returns {string}
+ */
+export function ops_health_json(wired, source_states_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        var ptr0 = isLikeNone(source_states_json) ? 0 : passStringToWasm0(source_states_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ops_health_json(wired, ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
@@ -2097,41 +2141,6 @@ export function ops_lease_text_json(ms) {
 }
 
 /**
- * Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
- * the `localeCompare` id tie-break on top). A late half replaces its earlier one in place
- * when its end-or-seq key reaches the cached copy's — equal keys replace, later arrival wins.
- * @param {string} events_json
- * @returns {string}
- */
-export function ops_merge_events_json(events_json) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const ptr0 = passStringToWasm0(events_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.ops_merge_events_json(ptr0, len0);
-        deferred2_0 = ret[0];
-        deferred2_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * A conservative first-paint row height until the real element height has been measured:
- * a step card is tall, a session header taller than the rest.
- * @param {string} row_json
- * @returns {number}
- */
-export function ops_row_height_json(row_json) {
-    const ptr0 = passStringToWasm0(row_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.ops_row_height_json(ptr0, len0);
-    return ret;
-}
-
-/**
  * The ops sheet's short-id spelling, exported for the takeover surfaces that show a wire
  * target id: the same eight-unit cut the grouping labels use, never a second implementation.
  * @param {string} id
@@ -2153,26 +2162,19 @@ export function ops_short_id_json(id) {
 }
 
 /**
- * Variable-height windowing: real heights (measured by the caller) replace the estimates,
- * offsets accumulate from those heights, and the mounted window is the rows the pixel
- * budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
- * is absent, zero, negative or NaN reads as no measurement and takes the estimate.
- * @param {string} rows_json
- * @param {number} scroll_top
- * @param {number} viewport_height
- * @param {string} heights_json
- * @param {number} overscan_px
+ * @param {string | null | undefined} code
+ * @param {string} message
  * @returns {string}
  */
-export function ops_virtual_window_heights_json(rows_json, scroll_top, viewport_height, heights_json, overscan_px) {
+export function plugin_failure_text(code, message) {
     let deferred3_0;
     let deferred3_1;
     try {
-        const ptr0 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(heights_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var ptr0 = isLikeNone(code) ? 0 : passStringToWasm0(code, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(message, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len1 = WASM_VECTOR_LEN;
-        const ret = wasm.ops_virtual_window_heights_json(ptr0, len0, scroll_top, viewport_height, ptr1, len1, overscan_px);
+        const ret = wasm.plugin_failure_text(ptr0, len0, ptr1, len1);
         deferred3_0 = ret[0];
         deferred3_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
@@ -2182,22 +2184,16 @@ export function ops_virtual_window_heights_json(rows_json, scroll_top, viewport_
 }
 
 /**
- * Windowed rendering at a fixed row height: only the visible rows plus overscan are ever
- * mounted. A non-positive row height falls back to 28 px, as it did.
- * @param {string} rows_json
- * @param {number} scroll_top
- * @param {number} viewport_height
- * @param {number} row_height
- * @param {number} overscan
+ * @param {string} state
  * @returns {string}
  */
-export function ops_virtual_window_json(rows_json, scroll_top, viewport_height, row_height, overscan) {
+export function plugin_state_class(state) {
     let deferred2_0;
     let deferred2_1;
     try {
-        const ptr0 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const ptr0 = passStringToWasm0(state, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.ops_virtual_window_json(ptr0, len0, scroll_top, viewport_height, row_height, overscan);
+        const ret = wasm.plugin_state_class(ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
@@ -2207,15 +2203,14 @@ export function ops_virtual_window_json(rows_json, scroll_top, viewport_height, 
 }
 
 /**
- * Which zone an offset reading names.
- * @param {number} offset_minutes
+ * @param {number} count
  * @returns {string}
  */
-export function ops_zone_json(offset_minutes) {
+export function plugin_tools_text(count) {
     let deferred1_0;
     let deferred1_1;
     try {
-        const ret = wasm.ops_zone_json(offset_minutes);
+        const ret = wasm.plugin_tools_text(count);
         deferred1_0 = ret[0];
         deferred1_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
@@ -2701,6 +2696,21 @@ export function run_state_sentence(state) {
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
+}
+
+/**
+ * Whether the console's sentence already names the row's kind (`session.idle on …`).
+ * @param {string} sentence
+ * @param {string} kind
+ * @returns {boolean}
+ */
+export function sentence_names_kind(sentence, kind) {
+    const ptr0 = passStringToWasm0(sentence, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.sentence_names_kind(ptr0, len0, ptr1, len1);
+    return ret !== 0;
 }
 
 /**
@@ -3415,22 +3425,21 @@ export function terminal_rename_decision_json(tabs_json, key) {
 }
 
 /**
- * Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
- * when it would halve a surrogate pair. A non-positive size hands the text back whole, as
- * before. Sizes are the write-slice budget (or tests' small integers): the old loop could
- * not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
- * would-be slice advances one unit instead of hanging — unreachable under that contract.
+ * The UTF-16 end offsets cutting `text` into slices of at most `size` units, moving a boundary
+ * back one unit when it would halve a surrogate pair. The pump slices the caller's own text at
+ * these offsets, so the answer is O(slices) numbers instead of a JSON-escaped copy of the text.
+ * A non-positive size hands the text back whole: one bound, its UTF-16 length.
  * @param {string} text
  * @param {number} size
  * @returns {string}
  */
-export function terminal_split_slices_json(text, size) {
+export function terminal_split_bounds_json(text, size) {
     let deferred2_0;
     let deferred2_1;
     try {
         const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.terminal_split_slices_json(ptr0, len0, size);
+        const ret = wasm.terminal_split_bounds_json(ptr0, len0, size);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);

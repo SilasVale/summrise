@@ -117,17 +117,27 @@ export type ActivityCounts = {
   unattributedFailed: number;
 };
 
-/** Midnight in the console's own timezone: the header counts today, not the window's whole span. */
+/** Midnight in the browser's own timezone: the fallback cut when no day answer named one. */
 function startOfToday(now: number): number {
   const date = new Date(now);
   date.setHours(0, 0, 0, 0);
   return date.getTime();
 }
 
-/** Today's rows, split by who can be proven to have made them, with each bucket's failures. */
-export function activityCounts(lines: readonly AuditLine[], now = Date.now()): ActivityCounts {
-  // The local midnight is the JS calendar fact this shell keeps; the buckets are Rust's.
-  return activityCountsDecision(lines, startOfToday(now));
+/**
+ * Today's rows, split by who can be proven to have made them, with each bucket's failures.
+ *
+ * The day is the half-open `[dayStartMs ?? browser midnight, now)`: `/audit/day`'s cut when the
+ * page has it, so this count and the server's are one interval, and the browser's own midnight
+ * only when no answer named one. The buckets are Rust's.
+ */
+export function activityCounts(
+  lines: readonly AuditLine[],
+  now = Date.now(),
+  dayStartMs: number | null = null,
+): ActivityCounts {
+  const start = dayStartMs ?? startOfToday(now);
+  return activityCountsDecision(lines, start, now);
 }
 
 /**
@@ -250,6 +260,10 @@ export function activityDaySentence(
 }
 
 /** The sentence from a window and the moment it is read. */
-export function activityCountLine(lines: readonly AuditLine[], now = Date.now()): string {
-  return activityCountSentence(activityCounts(lines, now));
+export function activityCountLine(
+  lines: readonly AuditLine[],
+  now = Date.now(),
+  dayStartMs: number | null = null,
+): string {
+  return activityCountSentence(activityCounts(lines, now, dayStartMs));
 }

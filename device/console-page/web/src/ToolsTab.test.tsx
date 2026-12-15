@@ -15,6 +15,10 @@ vi.mock("./pluginApi", async (importOriginal) => {
   return { ...actual, listPlugins: mocks.list };
 });
 
+// The memory capability's own browser is MemoryPanel's subject (MemoryPanel.test.tsx); this file
+// asserts the Tools page places it, not how it reads the store.
+vi.mock("./MemoryPanel", () => ({ MemoryPanel: () => <p>memory panel</p> }));
+
 // The run form's whole device surface is `callTool`; the real `ToolError` stays so a refusal is the
 // class the form actually receives from `./terminal`.
 vi.mock("./terminal", async (importOriginal) => {
@@ -140,6 +144,13 @@ describe("ToolsTab", () => {
     ).toBeTruthy();
   });
 
+  it("carries the memory capability as one section of the Tools page", () => {
+    renderTools();
+    const memory = screen.getByRole("region", { name: "Memory" });
+    expect(memory).toHaveAttribute("id", "tools-memory");
+    expect(within(memory).getByText("memory panel")).toBeInTheDocument();
+  });
+
   it("tabs through the form before it reaches the catalogue", async () => {
     renderTools();
     await screen.findByRole("button", { name: /files\.read/ });
@@ -243,7 +254,7 @@ describe("ToolsTab", () => {
     // cannot read anything until the machine returns.
     expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(0);
     expect(
-      screen.getByText("The console has no tool list from this machine yet.")
+      screen.getByText(/The console has no tool list from this machine yet\./)
     ).toBeInTheDocument();
     expect(
       screen.getByText("The console has no plugin list from this machine yet.")

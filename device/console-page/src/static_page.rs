@@ -49,11 +49,10 @@ pub struct StaticPage {
 impl StaticPage {
     /// Build the static page role.
     ///
-    /// `version` and `ops_mode` are stamped before the first request; a later call is a no-op, so
-    /// the first loaded page owns the claim.
-    pub fn new(version: &str, ops_mode: &str) -> StaticPage {
+    /// `version` is stamped before the first request; a later call is a no-op, so the first
+    /// loaded page owns the claim.
+    pub fn new(version: &str) -> StaticPage {
         stamp::stamp_version(version);
-        stamp::stamp_ops_mode(ops_mode);
         StaticPage {
             page: stamp::stamped_page(),
             icon: assets::ICON,
@@ -94,7 +93,7 @@ impl StaticPage {
     }
 
     /// The page bytes for this request: the embedded build, or the directory's `index.html`
-    /// stamped with the same version and ops mode the embedded page carries.
+    /// stamped with the same version the embedded page carries.
     /// With trust configured the directory bytes are served only from the
     /// verified file set; a verification failure is an error at request time.
     pub fn page_html(&self) -> std::io::Result<String> {
@@ -110,8 +109,7 @@ impl StaticPage {
         };
         let raw = std::fs::read_to_string(index_path)?;
         let version = stamp::PAGE_VERSION.get().map(String::as_str).unwrap_or("");
-        let ops_mode = stamp::PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
-        Ok(stamp::stamp_page(&raw, version, ops_mode))
+        Ok(stamp::stamp_page(&raw, version))
     }
 
     /// The brand mark for this request: the embedded PNG, or `icon.png` from the directory.
@@ -346,7 +344,7 @@ mod tests {
     /// order `route_paths` publishes, so the serving pin and the registration pin cannot drift.
     #[tokio::test]
     async fn static_router_serves_only_the_public_page_paths() {
-        let page = Arc::new(StaticPage::new("", ""));
+        let page = Arc::new(StaticPage::new(""));
         let html_body = page.page_html().expect("the embedded page").into_bytes();
         for (path, content_type, expected_body) in [
             ("/", "text/html; charset=utf-8", html_body.clone()),
@@ -539,9 +537,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         // Long enough that gzip is smaller than the page, so the compressed path is the one under test.
         std::fs::write(dir.join("index.html"), "PAGE-ONE ".repeat(512)).expect("write page");
-        let page = Arc::new(
-            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone())),
-        );
+        let page =
+            Arc::new(Page::new(Arc::new(TestSource::empty()), "").with_page_dir(Some(dir.clone())));
         let first = page_request(page.clone(), "/", &[("accept-encoding", "gzip")]).await;
         let etag = first
             .headers()
@@ -635,44 +632,29 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let document = concat!(
             "<meta name=\"console-version\" content=\"__CONSOLE_VERSION__\">",
-            "<meta name=\"ops-stream\" content=\"__OPS_STREAM__\">FROM-DISK",
-            "<script>const v = content === \"__CONSOLE_VERSION__\";",
-            "const o = content === \"__OPS_STREAM__\";</script>",
+            "FROM-DISK",
+            "<script>const v = content === \"__CONSOLE_VERSION__\";</script>",
         );
         std::fs::write(dir.join("index.html"), document).expect("write page");
-        let page =
-            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
+        let page = Page::new(Arc::new(TestSource::empty()), "").with_page_dir(Some(dir.clone()));
         let html = page.page_html().expect("a readable page");
         assert!(html.contains("FROM-DISK"), "the directory's page wins");
-        // Independent of `stamp_page`: the served disk page carries a stamp, not the placeholder,
-        // in both meta tags. This is the invariant the equality with `stamp_page` could not fail:
-        // a disk page served unstamped would still equal a no-op stamp only by both being broken.
-        for (name, placeholder) in [
-            ("console-version", "__CONSOLE_VERSION__"),
-            ("ops-stream", "__OPS_STREAM__"),
-        ] {
-            assert!(
-                !html.contains(&format!("<meta name=\"{name}\" content=\"{placeholder}\">")),
-                "the disk page's {name} meta is stamped, not left as the placeholder: {html}"
-            );
-        }
-        // The test binary configures no version and no ops mode, so the stamp is the empty claim:
-        // the page's own JS reads that as "no claim" and keeps its legacy tree.
+        // Independent of `stamp_page`: the served disk page carries a stamp, not the placeholder.
+        // This is the invariant the equality with `stamp_page` could not fail: a disk page served
+        // unstamped would still equal a no-op stamp only by both being broken.
+        assert!(
+            !html.contains("<meta name=\"console-version\" content=\"__CONSOLE_VERSION__\">"),
+            "the disk page's meta is stamped, not left as the placeholder: {html}"
+        );
+        // The test binary configures no version, so the stamp is the empty claim: the page's own
+        // JS reads that as "no claim".
         assert!(
             html.contains("<meta name=\"console-version\" content=\"\">"),
             "the unconfigured version stamps the empty claim: {html}"
         );
         assert!(
-            html.contains("<meta name=\"ops-stream\" content=\"\">"),
-            "the unconfigured ops mode stamps the empty claim: {html}"
-        );
-        assert!(
             html.contains("const v = content === \"__CONSOLE_VERSION__\";"),
             "the page's own version guard is not a stamp target: {html}"
-        );
-        assert!(
-            html.contains("const o = content === \"__OPS_STREAM__\";"),
-            "the page's own ops guard is not a stamp target: {html}"
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -682,8 +664,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         std::fs::write(dir.join("index.html"), "PAGE").expect("write page");
         std::fs::write(dir.join("icon.png"), b"PNG-FROM-DISK").expect("write icon");
-        let page =
-            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
+        let page = Page::new(Arc::new(TestSource::empty()), "").with_page_dir(Some(dir.clone()));
         assert_eq!(page.icon().expect("a readable icon"), b"PNG-FROM-DISK");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -694,8 +675,7 @@ mod tests {
         std::fs::write(dir.join("index.html"), "PAGE").expect("write page");
         std::fs::write(dir.join("icon-16.png"), b"PNG-16-FROM-DISK").expect("write icon");
         std::fs::write(dir.join("icon-32.png"), b"PNG-32-FROM-DISK").expect("write icon");
-        let page =
-            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
+        let page = Page::new(Arc::new(TestSource::empty()), "").with_page_dir(Some(dir.clone()));
         assert_eq!(
             page.icon_at(16).expect("a readable icon"),
             b"PNG-16-FROM-DISK"
@@ -713,8 +693,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         std::fs::write(dir.join("index.html"), "PAGE").expect("write page");
         std::fs::write(dir.join("icon.png"), b"PNG-FROM-DISK").expect("write icon");
-        let page =
-            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
+        let page = Page::new(Arc::new(TestSource::empty()), "").with_page_dir(Some(dir.clone()));
         assert_eq!(
             page.icon_at(16).expect("the embedded icon"),
             assets::ICON_16
@@ -727,7 +706,7 @@ mod tests {
     }
     #[test]
     fn a_configured_directory_that_is_missing_is_an_error_not_an_empty_page() {
-        let page = Page::new(Arc::new(TestSource::empty()), "", "")
+        let page = Page::new(Arc::new(TestSource::empty()), "")
             .with_page_dir(Some("/nonexistent/console-page-dir".into()));
         assert!(page.page_html().is_err());
     }

@@ -6,13 +6,18 @@ import {
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, HttpError, type AuditLine, type AuditSource, type Device, type TokenMeta } from "./api";
 import { auditFailed, filterAudit, type AuditFilter } from "./auditFilter";
+import { Skeleton } from "./ui/Skeleton";
 import {
+  dayCut,
+  dayIndex,
+  dayLabel,
   dateTimeInputValue,
   parseDateTimeInput,
   presetRange,
   rangeSentence,
   rangeText,
   RANGE_PRESETS,
+  todayWindow,
   type AuditPreset,
   type AuditRange,
   type RangeFacts
@@ -138,25 +143,6 @@ function runIdFromDetail(detail: string | null | undefined): string | null {
   return match ? match[1] : null;
 }
 
-/// The local day a line belongs to; the table groups by this, newest day first.
-function dayKey(ms: number): string {
-  const at = new Date(ms);
-  return `${at.getFullYear()}-${at.getMonth()}-${at.getDate()}`;
-}
-
-function dayLabel(ms: number): string {
-  const at = new Date(ms);
-  const now = new Date();
-  const sameDay = (left: Date, right: Date) =>
-    left.getFullYear() === right.getFullYear() &&
-    left.getMonth() === right.getMonth() &&
-    left.getDate() === right.getDate();
-  if (sameDay(at, now)) return "Today";
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  if (sameDay(at, yesterday)) return "Yesterday";
-  return at.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
-
 type Day = { key: string; label: string; lines: AuditLine[] };
 
 /**
@@ -169,13 +155,14 @@ type Day = { key: string; label: string; lines: AuditLine[] };
  */
 const TABLE_DAY_VISIBLE = 60;
 
-function byDay(lines: AuditLine[]): Day[] {
+/** The rows grouped by day, newest day first, on the one cut the page counts at. */
+function byDay(lines: AuditLine[], now: number, cutMs: number): Day[] {
   const days: Day[] = [];
   for (const line of lines) {
-    const key = dayKey(line.ts_ms);
+    const key = String(dayIndex(line.ts_ms, cutMs));
     const current = days[days.length - 1];
     if (current && current.key === key) current.lines.push(line);
-    else days.push({ key, label: dayLabel(line.ts_ms), lines: [line] });
+    else days.push({ key, label: dayLabel(line.ts_ms, now, cutMs), lines: [line] });
   }
   return days;
 }
@@ -195,9 +182,9 @@ export function AuditTable({
   selectedDeviceId = null,
   onOpenRun,
   onManageToken,
+  onConnect,
   empty = "No calls yet. Calls routed through this console are written here; a call made " +
-    "straight to a machine's own endpoint is not. Connect a client sets up the credential that " +
-    "routes one here.",
+    "straight to a machine's own endpoint is not.",
   emptyFiltered,
   filter: sharedFilter,
   onFilter,
@@ -205,6 +192,7 @@ export function AuditTable({
   onRange,
   rangeFacts = null,
   rangeError = false,
+  dayStartMs = null,
   scope: sharedScope,
   onScope,
   capped = false,
@@ -269,6 +257,8 @@ export function AuditTable({
    * one action from the row rather than a trip through the account menu.
    */
   onManageToken?: (tokenId: string) => void;
+  /** Open the Connect sheet on the endpoint tab: the action an empty record offers. */
+  onConnect?: () => void;
   /** The sentence for no lines at all. */
   empty?: string;
   /**
@@ -293,6 +283,11 @@ export function AuditTable({
   rangeFacts?: RangeFacts | null;
   /** The range's read failed; the table says so instead of drawing another window's rows. */
   rangeError?: boolean;
+  /**
+   * The console host's midnight, from `/audit/day`: the cut the day labels and the Today preset
+   * use. Absent (an older console, or a failed read) keeps the browser's own day.
+   */
+  dayStartMs?: number | null;
   scope?: AuditScope;
   onScope?: (scope: AuditScope) => void;
 }) {
@@ -353,7 +348,14 @@ export function AuditTable({
         : filter,
     [scope, selectedDeviceId, filter]
   );
-  const shown = useMemo(() => filterAudit(lines, applied), [lines, applied]);
+  const nowMs = Date.now();
+  const cutMs = dayCut(dayStartMs, nowMs);
+  // The Status filter is the day's outcome filter unless a range - the explicit date scope -
+  // is drawn; then the range's own answer is the date bound and the day is not applied twice.
+  const shown = useMemo(
+    () => filterAudit(lines, applied, range === null ? todayWindow(dayStartMs, nowMs) : null),
+    [lines, applied, range, dayStartMs, nowMs]
+  );
   const keys = useMemo(() => lineKeys(lines), [lines]);
   const selected = loading || loadingFailed || (range !== null && rangeError)
     ? null
@@ -366,7 +368,7 @@ export function AuditTable({
   // is a different read with its own sentence, so it draws the file's facts without this window's.
   const windowSpan = useMemo(() => auditWindowSpan(lines), [lines]);
   const tokenNames = useMemo(() => new Map(tokens.map((entry) => [entry.id, entry.name])), [tokens]);
-  const days = useMemo(() => byDay(shown), [shown]);
+  const days = useMemo(() => byDay(shown, nowMs, cutMs), [shown, nowMs, cutMs]);
 
   // Only the tokens that appear in the window the page holds: the control stays short, and an option
   // always matches at least one line. Sorted by the label the operator reads rather than by id, so a
@@ -394,7 +396,13 @@ export function AuditTable({
   // The export route's refusal (a range the scan bound cannot prove) is a sentence, not a file.
   // It remembers the range it answered for: a refusal arriving after the operator chose another
   // range belongs to rows the page no longer shows.
-  const [exportNotice, setExportNotice] = useState<{ text: string; rangeKey: string } | null>(null);
+  const [exportNotice, setExportNotice] = useState<{
+    text: string;
+    /// The route's own answer, kept as the alert's title: the page sentence is the operator's,
+    /// the status, code and device words are evidence.
+    detail: string | null;
+    rangeKey: string;
+  } | null>(null);
   // How far the running export has read, and the handle that stops it. `null` is no export
   // running; the signal is the page's, so cancelling is one abort and not a navigation.
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
@@ -491,7 +499,7 @@ export function AuditTable({
       return;
     }
     const preset = value as AuditPreset;
-    applyRange(presetRange(preset), preset);
+    applyRange(presetRange(preset, Date.now(), dayStartMs), preset);
   };
 
   /** Put the one Export menu away: it is a layer, not a section of the form. */
@@ -558,6 +566,15 @@ export function AuditTable({
       // A later answer that succeeds supersedes the refusal the operator retried.
       setExportNotice(null);
     } catch (error) {
+      // The failure's own words are the alert's title whichever branch announces it: the page
+      // sentence is the operator's, the status, code and message are evidence. An interrupted
+      // read's evidence is its stopping sentence; a cancellation computes it and drops it.
+      const detail =
+        error instanceof HttpError
+          ? `${error.status} ${error.code}${error.message !== error.code ? `: ${error.message}` : ""}`
+          : error instanceof Error
+            ? error.message
+            : String(error);
       if (error instanceof ExportCancelled) {
         // Cancelling is the operator's choice, not a failure: no alert, no file, no apology.
       } else if (error instanceof ExportInterrupted) {
@@ -565,14 +582,16 @@ export function AuditTable({
           text: `The console could not finish the export after ${error.linesRead} ${
             error.linesRead === 1 ? "line" : "lines"
           }. No partial file was saved.`,
+          detail,
           rangeKey: askedRange
         });
       } else {
         setExportNotice({
           text:
             error instanceof HttpError
-              ? `The console refused this export: ${error.message}`
-              : "The console could not answer the export.",
+              ? "The console refused this export. Narrow the range and try again."
+              : "The console could not answer the export. Try again.",
+          detail,
           rangeKey: askedRange
         });
       }
@@ -870,7 +889,7 @@ export function AuditTable({
         // **A REFUSAL IS AN ALERT, NOT A HINT.** It says the operator's request failed, so it wears
         // the console's error surface and offers Dismiss, inline above the table it explains.
         <div className="alert-inline" role="alert">
-          <span>{exportNotice.text}</span>
+          <span title={exportNotice.detail ?? undefined}>{exportNotice.text}</span>
           <button type="button" onClick={() => setExportNotice(null)}>
             Dismiss
           </button>
@@ -896,12 +915,21 @@ export function AuditTable({
       )}
       {range !== null && rangeError ? null : loading ? (
         loadingFailed ? null : (
-          <p className="hint audit-loading">{windowLoadingSentence(loadingMachine)}</p>
+          <Skeleton className="audit-loading" label={windowLoadingSentence(loadingMachine)}>
+            {[0, 1, 2].map((row) => (
+              <Skeleton.Row key={row} />
+            ))}
+          </Skeleton>
         )
       ) : shown.length === 0 ? (
         unread && range === null ? null : (
           <div className="audit-empty">
             <p className="hint">{emptySentence}</p>
+            {onConnect && !narrowed && (
+              <button type="button" onClick={onConnect}>
+                Connect a client
+              </button>
+            )}
             {narrowed && (
               <button type="button" onClick={clearAll}>
                 Clear filters
@@ -932,6 +960,7 @@ export function AuditTable({
           </div>
           <div className="table-scroll" tabIndex={0} role="region" aria-label="Audit lines">
           <table className="audit-table">
+            <caption className="sr-only">Audit lines</caption>
             <thead>
               <tr>
                 <th scope="col">When</th>

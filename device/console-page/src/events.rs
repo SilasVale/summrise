@@ -28,9 +28,9 @@ pub struct Page {
 }
 impl Page {
     /// Build the page role from the control role's read-only view of its state.
-    pub fn new(source: Arc<dyn PageSource>, version: &str, ops_mode: &str) -> Page {
+    pub fn new(source: Arc<dyn PageSource>, version: &str) -> Page {
         Page {
-            static_page: Arc::new(StaticPage::new(version, ops_mode)),
+            static_page: Arc::new(StaticPage::new(version)),
             source,
         }
     }

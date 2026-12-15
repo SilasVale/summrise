@@ -105,7 +105,6 @@ impl Console {
         let ops_mode = ops::OpsMode::from_env();
         let page = page_host::build_page(
             &config.version,
-            ops_mode.as_str(),
             audit.clone(),
             running.clone(),
             now.clone(),

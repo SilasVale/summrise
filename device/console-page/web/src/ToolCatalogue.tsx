@@ -2,7 +2,10 @@ import { useMemo, useState } from "react";
 import { filterTools, groupByCapability } from "./capabilities";
 import { ToolSheet } from "./ToolSheet";
 import { toolsReadState } from "./toolsRead";
+import { EmptyState } from "./ui/EmptyState";
+import { Notice } from "./ui/Notice";
 import type { LiveToolsState } from "./useLiveTools";
+import { Skeleton } from "./ui/Skeleton";
 
 /**
  * Every tool the selected machine advertises, grouped by capability, with the live `tools/list` as
@@ -75,68 +78,43 @@ export function ToolCatalogue({
       </div>
 
       {read === "reading" ? (
-        <div className="skeleton-list" aria-label="Reading this machine's tool list" role="status">
+        <Skeleton label="Reading this machine's tool list">
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       ) : offline && live.tools.length === 0 ? (
         // **NO RETRY AN OFFLINE MACHINE CANNOT USE (audit-43 F9).** The shell above already says
         // the machine is away and dates it; a press here could not read anything until it returns,
         // and the next read after it does is the page's own mount or the operator's next visit.
-        <section className="empty-state">
-          <p className="hint">The console has no tool list from this machine yet.</p>
-        </section>
+        <EmptyState sentence="The console has no tool list from this machine yet. It reads one when the machine is online." />
       ) : read === "failed" ? (
-        <div className="notice" role="status" title={live.error ?? undefined}>
-          {/* The envelope's raw sentence is evidence, not the page's sentence: it stays the
-              notice's title, where the one Retry sits beside a consequence the operator can read. */}
-          <span>The console could not read this machine's tools.</span>
-          <button type="button" onClick={() => live.retry()}>
-            Retry
-          </button>
-        </div>
+        // The envelope's raw sentence is evidence, not the page's sentence: it stays the
+        // notice's title, where the one Retry sits beside a consequence the operator can read.
+        <Notice title={live.error ?? undefined}
+          action={<button type="button" onClick={() => live.retry()}>Retry</button>}>
+          The console could not read this machine's tools.
+        </Notice>
       ) : live.tools.length === 0 ? (
-        <section className="empty-state">
-          <h3>No tools</h3>
-          <p className="hint">
-            This machine is running a build that advertises no tools. Open Machine to see what it is
-            running.
-          </p>
-          <button type="button" onClick={onMachine}>
-            Open Machine
-          </button>
-        </section>
+        <EmptyState title="No tools"
+          sentence="This machine is running a build that advertises no tools. Open Machine to see what it is running."
+          action={<button type="button" onClick={onMachine}>Open Machine</button>} />
       ) : (
         <>
           {live.stale && (
-            <div className="notice" role="status">
-              <span>
-                Showing the last tool list the console read; it could not be refreshed.
-              </span>
-              <button type="button" onClick={() => live.retry()}>
-                Retry
-              </button>
-            </div>
+            <Notice action={<button type="button" onClick={() => live.retry()}>Retry</button>}>
+              Showing the last tool list the console read; it could not be refreshed.
+            </Notice>
           )}
           {missingTool && (
-            <div className="notice" role="status">
-              <span>That tool is not on this machine.</span>
-              <button type="button" onClick={() => onTool(null)}>
-                Dismiss
-              </button>
-            </div>
+            <Notice action={<button type="button" onClick={() => onTool(null)}>Dismiss</button>}>
+              That tool is not on this machine.
+            </Notice>
           )}
           {groups.length === 0 ? (
-            <section className="empty-state">
-              <p>No tool matches "{query}".</p>
-              <button type="button" onClick={() => setQuery("")}>
-                Clear the search
-              </button>
-            </section>
+            <EmptyState action={<button type="button" onClick={() => setQuery("")}>Clear the search</button>}>
+              <p>No tool matches “{query}”.</p>
+            </EmptyState>
           ) : (
             <div className="cap-groups">
               {groups.map((group) => (

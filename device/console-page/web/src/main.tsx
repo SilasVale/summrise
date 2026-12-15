@@ -179,7 +179,7 @@ export function EntryGate() {
   if (verdict === null || !localSettled) {
     return (
       <main style={PANEL_STYLE}>
-        <p role="status">Checking this door’s identity…</p>
+        <p role="status">Checking this console's identity…</p>
       </main>
     );
   }
@@ -187,17 +187,17 @@ export function EntryGate() {
   if (verdict.status === "blocked") {
     return (
       <main style={PANEL_STYLE} role="alert">
-        <h1>This door’s identity did not check out</h1>
+        <h1>This console's identity did not check out</h1>
         <p>{verdict.message}</p>
         {verdict.deviceId !== null && (
           <p>
-            Presented device id: <code style={CODE_STYLE}>{verdict.deviceId}</code>
+            Presented machine id: <code style={CODE_STYLE}>{verdict.deviceId}</code>
           </p>
         )}
         <p>
           Do not sign in here.{" "}
           {verdict.deviceId !== null
-            ? "Compare the device id above against the fleet list in the console on a trusted path, and treat a mismatch as a compromised door until it is explained."
+            ? "Compare the machine id above against the machine list in the console on a trusted path, and treat a mismatch as a compromised address until it is explained."
             : "Check that you are on the address and network you meant, then reload the console."}
         </p>
       </main>
@@ -219,8 +219,8 @@ export function EntryGate() {
         <div role="status" style={{ padding: "0.75rem 1rem", lineHeight: 1.5 }}>
           <p style={{ margin: 0 }}>
             {verdict.firstVisit
-              ? "First visit to this door: its device identity is now pinned in this browser. Compare this device id with the fleet list in the console: "
-              : "This browser could not verify the door’s signature, so the identity below is pinned but unverified. Compare this device id with the fleet list in the console: "}
+              ? "First visit to this address: its identity is now pinned in this browser. Compare this machine id with the machine list in the console: "
+              : "This browser could not verify this address's identity, so the identity below is pinned but unverified. Compare this machine id with the machine list in the console: "}
             <code style={CODE_STYLE}>{verdict.deviceId}</code>{" "}
             <button type="button" onClick={() => setNoticeDismissed(true)}>
               Got it

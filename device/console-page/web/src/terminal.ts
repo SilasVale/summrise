@@ -1,8 +1,8 @@
 // A terminal through the same channel as everything else: the page calls /mcp, the console proxies to
 // the device, the device runs the shell. Nothing here has a second credential, and every keystroke is
 // a line in the device's audit.
-import { terminalClassifyBody, terminalDefaultDelivery, terminalNotJson, terminalToolFailure } from "./logic";
 import { fetchWithTimeout } from "./net/timeouts";
+import { terminalClassifyBody, terminalDefaultDelivery, terminalNotJson, terminalToolFailure, type TerminalDelivery } from "./logic";
 
 /**
  * What a page needs to call a device.
@@ -14,7 +14,7 @@ import { fetchWithTimeout } from "./net/timeouts";
 export type Grant = { deviceId: string; envelope: unknown | null };
 
 /** Whether the Console proved this call was not sent, or its outcome is still unknown. */
-export type ToolDelivery = "not_sent" | "outcome_unknown" | "answered";
+export type ToolDelivery = TerminalDelivery;
 
 /** A failed exchange keeps HTTP status, delivery certainty and device result facts separate. */
 export class ToolError extends Error {

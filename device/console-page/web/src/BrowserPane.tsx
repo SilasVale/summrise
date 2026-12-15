@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useRequestGate } from "./requests";
 import { callTool, toolFailure, type Grant } from "./terminal";
+import { TakeoverConfirm } from "./TakeoverConfirm";
+import { postTakeover } from "./takeoverApi";
 import { PageHeading } from "./PageHeading";
 import "./styles/workspaces.css";
 
@@ -261,7 +263,7 @@ export function BrowserPane({
       // The picture on screen is of a page this call could not read. Leaving it under a failure
       // sentence would present the old frame as the current one.
       setImage(null);
-      say("Screenshot failed: " + toolFailure(cause));
+      say("The screenshot could not be taken. Try Refresh view again.", toolFailure(cause));
     }
   };
 
@@ -398,7 +400,7 @@ export function BrowserPane({
       await capture();
     } catch (cause) {
       if (!isCurrentView(view)) return;
-      say("Type failed: " + toolFailure(cause));
+      say("The text could not be typed. Click the page and try again.", toolFailure(cause));
     }
   };
 
@@ -471,7 +473,7 @@ export function BrowserPane({
         // A refusal and any other failure both end the watch; the operator restarts it with the
         // button. The sentence is the one the on-demand path already uses.
         setImage(null);
-        say("Screenshot failed: " + toolFailure(cause));
+        say("The screenshot could not be taken. Try Refresh view again.", toolFailure(cause));
         setLive(false);
       } finally {
         inFlight.current = false;
@@ -578,7 +580,7 @@ export function BrowserPane({
               <p className="hint">
                 {target
                   ? "Refresh view takes a screenshot of the selected page."
-                  : "No page view yet."}
+                  : "No page view yet. Choose Refresh view to take one."}
               </p>
             </div>
           )}
@@ -647,6 +649,21 @@ export function BrowserPane({
               </button>
             </div>
           </section>
+          {deviceId && (
+            <section className="browser-control-section browser-takeover" aria-label="Browser takeover">
+              <h3>Takeover</h3>
+              {/* The takeover is the operator's ownership request on this machine's browser view;
+                  it is audited by POST /ops/takeover and never claims a switch by itself. */}
+              {offline ? (
+                <p className="hint">The machine is offline; takeover needs it reachable.</p>
+              ) : (
+                <TakeoverConfirm
+                  target={deviceId}
+                  api={(request) => postTakeover(request, true)}
+                />
+              )}
+            </section>
+          )}
           <section className="browser-control-section browser-input" aria-label="Remote page input">
           <header><h3>Page input</h3></header>
           <p className="hint">Click a field in the page view, then add text to it.</p>

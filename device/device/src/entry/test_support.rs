@@ -145,7 +145,7 @@ pub(crate) async fn start() -> StartedDoor {
     let (cert, key) = write_fixtures(&dir);
     let tls = tls::load(&cert, &key).expect("the fixture TLS");
     let state = DoorState {
-        page: Arc::new(StaticPage::new("", "")),
+        page: Arc::new(StaticPage::new("")),
         identity: Arc::new(identity.clone()),
         spki_sha256: tls.spki_sha256,
         allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
@@ -179,7 +179,7 @@ pub(crate) fn state() -> DoorState {
     let dir = temp_dir("state");
     let identity = crate::identity::load_or_mint(&dir).expect("a device identity");
     DoorState {
-        page: Arc::new(StaticPage::new("", "")),
+        page: Arc::new(StaticPage::new("")),
         identity: Arc::new(identity),
         spki_sha256: [0; 32],
         allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
@@ -245,7 +245,7 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
         Arc::new(move || clock.load(Ordering::SeqCst)),
     ));
     let state = DoorState {
-        page: Arc::new(StaticPage::new("", "")),
+        page: Arc::new(StaticPage::new("")),
         identity: Arc::new(identity),
         spki_sha256: [0; 32],
         allowed_hosts: Arc::new(vec!["localhost".to_owned()]),

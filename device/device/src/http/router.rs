@@ -335,7 +335,6 @@ pub(super) fn router_with_browser(
     let app = if device_console_page_enabled() {
         let page = Arc::new(summrise_console_page::StaticPage::new(
             &config.release().version,
-            "",
         ));
         app.merge(summrise_console_page::static_router(Arc::clone(&page)))
             .nest("/console-app", summrise_console_page::static_router(page))

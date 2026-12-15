@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { deviceLocalPanelToken } from "./deviceLocal";
 import { fetchWithTimeout } from "./net/timeouts";
+import { ErrorLine } from "./ui/ErrorLine";
 
 /**
  * G3 (panel-retirement design §2): the Owner recovery abort for one working transaction, as the
@@ -47,7 +48,7 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
   const post = async (confirm: boolean): Promise<Response | null> => {
     const token = getToken();
     if (token === null || token === "") {
-      setError("The device-local panel token is not available yet; reload the page to mint one.");
+      setError("The panel token is not available yet; reload the page to create one.");
       setStage("refused");
       return null;
     }
@@ -64,14 +65,16 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
       });
       if (!response.ok) {
         setError(
-          `The device refused the abort (HTTP ${response.status}). Nothing was ended by this press; reload Activity to see the current record.`
+          `The machine refused the abort (HTTP ${response.status}). Nothing was ended by this press; reload Activity to see the current record.`
         );
         setStage("refused");
         return null;
       }
       return response;
     } catch {
-      setError("The abort request did not reach the device. Nothing was ended by this press.");
+      setError(
+        "The abort request did not reach the machine. Nothing was ended by this press. Check the connection and try again."
+      );
       setStage("refused");
       return null;
     }
@@ -99,7 +102,7 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
     <div className="txn-abort">
       <p className="hint" id={hintId}>
         {stage === "asking"
-          ? "The device asks to confirm: aborting ends this working record. It does not undo work already done."
+          ? "The machine asks to confirm: aborting ends this working record. It does not undo work already done."
           : "Ends this working transaction record. It does not undo work already done."}
       </p>
       {stage === "asking" ? (
@@ -123,9 +126,9 @@ export function TxnAbort({ txnId, enabled, fetchFn = panelWrite, getToken = devi
         </button>
       )}
       {error !== null && (
-        <p className="error" role="alert">
+        <ErrorLine>
           {error}
-        </p>
+        </ErrorLine>
       )}
     </div>
   );

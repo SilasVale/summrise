@@ -12,6 +12,7 @@
 import init, {
   activity_audit_failed,
   activity_counts_json,
+  activity_in_day_window,
   activity_is_channel_boundary,
   activity_is_client_call,
   activity_is_console_read,
@@ -31,14 +32,8 @@ import init, {
   fleet_facts_json,
   surface_hash_json,
   surface_parse_hash_json,
-  ops_empty_key_json,
-  ops_group_events_json,
-  ops_merge_events_json,
-  ops_row_height_json,
   ops_short_id_json,
-  ops_clock_json,
   ops_lease_text_json,
-  ops_zone_json,
   run_link_hash_json,
   run_parse_link_json,
   run_limitation_json,
@@ -54,11 +49,9 @@ import init, {
   terminal_batcher_kick_json,
   terminal_earliest_cursor_json,
   terminal_end_cursor_json,
-  terminal_split_slices_json,
+  terminal_split_bounds_json,
   terminal_stream_path_json,
   terminal_transcript_file_json,
-  ops_virtual_window_heights_json,
-  ops_virtual_window_json,
   audit_parse_range_query_json,
   audit_preset_range_json,
   audit_range_query_json,
@@ -133,10 +126,6 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
-  frame_parse_control_json,
-  frame_parse_envelope_json,
-  frame_parse_error_json,
-  frame_parse_targets_json,
   principal_accept_assertion_json,
   principal_assertion_message_json,
   principal_assertion_stale,
@@ -190,15 +179,95 @@ import init, {
   fleet_day_note_json,
   fleet_plan_json,
   fleet_sentence_json,
+  forward_rule_state_json,
+  forward_listen_sentence_json,
+  forward_carried_sentence,
+  plugin_state_class,
+  plugin_tools_text,
+  plugin_failure_text,
+  device_journal_indexes_json,
+  sentence_names_kind,
+  machine_label_json,
+  bounded_machines_json,
+  monitor_aggregate_json,
+  ops_health_json,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
+import { decodeMany } from "./contract/decode";
+import {
+  decodeMachineCounts,
+  isTerminalDelivery,
+  UpdateRowShape,
+  type MachineCounts,
+  type TerminalDelivery,
+  type UpdateRow,
+} from "./contract/payload.gen";
 
-/** Decode the build-time base64 into the bytes wasm-bindgen instantiates from. */
-function bytes(base64: string): Uint8Array {
+// The payload shapes are declared in Rust and generated; every module imports them from here.
+export type {
+  FrameStreamError,
+  FrameTarget,
+  FrameTargetControl,
+  FrameTargets,
+  MachineCounts,
+  OpsVirtualWindow,
+  TerminalDelivery,
+  UpdateRow,
+} from "./contract/payload.gen";
+
+/**
+ * Decode the build-time base64 into the gzip stream the page decompresses at startup.
+ *
+ * The `Uint8Array<ArrayBuffer>` spelling is what DecompressionStream's writer accepts; a plain
+ * `Uint8Array` may be backed by a shared buffer in the type system.
+ */
+function base64Bytes(base64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(base64);
   const out = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) out[index] = binary.charCodeAt(index);
   return out;
+}
+
+/**
+ * Decompress the inlined wasm with the browser's own gzip decoder.
+ *
+ * The page is one HTML file, so the module travels as text: build.sh inlines base64(gzip(wasm)).
+ * `DecompressionStream("gzip")` is the platform's inflate (Chromium 80+, WebView2, Firefox 113+,
+ * Safari 16.4+), which is why the page carries no JavaScript decoder of its own. The read side is
+ * also the error side: a corrupt stream rejects it, and the boot shell renders that rejection in
+ * its failure panel instead of leaving a blank page. A browser without the API gets a sentence
+ * naming it, through the same panel.
+ */
+async function gunzip(compressed: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error(
+      "this browser cannot decompress the console's wasm: DecompressionStream is not available",
+    );
+  }
+  const decompressor = new DecompressionStream("gzip");
+  const writer = decompressor.writable.getWriter();
+  // The read below observes the same error; this handler only keeps the write side from becoming
+  // an unhandled rejection of its own.
+  void writer
+    .write(compressed)
+    .then(() => writer.close())
+    .catch(() => {});
+  const reader = decompressor.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.length;
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
 }
 
 /**
@@ -210,9 +279,9 @@ function bytes(base64: string): Uint8Array {
  * draws a wasm-free boot shell, attaches a handler, and mounts the app only once it resolves.
  * Every function in this file needs the instance, so none may be called before `wasmReady` settles.
  */
-export const wasmReady: Promise<void> = init({
-  module_or_path: bytes(CONSOLE_LOGIC_WASM_BASE64),
-}).then(() => undefined);
+export const wasmReady: Promise<void> = gunzip(base64Bytes(CONSOLE_LOGIC_WASM_BASE64))
+  .then((bytes) => init({ module_or_path: bytes }))
+  .then(() => undefined);
 
 // The boot shell is the one place that displays a failed init. This no-op handler keeps an
 // environment that imports logic without awaiting it (a feature module, a unit test) from also
@@ -459,12 +528,18 @@ export function auditFailedDecision(
   );
 }
 
-/** A day's window counted into the four buckets; `startMs` is the shell's local midnight. */
+/** Whether a moment is inside the half-open day window `[fromMs, toMs)`. */
+export function inDayWindowDecision(tsMs: number, fromMs: number, toMs: number): boolean {
+  return activity_in_day_window(tsMs, fromMs, toMs);
+}
+
+/** A day's window counted into the four buckets; `[startMs, endMs)` is the day window. */
 export function activityCountsDecision(
   lines: readonly ActivityLineData[],
   startMs: number,
+  endMs: number,
 ): ActivityCountsData {
-  return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs));
+  return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs, endMs));
 }
 
 // ── Activity window decisions ────────────────────────────────────────────────────────────────
@@ -885,36 +960,6 @@ export function surfaceParseHashDecision(
   return text === undefined ? null : json<SurfaceData>(text);
 }
 
-// ── Ops merge decisions (first cut) ────────────────────────────────────────────────────────
-//
-// The Rust side (`ops_*` in device/console-logic) dedups events by id (a late half replacing
-// its earlier one in place), orders them by rank, seq and moment, lays merged events out as
-// session → txn → call → step rows, selects the one closed empty-state key, and estimates
-// first-paint row heights. The merge's final `localeCompare` id tie-break stays at the seam:
-// ICU collation is a platform service, so `opsMerge.ts` stable-re-sorts the Rust output with
-// the full old comparator, then groups over that end order. Virtualized windowing is the
-// second cut and stays in `opsMerge.ts` for now. Events cross the seam as JSON values.
-
-/** Events deduped and primary-ordered (rank, seq, moment); the seam applies the id tie-break. */
-export function opsMergeEventsDecision(events: readonly unknown[]): unknown[] {
-  return json(ops_merge_events_json(JSON.stringify(events)));
-}
-
-/** Already-merged events laid out as rows, in the order given. */
-export function opsGroupEventsDecision(mergedEvents: readonly unknown[]): unknown[] {
-  return json(ops_group_events_json(JSON.stringify(mergedEvents)));
-}
-
-/** The one closed empty-state key for an input, or `null` when there is content to show. */
-export function opsEmptyKeyDecision(input: unknown): string | null {
-  return ops_empty_key_json(JSON.stringify(input)) ?? null;
-}
-
-/** A conservative first-paint row height (step cards tall, session headers taller). */
-export function opsRowHeightDecision(row: unknown): number {
-  return ops_row_height_json(JSON.stringify(row));
-}
-
 /** The ops sheet's short-id spelling: eight UTF-16 units, ellipsised past twelve. */
 export function opsShortIdDecision(id: string): string {
   return ops_short_id_json(id);
@@ -1013,22 +1058,6 @@ export function runLimitDetailDecision(state: string): string {
   return run_limit_detail_json(state);
 }
 
-// ── Ops clock decisions (opsTime.ts) ─────────────────────────────────────────────────────────
-//
-// Rust decides the zone label, the padded clock spelling and the lease duration words. The
-// seam hands over only the platform facts: the local components and the getTimezoneOffset()
-// reading (DST edges included), which only the page's Date can give.
-
-/** Which zone an offset reading names: UTC only at exactly zero. */
-export function opsZoneDecision(offsetMinutes: number): string {
-  return ops_zone_json(offsetMinutes);
-}
-
-/** The local clock reading with its zone named, from components and offset the seam read. */
-export function opsClockDecision(hours: number, minutes: number, seconds: number, offsetMinutes: number): string {
-  return ops_clock_json(hours, minutes, seconds, offsetMinutes);
-}
-
 /** A lease as a duration: whole seconds read as seconds, everything else as milliseconds. */
 export function opsLeaseTextDecision(ms: number): string {
   return ops_lease_text_json(ms);
@@ -1069,9 +1098,9 @@ export function terminalStreamPathDecision(
   return terminal_stream_path_json(deviceId, sessionId, encodedDevice, encodedSession, from);
 }
 
-/** Cut text into slices the display pump can hand over one frame at a time. */
-export function terminalSplitSlicesDecision(text: string, size: number): string[] {
-  return json<string[]>(terminal_split_slices_json(text, size));
+/** The UTF-16 end offsets of those slices: the pump slices its own text, moving one copy. */
+export function terminalSplitBoundsDecision(text: string, size: number): number[] {
+  return json<number[]>(terminal_split_bounds_json(text, size));
 }
 
 /** The retained start named by a too-old refusal sentence, or null. */
@@ -1095,53 +1124,6 @@ export function terminalTranscriptFileDecision(
   retainedMib: number,
 ): string {
   return terminal_transcript_file_json(text, session, exportedIso, from, to, dropped, retainedMib);
-}
-
-/** A virtual window's bounds (structural copy of opsMerge.ts's `OpsVirtualWindow`). */
-export interface OpsVirtualWindowData {
-  start: number;
-  end: number;
-  total: number;
-  topPx?: number;
-  bottomPx?: number;
-}
-
-/** The fixed-height window bounds for a scroll position; the shell slices its own rows. */
-export function opsVirtualWindowDecision(
-  rows: readonly unknown[],
-  scrollTop: number,
-  viewportHeight: number,
-  rowHeight: number,
-  overscan: number,
-): OpsVirtualWindowData {
-  return json<OpsVirtualWindowData>(
-    ops_virtual_window_json(
-      JSON.stringify(rows),
-      scrollTop,
-      viewportHeight,
-      rowHeight,
-      overscan,
-    ),
-  );
-}
-
-/** The variable-height window bounds, with spacers above and below the mounted rows. */
-export function opsVirtualWindowHeightsDecision(
-  rows: readonly unknown[],
-  scrollTop: number,
-  viewportHeight: number,
-  heights: Readonly<Record<string, number | undefined>>,
-  overscanPx: number,
-): OpsVirtualWindowData {
-  return json<OpsVirtualWindowData>(
-    ops_virtual_window_heights_json(
-      JSON.stringify(rows),
-      scrollTop,
-      viewportHeight,
-      JSON.stringify(heights),
-      overscanPx,
-    ),
-  );
 }
 
 /** The one sentence a capped or full list shows. */
@@ -1649,9 +1631,6 @@ export function canonicalJson(value: unknown): string {
 // message with `JSON.stringify`), and `ToolError` identity. The shapes below are structural copies
 // of terminal.ts's types on purpose: logic.ts must not import from a module that imports it.
 
-/** Same three certainties terminal.ts's `ToolDelivery` names. */
-export type TerminalDelivery = "not_sent" | "outcome_unknown" | "answered";
-
 /** One classified `/mcp` answer: which kind, its sentence/code, and the delivery certainty. */
 export interface TerminalDecision {
   kind: "result" | "device_error" | "string_error" | "object_error" | "http_error";
@@ -1670,7 +1649,14 @@ export function terminalClassifyBody(
   statusText: string,
   bodyJson: string,
 ): TerminalDecision {
-  return json(terminal_classify_body_json(status, statusText, bodyJson));
+  const decision = json<TerminalDecision>(
+    terminal_classify_body_json(status, statusText, bodyJson),
+  );
+  // The delivery certainty is a contract enum: an unknown word falls back to the safe
+  // "not sent" rather than reaching a caller that switches on it.
+  return isTerminalDelivery(decision.delivery)
+    ? decision
+    : { ...decision, delivery: "not_sent" };
 }
 
 /** The bounded sentence for an answer that was not JSON at all. */
@@ -1680,7 +1666,8 @@ export function terminalNotJson(text: string, status: number): string {
 
 /** `ToolError`'s default delivery: a device refusal or a 4xx answer is definitive. */
 export function terminalDefaultDelivery(fromDevice: boolean, status: number): TerminalDelivery {
-  return terminal_default_delivery(fromDevice, status) as TerminalDelivery;
+  const delivery = terminal_default_delivery(fromDevice, status);
+  return isTerminalDelivery(delivery) ? delivery : "not_sent";
 }
 
 /** The operator sentence for a failed call: pre-send and unknown-outcome get their prefixes. */
@@ -2248,17 +2235,6 @@ export function sessionActivityDerive(
   );
 }
 
-/** One update-card row as the wasm reports it (structural copy of updateCard's `UpdateRow`). */
-export interface UpdateRowData {
-  key: string;
-  label: string;
-  text?: string;
-  exact?: string;
-  absent?: boolean;
-  /** A moment row: the shell spells its date, clock and exact instant from this. */
-  atMs?: number;
-}
-
 /**
  * The Machine tab's update card rows, in reading order. `releaseRead` separates the release
  * "not read yet" (`undefined`) from a console that knows it has none (`null`).
@@ -2268,10 +2244,15 @@ export function updateCardRows(
   nowMs: number,
   release: unknown,
   releaseRead: boolean,
-): UpdateRowData[] {
-  return json<UpdateRowData[]>(
-    update_card_rows_json(frameJson(device), nowMs, frameJson(release), releaseRead),
-  );}
+): UpdateRow[] {
+  return (
+    decodeMany<UpdateRow>(
+      UpdateRowShape,
+      update_card_rows_json(frameJson(device), nowMs, frameJson(release), releaseRead),
+      "UpdateRow",
+    ) ?? []
+  );
+}
 
 // ── Epoch facts ─────────────────────────────────────────────────────────────────────────────
 //
@@ -2372,19 +2353,6 @@ export interface MachineRowPairData {
   tsMs: number | null;
 }
 
-/** The footer's counts (structural copy of machineRows' `MachineCounts`). */
-export interface MachineCountsData {
-  contributed: number;
-  state: "idle" | "reading" | "read" | "failed";
-  unknown: boolean;
-  more: boolean;
-  paged: boolean;
-  readingOlder: boolean;
-  olderError: string | null;
-  journal: boolean;
-  error: string | null;
-}
-
 /** The machine's window as timeline rows, when the answer offers a journal. */
 export function machineCallRowsDecision<T>(
   answer: unknown,
@@ -2427,8 +2395,20 @@ export function machineMergeRowsDecision<T>(
 }
 
 /** The footer's counts from the read and the merged contribution. */
-export function machineCountsDecision(read: unknown, contributed: number): MachineCountsData {
-  return json<MachineCountsData>(machine_counts_json(frameJson(read), contributed));
+export function machineCountsDecision(read: unknown, contributed: number): MachineCounts {
+  return (
+    decodeMachineCounts(machine_counts_json(frameJson(read), contributed)) ?? {
+      contributed,
+      state: "failed",
+      unknown: true,
+      journal: false,
+      error: null,
+      more: false,
+      paged: false,
+      readingOlder: false,
+      olderError: null,
+    }
+  );
 }
 
 /** The line under the timeline, or null when there is nothing to say. */
@@ -2439,71 +2419,6 @@ export function machineSentenceDecision(counts: unknown): string | null {
 /** What the opened record says about a machine-only row, or null for any other row. */
 export function machineRecordSentenceDecision(row: unknown): string | null {
   return json<string | null>(machine_record_sentence_json(frameJson(row)));
-}
-// ── Frame parsing ───────────────────────────────────────────────────────────────────────────
-//
-// The Rust side (`frame_parse_*` in device/console-logic) recognises the `/ops/frames` wire
-// shapes and copies only the fields the viewport reads. The shell keeps the socket, the object
-// URL and the DOM. The shapes below are structural copies of frame.ts's types on purpose:
-// logic.ts must not import from a module that imports it.
-
-/** The wasm's JSON answer as a value, or null when it recognised nothing. */
-function wasmJsonOrNull(text: string | undefined): unknown {
-  return text === undefined ? null : JSON.parse(text);
-}
-
-/** The envelope as the stream reads it, or null when the message is not an object. */
-export function frameParseEnvelope(raw: unknown): Record<string, unknown> | null {
-  return wasmJsonOrNull(frame_parse_envelope_json(JSON.stringify(raw) ?? "null")) as Record<
-    string,
-    unknown
-  > | null;
-}
-
-/** One selectable target: a redacted viewer gets the id only. */
-export interface FrameTargetData {
-  id: string;
-  title?: string;
-  url?: string;
-}
-
-/** A target list; `error` names a failed device list fetch, never an empty success. */
-export interface FrameTargetsData {
-  available: FrameTargetData[];
-  current?: string;
-  error?: string;
-}
-
-/** A server refusal or transport failure, with the code a user can act on. */
-export interface FrameStreamErrorData {
-  code: string;
-  required?: string;
-}
-
-/** The answer to an in-band `{target}` bind/switch. */
-export interface FrameTargetControlData {
-  applied: boolean;
-  target?: string;
-  gen?: number;
-  reason?: string;
-}
-
-export function frameParseTargets(raw: unknown): FrameTargetsData | null {
-  return wasmJsonOrNull(frame_parse_targets_json(JSON.stringify(raw) ?? "null")) as
-    | FrameTargetsData
-    | null;
-}
-
-export function frameParseError(raw: unknown): FrameStreamErrorData | null {
-  return wasmJsonOrNull(frame_parse_error_json(JSON.stringify(raw) ?? "null")) as
-    | FrameStreamErrorData
-    | null;
-}
-
-export function frameParseControl(raw: unknown): FrameTargetControlData | null {
-  return wasmJsonOrNull(frame_parse_control_json(JSON.stringify(raw) ?? "null")) as
-    | FrameTargetControlData
-    | null;
 }
 
 // ── Tool catalogue decisions ────────────────────────────────────────────────────────────────
@@ -2590,4 +2505,131 @@ export function tokenScopeLabelDecision(
 /** The registry merged and primary-sorted (newest first); the caller applies the tie-break. */
 export function tokenMergeRowsDecision(sources: readonly unknown[]): unknown[] {
   return json(token_merge_rows_json(JSON.stringify(sources)));
+}
+
+// ── The first page-helper batch ──────────────────────────────────────────────────────────────
+//
+// ForwardRules · PluginList · DevicePageShell · DevicePicker · MonitorChip · OpsStatusBar.
+// Each decision used to sit in its tsx file; the component keeps its JSX, its hook and its
+// public signature, and only the decision crosses the seam. The structural copies below are
+// the boundary's shape, the same pattern the older families use.
+
+/** One forward rule as the chip and the two sentences read it (structural copy of `ForwardRow`). */
+export interface ForwardRuleData {
+  listening: boolean;
+  since_ms: number | null;
+  attempts: number;
+  connections: number;
+  last_error: string | null;
+}
+
+/** A rule's chip: a word and the class that colours it (never a colour alone). */
+export interface ForwardRuleStateData {
+  label: string;
+  className: string;
+}
+
+/** The word and class for a rule's state. */
+export function forwardRuleState(rule: ForwardRuleData): ForwardRuleStateData {
+  return json(forward_rule_state_json(JSON.stringify(rule)));
+}
+
+/** How long a rule has been bound, measured against the moment the list was read. */
+export function forwardListenSentence(rule: ForwardRuleData, readAtMs: number): string {
+  return forward_listen_sentence_json(JSON.stringify(rule), readAtMs);
+}
+
+/** How many connections a rule carried: both directions ended without an error. */
+export function forwardCarriedSentence(count: number): string {
+  return forward_carried_sentence(count);
+}
+
+/** The chip class for a plugin's state; `stopped` has no tone. */
+export function pluginStateClass(state: string): string {
+  return plugin_state_class(state);
+}
+
+/** `2 tools`, `1 tool`: a count and its noun. */
+export function pluginToolsText(count: number): string {
+  return plugin_tools_text(count);
+}
+
+/** A validation failure as a sentence: a bare code gets its explanation, a real message stays. */
+export function pluginFailureText(failure: { code: string | null; message: string }): string {
+  return plugin_failure_text(failure.code ?? undefined, failure.message);
+}
+
+/** The indexes of this machine's watched session rows, newest first, at most twenty. */
+export function deviceJournalIndexes(
+  lines: readonly LiveLineData[],
+  deviceId: string | null | undefined,
+): number[] {
+  // Only the four fields the decision reads cross the boundary: a LiveLine carries whole
+  // evidence/goal/receipt objects, and App calls this on every render.
+  const rows = lines.map((line) => ({
+    ts_ms: line.ts_ms,
+    kind: line.kind,
+    device_id: line.device_id,
+    live: line.live,
+  }));
+  return json(device_journal_indexes_json(JSON.stringify(rows), deviceId ?? undefined));
+}
+
+/** Whether a sentence already names the row's kind (`session.idle on …`). */
+export function sentenceNamesKind(sentence: string, kind: string): boolean {
+  return sentence_names_kind(sentence, kind);
+}
+
+/** One machine as the label decision reads it (structural copy of the `Device` pick). */
+export interface PickerMachineData {
+  id: string;
+  name: string | null;
+}
+
+/** A machine's display label: its name, else the fleet's short id. */
+export function pickerMachineLabel(device: PickerMachineData): string {
+  return machine_label_json(JSON.stringify(device));
+}
+
+/** A refusal list bounded the way the console bounds its own: ten names, then a count. */
+export function pickerBoundedMachines(devices: readonly PickerMachineData[]): string {
+  return bounded_machines_json(JSON.stringify(devices));
+}
+
+/** One monitor aggregate (structural copy of `MonitorAggregate`). */
+export interface MonitorAggregateData {
+  total: number;
+  up: number;
+  down: number;
+  unknown: number;
+}
+
+/** Count monitor watches by the newest probe's verdict; never probed is its own bucket. */
+export function monitorAggregate(
+  targets: readonly { summary: { upNow: boolean | null } }[],
+): MonitorAggregateData {
+  return json(monitor_aggregate_json(JSON.stringify(targets)));
+}
+
+/** The Ops strip's health (structural copy of `OpsHealthState`). */
+export interface OpsHealthStateData {
+  state: "Online" | "Degraded" | "Offline" | "Unknown";
+  reason?: string;
+}
+
+/** Health from what the Ops workspace knows; Unknown is never a green default. */
+export function opsHealth(input: {
+  wired: boolean;
+  sourceStates?: {
+    device?: "up" | "down";
+    relay?: "up" | "down";
+    host?: "up" | "unavailable" | "stale";
+  };
+}): OpsHealthStateData {
+  return json(
+    ops_health_json(
+      input.wired,
+      input.sourceStates == null ? undefined : JSON.stringify(input.sourceStates),
+    ),
+  );
 }

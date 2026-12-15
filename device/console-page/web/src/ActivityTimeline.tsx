@@ -7,11 +7,13 @@ import {
   type WindowCounts
 } from "./activityMerge";
 import { isChannelBoundary, isClientCall } from "./activitySummary";
-import { auditFailed } from "./auditFilter";
+import { auditFailed, inDay } from "./auditFilter";
+import { dayCut, dayIndex, dayLabel, todayWindow } from "./auditTime";
 import { useLiveTools } from "./useLiveTools";
 import { spanText } from "./age";
 import { Clock, clock } from "./Clock";
-import { ageAt, clockTime, isoDate, shortId } from "./format";
+import { ageAt, clockTime, shortId } from "./format";
+import { Skeleton } from "./ui/Skeleton";
 import { auditWindowSpan } from "./auditSource";
 import { AuditSourceLine } from "./AuditSourceLine";
 import { ConsoleCaller } from "./CallerMark";
@@ -26,6 +28,7 @@ import {
 import { journalRowSentence, useJournalRow } from "./useJournalRow";
 import { EvidenceInspector } from "./EvidenceInspector";
 import { SegmentedTabs, type Segment } from "./SegmentedTabs";
+import { EmptyState } from "./ui/EmptyState";
 import "./styles/activity.css";
 
 /** S5 §6.5's one 1.5px ink-line icon for an empty record. */
@@ -59,8 +62,6 @@ import { useMediaQuery } from "./useMediaQuery";
  * the tool never offered.
  */
 
-const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
 /**
  * How many calls a stretch must hold before its summary is drawn above its rows.
  *
@@ -83,43 +84,25 @@ export const DAY_VISIBLE = 60;
 type Day = { key: string; label: string; lines: AuditLine[] };
 
 /**
- * **THE DAY'S CUT, AND IT IS THE ONE THE COUNT USED (the forty-fourth list).**
+ * Days newest first, each day's rows newest first (the list arrives that way).
  *
- * This grouped rows at the BROWSER's local midnight while `/audit/day` counted from the CONSOLE
- * HOST's. Measured: from a browser set to `America/New_York` (midnight 05:00Z) the page drew the
- * `Today` label over rows from 07:48Z onward while the day line above it had counted from 00:00Z —
- * one interval name over two intervals. The server now publishes `day_start_ms`, so the labels cut
- * where the count cut, on any browser. `null` (an answer that carries no cut) keeps the browser's own
- * day, which is the honest fallback for an older console.
+ * **THE DAY'S CUT IS THE ONE THE COUNT USED (the forty-fourth list).** This grouped rows at the
+ * BROWSER's local midnight while `/audit/day` counted from the CONSOLE HOST's. Measured: from a
+ * browser set to `America/New_York` (midnight 05:00Z) the page drew the `Today` label over rows
+ * from 07:48Z onward while the day line above it had counted from 00:00Z - one interval name over
+ * two intervals. The server now publishes `day_start_ms`, so the labels cut where the count cut, on
+ * any browser. `null` (an answer that carries no cut) keeps the browser's own day, which is the
+ * honest fallback for an older console. The naming itself lives in `auditTime.ts`, shared with the
+ * Table, so the two views cannot place one row on two days.
  */
-function dayKey(ts: number, cutMs: number | null = null): string {
-  if (cutMs !== null) {
-    // A day is `[cut + k·24h, cut + (k+1)·24h)`. Indexing from the cut is an integer division, and
-    // it stays correct across a DST hour because the cut moves with the zone rather than the label.
-    return String(Math.floor((ts - cutMs) / 86_400_000));
-  }
-  const date = new Date(ts);
-  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-}
-
-function dayLabel(ts: number, now: number, cutMs: number | null = null): string {
-  if (dayKey(ts, cutMs) === dayKey(now, cutMs)) return "Today";
-  // Yesterday is "the day before the reader's day", which on a fixed cut is one interval back —
-  // NOT "24 h before now", which crosses two days when the read is taken just after the cut.
-  if (Number(dayKey(ts, cutMs)) === Number(dayKey(now, cutMs)) - 1) return "Yesterday";
-  // One date shape: `Sunday, 2026-12-06`. `12/6` and a year that appears only when it differs
-  // made two older days look unlike each other and the month/day order a guess.
-  return `${DAY_NAMES[new Date(ts).getDay()]}, ${isoDate(ts)}`;
-}
-
-/** Days newest first, each day's rows newest first (the list arrives that way). */
 export function groupDays(lines: AuditLine[], now = Date.now(), cutMs: number | null = null): Day[] {
+  const cut = dayCut(cutMs, now);
   const days: Day[] = [];
   for (const line of lines) {
-    const key = dayKey(line.ts_ms, cutMs);
+    const key = String(dayIndex(line.ts_ms, cut));
     const last = days[days.length - 1];
     if (last && last.key === key) last.lines.push(line);
-    else days.push({ key, label: dayLabel(line.ts_ms, now, cutMs), lines: [line] });
+    else days.push({ key, label: dayLabel(line.ts_ms, now, cut), lines: [line] });
   }
   return days;
 }
@@ -1005,8 +988,9 @@ export function ActivityTimeline(props: {
   // **THE PHONE SHOWS THE RECORD FIRST (the hundred-and-thirty-fourth list).** Measured 2026-11-11 at
   // 390 x 844: the three filter blocks stacked to 320 px and the first record began at **y = 676** —
   // two rows above the bottom bar. Collapsed behind one button, the same page starts the record at
-  // **y = 428**: five rows. The control is the phone's only; the desktop keeps the row it had.
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  // **y = 428**: five rows. The desktop keeps its row open by default (the record already starts
+  // above the fold there), but the same button folds it: one disclosure, both widths.
+  const [filtersOpen, setFiltersOpen] = useState(!phone);
   const [ownClientsOnly, setOwnClientsOnly] = useState(false);
   const clientsOnly = filterable && (props.clientsOnly ?? ownClientsOnly);
   const [ownStatus, setOwnStatus] = useState<"all" | "ok" | "failed">("all");
@@ -1065,10 +1049,19 @@ export function ActivityTimeline(props: {
   }, [rows, props.devices, scope, needle]);
   const filtered = useMemo(() => {
     const byCaller = clientsOnly ? matching.filter(isClientCall) : matching;
-    if (status === "failed") return byCaller.filter(auditFailed);
-    if (status === "ok") return byCaller.filter((line) => !auditFailed(line));
-    return byCaller;
-  }, [matching, clientsOnly, status]);
+    if (status === "all") return byCaller;
+    // **THE FAILURE FILTER KEEPS THE DAY IT SITS UNDER.** The hub's door promises "today's failed
+    // calls" and the day header above this list counts `/audit/day`'s local day, so a row the day
+    // never counted is not "failed today": the chip keeps the half-open window, not every failed
+    // row the fetched window happens to hold. The cut is the console host's (`day_start_ms`,
+    // falling back to the browser's own midnight for an older console) and the caller scope stays
+    // this control's own choice - the door opens it with "Clients only" when the count meant that.
+    const day = todayWindow(props.dayStartMs ?? null, at);
+    if (status === "failed") {
+      return byCaller.filter((line) => auditFailed(line) && inDay(line, day));
+    }
+    return byCaller.filter((line) => !auditFailed(line) && inDay(line, day));
+  }, [matching, clientsOnly, status, props.dayStartMs, at]);
   const clientCalls = useMemo(() => matching.filter(isClientCall).length, [matching]);
   // **THE WINDOW'S SPAN IS WHAT MAKES ITS COUNT READABLE.** The measured page put the day's `18
   // client calls` over `486 rows in this window`; the fetched window covered 24 h 37 m and nothing
@@ -1117,7 +1110,7 @@ export function ActivityTimeline(props: {
   return (
     <div className="activity-timeline">
       {(filterable || props.consoleReads !== undefined || (props.unattributed?.count ?? 0) > 0) && (
-      <div className="panel activity-filterbar">
+      <div className="activity-filterbar">
       {/* THE HUB IS THE AI'S WORK; THE CONSOLE'S READS ARE ONE CHIP AWAY. The page hands in the
           rows it drew, so this is only the control: it says how many console rows are folded and
           adds them when pressed. It is rendered even when the list is empty, so an empty hub names
@@ -1131,7 +1124,7 @@ export function ActivityTimeline(props: {
             title="Add the console's own reads to this list; they are not an AI client's calls"
             onClick={props.consoleReads.onToggle}
           >
-            Console reads · {props.consoleReads.count}
+            Show console reads · {props.consoleReads.count}
           </button>
         </div>
       )}
@@ -1148,11 +1141,11 @@ export function ActivityTimeline(props: {
             title="Add the lines whose caller was never recorded; they are neither the AI's calls nor the console's reads"
             onClick={props.unattributed.onToggle}
           >
-            Unattributed · {props.unattributed.count}
+            No caller recorded · {props.unattributed.count}
           </button>
         </div>
       )}
-      {filterable && phone && (
+      {filterable && (
         <button
           type="button"
           className="activity-filters-toggle"
@@ -1166,7 +1159,7 @@ export function ActivityTimeline(props: {
           )}
         </button>
       )}
-      {filterable && (!phone || filtersOpen) && (
+      {filterable && filtersOpen && (
         <div className="timeline-filters" id="activity-filters">
           {/* THE SEARCH FIELD IS DRAWN FIRST (grid row 1, both columns), so it is first in the DOM
               too: a keyboard user must not meet the chips before the field above them. */}
@@ -1237,7 +1230,7 @@ export function ActivityTimeline(props: {
                 },
                 {
                   value: "failed", label: "Failures only", pressed: status === "failed",
-                  title: "Only the exchanges that failed"
+                  title: "Only today's exchanges that failed - the day the header counts"
                 }
               ]}
             />
@@ -1338,25 +1331,43 @@ export function ActivityTimeline(props: {
         // own reason says why the sentence is the wrong shape: "It is NOT a word in a result line: a
         // loading state is not a result, and the count line is drawn only when it has a count." This line
         // sits where the day labels go, which is a result line.
-        <div
-          className="skeleton-list timeline-skeleton"
-          aria-label={windowLoadingSentence(props.loadingMachine ?? null)}
-          role="status"
+        <Skeleton
+          className="timeline-skeleton"
+          label={windowLoadingSentence(props.loadingMachine ?? null)}
         >
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       )}
       {!props.loading && (days.length === 0 ? (
         props.unread ? null : filtering ? (
           // A filter that hides every row is not "nothing happened": the page names what narrowed
           // the list and keeps the way back next to it.
-          <div className="empty-state timeline-empty timeline-empty-filtered">
-            <EmptyIcon />
+          <EmptyState
+            as="div"
+            className="timeline-empty timeline-empty-filtered"
+            icon={<EmptyIcon />}
+            action={
+              <div className="timeline-empty-actions">
+                {clientsOnly && (
+                  <button type="button" onClick={() => setClientsOnly(false)}>
+                    Show every caller
+                  </button>
+                )}
+                {needle !== "" && (
+                  <button type="button" onClick={() => setQuery("")}>
+                    Clear search
+                  </button>
+                )}
+                {device !== "" && (
+                  <button type="button" onClick={() => setDevice("")}>
+                    Clear machine filter
+                  </button>
+                )}
+              </div>
+            }
+          >
             <p className="hint" role="status">
               {status !== "all"
                 ? `No ${status === "failed" ? "failed" : "successful"} ${clientsOnly ? "client calls" : "activity"}${
@@ -1370,27 +1381,13 @@ export function ActivityTimeline(props: {
                   ? `No activity matches “${query.trim()}”${device !== "" ? ` on ${deviceLabel}` : ""}.`
                   : `No activity on ${deviceLabel}.`}
             </p>
-            <div className="timeline-empty-actions">
-              {clientsOnly && (
-                <button type="button" onClick={() => setClientsOnly(false)}>
-                  Show every caller
-                </button>
-              )}
-              {needle !== "" && (
-                <button type="button" onClick={() => setQuery("")}>
-                  Clear search
-                </button>
-              )}
-              {device !== "" && (
-                <button type="button" onClick={() => setDevice("")}>
-                  Clear machine filter
-                </button>
-              )}
-            </div>
-          </div>
+          </EmptyState>
         ) : (
-          <div className="empty-state timeline-empty">
-            <EmptyIcon />
+          <EmptyState
+            as="div"
+            className="timeline-empty"
+            icon={<EmptyIcon />}
+          >
             {/*
              * S5 §6.5 — one icon, ONE sentence (at most two lines), one action. The old copy had
              * three explanatory paragraphs; the journal boundary is still stated in the footer,
@@ -1403,11 +1400,11 @@ export function ActivityTimeline(props: {
                   : "No activity yet — connect a client to route the first call here.")}
             </p>
             <div className="timeline-empty-actions">
-              <button type="button" onClick={() => props.onConnect?.()}>
+              <button type="button" className="primary" onClick={() => props.onConnect?.()}>
                 Connect a client
               </button>
             </div>
-          </div>
+          </EmptyState>
         )
       ) : (
         <div className="timeline">
@@ -1464,15 +1461,16 @@ export function ActivityTimeline(props: {
                     return (
                       <Fragment key={`stretch-${key}`}>
                         {footer && (
-                          <li className="timeline-stretch" aria-label="one stretch of work ends">
+                          // `listitem` cannot be named: an aria-label here is dropped by every
+                          // screen reader. The sentence goes inside the row as sr-only text.
+                          <li className="timeline-stretch">
+                            <span className="sr-only">one stretch of work ends </span>
                             <span className="timeline-stretch-text">{stretchText(footer)}</span>
                           </li>
                         )}
                         {header && (
-                          <li
-                            className="timeline-stretch is-header"
-                            aria-label="the stretch below begins"
-                          >
+                          <li className="timeline-stretch is-header">
+                            <span className="sr-only">the stretch below begins </span>
                             <span className="timeline-stretch-text">{stretchText(header)}</span>
                           </li>
                         )}
@@ -1551,7 +1549,9 @@ export function ActivityTimeline(props: {
             </p>
           )}
           {props.machine?.olderError != null && (
-            <p className="hint timeline-machine-error">
+            // A failed page is the answer to a button the operator pressed: it is announced
+            // assertively, like the fault it is, rather than sitting silently below the rows.
+            <p className="hint timeline-machine-error" role="alert">
               The older rows could not be read:{" "}
               {props.machine.olderError.replace(/\.$/, "")}.
             </p>

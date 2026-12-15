@@ -28,6 +28,7 @@ import { AUDIT_WINDOW, AuditTable, type AuditScope } from "./AuditTable";
 import { type AuditRange, type RangeFacts } from "./auditTime";
 import { auditFailed, type AuditFilter } from "./auditFilter";
 import { mergeActivityWindow, type WindowCounts } from "./activityMerge";
+import { sameJson } from "./sameJson";
 import { activityDaySentence } from "./activitySummary";
 import { ActivityTimeline } from "./ActivityTimeline";
 import { SegmentedTabs } from "./SegmentedTabs";
@@ -47,19 +48,18 @@ import { useMachineRows } from "./useMachineRows";
 import { DEVICE_TAB_LABELS, MobileTabBar, PAGE_LABELS, Rail, type DeviceTab, type Page } from "./Rail";
 import { Modal } from "./Modal";
 import { ConnectSheet, type ConnectSection } from "./ConnectSheet";
+import { AccessPage } from "./AccessPage";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import type { Grant } from "./terminal";
 import { FilesPage } from "./FilesPage";
 import { RunsPage } from "./RunsPage";
 import { parseRunLink, runLink } from "./run-link";
-import { parseSurfaceHash, surfaceHash } from "./surface-link";
+import { machineFromHash, parseSurfaceHash, surfaceHash } from "./surface-link";
+import { navigate, noteAddressChange, useAddressEpoch } from "./navigation";
 import { pageVersion } from "./consoleVersion";
 import { ScreenPage } from "./ScreenPage";
-import { MemoryPage } from "./MemoryPage";
-import { WorkspaceAdmin } from "./WorkspaceAdmin";
 import { SystemPage } from "./SystemPage";
 import { HomePage, type FleetRead } from "./HomePage";
-import { OverviewPage } from "./OverviewPage";
 import { useLiveActivity } from "./useLiveActivity";
 import { ToolsTab } from "./ToolsTab";
 import { DevicePageShell, deviceJournal } from "./DevicePageShell";
@@ -67,20 +67,27 @@ import { AccountMenu } from "./AccountMenu";
 import { MachineMenu } from "./MachineMenu";
 import { MonitorChip } from "./MonitorChip";
 import { useMediaQuery } from "./useMediaQuery";
-import { PageHeading } from "./PageHeading";
 import { getSequentialFocusable, useDialogIsolation } from "./Modal";
-import { opsStreamEnabled } from "./opsFlag";
-import { OpsWorkspaceLive } from "./OpsWorkspaceLive";
 import { useTopDialog } from "./dialogStack";
 
-/// The selected machine survives a reload; it is deliberately not in the URL. A deep link to a
-/// device-specific surface without one lands on the picker instead.
+/// The selected machine survives a reload. It also rides the address (`?machine=`) when the
+/// destination is scoped to one machine (the Device workspace, Activity's window), so a shared
+/// link reproduces the same machine; this key is the fallback for a link that does not carry
+/// one, and the memory of the machine menu.
 const SELECTED_KEY = "summrise.selected.device";
 
 /// The sign-in panel's address. The panel used to be reachable only through Account → Sign out, so a
 /// reader told "the sign-in page" had no URL to try; `#signin` draws it (and the sign-out gesture
 /// leaves this address behind, audit-39 F6).
 const SIGN_IN_HASH = "#signin";
+
+/**
+ * How often the fleet list and the token names are read when nothing else asks for them.
+ *
+ * Exported so the page's tests can drive the fallback instead of guessing its interval. It is a
+ * fallback, not the freshness story: see the effect that owns it for what does ask sooner.
+ */
+export const FLEET_FALLBACK_MS = 60_000;
 
 function readSelectedDevice(): string | null {
   try {
@@ -160,10 +167,7 @@ export function App() {
    * the last list on screen but marks it stale; only a successful answer sets `ready`.
    */
   const [fleetRead, setFleetRead] = useState<FleetRead>({ state: "reading" });
-  // The hub rereads its machine's day on this page's clock. Each poll is one tick; the hub turns a
-  // new tick into one read of its own window, so the day below the band is never a mount-time memory.
-  const [pollTick, setPollTick] = useState(0);
-  // The browser-local history sampled from the same fleet the page polls, one entry per device id.
+  // The browser-local history sampled from the fleet reads, one entry per device id.
   // It lives in localStorage; this state is the copy the pages draw.
   const [vitals, setVitals] = useState<Record<string, VitalsSample[]>>({});
   const [audit, setAudit] = useState<AuditLine[]>([]);
@@ -207,9 +211,9 @@ export function App() {
   /**
    * Read the audit window again into the page.
    *
-   * One function for every reader: the five-second poll, the stream's catch-up after a dropped
-   * frame, and the scope change. They ask for the same `AUDIT_WINDOW` and the same device scope, so
-   * a line the page reads back is the line the poll would have read; neither can quietly narrow the
+   * One function for every reader: the stream's catch-up after a dropped frame or a reconnect, and
+   * the scope change. They ask for the same `AUDIT_WINDOW` and the same device scope, so a line the
+   * page reads back is the line the stream would have carried; neither can quietly narrow the
    * window while the other widens it.
    *
    * Both reads can overlap. The file only gains lines and both ask for its newest window, so a
@@ -219,6 +223,11 @@ export function App() {
    */
   const auditReadStarted = useRef(0);
   const auditReadApplied = useRef(0);
+  // The day and the source are read beside the window, but they are not the window: a stream event
+  // can refresh them without paying for a thousand rows. Both readers share these generations, so a
+  // slower window read cannot land its older day answer over a newer one.
+  const dayReadStarted = useRef(0);
+  const dayReadApplied = useRef(0);
   // The scope's device as of the latest render; the readers use the ref so none of them can fetch a
   // window the page is not showing.
   const auditWindowDevice = useRef<string | null>(null);
@@ -226,9 +235,10 @@ export function App() {
     const owner = activitySession.current;
     const device = auditWindowDevice.current;
     const generation = ++auditReadStarted.current;
+    const dayGeneration = ++dayReadStarted.current;
     setAuditReadDevice(device);
-    // A scope with no answer yet is being read, and the page says so. A poll over a window already
-    // in hand keeps saying it is following: a healthy five-second read must not blank the sentence.
+    // A scope with no answer yet is being read, and the page says so. A catch-up over a window
+    // already in hand keeps saying it is following: a healthy reread must not blank the sentence.
     if (auditAnsweredDevice.current !== device) setAuditRead({ state: "reading" });
     // One snapshot, three reads: the rows the page draws from the window, the day those rows
     // belong to, and the file both were read from. Asking together keeps the header, the list and
@@ -250,10 +260,18 @@ export function App() {
       if (owner === activitySession.current && generation > auditReadApplied.current) {
         auditReadApplied.current = generation;
         auditAnsweredDevice.current = device;
-        setAudit(lines);
+        // A reread answers with fresh objects even when the file has not moved; keeping
+        // the old array keeps every memo downstream warm. `sameJson` exits at the first difference,
+        // so a changed window is as cheap as it was and an unchanged one costs one scan.
+        setAudit((current) => (sameJson(current, lines) ? current : lines));
         setAuditDevice(device);
-        setDaySummary(day === null ? null : { device, day });
-        setAuditSource(source);
+        // The companions land only when this read is also the newest ask for them: a burst's day
+        // read may answer first, and the window's slower answer must not reopen it.
+        if (dayGeneration > dayReadApplied.current) {
+          dayReadApplied.current = dayGeneration;
+          setDaySummary(day === null ? null : { device, day });
+          setAuditSource(source);
+        }
         setAuditRead({ state: "ready" });
       }
     } catch (cause) {
@@ -265,9 +283,50 @@ export function App() {
       throw cause;
     }
   }, []);
+  /**
+   * The audit's companion facts alone: the day's counts and the file the window is read from.
+   *
+   * The stream is their clock now, not a timer: every activity event can move the day's count, so
+   * the newest event is an invalidation and this is the one read that follows a burst (debounced by
+   * its caller). It never touches the thousand-line window - that is `rereadAudit`, for a hole or a
+   * reconnect - and it keeps the last good answer when one companion read fails, rather than
+   * blanking a count the page already had.
+   */
+  const rereadDay = useCallback(async () => {
+    const owner = activitySession.current;
+    const device = auditWindowDevice.current;
+    const generation = ++dayReadStarted.current;
+    const [day, source] = await Promise.all([
+      api.auditDay(device ?? undefined).catch(() => null),
+      api.auditSource().catch(() => null)
+    ]);
+    if (owner !== activitySession.current || generation <= dayReadApplied.current) return;
+    dayReadApplied.current = generation;
+    if (day !== null) setDaySummary({ device, day });
+    if (source !== null) setAuditSource(source);
+  }, []);
   // The same index, streamed: what the AI is doing now, not what it did before the last read.
   // `rereadAudit` is how the hook fills the hole a `lagged` frame says the stream left.
   const live = useLiveActivity(Boolean(session?.authenticated), rereadAudit, liveSession);
+  // A reconnect's snapshot replaces the live list, but the lines written while the stream was down
+  // are not in it. `recoveries` counts those snapshots, and each one owes exactly one catch-up read
+  // of the audit window - the day and the source are its companions.
+  const seenRecovery = useRef(0);
+  useEffect(() => {
+    if (live.recoveries === seenRecovery.current) return;
+    seenRecovery.current = live.recoveries;
+    void rereadAudit().catch(() => {});
+  }, [live.recoveries, rereadAudit]);
+  // The day's count moves with every activity event, so the stream is its clock instead of a
+  // timer: one debounced companion read follows a burst, and a quiet page reads nothing. The
+  // window itself is not reread here - a thousand rows per event would be the poll again, faster.
+  useEffect(() => {
+    if (!session?.authenticated || live.lines.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void rereadDay();
+    }, 750);
+    return () => window.clearTimeout(timer);
+  }, [live.lines, session?.authenticated, rereadDay]);
   // A linked range is read before the sign-in: the fragment is the page's address, and only the
   // Table can show a range, so such a link opens the Table rather than the live timeline.
   const linkedRange = parseSurfaceHash(window.location.hash)?.range ?? null;
@@ -290,8 +349,8 @@ export function App() {
     status: "all"
   });
   const [activityRange, setActivityRange] = useState<AuditRange | null>(linkedRange);
-  // The range's answer, and whether its read failed. A range is its own request: the page's
-  // five-second poll still reads the newest window for the timeline and the day header.
+  // The range's answer, and whether its read failed. A range is its own request: the stream's
+  // newest window still feeds the timeline and the day header.
   const [rangeAnswer, setRangeAnswer] = useState<{
     range: AuditRange;
     device: string | null;
@@ -326,7 +385,12 @@ export function App() {
   // The moment the freeze was taken, so the count is "lines newer than this" rather than a length
   // difference: the fetched window slides, and a difference under-reports once it does.
   const [pausedAt, setPausedAt] = useState<number | null>(null);
-  const activityWindow = mergeActivityWindow(audit, live.lines);
+  // The merge crosses the wasm JSON boundary with the whole window, so it runs only when one of its
+  // two inputs is a different list. It reads nothing else: the limit is the module default.
+  const activityWindow = useMemo(
+    () => mergeActivityWindow(audit, live.lines),
+    [audit, live.lines]
+  );
   const activityLines = activityWindow.lines;
   const shownActivity = activityPaused && frozenActivity ? frozenActivity : activityLines;
   const shownCapped =
@@ -410,8 +474,10 @@ export function App() {
   const [initialRun] = useState(() => parseRunLink(window.location.hash));
   // The machine is read once, before the fragment: the two retired rail destinations only become the
   // machine's Tools tab when there is a machine to put them under.
+  // The address wins over the remembered machine: a link that names one must open it, or a
+  // shared device surface would silently land on the receiver's last selection.
   const [initialSelected] = useState<string | null>(
-    () => initialRun?.deviceId ?? readSelectedDevice()
+    () => initialRun?.deviceId ?? machineFromHash(window.location.hash) ?? readSelectedDevice()
   );
   // **A TRAY REQUEST IS CONSUMED, NOT REMEMBERED.** Each one-shot fragment the page reads gets a new
   // nonce, and the child effect that handles it is keyed by that nonce: the same fragment arriving
@@ -513,9 +579,16 @@ export function App() {
   const [connect, setConnect] = useState<{
     section: ConnectSection;
     device: Device | null;
-    /** Scroll the Tokens section to this record, when a row's Manage asked for it. */
-    tokenId?: string | null;
   } | null>(null);
+  /** The token a record named, handed to Access for one open of its row. */
+  const [accessFocusTokenId, setAccessFocusTokenId] = useState<string | null>(null);
+  /** Bumped when the Connect sheet closes: a mint there changes the registry Access owns. */
+  const [accessRevision, setAccessRevision] = useState(0);
+  // The token focus is one visit's context: leaving Access forgets it, so a later visit does not
+  // keep a row marked as the one a record sent the operator to.
+  useEffect(() => {
+    if (page !== "access") setAccessFocusTokenId(null);
+  }, [page]);
   const [draftName, setDraftName] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [code, setCode] = useState<{ code: string; expires_at_ms: number } | null>(null);
@@ -636,7 +709,7 @@ export function App() {
     selectedGone || selectionAmbiguous || selectionRefused
       ? null
       : chosenId ?? (selectionRead === null ? selected : null);
-  // Selection and authority reach every workspace in the same render. Fleet polls keep the
+  // Selection and authority reach every workspace in the same render. Fleet reads keep the
   // same grant object; only a machine change or an explicit Reconnect renews its identity.
   // A service selection reaches `/mcp` as its one holder's id: the operator route resolves machine
   // ids only, so the page resolves the service itself rather than sending a name the route would
@@ -672,9 +745,9 @@ export function App() {
     rangeAnswer.range.from === activityRange.from &&
     rangeAnswer.range.to === activityRange.to &&
     rangeAnswer.device === auditScopeDevice;
-  // The range is a read of its own: it is the Table's window, not the live window the poll keeps
+  // The range is a read of its own: it is the Table's window, not the live window the stream keeps
   // fresh. A change of range or of machine scope is a new request; the same one is not repeated on
-  // every poll, because its two moments are fixed and the file behind it only grows at the end.
+  // every read, because its two moments are fixed and the file behind it only grows at the end.
   const readRange = useCallback(async (range: AuditRange) => {
     const owner = activitySession.current;
     const device = auditWindowDevice.current;
@@ -1004,7 +1077,14 @@ export function App() {
   // Ask who we are first, then ask for data. Fetching the device list before knowing whether there is
   // a session earns two 401s on every cold load — visible in the browser console as failures that are
   // not failures, and exactly the noise that hides a real one later.
-  const refreshData = useCallback(async () => {
+  /**
+   * The fleet list and the token names, each answering for itself.
+   *
+   * This is what a sampler may still ask for, and only these two: neither has a stream event yet
+   * (see the fleet/token effect below), while `/audit` is owned by `/events` and is deliberately
+   * absent - a timer over it was the duplicate read this page removed.
+   */
+  const readFleet = useCallback(async () => {
     const owner = activitySession.current;
     // EACH STREAM ANSWERS FOR ITSELF, AND LANDS WHEN IT ANSWERS. A failed /audit must not turn the
     // fleet into "0 devices" or Activity into "no calls": the last known values stay, and each failed
@@ -1014,7 +1094,9 @@ export function App() {
     const fleetAnswer = api.devices().then(
       (list) => {
         if (owner !== activitySession.current) return;
-        setDevices(list);
+        // Same reason as the audit window: `/fleet` is a fresh list each poll, and an unchanged
+        // fleet should not invalidate the pages that memoise on it.
+        setDevices((current) => (sameJson(current, list) ? current : list));
         setFleetRead({ state: "ready", at: Date.now() });
         // The poll is the only sampler; the stored last timestamp enforces the 30 s cadence.
         // Sampling after a successful fleet fetch is what keeps an offline device from adding a
@@ -1030,20 +1112,29 @@ export function App() {
         setFleetRead({ state: "failed", reason: describe(reason) });
       }
     );
+    await fleetAnswer;
+  }, []);
+  const readTokens = useCallback(async () => {
+    const owner = activitySession.current;
     const tokensAnswer = tokensOrEmpty().then((list) => {
       if (owner === activitySession.current) setTokens(list);
     });
-    // `rereadAudit` owns the audit read state; Activity derives its one statement and Retry from it.
-    // Its rejection is already the page's fact, so this copy is answered and dropped.
-    const auditAnswer = rereadAudit().catch(() => {});
-    // The page's callers still await every read, so a boot or a poll settles only when all three
-    // have answered; what changed is WHEN each answer reaches the page.
-    await Promise.all([fleetAnswer, tokensAnswer, auditAnswer]);
-  }, [rereadAudit]);
+    await tokensAnswer;
+  }, []);
+  const refreshFleetAndTokens = useCallback(async () => {
+    await Promise.all([readFleet(), readTokens()]);
+  }, [readFleet, readTokens]);
+
+  // A boot, the notice's Retry and a write's follow-up read: every read the page owns, once.
+  // `rereadAudit` owns the audit read state; Activity derives its one statement and Retry from it.
+  // Its rejection is already the page's fact, so this copy is answered and dropped.
+  const refreshData = useCallback(async () => {
+    await Promise.all([refreshFleetAndTokens(), rereadAudit().catch(() => {})]);
+  }, [refreshFleetAndTokens, rereadAudit]);
 
   /**
-   * A scope change is a new window, so it is a new read — through the same reader the five-second
-   * poll and the lag catch-up use, with the scope's device. `auditReadDevice` is the read already in
+   * A scope change is a new window, so it is a new read — through the same reader the lag catch-up
+   * uses, with the scope's device. `auditReadDevice` is the read already in
    * hand or in flight; when it already names this scope there is nothing to fetch.
    *
    * It is declared after `refreshData` because the notice's Retry is that reader: a retry answers
@@ -1143,19 +1234,52 @@ export function App() {
     });
   }, [probe, reportProbeFailure]);
 
-  // A signed-in session polls; a signed-out one does not. The device list is the thing an operator
-  // watches, and this poll is the page's only read: a manual button would repeat it and still could
-  // not show its answer under a pause (C10).
+  // A signed-in session samples the fleet and the token names; a signed-out one does not. The audit
+  // window is not sampled: the stream owns it, with one catch-up read per reconnect (above).
+  //
+  // **THE FLEET AND THE TOKEN NAMES HAVE NO STREAM EVENT YET.** `/events` carries activity lines,
+  // running calls, device-journal events and resets; nothing says "the machine list changed" or
+  // "a token was minted". So this is the one fallback left, and it is deliberately slow: a minute
+  // is twelve times rarer than the poll it replaces, and the two effects around it cover the
+  // moments a person is actually looking (a channel boundary, the tab coming back). The plan is
+  // the audit's `fleet`/`tokens` invalidation events on `/events` - `{"changed":true}` published
+  // where `device.joined`/`device.left` are written and after the fleet/token writes - after
+  // which this timer is deleted rather than shortened.
   useEffect(() => {
     if (!session?.authenticated) return;
     const timer = window.setInterval(() => {
-      setPollTick((current) => current + 1);
-      load().catch(() => {
+      refreshFleetAndTokens().catch(() => {
         /* a poll that fails is retried by the next one; the sign-in state decides the rest */
       });
-    }, 5000);
+    }, FLEET_FALLBACK_MS);
     return () => window.clearInterval(timer);
-  }, [session?.authenticated, load]);
+  }, [session?.authenticated, refreshFleetAndTokens]);
+  // The tab coming back is the operator's own signal that the slow fallback is overdue: one read
+  // on focus, and one when it becomes visible again (a hidden tab's timer may have been throttled).
+  useEffect(() => {
+    if (!session?.authenticated) return;
+    const readNow = () => {
+      if (document.visibilityState === "hidden") return;
+      refreshFleetAndTokens().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", readNow);
+    window.addEventListener("focus", readNow);
+    return () => {
+      document.removeEventListener("visibilitychange", readNow);
+      window.removeEventListener("focus", readNow);
+    };
+  }, [session?.authenticated, refreshFleetAndTokens]);
+  // **THE ONE FLEET SIGNAL THE STREAM ALREADY CARRIES.** A machine joining or leaving its channel
+  // writes `device.joined`/`device.left`, and those lines reach this page as activity. The newest
+  // line is checked rather than every line: one boundary is enough to owe a reread, and a burst
+  // that buries one under another line is covered by the fallback above. Until the console
+  // publishes a `fleet` event, this is the difference between "online" being a minute old and
+  // being wrong.
+  const newestLiveTool = live.lines[0]?.tool;
+  useEffect(() => {
+    if (newestLiveTool !== "device.joined" && newestLiveTool !== "device.left") return;
+    readFleet().catch(() => {});
+  }, [newestLiveTool, readFleet]);
 
   const signOut = () => {
     // Best effort, and deliberately not awaited: the request goes out with the token still in hand,
@@ -1189,7 +1313,7 @@ export function App() {
     // THE WAY OUT LEAVES THE PANEL'S ADDRESS. The signed-out card is a page with a URL, not a state
     // a reader can only reach by pressing this button (audit-39 F6).
     setSignInRoute(true);
-    window.history.replaceState(null, "", SIGN_IN_HASH);
+    navigate("form", SIGN_IN_HASH);
   };
 
   /**
@@ -1197,23 +1321,82 @@ export function App() {
    *
    * A service address is remembered as the address only when this console advertises the
    * capability; an older console is handed the bare name it has always accepted (ADR N3).
+   *
+   * A machine change is a SCOPE change, not a position: the destination stays and the writer
+   * below replaces the address's `?machine=`. The page keeps its tab and Screen keeps its view:
+   * the machine is the scope, and the pane re-reads for the new one (the entry names it).
    */
   const choose = (id: string | null) => {
     const next = id !== null && !serviceUriCapability ? (serviceNameOf(id) ?? id) : id;
     setSelected(next);
     storeSelectedDevice(next);
+    return next;
   };
+
+  /**
+   * Whether a destination's address carries the selected machine (`?machine=`).
+   *
+   * **THE CRITERION: THE MACHINE IS PART OF THE POSITION.** It is written when the destination
+   * is scoped to one machine - the workspace it draws or the window it reads is that machine's -
+   * so a reload or a shared link without it would show a different page, not the same page about
+   * a different machine. It is not written when the destination is the fleet's or the
+   * workspace's: there the selection only marks a row, fills the picker, or is one card or sheet
+   * inside a page that is the same page whichever machine is selected.
+   *
+   * - Activity: YES. Its window is `auditScopeDevice` (the selected machine by default), and the
+   *   day header, the rows and a range read are that machine's.
+   * - Device: YES, every tab in `DEVICE_TABS` (overview, terminal, screen, files, runs, tools,
+   *   memory, machine). The workspace IS the machine: each tab reads or drives it.
+   * - Home: NO. It is the fleet's dashboard; the "Selected machine" card follows the selection
+   *   the same way the topbar picker does, while the fleet, the attention rows and the day are
+   *   the fleet's. Pinning one machine would make a fleet link open as one machine's page.
+   * - Machines: NO. The inventory is every machine; the selection is a row highlight.
+   * - Access: NO. It is the workspace's credential policy (and the Connect sheet, whose machine
+   *   is the current selection, not the page's subject); `#access` without a selection is the
+   *   fleet endpoint, which is what the destination is.
+   */
+  function machineInAddress(page: Page): boolean {
+    return page === "activity" || page === "device";
+  }
 
   const go = (next: Page) => {
     navigationReturnFocus.current = next === page ? navigationTrigger.current : null;
     setNavigationOpen(false);
     setPage(next);
-    if (next === "device" && page !== "device") setTab("terminal");
+    // The Device tab is the operator's last one, not a reset to Terminal: leaving the workspace
+    // and coming back shows what they were looking at. The first entry is Terminal because that
+    // is the tab state's initial value (and the writer's for a bare `#device`).
     setOpenTool(null);
   };
 
+  /**
+   * A door into a machine's workspace: one pushed entry, then the state that draws it.
+   *
+   * The address is written first and whole (destination, tab and machine), so Back returns to
+   * the page the door was on. Persistent switchers do not call this: they change state and the
+   * writer below replaces the current entry.
+   */
+  const enterDevice = (machine: string | null, nextTab: DeviceTab) => {
+    navigate("enter", surfaceHash({ page: "device", tab: nextTab, machine: machine ?? undefined }));
+    setPage("device");
+    setTab(nextTab);
+  };
+
+  /**
+   * A door into Activity; the caller sets the filter that gives the slice its context.
+   *
+   * The address is written whole, with the machine its window will show, so the pushed entry is
+   * the position from the start; the writer below only canonicalises it afterwards.
+   */
+  const enterActivity = () => {
+    navigate("enter", surfaceHash({ page: "activity", machine: selected ?? undefined }));
+    setPage("activity");
+  };
+
   const openRun = (deviceId: string, runId: string) => {
-    window.history.replaceState(null, "", runLink(deviceId, runId));
+    // A run is a position: it names a machine AND a record, so it is the first entry Back can
+    // return from. The writer leaves this address alone while the page is the run's own surface.
+    navigate("enter", runLink(deviceId, runId));
     setSelected(deviceId);
     storeSelectedDevice(deviceId);
     setRunsFocus(runId);
@@ -1230,6 +1413,10 @@ export function App() {
   // (`#device/terminal` → `#device/terminal/new=ssh`) changes no destination, and without the two
   // request states here the bar would keep the one-shot and a repeated click would set the hash it
   // already has. The writer runs on every request, so the address is canonical before the next click.
+  //
+  // **WHICH DESTINATIONS CARRY THE MACHINE.** `machineInAddress` above is the decision and its
+  // reasons; the writer only applies it. A machine change on a fleet or workspace page is a scope
+  // change with no address to record: `#machines` stays `#machines` when a row is highlighted.
   useEffect(() => {
     if (!session?.authenticated) return;
     // `#signin` is a view the address asks for, not a surface this effect may overwrite with #home.
@@ -1250,12 +1437,17 @@ export function App() {
       view: page === "device" && tab === "screen" ? screenView : undefined,
       // The Table's range is the page's address while it is chosen, so the same link reopens the
       // same request. Clearing it puts `#activity` back.
-      range: page === "activity" ? activityRange ?? undefined : undefined
+      range: page === "activity" ? activityRange ?? undefined : undefined,
+      // The machine rides every destination scoped to it (the Device workspace and Activity),
+      // so a reload or a shared link reproduces the same machine instead of the reader's last
+      // selection. Fleet and workspace pages stay machine-free: their content is the fleet's.
+      machine: machineInAddress(page) ? selected ?? undefined : undefined
     });
-    if (window.location.hash !== wanted) window.history.replaceState(null, "", wanted);
+    if (window.location.hash !== wanted) navigate("form", wanted);
   }, [
     page,
     tab,
+    selected,
     screenView,
     openTool,
     runsFocus,
@@ -1282,6 +1474,12 @@ export function App() {
   // fragment and nothing read it back: Back and Forward moved the URL and left the view where it was,
   // and a link pasted into a running tab did nothing until a reload. The same parsers the first render
   // uses apply every fragment change, so a hash the app cannot read leaves the screen alone.
+  //
+  // A traversal is the one writer that must not write again: `popstate` fires for Back/Forward,
+  // `hashchange` for a traversal too AND for a native anchor (and the tray's fragment assignment).
+  // The two events arrive together for one traversal, so the popstate's hash is remembered and
+  // its hashchange is dropped. A Back onto an entry with the same hash fires only popstate, and
+  // that still applies (at least the machine and the overlay close).
   useEffect(() => {
     const apply = () => {
       // A fragment that names no request clears the one carried by the fragment before it: the
@@ -1307,10 +1505,14 @@ export function App() {
         setRunsFocus(run.runId);
         setPage("device");
         setTab("runs");
+        setOpenTool(null);
+        setScreenView("desktop");
         return;
       }
       const surface = parseSurfaceHash(window.location.hash, {
-        machineSelected: selected !== null
+        // A link that names a machine counts as one even before the selection is restored: the
+        // retired destinations decide between Home and the machine's Tools tab on this flag.
+        machineSelected: selected !== null || machineFromHash(window.location.hash) !== null
       });
       if (!surface) {
         noRequests();
@@ -1334,23 +1536,66 @@ export function App() {
       setRevealAnchor(
         surface.anchor ? { anchor: surface.anchor, nonce: ++requestNonce.current } : null
       );
+      // **A RESTORE IS FULL, NOT A PATCH.** Every fragment names the whole position, so the
+      // state it does not name is put back to its default. A partial apply left the previous
+      // tab's `screenView` behind, and the writer then replaced the entry Back had just landed
+      // on with the state it had left behind (the entry no longer meant what it said).
       setRunsFocus(null);
       setPage(surface.page);
+      // The machine is part of the address now; a fragment without one keeps the remembered
+      // machine (a legacy link, or the first open of a shared surface).
+      if (surface.machine) {
+        setSelected(surface.machine);
+        storeSelectedDevice(surface.machine);
+      }
       // A fragment that names a range restores that request; one that does not puts the newest
       // window back. A range link can only be shown by the Table.
       setActivityRange(surface.range ?? null);
       if (surface.range) setActivityView("table");
       if (surface.page === "device") {
-        if (surface.tab) setTab(surface.tab);
-        if (surface.tab === "screen" && surface.view) setScreenView(surface.view);
+        setTab(surface.tab ?? "terminal");
+        setScreenView(surface.tab === "screen" ? surface.view ?? "desktop" : "desktop");
         setOpenTool(surface.tab === "tools" ? surface.tool ?? null : null);
       } else {
         setOpenTool(null);
+        setScreenView("desktop");
       }
     };
-    window.addEventListener("hashchange", apply);
-    return () => window.removeEventListener("hashchange", apply);
+    let traversedHash: string | null = null;
+    const onPopState = () => {
+      traversedHash = window.location.hash;
+      noteAddressChange();
+      apply();
+    };
+    const onHashChange = () => {
+      if (traversedHash === window.location.hash) {
+        traversedHash = null;
+        return;
+      }
+      noteAddressChange();
+      apply();
+    };
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("hashchange", onHashChange);
+    };
   }, [selected]);
+
+  // An overlay never owns a history entry, and it does not outlive the address under it: a pushed
+  // door or a Back closes the shell's overlays. A form write (opening the sheet itself) does not
+  // bump the epoch, so a sheet is never closed by its own opening.
+  const addressEpoch = useAddressEpoch();
+  const lastAddressEpoch = useRef(addressEpoch);
+  useEffect(() => {
+    if (lastAddressEpoch.current === addressEpoch) return;
+    lastAddressEpoch.current = addressEpoch;
+    setConnect(null);
+    setRenaming(null);
+    setRemoving(null);
+    setNavigationOpen(false);
+  }, [addressEpoch]);
 
   // A reveal request belongs to the tab it named. Pressing another tab (or leaving Device) is the
   // operator superseding the deep link: drop it, so coming back to Machine later does not pull the
@@ -1412,7 +1657,7 @@ export function App() {
           : null;
       reportFailure({
         key: "sign-in",
-        sentence: refusal ?? "The console could not sign you in.",
+        sentence: refusal ?? "The console could not sign you in. Check the token and try again.",
         detail: describe(cause)
       });
     } finally {
@@ -1492,7 +1737,9 @@ export function App() {
     }
     const text = lines.join("\n");
     if (!(await copyText(text))) {
-      setNotice("Could not copy the diagnostics: the browser refused the clipboard.");
+      setNotice(
+        "Could not copy the diagnostics: the browser blocked the clipboard. Allow clipboard access, then try again."
+      );
       return;
     }
     setNotice("Diagnostics copied for " + (device.name ?? shortId(device.id)) + ".");
@@ -1529,6 +1776,9 @@ export function App() {
   /// where the fleet panel lives. A live code already in hand is shown again rather than silently
   /// minting a second one-time code; Dismiss forgets it, and the next press mints a fresh one.
   const addMachine = () => {
+    // From another destination this is a door (the code panel is on Home); on Home it is the
+    // same position and writes nothing.
+    if (page !== "home") navigate("enter", "#home");
     setPage("home");
     choose(null);
     clearFailure("enroll");
@@ -1713,27 +1963,30 @@ export function App() {
       session={session}
       consoleVersion={consoleVersion}
       onSignOut={signOut}
-      onConnect={() => setConnect({ section: "endpoint", device: chosen })}
-      onTokens={() => setConnect({ section: "tokens", device: chosen })}
+      onConnect={() => setConnect({ section: "clients", device: chosen })}
+      onTokens={() => {
+        setAccessFocusTokenId(null);
+        go("access");
+      }}
       onNotice={setNotice}
     />
   );
 
-  // O1 rollout gate. Only the literal `local` leaves the exact legacy tree above/below; on the
-  // off class none of the Ops components mount and no ops transport is opened. The live mount
-  // reads L2's `/ops/query` and binds takeover to the audited `/ops/takeover` POST.
-  if (opsStreamEnabled()) {
-    return (
-      <OpsWorkspaceLive
-        machine={chosen ? chosen.name ?? shortId(chosen.id) : "No machine selected"}
-        deviceId={chosen?.id}
-      />
-    );
-  }
-
   return (
     <div className="shell workspace-frame" data-nav-open={navigationOpen ? "true" : "false"}>
-      <a className="skip-link" href="#main">Skip to content</a>
+      {/* A skip link is not a position: it moves focus into the content, and the address stays
+          the surface it names. Letting the browser follow `#main` pushed an entry nothing could
+          return to (and a reload lost the surface with it). */}
+      <a
+        className="skip-link"
+        href="#main"
+        onClick={(event) => {
+          event.preventDefault();
+          mainRef.current?.focus();
+        }}
+      >
+        Skip to content
+      </a>
       <div className="workspace-nav-layer" ref={navigationLayerRef}>
       <aside className="workspace-sidebar" id="workspace-navigation" ref={navigationRef} hidden={phone && !navigationOpen}
         aria-label="Workspace navigation" role={phone && navigationOpen ? "dialog" : undefined}
@@ -1771,10 +2024,7 @@ export function App() {
               }
               onOpen={
                 chosen !== null
-                  ? () => {
-                      setPage("device");
-                      setTab("machine");
-                    }
+                  ? () => enterDevice(selected ?? chosen.id, "machine")
                   : undefined
               }
             />
@@ -1847,7 +2097,6 @@ export function App() {
         {(page === "home" || page === "machines") && (
           <HomePage
             view={page === "machines" ? "machines" : "overview"}
-            device={chosen}
             devices={devices}
             fleetRead={fleetRead}
             onRetryFleet={() => void load().catch(() => {})}
@@ -1860,33 +2109,36 @@ export function App() {
             // DESKTOP-…` stayed where they were (audit-43 F1). It now selects and opens Device →
             // Overview; the attention row opens Device → Machine, where an absent machine's last
             // facts live. The topbar menu and the picker stay choosers.
-            onOpen={(id) => {
-              choose(id);
-              setPage("device");
-              setTab("overview");
-            }}
-            onOpenMachine={(id) => {
-              choose(id);
-              setPage("device");
-              setTab("machine");
-            }}
-            onOpenTab={(id, tab) => {
-              choose(id);
-              setPage("device");
-              setTab(tab);
-            }}
+            onOpen={(id) => enterDevice(choose(id), "terminal")}
+            onOpenMachine={(id) => enterDevice(choose(id), "machine")}
+            onOpenTab={(id, tab) => enterDevice(choose(id), tab)}
             liveLines={live.lines}
             liveState={live.state}
             liveRunning={live.running}
             onFailedMachine={(deviceId) => {
-              // The row's count and the page's filter are the same two facts: this machine, the failures.
-              setActivityFilter((current) => ({ ...current, device: deviceId, status: "failed" }));
-              setPage("activity");
+              // The row's count and the page's filter are the same two facts: this machine, the
+              // day's client failures. The count is `/audit/day`'s client bucket for that machine,
+              // so the filter is the failed client calls of the day - not every failed row of the
+              // window, every caller, with an old tool filter still narrowing it.
+              setActivityFilter({ device: deviceId, token: "", tool: "", status: "failed" });
+              setActivityClientsOnly(true);
+              setActivityRange(null);
+              setActivityView("stream");
+              enterActivity();
             }}
             onFailedToday={() => {
-              // **THE DAY'S FAILURES, ONE CLICK (the two-hundredth list).** Activity's own filters, set the way the number was counted.
-              setActivityFilter((current) => ({ ...current, status: "failed" }));
-              setPage("activity");
+              // **THE DAY'S FAILURES, ONE CLICK (the two-hundredth list).** Activity's own filters,
+              // set the way the number was counted: the hub's number is the FLEET's `/audit/day`
+              // client bucket, so the page opens on every machine (no device/token/tool left from
+              // an earlier look), on the client callers only, on the day's failure filter. The day
+              // window itself is the one `/audit/day` answered and the filters cut at (half-open
+              // `[day_start_ms, now)`), so the door shows exactly the rows it counted.
+              setActivityFilter({ device: "", token: "", tool: "", status: "failed" });
+              setActivityClientsOnly(true);
+              setActivityRange(null);
+              setActivityScope("all");
+              setActivityView("stream");
+              enterActivity();
             }}
             onNow={(call) => {
               // **A FINISHED RUN'S LINE OPENS THE RUN (the hundred-and-ninety-sixth list).** `runs.exec` names its run in the detail, and
@@ -1898,7 +2150,7 @@ export function App() {
               }
               // Otherwise Activity opens scoped to the call: its tool and its machine, both of which the page's filter already carries.
               setActivityFilter((current) => ({ ...current, tool: call.tool, device: call.deviceId ?? "" }));
-              setPage("activity");
+              enterActivity();
             }}
             onRename={(device) => {
               setRenaming(device);
@@ -1907,35 +2159,41 @@ export function App() {
             onRemove={setRemoving}
             onDiagnostics={(device) => void copyDiagnostics(device)}
             onAddMachine={addMachine}
-            onTokens={() => setConnect({ section: "tokens", device: chosen })}
+            onTokens={() => {
+              setAccessFocusTokenId(null);
+              go("access");
+            }}
             onDismissCode={() => setCode(null)}
             onNotice={setNotice}
-            onConnect={() => setConnect({ section: "endpoint", device: chosen })}
-            onDevice={() => {
-              setPage("device");
-              setTab("overview");
-            }}
-            onTools={() => {
-              setPage("device");
-              setTab("tools");
-            }}
+            // Home's door is about a client and its credential: it opens the Clients and tokens
+            // half, so creating a token is one click away instead of two. The endpoint half is
+            // the sheet's first tab whenever the operator asks for it from there. Managing the
+            // tokens that exist is Access's; the sheet mints one and hands over.
+            onConnect={() => setConnect({ section: "clients", device: chosen })}
           />
         )}
 
         {page === "access" && (
-          <div className="page access-page">
-            <PageHeading title="Access" description="Connect your clients and manage the credentials they use." kicker="Workspace" />
-            <WorkspaceAdmin devices={devices} />
-            <ConnectSheet key={chosen?.id ?? "fleet"} presentation="page" device={chosen} devices={devices} onClose={() => go("home")} />
-          </div>
+          <AccessPage
+            device={chosen}
+            devices={devices}
+            focusTokenId={accessFocusTokenId}
+            onConnect={() => setConnect({ section: "clients", device: chosen })}
+            revision={accessRevision}
+            onTokensChanged={() => void readTokens()}
+            onNotice={setNotice}
+          />
         )}
 
         {page === "activity" && (
           <div className="page activity-page">
-            <header className="page-head">
+            <header className="page-head" data-slot="header">
               <div>
                 <p className="page-kicker">Workspace</p>
                 <h1 className="page-title">Activity</h1>
+                <p className="page-description">
+                  Every call this workspace made, in the order it happened, with its outcome.
+                </p>
                 {/* The day at a glance, from the same rows the timeline draws. It is not a live
                     region: it moves with the whole window, and re-announcing every line would make
                     the stream a conversation. */}
@@ -1957,19 +2215,33 @@ export function App() {
                     now carries the interval it counts — `data-interval-kind` and the two moments, in
                     Unix milliseconds — so a gate compares NUMBERS with the interval the window's
                     count carries, instead of comparing two English sentences. */}
-                {activityCount !== null && activityRange === null && (
-                  <p
-                    /* **THE COUNT IS DATA, NOT THE SUBTITLE (the hundred-and-seventh list).** It wore
-                       `.page-sub` — the atom's ONE subtitle slot — so `head.maxHeadsPerPage: 1` could not see
-                       that this page put TWO lines in one slot: the day's count and the stream's status.
-                       A count is a fact of the same kind the verdict sentence is on Home; the subtitle is
-                       the page's context. The two are different elements now. */
-                    className="activity-today"
-                    data-interval-kind="day"
-                    data-interval-from={shownDayStartMs ?? undefined}
-                    data-interval-to={activityPaused && pausedAt !== null ? pausedAt : undefined}
-                  >
-                    {activityCount}
+                {/* **ONE STATUS SLOT, NOT TWO (A2/A4).** The day's count and the stream's
+                    sentence were two `[data-slot=status]` elements in the same header, so the
+                    skeleton's one status slot was drawn twice. They are one line now: the count
+                    keeps its own span (and the interval data a gate compares), and the state
+                    sentence follows it. */}
+                {(activityStatus !== null || (activityCount !== null && activityRange === null)) && (
+                  <p className="page-sub activity-status" data-slot="status">
+                    {activityCount !== null && activityRange === null && (
+                      <span
+                        /* **THE COUNT IS DATA, NOT THE SUBTITLE (the hundred-and-seventh list).**
+                           It wore `.page-sub` -- the atom's ONE subtitle slot -- so
+                           `head.maxHeadsPerPage: 1` could not see that this page put TWO lines in
+                           one slot: the day's count and the stream's status. */
+                        className="activity-today"
+                        data-interval-kind="day"
+                        data-interval-from={shownDayStartMs ?? undefined}
+                        data-interval-to={activityPaused && pausedAt !== null ? pausedAt : undefined}
+                      >
+                        {activityCount}
+                      </span>
+                    )}
+                    {activityCount !== null && activityRange === null && activityStatus !== null
+                      ? " · "
+                      : null}
+                    {activityStatus !== null && (
+                      <span className="activity-status-line">{activityStatus}</span>
+                    )}
                   </p>
                 )}
                 {activityCount !== null && dayNote !== null && (
@@ -1997,11 +2269,33 @@ export function App() {
                     ))}
                   </p>
                 )}
-                {activityStatus !== null && (
-                  <p className="page-sub activity-status">{activityStatus}</p>
-                )}
               </div>
-              <div className="page-actions">
+              {/* The page's one action area; in the empty record the primary is the empty
+                  state's own Connect button (S5 draws it once, in the content), so this slot
+                  can hold only the view/stream controls there. */}
+              <div className="page-actions" data-slot="primary">
+                  {auditFailedNotice === null && activityFilter.status === "failed" && (
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => setActivityFilter((current) => ({ ...current, status: "all" }))}
+                    >
+                      Show every call
+                    </button>
+                  )}
+                  {auditFailedNotice === null &&
+                    activityFilter.status !== "failed" &&
+                    failureTools.length > 0 && (
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() =>
+                          setActivityFilter((current) => ({ ...current, status: "failed" }))
+                        }
+                      >
+                        Review failures
+                      </button>
+                    )}
                   <SegmentedTabs
                     label="Activity view"
                     className="stream-views"
@@ -2034,6 +2328,16 @@ export function App() {
                     },
                     {
                       value: "pause",
+                      // The one action that changes the page while reading is the primary -- but
+                      // only when no more urgent action or state claims the slot (a failure to
+                      // review, a chosen failure filter, a failed read whose Retry is the action).
+                      className:
+                        machineLines.length > 0 &&
+                        failureTools.length === 0 &&
+                        activityFilter.status !== "failed" &&
+                        auditFailedNotice === null
+                          ? "primary"
+                          : undefined,
                       label: activityPaused ? (freshActivity > 0 ? `Resume (${freshActivity} new)` : "Resume") : "Pause"
                     }
                   ]}
@@ -2044,12 +2348,16 @@ export function App() {
               // THE PAGE'S ONE STATEMENT AND ONE RETRY. The failure is named here, in the console's
               // words with the technical cause in the title; the shell banner used to say it again
               // over the topbar (audit-44 F3).
-              <div className="notice" role="status">
+              <div className="notice" role="status" data-slot="error">
                 <span title={auditRead.state === "failed" ? auditRead.reason : undefined}>
                   {auditFailedNotice}
                 </span>
                 <button
                   type="button"
+                  // The failed read's action is the state's primary -- unless the empty record
+                  // beside it already draws its own primary (S5's Connect), because one state
+                  // draws one primary.
+                  className={machineLines.length > 0 || auditUnread ? "primary" : undefined}
                   onClick={() => {
                     setAuditRead({ state: "reading" });
                     void refreshData().catch(() => {});
@@ -2063,7 +2371,7 @@ export function App() {
               // HOME AND DEVICE FALL BACK; ACTIVITY MUST NOT KEEP FILTERING. The id is not a
               // machine (a stale bookmark, or one the fleet row's Remove ended), so the page draws
               // every machine and says the selection is gone instead of naming it in hex.
-              <div className="notice" role="status">
+              <div className="notice" role="status" data-slot="error">
                 <span>
                   {shortId(selected)} is not in this console's fleet. The timeline shows every
                   machine; its past activity is still searchable.
@@ -2075,6 +2383,7 @@ export function App() {
             )}
             <section
               className={activityView === "stream" ? "panel activity-panel is-record" : "panel activity-panel"}
+              data-slot="content"
               role="tabpanel"
               id={`activity-panel-${activityView}`}
               aria-labelledby={`activity-section-${activityView}`}
@@ -2142,15 +2451,12 @@ export function App() {
                     );
                   }}
                   nowMs={activityPaused && pausedAt !== null ? pausedAt : undefined}
-                  onWatch={(deviceId) => {
-                    choose(deviceId);
-                    setPage("device");
-                    setTab("terminal");
+                  onWatch={(deviceId) => enterDevice(choose(deviceId), "terminal")}
+                  onManageToken={(tokenId) => {
+                    setAccessFocusTokenId(tokenId);
+                    go("access");
                   }}
-                  onManageToken={(tokenId) =>
-                    setConnect({ section: "tokens", device: chosen, tokenId })
-                  }
-                  onConnect={() => setConnect({ section: "endpoint", device: chosen })}
+                  onConnect={() => setConnect({ section: "clients", device: chosen })}
                 />
               ) : (
                 <AuditTable
@@ -2173,15 +2479,18 @@ export function App() {
                   tokens={tokens}
                   selectedDeviceId={activeDevice}
                   onOpenRun={openRun}
-                  onManageToken={(tokenId) =>
-                    setConnect({ section: "tokens", device: chosen, tokenId })
-                  }
+                  onManageToken={(tokenId) => {
+                    setAccessFocusTokenId(tokenId);
+                    go("access");
+                  }}
+                  onConnect={() => setConnect({ section: "clients", device: chosen })}
                   filter={activityFilter}
                   onFilter={setActivityFilter}
                   range={activityRange}
                   onRange={setActivityRange}
                   rangeFacts={rangeInHand ? rangeAnswer.facts : null}
                   rangeError={activityRange !== null && rangeError}
+                  dayStartMs={shownDayStartMs}
                   scope={activityScopeNow}
                   onScope={setActivityScope}
                 />
@@ -2201,7 +2510,8 @@ export function App() {
             devices={devices}
             chosen={chosen}
             onChoose={(id) => choose(id)}
-            onConnect={() => setConnect({ section: "endpoint", device: chosen })}
+            onConnect={() => setConnect({ section: "clients", device: chosen })}
+            onAddMachine={addMachine}
             fleetRead={fleetRead}
             onRetryFleet={() => void load().catch(() => {})}
             journalLines={deviceJournal(live.lines, chosen?.id)}
@@ -2210,10 +2520,10 @@ export function App() {
               <>
                 {page === "device" && grantStale && chosen && (
                   <section className="panel empty">
-                    <h2>The console refused this session</h2>
+                    <h2>This sign-in is no longer accepted</h2>
                     <p className="hint">
-                      The console no longer accepts this session's calls. Reconnect to start a fresh
-                      one; the open tabs keep their place.
+                      The console no longer accepts this sign-in's calls. Reconnect to sign in
+                      again; the open tabs keep their place.
                     </p>
                     <button
                       type="button"
@@ -2226,21 +2536,6 @@ export function App() {
                     </button>
                   </section>
                 )}
-                {page === "device" && tab === "overview" && chosen ? (
-                  <OverviewPage
-                    device={chosen}
-                    consoleHealth={consoleHealth}
-                    onTools={() => setTab("tools")}
-                    onActivity={() => setPage("activity")}
-                    onTab={(next) => setTab(next)}
-                    liveLines={live.lines}
-                    liveRunning={live.running}
-                    liveState={live.state}
-                    tick={pollTick}
-                    liveRecoveries={live.recoveries}
-                    consoleStartedAt={consoleStartedAt}
-                  />
-                ) : null}
                 {page === "device" && tab === "screen" && grant ? (
                   <section className="panel">
                     <ScreenPage
@@ -2290,11 +2585,6 @@ export function App() {
                     }}
                   />
                 ) : null}
-                {page === "device" && tab === "memory" && grant ? (
-                  <section className="tab-body">
-                    <MemoryPage grant={grant} deviceOnline={chosen?.online} />
-                  </section>
-                ) : null}
                 {page === "device" && tab === "machine" && grant ? (
                   <section className="tab-body">
                     <SystemPage
@@ -2302,6 +2592,7 @@ export function App() {
                       device={chosen}
                       deviceOnline={chosen?.online}
                       consoleStartedAt={consoleStartedAt}
+                      consoleHealth={consoleHealth}
                       /* **ONE MACHINE HAS ONE CURRENCY (the thirty-fourth list).** The machine's
                          page computes its target with the same helper Home's attention block calls,
                          from the same fleet and the same installer read, so a machine Home calls
@@ -2344,15 +2635,25 @@ export function App() {
           </DevicePageShell>
         )}
       </main>
-      {phone && <MobileTabBar page={page} onPage={go} />}
+      {phone && <MobileTabBar page={page} onPage={go} navigationOpen={navigationOpen} />}
 
       {connect && (
         <ConnectSheet
+          key={connect.device?.id ?? "fleet"}
           device={connect.device}
           devices={devices}
           initialSection={connect.section}
-          focusTokenId={connect.tokenId ?? null}
-          onClose={() => setConnect(null)}
+          onTokensChanged={() => void readTokens()}
+          onClose={() => {
+            setConnect(null);
+            setAccessRevision((current) => current + 1);
+          }}
+          onManageTokens={() => {
+            setConnect(null);
+            setAccessFocusTokenId(null);
+            setAccessRevision((current) => current + 1);
+            go("access");
+          }}
         />
       )}
 
@@ -2411,7 +2712,17 @@ function NavigationDrawer({ panel, layer, onClose }: {
   close.current = onClose;
   useDialogIsolation(layer, top);
   useEffect(() => {
-    panel.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
+    const element = panel.current;
+    if (!element) return;
+    // **A DEVICE PAGE HAS NO CURRENT MARKER IN THE RAIL.** Rail.tsx gives the one `aria-current`
+    // to the machine's own tab in the main content, so on `#device/...` the drawer found nothing
+    // and focus stayed on the trigger behind the dialog. Fall back to the machine workspace's
+    // group button (the closest thing to "where am I"), and then to the drawer's first stop.
+    const target =
+      element.querySelector<HTMLElement>('[aria-current="page"]') ??
+      element.querySelector<HTMLElement>(".rail-context .rail-btn") ??
+      getSequentialFocusable(element)[0];
+    target?.focus();
   }, [panel]);
   useEffect(() => {
     if (!top) return;

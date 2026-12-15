@@ -3,6 +3,25 @@ import { parseRangeQuery, rangeQuery, type AuditRange } from "./auditTime";
 import { apiEncodeComponent, surfaceHashDecision, surfaceParseHashDecision } from "./logic";
 
 /**
+ * Device tab names that are no longer drawn but are still addresses.
+ *
+ * A bookmark is a place somebody meant, so a fragment that named a retired tab resolves to
+ * the destination that now answers its question instead of becoming a dead link. These names
+ * are read-only: the strip draws `DEVICE_TABS`, and [`surfaceHash`] never writes one back, so
+ * the address bar settles on the real destination after one navigation.
+ */
+const RETIRED_DEVICE_TABS: Record<string, { tab: DeviceTab }> = {
+  overview: { tab: "machine" },
+  memory: { tab: "tools" }
+};
+
+/**
+ * The tab names the wasm grammar must accept: the drawn tabs plus the retired addresses.
+ * Handing the grammar the drawn list alone would make every old bookmark unparseable.
+ */
+const ROUTABLE_DEVICE_TABS: readonly string[] = [...DEVICE_TABS, ...Object.keys(RETIRED_DEVICE_TABS)];
+
+/**
  * What the fragment names: a destination, the Device tab inside it, or the tool whose sheet is open
  * on the Tools tab. A run link (`#run/...`) is not a surface and is read by run-link.ts.
  */
@@ -37,7 +56,39 @@ export type Surface = {
    * the other legacy aliases (`surface_legacy` in device/console-logic).
    */
   anchor?: "updates";
+  /**
+   * The machine the workspace is showing, as the console remembers it: `?machine=<id>`. It rides
+   * the fragment beside the destination, so a shared or reloaded device link reproduces the same
+   * machine instead of the receiver's last selection. It is not part of the wasm grammar: this
+   * shell splits it off before the Rust parser sees the fragment (the same seam the `#activity?`
+   * range dispatch uses), and appends it after the grammar writes the surface.
+   */
+  machine?: string;
 };
+
+/** `?machine=` rides any surface fragment; this is the machine it names, decoded, or null. */
+export function machineFromHash(hash: string): string | null {
+  const at = hash.indexOf("?");
+  if (at < 0) return null;
+  const value = new URLSearchParams(hash.slice(at + 1)).get("machine");
+  return value ? value : null;
+}
+
+/**
+ * Split the shell-owned `machine` query off a fragment: the base is what the Rust grammar reads,
+ * the machine is what this shell restores. A fragment without it is returned untouched, so the
+ * grammar still refuses a query it does not understand.
+ */
+function splitMachine(hash: string): { base: string; machine: string | null } {
+  const at = hash.indexOf("?");
+  if (at < 0) return { base: hash, machine: null };
+  const params = new URLSearchParams(hash.slice(at + 1));
+  const machine = params.get("machine");
+  if (!machine) return { base: hash, machine: null };
+  params.delete("machine");
+  const rest = params.toString();
+  return { base: hash.slice(0, at) + (rest ? `?${rest}` : ""), machine };
+}
 
 /** The fragment for a surface: `#home`, `#activity[?from=&to=]`, `#device/<tab>[/<tool>]`. */
 export function surfaceHash(surface: Surface): string {
@@ -52,7 +103,10 @@ export function surfaceHash(surface: Surface): string {
       : null;
   const rangeQueryText =
     surface.page === "activity" && surface.range ? rangeQuery(surface.range) : null;
-  return surfaceHashDecision(surface, encodedTool, rangeQueryText);
+  const hash = surfaceHashDecision(surface, encodedTool, rangeQueryText);
+  // The machine is this shell's, not the grammar's: append it last, after the range query when
+  // Activity carries one, so the two never fight over the `?`.
+  return surface.machine ? `${hash}${hash.includes("?") ? "&" : "?"}machine=${apiEncodeComponent(surface.machine)}` : hash;
 }
 
 /**
@@ -70,15 +124,25 @@ export function surfaceHash(surface: Surface): string {
  * The grammar is Rust's (`surface_parse_hash` in device/console-logic); this shell keeps the
  * `#activity?…` dispatch, read by the auditTime range parser before the grammar runs, because
  * the range query is not a path segment. The tab list handed to the decision is the rail's own
- * (`DEVICE_TABS`): one list, one route table — a tab added to the rail is routable here.
+ * (`DEVICE_TABS`) plus the retired names above: one list, one route table — a tab added to the
+ * rail is routable here, and a removed one still answers its bookmarks.
  */
 export function parseSurfaceHash(
   hash: string,
   { machineSelected = false }: { machineSelected?: boolean } = {}
 ): Surface | null {
-  if (hash.startsWith("#activity?")) {
-    const range = parseRangeQuery(hash.slice("#activity?".length));
-    return range ? { page: "activity", range } : null;
+  const { base, machine } = splitMachine(hash);
+  let surface: Surface | null;
+  if (base.startsWith("#activity?")) {
+    const range = parseRangeQuery(base.slice("#activity?".length));
+    surface = range ? { page: "activity", range } : null;
+  } else {
+    surface = surfaceParseHashDecision(base, machineSelected, ROUTABLE_DEVICE_TABS) as Surface | null;
+    if (surface?.page === "device" && surface.tab) {
+      const retired = RETIRED_DEVICE_TABS[surface.tab];
+      if (retired) surface = { ...surface, tab: retired.tab };
+    }
   }
-  return surfaceParseHashDecision(hash, machineSelected, DEVICE_TABS) as Surface | null;
+  if (surface === null) return null;
+  return machine ? { ...surface, machine } : surface;
 }

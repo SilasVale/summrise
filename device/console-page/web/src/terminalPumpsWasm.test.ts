@@ -7,6 +7,7 @@
 // file keeps the pre-migration implementations verbatim as the oracle; the encoding
 // spellings, the export timestamp and the retained-size figure are seam facts on both sides.
 import { describe, expect, it } from "vitest";
+import { terminalSplitBoundsDecision } from "./logic";
 import { splitWriteSlices, WRITE_SLICE_CHARS } from "./terminalOutput";
 import { terminalStreamPath } from "./terminalStream";
 import { earliestCursor, endCursor, RETAINED_BYTES, transcriptFile, type Transcript } from "./terminalTranscript";
@@ -136,6 +137,25 @@ describe("the wasm terminal pump helpers match the pre-migration TypeScript", ()
     const text = "x".repeat(WRITE_SLICE_CHARS + 10);
     expect(splitWriteSlices(text)).toEqual(oracleSplitWriteSlices(text));
     expect(splitWriteSlices(text)).toHaveLength(2);
+  });
+
+  it("bounds are the UTF-16 end offsets the pump slices its own text at", () => {
+    expect(terminalSplitBoundsDecision("", 4)).toEqual([]);
+    expect(terminalSplitBoundsDecision("hello world", 5)).toEqual([5, 10, 11]);
+    expect(terminalSplitBoundsDecision("ab😀cd", 3)).toEqual([2, 5, 6]);
+    expect(terminalSplitBoundsDecision("ab😀cd", 4)).toEqual([4, 6]);
+    expect(terminalSplitBoundsDecision("😀😀😀", 4)).toEqual([4, 6]);
+    expect(terminalSplitBoundsDecision("hello", 0)).toEqual([5]);
+    expect(terminalSplitBoundsDecision("hello", -3)).toEqual([5]);
+  });
+
+  it("records the lone-surrogate difference: slicing the caller's text preserves it", () => {
+    // Pre-migration the text crossed into Rust and came back through from_utf16_lossy, which
+    // replaced an unpaired surrogate with U+FFFD. The bounds answer slices the caller's string,
+    // so the only difference is that the unpaired unit survives. Terminal output is UTF-8
+    // decoded and cannot contain one; the difference is recorded rather than silently accepted.
+    const lone = "a\ud83db";
+    expect(splitWriteSlices(lone, 4)).toEqual([lone]);
   });
 
   it.each(earliestSentences.map((sentence, index) => [index, sentence] as const))("earliestCursor case %s", (_index, sentence) => {

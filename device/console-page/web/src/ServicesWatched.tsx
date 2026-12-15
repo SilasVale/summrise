@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { addWatch, monitorFailure, probeNow, readMonitors, removeWatch, type MonitorTarget } from "./monitorApi";
 import type { Grant } from "./terminal";
+import { Notice } from "./ui/Notice";
 
 /**
  * **THE SERVICES THIS MACHINE WATCHES (the hundred-and-seventy-second list).**
@@ -16,7 +17,8 @@ import type { Grant } from "./terminal";
 export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
   const [targets, setTargets] = useState<MonitorTarget[] | null>(null);
   const [interval, setInterval] = useState<number | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+  // The page's sentence, and the route's own answer kept as the notice's title.
+  const [failed, setFailed] = useState<{ text: string; detail?: string } | null>(null);
   const [reading, setReading] = useState(false);
   const generation = useRef(0);
   const epoch = useRef(0);
@@ -32,6 +34,10 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [probing, setProbing] = useState<string | null>(null);
+  // The add form is a closed disclosure; the empty list's action opens it rather than
+  // describing a control somewhere above, and puts the caret in its first field.
+  const addDetails = useRef<HTMLDetailsElement | null>(null);
+  const hostField = useRef<HTMLInputElement>(null);
 
   const probe = async (id: string) => {
     const mine = epoch.current;
@@ -106,7 +112,11 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
       setFailed(null);
     } catch (error) {
       if (generation.current !== mine) return;
-      setFailed(monitorFailure(error));
+      const detail = monitorFailure(error).replace(/^The services could not be read(?: — )?/, "");
+      setFailed({
+        text: "The watch list could not be read. Retry, or check that the machine is online.",
+        detail: detail === "" ? undefined : detail
+      });
       setTargets(null);
     } finally {
       if (generation.current === mine) setReading(false);
@@ -151,12 +161,12 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
       <div className="service-workspace">
         <aside className="service-compose" aria-label="Add a service watch">
       {props.online !== false && (
-        <details className="card-details service-add">
+        <details className="card-details service-add" ref={addDetails}>
           <summary>Watch a host and port</summary>
           <form className="service-form" onSubmit={add}>
             <label>
               Host to watch
-              <input value={host} onChange={(event) => setHost(event.target.value)} placeholder="127.0.0.1" />
+              <input ref={hostField} value={host} onChange={(event) => setHost(event.target.value)} placeholder="127.0.0.1" />
             </label>
             <label>
               Port to watch
@@ -193,12 +203,9 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
         </p>
       )}
       {failed !== null && (
-        <div className="notice" role="status">
-          <span>{failed}</span>
-          <button type="button" disabled={reading || props.online === false} onClick={() => void read()}>
-            {reading ? "Retrying…" : "Retry"}
-          </button>
-        </div>
+        <Notice title={failed.detail} action={<button type="button" disabled={reading || props.online === false} onClick={() => void read()}>
+          {reading ? "Retrying…" : "Retry"}
+        </button>}>{failed.text}</Notice>
       )}
       {reading && targets !== null && props.online !== false && (
         <p className="hint" role="status">Refreshing the watch list. The previous read stays below.</p>
@@ -212,7 +219,24 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
         <p className="hint">The machine is offline, so its watch list cannot be read.</p>
       )}
       {targets !== null && targets.length === 0 && (
-        <p className="hint">This machine watches no services.</p>
+        <p className="hint">
+          This machine watches no services.
+          {props.online !== false && (
+            <>
+              {" "}
+              <button
+                type="button"
+                onClick={() => {
+                  const details = addDetails.current;
+                  if (details) details.open = true;
+                  hostField.current?.focus();
+                }}
+              >
+                Watch a host and port
+              </button>
+            </>
+          )}
+        </p>
       )}
       {targets !== null && targets.length > 0 && (
         <>

@@ -95,7 +95,7 @@ export function DeviceEnrollForm() {
 
   return (
     <section className="system-section" aria-labelledby="machine-enroll">
-      <h3 id="machine-enroll">Enrol this machine</h3>
+      <h3 id="machine-enroll">Enroll this machine</h3>
       <p className="hint">
         Paste the console URL and the one-time code from the console’s “New enrollment code”.
       </p>
@@ -187,10 +187,10 @@ async function outcomeOf(
   if (params?.get("enrolled") === "1") return { kind: "ok", text: ENROLLED_SENTENCE };
   const code = params?.get("error") ?? (response.ok ? null : await errorCodeOf(response));
   if (code !== null) {
-    return { kind: "error", text: `Enrolment failed (${code}): ${failureSentence(code)}` };
+    return { kind: "error", text: `Enrollment failed (${code}): ${failureSentence(code)}` };
   }
   if (response.ok) return { kind: "unknown", text: UNKNOWN_SENTENCE };
-  return { kind: "error", text: "Enrolment failed: the device refused the enrollment" };
+  return { kind: "error", text: "Enrollment failed: the device refused the enrollment" };
 }
 
 function finalUrlParams(url: string): URLSearchParams | null {

@@ -28,7 +28,7 @@
 // run. An https origin with a routed request is a secure context, so the page's WebCrypto works
 // exactly as it does on the loopback address it used to be served from.
 //
-// Pages that need a device grant (Files, Terminal, Browser, Screen, Memory, Monitors, Runs, System,
+// Pages that need a device grant (Files, Terminal, Browser, Screen, Monitors, Runs, System,
 // Events) are captured in their device-picker state. The script does not mint a grant and does not
 // fake a terminal or an MCP answer; `main` is left to say what it could and could not show.
 //
@@ -1147,26 +1147,12 @@ const PAGES = [
     state: 'the fleet as a table: find a machine and open its workspace, or manage its enrollment'
   },
   {
-    id: 'overview',
-    label: 'Device',
-    tab: 'Overview',
-    heading: 'Overview',
-    state: 'the machine at a glance: its status, the Now band, its counts and today'
-  },
-  {
     id: 'tools',
     label: 'Device',
     tab: 'Tools',
     heading: 'Tools',
     state:
       'the machine\'s one answer: the exec form first, then the live tool catalogue and the plugin list'
-  },
-  {
-    id: 'memory',
-    label: 'Device',
-    tab: 'Memory',
-    heading: 'Memory',
-    state: 'the device workspace: what the machine has remembered, searched and read only'
   },
   {
     id: 'activity',
@@ -1472,8 +1458,8 @@ async function assertPage(page, meta) {
   // heading (below) instead of two copies of the same string agreeing.
   if (isDevicePage(meta)) {
     // On a machine workspace the rail deliberately carries no `aria-current`: the machine tab is
-    // the page's one marker (Rail.tsx). Assert that marker and the machine page's own h1, which is
-    // the chosen machine's name.
+    // the page's one marker (Rail.tsx). Assert that marker and the machine page's own h1, which
+    // names the Device destination; the chosen machine is the status line under it.
     try {
       await page
         .locator('nav.device-tabs')
@@ -1911,8 +1897,6 @@ async function captureWorkspace(page, state, pass) {
     // THE CANVAS IS THE PALETTE'S, so photograph it. Open the first pty; the answer above is empty
     // output, which is enough to mount xterm and show the white (light) / #131418 (dark) canvas.
     await page.getByRole('button', { name: 'New session', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'New terminal session' });
-    await dialog.getByRole('button', { name: 'Open' }).click();
     await page.locator('.term-host .xterm').first().waitFor({ state: 'visible', timeout: 5_000 });
     await settle(page, state, 400);
     const sessionFile = `terminal-session${pass.suffix}.png`;

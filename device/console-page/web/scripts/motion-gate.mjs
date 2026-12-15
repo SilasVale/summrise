@@ -76,7 +76,11 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     const route = url.pathname;
     if (route === "/" || route === "/index.html") { res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }); return res.end(HTML); }
-    if (route === "/assets/icon.png" || route === "/favicon.ico") { res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }); return res.end(FAVICON_PNG); }
+    if (["/assets/icon.png", "/assets/icon-16.png", "/assets/icon-32.png", "/favicon.ico"].includes(route)) { res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }); return res.end(FAVICON_PNG); }
+    // The page asks the entry and panel doors who it is at boot. They belong to the device, not
+    // to this fixture, and the browser gate answers 404 for both too: the page reads that as "no
+    // identity to check", while a 500 puts it on "This door's identity did not check out".
+    if (route === "/entry/identity" || route === "/api/panel/bootstrap") { res.writeHead(404, { "content-type": "application/json" }); return res.end("{}"); }
     if (route === "/events" || /^\/terminal\/[^/]+\/[^/]+\/stream$/.test(route)) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
       res.write(route === "/events" ? `event: snapshot\ndata: ${JSON.stringify({ lines: [AUDIT], running: [] })}\n\n`
@@ -149,7 +153,15 @@ try {
   context = await chromium.launchPersistentContext(path.join(OUT, "profile"), { executablePath: EXECUTABLE, headless: true, colorScheme: "light", forcedColors: "none", viewport: { width: 1440, height: 960 }, reducedMotion: "reduce" });
   const page = context.pages()[0];
   page.on("pageerror", (error) => errors.push(error.message));
-  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    // The entry and panel doors belong to the device, not to this fixture: both are answered 404
+    // (the browser gate excuses the same two by URL) and the browser logs each as a resource
+    // error on every load. Excused by URL so no other 404 is let through.
+    if (message.text().includes("404") &&
+      ["/entry/identity", "/api/panel/bootstrap"].some((route) => (message.location()?.url ?? "").includes(route))) return;
+    errors.push(message.text());
+  });
   const measure = async (name, ready, surface, overlay = false) => {
     await page.locator(ready).first().waitFor({ state: "visible", timeout: 10000 });
     if (name === "screen" || name === "browser") {
@@ -211,7 +223,8 @@ try {
     return selector;
   };
   await go("#device/terminal");
-  await page.getByRole("button", { name: "New session", exact: true }).click();
+  // The connect form is the dialog's entry now; New session opens the default shell without one.
+  await page.getByRole("button", { name: "Connect…", exact: true }).click();
   await measure("terminal-new", '[role="dialog"] #connect-kind', "terminal", true);
   for (const kind of ["ssh", "serial", "pty"]) {
     await page.getByLabel("Kind", { exact: true }).selectOption(kind);
@@ -220,14 +233,12 @@ try {
   await page.getByRole("dialog", { name: "New terminal session" }).getByRole("button", { name: "Open", exact: true }).click();
   await measure("terminal", ".term-host:not([hidden]) .xterm", "terminal");
   for (const [name, hash, ready, surface] of [
-    ["overview", "#device/overview", ".home-today", "overview"],
     ["machines", "#machines", ".fleet-inventory .fleet-row", "machines"],
     ["access", "#access", ".access-page .connect", "access"],
     ["activity", "#activity", ".timeline-row", "activity"],
     ["files", "#device/files", ".files-list", "files"],
     ["runs", "#device/runs", ".runs-row", "runs"],
     ["tools", "#device/tools", ".plugin-row", "tools"],
-    ["memory", "#device/memory", ".memory-entry", "memory"],
     ["machine", "#device/machine", ".forward-row", "machine"]
   ]) {
     await go(hash);

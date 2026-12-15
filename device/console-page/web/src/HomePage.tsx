@@ -1,17 +1,18 @@
 import { readMonitors, type MonitorTarget } from "./monitorApi";
 import type { LiveLine, StartedCall } from "./liveActivity";
-import { useEffect, useRef, useState } from "react";
-import { api, type Device, type Installer } from "./api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, type Device } from "./api";
 import { DeviceCard } from "./DeviceCard";
 import { fleetFacts } from "./fleetFacts";
+import { InstallerBlock } from "./InstallerBlock";
 import { SegmentedTabs } from "./SegmentedTabs";
 import { copyText } from "./copy";
 import { presenceText, seenAgo, shortId } from "./format";
 import { PageHeading } from "./PageHeading";
-import { bytes } from "./runFormat";
 import { useInstaller } from "./useInstaller";
-import { useLiveTools } from "./useLiveTools";
-import { fleetNewestVersion, releaseTarget, versionBelow, type Release } from "./versions";
+import { releaseTarget, versionBelow, type Release } from "./versions";
+import { EmptyState } from "./ui/EmptyState";
+import { Skeleton } from "./ui/Skeleton";
 import "./styles/fleet-overview.css";
 
 /** A one-time enrollment code and the command that redeems it. */
@@ -71,129 +72,6 @@ type FleetProps = {
   onDismissCode: () => void;
   onNotice: (sentence: string) => void;
 };
-
-/**
- * Where to get the device runtime: a compact strip under the fleet, not the page's first card.
- *
- * Every value is the `/installer` answer: the filename and version are the console's staged file,
- * the size and short hash are over the bytes the link serves. An unavailable installer is one
- * sentence and no link — the page offers no download it cannot honour. The block sits after the
- * fleet because the fleet is the page's subject; the installer is the next step once a machine is
- * missing, and it keeps its sha256 line so the file can be checked after it lands.
- */
-function InstallerBlock(props: {
-  installer: Installer;
-  /** The fleet the strip is drawn beside: its newest build can already be past this file. */
-  devices: readonly Device[];
-  onNotice: (sentence: string) => void;
-  /**
-   * **BARE, AND WHY IT EXISTS (the fortieth list).** On a fleet of zero this block is the page's
-   * NEXT STEP and not a footnote, so the first-run card hosts it. Hosting it framed would be a card
-   * inside a card — the exact shape the thirty-eighth list removed from Settings — so the same
-   * component draws its contents without its own box, and there is still only ONE place that knows
-   * what the installer's three states look like.
-   */
-  bare?: boolean;
-}) {
-  if (!props.installer.available) {
-    return (
-      <p className="hint installer-missing">
-        No installer is published for this console yet. Install it from the release, then add the
-        machine for its enrollment command.
-      </p>
-    );
-  }
-  const installer = props.installer;
-  // **AN INVITATION THE PAGE'S OWN NEXT LINE MAKES POINTLESS IS NOT AN INVITATION (the thirty-sixth
-  // list).** Measured at 1440 on `0.3.273-ux137`: an accent-filled `Download Windows installer` sat
-  // directly above `The fleet is already past this file: the newest build any machine reports is
-  // 0.3.292.` — the page's loudest control inviting a press whose answer it had already given, and
-  // the file could fix nothing on that fleet. The strip has TWO states now, and it says which one it
-  // is in: a file the fleet is behind is an invitation (install it and the fleet catches up); a file
-  // the fleet has outrun is a SPARE — what a machine that leaves and comes back, or a new one,
-  // installs — and its download is a quiet secondary control rather than the page's call to action.
-  // **A FLEET OF ZERO IS NEVER "STALE" (the fortieth list).** Measured on an empty fleet: the strip
-  // said `Installer for a new or returning machine` and its note described a fleet already past the
-  // file — about a fleet that does not exist. There is nothing to be behind.
-  const stale = fleetBehindInstaller(props.devices, installer.version);
-  const newest = fleetNewestVersion(props.devices);
-  if (props.bare) {
-    // The contents only: the first-run card owns the box, the heading and the sentence that names
-    // the order. This is the same THREE-STATE body the strip draws everywhere else.
-    return (
-      <div className="first-run-door">
-        <a className="btn primary" href="/installer/download" download>
-          Download Windows installer
-        </a>
-        <p className="hint">
-          {installer.filename} · {bytes(installer.size_bytes)} ·{" "}
-          <span className="mono" title={installer.sha256}>
-            sha256 {installer.sha256.slice(0, 8)}…
-          </span>
-        </p>
-        <button
-          type="button"
-          className="mini installer-digest"
-          onClick={() =>
-            void copyText(installer.sha256).then((ok) =>
-              props.onNotice(ok ? "Digest copied." : "Could not copy the digest.")
-            )
-          }
-        >
-          Copy digest
-        </button>
-      </div>
-    );
-  }
-  return (
-    <section
-      className="installer installer-strip"
-      aria-label="Install the device runtime"
-    >
-      <h2>{stale ? "Installer for a new or returning machine" : "Install the device runtime"}</h2>
-      <a
-        className={stale ? "btn installer-spare" : "btn primary"}
-        href="/installer/download"
-        download
-      >
-        Download Windows installer
-      </a>
-      {/* **A STALE DOWNLOAD IS NOT THE TARGET (the thirty-third list).** The fleet ran 0.3.292
-          while this staged installer was 0.3.291, and the attention block used to call that number
-          "the release" — so the page's one downloadable file passed as the build everything should
-          be measured against. When the machines are already past this file, its own line says so,
-          AND what the file is still good for. */}
-      {stale && (
-        <p className="hint installer-stale">
-          The fleet is already past this file: the newest build any machine reports is {newest}. It
-          installs a machine that is not in the fleet yet, or one that comes back after being
-          removed; a machine already running {newest} needs nothing from it.
-        </p>
-      )}
-      <p className="hint">
-        {installer.filename} · {bytes(installer.size_bytes)} ·{" "}
-        {/* **THE DISPLAYED HASH IS A PREFIX; THE CHECK IS THE FULL DIGEST.** The strip showed
-            `sha256 0adcbd7c…` with no title and no copy, so the one executable the console hands
-            out could not be verified from the page. The full 64 hex is the title and one press
-            away; `/installer` is no longer knowledge the operator has to have. */}
-        <span className="mono" title={installer.sha256}>
-          sha256 {installer.sha256.slice(0, 8)}…
-        </span>
-      </p>
-      <button
-        type="button"
-        className="mini installer-digest"
-        onClick={() =>
-          void copyText(installer.sha256).then((ok) =>
-            props.onNotice(ok ? "Digest copied." : "Could not copy the digest.")
-          )
-        }
-      >
-        Copy digest
-      </button>
-    </section>
-  );
-}
 
 /** One thing on the fleet that wants a person: a machine that is away, or one behind the file. */
 type AttentionProblem = {
@@ -278,10 +156,6 @@ function attentionProblems(
   return problems;
 }
 
-/** Whether any machine reports a build newer than the installer on this page. */
-function fleetBehindInstaller(devices: readonly Device[], installerVersion: string): boolean {
-  return devices.some((device) => versionBelow(installerVersion, device.version));
-}
 
 /** The problems folded under the machine they belong to, in the fleet's own order. */
 function attentionMachines(problems: readonly AttentionProblem[]): AttentionMachine[] {
@@ -325,7 +199,7 @@ function AttentionBlock(props: {
 }) {
   if (props.problems.length === 0) {
     return (
-      <section className="card attention attention-clear" aria-label="Needs attention">
+      <section className="card attention attention-clear" aria-label="Needs attention" data-block="attention">
         <p className="attention-clear-line">
           <span className="dot dot-ok" aria-hidden="true" />
           Nothing needs attention.
@@ -347,7 +221,7 @@ function AttentionBlock(props: {
   // the fact rather than a pointer to it.
   const behind = props.release !== null && props.problems.some((problem) => problem.tone === "behind");
   return (
-    <section className="card attention" aria-label="Needs attention">
+    <section className="card attention" aria-label="Needs attention" data-block="attention">
       {/* **AN EYEBROW IS NOT AN `h2` (the hundred-and-fifth list).** Measured 2026-11-11: this card drew an `h2` at
           **10 / 600, uppercase** — exactly the `section.eyebrow` atom's numbers — while the atom says `h2` is
           **17 / 600**. **The tag and the size disagreed, and the tag is what a screen reader hears**: the document
@@ -404,109 +278,18 @@ function AttentionBlock(props: {
 }
 
 /**
- * Home's one section about the machine in context.
+ * The dashboard opens work; the inventory below owns management and filtering.
  *
- * **THE SELECTED MACHINE IS HIGHLIGHTED, NOT REPEATED.** The fleet row already states the name, the
- * reachability word, its age and the build, and the topbar's picker states the name and build for
- * the machine in force. The summary used to state the name, `Running`/`Offline` and a second age —
- * the same machine four times on one screen in three casings (audit-43 F2). It keeps only what the
- * row does not: what the machine can do (the live catalogue counts, or why they are absent) and
- * the two doors, Device → Overview and Connect a client. The row's `is-current` highlight is what
- * says which machine these facts belong to.
+ * ONE DOOR PER CARD (the home-first-screen lane). The card used to carry a second text action,
+ * `Machine details`, beside the filled `Open workspace`; the machine's own page is one tab away
+ * from the workspace this opens, and the attention rows already own the "something is wrong with
+ * this machine" door. Two doors per card, four cards deep, is what pushed Home's first screen
+ * past its interaction budget.
  */
-function SelectedMachine(props: {
-  device: Device;
-  onTools: () => void;
-  onOpenDevice: () => void;
-  onConnect: () => void;
-}) {
-  const device = props.device;
-  const label = device.name ?? shortId(device.id);
-  // The live catalogue is a machine fact, not activity: it answers what this machine can do. The
-  // hook is shared with the Overview tab, so the read is cached for both.
-  const live = useLiveTools(device.id);
-  const offline = !device.online || live.offline;
-  const capabilities = new Set(live.tools.map((tool) => tool.capability)).size;
-  const countsKnown = !offline && !(live.error && live.tools.length === 0);
-  // **THE CARD NAMES WHAT IT IS ABOUT (audit-45 F1, revising audit-43 F2).** With 9VH selected the
-  // card's whole text was `46 tools · 11 capabilities` and two doors: the machine's name and state
-  // lived only in the topbar and in the highlighted row BELOW this card, so the card asked the
-  // reader to remember the click. F2 read the row and the topbar as enough; the operator's own
-  // brief (一目了然) is that a section headed "Selected machine" must say which one at a glance.
-  // The line keeps F2's intent — the AGE stays the row's, and the version appears only when the
-  // frame carried one — while stating the subject: name, the fleet's own presence word, version.
-  // An offline machine keeps the full phrase with its last-seen age, because that age is what the
-  // card's next sentence (counts unavailable) is about.
-  // **THE HEADING IS THE SUBJECT; AN ONLINE MACHINE IS NOT ANNOUNCED TWICE (the thirty-fifth list).**
-  // Measured on the live page with one machine selected: Home grew 908 → 952 px and a 154 px card
-  // read `Selected machine · DESKTOP-9VH92BJ · online · 0.3.292 · 46 tools · 11 capabilities · Open ·
-  // Connect a client` — while the topbar picker stated the name and build and the highlighted row
-  // below stated the name, `online · seen Ns ago` and `v0.3.292`. Three of the card's four facts were
-  // the page's own. The card now led by its label and then said the machine; it leads by the MACHINE
-  // (the same one statement, in the place a section names its subject), and the identity line is gone
-  // for an online machine. An OFFLINE machine keeps one line, because its last-seen age is the reason
-  // the counts below are absent — that age is the only fact the row's `seen … ago` cannot give.
-  return (
-    <section className="card machine-summary" aria-label="Selected machine">
-      <header>
-        <div className="machine-summary-identity">
-          <p className="hint">Selected machine</p>
-          <h2 className="machine-summary-name">{label}</h2>
-        </div>
-      </header>
-      {!device.online && (
-        <p className="machine-summary-who">
-          <span className="machine-summary-presence">{presenceText(device)}</span>
-        </p>
-      )}
-      {offline ? (
-        <p className="hint machine-summary-counts">
-          Tool counts are unavailable while the machine is offline.
-        </p>
-      ) : !countsKnown ? (
-        <p className="hint machine-summary-counts">
-          Tool counts are unavailable until the console can read the machine's list.
-        </p>
-      ) : live.loading && live.tools.length === 0 ? (
-        <p className="hint machine-summary-counts">Reading this machine's tool list…</p>
-      ) : (
-        <button
-          type="button"
-          className="counts-line machine-summary-counts"
-          onClick={props.onTools}
-        >
-          {plural(live.tools.length, "tool")} ·{" "}
-          {plural(capabilities, "capability", "capabilities")}
-        </button>
-      )}
-      <div className="machine-summary-actions">
-        <button
-          type="button"
-          className="primary"
-          aria-label={`Open ${label}`}
-          onClick={props.onOpenDevice}
-        >
-          Open
-        </button>
-        <button type="button" onClick={props.onConnect}>
-          Connect a client
-        </button>
-      </div>
-    </section>
-  );
-}
-
-/** `1 tool` / `6 tools`, in the one place Home states a count. */
-function plural(count: number, noun: string, many = `${noun}s`): string {
-  return `${count} ${count === 1 ? noun : many}`;
-}
-
-/** The dashboard opens work; the inventory below owns management and filtering. */
-function MachineWorkCard({ device, selected, onOpen, onFacts }: {
+function MachineWorkCard({ device, selected, onOpen }: {
   device: Device;
   selected: boolean;
   onOpen: () => void;
-  onFacts: () => void;
 }) {
   const label = device.name ?? shortId(device.id);
   return (
@@ -527,10 +310,9 @@ function MachineWorkCard({ device, selected, onOpen, onFacts }: {
         <div><dt>Workspace</dt><dd>{selected ? "Selected machine" : "Ready to open"}</dd></div>
       </dl>
       <footer>
-        <button type="button" className="primary" aria-label={`Open ${label}`} aria-pressed={selected} onClick={onOpen}>
+        <button type="button" aria-label={`Open ${label}`} aria-pressed={selected} onClick={onOpen}>
           Open workspace <span aria-hidden="true">→</span>
         </button>
-        <button type="button" className="link" onClick={onFacts}>Machine details</button>
       </footer>
     </article>
   );
@@ -554,7 +336,7 @@ function FleetInventory({ props, problems, ready }: {
       (effectiveStatus === "Offline" && !device.online) || (effectiveStatus === "Needs attention" && attention.has(device.id)));
   });
   return (
-    <section className="card fleet-inventory" aria-label="Machine inventory">
+    <section className="card fleet-inventory" aria-label="Machine inventory" data-slot="content" data-block="fleet-inventory">
       <div className="fleet-toolbar">
         <label className="fleet-search">
           <span className="field-label">Search machines</span>
@@ -597,10 +379,8 @@ function FleetInventory({ props, problems, ready }: {
       {/* The no-match sentence stays a real heading; its live region is the independent wrapper.
           A role=status span inside the h2 swallowed the heading's accessible name. */}
       {filtered.length === 0 && props.devices.length > 0 && (
-        <div className="empty-state in-card" role="status">
-          <h2>No machines match these filters.</h2>
-          <button type="button" onClick={() => { setQuery(""); setStatus("All"); }}>Clear filters</button>
-        </div>
+        <EmptyState as="div" inCard role="status" headingLevel={2} title="No machines match these filters."
+          action={<button type="button" onClick={() => { setQuery(""); setStatus("All"); }}>Clear filters</button>} />
       )}
     </section>
   );
@@ -697,22 +477,42 @@ function FleetHome(props: HomePageProps) {
    */
   const [todayFailed, setTodayFailed] = useState<number | null>(null);
   const [todayTotal, setTodayTotal] = useState<number | null>(null);
-  useEffect(() => {
-    let current = true;
-    void (async () => {
-      try {
-        const day = await api.auditDay();
-        if (!current) return;
-        setTodayFailed(day.failed);
-        setTodayTotal(day.client_calls);
-      } catch {
-        /* a silence is not a zero */
-      }
-    })();
-    return () => {
-      current = false;
-    };
+  const todayReadAt = useRef(0);
+  const todayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alive = useRef(true);
+  const readToday = useCallback(async () => {
+    todayReadAt.current = Date.now();
+    try {
+      const day = await api.auditDay();
+      if (!alive.current) return;
+      setTodayFailed(day.failed);
+      setTodayTotal(day.client_calls);
+    } catch {
+      /* a silence is not a zero */
+    }
   }, []);
+  useEffect(() => {
+    alive.current = true;
+    void readToday();
+    return () => {
+      alive.current = false;
+      if (todayTimer.current !== null) clearTimeout(todayTimer.current);
+    };
+  }, [readToday]);
+  /**
+   * **THE DAY MOVES WHILE THE PAGE IS OPEN.** The count was read once on mount, so it kept the
+   * morning's number past the next call and past the next midnight. A live line is a new fact for
+   * the day, so the count re-reads on it - coalesced to at most one read per five seconds, the pace
+   * Activity's own poll already uses, so a busy fleet cannot turn the hub into a request storm.
+   */
+  useEffect(() => {
+    if (props.liveLines === undefined || todayTimer.current !== null) return;
+    const wait = Math.max(0, 5_000 - (Date.now() - todayReadAt.current));
+    todayTimer.current = setTimeout(() => {
+      todayTimer.current = null;
+      void readToday();
+    }, wait);
+  }, [props.liveLines, readToday]);
   const inFlight = (() => {
     if (props.liveState !== "live") return null;
     const rows = (props.liveRunning ?? []).filter((call) => call.tool !== "");
@@ -733,69 +533,80 @@ function FleetHome(props: HomePageProps) {
     if (ageMs > 120_000 || ageMs < -60_000) return null;
     return { line: newest, ageMs };
   })();
-  // **ONE SOURCE FOR THE FLEET'S NUMBERS.** The summary cards below are the only place that
-  // states the totals. A second sentence under "Your machines" used to say "N of M online · K
-  // need attention", and the attention block made a third claim about the same fleet; a reader
-  // could not tell which was current. The counts now come from one helper and one surface owns
-  // them; the side drawer keeps the DETAIL (which machines, which fault), not the totals again.
+  // **ONE SOURCE FOR THE FLEET'S NUMBERS.** The verdict line is the only place that states the
+  // totals. A second sentence under "Your machines" used to say "N of M online · K need
+  // attention", and the attention block made a third claim about the same fleet; a reader could
+  // not tell which was current. The counts come from one helper and one surface owns them; the
+  // attention block keeps the DETAIL (which machines, which fault), not the totals again.
   const facts = fleetFacts(props.devices, problems.map((problem) => problem.device.id));
   const machinesView = props.view === "machines";
-  const metrics = [
-    { label: "Online", value: facts.online, note: "Available to work" },
-    { label: "Offline", value: facts.offline, note: "Last known presence" },
-    { label: "Needs attention", value: facts.needing, note: "Machines to check" },
-    { label: "Machines", value: facts.total, note: "Enrolled in this workspace" }
-  ];
-  const setup = (
-    <section className="card home-setup" aria-label="Access">
-      <div className="section-heading"><h2>Access</h2></div>
-      <p className="hint">Connect an AI client or bring another machine into the workspace.</p>
-      <a className="btn" href="#access">Open access settings <span aria-hidden="true">→</span></a>
+  // **ONE FIRST-RUN CARD, ONE IMPLEMENTATION.** The same card was written twice (the
+  // Machines branch and the Overview branch) with identical text, so every later edit had
+  // to be made twice or the two would drift. It is one element now, used by both views.
+  const firstRun = empty ? (
+    <section className="card first-run" aria-labelledby="first-run-title" data-testid="first-run">
+      {/* **THE HEADING NAMES THE THING THE READER CAN DO.** `Install the device runtime` is true
+          only when the account HAS a file; when the release carries none, claiming "install"
+          would be a heading for a door that is not there. */}
+      <h2 id="first-run-title">
+        {installerRead.state === "read" && installerRead.installer.available
+          ? "Install the device runtime"
+          : "Add your first machine"}
+      </h2>
+      <p className="hint">
+        No machine has enrolled yet. Install this file on the machine you want to run, then
+        press Add a machine for its enrollment command.
+      </p>
       {installerRead.state === "read" ? (
-        <InstallerBlock
-          installer={installerRead.installer}
-          devices={props.devices}
-          onNotice={props.onNotice}
-        />
+        <InstallerBlock installer={installerRead.installer} devices={props.devices} onNotice={props.onNotice} bare />
       ) : installerRead.state === "failed" ? (
-        <section className="installer installer-strip" aria-label="Install the device runtime">
-          <h2>Install the device runtime</h2>
-          <p className="hint installer-stale">
-            The installer could not be read, so this page cannot offer the download or say which
-            build it carries.
-          </p>
+        <p className="hint installer-stale">
+          The installer could not be read, so this page cannot offer the download or say which
+          build it carries.{" "}
           <button type="button" className="mini" onClick={installerRead.retry}>
             Try the installer again
           </button>
-        </section>
+        </p>
       ) : null}
     </section>
-  );
+  ) : null;
   return (
     <div className={"page home-page " + (machinesView ? "machines-page" : "home-dashboard")}>
-      <PageHeading title={machinesView ? "Machines" : "Overview"}
+      <PageHeading slot="header" title={machinesView ? "Machines" : "Overview"}
         kicker="Workspace"
         description={machinesView ? "Find a machine and open its workspace, or manage its enrollment." : "Your machines, current work and the next thing to do."}
-        actions={<>
-          <button type="button" onClick={props.onTokens}>Tokens</button>
-          <button type="button" className="primary" disabled={props.busy} onClick={props.onAddMachine}>Add a machine</button>
-        </>} />
+      />
 
-      {!machinesView && (
-        <section aria-label="Fleet summary">
-          <dl className="metric-grid">
-            {metrics.map((metric) => (
-              <div className="metric-card" key={metric.label}>
-                <dt className="metric-label">{metric.label}</dt>
-                <dd className="metric-value">{ready ? metric.value : "—"}</dd>
-                <dd className="metric-note">{ready ? metric.note : fleet.state === "reading" ? "Reading the fleet…" : "Fleet read unavailable"}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      )}
+      {/* **ONE LINE, NOT FOUR CARDS (Home first-screen lane).** The four equal metric
+          cards were the first 140 px of the page and answered nothing: equal weight, no
+          action, and no sentence saying which number matters. The same computed facts
+          (fleetFacts) now read as one verdict line, the page's S2 status, visible without
+          hover; the actions follow it, so the page's one primary action is the first thing
+          after the answer, not a second answer beside it. */}
+      <section className="home-fleet-summary" aria-label="Fleet summary" data-block="fleet-summary">
+        <p className="page-sub home-verdict-line" data-slot="status">
+          {!ready ? (
+            fleet.state === "reading" ? "Reading the fleet…" : "The machine list could not be read."
+          ) : (
+            <>
+              <span className="home-verdict-online">{facts.online} online</span>
+              {" · "}
+              <span className="home-verdict-offline">{facts.offline} offline</span>
+              {" · "}
+              <span className="home-verdict-attention">{facts.needing} needing attention</span>
+              {" · "}
+              <span className="home-verdict-total">{facts.total} machines</span>
+            </>
+          )}
+        </p>
+        <div className="page-actions home-actions">
+          <button type="button" onClick={props.onTokens}>Tokens</button>
+          <button type="button" className={machinesView ? "primary" : undefined} data-slot={machinesView ? "primary" : undefined} disabled={props.busy} onClick={props.onAddMachine}>Add a machine</button>
+          {!machinesView && <button type="button" className="primary" data-slot="primary" onClick={props.onConnect}>Connect a client</button>}
+        </div>
+      </section>
       {fleet.state === "failed" && (
-        <div className="notice" role="status">
+        <div className="notice" role="status" data-slot="error">
           <span title={fleet.reason}>{props.devices.length > 0
             ? "The console could not read the machine list; the machines below are the last list it read."
             : "The console could not read the machine list."}</span>
@@ -803,53 +614,16 @@ function FleetHome(props: HomePageProps) {
         </div>
       )}
       {machinesView ? (
-        <>
+        <div className="machines-content" data-slot="content">
           <FleetInventory props={props} problems={problems} ready={ready} />
-          {empty && <section
-              className="card first-run"
-              aria-labelledby="first-run-title"
-              data-testid="first-run"
-            >
-              {/* **THE HEADING NAMES THE THING THE READER CAN DO.** `Install the device runtime` is true
-                  only when the account HAS a file; when the release carries none, claiming "install"
-                  would be a heading for a door that is not there. */}
-              <h2 id="first-run-title">
-                {installerRead.state === "read" && installerRead.installer.available
-                  ? "Install the device runtime"
-                  : "Add your first machine"}
-              </h2>
-              <p className="hint">
-                No machine has enrolled yet. Install this file on the machine you want to run, then
-                press Add a machine for its enrollment command.
-              </p>
-              {installerRead.state === "read" ? (
-                <InstallerBlock
-                  installer={installerRead.installer}
-                  devices={props.devices}
-                  onNotice={props.onNotice}
-                  bare
-                />
-              ) : installerRead.state === "failed" ? (
-                <p className="hint installer-stale">
-                  The installer could not be read, so this page cannot offer the download or say which
-                  build it carries.{" "}
-                  <button type="button" className="mini" onClick={installerRead.retry}>
-                    Try the installer again
-                  </button>
-                </p>
-              ) : null}
-            </section>}
-          {!empty && setup}
-        </>
+          {firstRun}
+        </div>
       ) : (
-        <div className="dashboard-grid">
+        <div className="dashboard-grid" data-slot="content">
           <div className="dashboard-main">
-            <section className="home-machines" aria-labelledby="home-machines-heading">
+            <section className="home-machines" aria-labelledby="home-machines-heading" data-block="machines">
               <div className="section-heading home-section-heading">
-                <div>
-                  <h2 id="home-machines-heading">Your machines</h2>
-                </div>
-                <a className="btn" href="#machines">View all machines <span aria-hidden="true">→</span></a>
+                <h2 id="home-machines-heading">Your machines</h2>
               </div>
               {/* **THE SKELETON LIVES WHERE ITS REPLACEMENT WILL LIVE.** It used to sit above
                   `.dashboard-grid`, so the `/fleet` answer removed 200 px above the grid and pushed
@@ -858,54 +632,20 @@ function FleetHome(props: HomePageProps) {
                   slot's reserved height keeps its box stable when the cards arrive. */}
               <div className="machine-work-slot">
                 {fleet.state === "reading" && props.devices.length === 0 && (
-                  <div className="skeleton-list machine-work-skeleton" aria-label="Reading the machine list" role="status">
-                    {[0, 1, 2].map((row) => <div className="skeleton-row" key={row}><span className="skeleton skeleton-name" /><span className="skeleton skeleton-line" /></div>)}
-                  </div>
+                  <Skeleton label="Reading the machine list" className="machine-work-skeleton">
+                    {[0, 1, 2].map((row) => <Skeleton.Row key={row} />)}
+                  </Skeleton>
                 )}
                 {props.devices.length > 0 && (
                   <div className="machine-work-grid" role="group" aria-label="Machine workspaces">
                     {props.devices.map((device) => <MachineWorkCard key={device.id} device={device}
-                      selected={props.selectedId === device.id} onOpen={() => props.onOpen(device.id)} onFacts={() => props.onOpenMachine(device.id)} />)}
+                      selected={props.selectedId === device.id} onOpen={() => props.onOpen(device.id)} />)}
                   </div>
                 )}
               </div>
-              {empty && <section
-              className="card first-run"
-              aria-labelledby="first-run-title"
-              data-testid="first-run"
-            >
-              {/* **THE HEADING NAMES THE THING THE READER CAN DO.** `Install the device runtime` is true
-                  only when the account HAS a file; when the release carries none, claiming "install"
-                  would be a heading for a door that is not there. */}
-              <h2 id="first-run-title">
-                {installerRead.state === "read" && installerRead.installer.available
-                  ? "Install the device runtime"
-                  : "Add your first machine"}
-              </h2>
-              <p className="hint">
-                No machine has enrolled yet. Install this file on the machine you want to run, then
-                press Add a machine for its enrollment command.
-              </p>
-              {installerRead.state === "read" ? (
-                <InstallerBlock
-                  installer={installerRead.installer}
-                  devices={props.devices}
-                  onNotice={props.onNotice}
-                  bare
-                />
-              ) : installerRead.state === "failed" ? (
-                <p className="hint installer-stale">
-                  The installer could not be read, so this page cannot offer the download or say which
-                  build it carries.{" "}
-                  <button type="button" className="mini" onClick={installerRead.retry}>
-                    Try the installer again
-                  </button>
-                </p>
-              ) : null}
-            </section>}
+              {firstRun}
             </section>
-            {props.device !== null && <SelectedMachine device={props.device} onTools={props.onTools} onOpenDevice={props.onDevice} onConnect={props.onConnect} />}
-            <section className="card home-recent-context" aria-label="Recent fleet activity">
+            <section className="card home-recent-context" aria-label="Recent fleet activity" data-block="recent">
               <div className="section-heading home-section-heading">
                 <h2>Recent activity</h2><a className="btn" href="#activity">View activity <span aria-hidden="true">→</span></a>
               </div>
@@ -997,13 +737,12 @@ function FleetHome(props: HomePageProps) {
           <aside className="dashboard-aside">
             {/* Setup is present from the first paint; the attention block arrives with the fleet read.
                 Keeping the stable card above the late insert stops the aside from shifting (CLS). */}
-            {!empty && setup}
-            {ready && props.devices.length > 0 && <AttentionBlock problems={problems} fleet={fleet} release={release} onOpen={props.onOpenMachine} />}
+              {ready && props.devices.length > 0 && <AttentionBlock problems={problems} fleet={fleet} release={release} onOpen={props.onOpenMachine} />}
           </aside>
         </div>
       )}
       {props.code && (
-        <section className="card enroll" aria-labelledby="enroll-title">
+        <section className="card enroll" aria-labelledby="enroll-title" data-block="enroll">
           <header className="enroll-head">
             <h2 id="enroll-title" ref={enrollTitle} tabIndex={-1}>
               Enrollment command
@@ -1018,14 +757,18 @@ function FleetHome(props: HomePageProps) {
               className="primary"
               onClick={() =>
                 void copyText(props.enrollCommand).then((ok) =>
-                  props.onNotice(ok ? "Enrollment command copied." : "Could not copy the command.")
+                  props.onNotice(
+                    ok
+                      ? "Enrollment command copied."
+                      : "Could not copy the command: the browser blocked the clipboard. Select the code and copy it manually, or allow clipboard access."
+                  )
                 )
               }
             >
               Copy command
             </button>
             <button type="button" onClick={props.onTokens}>
-              Tokens
+              Manage tokens
             </button>
             <button type="button" onClick={props.onDismissCode}>
               Dismiss
@@ -1045,12 +788,8 @@ function FleetHome(props: HomePageProps) {
 export type HomePageProps = FleetProps & {
   /** Global dashboard or the dedicated, searchable machine inventory. */
   view?: "overview" | "machines";
-  /// The machine in context. Null draws the fleet alone; a chosen machine adds its summary.
-  device: Device | null;
-  /** Open the selected machine's own page: Device → Overview. */
-  onDevice: () => void;
   /** Open one machine's tab from the fleet table's row menu (`machine` or `memory`). */
-  onOpenTab?: (deviceId: string, tab: "machine" | "memory") => void;
+  onOpenTab?: (deviceId: string, tab: "machine" | "tools") => void;
   /**
    * **THE FLEET'S PULSE, WHILE IT IS BEATING (the hundred-and-ninety-fourth list).** Home answers "what needs me" and "what is
    * there"; it did not answer "is anything happening right now" — that question lived on Activity, a whole page away. The live
@@ -1083,7 +822,6 @@ export type HomePageProps = FleetProps & {
    */
   onFailedMachine?: (deviceId: string) => void;
   onConnect: () => void;
-  onTools: () => void;
 };
 
 export function HomePage(props: HomePageProps) {

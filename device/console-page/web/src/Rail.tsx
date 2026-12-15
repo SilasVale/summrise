@@ -4,7 +4,7 @@ import logoUrl from "./logo.svg";
 export type Page = "home" | "machines" | "activity" | "access" | "device";
 
 /** The fragment names the machine's section: `#device/terminal`. */
-export type DeviceTab = "overview" | "terminal" | "screen" | "files" | "runs" | "tools" | "memory" | "machine";
+export type DeviceTab = "terminal" | "screen" | "files" | "runs" | "tools" | "machine";
 
 export const PAGE_LABELS: Record<Page, string> = {
   home: "Overview",
@@ -15,13 +15,37 @@ export const PAGE_LABELS: Record<Page, string> = {
 };
 
 export const DEVICE_TAB_LABELS: Record<DeviceTab, string> = {
-  overview: "Overview", terminal: "Terminal", screen: "Screen", files: "Files",
-  runs: "Runs", tools: "Tools", memory: "Memory", machine: "Machine"
+  terminal: "Terminal", screen: "Screen", files: "Files",
+  runs: "Runs", tools: "Tools", machine: "Machine"
 };
 
-export const DEVICE_TABS: readonly DeviceTab[] = ["overview", "terminal", "screen", "files", "runs", "tools", "memory", "machine"];
+export const DEVICE_TABS: readonly DeviceTab[] = ["terminal", "screen", "files", "runs", "tools", "machine"];
 
-const GLOBAL_PAGES: readonly Page[] = ["home", "machines", "activity", "access"];
+/**
+ * The one question each Device destination answers.
+ *
+ * A tab that cannot state its question in a sentence is a section of another tab, not a
+ * destination (design rule 12, `docs/PRODUCT.md`). Two tabs with the same question are one tab
+ * under two names. The guard test in `layoutContract.test.ts` makes every destination declare a
+ * question and forbids a repeat; whether the sentence is the right one stays a review judgement.
+ */
+export const DEVICE_TAB_QUESTIONS: Record<DeviceTab, string> = {
+  terminal: "What is this machine executing right now, and how do I take over?",
+  screen: "What is this machine displaying right now?",
+  files: "What is on its disk, and how do I change it?",
+  runs: "What has it executed, and how did each run end?",
+  tools: "What can it do, how do I call it, and what have its capabilities remembered?",
+  machine: "How is it running, and what needs fixing?"
+};
+
+/** The workspace destinations every navigation group shares (the contract's `nav.rail` pages). */
+export const GLOBAL_PAGES: readonly Page[] = ["home", "machines", "activity", "access"];
+/**
+ * The phone bar's five: the four workspace destinations plus the machine door. Device was the
+ * drawer's job; putting it here makes the machine one step away at 390 instead of two or three.
+ * The drawer stays for the machine picker until the deletion lane removes its global group.
+ */
+export const PRIMARY_PAGES: readonly Page[] = [...GLOBAL_PAGES, "device"];
 const ICONS: Record<Page, string> = {
   home: "M4 10.5 12 4l8 6.5V20H4v-9.5ZM9.5 20v-5.5h5V20",
   machines: "M3 4.5h13v10H3zM7 19h5M9.5 14.5V19M19 8h2v12h-6v-2",
@@ -31,20 +55,26 @@ const ICONS: Record<Page, string> = {
 };
 
 /**
- * S5 §7 phone navigation: the four global destinations as a bottom tab bar. The sidebar/drawer
- * stays the overflow door for the selected-machine section; this bar carries the primary IA.
+ * S5 §7 phone navigation: the five primary destinations as a bottom tab bar. The sidebar/drawer
+ * stays the machine picker; this bar carries the primary IA.
  * It is rendered only under 640px and is named separately from the rail so tests and the browser
  * gate can still address the drawer's `Destinations` navigation unambiguously.
  */
-export function MobileTabBar({ page, onPage }: { page: Page; onPage: (page: Page) => void }) {
+export function MobileTabBar({ page, onPage, navigationOpen = false }: {
+  page: Page;
+  onPage: (page: Page) => void;
+  /** The drawer is open over this bar: the drawer's rail is the visible navigation set. */
+  navigationOpen?: boolean;
+}) {
   return (
     <nav className="mobile-tabbar" aria-label="Primary tabs">
-      {GLOBAL_PAGES.map((entry) => (
-        <button key={entry} type="button" className="mobile-tab"
-          // Exactly one visible `aria-current` per document: on a device page the machine's own tab
-          // in DevicePageShell is the current location, so the bottom bar carries no second marker.
-          // The bar still offers Machines as a door; it just does not claim to BE the current page.
-          aria-current={entry === page ? "page" : undefined}
+      {PRIMARY_PAGES.map((entry) => (
+        <button key={entry} type="button" className="mobile-tab" data-destination={entry}
+          // `aria-current` is per navigation landmark, not per document: this bar marks the
+          // destination it is showing, and the rail marks its own (at most one marker in each).
+          // While the drawer covers this bar, the drawer's rail is the visible set, so this
+          // bar carries no marker at all.
+          aria-current={!navigationOpen && entry === page ? "page" : undefined}
           onClick={() => onPage(entry)}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d={ICONS[entry]} />
@@ -64,8 +94,9 @@ export function Rail({ page, onPage, machineName, footer }: {
   footer?: ReactNode;
 }) {
   const destination = (entry: Page) => (
-    // A device page's single marker belongs to its machine tab, not to the global rail too.
-    <button key={entry} type="button" className="rail-btn" aria-current={page !== "device" && entry === page ? "page" : undefined}
+    // Each landmark marks its own current item: the rail marks the destination, the Device tab
+    // strip marks the tab. The picker (`#device`, no machine) still has a current destination.
+    <button key={entry} type="button" className="rail-btn" data-destination={entry} aria-current={entry === page ? "page" : undefined}
       title={entry === "device" && machineName ? machineName : PAGE_LABELS[entry]} onClick={() => onPage(entry)}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d={ICONS[entry]} />

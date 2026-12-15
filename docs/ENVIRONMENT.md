@@ -59,7 +59,7 @@ round that added the last group of them also added `SUMMRISE_CONSOLE_PAGE_DIR`, 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_NODE` | `device/device/src/console.rs:55,62` | off | `1` | The console-channel identity check: the channel's device id must name this node's identity. | operator-gate | unset |
-| `SUMMRISE_OPS_STREAM` | `device/device/src/http.rs:1052,1059`; `device/console/src/ops/mod.rs:48,148` | off | device: `on`, `local`, `relay`; console: `local`, `relay` (an `on` is off for the console) | The Ops stream rollout: `on` opens the legacy wire keys, `local`/`relay` open the frames and the Ops route table (`/ops/health` always answers). | operator-gate | unset |
+| `SUMMRISE_OPS_STREAM` | `device/device/src/http.rs:1052,1059`; `device/console/src/ops/mod.rs:48,148` | off | device: `on`, `local`, `relay`; console: `local`, `relay` (an `on` is off for the console) | The Ops stream rollout: `on` opens the legacy wire keys, `local`/`relay` open the frames and the Ops route table (`/ops/health` always answers). The console page no longer mounts an Ops workspace (retired 2026-12-14); the takeover card on Device > Screen still needs the console's `local` to reach `/ops/takeover`. | operator-gate | unset |
 | `SUMMRISE_P3_CLAIMS` | `device/console/src/control_plane.rs:20,24` | off | `1` | The console emits the signed enrolment credential in the registration answer and the token file. | operator-gate | unset |
 | `SUMMRISE_P3_PRINCIPALS` | `device/console/src/http.rs:332` | off | `1` | The principal control plane: members, join codes, role revocation. | operator-gate | unset |
 | `SUMMRISE_C1_ASSERTIONS` | `device/console/src/http.rs:334` | off | `1` | Mounts the principal-assertion mint (`POST /principal/assertion`). | operator-gate | unset |
@@ -94,8 +94,7 @@ authorizes anything: the device still makes the one admission decision and write
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_CONSOLE_PAGE_DIR` | `device/console/src/http/page_host.rs:93` | unset: the embedded page | directory path (an empty value is ignored) | Serves the console page and icon from a runtime directory instead of the embedded build, re-reading it on every request. The directory is served only behind the signed `page-subkey.json` + `page-manifest.json` chain: `root_public_key` (the console grant key's public half) is the pin, `SUMMRISE_PAGE_MANIFEST_MIN_EPOCH` the epoch floor, and every request re-verifies. A failed verification is a request-time 500, never the embedded page; a configured directory with no pin fails startup. With no signing producer shipped, leave it unset. | operator | unset |
-| `SUMMRISE_OPS_STREAM_MODE` | `device/console-page/web/src/opsFlag.ts:32` | off | `local`, `relay`, anything else = off | A console-web host/test override for the ops flag when the page was not stamped; no Rust process reads it. | test | unset |
+| `SUMMRISE_CONSOLE_PAGE_DIR` | `device/console/src/http/page_host.rs:92` | unset: the embedded page | directory path (an empty value is ignored) | Serves the console page and icon from a runtime directory instead of the embedded build, re-reading it on every request. The directory is served only behind the signed `page-subkey.json` + `page-manifest.json` chain: `root_public_key` (the console grant key's public half) is the pin, `SUMMRISE_PAGE_MANIFEST_MIN_EPOCH` the epoch floor, and every request re-verifies. A failed verification is a request-time 500, never the embedded page; a configured directory with no pin fails startup. With no signing producer shipped, leave it unset. | operator | unset |
 
 ## Browser and browsing
 
@@ -187,7 +186,6 @@ binary's identity.
 | `CONSOLE_BROWSER` | `scripts/console-live-check.mjs:54`; `device/console-page/web/scripts/a11y-audit.mjs:1307` (use), `:1312` (message); `device/console-page/web/scripts/screenshot.mjs:2374` (use), `:2382` (message) | `/usr/bin/google-chrome` in the live check | path | The browser the console harnesses use. | test | unset |
 | `PERF_GATE_CHROME` | `scripts/perf-gate.mjs:197` | unset: `CHROME` or the built-in default | path | A second browser override for the perf gate. | test | unset |
 | `PLAYWRIGHT_BROWSERS_PATH` | `scripts/layout-gate.test.mjs:19` | `$HOME/.cache/ms-playwright` | directory | Where Playwright browsers are found. | test | unset |
-| `VITE_SUMMRISE_OPS_STREAM` | `device/console-page/web/src/opsFlag.ts:32` | off | `local`, `relay` | Build-time fallback for the console page's ops flag when the page was not stamped. | test | rebuild |
 | `HELLO_GREETING` | `examples/plugins/hello/plugin.ps1:11` | `hi` | string | The greeting the example plugin prints. | dev | unset |
 
 ## Names that are not flags
@@ -240,8 +238,10 @@ the value is read:
   are rollout gates: enable one in a recorded operator window, watch it, and keep the rollback
   (unset) one restart away.
 - **`SUMMRISE_OPS_STREAM` is not one value set.** The device accepts `on`, `local` and `relay`; the
-  console accepts `local` and `relay` (an `on` does not stamp the console page); the React page mounts
-  the Ops views only for `local`. Set the value the process you are configuring understands.
+  console accepts `local` and `relay` (an `on` does not stamp the console page). The React page no
+  longer mounts an Ops workspace (retired 2026-12-14): the value still shapes the device and console
+  Ops routes, and the takeover card on Device > Screen needs the console's `local` to reach
+  `/ops/takeover`. Set the value the process you are configuring understands.
 - **`SUMMRISE_CHROME` is a recovery override, not a production setting.** Leave it unset in
   production and treat a missing managed pack as a pack problem, not a reason to point the device at
   some other browser.

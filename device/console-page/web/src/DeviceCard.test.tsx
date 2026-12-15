@@ -490,6 +490,7 @@ describe("DeviceCard — one row on the fleet", () => {
     fireEvent.click(screen.getByRole("button", { name: "Watch a service" }));
     expect(callbacks.onOpenTab).toHaveBeenCalledWith("machine");
     fireEvent.click(screen.getByRole("button", { name: "Read its memory" }));
-    expect(callbacks.onOpenTab).toHaveBeenCalledWith("memory");
+    // Memory is a section of Tools now, so the row's memory door opens that tab.
+    expect(callbacks.onOpenTab).toHaveBeenCalledWith("tools");
   });
 });

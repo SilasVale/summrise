@@ -2,7 +2,7 @@
 // Copy expectation updated per ux-copy-audit.md #3, #9, #18; ux-audit-console.md P2.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, FLEET_FALLBACK_MS } from "./App";
 import { HttpError } from "./api";
 import { auditFailed } from "./auditFilter";
 import { rangeText } from "./auditTime";
@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => ({
   grant: vi.fn(),
   tokens: vi.fn(),
   createToken: vi.fn(),
+  rotateToken: vi.fn(),
   revokeToken: vi.fn(),
   workspace: vi.fn(),
   setWorkspacePolicy: vi.fn(),
@@ -82,6 +83,7 @@ vi.mock("./api", () => ({
     grant: mocks.grant,
     tokens: mocks.tokens,
     createToken: mocks.createToken,
+    rotateToken: mocks.rotateToken,
     revokeToken: mocks.revokeToken,
     workspace: mocks.workspace,
     setWorkspacePolicy: mocks.setWorkspacePolicy,
@@ -138,6 +140,20 @@ const pluginMocks = vi.hoisted(() => ({ list: vi.fn() }));
 vi.mock("./pluginApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./pluginApi")>();
   return { ...actual, listPlugins: pluginMocks.list };
+});
+
+// The wasm merge is counted, not replaced: one test needs to know how often a root render crosses
+// the boundary, and every other test keeps the real merge and its real answer.
+const mergeMocks = vi.hoisted(() => ({ calls: 0 }));
+vi.mock("./activityMerge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./activityMerge")>();
+  return {
+    ...actual,
+    mergeActivityWindow: (...args: Parameters<typeof actual.mergeActivityWindow>) => {
+      mergeMocks.calls += 1;
+      return actual.mergeActivityWindow(...args);
+    }
+  };
 });
 
 let signedIn = false;
@@ -465,14 +481,23 @@ async function boot() {
 }
 
 /** Boot signed out, sign in with the operator token, and wait for the fleet on Home. */
-/** The fleet's totals have one home now: the summary cards. The removed subline is gone. */
+/** The fleet's totals have one home now: the verdict line. */
 async function fleetCounts(online: number, total: number, needing: number): Promise<void> {
-  const metrics = await screen.findByRole("region", { name: "Fleet summary" });
+  const summary = await screen.findByRole("region", { name: "Fleet summary" });
   await waitFor(() => {
-    expect(within(metrics).getByText("Online").nextElementSibling).toHaveTextContent(String(online));
-    expect(within(metrics).getByText("Offline").nextElementSibling).toHaveTextContent(String(total - online));
-    expect(within(metrics).getByText("Needs attention").nextElementSibling).toHaveTextContent(String(needing));
-    expect(within(metrics).getByText("Machines").nextElementSibling).toHaveTextContent(String(total));
+    expect(summary.querySelector(".home-verdict-online")).toHaveTextContent(`${online} online`);
+    expect(summary.querySelector(".home-verdict-offline")).toHaveTextContent(`${total - online} offline`);
+    expect(summary.querySelector(".home-verdict-attention")).toHaveTextContent(`${needing} needing attention`);
+    expect(summary.querySelector(".home-verdict-total")).toHaveTextContent(`${total} machines`);
+  });
+}
+
+/** Wait for the machine in context to be highlighted in its work card (there is no summary card). */
+async function currentMachine(name: string): Promise<void> {
+  await waitFor(() => {
+    const card = document.querySelector(".machine-work-card.is-current");
+    expect(card).not.toBeNull();
+    expect(card?.querySelector("h3")).toHaveTextContent(name);
   });
 }
 
@@ -511,7 +536,7 @@ function deferred<T>() {
 /**
  * Select a machine from the topbar's menu; Home stays the fleet page and highlights its row.
  *
- * The fleet row's name is a door now (Device → Overview), so a test that wants the selected Home
+ * The fleet row's name is a door now (Device → Terminal), so a test that wants the selected Home
  * selects through the menu, which remains a chooser (audit-43 F1).
  */
 function machineMenu(): HTMLElement {
@@ -525,18 +550,6 @@ function selectDevice(name: string) {
   fireEvent.click(screen.getByLabelText(/^(All machines|Machine: )/));
   const menu = machineMenu();
   fireEvent.click(within(menu).getByRole("button", { name: new RegExp(`^${name}`) }));
-}
-
-/** Open the selected machine's own page from Home's summary: Device → Overview. */
-async function openOverview() {
-  const summary = screen.getByRole("region", { name: "Selected machine" });
-  // **ONE VERB, ONE NAME (audit-44 F9).** The summary's door was `Open Device`; it is `Open`,
-  // named for the machine it opens, like the fleet row and the picker.
-  fireEvent.click(within(summary).getByRole("button", { name: /^Open / }));
-  expect(
-    await screen.findByRole("heading", { name: "At a glance", level: 2 })
-  ).toBeInTheDocument();
-  await waitFor(() => expect(document.title).toBe("Overview · Summrise console"));
 }
 
 /** Open the account menu, where version, console URL, docs and sign out live now. */
@@ -575,29 +588,26 @@ describe("A3 global navigation", () => {
     fireEvent.click(within(global).getByRole("button", { name: "Device" }));
     expect(screen.getByTestId("workspace")).toBe(workspace);
     expect(workspace).toHaveAttribute("data-visible", "yes");
-    expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Device", level: 1 })).toBeInTheDocument();
   });
 
-  it("forgets the Access token reveal when global navigation leaves the page", async () => {
-    mocks.liveTools.mockResolvedValue({ tools: [filesTool] });
-    mocks.createToken.mockResolvedValue({ ...laptop, id: "access-once", name: "access-laptop", token: "srm_access_shown_once" });
+  it("forgets the Access rotated-token reveal when global navigation leaves the page", async () => {
+    mocks.tokens.mockResolvedValue([laptop]);
+    mocks.rotateToken.mockResolvedValue({ ...laptop, id: "access-once", name: "access-laptop", token: "srm_access_shown_once" });
     await openWorkspace();
     selectDevice("workshop");
     const global = screen.getByRole("navigation", { name: "Destinations" });
     fireEvent.click(within(global).getByRole("button", { name: "Access" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
-    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "access-laptop" } });
-    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: String(90 * 86400) } });
-    fireEvent.click(screen.getByRole("checkbox", { name: "Allow destructive tools" }));
-    fireEvent.click(screen.getByRole("button", { name: "Create token" }));
-    await waitFor(() => expect(mocks.createToken).toHaveBeenCalledWith(expect.objectContaining({ name: "access-laptop", device_id: workshop.id, expires_in_s: 90 * 86400, allow_destructive: false })));
+    fireEvent.click(await screen.findByRole("button", { name: "Rotate" }));
+    const dialog = await screen.findByRole("dialog", { name: 'Rotate "laptop-dsh"?' });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Rotate token" }));
+    await waitFor(() => expect(mocks.rotateToken).toHaveBeenCalledWith(tokenId));
     expect(await screen.findByText("srm_access_shown_once")).toBeInTheDocument();
     fireEvent.click(within(global).getByRole("button", { name: "Machines" }));
     expect(screen.queryByText("srm_access_shown_once")).not.toBeInTheDocument();
     fireEvent.click(within(global).getByRole("button", { name: "Access" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     expect(screen.queryByText("srm_access_shown_once")).not.toBeInTheDocument();
-    expect(mocks.createToken).toHaveBeenCalledTimes(1);
+    expect(mocks.rotateToken).toHaveBeenCalledTimes(1);
   });
 
   it.each(["Escape", "Close", "backdrop", "current destination"])("returns phone focus after inert cleanup for %s", async (action) => {
@@ -626,46 +636,24 @@ describe("A3 global navigation", () => {
     } finally { focus.mockRestore(); }
   });
 
-  it("keeps Access and quick Tokens controls bound to their own labels and records", async () => {
+  it("keeps the Access record door and the account Tokens door on the same registry", async () => {
     mocks.tokens.mockResolvedValue([laptop]);
     await openWorkspace();
     selectDevice("workshop");
     fireEvent.click(within(screen.getByRole("navigation", { name: "Destinations" })).getByRole("button", { name: "Access" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     const page = screen.getByRole("main");
     const pageRecordDoor = await within(page).findByRole("button", { name: /laptop-dsh/ });
     fireEvent.click(pageRecordDoor);
-    fireEvent.click(within(page).getByRole("button", { name: "New token" }));
-    const pageName = within(page).getByLabelText("Name") as HTMLInputElement;
-    const pageExpiry = within(page).getByLabelText("Expires") as HTMLSelectElement;
-    const pageForm = pageName.closest(".token-create")!;
-    fireEvent.change(pageName, { target: { value: "page draft" } });
-    fireEvent.change(pageExpiry, { target: { value: String(30 * 86400) } });
-    openAccount();
-    fireEvent.click(within(screen.getByLabelText("Account menu").closest("details")!).getByRole("button", { name: "Tokens" }));
-    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
-    const sheetRecordDoor = await within(dialog).findByRole("button", { name: /laptop-dsh/ });
-    fireEvent.click(sheetRecordDoor);
-    fireEvent.click(within(dialog).getByRole("button", { name: "New token" }));
-    const sheetName = dialog.querySelector<HTMLInputElement>(".token-create input")!;
-    const sheetExpiry = dialog.querySelector<HTMLSelectElement>(".token-create select")!;
-    const sheetForm = sheetName.closest(".token-create")!;
-    expect((within(dialog).getByText("Name", { selector: "label" }) as HTMLLabelElement).control).toBe(sheetName);
-    expect((within(dialog).getByText("Expires", { selector: "label" }) as HTMLLabelElement).control).toBe(sheetExpiry);
-    expect(sheetForm.contains(document.getElementById(sheetForm.getAttribute("aria-labelledby")!))).toBe(true);
-    expect(pageForm.contains(document.getElementById(pageForm.getAttribute("aria-labelledby")!))).toBe(true);
-    expect(dialog.contains(document.getElementById(sheetRecordDoor.getAttribute("aria-controls")!))).toBe(true);
+    expect(pageRecordDoor).toHaveAttribute("aria-expanded", "true");
     expect(page.contains(document.getElementById(pageRecordDoor.getAttribute("aria-controls")!))).toBe(true);
     const ids = Array.from(document.querySelectorAll<HTMLElement>("[id]"), (node) => node.id);
     expect(new Set(ids).size).toBe(ids.length);
-    fireEvent.change(sheetName, { target: { value: "sheet draft" } });
-    fireEvent.change(sheetExpiry, { target: { value: String(90 * 86400) } });
-    expect(pageName).toHaveValue("page draft");
-    expect(pageExpiry).toHaveValue(String(30 * 86400));
-    fireEvent.keyDown(sheetName, { key: "Escape" });
+    // The account menu's Tokens door is the same destination, not a second sheet with its own copy.
+    openAccount();
+    fireEvent.click(within(screen.getByLabelText("Account menu").closest("details")!).getByRole("button", { name: "Manage tokens" }));
     expect(screen.queryByRole("dialog", { name: "Connect a client" })).not.toBeInTheDocument();
-    expect(pageName).toHaveValue("page draft");
-    expect(pageExpiry).toHaveValue(String(30 * 86400));
+    expect(await screen.findByRole("heading", { name: "Access", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: /laptop-dsh/ })).toBeInTheDocument();
   });
 
   it("contains phone drawer focus while keeping its dismissal backdrop interactive", async () => {
@@ -704,9 +692,48 @@ describe("A3 global navigation", () => {
     });
     expect(await screen.findByRole("heading", { name: page === "machines" ? "Access" : "Machines", level: 1 })).toBeInTheDocument();
     if (page === "machines") {
-      expect(screen.getByRole("tab", { name: "Endpoint" })).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(document.querySelector(".access-page") as HTMLElement).getByRole("button", {
+          name: "Connect a client"
+        })
+      ).toBeInTheDocument();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     }
+  });
+
+  it("draws Access's policy as its status and opens the grant form from the page's primary action", async () => {
+    signedIn = true;
+    window.history.replaceState(null, "", "#access");
+    render(<App />);
+    const main = await screen.findByRole("main");
+    const header = main.querySelector<HTMLElement>("header.page-head")!;
+    // The status slot is the workspace read's answer, drawn by the page header: one chip, no copy.
+    const status = await waitFor(() => {
+      const slot = header.querySelector<HTMLElement>('[data-slot="status"]');
+      expect(slot).not.toBeNull();
+      return slot!;
+    });
+    expect(within(status).getByText("Open")).toBeInTheDocument();
+    // The header's one primary action opens the grant form; the empty granted region below has
+    // its own call to action, so the query is scoped to the header.
+    fireEvent.click(within(header).getByRole("button", { name: "Allow a machine" }));
+    expect(await within(main).findByLabelText("Allow a machine")).toBeInTheDocument();
+  });
+
+  it("puts drawer focus on the machine workspace of a device page, where no rail button is current", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 639px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    await openWorkspace();
+    selectDevice("workshop");
+    const trigger = screen.getByRole("button", { name: "Navigation" });
+    fireEvent.click(trigger);
+    fireEvent.click(railDevice());
+    expect(screen.getByRole("heading", { name: "Device", level: 1 })).toBeInTheDocument();
+    // The device page's one aria-current marker is its machine tab in the main content, so the
+    // drawer has none; opening it must still move focus into the dialog.
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Workspace navigation" });
+    expect(within(dialog).getByRole("button", { name: "Device" })).toHaveFocus();
+    expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
   it("opens the phone navigation drawer and returns focus on Escape", async () => {
@@ -821,7 +848,9 @@ describe("App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open machine for attic" }));
 
-    await waitFor(() => expect(window.location.hash).toBe("#device/machine"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/machine?machine=dev-attic-0002")
+    );
     expect(
       await screen.findByRole("heading", { name: "Machine operations", level: 2 })
     ).toBeInTheDocument();
@@ -829,19 +858,213 @@ describe("App", () => {
     expect(localStorage.getItem("summrise.selected.device")).toBe(attic.id);
   });
 
-  it("opens the fleet row's machine on Device → Overview", async () => {
+  it("opens the fleet row's machine on Device → Terminal", async () => {
     // The row's name button and its chevron promised a destination; the press now opens the
-    // machine's own page instead of only selecting it (audit-43 F1).
+    // machine's own page instead of only selecting it (audit-43 F1). Terminal is the Device's
+    // landing tab, so the door lands where the rail does.
     await bootAndSignIn();
 
     fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
 
-    await waitFor(() => expect(window.location.hash).toBe("#device/overview"));
-    expect(
-      await screen.findByRole("heading", { name: "At a glance", level: 2 })
-    ).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#device/terminal?machine=dev-workshop-0001"));
+    expect(screen.getByTestId("workspace")).toHaveAttribute("data-visible", "yes");
     expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
   });
+
+  it("pushes one entry for a machine door, and replaces for a tab or a machine switch", async () => {
+    await bootAndSignIn();
+    const push = vi.spyOn(window.history, "pushState");
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
+      await waitFor(() =>
+        expect(window.location.hash).toBe("#device/terminal?machine=dev-workshop-0001")
+      );
+      // A door enters a position: exactly one entry, so Back returns to Home.
+      expect(push).toHaveBeenCalledTimes(1);
+
+      const sections = screen.getByRole("navigation", { name: "Machine sections" });
+      fireEvent.click(within(sections).getByRole("button", { name: "Files" }));
+      await waitFor(() =>
+        expect(window.location.hash).toBe("#device/files?machine=dev-workshop-0001")
+      );
+      // A tab is a form inside the position: the entry is replaced, not stacked.
+      expect(push).toHaveBeenCalledTimes(1);
+
+      selectDevice("attic");
+      await waitFor(() =>
+        expect(window.location.hash).toBe("#device/files?machine=dev-attic-0002")
+      );
+      // The machine switcher is a scope change, not a new position: same entry.
+      expect(push).toHaveBeenCalledTimes(1);
+    } finally {
+      push.mockRestore();
+    }
+  });
+
+  it("a rail switch replaces the entry instead of stacking one per click", async () => {
+    await bootAndSignIn();
+    const push = vi.spyOn(window.history, "pushState");
+    try {
+      const rail = screen.getByRole("navigation", { name: "Destinations" });
+      fireEvent.click(within(rail).getByRole("button", { name: "Activity" }));
+      await waitFor(() => expect(window.location.hash).toBe("#activity"));
+      fireEvent.click(within(rail).getByRole("button", { name: "Access" }));
+      await waitFor(() => expect(window.location.hash).toBe("#access"));
+      // The rail is on screen the whole time: one click returns, so it never stacks entries.
+      expect(push).not.toHaveBeenCalled();
+    } finally {
+      push.mockRestore();
+    }
+  });
+
+  it("restores the entry Back names in full, and never writes it again", async () => {
+    await bootAndSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/terminal?machine=dev-workshop-0001")
+    );
+    const tab = (name: string) =>
+      within(screen.getByRole("navigation", { name: "Machine sections" })).getByRole("button", { name });
+    fireEvent.click(tab("Files"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/files?machine=dev-workshop-0001")
+    );
+
+    const push = vi.spyOn(window.history, "pushState");
+    // Back to the entry before the tab: the tab switch replaced, it did not stack, so this is
+    // the Terminal the door pushed.
+    act(() => {
+      window.history.replaceState(null, "", "#device/terminal?machine=dev-workshop-0001");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await waitFor(() => expect(tab("Terminal")).toHaveAttribute("aria-current", "page"));
+    // **THE ENTRY BACK LANDED ON IS NOT REWRITTEN.** A partial apply kept the Files tab and the
+    // writer then replaced this entry with `#device/files`.
+    expect(window.location.hash).toBe("#device/terminal?machine=dev-workshop-0001");
+    expect(push).not.toHaveBeenCalled();
+
+    // A fragment that names no tab restores the default rather than keeping the one it left.
+    fireEvent.click(tab("Files"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/files?machine=dev-workshop-0001")
+    );
+    act(() => {
+      window.history.replaceState(null, "", "#device?machine=dev-workshop-0001");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await waitFor(() => expect(tab("Terminal")).toHaveAttribute("aria-current", "page"));
+    expect(window.location.hash).toBe("#device/terminal?machine=dev-workshop-0001");
+
+    // The same for Screen's view: `#device/screen` means Desktop, not the Browser left behind.
+    fireEvent.click(tab("Screen"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/screen?machine=dev-workshop-0001")
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Browser" }));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/screen/browser?machine=dev-workshop-0001")
+    );
+    act(() => {
+      window.history.replaceState(null, "", "#device/screen?machine=dev-workshop-0001");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Machine screen" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      )
+    );
+    expect(window.location.hash).toBe("#device/screen?machine=dev-workshop-0001");
+    push.mockRestore();
+  });
+
+  it("opens a device deep link on the machine it names, not the remembered one", async () => {
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    signedIn = true;
+    window.history.replaceState(null, "", "#device/files?machine=dev-attic-0002");
+    render(<App />);
+    expect(await screen.findByLabelText("Machine: attic")).toBeInTheDocument();
+    expect(await screen.findByRole("main")).toHaveAttribute("data-ui-surface", "files");
+    await waitFor(() => expect(window.location.hash).toBe("#device/files?machine=dev-attic-0002"));
+  });
+
+  // The four address tests below drive a full boot and several applies; on a slow disk the default
+  // 5 s test budget is the host's latency, not the page's work, so they name their own.
+  it("carries the selected machine on Activity, and leaves the fleet pages machine-free", async () => {
+    await bootAndSignIn();
+    await waitFor(() => expect(window.location.hash).toBe("#home"));
+    const rail = screen.getByRole("navigation", { name: "Destinations" });
+
+    // Home is the fleet's dashboard: selecting a machine highlights a row and fills its card,
+    // but the destination is still the fleet, so its address does not pin one machine.
+    selectDevice("workshop");
+    await waitFor(() => expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument());
+    expect(window.location.hash).toBe("#home");
+
+    // Activity's window IS the machine (its scope defaults to the selection): the address names it.
+    fireEvent.click(within(rail).getByRole("button", { name: "Activity" }));
+    await screen.findByRole("heading", { name: "Activity", level: 1 });
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#activity?machine=dev-workshop-0001")
+    );
+
+    // A machine switch is a scope change, not a new position: the same entry names the new one.
+    selectDevice("attic");
+    await waitFor(() => expect(window.location.hash).toBe("#activity?machine=dev-attic-0002"));
+
+    // Machines is the inventory and Access is the workspace's policy: neither is one machine's,
+    // so a selected machine must not be pinned into their addresses.
+    fireEvent.click(within(rail).getByRole("button", { name: "Machines" }));
+    await waitFor(() => expect(window.location.hash).toBe("#machines"));
+    fireEvent.click(within(rail).getByRole("button", { name: "Access" }));
+    await waitFor(() => expect(window.location.hash).toBe("#access"));
+  }, 20_000);
+
+  it("restores Activity's machine from the address on a refresh, ahead of the remembered one", async () => {
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    signedIn = true;
+    window.history.replaceState(null, "", "#activity?machine=dev-attic-0002");
+    const view = render(<App />);
+    expect(await screen.findByLabelText("Machine: attic")).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#activity?machine=dev-attic-0002"));
+
+    // A refresh is the same address applied again: even with another machine remembered, the
+    // address's machine is the one restored.
+    view.unmount();
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    render(<App />);
+    expect(await screen.findByLabelText("Machine: attic")).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#activity?machine=dev-attic-0002"));
+  }, 20_000);
+
+  it("a legacy Activity address with no machine keeps the remembered one", async () => {
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    signedIn = true;
+    window.history.replaceState(null, "", "#activity");
+    render(<App />);
+    expect(await screen.findByLabelText("Machine: workshop")).toBeInTheDocument();
+    // The writer canonicalises the legacy entry to name the machine it restored.
+    await waitFor(() => expect(window.location.hash).toBe("#activity?machine=dev-workshop-0001"));
+  }, 20_000);
+
+  it("keeps Activity's range and machine together in one address", async () => {
+    const to = Date.now();
+    const from = to - 3_600_000;
+    localStorage.setItem("summrise.selected.device", workshop.id);
+    signedIn = true;
+    window.history.replaceState(null, "", `#activity?from=${from}&to=${to}&machine=dev-attic-0002`);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Activity", level: 1 });
+    await waitFor(() => expect(screen.getByLabelText("Machine: attic")).toBeInTheDocument());
+    // The range is read for the machine the address names, and both stay in the fragment.
+    await waitFor(() =>
+      expect(mocks.auditRange).toHaveBeenCalledWith({ from, to }, attic.id, 1000)
+    );
+    expect(window.location.hash).toBe(`#activity?from=${from}&to=${to}&machine=dev-attic-0002`);
+  }, 20_000);
 
   it("shows the console's own 401 sentence in the sign-in panel", async () => {
     // The Rust `/auth` refusal names the actionable thing — the 64 hex characters and the flag
@@ -862,7 +1085,7 @@ describe("App", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(shown);
     expect(screen.queryByText(/^that token was not accepted/)).toBeNull();
-    expect(screen.queryByText("The console could not sign you in.")).toBeNull();
+    expect(screen.queryByText(/The console could not sign you in/)).toBeNull();
     // The cause stays in the title, where the banner's own rule puts evidence.
     expect(screen.getByTitle("401 unauthorized")).toBeInTheDocument();
   });
@@ -876,7 +1099,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The console could not sign you in."
+      "The console could not sign you in. Check the token and try again."
     );
     expect(screen.queryByText("unauthorized")).toBeNull();
   });
@@ -1082,6 +1305,62 @@ describe("App", () => {
     expect(screen.getByText("Read the preserved window")).toBeInTheDocument();
     expect(screen.queryByText(/^Today \(00:00–now\):/)).toBeNull();
     expect(screen.getByText("3 records were dropped while this tab was behind; rereading")).toBeInTheDocument();
+  });
+
+  it("moves the day from a stream event without rereading the thousand-line window", async () => {
+    // The window holds one row and the day counts it.
+    mocks.audit.mockResolvedValue([
+      { ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "The window's row" }
+    ]);
+    mocks.auditDay.mockResolvedValue({
+      day_start_ms: todayStart(), client_calls: 1, failed: 0, console: 0, console_failed: 0,
+      poll: 0, poll_failed: 0, unattributed: 0, unattributed_failed: 0
+    });
+    await bootAndSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    expect(await screen.findByText("The window's row")).toBeInTheDocument();
+    expect(document.querySelector(".activity-today")).toHaveTextContent("1 client call.");
+    const windowReads = mocks.audit.mock.calls.length;
+    const dayReads = mocks.auditDay.mock.calls.length;
+
+    // One pushed line: the day's count moves, and the stream - not a timer - is what asked for it.
+    mocks.auditDay.mockResolvedValue({
+      day_start_ms: todayStart(), client_calls: 2, failed: 0, console: 0, console_failed: 0,
+      poll: 0, poll_failed: 0, unattributed: 0, unattributed_failed: 0
+    });
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "Pushed live"
+    }));
+    expect(await screen.findByText("Pushed live")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.auditDay.mock.calls.length).toBe(dayReads + 1), { timeout: 3000 });
+    // The window was not read again: a poll disguised as an event would show up here.
+    expect(mocks.audit.mock.calls.length).toBe(windowReads);
+    await waitFor(() =>
+      expect(document.querySelector(".activity-today")).toHaveTextContent("2 client calls.")
+    );
+  });
+
+  it("catches up once after a reconnect, and a later snapshot is not a recovery", async () => {
+    mocks.audit.mockResolvedValue([
+      { ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "Before the drop" }
+    ]);
+    await bootAndSignIn();
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    const windowReads = mocks.audit.mock.calls.length;
+
+    // The connection drops; the next snapshot is a re-description of history, so the lines
+    // written while it was down are a hole the page rereads once.
+    act(() => {
+      source.onerror?.(new Event("error"));
+      source.emit("snapshot", { lines: [] });
+    });
+    await waitFor(() => expect(mocks.audit.mock.calls.length).toBe(windowReads + 1));
+
+    // An ordinary snapshot on the open stream is not a recovery and asks for nothing.
+    act(() => source.emit("snapshot", { lines: [] }));
+    await act(async () => {});
+    expect(mocks.audit.mock.calls.length).toBe(windowReads + 1);
   });
 
   it("forgets the paused window and day when another session signs in to the same App", async () => {
@@ -1307,7 +1586,7 @@ describe("App", () => {
       expect(await screen.findByText("Same-session frozen row")).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Pause" }));
       const source = TestEventSource.instances[TestEventSource.instances.length - 1];
-      const poll = intervals.mock.calls.find(([, delay]) => delay === 5000)?.[0];
+      const poll = intervals.mock.calls.find(([, delay]) => delay === FLEET_FALLBACK_MS)?.[0];
       expect(typeof poll).toBe("function");
       await act(async () => (poll as () => void)());
       expect(screen.getByRole("button", { name: /^Resume/ })).toBeInTheDocument();
@@ -1482,7 +1761,7 @@ describe("App", () => {
     // Activity is the audit: every caller is drawn by default, and the hub's console-reads fold is
     // not offered here — its Clients only control is the way to narrow, and only when chosen.
     await waitFor(() => expect(document.querySelectorAll(".timeline-row")).toHaveLength(6));
-    expect(screen.queryByRole("button", { name: /^Console reads ·/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Show console reads ·/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Clients only" })).toHaveAttribute(
       "aria-pressed",
       "false"
@@ -1605,183 +1884,6 @@ describe("App", () => {
     ).toBeInTheDocument();
   });
 
-  it("states the hub's day from the day read, not the lines in hand", async () => {
-    const midnight = todayStart();
-    const since = midnight + (3 * 60 + 12) * 60_000;
-    mocks.devices.mockResolvedValue([
-      { ...workshop, today: { client_calls: 10, failed: 1, since_ms: since } },
-      attic
-    ]);
-    mocks.audit.mockResolvedValue(
-      [1, 2, 3].map((second) => ({
-        ts_ms: midnight + second * 1_000,
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "files.read",
-        detail: null,
-        status: 200,
-        caller: "client",
-        sentence: "Read a file"
-      }))
-    );
-    mocks.auditDay.mockResolvedValue({
-      client_calls: 10,
-      failed: 1,
-      console: 0,
-      console_failed: 0,
-      poll: 0,
-      poll_failed: 0,
-      unattributed: 0,
-      unattributed_failed: 0,
-      since_ms: since
-    });
-    await bootAndSignIn();
-    selectDevice("workshop");
-    await openOverview();
-
-    expect(
-      await screen.findByText(
-        /^Today 10 client calls · 1 failed · spanning 2s · since 03:12$/
-      )
-    ).toBeInTheDocument();
-    // The rows are Activity's: the machine's page draws the day, not the fetched window's three.
-    await waitFor(() => expect(document.querySelectorAll(".timeline-row")).toHaveLength(0));
-  });
-
-  it("reports the day's ten calls, not the window's three", async () => {
-    // The window is 1,000 lines and may hold only three of the day's ten client calls. The day line
-    // says ten; the page draws none of the window's three, because the rows live in Activity.
-    const midnight = todayStart();
-    const lines: AuditLine[] = [];
-    for (let index = 0; index < 997; index++) {
-      lines.push({
-        ts_ms: midnight + 2_000 + index,
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: `console.${index}`,
-        detail: null,
-        status: 200,
-        caller: "console",
-        sentence: `Console read ${index}`
-      });
-    }
-    for (let index = 0; index < 3; index++) {
-      lines.push({
-        ts_ms: midnight + 1_000 + index,
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: `client.${index}`,
-        detail: null,
-        status: 200,
-        caller: "client",
-        sentence: `Client call ${index}`
-      });
-    }
-    mocks.devices.mockResolvedValue([
-      { ...workshop, today: { client_calls: 10, failed: 1 } },
-      attic
-    ]);
-    mocks.audit.mockResolvedValue(lines);
-    mocks.auditDay.mockResolvedValue({
-      client_calls: 10,
-      failed: 1,
-      console: 997,
-      console_failed: 0,
-      poll: 0,
-      poll_failed: 0,
-      unattributed: 0,
-      unattributed_failed: 0
-    });
-    await bootAndSignIn();
-    selectDevice("workshop");
-    await openOverview();
-
-    // The window is full of today's lines, so its oldest line is not the day's first call and the
-    // line states no span; it still states the whole day's count from `/fleet`.
-    expect(
-      await screen.findByText("Today 10 client calls · 1 failed")
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/spanning/)).toBeNull();
-    expect(document.querySelectorAll(".timeline-row")).toHaveLength(0);
-  });
-
-  it("keeps the day's count on the machine's hub, not on Home's fleet row", async () => {
-    // The fleet's `today` and the hub's day line are one rule over one window: `/fleet` serves the
-    // counts, and the hub reads the machine's lines and counts them itself. The fixture holds the
-    // four kinds the rule has to tell apart — a client call, a failed client call, the console's
-    // own read and a failed poll — so the row and the hub can only agree by counting the same two.
-    const midnight = new Date();
-    midnight.setHours(0, 0, 0, 0);
-    const at = (seconds: number) => midnight.getTime() + seconds * 1_000;
-    mocks.devices.mockResolvedValue([
-      { ...workshop, today: { client_calls: 2, failed: 1 } },
-      attic
-    ]);
-    mocks.audit.mockResolvedValue([
-      {
-        ts_ms: at(30),
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "files.read",
-        detail: null,
-        status: 200,
-        caller: "client",
-        sentence: "Read a file"
-      },
-      {
-        ts_ms: at(20),
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "runs.exec",
-        detail: null,
-        status: 424,
-        caller: "client",
-        sentence: "Ran a command"
-      },
-      {
-        ts_ms: at(10),
-        kind: "mcp",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "terminal.list",
-        detail: "device offline",
-        status: 500,
-        caller: "console",
-        sentence: "Listed the terminal sessions"
-      },
-      {
-        ts_ms: at(5),
-        kind: "poll",
-        device_id: workshop.id,
-        token_id: null,
-        tool: "terminal.read",
-        detail: "device offline",
-        status: 502
-      }
-    ]);
-    await bootAndSignIn();
-
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Destinations" })).getByRole("button", { name: "Machines" }));
-    const card = within(screen.getByRole("table", { name: "The fleet" })).getByRole("button", { name: "Open workshop" }).closest("tr");
-    expect(card).not.toBeNull();
-    // Home's table states presence, build and start. How many calls the AI made is the day's noun
-    // and belongs to the hub and to Activity; the old row's `2 client calls · 1 failed` left Home.
-    expect(
-      within(card as HTMLElement).queryByText(/client calls/)
-    ).toBeNull();
-
-    selectDevice("workshop");
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Destinations" })).getByRole("button", { name: "Overview" }));
-    // The day's count belongs to the selected machine's own overview.
-    await openOverview();
-    expect(await screen.findByText(/^Today 2 client calls · 1 failed/)).toBeInTheDocument();
-  });
-
   it("names the day's poll failures apart, and draws them in the Table", async () => {
     // The measured shape this work started from: three client failures, two console failures and
     // 41 reconnect-window poll failures. The last group is a sleeping machine's retries, not the
@@ -1894,7 +1996,9 @@ describe("App", () => {
       await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
       expect(scrollIntoView.mock.contexts[0]).toHaveAttribute("id", "updates");
       // The anchor is a request, not an address: the bar keeps the destination.
-      await waitFor(() => expect(window.location.hash).toBe("#device/machine"));
+      await waitFor(() =>
+        expect(window.location.hash).toBe("#device/machine?machine=dev-workshop-0001")
+      );
 
       // Leave the tab by hand, then come back: the deep link was spent, so nothing scrolls again.
       const section = (name: string) =>
@@ -2019,7 +2123,7 @@ describe("App", () => {
     });
     await bootAndSignIn();
     selectDevice("workshop");
-    await screen.findByRole("region", { name: "Selected machine" });
+    await currentMachine("workshop");
 
     // The header's own menu, opened on the selected machine.
     fireEvent.click(screen.getByLabelText("Machine: workshop"));
@@ -2061,7 +2165,9 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
     expect(await screen.findByRole("dialog", { name: "files.read" })).toBeInTheDocument();
     // The old fragment keeps working, and the address bar is rewritten as the tab's own link.
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools/files.read"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools/files.read?machine=dev-workshop-0001")
+    );
     window.history.replaceState(null, "", window.location.pathname);
   });
 
@@ -2072,7 +2178,7 @@ describe("App", () => {
     await bootAndSignIn();
     // A catalogue belongs to a machine, so pick one the way a person does.
     fireEvent.click(screen.getAllByRole("button", { name: /workshop/ })[0]);
-    await screen.findByRole("region", { name: "Selected machine" });
+    await currentMachine("workshop");
 
     // The late path: no reload, no click — the fragment changes on a page that is already mounted.
     window.history.replaceState(null, "", "#capabilities/files.read");
@@ -2080,7 +2186,9 @@ describe("App", () => {
 
     expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
     expect(await screen.findByRole("dialog", { name: "files.read" })).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools/files.read"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools/files.read?machine=dev-workshop-0001")
+    );
     window.history.replaceState(null, "", window.location.pathname);
   });
 
@@ -2092,13 +2200,15 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(await screen.findByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Device", level: 1 })).toBeInTheDocument();
     await waitFor(() => expect(connectKind()).toBe("ssh"));
 
     // **THE REQUEST IS STATE, NOT THE ADDRESS.** The writer canonicalises the one-shot, so the next
     // click is a NEW fragment rather than the one already in the bar; only then can a repeated tray
     // click reach the dialog again.
-    await waitFor(() => expect(window.location.hash).toBe("#device/terminal"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/terminal?machine=dev-workshop-0001")
+    );
     window.history.replaceState(null, "", "#device/terminal/new=local");
     window.dispatchEvent(new Event("hashchange"));
     await waitFor(() => expect(connectKind()).toBe("pty"));
@@ -2119,7 +2229,9 @@ describe("App", () => {
     // The link is stale: the machine has no such tool. Silence would read as "the console ignored
     // me", so the page says which fact it is.
     expect(await screen.findByText("That tool is not on this machine.")).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools/not-a-tool"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools/not-a-tool?machine=dev-workshop-0001")
+    );
     window.history.replaceState(null, "", window.location.pathname);
   });
 
@@ -3024,33 +3136,28 @@ describe("App", () => {
     // Choosing a machine opens the tabs on the stored tab (Terminal from the rail's entry).
     fireEvent.click(screen.getByRole("button", { name: "Open workshop" }));
     expect(
-      screen.getByRole("heading", { name: "workshop", level: 1 })
+      screen.getByRole("heading", { name: "Device", level: 1 })
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Screen" }));
     expect(screen.getByRole("heading", { name: "Screen", level: 2 })).toBeInTheDocument();
     expect(screen.queryByText("No calls yet.")).not.toBeInTheDocument();
   });
 
-  it("opens the Tokens section of the Connect sheet from the account menu", async () => {
+  it("opens Access from the account menu's Tokens door, without a second sheet", async () => {
     await bootAndSignIn();
 
     openAccount();
     // The fleet header carries its own Tokens door now, so the account menu's is named by its menu.
     const accountMenu = screen.getByLabelText("Account menu").closest("details") as HTMLElement;
-    fireEvent.click(within(accountMenu).getByRole("button", { name: "Tokens" }));
+    fireEvent.click(within(accountMenu).getByRole("button", { name: "Manage tokens" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
-    // The account menu opens the fleet scope: no machine is chosen, so the form can mint only a
-    // token for all machines.
-    expect(within(dialog).getByRole("button", { name: "Create token" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "all machines" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
-    expect(within(dialog).getByText(/spans the fleet/)).toBeInTheDocument();
+    // Tokens is the registry's destination: the Access page, not a sheet with a token list in it.
+    expect(await screen.findByRole("heading", { name: "Access", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Clients and tokens" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Connect a client" })).not.toBeInTheDocument();
   });
 
-  it("opens the Tokens section on the token a record names", async () => {
+  it("opens Access on the token a record names", async () => {
     mocks.audit.mockResolvedValue([tokenCall]);
     mocks.tokens.mockResolvedValue([laptop]);
     await bootAndSignIn();
@@ -3064,8 +3171,13 @@ describe("App", () => {
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: /Show the record for/ }));
     fireEvent.click(screen.getByRole("button", { name: "Manage" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
-    expect(await within(dialog).findByText("laptop-dsh")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Access", level: 1 })).toBeInTheDocument();
+    const managedRow = await screen.findByRole("row", { name: /laptop-dsh/ });
+    expect(managedRow).toHaveClass("is-managed");
+    expect(within(managedRow).getByRole("button", { name: /laptop-dsh/ })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
   });
 
   it("selects a machine without leaving Home, then opens its terminal from Device", async () => {
@@ -3073,12 +3185,10 @@ describe("App", () => {
 
     selectDevice("workshop");
 
-    // Selecting stores the machine and stays on Home: the fleet keeps its verdict and its table,
-    // and the machine is a summary section. The machine's own page is Device.
+    // Selecting stores the machine and stays on Home: the fleet keeps its verdict and its cards.
+    // The machine's own page is Device.
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeInTheDocument();
-    const summary = screen.getByRole("region", { name: "Selected machine" });
-    // The selected machine is highlighted in the table, not repeated in the summary.
-    expect(summary).not.toHaveTextContent("Running");
+    await currentMachine("workshop");
     const card = screen.getByRole("article", { name: "workshop" });
     expect(card).toHaveClass("is-current");
     expect(within(card).getByRole("button", { name: "Open workshop" })).toHaveAttribute("aria-pressed", "true");
@@ -3091,12 +3201,36 @@ describe("App", () => {
     fireEvent.click(railDevice());
     const workspace = await screen.findByTestId("workspace");
     expect(workspace).toHaveAttribute("data-visible", "yes");
-    expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Device", level: 1 })).toBeInTheDocument();
     expect(screen.queryByText(/Grant what the console may do/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Lifetime (seconds)")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute(
       "aria-current",
       "page"
+    );
+  });
+
+  it("opens Home's Connect a client on the Clients and tokens half", async () => {
+    mocks.tokens.mockResolvedValue([laptop]);
+    await bootAndSignIn();
+    selectDevice("workshop");
+    // The selected-machine summary is gone (home-first-screen); Home's Connect door is the
+    // dashboard's primary action, and it is still the one that opens the credential half.
+    const door = screen.getAllByRole("button", { name: "Connect a client" })
+      .find((button) => button.classList.contains("primary"));
+    if (!door) throw new Error("Home drew no primary Connect a client");
+    fireEvent.click(door);
+
+    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
+    // The door is about a client and its credential: the token half is already open, so the
+    // operator does not spend a click re-choosing the tab Home meant.
+    expect(within(dialog).getByRole("tab", { name: "Clients and tokens" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(within(dialog).getByRole("tab", { name: "Endpoint" })).toHaveAttribute(
+      "aria-selected",
+      "false"
     );
   });
 
@@ -3106,20 +3240,37 @@ describe("App", () => {
     fireEvent.click(railDevice());
 
     expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
-    for (const tab of ["Overview", "Files", "Screen", "Runs", "Tools", "Machine", "Terminal"]) {
+    for (const tab of ["Files", "Screen", "Runs", "Tools", "Machine", "Terminal"]) {
       const section = within(screen.getByRole("navigation", { name: "Machine sections" })).getByRole("button", { name: tab });
       fireEvent.click(section);
       expect(section).toHaveAttribute("aria-current", "page");
       expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
-      expect(screen.getByRole("heading", { name: "workshop", level: 1 })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Device", level: 1 })).toBeInTheDocument();
     }
+  });
+
+  it("returns to the Device tab you left, and lands on Terminal the first time", async () => {
+    // I4a: leaving Device for a global destination and coming back used to force Terminal,
+    // throwing away the tab the operator was in the middle of. The tab's own state is the
+    // memory; the first entry is Terminal because that is its initial value.
+    await bootAndSignIn();
+    selectDevice("workshop");
+    fireEvent.click(railDevice());
+    const sections = () => within(screen.getByRole("navigation", { name: "Machine sections" }));
+    expect(sections().getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(sections().getByRole("button", { name: "Files" }));
+    expect(sections().getByRole("button", { name: "Files" })).toHaveAttribute("aria-current", "page");
+    const rail = () => within(screen.getByRole("navigation", { name: "Destinations" }));
+    fireEvent.click(rail().getByRole("button", { name: "Overview" }));
+    fireEvent.click(railDevice());
+    expect(sections().getByRole("button", { name: "Files" })).toHaveAttribute("aria-current", "page");
   });
 
   it("shows the machine's version once per surface: the header chip, and not the page again", async () => {
     await bootAndSignIn();
     selectDevice("workshop");
     fireEvent.click(railDevice());
-    await screen.findByRole("heading", { name: "workshop", level: 1 });
+    await screen.findByRole("heading", { name: "Device", level: 1 });
 
     // The header is the one copy. The shell and the Machine tab draw no second one.
     const header = screen.getByLabelText("Machine: workshop");
@@ -3153,26 +3304,11 @@ describe("App", () => {
     expect(await screen.findByRole("button", { name: /files\.read/ })).toBeInTheDocument();
     expect(await screen.findByText("Hello")).toBeInTheDocument();
     expect(screen.getByLabelText("Command")).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools?machine=dev-workshop-0001")
+    );
   });
 
-  it("opens the machine's Tools tab from the hub's counts line", async () => {
-    mocks.liveTools.mockResolvedValue({ tools: [filesTool, pluginTool] });
-    pluginMocks.list.mockResolvedValue([helloPlugin]);
-    await bootAndSignIn();
-    selectDevice("workshop");
-    await openOverview();
-
-    const counts = await screen.findByRole("button", {
-      name: /2 tools · 2 capabilities · 1 plugin/
-    });
-    fireEvent.click(counts);
-
-    expect(await screen.findByRole("heading", { name: "Tools", level: 2 })).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Tools on this machine", level: 3 })).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Plugins", level: 3 })).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
-  });
 
   // Each retired link is its own test: the two used to share one loop, and the second boot racing
   // the first unmount made the pair flake about once in ten runs.
@@ -3195,7 +3331,9 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { name: "Tools", level: 2 }, { timeout: 3000 })
     ).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools?machine=dev-workshop-0001")
+    );
     view.unmount();
   });
 
@@ -3204,7 +3342,9 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { name: "Tools", level: 2 }, { timeout: 3000 })
     ).toBeInTheDocument();
-    await waitFor(() => expect(window.location.hash).toBe("#device/tools"));
+    await waitFor(() =>
+      expect(window.location.hash).toBe("#device/tools?machine=dev-workshop-0001")
+    );
     view.unmount();
   });
 
@@ -3258,7 +3398,7 @@ describe("App", () => {
     expect(screen.getAllByText(/This machine is offline/)).toHaveLength(1);
     expect(screen.queryByText(/not connected/)).toBeNull();
     // Nor does the empty section pretend the machine is an older build with no tools.
-    expect(screen.getByText("The console has no tool list from this machine yet.")).toBeInTheDocument();
+    expect(screen.getByText(/The console has no tool list from this machine yet\./)).toBeInTheDocument();
     expect(screen.getByText("The console has no plugin list from this machine yet.")).toBeInTheDocument();
   });
 
@@ -3294,9 +3434,9 @@ describe("App", () => {
     const clearInterval = vi.spyOn(window, "clearInterval");
     const { unmount } = await bootAndSignIn();
 
-    // Testing Library's `waitFor` polls on a short interval too; only the page's own 5-second timer is
-    // the poll this test is about.
-    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
+    // Testing Library's `waitFor` polls on a short interval too; only the page's own fallback
+    // sampler is the timer this test is about.
+    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeGreaterThanOrEqual(0);
     const timer = startPoll.mock.results[poll].value;
 
@@ -3462,9 +3602,14 @@ describe("App", () => {
     expect(stored[1].ts_ms).toBeGreaterThan(prior[0].ts_ms);
     expect(localStorage.getItem(VITALS_KEY_PREFIX + attic.id)).toBeNull();
 
-    // A second poll inside the 30 s window moves the fleet, not the history: the stored timestamp
-    // is the only cadence. The five-second poll is the page's only read now (C10) — Activity has
-    // no manual control that repeats it — so this waits for the page's own clock.
+    // A second fleet read inside the 30 s window moves the fleet, not the history: the stored
+    // timestamp is the only cadence. The stream's channel boundary asks for the read now (the
+    // fallback sampler is a minute away), so it arrives without waiting on a clock.
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: Date.now(), caller: "console", tool: "device.left",
+      sentence: "A machine left its channel"
+    }));
     await waitFor(() => expect(mocks.devices).toHaveBeenCalledTimes(2), { timeout: 6_000 });
     expect(JSON.parse(localStorage.getItem(VITALS_KEY_PREFIX + workshop.id) ?? "[]")).toHaveLength(2);
   }, 10_000);
@@ -3619,31 +3764,30 @@ describe("App", () => {
     expect(mocks.audit).toHaveBeenCalledTimes(reads);
   });
 
-  it("counts a line the fetched window slid in, not the list's length", async () => {
-    // The window that fills the list is `/audit`, and it slides: one old line leaves while one new
-    // line arrives, so the list's length does not move even though a call is new.
+  it("counts a paused page's new lines by their time, not by the list's length", async () => {
+    // A paused page counts what arrived after the pause from the stream, not by comparing list
+    // lengths: an older line can arrive late (a reconnect's snapshot, a device catching up) and is
+    // not "new", while a newer one is counted even though the list's length barely moves.
     mocks.audit.mockResolvedValue([{ ...tokenCall, ts_ms: 1 }]);
     await bootAndSignIn();
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
     await screen.findByRole("heading", { name: "Activity", level: 1 });
 
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-    mocks.audit.mockResolvedValue([
-      {
-        ...tokenCall,
-        ts_ms: Date.now() + 5_000,
-        tool: "files.read",
-        detail: null,
-        status: 200
-      }
-    ]);
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: 1, tool: "files.read", detail: null, status: 200,
+      sentence: "An older line arrives late"
+    }));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
 
-    // The five-second poll is the page's only read now (C10): while paused it keeps fetching, and
-    // Resume is how the operator sees what arrived.
-    expect(
-      await screen.findByRole("button", { name: "Resume (1 new)" }, { timeout: 6_000 })
-    ).toBeInTheDocument();
-  }, 10_000);
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: Date.now() + 5_000, tool: "files.read", detail: null, status: 200,
+      sentence: "A newer line"
+    }));
+    expect(await screen.findByRole("button", { name: "Resume (1 new)" })).toBeInTheDocument();
+  });
 
   it("says the audit read failed, with its reason and a retry, instead of following it", async () => {
     // audit-38 F6: the audit was unread, but Activity still said it was following the record; the
@@ -4065,7 +4209,7 @@ describe("App", () => {
     ).toBeInTheDocument();
 
     // A failed poll repeats the read's failure. The page keeps one statement, not a second copy.
-    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
+    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeGreaterThanOrEqual(0);
     window.clearInterval(startPoll.mock.results[poll].value as number);
     await act(async () => {
@@ -4142,7 +4286,7 @@ describe("App", () => {
     ).toBeInTheDocument();
 
     // Two more failed polls of the same read: a repeat is the same failure, not a second statement.
-    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
+    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeGreaterThanOrEqual(0);
     window.clearInterval(startPoll.mock.results[poll].value as number);
     await act(async () => {
@@ -4328,4 +4472,110 @@ describe("App", () => {
     expect(document.body.textContent).not.toContain("only here");
   });
 
+  it("an unchanged reread does not cross the wasm merge again, and a changed one does", async () => {
+    // Stage4 prep adaptation (was 5ddd101f's five-second poll): on integration/stage1 the audit
+    // window is owned by the /events stream, so there is no poll interval to advance. The same
+    // reread of the same window is now driven by a lagged frame's catch-up, which calls the same
+    // `rereadAudit` reader the poll used to call.
+    const window = Array.from({ length: 30 }, (_, index) => ({
+      ...tokenCall,
+      ts_ms: Date.now() - index * 1_000,
+      tool: `poll.${index}`,
+      sentence: `Polled call ${index}`
+    }));
+    // A real HTTP answer is a fresh array with the same content; that is the case the memo must
+    // hit. Flipping `changed` makes the next answer differ in one tool, so the same driving
+    // proves the memo is keyed on content rather than frozen. A flag, not an answer count: how
+    // many reads boot and the scope effect made before this test drives its own is not pinned.
+    let changed = false;
+    // The unchanged reread is gated: its answer is held until this test releases it, so the
+    // assertions below run after that reread has landed (every state update flushed), not while
+    // it is still on the wire - early, even an unmemoised merge would not have run yet.
+    let holdNext = false;
+    let releaseHeld: (() => void) | null = null;
+    mocks.audit.mockImplementation(async () => {
+      const answer = window.map((line, index) =>
+        changed && index === 0 ? { ...line, tool: "poll.changed", sentence: "Changed call" } : { ...line }
+      );
+      if (holdNext) {
+        holdNext = false;
+        return new Promise<typeof answer>((resolve) => {
+          releaseHeld = () => resolve(answer);
+        });
+      }
+      return answer;
+    });
+    await bootAndSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    await screen.findByRole("heading", { name: "Activity", level: 1 });
+    await waitFor(() => expect(document.querySelectorAll(".timeline-row")).toHaveLength(30));
+    await waitFor(() => expect(mocks.audit).toHaveBeenCalled());
+    expect(mergeMocks.calls).toBeGreaterThan(0);
+
+    // One reread, unchanged content: a lagged frame asks the stream's catch-up for the window,
+    // the audit answers with equal JSON, and the merge must not run again.
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    const beforeUnchanged = mergeMocks.calls;
+    const readsBefore = mocks.audit.mock.calls.length;
+    holdNext = true;
+    await act(async () => {
+      source.emit("lagged", { dropped: 1 });
+    });
+    await waitFor(() => expect(mocks.audit.mock.calls.length).toBeGreaterThan(readsBefore));
+    await waitFor(() => expect(releaseHeld).not.toBeNull());
+    await act(async () => {
+      releaseHeld?.();
+    });
+    releaseHeld = null;
+    expect(mergeMocks.calls).toBe(beforeUnchanged);
+
+    // One more reread, changed content: the merge runs again, so the assertion above is not merely
+    // observing a page that stopped rereading.
+    changed = true;
+    const beforeChanged = mergeMocks.calls;
+    const readsBeforeChanged = mocks.audit.mock.calls.length;
+    await act(async () => {
+      source.emit("lagged", { dropped: 1 });
+    });
+    await waitFor(() => expect(mocks.audit.mock.calls.length).toBeGreaterThan(readsBeforeChanged));
+    await waitFor(() => expect(screen.getByText("Changed call")).toBeInTheDocument());
+    expect(mergeMocks.calls).toBeGreaterThan(beforeChanged);
+  }, 30_000);
+
+});
+
+/**
+ * **THE DAY'S FAILURES, ONE CLICK (the two-hundredth list).** The hub's button says `Today N of M
+ * calls failed` and opens Activity with the failures filter on. The count is `/audit/day`'s client
+ * bucket of the local day; the rows behind the click must be that same set - not the whole fetched
+ * window's failures, which span more than a day and count console reads the day count leaves out.
+ */
+describe("the hub's day-failure door", () => {
+  // The door sets the day's failure filter: the day's range, the client caller scope the
+  // count used, and no leftover device/token/tool. Expected: exactly the rows the count counted.
+  it("opens Activity on exactly the rows the day count counted", async () => {
+    pinDayClock();
+    const start = todayStart();
+    // Newest first. Two client calls today (one failed), one failed console read today, and two
+    // rows from yesterday (one failed) that the sliding window also holds.
+    mocks.audit.mockResolvedValue([
+      { ...tokenCall, ts_ms: start + 3 * 3_600_000, tool: "system.process_list", status: 500, caller: "console", sentence: "TODAY CONSOLE FAILED" },
+      { ...tokenCall, ts_ms: start + 2 * 3_600_000, tool: "runs.exec", status: 500, caller: "client", sentence: "TODAY FAILED" },
+      { ...tokenCall, ts_ms: start + 3_600_000, tool: "files.read", status: 200, caller: "client", sentence: "TODAY SUCCEEDED" },
+      { ...tokenCall, ts_ms: start - 3_600_000, tool: "runs.exec", status: 500, caller: "client", sentence: "YESTERDAY FAILED" },
+      { ...tokenCall, ts_ms: start - 2 * 3_600_000, tool: "files.read", status: 200, caller: "client", sentence: "YESTERDAY SUCCEEDED" }
+    ]);
+    await bootAndSignIn();
+    // The count is the client bucket of the day: the console's failed read is not in it.
+    const door = await screen.findByRole("button", { name: /Today 1 of 2 calls failed/ });
+    fireEvent.click(door);
+    await screen.findByRole("heading", { name: "Activity", level: 1 });
+    expect(await screen.findByText("TODAY FAILED")).toBeInTheDocument();
+    expect(screen.queryByText("TODAY SUCCEEDED")).toBeNull();
+    expect(screen.queryByText("YESTERDAY SUCCEEDED")).toBeNull();
+    // Both fail today: the filter is status-only (the window's other failures survive it) and it
+    // counts every caller (the console's failed read, which the day count left out, is drawn).
+    expect.soft(screen.queryByText("YESTERDAY FAILED")).toBeNull();
+    expect.soft(screen.queryByText("TODAY CONSOLE FAILED")).toBeNull();
+  });
 });

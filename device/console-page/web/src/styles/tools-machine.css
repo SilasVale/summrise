@@ -1,7 +1,7 @@
 /* A3 operations layout; shared theme owns palette, type, controls and focus. */
 .tools-tab, .system-page { display: grid; min-width: 0; gap: var(--sp-6); }
 .tools-workbench { display: grid; min-width: 0; gap: var(--sp-6); }
-.tools-action-area, .tools-catalogue, .tools-plugins { min-width: 0; }
+.tools-action-area, .tools-catalogue, .tools-memory, .tools-plugins { min-width: 0; }
 .tools-section-header { display: grid; gap: var(--sp-1); }
 .tools-section-header > :is(h3, p) { margin: 0; }
 .tools-tab .tools-section { align-content: start; gap: var(--sp-4); }
@@ -62,9 +62,10 @@
 .system-page .service-address { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
 .system-page .service-actions, .system-page .service-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 @media (min-width: 1180px) {
-  .tools-workbench { grid-template-columns: minmax(0, 1fr) minmax(18rem, 22rem); grid-template-areas: "catalogue command" "plugins plugins"; align-items: start; }
+  .tools-workbench { grid-template-columns: minmax(0, 1fr) minmax(18rem, 22rem); grid-template-areas: "catalogue command" "memory memory" "plugins plugins"; align-items: start; }
   .tools-action-area { grid-area: command; }
   .tools-catalogue { grid-area: catalogue; }
+  .tools-memory { grid-area: memory; }
   .tools-plugins { grid-area: plugins; }
   .plugin-management .plugin-row { grid-template-columns: minmax(0, 1.2fr) minmax(16rem, .8fr); }
   .plugin-management .plugin-inspection { border-inline-start: 1px solid var(--line); padding-inline-start: var(--sp-4); }
@@ -82,7 +83,7 @@
 @container tools-tab (max-width: 42rem) {
   .tools-tab .tools-workbench {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "command" "catalogue" "plugins";
+    grid-template-areas: "command" "catalogue" "memory" "plugins";
   }
   .tools-tab .plugin-management .plugin-row { grid-template-columns: minmax(0, 1fr); }
   .tools-tab .plugin-management .plugin-inspection {

@@ -9,10 +9,19 @@ export function activity_audit_failed(status: number, ok_false: boolean, detail?
 /**
  * A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
  *
- * `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
- * is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+ * `lines_json` is `JSON.stringify` of the audit lines and `[start_ms, end_ms)` is the day window
+ * (`/audit/day`'s midnight to the read's moment). Text that is not an array counts as no lines:
+ * the page has nothing to count, never a guessed bucket.
  */
-export function activity_counts_json(lines_json: string, start_ms: number): string;
+export function activity_counts_json(lines_json: string, start_ms: number, end_ms: number): string;
+
+/**
+ * Whether a moment is inside the half-open day window `[from_ms, to_ms)`.
+ *
+ * The failure filters and the day's count both narrow to "today"; this is that one narrowing, so
+ * the door's number and the rows it opens on cannot disagree at the boundary.
+ */
+export function activity_in_day_window(ts_ms: number, from_ms: number, to_ms: number): boolean;
 
 /**
  * Whether a tool name is one of the console's channel boundaries (`device.left` / `device.joined`).
@@ -168,6 +177,8 @@ export function audit_source_sentence_json(source_json: string, window_json: str
  */
 export function audit_window_span_json(lines_json: string): string | undefined;
 
+export function bounded_machines_json(devices_json: string): string;
+
 /**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  */
@@ -195,6 +206,8 @@ export function capability_filter_tools_json(tools_json: string, query: string):
  * its members in the given order and its destructive count.
  */
 export function capability_groups_json(sorted_tools_json: string): string;
+
+export function device_journal_indexes_json(lines_json: string, device_id?: string | null): string;
 
 /**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
@@ -375,25 +388,11 @@ export function format_short_device_name(name: string, fleet_names: string[]): s
  */
 export function format_span_text(span_ms: number): string;
 
-/**
- * `{"control":"target","applied":true,...}` -> a typed control ack, or nothing.
- */
-export function frame_parse_control_json(raw_json: string): string | undefined;
+export function forward_carried_sentence(count: number): string;
 
-/**
- * The envelope as the stream reads it, or nothing when the message is not an object at all.
- */
-export function frame_parse_envelope_json(raw_json: string): string | undefined;
+export function forward_listen_sentence_json(rule_json: string, read_at_ms: number): string;
 
-/**
- * `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal, or nothing.
- */
-export function frame_parse_error_json(raw_json: string): string | undefined;
-
-/**
- * A target list: a redacted viewer's entries keep their id and gain no fabricated title or url.
- */
-export function frame_parse_targets_json(raw_json: string): string | undefined;
+export function forward_rule_state_json(rule_json: string): string;
 
 /**
  * The hub's one window sentence from its bucket counts.
@@ -484,6 +483,8 @@ export function machine_contribution_json(console_lines_json: string, machine_ro
  */
 export function machine_counts_json(read_json: string, contributed: number): string;
 
+export function machine_label_json(device_json: string): string;
+
 /**
  * The console's rows and the machine's, one newest-first list (`mergeMachineRows`).
  */
@@ -524,22 +525,9 @@ export function merge_activity_window_json(audit_json: string, live_json: string
  */
 export function merge_fleet_rows_json(console_json: string, rows_json: string): string;
 
-/**
- * The local clock reading with its zone named, from the components and offset the seam read.
- */
-export function ops_clock_json(hours: number, minutes: number, seconds: number, offset_minutes: number): string;
+export function monitor_aggregate_json(targets_json: string): string;
 
-/**
- * The closed seven-key empty-state selection, or nothing when there is content to show.
- */
-export function ops_empty_key_json(input_json: string): string | undefined;
-
-/**
- * Lay already-merged events out as session → txn → call → step rows, in the order given:
- * events with no session fold into one collapsed `Unassigned` group, and each group names
- * itself by its short id or says what is missing.
- */
-export function ops_group_events_json(merged_events_json: string): string;
+export function ops_health_json(wired: boolean, source_states_json?: string | null): string;
 
 /**
  * A lease is a duration, not a timestamp: whole seconds read as `30 s`, anything else as
@@ -548,42 +536,16 @@ export function ops_group_events_json(merged_events_json: string): string;
 export function ops_lease_text_json(ms: number): string;
 
 /**
- * Dedup by `id` and order by `(rank, seq, at_ms)`, stable inside every tie (the seam applies
- * the `localeCompare` id tie-break on top). A late half replaces its earlier one in place
- * when its end-or-seq key reaches the cached copy's — equal keys replace, later arrival wins.
- */
-export function ops_merge_events_json(events_json: string): string;
-
-/**
- * A conservative first-paint row height until the real element height has been measured:
- * a step card is tall, a session header taller than the rest.
- */
-export function ops_row_height_json(row_json: string): number;
-
-/**
  * The ops sheet's short-id spelling, exported for the takeover surfaces that show a wire
  * target id: the same eight-unit cut the grouping labels use, never a second implementation.
  */
 export function ops_short_id_json(id: string): string;
 
-/**
- * Variable-height windowing: real heights (measured by the caller) replace the estimates,
- * offsets accumulate from those heights, and the mounted window is the rows the pixel
- * budget spans — `overscan_px` is a pixel budget, not a row count. A measured height that
- * is absent, zero, negative or NaN reads as no measurement and takes the estimate.
- */
-export function ops_virtual_window_heights_json(rows_json: string, scroll_top: number, viewport_height: number, heights_json: string, overscan_px: number): string;
+export function plugin_failure_text(code: string | null | undefined, message: string): string;
 
-/**
- * Windowed rendering at a fixed row height: only the visible rows plus overscan are ever
- * mounted. A non-positive row height falls back to 28 px, as it did.
- */
-export function ops_virtual_window_json(rows_json: string, scroll_top: number, viewport_height: number, row_height: number, overscan: number): string;
+export function plugin_state_class(state: string): string;
 
-/**
- * Which zone an offset reading names.
- */
-export function ops_zone_json(offset_minutes: number): string;
+export function plugin_tools_text(count: number): string;
 
 /**
  * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
@@ -720,6 +682,11 @@ export function run_state_of_json(value_json?: string | null): string;
  * Fixed copy: no command, argument, path, secret, output body or invented exit code.
  */
 export function run_state_sentence(state: string): string;
+
+/**
+ * Whether the console's sentence already names the row's kind (`session.idle on …`).
+ */
+export function sentence_names_kind(sentence: string, kind: string): boolean;
 
 /**
  * The wrong-door refusal for a parsed scheme at a door, as JSON (`null` when it is the right one).
@@ -924,13 +891,12 @@ export function terminal_not_json(text: string, status: number): string;
 export function terminal_rename_decision_json(tabs_json: string, key: string): string;
 
 /**
- * Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
- * when it would halve a surrogate pair. A non-positive size hands the text back whole, as
- * before. Sizes are the write-slice budget (or tests' small integers): the old loop could
- * not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
- * would-be slice advances one unit instead of hanging — unreachable under that contract.
+ * The UTF-16 end offsets cutting `text` into slices of at most `size` units, moving a boundary
+ * back one unit when it would halve a surrogate pair. The pump slices the caller's own text at
+ * these offsets, so the answer is O(slices) numbers instead of a JSON-escaped copy of the text.
+ * A non-positive size hands the text back whole: one bound, its UTF-16 length.
  */
-export function terminal_split_slices_json(text: string, size: number): string;
+export function terminal_split_bounds_json(text: string, size: number): string;
 
 /**
  * The route the console serves, with the session encoded into its two path segments and the
@@ -1053,7 +1019,8 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly activity_audit_failed: (a: number, b: number, c: number, d: number) => number;
-    readonly activity_counts_json: (a: number, b: number, c: number) => [number, number];
+    readonly activity_counts_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly activity_in_day_window: (a: number, b: number, c: number) => number;
     readonly activity_is_channel_boundary: (a: number, b: number) => number;
     readonly activity_is_client_call: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly activity_is_console_read: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
@@ -1078,10 +1045,12 @@ export interface InitOutput {
     readonly audit_range_text_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly audit_source_sentence_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly audit_window_span_json: (a: number, b: number) => [number, number];
+    readonly bounded_machines_json: (a: number, b: number) => [number, number];
     readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly cap_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly capability_filter_tools_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly capability_groups_json: (a: number, b: number) => [number, number];
+    readonly device_journal_indexes_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];
@@ -1116,10 +1085,9 @@ export interface InitOutput {
     readonly format_seen_ago: (a: number, b: number) => [number, number];
     readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_span_text: (a: number) => [number, number];
-    readonly frame_parse_control_json: (a: number, b: number) => [number, number];
-    readonly frame_parse_envelope_json: (a: number, b: number) => [number, number];
-    readonly frame_parse_error_json: (a: number, b: number) => [number, number];
-    readonly frame_parse_targets_json: (a: number, b: number) => [number, number];
+    readonly forward_carried_sentence: (a: number) => [number, number];
+    readonly forward_listen_sentence_json: (a: number, b: number, c: number) => [number, number];
+    readonly forward_rule_state_json: (a: number, b: number) => [number, number];
     readonly hub_window_sentence: (a: number, b: number) => [number, number];
     readonly join_counts_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly join_kind: (a: number, b: number, c: number, d: number) => [number, number];
@@ -1137,6 +1105,7 @@ export interface InitOutput {
     readonly machine_call_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly machine_contribution_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly machine_counts_json: (a: number, b: number, c: number) => [number, number];
+    readonly machine_label_json: (a: number, b: number) => [number, number];
     readonly machine_merge_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly machine_record_sentence_json: (a: number, b: number) => [number, number];
     readonly machine_row_lines_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
@@ -1145,16 +1114,13 @@ export interface InitOutput {
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly merge_fleet_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly ops_clock_json: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly ops_empty_key_json: (a: number, b: number) => [number, number];
-    readonly ops_group_events_json: (a: number, b: number) => [number, number];
+    readonly monitor_aggregate_json: (a: number, b: number) => [number, number];
+    readonly ops_health_json: (a: number, b: number, c: number) => [number, number];
     readonly ops_lease_text_json: (a: number) => [number, number];
-    readonly ops_merge_events_json: (a: number, b: number) => [number, number];
-    readonly ops_row_height_json: (a: number, b: number) => number;
     readonly ops_short_id_json: (a: number, b: number) => [number, number];
-    readonly ops_virtual_window_heights_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
-    readonly ops_virtual_window_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
-    readonly ops_zone_json: (a: number) => [number, number];
+    readonly plugin_failure_text: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly plugin_state_class: (a: number, b: number) => [number, number];
+    readonly plugin_tools_text: (a: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;
@@ -1178,6 +1144,7 @@ export interface InitOutput {
     readonly run_state_chip: (a: number, b: number) => [number, number];
     readonly run_state_of_json: (a: number, b: number) => [number, number];
     readonly run_state_sentence: (a: number, b: number) => [number, number];
+    readonly sentence_names_kind: (a: number, b: number, c: number, d: number) => number;
     readonly service_door_refusal_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly service_format_uri: (a: number, b: number, c: number, d: number) => [number, number];
     readonly service_name_of_json: (a: number, b: number) => [number, number];
@@ -1211,7 +1178,7 @@ export interface InitOutput {
     readonly terminal_end_cursor_json: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_rename_decision_json: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly terminal_split_slices_json: (a: number, b: number, c: number) => [number, number];
+    readonly terminal_split_bounds_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_stream_path_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly terminal_tab_label_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly terminal_title_from_input_json: (a: number, b: number) => [number, number];

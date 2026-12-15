@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, FLEET_FALLBACK_MS } from "./App";
 import type { Device } from "./api";
 import { resetFleetRecord } from "./useFleetRecord";
 import { resetJoinMarks } from "./useJoinMarks";
@@ -170,7 +170,6 @@ describe("App physical Terminal boundary with colliding session ids", () => {
     render(<App />);
     await waitFor(() => expect(named("terminal.list").some((call) => call.device_id === A.id)).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: "New session" }));
-    fireEvent.click(within(screen.getByRole("dialog", { name: "New terminal session" })).getByRole("button", { name: "Open" }));
     await waitFor(() => expect(named("terminal.create")).toHaveLength(1));
     await hash("#run/" + B.id + "/fixture-run");
     await hash("#device/terminal");
@@ -266,7 +265,7 @@ describe("App physical Terminal boundary with colliding session ids", () => {
     expect(view.container.querySelector(".term-host")).toBe(host);
     await hash("#device/terminal");
     expect(screen.getByLabelText("Find in this session")).toHaveValue("kept on A");
-    const fleet = intervals.mock.calls.find(([, delay]) => delay === 5000);
+    const fleet = intervals.mock.calls.find(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(fleet).toBeDefined();
     await act(async () => { (fleet![0] as () => void)(); });
     expect(view.container.querySelector(".term-host")).toBe(host);

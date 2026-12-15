@@ -1,29 +1,14 @@
 import { useState } from "react";
 import type { Device } from "./api";
-import { lastHeardMs, seenAgo, shortId } from "./format";
+import { lastHeardMs, seenAgo } from "./format";
+import { pickerBoundedMachines as boundedMachines, pickerMachineLabel as machineLabel } from "./logic";
 import type { FleetRead } from "./HomePage";
+import { Notice } from "./ui/Notice";
+import { Skeleton } from "./ui/Skeleton";
 import "./styles/fleet-overview.css";
 
 /** How many of a machine's service names a row shows before the `+N` door. */
 const SERVICES_SHOWN = 3;
-
-/** The console's own bound on a refusal list: name at most this many machines, then count. */
-const REFUSAL_DEVICES = 10;
-
-function machineLabel(device: Device): string {
-  return device.name ?? shortId(device.id);
-}
-
-/**
- * A refusal list bounded the way the console bounds its own (`mcp::device_list_bounded`): the
- * first few machines by name, then how many were left out, so a long fleet cannot become a wall.
- */
-function boundedMachines(devices: Device[]): string {
-  const list = devices.slice(0, REFUSAL_DEVICES).map(machineLabel).join(", ");
-  return devices.length > REFUSAL_DEVICES
-    ? `${list}, and ${devices.length - REFUSAL_DEVICES} more`
-    : list;
-}
 
 /**
  * A device list for a page that needs one: the rail can be the first thing an operator clicks, and
@@ -48,7 +33,8 @@ export function DevicePicker({
   devices,
   onChoose,
   fleetRead,
-  onRetry
+  onRetry,
+  onAddMachine
 }: {
   devices: Device[];
   onChoose: (id: string) => void;
@@ -56,6 +42,12 @@ export function DevicePicker({
   fleetRead?: FleetRead;
   /** Read `/fleet` again after a failed read: the page's Retry, not the shell's poll. */
   onRetry?: () => void;
+  /**
+   * The product's one Add-a-machine verb (Home's fleet panel owns the enrollment code). A confirmed
+   * empty fleet is not a dead end: the picker's sentence already says where machines come from,
+   * and this is that door.
+   */
+  onAddMachine?: () => void;
 }) {
   // The row whose full service list is open, and the last ambiguous service an operator pressed.
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -92,14 +84,11 @@ export function DevicePicker({
       // reserves THEIR shape — a name and one line of facts, at the card's 8 px rhythm — and the page does not
       // jump from a one-line box to a four-row list when the read answers.
       return (
-        <div className="skeleton-list picker-skeleton" aria-label="Reading the machine list" role="status">
+        <Skeleton label="Reading the machine list" className="picker-skeleton">
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       );
     }
     if (fleet.state === "failed") {
@@ -126,6 +115,16 @@ export function DevicePicker({
       <div className="picker-empty">
         <h2 className="picker-empty-title">No machines are enrolled yet</h2>
         <p className="hint">Add one from Home, and it appears here with its own address and version.</p>
+        {onAddMachine && (
+          <button type="button" className="primary" onClick={onAddMachine}>
+            Add a machine
+          </button>
+        )}
+        {onRetry && (
+          <button type="button" className="link" onClick={onRetry}>
+            Refresh the list
+          </button>
+        )}
       </div>
     );
   }
@@ -134,15 +133,10 @@ export function DevicePicker({
       {refusal && (
         // The console's own sentence shape for `AmbiguousService`, minus its token scope: this page
         // is the operator, and every machine here is in scope. The name is not resolved.
-        <div className="notice" role="alert">
-          <span>
-            device {refusal.service} is ambiguous: it names a service offered by more than one
-            machine: {boundedMachines(refusal.holders)}; use the machine id instead
-          </span>
-          <button type="button" onClick={() => setRefusal(null)}>
-            Dismiss
-          </button>
-        </div>
+        <Notice tone="error" action={<button type="button" onClick={() => setRefusal(null)}>Dismiss</button>}>
+          device {refusal.service} is ambiguous: it names a service offered by more than one
+          machine: {boundedMachines(refusal.holders)}; use the machine id instead
+        </Notice>
       )}
       <ul className="picker fleet-picker" aria-label="Choose a machine">
         {devices.map((device) => {

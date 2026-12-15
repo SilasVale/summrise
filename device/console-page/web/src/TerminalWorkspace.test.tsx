@@ -193,14 +193,9 @@ afterAll(() => {
   restoreGlobal(URL, "revokeObjectURL", objectUrls.revoke);
 });
 
-/** Open the pty dialog from the panel head and submit it. */
+/** Open a default pty from the panel head: one press, no confirmation dialog. */
 async function startPtyTab() {
   fireEvent.click(screen.getByRole("button", { name: "New session" }));
-  const dialog = await screen.findByRole("dialog", { name: "New terminal session" });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "New terminal session" })).not.toBeInTheDocument()
-  );
   // The xterm instance is created in an effect after the pty answers; every test that reads
   // `mockedXterm.instances[0]` right after this helper was racing that effect (one run in three).
   await waitFor(() => expect(mockedXterm.instances[0]).toBeDefined());
@@ -235,7 +230,9 @@ describe("TerminalWorkspace hidden overlay boundary", () => {
     const xterm = mockedXterm.instances[0];
     expect(workspace).not.toBeNull();
     expect(host).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    // The connect form is the explicit entry now; New session opens the default shell.
+    fireEvent.click(screen.getByLabelText("Session tools"));
+    fireEvent.click(screen.getByRole("button", { name: "Connect…" }));
     const dialog = await screen.findByRole("dialog", { name: "New terminal session" });
     fireEvent.change(within(dialog).getByLabelText("Kind"), { target: { value: "ssh" } });
     fireEvent.change(within(dialog).getByLabelText("Host"), { target: { value: "db.internal" } });
@@ -392,6 +389,16 @@ describe("TerminalWorkspace tab names", () => {
     expect(screen.queryByRole("button", { name: "Attach to a session" })).not.toBeInTheDocument();
   });
 
+  it("opens the default shell from New session without confirming its own default", async () => {
+    render(<TerminalWorkspace grant={GRANT} />);
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    // The dialog asked for a kind that was already pty and nothing else; it is not part of this path.
+    expect(screen.queryByRole("dialog", { name: "New terminal session" })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.create", { kind: "pty" })
+    );
+  });
+
   it("says the machine is offline before it says anything about sessions", async () => {
     const seen = Date.now() - 5 * 60_000;
     const { container } = render(
@@ -426,10 +433,13 @@ describe("TerminalWorkspace tab names", () => {
     expect(screen.getByRole("button", { name: "New session" })).toBeEnabled();
   });
 
-  it("names the workspace after the machine, not a remote", () => {
+  it("does not repeat the destination name the Device tab already carries", () => {
     render(<TerminalWorkspace grant={GRANT} />);
-    expect(screen.getByRole("heading", { name: /Terminal/ })).toBeInTheDocument();
-    expect(screen.getByText("Machine workspace")).toBeInTheDocument();
+    // The Device shell's tab strip says Terminal and its header names the machine; a second
+    // title and kicker inside the page were the same words one line lower.
+    expect(document.querySelector(".page-head")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Terminal" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Machine workspace")).not.toBeInTheDocument();
     expect(screen.queryByText("Remote workspace")).not.toBeInTheDocument();
   });
 
@@ -441,9 +451,13 @@ describe("TerminalWorkspace tab names", () => {
     render(<TerminalWorkspace grant={GRANT} />);
 
     const alert = await screen.findByRole("alert");
-    // The refusal keeps the sentence the tab's fault path uses; only the prefix names this page.
+    // The page names the read that failed; the fault path's own sentence is the line's title.
     expect(alert).toHaveTextContent(
-      "Could not read this machine's sessions. The console session expired before the call reached the machine. Reload and sign in again."
+      "Could not read this machine's sessions. Try again, or reload and sign in again if it keeps failing."
+    );
+    expect(alert).toHaveAttribute(
+      "title",
+      "The console session expired before the call reached the machine. Reload and sign in again."
     );
     expect(alert).not.toHaveTextContent("this device's sessions");
   });
@@ -1781,7 +1795,10 @@ describe("TerminalWorkspace recovery", () => {
     fireEvent.click(await screen.findByText("Saved connections (1)"));
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
 
-    expect(await screen.findByText("Could not open: device disconnected")).toBeInTheDocument();
+    const refusal = await screen.findByText(
+      "Could not open the session. Check the connection details, then try again."
+    );
+    expect(refusal).toHaveAttribute("title", "device disconnected");
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   });
 
@@ -1912,7 +1929,10 @@ describe("TerminalWorkspace recovery", () => {
     expect(within(dialog).getByText(/stops the shell/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "End session" }));
 
-    expect(await screen.findByText(/Could not close pty · .*: device disconnected/)).toBeInTheDocument();
+    const refusal = await screen.findByText(
+      /Could not close pty · .*\. The session may still be open; try again\./
+    );
+    expect(refusal).toHaveAttribute("title", "device disconnected");
     expect(screen.getByRole("tab", { name: /pty · / })).toBeInTheDocument();
   });
 });
@@ -2073,6 +2093,33 @@ function liveLine(overrides: Partial<LiveLine> & { ts_ms: number }): LiveLine {
 }
 
 describe("TerminalWorkspace session card", () => {
+  it("reads the session's screen only when its disclosure asks, not when the card mounts", async () => {
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") {
+        return JSON.stringify([{ id: "session-7", kind: "pty", started_at_ms: Date.now() - 60_000 }]);
+      }
+      if (name === "terminal.read") return JSON.stringify({ data: "", cursor: 0 });
+      if (name === "terminal.resize") return JSON.stringify({ rows: 24, cols: 80 });
+      if (name === "terminal.screen") return JSON.stringify({ lines: ["$ echo hi", "hi"] });
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    await screen.findByRole("tab", { name: /pty · / });
+    const screenReads = () =>
+      callToolMock.mock.calls.filter(([, name]) => name === "terminal.screen").length;
+    // The card is on screen from the start; the snapshot is a device call nobody asked for yet.
+    expect(document.querySelector(".session-card-screen")).not.toBeNull();
+    expect(screenReads()).toBe(0);
+
+    const disclosure = document.querySelector(".session-card-screen") as HTMLDetailsElement;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+
+    expect(await screen.findByText(/\$ echo hi/)).toBeInTheDocument();
+    expect(screenReads()).toBe(1);
+  });
+
   it("shows the attached session's machine, id, kind and age before the terminal", async () => {
     callToolMock.mockImplementation(async (_grant, name) => {
       if (name === "terminal.list") {
