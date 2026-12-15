@@ -45,8 +45,9 @@ pub(crate) use self::pin_file::{PinFileError, PinStore};
 mod epoch;
 #[allow(unused_imports)] // raise/confirm are named by the inline tests only
 pub(crate) use self::epoch::{
-    admit_credential_epoch, admit_epoch, confirm, confirm_pin, current_pin, persisted_floor,
-    process_floor_from, process_min_epoch, raise, raise_pin, seed_pin, EpochRefusal,
+    admit_credential_epoch, admit_epoch, boot_pin, confirm, confirm_pin, current_pin, load_or_seed,
+    merge_pin, merge_pin_with, persisted_floor, process_floor_from, process_min_epoch, raise,
+    raise_pin, seed_pin, EpochRefusal, SeededPin,
 };
 #[cfg(test)]
 pub(crate) use self::epoch::{process_floor_for_test, EPOCH_TEST_LOCK};

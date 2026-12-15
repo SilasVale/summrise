@@ -4,9 +4,13 @@
 //! Split from `node.rs` by cluster.
 
 use std::fmt;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use summrise_mesh::Identity;
+
+use super::pin_file::{load, store, PinFileError, PinStore};
 use super::{PinMismatch, WorkspacePin};
 
 /// Why an epoch-bearing credential was refused. Fieldless: no workspace, device id or number
@@ -161,7 +165,6 @@ pub(crate) fn persisted_floor() -> u64 {
 /// Private to this module on purpose: only the boot install and the production pin-movement
 /// wrappers may call it. The explicit `*_with` surfaces and [`super::PinStore::record`] never
 /// touch the global, so a unit test cannot pollute another test's floor.
-#[allow(dead_code)] // installed by the boot and the production wrappers added in the next steps
 fn set_persisted_floor(epoch: u64) {
     PERSISTED_FLOOR.fetch_max(epoch, Ordering::SeqCst);
 }
@@ -273,4 +276,138 @@ pub(crate) fn admit_credential_epoch(
             .expect("the fact names the pinned workspace");
     }
     Ok(())
+}
+
+/// The production pin store installed by the boot: absent in unit tests and before the boot.
+static PIN_STORE: OnceLock<PinStore> = OnceLock::new();
+
+/// The production pin store, when the boot installed one.
+fn global_store() -> Option<PinStore> {
+    PIN_STORE.get().cloned()
+}
+
+/// What a boot's pin load produced: the in-memory pin (if any) and the persisted floor to install.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeededPin {
+    pub(crate) pin: Option<WorkspacePin>,
+    pub(crate) floor: u64,
+}
+
+/// Read the pin file and merge it with the verified enrollment credential, without touching any
+/// process global.
+///
+/// The D8 rules:
+/// - a same-workspace file merges monotonically into the credential: a higher credential epoch
+///   is adopted, a higher file epoch raises the pin and restores its confirmation;
+/// - a file for another workspace is ignored whole (neither its pin body nor its floor): the
+///   credential's pin is final and, because the file differs, written back over it;
+/// - a file with no credential contributes only its floor: the pin body stays today's legacy
+///   `None` (no confirmation checks, no write);
+/// - no file seeds the pin from the credential and writes nothing: the first write happens when
+///   a fact raises, confirms or admits the pin, or when a reconnect merges a higher credential
+///   in, or when a foreign-workspace file is replaced.
+///
+/// A same-workspace file whose pin already matches the final pin (workspace, epoch and
+/// confirmation, ignoring `updated_at_ms`) is not rewritten; any difference rewrites it stamped
+/// with `now_ms`. A corrupt or unverifiable file is returned as the typed error, and the boot
+/// refuses to start (O4 default: fail closed; recovery text is on [`PinFileError`]).
+pub(crate) fn load_or_seed(
+    data: &Path,
+    identity: &Identity,
+    credential: Option<&WorkspacePin>,
+    now_ms: u64,
+) -> Result<SeededPin, PinFileError> {
+    let file = load(data, &identity.verifying_key())?;
+    let (final_pin, floor, write_back) = match (credential, file.as_ref()) {
+        (Some(credential), Some(file)) => {
+            if file.workspace == credential.workspace() {
+                let mut merged = credential.clone();
+                merged.merge_learned(&WorkspacePin::from_persisted(file.clone()));
+                let floor = merged.grant_epoch();
+                let matches = file.workspace == merged.workspace()
+                    && file.grant_epoch == merged.grant_epoch()
+                    && file.confirmed_at_ms == merged.confirmed_at_ms();
+                (Some(merged), floor, !matches)
+            } else {
+                // Another workspace's file is ignored whole: no pin body, no floor. The
+                // credential's pin replaces the file (self-healing rebind, never a brick).
+                let floor = credential.grant_epoch();
+                (Some(credential.clone()), floor, true)
+            }
+        }
+        (Some(credential), None) => {
+            let floor = credential.grant_epoch();
+            (Some(credential.clone()), floor, false)
+        }
+        (None, Some(file)) => (None, file.grant_epoch, false),
+        (None, None) => (None, 0, false),
+    };
+    if write_back {
+        if let Some(pin) = final_pin.as_ref() {
+            store(data, identity, &pin.to_persisted(now_ms))?;
+        }
+    }
+    Ok(SeededPin {
+        pin: final_pin,
+        floor,
+    })
+}
+
+/// The production boot: load-or-seed, then install the process globals.
+///
+/// Installs the boot's pin, raises the persisted floor (never lowers it) and installs the one
+/// production pin store the write wrappers use. Unit tests never call this. The identity file
+/// may be minted by the caller's `identity::load_or_mint` on a first start; that is the same
+/// identity the mesh link loads and the pin file is signed with.
+pub(crate) fn boot_pin(
+    data: &Path,
+    identity: &Identity,
+    credential: Option<&WorkspacePin>,
+    now_ms: u64,
+) -> Result<(), PinFileError> {
+    let seeded = load_or_seed(data, identity, credential, now_ms)?;
+    *pin_state().lock().expect("the epoch pin") = seeded.pin;
+    set_persisted_floor(seeded.floor);
+    let _ = PIN_STORE.set(PinStore::new(data, identity.clone()));
+    Ok(())
+}
+
+/// Merge a learned pin into an explicit pin, persisting only when the pin actually moved.
+///
+/// Explicit surface for tests: no process global is touched. A foreign workspace, a lower epoch
+/// or a replay returns `Ok(false)` without a write; a move records the new pin through `store`
+/// and returns `Ok(true)`, or the typed I/O error while the in-memory pin stays moved.
+pub(crate) fn merge_pin_with(
+    pin: &mut Option<WorkspacePin>,
+    store: &PinStore,
+    learned: WorkspacePin,
+    now_ms: u64,
+) -> Result<bool, PinFileError> {
+    let moved = match pin {
+        None => {
+            *pin = Some(learned);
+            true
+        }
+        Some(current) => current.merge_learned(&learned),
+    };
+    if moved {
+        store.record(pin.as_ref().expect("a move leaves a pin"), now_ms)?;
+    }
+    Ok(moved)
+}
+
+/// Merge a verified credential into the boot's pin monotonically (a channel reconnect).
+///
+/// `None` seeds the pin; a `Some` pin keeps its confirmation and never moves to a lower epoch or
+/// another workspace. Before the boot installs a pin store (all unit tests) this moves memory
+/// only; once the store is installed, a move is also persisted and its floor raised.
+pub(crate) fn merge_pin(learned: WorkspacePin) -> bool {
+    let mut pin = pin_state().lock().expect("the epoch pin");
+    match pin.as_mut() {
+        None => {
+            *pin = Some(learned);
+            true
+        }
+        Some(current) => current.merge_learned(&learned),
+    }
 }
