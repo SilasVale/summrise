@@ -376,6 +376,11 @@ function AddPluginSheet({
   const [error, setError] = useState<string | null>(null);
   const ticket = useRef(0);
   const mounted = useRef(false);
+  // The one read per path. The debounce and blur both ask for the same manifest, and a second ask
+  // while the first is in flight flips the sheet back to "Reading the manifest…" and disables
+  // Add and run under the operator's click. A settled valid answer is not asked again either; an
+  // invalid one may be retried because the directory can change without the path changing.
+  const read = useRef<{ path: string; state: "reading" | "valid" | "invalid" } | null>(null);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -387,18 +392,29 @@ function AddPluginSheet({
 
   const validate = async () => {
     const wanted = path.trim();
-    const mine = ++ticket.current;
     if (wanted === "") {
+      ticket.current += 1;
+      read.current = null;
       setCheck({ state: "idle" });
       return;
     }
+    const previous = read.current;
+    if (previous !== null && previous.path === wanted && previous.state !== "invalid") return;
+    const mine = ++ticket.current;
+    read.current = { path: wanted, state: "reading" };
     setCheck({ state: "checking" });
     setError(null);
     try {
       const summary = await inspectPlugin(deviceId, wanted);
-      if (mine === ticket.current) setCheck({ state: "valid", path: wanted, summary });
+      if (mine === ticket.current) {
+        read.current = { path: wanted, state: "valid" };
+        setCheck({ state: "valid", path: wanted, summary });
+      }
     } catch (cause) {
-      if (mine === ticket.current) setCheck({ state: "invalid", failure: pluginFailure(cause) });
+      if (mine === ticket.current) {
+        read.current = { path: wanted, state: "invalid" };
+        setCheck({ state: "invalid", failure: pluginFailure(cause) });
+      }
     }
   };
 
@@ -465,6 +481,7 @@ function AddPluginSheet({
             value={path}
             onChange={(event) => {
               ticket.current += 1;
+              read.current = null;
               setPath(event.target.value);
               setCheck({ state: "idle" });
               setError(null);

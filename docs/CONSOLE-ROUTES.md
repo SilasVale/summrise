@@ -128,6 +128,13 @@ holder key.
 | POST | `/members/:id/role` | `OperatorSession + admin` | Change one member's role; bumps the epoch and drops that member's sessions. | JSON `MembersView` |
 | POST | `/members/:id/remove` | `OperatorSession + admin` | Remove one member; bumps the epoch and drops that member's sessions. | Status (no body) |
 
+The device grant is one-way: `POST /workspace/grants` adds a device and no route removes one. The
+service ACL and shares each pair their grant with a revoke (`/workspace/services/revoke`,
+`/workspace/shares/revoke`); a device grant goes away only with the device itself
+(`DELETE /fleet/:id`), so the Access page lists granted devices without a revoke control. A revoke
+route is a product API addition that needs its own design first (route shape, grant-epoch
+semantics, audit row); until that exists there is no row to add here.
+
 ### MCP doors (3)
 
 | Method | Path | Auth | Purpose | Response |
