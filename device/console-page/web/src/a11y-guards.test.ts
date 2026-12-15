@@ -129,7 +129,8 @@ describe("console a11y audit guards", () => {
   it("captions the tables that had no name", () => {
     expect(source("AuditTable.tsx")).toContain('<caption className="sr-only">Audit lines</caption>');
     expect(source("SystemPage.tsx")).toContain('<caption className="sr-only">Processes on this machine</caption>');
-    expect(source("ConnectSheet.tsx")).toContain('<caption className="sr-only">Token list</caption>');
+    // Connect is a sheet only now; the token table the caption names lives on AccessPage.
+    expect(source("AccessPage.tsx")).toContain('<caption className="sr-only">Token list</caption>');
   });
 
   it("scopes every column header in the audit, process and run tables", () => {
