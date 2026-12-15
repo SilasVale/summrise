@@ -121,6 +121,10 @@ try {
   if (-not (Test-Path -LiteralPath $verifyScript -PathType Leaf)) { Fail "backup-console-host.ps1 must sit beside console-retire.ps1 in $PSScriptRoot (needed to verify the kit)" }
   & $verifyScript -VerifyOnly -KitDir $kitFull -ExpectedConsoleSha256 $ExpectedConsoleSha256
   if ($LASTEXITCODE -ne 0) { Fail "rollback kit verification failed (exit $LASTEXITCODE); keep the console until a verified kit exists" }
+  $auditFile = Join-Path $kitFull 'audit\audit-export.jsonl'
+  if (-not (Test-Path -LiteralPath $auditFile -PathType Leaf) -or (Get-Item -LiteralPath $auditFile).Length -le 0) {
+    Fail "rollback kit '$kitFull' has no non-empty audit\audit-export.jsonl; restore/keep the console until the audit export is secured"
+  }
 
   # 3. current console state
   $taskBefore = Get-ConsoleTaskState

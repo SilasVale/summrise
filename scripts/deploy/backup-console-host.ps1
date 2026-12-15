@@ -4,6 +4,12 @@
 Phase 1 (9VH / DESKTOP-9VH92BJ) seed-free rollback-kit + snapshot + audit export for the 2.0.50 console.
 
 .DESCRIPTION
+Two-step flow (taskbook §5.2): while the console is still RUNNING, run `-ExportAuditOnly -KitDir <kit>` to
+export the audit (operator token read in memory, never printed); then STOP the console task and run the
+full backup against the same -KitDir (it copies the quiesced live tree and snapshot and requires the
+console to be stopped). `-AuditExportFile` accepts a pre-exported audit file instead; `-SkipAuditExport`
+records the audit gap explicitly (acceptance requires the audit).
+
 Creates C:\SummriseRollback\2.0.50-<TS>\ (the "rollback kit" for Drill A / D0):
   console\                live console binary, run-console.cmd, operator.token, data\, .bak-*  (NO seed)
   snapshot\data\          read-only state snapshot (NO page/, NO seed)
@@ -18,7 +24,9 @@ The console task is NOT stopped by this script; stop it only in the cutover wind
 
 -DryRun      plan and validate read-only (no files written, no audit export request)
 -VerifyOnly  verify an existing -KitDir (restorability check; write nothing)
--SkipAuditExport  do not call /auth + /audit/export (receipt records the gap; acceptance requires it)
+-ExportAuditOnly  audit export step only (console must be running): writes <kit>\audit\audit-export.jsonl
+-AuditExportFile  copy a pre-exported audit file into the kit instead of calling /auth + /audit/export
+-SkipAuditExport  record the audit gap explicitly (receipt warns; acceptance requires an audit export)
 
 Exit codes: 0 ok, 1 verification/operation failure, 2 usage. Never prints tokens or seed contents.
 Run elevated (the console tree/data are administrator-owned). Requires -Version 5.1 (Windows PowerShell).
@@ -32,6 +40,8 @@ param(
   [string]$AuthRoute = '/auth',
   [string]$AuditExportRoute = '/audit/export',
   [string[]]$ExcludedSeedNames = @('grant.seed', 'grant.key', 'subkey.seed', 'subkey.cert.json'),
+  [string]$AuditExportFile = '',
+  [switch]$ExportAuditOnly,
   [switch]$SkipAuditExport,
   [switch]$DryRun,
   [switch]$VerifyOnly
@@ -51,6 +61,10 @@ function Get-Sha256Hex([string]$Path) {
 
 function Write-Utf8NoBom([string]$Path, [string]$Text) {
   [System.IO.File]::WriteAllText($Path, $Text, $script:Utf8NoBom)
+}
+
+function Get-FullPath([string]$Path) {
+  return [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
 }
 
 function Get-RelPath([string]$Root, [string]$Path) {
@@ -245,6 +259,19 @@ function Test-Kit([string]$Dir, [switch]$RequireAudit, [string]$ConsoleDir = 'C:
   }
 }
 
+function Get-ConsoleRunningReason {
+  $procs = @(Get-Process -Name 'summrise-console' -ErrorAction SilentlyContinue)
+  if ($procs.Count -gt 0) { return "summrise-console process running (pid $(($procs | ForEach-Object { $_.Id }) -join ','))" }
+  $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 7736 -ErrorAction SilentlyContinue)
+  if ($listeners.Count -gt 0) { return ":7736 still listening (pid $(($listeners | ForEach-Object { $_.OwningProcess }) -join ','))" }
+  return ''
+}
+
+function Assert-ConsoleStopped {
+  $reason = Get-ConsoleRunningReason
+  if ($reason) { Fail "console is not quiesced ($reason); stop the SummriseConsole task and record the stop time before copying the tree (export the audit first with -ExportAuditOnly while it is running)" }
+}
+
 function Invoke-AuditExport([string]$ConsoleTree, [string]$OutFile) {
   $tokenPath = Join-Path $ConsoleTree 'operator.token'
   if (-not (Test-Path -LiteralPath $tokenPath -PathType Leaf)) { Fail "operator.token not found: $tokenPath" }
@@ -308,31 +335,57 @@ try {
   if ($consoleFull.StartsWith($kitFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
     Fail "console dir '$consoleFull' must not be inside the kit dir '$kitFull'"
   }
+  $existing = Test-Path -LiteralPath $kitFull
+  $preAudit = Join-Path $kitFull 'audit\audit-export.jsonl'
+  if ($existing) {
+    foreach ($c in @(Get-ChildItem -LiteralPath $kitFull -Force)) {
+      if ($c.PSIsContainer -and $c.Name -eq 'audit') {
+        foreach ($ac in @(Get-ChildItem -LiteralPath $c.FullName -Force)) {
+          if ($ac.Name -ne 'audit-export.jsonl') { Fail "kit dir '$kitFull' already exists with unexpected contents (audit\$($ac.Name)); choose a new timestamped -KitDir" }
+        }
+      } else {
+        Fail "kit dir '$kitFull' already exists and is not empty; choose a new timestamped -KitDir (never overwrite a rollback kit)"
+      }
+    }
+  }
+
+  if ($ExportAuditOnly) {
+    if ($SkipAuditExport) { Fail '-ExportAuditOnly cannot be combined with -SkipAuditExport' }
+    if ($DryRun) {
+      Write-Host "DRY-RUN audit export only: console=$consoleFull -> $preAudit via $($AuditOrigin.TrimEnd('/'))$AuthRoute + $AuditExportRoute (operator token read in memory; never printed)"
+      Write-Host 'DRY-RUN: no request sent, no files written, console untouched'
+      exit 0
+    }
+    $runningReason = Get-ConsoleRunningReason
+    if (-not $runningReason) { Fail 'audit export needs the console running; start SummriseConsole and run -ExportAuditOnly before stopping it (or use -AuditExportFile after stopping)' }
+    New-Item -ItemType Directory -Force -Path (Join-Path $kitFull 'audit') | Out-Null
+    $bytes = Invoke-AuditExport -ConsoleTree $consoleFull -OutFile $preAudit
+    Write-Host "PASS audit export: $bytes bytes -> $preAudit (token/session never printed)"
+    Write-Host "NEXT: stop the SummriseConsole task and run the full backup against the same -KitDir '$kitFull'"
+    exit 0
+  }
+
   $state = Get-ConsoleState -Dir $consoleFull
   $seedNames = @(Get-DetectedSeedNames -Root $consoleFull -Extra @($state.Parsed.seed_basename))
   $excludedSeedList = @((@($seedNames) + @($state.Parsed.seed_basename)) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
-  $existing = Test-Path -LiteralPath $kitFull
-  if ($existing) {
-    $children = @(Get-ChildItem -LiteralPath $kitFull -Force)
-    if ($children.Count -gt 0) { Fail "kit dir '$kitFull' already exists and is not empty; choose a new timestamped -KitDir (never overwrite a rollback kit)" }
-  }
   if ($DryRun) {
+    $runningReason = Get-ConsoleRunningReason
+    $quiesced = if ($runningReason) { 'NO: ' + $runningReason } else { 'yes' }
+    $auditPlan = if (-not [string]::IsNullOrWhiteSpace($AuditExportFile)) { "-AuditExportFile $AuditExportFile" } elseif (Test-Path -LiteralPath $preAudit -PathType Leaf) { 'pre-exported kit\audit\audit-export.jsonl' } elseif ($SkipAuditExport) { 'SKIPPED by -SkipAuditExport' } else { 'MISSING: run -ExportAuditOnly while the console is up, or pass -AuditExportFile' }
     Write-Host "DRY-RUN backup-console-host: console=$consoleFull (exe sha $($state.Sha256), $($state.Size) bytes)"
-    Write-Host "DRY-RUN kit=$kitFull (existing-empty=$(if ($existing) { 'yes' } else { 'no' }))"
+    Write-Host "DRY-RUN kit=$kitFull (existing=$(if ($existing) { 'yes' } else { 'no' }); pre-exported-audit=$(if (Test-Path -LiteralPath $preAudit -PathType Leaf) { 'yes' } else { 'no' }))"
+    Write-Host "DRY-RUN console-quiesced=$quiesced (the full backup refuses while the console is running)"
     Write-Host "DRY-RUN run-console.cmd: data=$($state.Parsed.data_dir) seed=$($state.Parsed.seed_flag) -> $($state.Parsed.seed_basename) operator-token=$($state.Parsed.operator_token_file) bind=$($state.Parsed.bind) port=$($state.Parsed.port)"
     Write-Host "DRY-RUN excluded seeds (names only): $(if ($excludedSeedList.Count) { $excludedSeedList -join ', ' } else { 'none detected' })"
     Write-Host "DRY-RUN excluded dirs: $($script:ExcludedDirNames -join ', '); console.log copied outside console\"
-    Write-Host "DRY-RUN plan: copy console\ -> kit\console\; data\ -> kit\snapshot\data\; console.sha256; audit export -> kit\audit\audit-export.jsonl via $($AuditOrigin.TrimEnd('/'))$AuditExportRoute (skipped=$([bool]$SkipAuditExport)); backup.json"
+    Write-Host "DRY-RUN plan: copy console\ -> kit\console\; data\ -> kit\snapshot\data\; console.sha256; audit <- $auditPlan; backup.json"
     Write-Host 'DRY-RUN: nothing written, no audit request sent, console untouched'
     exit 0
   }
 
-  if ($existing) {
-    $leftovers = @(Get-ChildItem -LiteralPath $kitFull -Force)
-    if ($leftovers.Count -gt 0) { Fail "kit dir '$kitFull' is not empty" }
-  } else {
-    New-Item -ItemType Directory -Force -Path $kitFull | Out-Null
-  }
+  Assert-ConsoleStopped
+
+  if (-not $existing) { New-Item -ItemType Directory -Force -Path $kitFull | Out-Null }
   $consoleOut = Join-Path $kitFull 'console'
   $snapshotOut = Join-Path $kitFull 'snapshot\data'
   $auditOut = Join-Path $kitFull 'audit'
@@ -345,19 +398,31 @@ try {
   $logSrc = Join-Path $consoleFull 'console.log'
   if (Test-Path -LiteralPath $logSrc -PathType Leaf) { Copy-Item -LiteralPath $logSrc -Destination (Join-Path $kitFull 'console-console.log') -Force }
 
-  # audit export while the console is still running (token stays in memory; never printed)
+  # audit export: pre-exported (while the console was running), a supplied file, or explicitly skipped
   $auditPath = Join-Path $auditOut 'audit-export.jsonl'
   $auditStatus = 'skipped'
   $auditBytes = 0
   $warnings = @()
-  if ($SkipAuditExport) {
+  if (-not [string]::IsNullOrWhiteSpace($AuditExportFile)) {
+    $auditSrc = Get-FullPath $AuditExportFile
+    if (-not (Test-Path -LiteralPath $auditSrc -PathType Leaf)) { Fail "audit export file not found: $auditSrc" }
+    if ((Get-Item -LiteralPath $auditSrc).Length -le 0) { Fail "audit export file is empty: $auditSrc" }
+    if ($auditSrc -eq $kitFull -or $auditSrc.StartsWith($kitFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) { Fail "-AuditExportFile must not be inside the kit dir '$kitFull'" }
+    Copy-Item -LiteralPath $auditSrc -Destination $auditPath -Force
+    $auditBytes = (Get-Item -LiteralPath $auditPath).Length
+    $auditStatus = 'provided-file'
+    Write-Host "audit export: $auditBytes bytes copied from -AuditExportFile -> audit\audit-export.jsonl (contents not printed)"
+  } elseif (Test-Path -LiteralPath $auditPath -PathType Leaf) {
+    $auditBytes = (Get-Item -LiteralPath $auditPath).Length
+    if ($auditBytes -le 0) { Fail 'pre-exported audit\audit-export.jsonl is empty' }
+    $auditStatus = 'pre-exported'
+    Write-Host "audit export: $auditBytes bytes already exported -> audit\audit-export.jsonl"
+  } elseif ($SkipAuditExport) {
     $auditStatus = 'skipped'
-    $warnings += 'audit export skipped by -SkipAuditExport; acceptance requires an audit export (re-run with the console up)'
+    $warnings += 'audit export skipped by -SkipAuditExport; acceptance requires an audit export (run -ExportAuditOnly with the console up, or pass -AuditExportFile)'
     Write-Host 'WARN audit export skipped by -SkipAuditExport'
   } else {
-    $auditBytes = Invoke-AuditExport -ConsoleTree $consoleFull -OutFile $auditPath
-    $auditStatus = 'present'
-    Write-Host "audit export: $auditBytes bytes -> audit\audit-export.jsonl (token/session not printed)"
+    Fail 'audit export missing: while the console is running run -ExportAuditOnly against this -KitDir, stop the console, then re-run; or pass -AuditExportFile / -SkipAuditExport'
   }
 
   # manifest over console\ only (kit-relative, forward slashes); UTF-8 without BOM
@@ -403,7 +468,7 @@ try {
   Write-Utf8NoBom -Path (Join-Path $kitFull 'backup.json') -Text (($receipt | ConvertTo-Json -Depth 6) + "`n")
 
   # verify what was just made (restorability now, not after failure)
-  $v = Test-Kit -Dir $kitFull -RequireAudit:(-not [bool]$SkipAuditExport)
+  $v = Test-Kit -Dir $kitFull -RequireAudit:($auditStatus -ne 'skipped')
   Write-Host ("PASS backup kit: $kitFull")
   Write-Host ("PASS live console exe sha256 $($v.Sha256) ($($v.Size) bytes) matches expected")
   Write-Host ("PASS manifest $($v.ManifestEntries) entries; data JSON $($v.DataJson); snapshot files $($v.SnapshotFiles); audit $($v.AuditBytes) bytes")

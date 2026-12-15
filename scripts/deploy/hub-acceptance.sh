@@ -3,10 +3,15 @@
 #
 #   sudo scripts/deploy/hub-acceptance.sh \
 #        --origin https://console.saisi.online --device-id <hub/fleet device hex> \
-#        --token-file /var/lib/summrise-hub/secrets/operator.token \
+#        --token-file /run/summrise/acceptance-token \
 #        --control-dir /var/lib/summrise-hub/control --hub-data /var/lib/summrise-hub \
 #        --inventory-report DIR/inventory-*.json --migration-report DIR/migrate-import-*.json \
 #        --evidence-dir DIR
+#
+# --token-file is an EXISTING pre-cutover device bearer token (the `srm_...` credential used for
+# POST /mcp/<device-id>; B3). It is never the operator sign-in credential (secrets/operator.token)
+# and is never printed or written to evidence. Put it in a 0600 file outside the repo, pass its path,
+# and remove it after the run (or use hub-token-proof.py --token-env SUMMRISE_TOKEN directly).
 #
 # Deployment mode reads the real host (systemctl, journalctl, ss) and probes the real origin and
 # loopback entries; fixture files are refused. It asserts the settled semantics and RECORDS the

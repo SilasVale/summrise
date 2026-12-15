@@ -24,6 +24,7 @@ survey before any host change; the runbook stops on drift that changes a step.
 | Old console exe | live bytes sha256 `bf55e3a46b720dd9623aa854e5acf8e658a560d6e5b4af2a7575d69638775303` (15,832,064 B) | `backup-console-host.ps1 -ExpectedConsoleSha256`, `restore-console-host.ps1`, `verify-rollback-kit.py` | **survey re-hash**; differs from the mirrored 2.0.50 asset (`1a9d8207…`, 16,553,472 B) |
 | Old console seed | path named by `C:\SummriseConsole\run-console.cmd` (docs say `grant.key`/`grant.seed` — **survey**); root custody material | backup/restore exclusion and holder injection | never copied into the kit; never printed |
 | Rollback root | `C:\SummriseRollback\2.0.50-<TS>\` | 9VH scripts, drills | kit + snapshot + audit; seed-free |
+| Acceptance device token | existing pre-cutover `srm_...` device bearer token (operator-held; **survey** where stored) | `hub-acceptance.sh --token-file`, `hub-token-proof.py` | never printed; 0600 file outside the repo (e.g. `/run/summrise/acceptance-token`) or `SUMMRISE_TOKEN` env; **not** `secrets/operator.token` (sign-in credential); remove the file after the run |
 | Node 2 | `DESKTOP-84T3LIN` (`100.112.30.125`) | runbook | 2.1.0 node + Electron; its nginx/ssh-forward for `work.saisi.online` untouched |
 | Node offline | `DESKTOP-CPH4KB2` (`100.79.123.140`) | runbook | offline ~30d; left untouched (D13) |
 | 2.0.50 Setup for Drill B | `SummriseSetup-2.0.50-canary.exe` from `releases/v2.0.50/canary` | Drill B | retain until rollback window closes |
@@ -39,6 +40,12 @@ survey before any host change; the runbook stops on drift that changes a step.
   it where measured.
 - **PowerShell 5.1** on the 9VH console host; Python 3 presence on 9VH is **survey** (if absent,
   `restore-console-host.ps1 -VerifyOnly` covers the rollback-kit checks in place of
-  `verify-rollback-kit.py`).
+  `verify-rollback-kit.py`). The three `.ps1` files are static-guarded only on the dev/CI host (no
+  PowerShell there); their `-DryRun`/`-VerifyOnly` runs are Phase 1/Phase K on 9VH and are not claimed
+  executed by the test suite.
+- The 9VH kit is two-step (taskbook §5.2): `backup-console-host.ps1 -ExportAuditOnly` while the console
+  is running, then stop the console, then the full backup against the same `-KitDir` (it refuses while
+  `summrise-console`/`:7736` is live). Audit route defaults to `/auth` + `/audit/export`; confirm in the
+  survey and record the actual response count/bytes.
 - The shell/Python tools here are deliberate tooling exceptions per `AGENTS.md` (gate/deploy scripts);
   no product runtime gains a new language.

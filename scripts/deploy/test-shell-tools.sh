@@ -891,7 +891,8 @@ test_windows_scripts() {
   done
 
   # backup: seed-free kit, audit export in memory only, no-BOM JSON/manifest, receipt schema matching verify-rollback-kit.py
-  for pat in '-DryRun' '-VerifyOnly' '-SkipAuditExport' 'ExpectedConsoleSha256' 'grant.seed' 'grant.key' 'subkey.seed' \
+  for pat in '-DryRun' '-VerifyOnly' '-SkipAuditExport' '-ExportAuditOnly' '-AuditExportFile' 'ExpectedConsoleSha256' \
+             'Get-ConsoleRunningReason' 'Assert-ConsoleStopped' 'grant.seed' 'grant.key' 'subkey.seed' \
              "ExcludedDirNames = @('page')" 'console.sha256' 'backup.json' 'audit-export.jsonl' 'Get-FileHash' \
              'UTF8Encoding($false)' 'Remove-Variable -Name opToken, sessionToken, authBody, auth' \
              'live_console_sha256' 'excluded_seed_files' 'SEED FILE(S) IN KIT' 'Invoke-AuditExport' 'console-console.log'; do
