@@ -169,6 +169,9 @@ export function MemoryPanel(props: { grant: Grant; deviceOnline?: boolean }) {
         <section className="memory-results" aria-label="Memory results" aria-busy={reading}>
           <header className="memory-results-head">
             <h3>Results</h3>
+            {/* THE SEARCH FORM ABOVE IS THE ACTION, and it already draws Clear the search
+                whenever a query was asked: the empty and no-match lines do not repeat it in a
+                second button (copy-audit #29 kept as PARTIAL). */}
             {entries !== null && (
               <p className="memory-count">
                 {count === 0

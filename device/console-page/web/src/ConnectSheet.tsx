@@ -868,7 +868,11 @@ function TokensSection({
             </table>
           </div>
         )}
-        {tokensError && <p className="error" role="alert">{tokensError}</p>}
+        {tokensError && (
+          <p className="error" role="alert" title={tokensError}>
+            The token list could not be read. Close this sheet and open it again.
+          </p>
+        )}
       </section>
 
       {created ? (
@@ -1078,7 +1082,11 @@ function TokensSection({
             Without this, tools marked destructive are refused. Other tools still need their documented session and transaction prerequisites.
           </p>
 
-          {createError && <p className="error" role="alert" id={nameError.id}>{createError}</p>}
+          {createError && (
+            <p className="error" role="alert" id={nameError.id} title={createError}>
+              The token could not be created. Check the tools and scope you chose, then try again.
+            </p>
+          )}
           <div className="connect-actions">
             <button type="button" className="primary" disabled={creating || !canCreate} onClick={() => void create()}>
               {creating ? "Creating…" : "Create token"}
@@ -1104,7 +1112,11 @@ function TokensSection({
             The new token's expiry is a fresh period of the same length, counted from this rotation
             — or never, if this token never expires.
           </p>
-          {rotateError && <p className="error" role="alert">{rotateError}</p>}
+          {rotateError && (
+            <p className="error" role="alert" title={rotateError}>
+              The token could not be rotated. The old token still works; try again.
+            </p>
+          )}
           <div className="modal-actions">
             <button type="button" disabled={rotateBusy} onClick={() => setRotating(null)}>
               Cancel
@@ -1128,7 +1140,11 @@ function TokensSection({
             Any client using this token stops on its next request, and the token cannot be
             recovered. To keep the client working, create a new token and update its configuration.
           </p>
-          {revokeError && <p className="error" role="alert">{revokeError}</p>}
+          {revokeError && (
+            <p className="error" role="alert" title={revokeError}>
+              The token could not be revoked. It still works; try again.
+            </p>
+          )}
           <div className="modal-actions">
             <button type="button" disabled={revokeBusy} onClick={() => setRevoking(null)}>
               Cancel

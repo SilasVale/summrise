@@ -805,6 +805,10 @@ export function FilesPage({
             <div className="files-unselected">
               <span className="records-empty-mark" aria-hidden="true">▤</span>
               <h3>File workspace</h3>
+              {/* THE LIST BESIDE THIS PANE IS THE ACTION: its file names are buttons and this
+                  pane is the answer to pressing one. A Browse files button here would repeat
+                  that list, so the sentence names the choice instead (copy-audit #19 kept as
+                  PARTIAL). */}
               <p className="hint">Choose a file to read its contents. Text files up to 1 MiB open in the editor.</p>
             </div>
           )}
@@ -925,6 +929,9 @@ function listNote(rows: Entry[]): string {
   if (rows.length === 0) {
     // THE CONTROLS ARE BELOW THIS SENTENCE, and the sentence used to say "above": it named a
     // direction the page does not have. Naming the two controls is true at every width.
+    // NO SECOND BUTTON: the add form is the next block of this same section ("Add to this
+    // folder"), not a menu or another page, so a button in the note would draw the same two
+    // controls twice (copy-audit #18 kept as PARTIAL, per the Lead's ruling).
     return "This folder is empty. Use New folder or Upload a file to add something.";
   }
   const folders = rows.filter((entry) => entry.kind === "directory").length;

@@ -2300,6 +2300,10 @@ export function TerminalWorkspace({
                 No session is open on this machine. A shell can start when the machine reconnects.
               </p>
             ) : (
+              // THE New session BUTTON IS IN THIS SECTION'S HEAD, directly above: the sentence
+              // names it rather than drawing a second one. The offline branch above says the
+              // same thing without promising a control the page has disabled (copy-audit #27
+              // kept as PARTIAL).
               <p className="hint">
                 No session is open on this machine. <strong>New session</strong> opens a shell; it
                 appears here once it is running.

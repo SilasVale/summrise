@@ -551,6 +551,9 @@ export function RunsPage({
         {!detail && (
           <aside className="runs-unselected">
             <h3>Run record</h3>
+            {/* THE RUN LIST BESIDE THIS PANE IS THE ACTION: every row opens this record. A
+                Choose a run button here would be a second copy of that list, so the sentence
+                names the choice instead (copy-audit #22 kept as PARTIAL). */}
             <p className="hint">Choose a command to inspect its exit, timing and stream sizes. Past runs retain metadata only; output bodies are unavailable.</p>
           </aside>
         )}

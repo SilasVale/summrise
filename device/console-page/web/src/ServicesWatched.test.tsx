@@ -67,6 +67,24 @@ describe("ServicesWatched — what the device probes", () => {
     );
   });
 
+  it("opens the add form from the empty list's action", async () => {
+    // The form is behind a closed disclosure: the empty state's action is the door, and it must
+    // both open it and put the caret where the operator types.
+    mocked.mockResolvedValue(answer([]));
+    render(<ServicesWatched grant={GRANT} />);
+    await waitFor(() =>
+      expect(screen.getByText(/This machine watches no services/)).toBeInTheDocument()
+    );
+    const open = screen.getByRole("button", { name: "Watch a host and port" });
+    const form = document.querySelector(".service-add") as HTMLDetailsElement;
+    expect(form.open).toBe(false);
+
+    fireEvent.click(open);
+
+    expect(form.open).toBe(true);
+    expect(screen.getByLabelText("Host to watch")).toHaveFocus();
+  });
+
   it("never calls an unprobed target DOWN — a null is its own word", async () => {
     mocked.mockResolvedValue(
       answer([

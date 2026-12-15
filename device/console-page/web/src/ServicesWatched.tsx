@@ -34,8 +34,9 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [probing, setProbing] = useState<string | null>(null);
   // The add form is a closed disclosure; the empty list's action opens it rather than
-  // describing a control somewhere above.
+  // describing a control somewhere above, and puts the caret in its first field.
   const addDetails = useRef<HTMLDetailsElement | null>(null);
+  const hostField = useRef<HTMLInputElement>(null);
 
   const probe = async (id: string) => {
     const mine = epoch.current;
@@ -160,7 +161,7 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
           <form className="service-form" onSubmit={add}>
             <label>
               Host to watch
-              <input value={host} onChange={(event) => setHost(event.target.value)} placeholder="127.0.0.1" />
+              <input ref={hostField} value={host} onChange={(event) => setHost(event.target.value)} placeholder="127.0.0.1" />
             </label>
             <label>
               Port to watch
@@ -223,6 +224,7 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
                 onClick={() => {
                   const details = addDetails.current;
                   if (details) details.open = true;
+                  hostField.current?.focus();
                 }}
               >
                 Watch a host and port

@@ -384,7 +384,13 @@ export function AuditTable({
   // The export route's refusal (a range the scan bound cannot prove) is a sentence, not a file.
   // It remembers the range it answered for: a refusal arriving after the operator chose another
   // range belongs to rows the page no longer shows.
-  const [exportNotice, setExportNotice] = useState<{ text: string; rangeKey: string } | null>(null);
+  const [exportNotice, setExportNotice] = useState<{
+    text: string;
+    /// The route's own answer, kept as the alert's title: the page sentence is the operator's,
+    /// the status, code and device words are evidence.
+    detail: string | null;
+    rangeKey: string;
+  } | null>(null);
   // THE OPENER IS IN THE ROW, NOT AT ITS FAR END. A phone cannot see a sixth column, and the old
   // 44 rem table made opening one record cost a sideways swipe; below 640 px the disclosure is the
   // When cell and the chevron column is not rendered at all. The desktop table is unchanged.
@@ -515,11 +521,18 @@ export function AuditTable({
       // A later answer that succeeds supersedes the refusal the operator retried.
       setExportNotice(null);
     } catch (error) {
+      const detail =
+        error instanceof HttpError
+          ? `${error.status} ${error.code}${error.message !== error.code ? `: ${error.message}` : ""}`
+          : error instanceof Error
+            ? error.message
+            : String(error);
       setExportNotice({
         text:
           error instanceof HttpError
-            ? `The console refused this export: ${error.message}`
-            : "The console could not answer the export.",
+            ? "The console refused this export. Narrow the range and try again."
+            : "The console could not answer the export. Try again.",
+        detail,
         rangeKey: askedRange
       });
     }
@@ -797,7 +810,7 @@ export function AuditTable({
         // **A REFUSAL IS AN ALERT, NOT A HINT.** It says the operator's request failed, so it wears
         // the console's error surface and offers Dismiss, inline above the table it explains.
         <div className="alert-inline" role="alert">
-          <span>{exportNotice.text}</span>
+          <span title={exportNotice.detail ?? undefined}>{exportNotice.text}</span>
           <button type="button" onClick={() => setExportNotice(null)}>
             Dismiss
           </button>

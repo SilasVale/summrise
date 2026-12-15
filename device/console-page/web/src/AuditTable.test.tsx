@@ -670,7 +670,10 @@ describe("AuditTable", () => {
       screen.getByRole("button", { name: /^Export JSONL: the drawn range/ })
     );
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("50,000-record scan bound");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The console refused this export");
+    // The route's own words are the alert's title now: evidence beside the page's sentence.
+    expect(alert.querySelector("[title]")?.getAttribute("title")).toContain("50,000-record scan bound");
     expect(downloadFile).not.toHaveBeenCalled();
   });
 
@@ -684,8 +687,9 @@ describe("AuditTable", () => {
     );
 
     const alert = await screen.findByRole("alert");
-    // The route's sentence is verbatim; only the surface it lands on changed.
-    expect(alert).toHaveTextContent(`The console refused this export: ${refusalMessage}`);
+    // The page says what failed and what to do; the route's sentence is the title's evidence.
+    expect(alert).toHaveTextContent("The console refused this export. Narrow the range and try again.");
+    expect(alert.querySelector("[title]")?.getAttribute("title")).toContain(refusalMessage);
     expect(alert).toHaveClass("alert-inline");
     expect(alert).not.toHaveClass("hint");
     expect(within(alert).getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
@@ -707,7 +711,8 @@ describe("AuditTable", () => {
     fireEvent.click(
       screen.getByRole("button", { name: /^Export JSONL: the drawn range/ })
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent("50,000-record scan bound");
+    const refusal = await screen.findByRole("alert");
+    expect(refusal.querySelector("[title]")?.getAttribute("title")).toContain("50,000-record scan bound");
 
     fireEvent.change(screen.getByLabelText("When"), { target: { value: "hour" } });
 
@@ -759,7 +764,8 @@ describe("AuditTable", () => {
     });
     openExportMenu();
     fireEvent.click(button);
-    expect(await screen.findByRole("alert")).toHaveTextContent("50,000-record scan bound");
+    const refusal = await screen.findByRole("alert");
+    expect(refusal.querySelector("[title]")?.getAttribute("title")).toContain("50,000-record scan bound");
 
     openExportMenu();
     fireEvent.click(button);
