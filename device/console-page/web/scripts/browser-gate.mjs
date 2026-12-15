@@ -2760,15 +2760,17 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
 
   // **A REFUSED SIGN-IN IS AN ANNOUNCED SENTENCE.** The stub refuses `wrong-token`; the panel draws
-  // the console's generic sentence as a role=alert, with the machine code in the title, and starts
-  // it with a capital (audit-39 F6). The real token is typed right after.
+  // the console's sentence as a role=alert, with the machine code in the title, and starts it with
+  // a capital (audit-39 F6). The sentence names the next step (copy-clarity), so it is asserted in
+  // full rather than by prefix: a bare "could not sign you in" leaves the operator without an act.
+  // The real token is typed right after.
   await page.getByLabel('Operator token').fill('wrong-token');
   state.refuseSignIn = true;
   await page.getByRole('button', { name: 'Sign in' }).click();
   const signInAlert = page.getByRole('alert');
   await signInAlert.waitFor({ timeout: 10_000 });
   const signInText = (await signInAlert.textContent())?.trim();
-  if (signInText !== 'The console could not sign you in.') {
+  if (signInText !== 'The console could not sign you in. Check the token and try again.') {
     throw new Error(`the refused sign-in read ${JSON.stringify(signInText)}`);
   }
   const signInCause = await signInAlert.getAttribute('title');
@@ -2787,8 +2789,8 @@ try {
     // ('401 invalid_token'); the sentence is a descendant StaticText. Assert both facts.
     if (alerts.length !== 1) throw new Error(`ax:sign-in-alert expected exactly 1 alert, got ${alerts.length}`);
     if (alerts[0].name !== '401 invalid_token') throw new Error(`ax:sign-in-alert expected AX name from title '401 invalid_token', got ${JSON.stringify(alerts[0].name)}`);
-    const sentence = axDescendants(all, alerts[0]).some((n) => n.role === 'StaticText' && n.name === 'The console could not sign you in.');
-    if (!sentence) throw new Error('ax:sign-in-alert alert has no descendant text \'The console could not sign you in.\'');
+    const sentence = axDescendants(all, alerts[0]).some((n) => n.role === 'StaticText' && n.name === 'The console could not sign you in. Check the token and try again.');
+    if (!sentence) throw new Error('ax:sign-in-alert alert has no descendant text \'The console could not sign you in. Check the token and try again.\'');
     step('ax:sign-in-alert');
     // Heading is not natively focusable; make it programmatically focusable (test-side only),
     // then wait for DOM focus to settle before each AX snapshot (focused prop lags the keypress).
@@ -3760,9 +3762,11 @@ try {
     .locator('.machine-work-card.is-current')
     .getByRole('button', { name: 'Open DESKTOP-CPH4KB2' })
     .click();
-  await page.waitForFunction(() => window.location.hash === '#device/terminal', null, { timeout: 10_000 });
+  // The machine rides the fragment as `?machine=` (the one address writer): the door's position
+  // is the part before it, read here exactly as the attention door above reads its own.
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
   const summaryHash = await page.evaluate(() => window.location.hash);
-  if (summaryHash !== '#device/terminal') {
+  if (summaryHash.split('?')[0] !== '#device/terminal') {
     throw new Error(`the summary's Open door landed on ${JSON.stringify(summaryHash)}`);
   }
   step('the summary door opened DESKTOP-CPH4KB2 on Device → Terminal');
@@ -4154,9 +4158,11 @@ try {
   // **THE ROW'S NAME IS A DOOR (audit-43 F1).** It used to call `choose` and leave the page on
   // #home; the press now opens the machine's own page on its landing tab, Terminal.
   await page.getByRole('button', { name: /^Open DESKTOP-9VH92BJ/ }).click();
-  await page.waitForFunction(() => window.location.hash === '#device/terminal', null, { timeout: 10_000 });
+  // The machine rides the fragment as `?machine=` (the one address writer): the door's position
+  // is the part before it.
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
   const rowHash = await page.evaluate(() => window.location.hash);
-  if (rowHash !== '#device/terminal') {
+  if (rowHash.split('?')[0] !== '#device/terminal') {
     throw new Error(`the fleet row's door landed on ${JSON.stringify(rowHash)}`);
   }
   step('the fleet row opened DESKTOP-9VH92BJ on Device → Terminal; the machine\'s own live page');
@@ -6459,7 +6465,7 @@ try {
     const tabs = [...document.querySelectorAll('.connect-sheet .connect-tabs button')];
     const panel = document.querySelector('.connect-sheet [role="tabpanel"]');
     const doors = document.querySelectorAll('.connect-sheet [role="tabpanel"][id$="-panel-endpoint"] > p.connect-door');
-    const door = doors.length === 1 && (doors[0].textContent ?? '').includes('takes a device token')
+    const door = doors.length === 1 && (doors[0].textContent ?? '').includes('takes a machine token')
       ? doors[0]
       : null;
     return {
@@ -6636,7 +6642,8 @@ try {
   // of racing the paint that showed the page.
   const settlesOn = async (wanted) => {
     try {
-      await page.waitForFunction((expected) => location.hash === expected, wanted, { timeout: 10_000 });
+      // A Device address carries the selected machine as `?machine=`; the tab is the position.
+      await page.waitForFunction((expected) => location.hash.split('?')[0] === expected, wanted, { timeout: 10_000 });
     } catch {
       const hash = await page.evaluate(() => location.hash);
       throw new Error(`the retired address did not normalize to ${wanted}: ${JSON.stringify(hash)}`);
@@ -7281,8 +7288,8 @@ try {
     throw new Error("the fleet's Tokens door opened the sheet on another section");
   }
   const fixedScope = tokensDoor.getByText(
-    "A token's device scope is fixed when it is minted. Rotate keeps it; to cover different " +
-      'machines, mint a new token.'
+    "A token's machine scope is fixed when it is created. Rotate keeps it; to cover different " +
+      'machines, create a new token.'
   );
   await fixedScope.waitFor({ state: 'visible', timeout: 5_000 });
   // **THE FLEET FORM COUNTS THE REGISTRY, NOT A FALSE ZERO.** No machine is selected here, so the
@@ -7843,8 +7850,14 @@ try {
   const refusal = page.locator('.alert-inline[role="alert"]');
   await refusal.waitFor({ state: 'visible', timeout: 10_000 });
   const refusalText = (await refusal.innerText()).trim();
-  if (!refusalText.includes('The console refused this export:')) {
+  // The page's own sentence says what failed and the next step; the route's words are the title's
+  // evidence (copy-followup), not the visible line.
+  if (!refusalText.includes('The console refused this export. Narrow the range and try again.')) {
     throw new Error(`the refusal alert read ${JSON.stringify(refusalText)}`);
+  }
+  const refusalCause = await refusal.locator('[title]').getAttribute('title');
+  if (!refusalCause?.includes('the range holds more lines than the console will scan')) {
+    throw new Error(`the refusal's cause was ${JSON.stringify(refusalCause)}`);
   }
   if ((await refusal.getAttribute('class') ?? '').includes('hint')) {
     throw new Error('the refusal still wears the hint surface');
@@ -7867,7 +7880,7 @@ try {
   await clickWorkspace('Overview');
   state.offlineToolsFails = true;
   await page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ }).click();
-  await page.waitForFunction(() => window.location.hash === '#device/terminal', null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
   // The legs below measure the Machine tab's controls (the phone minimum, the machine menu), the
   // page the retired offline advice used to leave open.
   await page.locator('nav.device-tabs').getByRole('button', { name: 'Machine', exact: true }).click();
@@ -8015,7 +8028,7 @@ try {
   await page.mouse.click(currentDoor.bodyPoint.x, currentDoor.bodyPoint.y);
   // The Device h1 names the destination; the opened machine is the status line under it.
   await page.waitForFunction((name) => document.querySelector('.device-status-name')?.textContent?.trim() === name, currentDoor.name, { timeout: 10_000 });
-  await page.waitForFunction(() => window.location.hash === '#device/terminal', null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
   await clickWorkspace('Machines');
   await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
   await page.getByRole('button', { name: currentDoor.label, exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor({ timeout: 10_000 });
@@ -8070,7 +8083,7 @@ try {
   // machine with the row's own silence, and draw the static-fallback note on the default preset —
   // the measured bug hid the note behind Choose tools… and printed 46 as the machine's.
   await page.locator('.account > summary').click();
-  await page.locator('.account').getByRole('button', { name: 'Tokens', exact: true }).click();
+  await page.locator('.account').getByRole('button', { name: 'Manage tokens', exact: true }).click();
   const offlineTokens = page.getByRole('dialog', { name: 'Connect a client' });
   await offlineTokens.waitFor({ timeout: 10_000 });
   // The credential list is the section's answer; the mint form is one press behind `New token`
@@ -8118,9 +8131,9 @@ try {
   await page.locator('details.machine-menu > summary').click();
   await page.getByRole('button', { name: 'All machines' }).click();
   await page.getByRole('button', { name: /^Open DESKTOP-7QK3MN2/ }).click();
-  await page.waitForFunction(() => window.location.hash === '#device/terminal', null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, { timeout: 10_000 });
   const bigHash = await page.evaluate(() => window.location.hash);
-  if (bigHash !== '#device/terminal') {
+  if (bigHash.split('?')[0] !== '#device/terminal') {
     throw new Error(`the measured row's door landed on ${JSON.stringify(bigHash)}`);
   }
   const bigOffenders = await page.evaluate(() => ({
@@ -8180,7 +8193,7 @@ try {
 
   // The Connect sheet at 390: the same measured promise for the token row.
   await page.locator('.account > summary').click();
-  await page.locator('.account').getByRole('button', { name: 'Tokens', exact: true }).click();
+  await page.locator('.account').getByRole('button', { name: 'Manage tokens', exact: true }).click();
   await page.getByRole('dialog', { name: 'Connect a client' }).waitFor({ timeout: 10_000 });
   const tokenRow390 = page.locator('.token-table tbody tr').first();
   await tokenRow390.waitFor({ timeout: 10_000 });
@@ -8600,7 +8613,14 @@ try {
       await page.locator('.memory-entry').waitFor({ state: 'visible' });
       state.memoryRefused = true;
       await page.getByRole('button', { name: 'Search', exact: true }).click();
-      await page.getByText('The fixture refused this memory read.', { exact: true }).waitFor({ state: 'visible' });
+      // The page states the failure and its next step; the device's own words stay evidence in
+      // the notice's title (copy-errors-3), so the raw sentence must not be the visible line.
+      const memoryRefusal = page.locator('.notice').filter({ hasText: 'The memory list could not be read. Retry, or check that the machine is online.' });
+      await memoryRefusal.waitFor({ state: 'visible', timeout: 10_000 });
+      const memoryCause = await memoryRefusal.getAttribute('title');
+      if (memoryCause !== 'The fixture refused this memory read.') {
+        throw new Error(`the memory refusal's cause was ${JSON.stringify(memoryCause)}`);
+      }
       await collectRenderedAcceptance(`memory-refused-${width}`, 'tools', 'overview');
       state.memoryRefused = false;
       await page.getByRole('button', { name: 'Retry', exact: true }).click();
@@ -8719,7 +8739,7 @@ try {
     await collectRenderedAcceptance('service-stop-confirm-1280', 'machine', 'overview');
     await page.locator('.service-confirm').getByRole('button', { name: 'Keep watching', exact: true }).click();
     await page.getByRole('button', { name: 'Restart app', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Restart the device app?' }).waitFor({ state: 'visible' });
+    await page.getByRole('dialog', { name: 'Restart the Summrise app?' }).waitFor({ state: 'visible' });
     await collectRenderedAcceptance('machine-restart-1280', 'machine', 'overview', { overlay: true });
     await page.keyboard.press('Escape');
     await page.getByRole('dialog').waitFor({ state: 'detached' });
@@ -8804,7 +8824,7 @@ try {
     await access.getByLabel('Name', { exact: true }).fill('a3-page-draft');
     await access.getByLabel('Expires', { exact: true }).selectOption(String(30 * 86400));
     await page.locator('.account > summary').click();
-    await page.locator('.account').getByRole('button', { name: 'Tokens', exact: true }).click();
+    await page.locator('.account').getByRole('button', { name: 'Manage tokens', exact: true }).click();
     const quickTokens = page.getByRole('dialog', { name: 'Connect a client', exact: true });
     await quickTokens.getByRole('button', { name: 'New token', exact: true }).click();
     // The quick-token form renders a beat after the click; read its label association only once
