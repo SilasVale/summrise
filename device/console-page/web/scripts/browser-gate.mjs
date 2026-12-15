@@ -15,8 +15,9 @@
 //   CONSOLE_GATE_ROOT                   where the profile and artifacts go; default is the roomiest
 //                                       tmpfs (/dev/shm) when it has room, else the system tmpdir
 //   CONSOLE_GATE_HTML_SHA256             optional fingerprint of dist/index.html to pin before launch
-//   CONSOLE_GATE_WAIT_SCALE              default 1: multiply every wait budget (fixed sleeps and
-//                                       Playwright timeouts) on a loaded host; assertions never move
+//   CONSOLE_GATE_WAIT_SCALE              default 1: integer >= 1 multiplying every wait budget (fixed
+//                                       sleeps and Playwright timeouts) on a loaded host; assertions
+//                                       never move; empty, non-numeric, non-finite or sub-1 is a refusal
 //   CONSOLE_GATE_BOOT_TIMEOUT_MS         default 30000: the boot `/entry/identity` read's own
 //                                       timeout, which CONSOLE_GATE_WAIT_SCALE then scales
 //   CONSOLE_GATE_AX=1                    r48 AX pilot: +5 ax: legs + $OUT/ax evidence; unset = no CDP session, zero change
@@ -54,7 +55,23 @@ const DEVICE_TAB_COUNT = CONTRACT_DESTINATIONS.filter((entry) => entry.nav.devic
 // **WAITS SCALE WITH THE HOST; ASSERTIONS DO NOT.** On a loaded machine a correct page is slow,
 // never wrong. Scaling only the wait budgets lets the gate tell "slow" from "broken" without
 // weakening one assertion. Default 1 keeps CI's budgets exactly as written.
-const WAIT_SCALE = Number(process.env.CONSOLE_GATE_WAIT_SCALE ?? '1');
+// R4: the scale is validated like the boot timeout. An empty, non-numeric or non-finite value used
+// to reach Playwright as `0`/`NaN` — an infinite wait or a busy poll in waitForCondition — and a
+// sub-1 value shortened every budget (a weakened gate). Only an integer >= 1 is accepted; unset
+// defaults to 1, so CI (which never sets it) keeps its exact budgets.
+const WAIT_SCALE = (() => {
+  const raw = process.env.CONSOLE_GATE_WAIT_SCALE;
+  if (raw === undefined) return 1;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 1) {
+    console.error(
+      `browser-gate: CONSOLE_GATE_WAIT_SCALE must be an integer >= 1 (got ${JSON.stringify(raw)}); ` +
+        'refusing to run with an empty, non-numeric, non-finite or sub-1 wait budget'
+    );
+    process.exit(2);
+  }
+  return value;
+})();
 const waitBudget = (ms) => Math.round(ms * WAIT_SCALE);
 // R1: the boot `/entry/identity` read is the one wait that decides whether the page loaded at all,
 // so it has its own configurable timeout (still scaled by CONSOLE_GATE_WAIT_SCALE).
@@ -3102,9 +3119,13 @@ try {
   // when it expires the strip may not be drawn yet, and the leg then reports "silence". Wait for
   // the element the assertion is about; a strip that never comes still fails below with its own
   // sentence, so the catch does not hide the bug this leg exists to catch.
+  // The strip sits inside the closed `<details class="card access-setup">`: `page.reload()` rebuilds
+  // the document with its disclosure shut, so a failed read's strip is in the DOM but never
+  // visible. Wait for it to be attached (drawn), not for Playwright's default `visible`, which
+  // would burn the whole 30 s budget on the closed disclosure and be swallowed by the catch.
   await page
     .locator('.access-setup .installer')
-    .waitFor({ timeout: waitBudget(30_000) })
+    .waitFor({ state: 'attached', timeout: waitBudget(30_000) })
     .catch(() => {});
   const failedInstaller = await page.evaluate(() => {
     const strip = document.querySelector('.access-setup .installer');
