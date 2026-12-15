@@ -363,7 +363,7 @@ function SessionScreen({ grant, session, visible }: { grant: Grant; session: str
           </p>
           {failed && <p className="hint">The session's screen could not be read.</p>}
           {!failed && lines !== null && lines.length === 0 && (
-            <p className="hint">The session has produced no output yet.</p>
+            <p className="hint">The session has produced no output yet. Type a command to start.</p>
           )}
           {!failed && lines !== null && lines.length > 0 && <pre className="session-screen">{lines.join("\n")}</pre>}
           {!failed && lines === null && <p className="hint">Reading the session's screen…</p>}
@@ -2310,7 +2310,7 @@ export function TerminalWorkspace({
           <details className="terminal-presets">
             <summary>Saved connections{presets.length > 0 ? ` (${presets.length})` : ""}</summary>
             <div className="terminal-section-head">
-              <span className="hint">Remembered hosts, ports and serial lines.</span>
+              <span className="hint">The hosts, ports and serial lines you saved.</span>
               <button type="button" className="mini" onClick={() => setPresetDialog(true)}>
                 Save a preset
               </button>

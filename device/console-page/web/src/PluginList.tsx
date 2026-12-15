@@ -662,6 +662,11 @@ function LogsSheet({
           <div className="hint">
             <p>No output yet.</p>
             <p>The plugin has not written anything since it started.</p>
+            {plugin.state !== "starting" && (
+              <button type="button" onClick={() => void read()}>
+                Refresh
+              </button>
+            )}
           </div>
         )}
       </div>

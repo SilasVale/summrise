@@ -636,13 +636,13 @@ describe("A5 -- an empty state offers an executable action", () => {
     await openDestination("access");
     const granted = screen.getByRole("main").querySelector("section.workspace-granted");
     expect(granted).not.toBeNull();
-    expect(textOf(granted!)).toContain("No devices granted");
+    expect(textOf(granted!)).toContain("No machines allowed yet");
     expect(interactivesIn(granted!).length).toBeGreaterThan(0);
   });
 
   // TARGET: the picker's empty state offers Add a machine / Refresh.
-  // TODAY: it is a heading and a hint, with no button (page-anatomy.md §1.6).
-  anatomyTest("gap", "device: the empty picker offers an action", async () => {
+  // CLOSED: the picker's empty state offers Add a machine (fix/copy-clarity passed it through).
+  anatomyTest("pass", "device: the empty picker offers an action", async () => {
     await openDestination("device", { selectMachine: false, devices: "empty" });
     const anatomy = measure("device");
     expect(anatomy.empties.length).toBeGreaterThan(0);

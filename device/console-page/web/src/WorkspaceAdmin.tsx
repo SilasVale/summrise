@@ -28,11 +28,11 @@ function policyWords(policy: WorkspaceView["policy"]): { label: string; reach: s
   return policy === "open"
     ? {
         label: "Open",
-        reach: "Every principal in this workspace can reach every enrolled device."
+        reach: "Anyone signed in to this workspace can reach every machine."
       }
     : {
         label: "Strict",
-        reach: "A principal reaches only the devices granted below."
+        reach: "Only the machines you allow below are reachable."
       };
 }
 
@@ -41,7 +41,12 @@ export function workspaceFailure(cause: unknown): { code: string; sentence: stri
   if (cause instanceof HttpError) {
     return {
       code: cause.code,
-      sentence: cause.message === cause.code ? "The console refused this request." : cause.message
+      sentence:
+        cause.code === "invalid_device_id"
+          ? "That id is not a machine in this workspace. Paste the 64-character id from the Machines page."
+          : cause.message === cause.code
+            ? "The console refused this request."
+            : cause.message
     };
   }
   if (cause instanceof NoAnswer) return { code: "no_answer", sentence: cause.message };
@@ -54,9 +59,9 @@ export function workspaceFailure(cause: unknown): { code: string; sentence: stri
 /** The refusal line: the stable code first, then the console's sentence when it wrote one. */
 function Refusal({ what, failure }: { what: string; failure: { code: string; sentence: string } }) {
   return (
-    <p className="error" role="alert">
-      Could not {what}: <code>{failure.code}</code>
-      {failure.sentence !== failure.code ? ` — ${failure.sentence}` : "."}
+    <p className="error" role="alert" title={failure.code}>
+      Could not {what}. Try again, or ask an owner for access.
+      {failure.sentence !== failure.code ? ` The console said: ${failure.sentence}` : ""}
     </p>
   );
 }
@@ -143,7 +148,7 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
       const next = await api.grantWorkspaceDevice(id);
       setView(next);
       setDeviceId("");
-      setGrantNotice(`Granted ${shortId(id)}.`);
+      setGrantNotice(`Allowed ${shortId(id)}.`);
     } catch (cause) {
       setGrantFailure(workspaceFailure(cause));
     } finally {
@@ -162,8 +167,8 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
         {view && <span className={view.policy === "open" ? "chip" : "chip chip-warn"}>{words?.label}</span>}
       </header>
       <p className="hint">
-        The trust profile every principal in this workspace shares, and the devices an explicit
-        grant admits under it.
+        Who can reach machines in this workspace, and which machines are allowed under the current
+        setting.
       </p>
 
       {loading ? (
@@ -179,13 +184,13 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
         <>
           <dl className="workspace-facts">
             <div>
-              <dt>Policy in force</dt>
+              <dt>Current setting</dt>
               <dd>{words.label}</dd>
             </div>
             <div>
-              <dt>Principals</dt>
+              <dt>People with access</dt>
               <dd>
-                {view.principals} {view.principals === 1 ? "principal" : "principals"}
+                {view.principals} {view.principals === 1 ? "person" : "people"}
               </dd>
             </div>
             <div>
@@ -232,11 +237,11 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
           {policyNotice && <p className="hint" role="status">{policyNotice}</p>}
 
           <section className="workspace-granted" aria-labelledby={grantedHeadingId}>
-            <h3 id={grantedHeadingId}>Granted devices</h3>
+            <h3 id={grantedHeadingId}>Allowed machines</h3>
             {view.granted.length === 0 ? (
               <>
                 <p className="hint" data-state="empty">
-                  No devices granted. Under Strict, no device is reachable until one is granted.
+                  No machines allowed yet. Under Strict, no machine is reachable until you allow one.
                 </p>
                 <button type="button" onClick={() => grantInput.current?.focus()}>
                   Allow a machine
@@ -250,7 +255,7 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
                     <li key={id}>
                       <span className="mono">{label.short}</span>
                       {label.name !== null && <span>{label.name}</span>}
-                      <span className="chip">Granted</span>
+                      <span className="chip">Allowed</span>
                     </li>
                   );
                 })}
@@ -260,7 +265,7 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
 
           <form className="workspace-grant-form" onSubmit={(event) => void grant(event)}>
             <div className="field">
-              <label htmlFor={grantInputId}>Grant a device</label>
+              <label htmlFor={grantInputId}>Allow a machine</label>
               <input
                 id={grantInputId}
                 ref={grantInput}
@@ -276,16 +281,16 @@ export function WorkspaceAdmin({ devices = [] }: { devices?: Device[] }) {
               />
             </div>
             <p className="hint" id={grantHintId}>
-              Paste the device id the console enrolled: 64 hexadecimal characters ({typed.length}/64).
+              Paste the machine id the console enrolled: 64 hexadecimal characters ({typed.length}/64).
             </p>
             <div className="connect-actions">
               <button type="submit" className="primary" disabled={!grantable || granting}>
-                {granting ? "Granting…" : "Grant device"}
+                {granting ? "Allowing…" : "Allow"}
               </button>
             </div>
           </form>
 
-          {grantFailure && <Refusal what="grant the device" failure={grantFailure} />}
+          {grantFailure && <Refusal what="allow the machine" failure={grantFailure} />}
           {grantNotice && <p className="hint" role="status">{grantNotice}</p>}
         </>
       ) : null}

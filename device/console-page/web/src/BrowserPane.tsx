@@ -263,7 +263,7 @@ export function BrowserPane({
       // The picture on screen is of a page this call could not read. Leaving it under a failure
       // sentence would present the old frame as the current one.
       setImage(null);
-      say("Screenshot failed: " + toolFailure(cause));
+      say("The screenshot could not be taken. Try Refresh view again.", toolFailure(cause));
     }
   };
 
@@ -400,7 +400,7 @@ export function BrowserPane({
       await capture();
     } catch (cause) {
       if (!isCurrentView(view)) return;
-      say("Type failed: " + toolFailure(cause));
+      say("The text could not be typed. Click the page and try again.", toolFailure(cause));
     }
   };
 
@@ -473,7 +473,7 @@ export function BrowserPane({
         // A refusal and any other failure both end the watch; the operator restarts it with the
         // button. The sentence is the one the on-demand path already uses.
         setImage(null);
-        say("Screenshot failed: " + toolFailure(cause));
+        say("The screenshot could not be taken. Try Refresh view again.", toolFailure(cause));
         setLive(false);
       } finally {
         inFlight.current = false;
@@ -580,7 +580,7 @@ export function BrowserPane({
               <p className="hint">
                 {target
                   ? "Refresh view takes a screenshot of the selected page."
-                  : "No page view yet."}
+                  : "No page view yet. Choose Refresh view to take one."}
               </p>
             </div>
           )}

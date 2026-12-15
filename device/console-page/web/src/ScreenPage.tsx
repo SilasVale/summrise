@@ -174,12 +174,12 @@ export function ScreenPage({
         />
       ) : (
         <div className="media-workspace screen-desktop-workspace">
-          <PageHeading level={2} title="Screen" kicker="Desktop capture" description="Inspect a single image of the machine's displayed desktop." />
-          <section className={"screen-capture-workarea media-workspace-body" + (shot ? " has-capture" : "")} aria-label="Machine screen capture">
+          <PageHeading level={2} title="Screen" kicker="Screen" description="Inspect a single image of the machine's displayed desktop." />
+          <section className={"screen-capture-workarea media-workspace-body" + (shot ? " has-capture" : "")} aria-label="Screen capture">
             <div className="screen-capture-canvas media-stage">
               <header className="media-stage-head">
                 <div>
-                  <p className="page-kicker">Machine screen</p>
+                  <p className="page-kicker">Desktop</p>
                   <h3>Desktop view</h3>
                 </div>
                 <span className="chip">{busy ? "Capturing…" : shot ? "Captured image" : "No image"}</span>

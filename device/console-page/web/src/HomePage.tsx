@@ -736,14 +736,18 @@ function FleetHome(props: HomePageProps) {
               className="primary"
               onClick={() =>
                 void copyText(props.enrollCommand).then((ok) =>
-                  props.onNotice(ok ? "Enrollment command copied." : "Could not copy the command.")
+                  props.onNotice(
+                    ok
+                      ? "Enrollment command copied."
+                      : "Could not copy the command: the browser blocked the clipboard. Select the code and copy it manually, or allow clipboard access."
+                  )
                 )
               }
             >
               Copy command
             </button>
             <button type="button" onClick={props.onTokens}>
-              Tokens
+              Manage tokens
             </button>
             <button type="button" onClick={props.onDismissCode}>
               Dismiss

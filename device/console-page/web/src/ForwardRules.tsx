@@ -205,7 +205,11 @@ export function ForwardRules({
           ))}
         </div>
       ) : rows.length === 0 ? (
-        <EmptyState>
+        <EmptyState action={
+          <button type="button" disabled={reading} onClick={() => void read()}>
+            {reading ? "Checking…" : "Check again"}
+          </button>
+        }>
           <p className="hint">
             No forward rules configured. A rule takes a port on this machine and carries it through
             one SSH connection to a host that opens nothing of its own.

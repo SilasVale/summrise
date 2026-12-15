@@ -262,7 +262,7 @@ describe("ConnectSheet keyboard tabs", () => {
     expect(selected.tabIndex).toBe(0);
     expect(start.tabIndex).toBe(-1);
     expect(screen.getByRole("tabpanel", { name: to })).toBeInTheDocument();
-    if (to === "Clients and tokens") await screen.findByText(/none has been minted yet/);
+    if (to === "Clients and tokens") await screen.findByText(/none has been created yet/);
   });
 
   it("moves through client tabs with arrows, Home and End and labels the configuration", () => {
@@ -334,7 +334,7 @@ describe("ConnectSheet", () => {
     expect(
       screen.getByText(`http://localhost:3000/mcp/${WORKSHOP.id}`)
     ).toBeInTheDocument();
-    expect(screen.getByText(/A bearer token is the credential/)).toBeInTheDocument();
+    expect(screen.getByText(/A token is the credential/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     const config = screen.getByText(/deepseek-ai\/dsh-mcp-client/);
@@ -516,7 +516,7 @@ describe("ConnectSheet", () => {
     const dialog = await screen.findByRole("dialog", { name: 'Rotate "laptop"?' });
     expect(within(dialog).getByText(/stops working/)).toBeInTheDocument();
     expect(within(dialog).getByText(/shown once/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/its fixed device scope/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/keeps this token's name, machine scope/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Rotate token" }));
 
     await waitFor(() => expect(mocks.rotateToken).toHaveBeenCalledWith("tok-1"));
@@ -613,9 +613,9 @@ describe("ConnectSheet", () => {
   it("names the token kind the sheet's endpoint takes, and the other door's path once", () => {
     draw();
 
-    const endpointCopy = screen.getByText(/takes a device token minted for workshop/);
+    const endpointCopy = screen.getByText(/takes a machine token created for workshop/);
     expect(endpointCopy).toHaveTextContent(
-      "This endpoint takes a device token minted for workshop."
+      "This endpoint takes a machine token created for workshop."
     );
     expect(endpointCopy).toHaveTextContent("A fleet token is accepted only at /mcp/all.");
     // audit-43 F11: the 90-character endpoint is written in the code box and nowhere else. The
@@ -626,7 +626,7 @@ describe("ConnectSheet", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     expect(
-      screen.getByText(/takes a device token minted for workshop/)
+      screen.getByText(/takes a machine token created for workshop/)
     ).toBeInTheDocument();
   });
 
@@ -636,7 +636,7 @@ describe("ConnectSheet", () => {
     const endpointCopy = screen.getByText(/takes a fleet token/);
     expect(endpointCopy).toHaveTextContent("This endpoint takes a fleet token.");
     expect(endpointCopy).toHaveTextContent(
-      "A device token is accepted only at its own machine's URL, whose path is /mcp/<device id>."
+      "A machine token is accepted only at its own machine's URL, whose path is /mcp/<machine id>."
     );
     // The box is the one place the address is written; the paragraph does not repeat it.
     expect(screen.getAllByText("http://localhost:3000/mcp/all")).toHaveLength(1);
@@ -962,7 +962,7 @@ describe("ConnectSheet's one credential list", () => {
     expect(row).toHaveTextContent("attic");
     expect(row).not.toHaveTextContent("this machine");
     // The registry is not empty, so the "none has been minted" sentence would be a lie.
-    expect(screen.queryByText(/none has been minted yet/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/none has been created yet/)).not.toBeInTheDocument();
   });
 
   it("lists every registry token when no machine is selected", async () => {
@@ -981,7 +981,7 @@ describe("ConnectSheet's one credential list", () => {
     expect(await screen.findByRole("row", { name: /workshop-token/ })).toBeInTheDocument();
     expect(screen.getByRole("row", { name: /attic-token/ })).toBeInTheDocument();
     expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(3);
-    expect(screen.queryByText(/none has been minted yet/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/none has been created yet/)).not.toBeInTheDocument();
   });
 
   it("mints against all machines with the fleet payload and shows the new row with that scope", async () => {
@@ -1040,7 +1040,7 @@ describe("ConnectSheet's one credential list", () => {
   it("says what a token is for only when the registry truly has none, and keeps the mint form visible", async () => {
     draw({ initialSection: "tokens" });
 
-    expect(await screen.findByText(/none has been minted yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/none has been created yet/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Create a token" })).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
@@ -1098,12 +1098,12 @@ describe("ConnectSheet's one credential list", () => {
     );
   });
 
-  it("states the fixed device scope and says a different scope needs a new token", () => {
+  it("states the fixed machine scope and says a different scope needs a new token", () => {
     draw({ initialSection: "tokens" });
 
     expect(
       screen.getByText(
-        "A token's device scope is fixed when it is minted. Rotate keeps it; to cover different machines, mint a new token."
+        "A token's machine scope is fixed when it is created. Rotate keeps it; to cover different machines, create a new token."
       )
     ).toBeInTheDocument();
   });

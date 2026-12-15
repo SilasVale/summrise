@@ -89,7 +89,7 @@ export function ToolCatalogue({
         // **NO RETRY AN OFFLINE MACHINE CANNOT USE (audit-43 F9).** The shell above already says
         // the machine is away and dates it; a press here could not read anything until it returns,
         // and the next read after it does is the page's own mount or the operator's next visit.
-        <EmptyState sentence="The console has no tool list from this machine yet." />
+        <EmptyState sentence="The console has no tool list from this machine yet. It reads one when the machine is online." />
       ) : read === "failed" ? (
         // The envelope's raw sentence is evidence, not the page's sentence: it stays the
         // notice's title, where the one Retry sits beside a consequence the operator can read.
@@ -115,7 +115,7 @@ export function ToolCatalogue({
           )}
           {groups.length === 0 ? (
             <EmptyState action={<button type="button" onClick={() => setQuery("")}>Clear the search</button>}>
-              <p>No tool matches "{query}".</p>
+              <p>No tool matches “{query}”.</p>
             </EmptyState>
           ) : (
             <div className="cap-groups">

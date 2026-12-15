@@ -72,7 +72,7 @@ export function InstallerBlock(props: {
           className="mini installer-digest"
           onClick={() =>
             void copyText(installer.sha256).then((ok) =>
-              props.onNotice(ok ? "Digest copied." : "Could not copy the digest.")
+              props.onNotice(ok ? "Digest copied." : "Could not copy the digest: the browser blocked the clipboard. Allow clipboard access, then try again.")
             )
           }
         >
@@ -121,7 +121,7 @@ export function InstallerBlock(props: {
         className="mini installer-digest"
         onClick={() =>
           void copyText(installer.sha256).then((ok) =>
-            props.onNotice(ok ? "Digest copied." : "Could not copy the digest.")
+            props.onNotice(ok ? "Digest copied." : "Could not copy the digest: the browser blocked the clipboard. Allow clipboard access, then try again.")
           )
         }
       >

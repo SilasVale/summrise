@@ -254,7 +254,7 @@ describe("ToolsTab", () => {
     // cannot read anything until the machine returns.
     expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(0);
     expect(
-      screen.getByText("The console has no tool list from this machine yet.")
+      screen.getByText(/The console has no tool list from this machine yet\./)
     ).toBeInTheDocument();
     expect(
       screen.getByText("The console has no plugin list from this machine yet.")

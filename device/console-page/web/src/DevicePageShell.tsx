@@ -16,6 +16,7 @@ export function DevicePageShell({
   chosen,
   onChoose,
   onConnect,
+  onAddMachine,
   fleetRead,
   onRetryFleet,
   journalLines,
@@ -29,6 +30,8 @@ export function DevicePageShell({
   chosen: Device | null;
   onChoose: (id: string) => void;
   onConnect: () => void;
+  /** Open the enrollment panel on Overview, for the picker's empty state. */
+  onAddMachine?: () => void;
   /** The fleet read's state, so the picker can tell reading, failed and empty apart. */
   fleetRead?: FleetRead;
   /** The page's one fleet Retry, shared with Home's notice. */
@@ -80,7 +83,14 @@ export function DevicePageShell({
             <section className="device-events" aria-labelledby="device-events-title">
               <details>
                 <summary><strong id="device-events-title">Events</strong>{journal.length > 0 && <> <span className="chip chip-ok">Live</span></>}</summary>
-                {journal.length === 0 ? <p className="hint">No sessions or plugin events yet on this machine.</p> : (
+                {journal.length === 0 ? (
+                  <div className="hint">
+                    <p>No sessions or plugin events yet on this machine.</p>
+                    <button type="button" onClick={() => onTab("terminal")}>
+                      Open a terminal
+                    </button>
+                  </div>
+                ) : (
                   <ol className="device-events-list">
                     {journal.map((line) => <li className="device-event" key={`${line.device_id ?? ""}:${line.ts_ms}:${line.sentence}`}>
                       <time className="device-event-time" dateTime={new Date(line.ts_ms).toISOString()} title={exactMoment(line.ts_ms)}>{clockTime(line.ts_ms)}</time>
@@ -94,12 +104,12 @@ export function DevicePageShell({
           </div>
           <div className="device-content" data-slot="content">
             {!chosen.online && tab !== "terminal" && <OfflineNotice
-              lastSeenMs={lastHeardMs(chosen)} detail="Nothing on this page can reach it until it reconnects; the console keeps trying on its own." />}
+              lastSeenMs={lastHeardMs(chosen)} detail="Nothing on this page can reach it until it reconnects; the console keeps trying on its own." onRetry={onRetryFleet} />}
             {children(grant)}
           </div>
         </div>
       ) : <section className="card device-picker-card" data-slot="content">
-        <DevicePicker devices={devices} onChoose={onChoose} fleetRead={fleetRead} onRetry={onRetryFleet} />
+        <DevicePicker devices={devices} onChoose={onChoose} fleetRead={fleetRead} onRetry={onRetryFleet} onAddMachine={onAddMachine} />
       </section>}
     </div>
   );

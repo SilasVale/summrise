@@ -679,8 +679,8 @@ export function FilesPage({
               <header>
                 <div className="files-file-heading">
                   <strong className="mono">{displayFile(open.path)}</strong>
-                  {open.mode === "text" && (
-                    <p className="hint" aria-live="polite">{dirty ? "Unsaved changes." : "No unsaved changes."}</p>
+                  {open.mode === "text" && dirty && (
+                    <p className="hint" aria-live="polite">Unsaved changes.</p>
                   )}
                 </div>
                 <div className="actions">

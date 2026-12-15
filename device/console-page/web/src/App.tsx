@@ -1517,7 +1517,7 @@ export function App() {
           : null;
       reportFailure({
         key: "sign-in",
-        sentence: refusal ?? "The console could not sign you in.",
+        sentence: refusal ?? "The console could not sign you in. Check the token and try again.",
         detail: describe(cause)
       });
     } finally {
@@ -1597,7 +1597,9 @@ export function App() {
     }
     const text = lines.join("\n");
     if (!(await copyText(text))) {
-      setNotice("Could not copy the diagnostics: the browser refused the clipboard.");
+      setNotice(
+        "Could not copy the diagnostics: the browser blocked the clipboard. Allow clipboard access, then try again."
+      );
       return;
     }
     setNotice("Diagnostics copied for " + (device.name ?? shortId(device.id)) + ".");
@@ -2279,6 +2281,7 @@ export function App() {
                   onManageToken={(tokenId) =>
                     setConnect({ section: "tokens", device: chosen, tokenId })
                   }
+                  onConnect={() => setConnect({ section: "endpoint", device: chosen })}
                   filter={activityFilter}
                   onFilter={setActivityFilter}
                   range={activityRange}
@@ -2305,6 +2308,7 @@ export function App() {
             chosen={chosen}
             onChoose={(id) => choose(id)}
             onConnect={() => setConnect({ section: "endpoint", device: chosen })}
+            onAddMachine={addMachine}
             fleetRead={fleetRead}
             onRetryFleet={() => void load().catch(() => {})}
             journalLines={deviceJournal(live.lines, chosen?.id)}
@@ -2313,10 +2317,10 @@ export function App() {
               <>
                 {page === "device" && grantStale && chosen && (
                   <section className="panel empty">
-                    <h2>The console refused this session</h2>
+                    <h2>This sign-in is no longer accepted</h2>
                     <p className="hint">
-                      The console no longer accepts this session's calls. Reconnect to start a fresh
-                      one; the open tabs keep their place.
+                      The console no longer accepts this sign-in's calls. Reconnect to sign in
+                      again; the open tabs keep their place.
                     </p>
                     <button
                       type="button"

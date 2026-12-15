@@ -298,7 +298,7 @@ describe("FilesPage opening a file", () => {
       path: "notes.txt",
       content: "hello again\n"
     });
-    expect(screen.getByText("No unsaved changes.")).toBeInTheDocument();
+    expect(screen.queryByText("Unsaved changes.")).toBeNull();
     // The listing showed the old size, so the page re-lists the folder the file is in.
     expect(lists).toEqual(["", ""]);
   });
@@ -324,7 +324,7 @@ describe("FilesPage opening a file", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Saved /notes.txt (5 B).");
     expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
-    expect(screen.getByText("No unsaved changes.")).toBeInTheDocument();
+    expect(screen.queryByText("Unsaved changes.")).toBeNull();
   });
 
   it("reads a file at the 1 MiB boundary but refuses an upload one byte over it", async () => {
@@ -495,7 +495,7 @@ describe("FilesPage closing a dirty editor", () => {
       path: "notes.txt",
       content: "hello again\n"
     });
-    expect(screen.getByText("No unsaved changes.")).toBeInTheDocument();
+    expect(screen.queryByText("Unsaved changes.")).toBeNull();
   });
 });
 

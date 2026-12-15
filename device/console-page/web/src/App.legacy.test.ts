@@ -91,6 +91,22 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "f2489e0341ac4040a6a5ad5c27239ab3b55dda677259ad4a94b3ce1c19a405c9",
     why: "integration/stage3: realtime-push merged over the Stage 2 page (the 5 s sampler replaced by the event-driven fleet/token reads; the retired Overview render is gone)",
   },
+  {
+    sha: "d320cbe878c1dc38ad59495ce46acd19acd8f9e553534f3063cb1845b546e822",
+    why: "copy-clarity batch 1: Access in plain words, machine/device nouns, and the Activity table's empty record offers Connect a client",
+  },
+  {
+    sha: "a7b2d364d21270a272d38a542de8f00a1fec199b13b9a3ea53261ddf5574bf43",
+    why: "copy-clarity batch 2: the empty states name an action, and the device shell passes Add a machine through",
+  },
+  {
+    sha: "477f8ca4dd1695064b155d91f59f915dcd0dc60424c13a3b48c647817cb105f5",
+    why: "copy-clarity batch 5: one noun for the machine and the token, the sign-in sentence in Activity, and verb-first chips",
+  },
+  {
+    sha: "29fc391bcd68c2cd330473e5562f502fab50ecd31b0f363678297d1e5f8985f7",
+    why: "integration/stage3: copy-clarity merged over the Stage 2 page (plain-word copy replayed on the final structure; Ops copy hunks dropped with the retired tree)",
+  },
 ];
 
 describe("flag-off legacy page", () => {
