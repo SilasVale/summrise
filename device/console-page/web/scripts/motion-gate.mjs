@@ -188,10 +188,10 @@ try {
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await measure("home", ".machine-work-card", "home");
   await page.waitForFunction(() => document.querySelectorAll(".metric-value").length === 4 && [...document.querySelectorAll(".metric-value")].every((node) => /^\d+$/.test(node.textContent.trim())), null, { timeout: 10000 });
-  // The rail's machine destination is labelled `Machine` (Rail.tsx PAGE_LABELS.device); its
+  // The rail's device destination is labelled `Device` (Rail.tsx PAGE_LABELS.device); its
   // title also carries the selected machine's name once one is chosen, so the role name - the
   // visible label - is the stable handle, not the title.
-  await page.locator('nav.rail').getByRole('button', { name: 'Machine', exact: true }).click();
+  await page.locator('nav.rail').getByRole('button', { name: 'Device', exact: true }).click();
   await measure("picker", ".picker li", "terminal");
   await page.getByRole("button", { name: "Open DESKTOP-MOTION", exact: true }).click();
   const go = async (hash) => page.evaluate((value) => { location.hash = value; }, hash);

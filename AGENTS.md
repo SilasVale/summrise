@@ -100,9 +100,9 @@ once it lands, and this count must be updated then); the rail door lands on Term
 opens the Machine tab. The selected machine is its
 own rail group beside the workspace destinations, so a destination click never loses the machine,
 and exactly one destination/tab carries `aria-current` at a time — there is no second navigation
-rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail still
-labels the fifth destination **Machine**; the product statement calls it **Device**, and the label
-should read Device (code change pending). The gated Ops workspace (`opsStreamEnabled` in
+rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail
+labels the fifth destination **Device**, as the product statement calls it; the **Machine** tab
+inside it keeps its own name. The gated Ops workspace (`opsStreamEnabled` in
 `device/console-page/web/src/opsFlag.ts`, used by
 `device/console-page/web/src/App.tsx`) is an alternate tree with its own status bar; do not
 generalise it into the hub shell.
