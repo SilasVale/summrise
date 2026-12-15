@@ -27,7 +27,9 @@ The Electron desktop payload (`SummriseDesktop.exe` + `resources\app.asar`) and 
 role**. When the console asset leaves (C5e) this becomes the 3-role / 12-asset fallback; the final
 2.1.0 8-role / 22-asset set (`helper`/`desktop`/`hub`/`broker`/`relay` added) and the pinned
 helper/CLI re-pin are release-tooling (final-deploy §3.2/§3.4) work. The legacy 2.0.x records below
-keep their historical 16 assets (console + shell).
+keep their historical 16 assets (console + shell). Rollback pointer: the previous signed 2.0.x
+release (its installer and assets stay on the mirror); the executor procedure is `final-deploy` §6
+phase 7/§8.2 and the rollback evidence is pinned by `--rollback-manifest` below.
 
 ## Notation
 
@@ -156,7 +158,7 @@ for `end`.
 
 | step | gate | ends when |
 |---|---|---|
-| S0 | RC ready | tag, installer run, 16-asset draft, CI attempt-1 green, pointer anchor recorded |
+| S0 | RC ready | tag, installer run, 14-asset P2 draft (16 for a legacy 2.0.x cut), CI attempt-1 green, pointer anchor recorded |
 | S1 | authority receipts | `AUTHORITY: … agree for $MAIN` |
 | S2 | config + HOLD | config pinned, HOLD prints `executed:false` |
 | S3 | draft phase | `DRAFT_VERIFIED`, `published:false` |
@@ -171,7 +173,8 @@ for `end`.
 
 ## S0 · RC ready (read-only)
 
-The RC is ready when an annotated tag has triggered the installer workflow and a 16-asset draft exists. This
+The RC is ready when an annotated tag has triggered the installer workflow and a 14-asset P2 draft exists (16
+for a legacy 2.0.x cut). This
 step re-reads all of it live; any new push to `main` voids the CI run.
 
 ```bash
@@ -258,11 +261,11 @@ RSR=$WT-finalize
 git -C "$WT" worktree add --detach "$RSR" "$MAIN"
 test -d "$RSR" && echo "RSR ready"
 
-# normalize the draft assets to 16 rows carrying sha256 (the API calls it digest):
+# normalize the draft assets to 14 rows (P2 set; 16 for legacy 2.0.x) carrying sha256 (the API calls it digest):
 mkdir -p "$EV/draft"
 jq '[.assets[] | {id, name, size, state, sha256:(.digest | sub("^sha256:"; ""))}]' \
   "$EV/authority/draft-release.json" > "$EV/draft/draft-assets.json"
-test "$(jq length "$EV/draft/draft-assets.json")" = 16 && echo "16 asset rows"
+test "$(jq length "$EV/draft/draft-assets.json")" = 14 && echo "14 asset rows"
 
 INVENTORY_SHA256=$(sha256sum "$EV/draft/leaves/inventory.json" | cut -d' ' -f1)
 LAUNCHER_PUBKEY=<verified launcher public key>; RELEASE_PUBKEY=<verified release public key>
@@ -353,7 +356,7 @@ Always pass `--phase` explicitly: the argparse default is `draft`, but the inten
 implicit.
 
 **Expected** a JSON line with `"state": "DRAFT_VERIFIED"`, `"published": false` and the evidence
-directory. The finalizer downloaded all 16 draft assets, verified the trusted helper and native
+directory. The finalizer downloaded all 14 draft assets (16 for legacy 2.0.x), verified the trusted helper and native
 signatures, and re-checked the authority tuple after the download.
 
 **Verify**
@@ -392,7 +395,7 @@ python3 -B "$FIN" --config "$CFG" --config-sha256 "$CONFIG_SHA256" --evidence "$
 **Expected** one JSON line:
 
 ```json
-{"assets": 16, "candidate_dir": ".../candidate-2.1.0", "evidence": ".../release-final-...",
+{"assets": 14, "candidate_dir": ".../candidate-2.1.0", "evidence": ".../release-final-...",
  "pointer_unchanged": true, "published": false, "state": "CANDIDATE_VERIFIED"}
 ```
 
@@ -473,7 +476,7 @@ RECEIPT_DIR=$(ls -dt "$EV"/release-final-* | head -1)
 jq . "$RECEIPT_DIR/publish.json"           # {"draft":false,"id":<DRAFT_ID>}
 jq . "$RECEIPT_DIR/pointer-promote.json"   # promoted:true, previous_sha256==$POINTER_PREV, the new sha256
 jq . "$RECEIPT_DIR/pointer-public.json"    # status 200, redirects 0, bytes and sha256 of the live pointer
-jq -r '.state, .pointer_last, (.files|length)' "$RECEIPT_DIR/result.json"   # … true 16
+jq -r '.state, .pointer_last, (.files|length)' "$RECEIPT_DIR/result.json"   # … true 14 (P2; 16 legacy)
 curl -fsS "$POINTER" | sha256sum           # == pointer-promote.json .sha256
 ```
 
@@ -673,7 +676,8 @@ Now that the pointer is finalized, `main` may advance again.
 ```bash
 cd "$WT"   # or a fresh worktree from origin/main
 git switch -c docs/release-$VERSION
-# edit docs/RELEASE.md (release record with the 16 live pins), docs/release-notes-<date>-$VERSION-canary.md
+# edit docs/RELEASE.md (release record with the live pins: 14 in the P2 set, 16 in legacy 2.0.x),
+# docs/release-notes-<date>-$VERSION-canary.md
 git push origin docs/release-$VERSION
 printf '{"title":"docs: release %s","head":"docs/release-%s","base":"main"}\n' \
   "$VERSION" "$VERSION" > /tmp/pr.json
@@ -687,7 +691,7 @@ With `gh` available the same is `gh pr create` / `gh pr merge --squash`.
 **Expected** PR merged, checks green (or the approved flake policy recorded), `main` tip equals the
 merge commit, and the release notes page answers 200.
 
-**Verify** the 16 pins in the record equal S0/S3's live pins; the release body matches the merged
+**Verify** the pins in the record equal S0/S3's live pins; the release body matches the merged
 notes page.
 
 **Rollback** revert the docs commit; the pointer and the published release are unaffected.
@@ -721,7 +725,8 @@ git ls-remote origin "refs/tags/$TAG*"                   # tag object and peeled
 ```
 
 The tag push triggers `installer.yml`, which builds and signs the bundle (it runs
-`stage-release-bundle.py stage`), creates the draft on the tag only, uploads the 16 assets, re-downloads
+`stage-release-bundle.py stage`), creates the draft on the tag only, uploads the assets (14 in the P2
+set, 16 in legacy 2.0.x), re-downloads
 and byte-compares them, and asserts the release is still a draft. It never touches the pointer. Watch it
 with `ghapi "/repos/$REPO/actions/runs/$INSTALLER_RUN_ID/jobs"`; the log must contain
 `AUTHORITY: … agree for $MAIN` and `READY: complete signed bundle verified`.

@@ -7,7 +7,7 @@
 //! agent, a renderer's `getBoundingClientRect()` and a `Date`.
 //!
 //! There is deliberately NO second spelling of JavaScript whitespace WITHIN either crate —
-//! `agent/summrise-url-policy/src/js.rs` owns the set for the URL policy and this file owns it for the
+//! `device/summrise-url-policy/src/js.rs` owns the set for the URL policy and this file owns it for the
 //! shell policy, and **the two constants must stay identical**. They are duplicated rather than shared
 //! because sharing them would mean a crate dependency, and a crate dependency is what
 //! `Cargo.toml` records this crate cannot have: wasm-bindgen exports the whole crate GRAPH, so a
@@ -26,7 +26,7 @@
 
 /// JavaScript's `\s` as a COMPLETE regex class — WhiteSpace ∪ LineTerminator, which **includes U+FEFF**
 /// and **excludes U+0085**. It must be byte-identical to the constant of the same name in
-/// `agent/summrise-url-policy/src/js.rs`; `agent/tests/shared_literals.rs` enforces that.
+/// `device/summrise-url-policy/src/js.rs`; `agent/tests/shared_literals.rs` enforces that.
 ///
 /// `\x0B` is `\v`, which the regex crate spells `\x0B` (it has no `\v` escape).
 pub const JS_WS: &str = r"[\t\n\x0B\f\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";

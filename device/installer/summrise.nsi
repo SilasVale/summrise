@@ -1073,7 +1073,7 @@ Section "Summrise runtime" SecRuntime
   ; SetOutPath supplies the shortcut's working directory; targets stay under the stable root.
   ; The target is the Electron desktop app with ZERO arguments (the default is to show the window);
   ; the working directory is the desktop payload beside it. No surface flag is written into a link
-  ; (a stale `--fallback` on an old link is ignored by the host).
+  ; (a stale fallback flag on an old link is ignored by the host).
   StrCpy $R0 "$INSTDIR\desktop\SummriseDesktop.exe"
   StrCpy $R1 ""
   SetOutPath "$INSTDIR\desktop"

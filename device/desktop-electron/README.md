@@ -156,7 +156,7 @@ carry `package.json` at `$VERSION` and the built `src/*.js` (the CI/publish step
 **Authenticode-sign `SummriseDesktop.exe` only after `pe-face.mjs`** — signing first would pin an
 unfaced image whose icon/version resources are then stale. `installer.yml` and
 `publish-canary.bash` own this pipeline; see `docs/OPERATIONS.md` ("The Electron desktop host
-(P1)").
+(P2)").
 
 ## CLI checks (`--self-check`, `--check-window`)
 

@@ -2,11 +2,13 @@
 name = "summrise-url-policy"
 version.workspace = true
 edition = "2021"
-description = "The retired Electron shell's URL/origin/certificate policy, ported out of its url-policy.ts. Retained as the tested Rust source of those decisions; no in-tree consumer builds its wasm."
+description = "The desktop host's URL/origin/certificate policy, ported from the earlier Electron url-policy.ts. The Electron tree ships the committed wasm/glue built from this crate and pins the loaded surface; the Rust sources and tests are the exercised record of those decisions."
 
-# `rlib` is what `cargo test -p summrise-url-policy` links against; `cdylib` remains so a future
-# host can still build the wasm32 surface (`src/wasm.rs`) if one ever wants it. There is no build
-# script and no committed wasm artifact: the Electron shell that consumed it has retired.
+# `rlib` is what `cargo test -p summrise-url-policy` links against; `cdylib` builds the wasm32
+# surface (`src/wasm.rs`). The Electron tree ships the committed wasm/glue built from this crate
+# in `device/desktop-electron/src/` and its Node pin tests check the loaded surface. There is no
+# in-tree build script or freshness gate (D10 accepted): a policy Rust change must rebuild the
+# wasm and commit it together with the updated pins.
 [lib]
 name = "summrise_url_policy"
 path = "src/lib.rs"
@@ -29,14 +31,13 @@ regex = "1"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # PINNED TO THE CLI THAT IS INSTALLED (wasm-pack REFUSES a mismatch). When the crate does not pin one,
 # wasm-pack fetches a matching `wasm-bindgen` CLI from a GitHub release — the download P0 measured
-# still crawling after 25 minutes on this box. The pin is the same generation `agent/resources/panel-logic`
-# and `gateway/ui-logic` carry, so the three wasm artifacts in this tree are built by one CLI.
+# still crawling after 25 minutes on this box. The pin is the same generation as the other committed
+# wasm artifacts in this tree, so they are built by one CLI.
 wasm-bindgen = "=0.2.129"
 # Only for `js_sys::Error`: `addDshPort` throws, and a THROWN STRING is not what the JavaScript threw.
 js-sys = "=0.3.106"
 
-# NO `[profile.release]` HERE, AND IT IS NOT AN OMISSION: this crate is a member of the `agent`
-# workspace (unlike `panel-logic`, which is its own workspace), and cargo IGNORES a member's profile
-# table with a warning while building with the ROOT's. Setting one here would look like a size
-# decision and change nothing; setting it at the root would change `summrise-agent.exe`'s bytes,
-# which the release audit compares across two builders. The wasm is built with the root's defaults.
+# NO `[profile.release]` HERE, AND IT IS NOT AN OMISSION: this crate is a member of the `device`
+# workspace, and cargo IGNORES a member's profile table with a warning while building with the
+# ROOT's. Setting one here would look like a size decision and change nothing; the wasm is built
+# with the root's defaults.
