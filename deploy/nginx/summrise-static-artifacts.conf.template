@@ -1,0 +1,57 @@
+# TEMPLATE — review policy / leaf-union for /etc/nginx/snippets/summrise-static-artifacts.conf.
+#
+# NOT A DROP-IN. The live file is root-owned; its measured shape on 2026-12-15 is an exact 16-leaf
+# regex with a pointer location and an /installers/ 404 fallback (taskbook §1.1, §3.2). Phase 0
+# survey copies it; the operator applies the leaf-union change to the live file and records the
+# diff. This template documents the policy and the union that the rollback window needs.
+#
+# POLICY
+#   - Serve only the canary pointer and the exact release leaves listed below; every other path
+#     under /installers/ is 404 (no fallback to index.html, no listing).
+#   - GET/HEAD only; versioned leaves are immutable; the pointer is no-store (or short cache).
+#   - autoindex off; disable_symlinks on; no directory listing; no arbitrary version/channel.
+#   - UNION while the 2.0.50 rollback window is open:
+#       old (v2.0.49, v2.0.50): launch, device, console, shell + SummriseSetup + 6 fixed leaves
+#       new (v2.1.0):          launch, device, helper, desktop (zip, optional), hub, broker, relay
+#                              (Linux x86_64) + SummriseSetup + 6 fixed leaves
+#     Prune `console|shell` and the old directories only after the rollback window closes (D11/D20).
+#   - Keep v2.0.50 (16 leaves) and v2.0.49 on disk until then.
+#
+# LEAF UNION (for review; reconcile names/suffixes against the landed release role table and the
+# 22-asset vs fallback decision at M6):
+#   fixed:     release-<v>-<ch>.json, inventory.json (+ .sidecar.json each), SHA256SUMS, READY
+#   windows:   summrise-launch-<v>-<ch>.exe, summrise-device-<v>-<ch>.exe,
+#              summrise-helper-<v>-<ch>.exe, SummriseSetup-<v>-<ch>.exe,
+#              SummriseDesktop-<v>-<ch>.zip  (+ .sidecar.json each)
+#   old:       summrise-console-<v>-<ch>.exe, summrise-shell-<v>-<ch>.exe (+ .sidecar.json each)
+#   linux:     summrise-hub-<v>-<ch>-linux-x86_64, summrise-broker-<v>-<ch>-linux-x86_64,
+#              summrise-relay-<v>-<ch>-linux-x86_64 (+ .sidecar.json each)
+#
+# The live snippet's own directive layout (map/if/regex) is authoritative; the block below is the
+# reviewable policy shape. `scripts/deploy/exposure-audit.sh` checks the live snippet for the union
+# names, GET/HEAD, immutable, autoindex off, disable_symlinks and the /installers/ 404 fallback.
+
+# Pointer: one file, never cached; a stale pointer would send devices to the wrong release.
+location = /installers/release-canary.json {
+    alias /var/lib/summrise/channels/release-canary.json;
+    default_type application/json;
+    add_header Cache-Control "no-store" always;
+    limit_except GET HEAD { deny all; }
+}
+
+# Versioned leaves: alias strips the /installers/ prefix; only exact names match.
+# UNION regex: old console/shell names stay until the rollback window closes; v2.1.0 adds
+# helper|desktop|hub|broker|relay and the Linux artifacts.
+location ~ "^/installers/releases/([0-9]+\.[0-9]+\.[0-9]+)/(canary|stable)/((?:summrise-(?:launch|device|console|shell|helper|hub|broker|relay)-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)(?:-linux-x86_64)?(?:\.exe)?(?:\.sidecar\.json)?|SummriseSetup-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)\.exe(?:\.sidecar\.json)?|SummriseDesktop-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)\.zip(?:\.sidecar\.json)?|release-[0-9]+\.[0-9]+\.[0-9]+-(?:canary|stable)\.json(?:\.sidecar\.json)?|inventory\.json(?:\.sidecar\.json)?|SHA256SUMS|READY))$" {
+    alias /var/lib/summrise/releases/$1/$2/$3;
+    default_type application/octet-stream;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    limit_except GET HEAD { deny all; }
+    autoindex off;
+    disable_symlinks on;
+}
+
+# Anything else under /installers/ is a 404 (not the page, not a listing).
+location /installers/ {
+    return 404;
+}

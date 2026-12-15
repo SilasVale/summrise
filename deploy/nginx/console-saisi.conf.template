@@ -1,0 +1,48 @@
+# TEMPLATE — review mirror of /etc/nginx/sites-enabled/console-saisi.conf on `vm2`.
+#
+# NOT A DROP-IN. The live file is root-owned and was measured on 2026-12-15; Phase 0 survey copies
+# it before any edit and the operator diffs it against this template. The cutover changes ONE line:
+#
+#     proxy_pass http://100.74.250.98:7736;   ->   proxy_pass http://127.0.0.1:7736;
+#
+# Use scripts/deploy/hub-nginx-switch.sh against the live file; never copy this template over it.
+# Measured facts (final-deploy-taskbook §1.1, §2.3): listen 100.85.163.159:443 ssl http2; server_name
+# console.saisi.online; LE cert /home/zss/.config/dsh-tls-console/fullchain.pem; `$tailnet_login`
+# comes from a map of $remote_addr via /home/zss/tailnet-logins.map; X-Real-IP, X-Forwarded-For,
+# X-Forwarded-Proto, WS upgrade, proxy_buffering off, 86400s timeouts, gzip off; includes the static
+# release-mirror snippet. `# VERIFY:` marks fields the survey copy must confirm.
+
+server {
+    listen 100.85.163.159:443 ssl http2;          # VERIFY: tailnet address only, never 0.0.0.0
+    server_name console.saisi.online;
+
+    ssl_certificate     /home/zss/.config/dsh-tls-console/fullchain.pem;
+    ssl_certificate_key /home/zss/.config/dsh-tls-console/privkey.pem;   # VERIFY: key filename/path
+
+    # The exact-leaf release mirror (/installers/release-canary.json, /installers/releases/...) and
+    # the /installers/ 404 fallback live in this snippet; it is separate from the hub upstream.
+    include /etc/nginx/snippets/summrise-static-artifacts.conf;
+
+    location / {
+        # THE CUTOVER LINE. Before: http://100.74.250.98:7736 (console on 9VH, 0.0.0.0:7736).
+        # After: the hub entry's loopback listener on this host, TLS terminated here.
+        proxy_pass http://127.0.0.1:7736;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Operator identity for the hub entry's assertion exchange. Only the entry's trusted_proxy
+        # (127.0.0.1) is believed by the device; nginx overwrites any client-supplied value.
+        proxy_set_header X-Forwarded-User $tailnet_login;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_buffering off;
+        proxy_read_timeout 86400s;                 # VERIFY actual values in the survey copy
+        proxy_send_timeout 86400s;
+        gzip off;
+    }
+}

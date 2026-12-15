@@ -1,0 +1,31 @@
+[Unit]
+Description=Summrise hub device (hub entry, control role, local runtime)
+Documentation=https://github.com/summrise/summrise
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=summrise
+Group=summrise
+# role.json (0600, under /var/lib/summrise-hub) names the hub entry, control store and custody files.
+# No secret is ever passed in argv or Environment: the subkey seed, operator token and root anchor
+# are files read by the process. The hub is started only after the control store is migrated and
+# designated; scripts/deploy/install-hub.sh enables this unit but does not start it.
+ExecStart=/opt/summrise-hub/summrise-device --install /opt/summrise-hub --data /var/lib/summrise-hub --port 7737
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=20
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/summrise-hub
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Deployment fact, not a secret: the mesh relay floor on the hub host (tailnet only, no STUN in 2.1.0).
+Environment=SUMMRISE_MESH_RELAY=100.85.163.159:8444
+
+[Install]
+WantedBy=multi-user.target
