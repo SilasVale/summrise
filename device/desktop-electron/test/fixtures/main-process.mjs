@@ -65,6 +65,12 @@ class Window extends EventEmitter {
   constructor(options) {
     super();
     if (config.windowThrows) throw new Error("fixture window failure");
+    // A browser-session window creation failure (G8-B): the 9444 `browserOpen` door throws for a
+    // "Summrise Browser — …" window while the main/host windows still build, so the New Browser
+    // Session fallback can be exercised.
+    if (config.browserWindowThrows && /^Summrise Browser — /.test(String(options?.title || ""))) {
+      throw new Error("fixture browser window failure");
+    }
     this.id = windows.length; windows.push(this); record("window", { id: this.id, options });
     this.options = options;
     // Give the contents its window id so a `set-zoom-factor` record names the window it applied to.
@@ -156,6 +162,8 @@ Module._load = function(request, parent, isMain) {
   // The HTTP/socket facade represents the external runtime and never binds a product port.
   if (request === "http") return { ...require("node:http"), createServer(handler) { controlHandler = handler; return { listen() { record("listen"); }, close() {} }; }, get(_url, _opts, cb) {
     const req = new EventEmitter(); req.destroy = () => {};
+    // `offline: true` makes the device liveness probe fail so the main window shows `offline.html`.
+    if (config.offline) { setImmediate(() => req.emit("error", new Error("fixture offline"))); return req; }
     setImmediate(() => cb({ statusCode: 200, resume() {} }));
     return req;
   }};
@@ -198,6 +206,13 @@ process.on("message", message => {
     if (target) target.focus(); else record("focus-missing", { title: message.title, prefix: message.prefix });
   }
   if (message.action === "focus-none") { focusedWindow = null; record("focus-none"); }
+  // Click a tray row by its label (the tray rows are rebuilt on every health poll; the latest menu is
+  // the one the operator would click).
+  if (message.action === "tray-click") {
+    const row = trayMenu.find((candidate) => candidate.label === message.label);
+    if (!row) record("tray-missing", { label: message.label });
+    else { row.click?.(); record("tray-clicked", { label: message.label, action: row.action }); }
+  }
   // Drive the 9444 loopback control server without a real socket: the same handler a localhost POST hits.
   if (message.action === "http") {
     let status;

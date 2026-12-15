@@ -12,3 +12,4 @@ dist/
 /src/window-chrome.js
 /src/cli-check.js
 /src/app-menu.js
+/src/console-links.js

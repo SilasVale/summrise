@@ -355,12 +355,13 @@ test("the_window_state_kill_switch_writes_nothing", async t => {
   assert.equal(readFileSync(statePath(g.root), "utf8"), before, "with the kill switch set the state file is left byte-for-byte untouched");
 });
 
-// ── THE SHORTCUT MENU (G8-A) ─────────────────────────────────────────────────────────────────────
+// ── THE SHORTCUT MENU AND SESSION DEEP LINKS (G8-A + G8-B) ──────────────────────────────────────
 // The application menu is the Rust shell's ten-row table. Accelerators are application-level (not
 // `globalShortcut`), so these tests click the installed template's rows in the forked main process and
-// assert what each one dispatches. `close-window` hides the focused shell window and never quits; a
-// focused browser-session window is never a shortcut target at all.
-test("the shortcut menu is installed once and its window rows reach their dispatch", async t => {
+// assert what each one dispatches. Session rows deliver the Rust shell's fragments to the MAIN window
+// (no console window); `close-window` hides the focused shell window and never quits; a focused
+// browser-session window is never a shortcut target at all.
+test("the shortcut menu is installed once and every row reaches its dispatch", async t => {
   const f = await start(t);
   f.send("ready");
   await f.until(es => es.some(e => e.kind === "tray"));
@@ -371,7 +372,25 @@ test("the shortcut menu is installed once and its window rows reach their dispat
   assert.equal(template.reduce((n, section) => n + section.submenu.length, 0), 10, "all ten rows are installed");
   const main = windowOptions(f, "Summrise");
   assert.ok(main, "the main window is created");
+  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:18080/"));
 
+  // The Session rows reach the main window's page as the Rust shell's fragments (G8-B).
+  for (const [id, fragment] of [
+    ["new-pty", "#device/terminal/new=local"],
+    ["new-ssh", "#device/terminal/new=ssh"],
+    ["new-serial", "#device/terminal/new=serial"],
+  ]) {
+    f.send("menu-click", { id });
+    await f.until(es => es.some(e => e.kind === "hash" && e.id === main.id && e.script === "window.location.hash = " + JSON.stringify(fragment) + ";"));
+  }
+  // New Browser Session tries the 9444 browser-open door first: a controlled browser window, no hash.
+  f.send("menu-click", { id: "new-browser" });
+  await f.until(es => es.some(e => e.kind === "window" && String(e.options?.title || "").startsWith("Summrise Browser — ")));
+  assert.equal(f.events.some(e => e.kind === "hash" && e.script.includes("browser/open")), false,
+    "the browser-session door handled New Browser Session; the main page got no browser fragment");
+  await f.untilOutput(/session link: #device\/terminal\/new=ssh -> main-page/);
+
+  // The Window rows dispatch their window actions on the focused (or default main) shell window.
   f.send("menu-click", { id: "reload" });
   await f.until(es => es.some(e => e.kind === "reload" && e.id === main.id));
   f.send("menu-click", { id: "zoom-in" });
@@ -434,6 +453,99 @@ test("a focused browser session is not a shortcut target", async t => {
     assert.equal(after.some(e => e.kind === kind), false, `a shortcut fired on a focused browser session must not emit ${kind}`);
   }
   assert.equal(f.events.filter(e => e.kind === "window").length, 3, "the browser session window is still there (main + host + session)");
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+// G8-B: the four Session rows deliver the Rust shell's fragments to the main window. On an admitted
+// device page the fragment is a JSON-literal hash script; on the offline page the entry URL with the
+// fragment is loaded instead. There is no console window anywhere (the count stays main + host).
+test("a session row sets the fragment on the device page and loads it when the offline page is showing", async t => {
+  // Scenario A: an admitted device page receives the fragment as a hash script (tray row).
+  const f = await start(t);
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  await f.until(es => es.some(e => e.kind === "tray-menu"));
+  const main = windowOptions(f, "Summrise");
+  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:18080/"));
+  f.send("tray-click", { label: "New SSH Connection…" });
+  const sshScript = 'window.location.hash = "#device/terminal/new=ssh";';
+  await f.until(es => es.some(e => e.kind === "hash" && e.id === main.id && e.script === sshScript));
+  await f.untilOutput(/session link: #device\/terminal\/new=ssh -> main-page/);
+  assert.equal(f.events.filter(e => e.kind === "window").length, 2, "no console window: the count stays main + host");
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+
+  // Scenario B: the offline file page is replaced by the entry URL plus the fragment (menu row).
+  const g = await start(t, { offline: true });
+  g.send("ready");
+  await g.until(es => es.some(e => e.kind === "tray"));
+  const offMain = windowOptions(g, "Summrise");
+  await g.until(es => es.some(e => e.kind === "file" && e.id === offMain.id && /offline\.html$/.test(e.file)));
+  g.send("menu-click", { id: "new-ssh" });
+  await g.until(es => es.some(e => e.kind === "load" && e.id === offMain.id && e.url === "http://127.0.0.1:18080/#device/terminal/new=ssh"));
+  await g.untilOutput(/session link: #device\/terminal\/new=ssh -> load/);
+  assert.equal(g.events.some(e => e.kind === "hash"), false, "the offline file page gets no hash script; the entry URL + fragment is loaded instead");
+  assert.equal(g.events.filter(e => e.kind === "window").length, 2, "no console window: main + host only");
+  g.send("quit");
+  await g.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("new browser tries the 9444 door first and falls back to the fragment", async t => {
+  // Scenario A: the browser-session door opens a controlled window; the main page gets no fragment.
+  const f = await start(t);
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:18080/"));
+  f.send("menu-click", { id: "new-browser" });
+  const session = await (async () => {
+    await f.until(es => es.some(e => e.kind === "window" && String(e.options?.title || "").startsWith("Summrise Browser — ")));
+    return f.events.find(e => e.kind === "window" && String(e.options?.title || "").startsWith("Summrise Browser — "));
+  })();
+  assert.equal(session.options.title, "Summrise Browser — about:blank", "browserOpen opened a controlled browser-session window on about:blank");
+  assert.equal(f.events.some(e => e.kind === "hash" && e.script.includes("browser/open")), false, "the main page got no browser fragment on the happy path");
+  await f.untilOutput(/session link: #device\/browser\/open=about%3Ablank -> browser-window/);
+  f.send("quit");
+  await f.until(es => es.some(e => e.kind === "allowed-exit"));
+
+  // Scenario B: the door throws; the main-window fragment is delivered instead (tray row).
+  const g = await start(t, { browserWindowThrows: true });
+  g.send("ready");
+  await g.until(es => es.some(e => e.kind === "tray"));
+  await g.until(es => es.some(e => e.kind === "tray-menu"));
+  const gMain = windowOptions(g, "Summrise");
+  await g.until(es => es.some(e => e.kind === "load" && e.id === gMain.id && e.url === "http://127.0.0.1:18080/"));
+  g.send("tray-click", { label: "New Browser Session…" });
+  await g.until(es => es.some(e => e.kind === "hash" && e.id === gMain.id && e.script === 'window.location.hash = "#device/browser/open=about%3Ablank";'));
+  await g.untilOutput(/session link: #device\/browser\/open=about%3Ablank -> main-page/);
+  assert.equal(g.events.filter(e => e.kind === "window").length, 2, "the failed door left no window; main + host only");
+  g.send("quit");
+  await g.until(es => es.some(e => e.kind === "allowed-exit"));
+});
+
+test("a repeat session click delivers the fragment again and does not rewrite the hash itself", async t => {
+  const f = await start(t);
+  f.send("ready");
+  await f.until(es => es.some(e => e.kind === "tray"));
+  const main = windowOptions(f, "Summrise");
+  await f.until(es => es.some(e => e.kind === "load" && e.id === main.id && e.url === "http://127.0.0.1:18080/"));
+  const loadsBefore = f.events.filter(e => e.kind === "load" && e.id === main.id).length;
+  const script = 'window.location.hash = "#device/terminal/new=local";';
+  for (let click = 1; click <= 2; click++) {
+    f.send("menu-click", { id: "new-pty" });
+    await f.until(es => es.filter(e => e.kind === "hash" && e.id === main.id && e.script === script).length >= click);
+  }
+  assert.equal(
+    f.events.filter(e => e.kind === "hash" && e.id === main.id && e.script === script).length,
+    2,
+    "a repeated click delivers the same fragment again — one-shot is the page's job, not the sender's",
+  );
+  assert.equal(
+    f.events.filter(e => e.kind === "load" && e.id === main.id).length,
+    loadsBefore,
+    "delivery never navigates or rewrites the hash itself",
+  );
   f.send("quit");
   await f.until(es => es.some(e => e.kind === "allowed-exit"));
 });

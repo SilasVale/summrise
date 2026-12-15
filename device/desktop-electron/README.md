@@ -48,6 +48,17 @@ version/update, health, diagnostics/About/log folder and `Quit Summrise`. `Open 
 degraded remote-console probe (system browser, local fallback): **there is no console window and no
 console-window code path** — the console's home is P1/G7.
 
+The four Session rows deliver the Rust shell's deep-link fragments (`#device/terminal/new=local`,
+`#device/terminal/new=ssh`, `#device/terminal/new=serial`, `#device/browser/open=about%3Ablank`) to
+the main window. `src/console-links.ts` holds the fragments, the JSON-escaped
+`window.location.hash = <JSON string>` script and the hash-vs-load decision: an admitted device page
+gets the hash through `executeJavaScript`; an offline, foreign or not-yet-loaded main window is first
+loaded at the device page URL plus the fragment, then focused. Delivery never rewrites the hash
+itself — consuming it is the page's job — so a repeat click triggers the form again.
+`New Browser Session…` first opens a controlled browser-session window through the 9444
+`browserOpen` door and only falls back to the main-window fragment when that door fails or is
+refused.
+
 ## Window state (G9)
 
 The main (device page) window and the host (Browser/Harness) window each remember their own place,

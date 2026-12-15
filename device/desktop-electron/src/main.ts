@@ -38,6 +38,9 @@ import { windowChrome, chromeMode } from "./window-chrome";
 // application menu below and (for the four Session rows) the tray. Application accelerators only —
 // no system-wide hotkey; see `app-menu.ts` for why and for the window zoom clamp.
 import { buildAppMenu, steppedZoom, ZOOM_STEP, type MenuAction, type SessionAction } from "./app-menu";
+// THE SESSION DEEP LINKS (G8-B): the Rust shell's four fragments, the JSON-escaped hash script and the
+// hash-vs-load decision. The target is the MAIN window; this shell has no console window.
+import { sessionFragment, hashScript, deepLinkTarget } from "./console-links";
 // WINDOW STATE (G9): where the two shell windows remember their DIP geometry, maximized/fullscreen
 // state and page zoom. The pure rules live in the hand-written `src/window-state.js` (+ `.d.ts`
 // twin), which owns the state file format. The file is `%LOCALAPPDATA%\Summrise\desktop-window.json`
@@ -447,11 +450,49 @@ function focusMain(): void {
   win.focus();
 }
 
-/** Deliver one Session row's deep link (G8-B). The tray's Session rows and the application menu's
- *  Session rows both call this; the real delivery lands in the G8-B commit next in this stack. */
+/** Deliver one Session row's deep link to the MAIN window (G8-B). Both the tray's Session rows and
+ *  the application menu's Session rows call this. The fragment is the Rust shell's
+ *  (`console-links.ts`); an admitted device page gets `window.location.hash = <JSON literal>` through
+ *  `executeJavaScript`, while an offline, foreign or not-yet-loaded main window is first loaded at the
+ *  intended entry URL plus the fragment and then focused. Delivery never rewrites or deduplicates the
+ *  hash — consuming it is the page's job, so a repeat click triggers the form again.
+ *
+ *  `New Browser Session…` first tries the 9444 browser-open door (`browserOpen`, the same function the
+ *  control route calls): when it opens a controlled browser-session window the main page gets no
+ *  fragment. Only when that door fails or is refused does this fall back to the main-window fragment
+ *  `#device/browser/open=about%3Ablank`. No console window is created or targeted anywhere. */
 function deliverSessionLink(action: SessionAction): void {
   if (phase !== "running") return;
-  console.log(`[summrise] session link: ${action} -> pending`);
+  const fragment = sessionFragment(action);
+  if (action === "new-browser") {
+    try {
+      const opened = browserOpen(K.ABOUT_BLANK);
+      if (opened && opened.ok) {
+        console.log(`[summrise] session link: ${fragment} -> browser-window`);
+        return;
+      }
+    } catch { /* the 9444 door refused; fall through to the main-window fragment */ }
+  }
+  if (!win || win.isDestroyed()) {
+    console.log(`[summrise] session link: ${fragment} -> no main window`);
+    return;
+  }
+  const currentUrl = win.webContents.getURL();
+  const target = deepLinkTarget({
+    mainPageAdmitted: onDevicePage(currentUrl),
+    offline: isOfflinePage(currentUrl),
+  });
+  if (target === "hash") {
+    void win.webContents.executeJavaScript(hashScript(fragment)).catch(() => { /* page may be navigating */ });
+    focusMain();
+    console.log(`[summrise] session link: ${fragment} -> main-page`);
+    return;
+  }
+  // Offline, foreign or unloaded: load the intended entry URL WITH the fragment, then focus. P0 uses
+  // the device page; P1 selects the hub/local entry URL here.
+  void win.loadURL(devicePageUrl() + fragment).catch(() => { /* the load loop retries */ });
+  focusMain();
+  console.log(`[summrise] session link: ${fragment} -> load`);
 }
 
 /** Do what an application-menu row (or its accelerator) says (G8-A). The target is the FOCUSED shell
