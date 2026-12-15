@@ -11,9 +11,11 @@ WHAT IT CHECKS
                      and that the pointer advanced past --pointer-previous.
   B  all leaves       HEAD 200 + Content-Length, then GET (IPv4, bounded retries) and
                      verify byte count and sha256; cross-check SHA256SUMS and READY.
-                     R0 default = 16 leaves for legacy 2.0.x manifests (--expected-count,
-                     or a manifest `expected_count` / `roles` count, overrides it; 2.1.0
-                     uses 22). --forbid-retired-roles rejects summrise-shell* (console joins when C5e retires it).
+                     Current default = 14 leaves for the P2 4-role set (launch, device,
+                     console, setup; console remains until C5e); --expected-count, or a
+                     manifest `expected_count` / `roles` count, overrides it. Legacy 2.0.x =
+                     16, the 8-role 2.1.0 set = 22. --forbid-retired-roles rejects
+                     summrise-shell* (console joins when C5e retires it).
   C  git              ls-remote tag object + peeled v<version>^{} sha, annotated-tag
                      discrimination, peeled sha == expected source_sha, local
                      `git cat-file -t` for both objects.
@@ -31,7 +33,8 @@ INPUTS
                           2.0.42 expected values are used for self-testing the logic.
   --tag TAG               default v<version>.
   --manifest PATH         JSON for any other version (see MANIFEST below).
-  --expected-count N      expected asset count; default 16 in R0 (legacy 2.0.x).
+  --expected-count N      expected asset count; default 14 for the P2 4-role set
+                          (16 for legacy 2.0.x, 22 for the 8-role 2.1.0 set).
   --forbid-retired-roles  fail if summrise-shell* appears in assets (console* joins when
                           C5e retires the console role).
   --source-sha SHA        override expected peeled commit sha.
@@ -50,7 +53,7 @@ legacy 2.0.x set, 22 for the 8-role 2.1.0 set)
   {"version":"2.0.43","tag":"v2.0.43","channel":"canary",
    "source_sha":"<40-hex>","pointer_sha256":"<64-hex>","pointer_bytes":605,
    "device_asset":"summrise-device-2.0.43-canary.exe",
-   "assets":[{"name":"...","bytes":123,"sha256":"..."}, ... 16 rows]}
+   "assets":[{"name":"...","bytes":123,"sha256":"..."}, ... 14 rows]}
   Optional: "expected_count":22 or "roles":[...] (count = 2*len(roles)+6).
 
 READ-ONLY: only GET/HEAD and git ls-remote/cat-file are issued. No fetch, tag, push,
