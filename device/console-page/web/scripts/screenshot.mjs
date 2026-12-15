@@ -1897,8 +1897,6 @@ async function captureWorkspace(page, state, pass) {
     // THE CANVAS IS THE PALETTE'S, so photograph it. Open the first pty; the answer above is empty
     // output, which is enough to mount xterm and show the white (light) / #131418 (dark) canvas.
     await page.getByRole('button', { name: 'New session', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'New terminal session' });
-    await dialog.getByRole('button', { name: 'Open' }).click();
     await page.locator('.term-host .xterm').first().waitFor({ state: 'visible', timeout: 5_000 });
     await settle(page, state, 400);
     const sessionFile = `terminal-session${pass.suffix}.png`;

@@ -193,14 +193,9 @@ afterAll(() => {
   restoreGlobal(URL, "revokeObjectURL", objectUrls.revoke);
 });
 
-/** Open the pty dialog from the panel head and submit it. */
+/** Open a default pty from the panel head: one press, no confirmation dialog. */
 async function startPtyTab() {
   fireEvent.click(screen.getByRole("button", { name: "New session" }));
-  const dialog = await screen.findByRole("dialog", { name: "New terminal session" });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "New terminal session" })).not.toBeInTheDocument()
-  );
   // The xterm instance is created in an effect after the pty answers; every test that reads
   // `mockedXterm.instances[0]` right after this helper was racing that effect (one run in three).
   await waitFor(() => expect(mockedXterm.instances[0]).toBeDefined());
@@ -235,7 +230,9 @@ describe("TerminalWorkspace hidden overlay boundary", () => {
     const xterm = mockedXterm.instances[0];
     expect(workspace).not.toBeNull();
     expect(host).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    // The connect form is the explicit entry now; New session opens the default shell.
+    fireEvent.click(screen.getByLabelText("Session tools"));
+    fireEvent.click(screen.getByRole("button", { name: "Connect…" }));
     const dialog = await screen.findByRole("dialog", { name: "New terminal session" });
     fireEvent.change(within(dialog).getByLabelText("Kind"), { target: { value: "ssh" } });
     fireEvent.change(within(dialog).getByLabelText("Host"), { target: { value: "db.internal" } });
@@ -390,6 +387,16 @@ describe("TerminalWorkspace tab names", () => {
     expect(screen.getByRole("button", { name: "New session" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Rename tab" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Attach to a session" })).not.toBeInTheDocument();
+  });
+
+  it("opens the default shell from New session without confirming its own default", async () => {
+    render(<TerminalWorkspace grant={GRANT} />);
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    // The dialog asked for a kind that was already pty and nothing else; it is not part of this path.
+    expect(screen.queryByRole("dialog", { name: "New terminal session" })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(callToolMock).toHaveBeenCalledWith(GRANT, "terminal.create", { kind: "pty" })
+    );
   });
 
   it("says the machine is offline before it says anything about sessions", async () => {

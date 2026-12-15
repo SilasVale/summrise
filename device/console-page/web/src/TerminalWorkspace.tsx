@@ -695,6 +695,8 @@ export function TerminalWorkspace({
   // A preference of the operator, not of a tab: every xterm and every tab opened later uses it.
   const [fontSize, setFontSize] = useState(() => loadFontSize(fontStorage()));
   const [connect, setConnect] = useState<Connect | null>(null);
+  /** The default shell is being created; the button that asked for it must not ask twice. */
+  const [starting, setStarting] = useState(false);
   /** A per-tab counter that replaces its feed: Try again's way to reopen a stream that was closed. */
   const [feedRestarts, setFeedRestarts] = useState<Record<string, number>>({});
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
@@ -1801,6 +1803,23 @@ export function TerminalWorkspace({
     setConnect({ draft: { ...NEW_CONNECT, ...prefill }, name, error: null, busy: false });
   };
 
+  /**
+   * **NEW SESSION IS THE SHELL, NOT A FORM.** The button opened the connect dialog whose kind was
+   * already `pty` and which asked nothing else, so the operator confirmed the page's own default
+   * before anything happened (the flow audit's step 4). The dialog stays for the connections that
+   * do need a form: an SSH host or a serial port, a preset that still needs its credential, and a
+   * tray link that may only open the form. The default goes straight to `terminal.create`.
+   */
+  const startDefaultSession = async () => {
+    if (offline || starting) return;
+    setStarting(true);
+    try {
+      await openWith({ kind: "pty" }, null);
+    } finally {
+      setStarting(false);
+    }
+  };
+
   const patchConnect = (patch: Partial<ConnectDraft>) => {
     setConnect((previous) =>
       previous ? { ...previous, draft: { ...previous.draft, ...patch }, error: null } : previous
@@ -2207,6 +2226,11 @@ export function TerminalWorkspace({
   const findStep = (direction: "next" | "previous") => {
     const search = activeSearch();
     if (!search || findTerm === "") return;
+    // A press is the search; the debounce armed by typing would repeat it 120 ms later.
+    if (findTimer.current !== null) {
+      window.clearTimeout(findTimer.current);
+      findTimer.current = null;
+    }
     const options = { decorations: searchDecorations() };
     const hit =
       direction === "next" ? search.findNext(findTerm, options) : search.findPrevious(findTerm, options);
@@ -2240,6 +2264,8 @@ export function TerminalWorkspace({
   // spread out before stepping through them, and short enough to feel immediate on a 20 000-line
   // buffer. Emptying the field takes the highlights away instead of leaving the last term's marks.
   const lastFindTerm = useRef("");
+  /** The armed debounce, so a manual step can cancel the automatic one it supersedes. */
+  const findTimer = useRef<number | null>(null);
   useEffect(() => {
     if (!findOpen) {
       lastFindTerm.current = "";
@@ -2258,11 +2284,22 @@ export function TerminalWorkspace({
       return;
     }
     lastFindTerm.current = findTerm;
-    const timer = window.setTimeout(() => {
+    // The tab this search was typed for. A tab switch clears the decorations of the tab it leaves
+    // (the effect above), but a debounce already armed would still fire on that tab's addon 120 ms
+    // later and draw them again; the bar follows the tab, so the queued search does too.
+    const scheduledFor = activeRef.current;
+    findTimer.current = window.setTimeout(() => {
+      findTimer.current = null;
+      if (activeRef.current !== scheduledFor) return;
       const hit = search.findNext(findTerm, { decorations: searchDecorations() });
       setFindMiss(!hit);
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (findTimer.current !== null) {
+        window.clearTimeout(findTimer.current);
+        findTimer.current = null;
+      }
+    };
   }, [findOpen, findTerm, activeSearch]);
 
   /** Put the bar away, taking the decorations it drew with it, and give the keys back to the session. */
@@ -2322,11 +2359,21 @@ export function TerminalWorkspace({
                 <button
                   type="button"
                   className="primary"
-                  disabled={offline}
+                  disabled={offline || starting}
                   title={offline ? "The machine is offline; a session can start when it reconnects" : undefined}
+                  onClick={() => void startDefaultSession()}
+                >
+                  {starting ? "Opening…" : "New session"}
+                </button>
+                {/* The dialog is for the connections that need a form; the shell above is not one. */}
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={offline}
+                  title="Open the connection form for an SSH host or a serial port"
                   onClick={() => openDialog({}, null)}
                 >
-                  New session
+                  Connect…
                 </button>
                 <button
                   type="button"
@@ -2511,6 +2558,16 @@ export function TerminalWorkspace({
                     </button>
                     <button
                       type="button"
+                      disabled={offline}
+                      onClick={() => {
+                        closeTools();
+                        openDialog({}, null);
+                      }}
+                    >
+                      Connect…
+                    </button>
+                    <button
+                      type="button"
                       disabled={!activeTab}
                       onClick={() => {
                         closeTools();
@@ -2559,11 +2616,11 @@ export function TerminalWorkspace({
             <button
               type="button"
               className="primary"
-              disabled={offline}
+              disabled={offline || starting}
               title={offline ? "The machine is offline; a session can start when it reconnects" : undefined}
-              onClick={() => openDialog({}, null)}
+              onClick={() => void startDefaultSession()}
             >
-              New session
+              {starting ? "Opening…" : "New session"}
             </button>
 
           </div>
