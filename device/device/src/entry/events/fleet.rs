@@ -264,7 +264,7 @@ impl Coordinator {
         for target in targets.iter().filter(|target| target.online) {
             wanted.insert(target.device.clone());
             if !self.running.contains_key(&target.device) {
-                let from_seq = self.cursor.from_seq_for(&target.device);
+                let from_seq = self.cursor.open_seq_for(&target.device);
                 if from_seq > 0 {
                     self.next_seq
                         .entry(target.device.clone())

@@ -45,7 +45,7 @@ impl FleetCursor {
 
     /// The first sequence to open `device`'s follow from: last delivered + 1, or 0 (tail) when
     /// the cursor does not name it.
-    pub(crate) fn from_seq_for(&self, device: &str) -> u64 {
+    pub(crate) fn open_seq_for(&self, device: &str) -> u64 {
         self.map.get(device).map_or(0, |seq| seq.saturating_add(1))
     }
 
@@ -173,9 +173,9 @@ mod tests {
         let id = cursor.id_after(&device(0xaa));
         assert!(id.starts_with("ev1."), "{id}");
         assert_eq!(FleetCursor::from_last_event_id(Some(&id)), cursor);
-        assert_eq!(cursor.from_seq_for(&device(0xaa)), 8);
-        assert_eq!(cursor.from_seq_for(&device(0xbb)), 13);
-        assert_eq!(cursor.from_seq_for(&device(0xcc)), 0);
+        assert_eq!(cursor.open_seq_for(&device(0xaa)), 8);
+        assert_eq!(cursor.open_seq_for(&device(0xbb)), 13);
+        assert_eq!(cursor.open_seq_for(&device(0xcc)), 0);
     }
 
     #[test]
@@ -207,7 +207,7 @@ mod tests {
         let legacy = format!("device:{}:42", device(0xaa));
         let cursor = FleetCursor::from_last_event_id(Some(&legacy));
         assert_eq!(cursor.get(&device(0xaa)), Some(42));
-        assert_eq!(cursor.from_seq_for(&device(0xaa)), 43);
+        assert_eq!(cursor.open_seq_for(&device(0xaa)), 43);
         assert_eq!(cursor.entries().count(), 1);
     }
 
