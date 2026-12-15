@@ -32,7 +32,8 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: "jsdom",
-    setupFiles: ["./src/test/setup.ts"],
+    // web-streams.ts first: it installs the DecompressionStream that logic.ts uses at import time.
+    setupFiles: ["./src/test/web-streams.ts", "./src/test/setup.ts"],
     restoreMocks: true,
     testTimeout,
     hookTimeout: testTimeout,

@@ -3,14 +3,15 @@
 //
 // The wasm bytes are committed and inlined into the page; a checkout has no Rust toolchain and CI's
 // page job has no Rust either. This check needs only Node: it recomputes the source stamp the build
-// wrote, and it decodes the base64 the page imports back to the committed bytes. A source edit with
-// no rebuild, or a hand-edited base64, fails here instead of shipping a page whose logic is older
-// than its own repository.
+// wrote, and it base64-decodes and gunzips what the page imports back to the committed bytes. A
+// source edit with no rebuild, or a hand-edited base64, fails here instead of shipping a page whose
+// logic is older than its own repository.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOGIC = path.join(ROOT, "device", "console-logic");
@@ -60,12 +61,21 @@ const wasm = readFileSync(path.join(WEB, "console_logic_bg.wasm"));
 const generated = readFileSync(path.join(WEB, "console_logic_bg.ts"), "utf8");
 const match = /CONSOLE_LOGIC_WASM_BASE64 =\s*'([A-Za-z0-9+/=]+)'/.exec(generated);
 if (!match) fail("console_logic_bg.ts has no base64 constant");
-const inlined = Buffer.from(match[1], "base64");
+const compressed = Buffer.from(match[1], "base64");
+let inlined;
+try {
+  inlined = gunzipSync(compressed);
+} catch {
+  fail("the inlined base64 in console_logic_bg.ts is not gzip");
+}
 if (!inlined.equals(wasm)) {
-  fail(`the inlined bytes (${inlined.length}) differ from the committed wasm (${wasm.length})`);
+  fail(
+    `the inlined gzip (${compressed.length} B) gunzips to ${inlined.length} B, ` +
+      `not the committed wasm (${wasm.length} B)`
+  );
 }
 
 console.log(
   `console-logic: ok — source ${expected.slice(0, 12)}…, wasm ${wasm.length} B, ` +
-    `inlined ${inlined.length} B, glue patched`
+    `inlined ${compressed.length} B gzip, glue patched`
 );
