@@ -1189,10 +1189,6 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
   background: var(--evidence-bg); color: var(--evidence-ink); border-radius: var(--radius-sm2);
   padding: var(--sp-2-5) var(--sp-3); max-height: 220px; overflow: auto; white-space: pre-wrap;
 }
-.evidence-shot { margin: 0; display: grid; gap: var(--sp-1-5); }
-.evidence-shot img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--radius-sm2); }
-.evidence-shot figcaption { display: grid; gap: var(--sp-0-5); font-size: var(--fs-sm); color: var(--ink-faint); }
-.evidence-shot-note { color: var(--ink-faint); }
 .evidence-facts { margin: var(--sp-1-5) 0 0; }
 .evidence-facts div { display: flex; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-1) 0; border-bottom: 1px solid var(--line); }
 .evidence-facts div:last-child { border-bottom: 0; }
@@ -1229,7 +1225,6 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
 .timeline-footer .timeline-capped { margin: 0; max-width: 78ch; color: var(--ink-faint); font-size: var(--fs-sm); line-height: var(--lh-body); }
 .timeline-footer .audit-source { margin: 0; max-width: 78ch; color: var(--ink-faint); font-size: var(--fs-sm); line-height: var(--lh-body); }
 .timeline-footer:empty { display: none; }
-.evidence-expected dd { display: flex; gap: var(--sp-1); flex-wrap: wrap; margin: 0; }
 .activity-failures {
   display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: baseline; margin: var(--sp-1) 0 0;
   font-size: var(--fs-sm); color: var(--ink-muted);
@@ -1973,7 +1968,6 @@ span.files-name { color: var(--ink-muted); }
 .service-row:first-child { border-top: 0; }
 .service-address { font-size: var(--fs-base); }
 .service-meta { font-size: var(--fs-sm); color: var(--ink-muted); font-variant-numeric: tabular-nums; }
-.chip-required { border-color: var(--line-strong); color: var(--ink); font-weight: var(--fw-semi); }
 code.activity-card-title {
   margin: 0; color: var(--ink); font-family: var(--font-mono); font-size: var(--fs-sm);
   line-height: var(--lh-tight); white-space: pre-wrap; overflow-wrap: anywhere;

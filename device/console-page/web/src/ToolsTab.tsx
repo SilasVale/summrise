@@ -4,7 +4,7 @@ import { PluginList } from "./PluginList";
 import { PageHeading } from "./PageHeading";
 import { RunForm } from "./RunForm";
 import { ToolCatalogue } from "./ToolCatalogue";
-import { useLiveTools } from "./useLiveTools";
+import { useToolCatalogue } from "./useToolCatalogue";
 import { MemoryPanel } from "./MemoryPanel";
 import type { Grant } from "./terminal";
 
@@ -31,10 +31,10 @@ export function ToolsTab({
   onMachine: () => void;
   onBrowser: () => void;
 }) {
-  // One read for both sections: the plugin list needs the tool list to know whether this build can
-  // host plugins at all, and asking twice would split one machine fact across two states.
-  const live = useLiveTools(device.id);
-  const offline = deviceOnline === false || live.offline;
+  // The catalogue is the console's static tool registry (D1/O21); the plugin list is the selected
+  // machine's own `plugins.list` read, independent of it.
+  const catalogue = useToolCatalogue();
+  const offline = deviceOnline === false;
 
   return (
     <div className="tab-body tools-tab">
@@ -52,9 +52,9 @@ export function ToolsTab({
         <section className="tools-section tools-catalogue" aria-labelledby="tools-on-this-machine">
           <header className="tools-section-header section-heading">
             <h3 id="tools-on-this-machine">Tools on this machine</h3>
-            <p className="hint">Select a tool to inspect its inputs, source and effects.</p>
+            <p className="hint">Select a tool to inspect its source and effects.</p>
           </header>
-          <ToolCatalogue live={live} offline={offline} tool={tool} onTool={onTool} onMachine={onMachine} onBrowser={onBrowser} />
+          <ToolCatalogue catalogue={catalogue} tool={tool} onTool={onTool} onBrowser={onBrowser} />
         </section>
         {/* The memory capability's own browser. It was a Device tab; it is a section of the
             capability plane now, titled h3 so the page keeps its single h2. */}
@@ -66,7 +66,7 @@ export function ToolsTab({
             <h3 id="tools-plugins">Plugins</h3>
             <p className="hint">Installed capabilities, their source directories, and deliberate lifecycle actions.</p>
           </header>
-          <PluginList device={device} live={live} offline={offline} onMachine={onMachine} />
+          <PluginList device={device} offline={offline} onMachine={onMachine} />
         </section>
       </div>
     </div>

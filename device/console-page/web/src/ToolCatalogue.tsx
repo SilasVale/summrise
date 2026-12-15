@@ -4,62 +4,52 @@ import { ToolSheet } from "./ToolSheet";
 import { toolsReadState } from "./toolsRead";
 import { EmptyState } from "./ui/EmptyState";
 import { Notice } from "./ui/Notice";
-import type { LiveToolsState } from "./useLiveTools";
+import type { ToolCatalogueState } from "./useToolCatalogue";
 import { Skeleton } from "./ui/Skeleton";
 
 /**
- * Every tool the selected machine advertises, grouped by capability, with the live `tools/list` as
- * the source. The section never shows a tool the device would refuse as unknown: a failed read is a
- * banner with Retry, not an empty catalogue, and an older build's list is what it is.
+ * Every tool in the console's built-in registry, grouped by capability, read once from `/tools`
+ * and kept usable by the embedded fallback when that read fails (D1/O21). The list is no longer a
+ * per-machine `tools/list` read: plugin tools live in the selected machine's `plugins.list`
+ * section, and a client reads a machine's own `tools/list` over MCP.
  *
  * This is the catalogue half of the Tools tab; the tab's `<h2>` and the plugin section live in
  * `ToolsTab.tsx`. The offline notice is the Device shell's, above both sections, so this one does
- * not repeat it.
+ * not repeat it, and a machine being offline no longer empties or labels the catalogue.
  *
- * THE HEADER NEVER CLAIMS A READ IS IN PROGRESS UNLESS ONE IS. `Reading this machine's tool list…` is the
- * reading state alone; a finished read that brought no list says there is no list, and an offline
- * machine's header says so too, because a read that cannot finish must not read as pending.
+ * THE HEADER NEVER CLAIMS A READ IS IN PROGRESS UNLESS ONE IS. `Reading the console's tool
+ * registry…` is the reading state alone; a finished read that brought no registry keeps the
+ * fallback names and says what failed, never a silent empty list.
  */
 export function ToolCatalogue({
-  live,
-  offline,
+  catalogue,
   tool,
   onTool,
-  onMachine,
   onBrowser
 }: {
-  live: LiveToolsState;
-  /// The machine's state from the shell (`deviceOnline === false` or the failed read's own answer).
-  offline: boolean;
+  catalogue: ToolCatalogueState;
   /// The open tool's name, from the fragment; null closes the sheet.
   tool: string | null;
   onTool: (name: string | null) => void;
-  onMachine: () => void;
   onBrowser: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const groups = useMemo(
-    () => groupByCapability(filterTools(live.tools, query)),
-    [live.tools, query]
-  );
-  const capabilities = useMemo(() => groupByCapability(live.tools).length, [live.tools]);
-  const openTool = tool ? live.tools.find((entry) => entry.name === tool) ?? null : null;
+  const tools = catalogue.tools;
+  const groups = useMemo(() => groupByCapability(filterTools(tools, query)), [tools, query]);
+  const capabilities = useMemo(() => groupByCapability(tools).length, [tools]);
+  const openTool = tool ? tools.find((entry) => entry.name === tool) ?? null : null;
   // One reading/failed/ready state for the header and the body, so an unfinished read cannot be
   // drawn as a finished empty catalogue.
-  const read = toolsReadState(live);
-  const missingTool = tool !== null && read !== "reading" && live.tools.length > 0 && !openTool;
-  // **THE NOTICE BELOW IS THE FAILURE'S ONE STATEMENT (audit-43 F9).** The subtitle used to say
-  // `No tool list from this machine.` above a notice that said the same thing, and an offline
-  // machine got `…it is offline.` above a body sentence that repeated it. When there is no list,
-  // the read's state is the notice's or the body's subject; the subtitle is silent.
+  const read = toolsReadState(catalogue);
+  const missingTool = tool !== null && read !== "reading" && tools.length > 0 && !openTool;
+  // The failure notice above the fallback list is the failure's one statement; the count line
+  // states the list in hand.
   const subtitle =
-    live.tools.length > 0
-      ? `${live.tools.length} tools · ${capabilities} capabilit${capabilities === 1 ? "y" : "ies"}`
+    tools.length > 0
+      ? `${tools.length} tools · ${capabilities} capabilit${capabilities === 1 ? "y" : "ies"}`
       : read === "reading"
-        ? "Reading this machine's tool list…"
-        : read === "failed" || offline
-          ? null
-          : "No tool list from this machine.";
+        ? "Reading the console's tool registry…"
+        : null;
 
   return (
     <>
@@ -78,32 +68,21 @@ export function ToolCatalogue({
       </div>
 
       {read === "reading" ? (
-        <Skeleton label="Reading this machine's tool list">
+        <Skeleton label="Reading the tool registry">
           {[0, 1, 2].map((row) => (
             <Skeleton.Row key={row} />
           ))}
         </Skeleton>
-      ) : offline && live.tools.length === 0 ? (
-        // **NO RETRY AN OFFLINE MACHINE CANNOT USE (audit-43 F9).** The shell above already says
-        // the machine is away and dates it; a press here could not read anything until it returns,
-        // and the next read after it does is the page's own mount or the operator's next visit.
-        <EmptyState sentence="The console has no tool list from this machine yet. It reads one when the machine is online." />
-      ) : read === "failed" ? (
-        // The envelope's raw sentence is evidence, not the page's sentence: it stays the
-        // notice's title, where the one Retry sits beside a consequence the operator can read.
-        <Notice title={live.error ?? undefined}
-          action={<button type="button" onClick={() => live.retry()}>Retry</button>}>
-          The console could not read this machine's tools.
-        </Notice>
-      ) : live.tools.length === 0 ? (
-        <EmptyState title="No tools"
-          sentence="This machine is running a build that advertises no tools. Open Machine to see what it is running."
-          action={<button type="button" onClick={onMachine}>Open Machine</button>} />
       ) : (
         <>
-          {live.stale && (
-            <Notice action={<button type="button" onClick={() => live.retry()}>Retry</button>}>
-              Showing the last tool list the console read; it could not be refreshed.
+          {catalogue.error !== null && (
+            // The raw answer is evidence, not the page's sentence: it stays the notice's title,
+            // where the one Retry sits beside a consequence the operator can read.
+            <Notice
+              title={catalogue.error}
+              action={<button type="button" onClick={() => catalogue.retry()}>Retry</button>}
+            >
+              The console could not read its tool registry; this is the built-in fallback list.
             </Notice>
           )}
           {missingTool && (
