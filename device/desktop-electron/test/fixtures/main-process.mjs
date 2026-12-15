@@ -169,7 +169,33 @@ Module._load = function(request, parent, isMain) {
   }};
   return originalLoad.call(this, request, parent, isMain);
 };
-globalThis.fetch = async () => ({ ok: true, text: async () => "{}" });
+// The entry probe/session surface: hub `/health` is reachable only when `config.hubReachable` says
+// so (the old device-only tests default to the local fallback); the local `/session` answers with
+// `config.sessionHubOrigin` when set, else a plain local-scope session without a hub origin. Any
+// other fetch (the CDP /json/version self-check) keeps the permissive `{}` answer.
+globalThis.fetch = async (url, options) => {
+  const target = String(url);
+  record("fetch", { url: target, credentials: options?.credentials });
+  if (target.includes("/session")) {
+    const body = config.sessionHubOrigin
+      ? { authenticated: true, via: "local", scope: "local", device_id: "fixture-device", hub_origin: config.sessionHubOrigin }
+      : { authenticated: true, via: "local", scope: "local", device_id: "fixture-device" };
+    return { ok: true, status: 200, redirected: false, text: async () => JSON.stringify(body) };
+  }
+  if (target.includes("/health")) {
+    if (config.hubReachable) {
+      return {
+        ok: true,
+        status: 200,
+        redirected: false,
+        text: async () => JSON.stringify(config.hubHealth || { ok: true, role: "hub", scope: "hub" }),
+      };
+    }
+    if (config.hubThrows) throw new Error("fixture hub unreachable");
+    return { ok: false, status: config.hubStatus || 503, redirected: false, text: async () => "" };
+  }
+  return { ok: true, status: 200, redirected: false, text: async () => "{}" };
+};
 Object.defineProperty(process, "platform", { value: config.platform || "win32" });
 Object.defineProperty(process, "execPath", { value: "C:\\Private\\desktop\\SummriseDesktop.exe" });
 // The CLI checks read SESSIONNAME as the Node stand-in for the Win32 session id: set it only when
@@ -193,6 +219,27 @@ process.on("message", message => {
       if (target) target.webContents.url = message.url;
     }
     for (const win of windows) win.webContents.emit("did-finish-load");
+  }
+  // Simulate a main-frame navigation (CDP-driven or a link) so the tripwire can be exercised.
+  if (message.action === "navigate") {
+    const target = windows.find(w => w.options?.title === "Summrise");
+    if (target) {
+      target.webContents.url = message.url;
+      target.webContents.emit("did-navigate", {}, message.url);
+    }
+  }
+  // Simulate a main-frame load failure for the current entry page (hub fails mid-load).
+  if (message.action === "fail-load") {
+    const target = windows.find(w => w.options?.title === "Summrise");
+    if (target) {
+      target.webContents.emit("did-fail-load", {}, message.errorCode ?? -2, "fixture load failure", message.url, message.isMainFrame !== false);
+    }
+  }
+  // Flip the fixture's hub liveness mid-run (the retry loop / tray hub choice recovering).
+  if (message.action === "hub") {
+    config.hubReachable = !!message.reachable;
+    if (message.sessionHubOrigin !== undefined) config.sessionHubOrigin = message.sessionHubOrigin;
+    record("hub-config", { reachable: config.hubReachable });
   }
   if (message.action === "close") for (const win of windows) win.close();
   // Click an installed application-menu row by its id or label: the template's click handlers only

@@ -34,12 +34,12 @@ page is the story.
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_INSTALL` | `device/device/src/config.rs:428`; `device/device/src/main.rs:437`; `device/device/src/enroll.rs:771` | none: `--install` or this variable is required | path | The install root the launcher owns; an alternative to `--install` for the serving app and for the update-stage invocation. | operator | unset |
-| `SUMMRISE_DATA` | `device/device/src/config.rs:434`; `device/device/src/main.rs:709,797,836`; `device/device/src/enroll.rs:768`; `device/shell/src/port.rs:35` | device: none, required; shell: `C:\ProgramData\Summrise`; desktop: `%ProgramData%\Summrise` | path | The data directory `state.json`, the token, the workspace, `console.json` and `device.port` live under; also the fallback for `--data` in the maintenance subcommands, and how the shell finds the device. | operator | unset |
-| `SUMMRISE_PORT` | `device/device/src/config.rs:441`; `device/shell/src/port.rs:44`; `device/launch/src/win.rs:342` | `7737` | TCP port `0..=65535` for the device parser (0 = ephemeral bind); shell/desktop readers refuse 0 | The loopback HTTP port the device serves on (and the port the shell and launcher look for). | operator | unset |
+| `SUMMRISE_DATA` | `device/device/src/config.rs:434`; `device/device/src/main.rs:709,797,836`; `device/device/src/enroll.rs:768`; `device/shell/src/port.rs:35` (P1 fallback); `device/desktop-electron/src/device-port.js:23-26` | device: none, required; fallback shell: `C:\ProgramData\Summrise`; Electron desktop: `%ProgramData%\Summrise` | path | The data directory `state.json`, the token, the workspace, `console.json` (device/launcher) and `device.port` live under; also the fallback for `--data` in the maintenance subcommands, and how the Rust fallback shell and the Electron host (for `device.port`) find the device. | operator | unset |
+| `SUMMRISE_PORT` | `device/device/src/config.rs:441`; `device/shell/src/port.rs:44` (P1 fallback); `device/desktop-electron/src/hub-entry.js:37`; `device/launch/src/win.rs:342` | `7737` | TCP port `0..=65535` for the device parser (0 = ephemeral bind); fallback shell/Electron desktop readers refuse 0 | The loopback HTTP port the device serves on (and the port the fallback shell, Electron host and launcher look for). | operator | unset |
 | `SUMMRISE_TOKEN_FILE` | `device/device/src/config.rs:447` | `<data>/token` | path | The file holding the device's bearer token. | operator | unset |
 | `SUMMRISE_FILES_ROOT` | `device/device/src/config.rs:452` | `<data>/workspace` | path | The sandbox root the files tools may read and write. | operator | unset |
 | `SUMMRISE_FILES_SHARED_ROOT` | `device/device/src/config.rs:455` | unset: no `shared` root | path | A second, named `shared` files root (for example a mounted volume). | operator | unset |
-| `SUMMRISE_CONSOLE_URL` | `device/device/src/config.rs:458`; `device/shell/src/console.rs:30,43` | device: unset = console link off; shell: unset = the default console or `console.json`, and an empty string means "no console" | `ws`, `wss`, `http` or `https` URL | The console this device registers with and serves over an outbound channel. Must be paired with the token file. | operator | unset |
+| `SUMMRISE_CONSOLE_URL` | `device/device/src/config.rs:458`; `device/shell/src/console.rs:30,43` (P1 Rust `--panel` fallback only) | device: unset = console link off; fallback shell: unset = the default console or `console.json`, and an empty string means "no console" | `ws`, `wss`, `http` or `https` URL | The console this device registers with and serves over an outbound channel. Must be paired with the token file. The P1 Electron desktop host does **not** read it; it uses `SUMMRISE_HUB_ORIGIN` and the hub-origin file below. | operator | unset |
 | `SUMMRISE_CONSOLE_TOKEN_FILE` | `device/device/src/config.rs:461` | unset: must be paired with the URL | path | The console registration response (`{id, token}` or `<id> <token>`). | operator | unset |
 | `SUMMRISE_MESH_BROKER` | `device/device/src/config.rs:480` | unset: mesh link off | broker origin URL | The mesh rendezvous broker (legacy one-element spelling). | operator | unset |
 | `SUMMRISE_MESH_BROKERS` | `device/device/src/config.rs:483` | unset | comma-separated broker origins | The broker set; must agree with the legacy spelling when both are given. | operator | unset |
@@ -47,6 +47,19 @@ page is the story.
 | `SUMMRISE_MESH_RELAYS` | `device/device/src/config.rs:489` | unset | comma-separated `host:port` | The relay set; must agree with the legacy spelling. | operator | unset |
 | `SUMMRISE_MESH_STUN` | `device/device/src/config.rs:492` | unset | `host:port` | The STUN reflector that names this device's published address; refused without a broker. | operator | unset |
 | `SUMMRISE_SUPERVISED` | `device/device/src/config.rs:373`; read by the installer at `device/installer/summrise.nsi:293,316` | unset = not supervised | `1` | Marks a child started by the launcher, so it may exit after a panel enrolment and trust it will be restarted; the installer relays its stop instead of killing itself. | system | n/a |
+
+## Desktop host (P1)
+
+The Electron desktop host (`device/desktop-electron`) is the P1 shell; the Rust `device/shell`
+fallback keeps its own rows elsewhere on this page and is marked P1-transitional. The Electron host
+reads the device/deployment variables above (`SUMMRISE_DATA`, `SUMMRISE_PORT`, and for its helper
+the `SUMMRISE_CHROME*` family) plus these three:
+
+| Flag | Read at | Default | Values | What it turns on | Class | Rollback |
+|---|---|---|---|---|---|---|
+| `SUMMRISE_HUB_ORIGIN` | `device/desktop-electron/src/hub-entry.js:34`; `device/desktop-electron/src/main.ts:257` | unset: the local entry's `GET /session` `hub_origin`, then `<install>\etc\hub-origin.txt`, then `https://console.saisi.online/`; an empty string means explicitly no hub | `http://` or `https://` origin (`scheme://host[:port]`, no path/query/userinfo); invalid values fail closed to the local entry | The hub page the main window opens first when `GET <hub>/health` answers a 2xx JSON object; otherwise the local entry is the fallback. Precedence is `--hub-origin` argv > this env > local `/session` > file > product default (the env is present-empty aware: present and empty removes the hub). The file is `<install>\etc\hub-origin.txt`, one origin, operator-written; no installer writes it. | operator | unset |
+| `SUMMRISE_WINDOW_STATE` | `device/desktop-electron/src/main.ts:114` | on | `0` = off; anything else (including unset) = on | Persists and restores the main window position/size, maximized flag and per-origin zoom in `%LOCALAPPDATA%\Summrise\desktop-window.json`. Read once at process start; off never reads or writes the file. `--check-window` never reads or writes it regardless. | dev | unset |
+| `SUMMRISE_START_VISIBLE` | `device/desktop-electron/src/main.ts:153` | on: the window is shown at launch | `0` = tray-first start; anything else (including unset) = shown | The normal launch shows the main window; `0` restores the previous tray-first behaviour. Closing the window hides to the tray in either mode. The Run value and shortcuts never pass `--show`; `--show` is tolerated on old links but no longer changes the start mode (the env alone decides). | operator | unset |
 
 ## Rollout gates (default off)
 
@@ -126,7 +139,7 @@ binary's identity.
 | `SUMMRISE_LAUNCHER_PUBKEY` | `device/launch/src/lib.rs:69` | zero placeholder: every seed is refused by name | hex Ed25519 public key | Pins the launcher key - the install boundary. Changing it is a full-reinstall boundary. | build | rebuild |
 | `SUMMRISE_RELEASE_PUBKEY` | `device/launch/src/lib.rs:81`; `device/device/src/update.rs:84` | zero placeholder: updates fail closed | hex Ed25519 public key | Pins the release key that signs manifests and artifacts. | build | rebuild |
 | `SUMMRISE_CONSOLE_GRANT_KEY` | `device/device/src/console.rs:78` | all-zero placeholder: no console frame is accepted | hex Ed25519 public key | Pins the console grant key. | build | rebuild |
-| `SUMMRISE_BUILD_VERSION` | `device/console/build.rs:17`; `device/build/versioninfo.rs:155`; `device/shell/src/app.rs:60` | `CARGO_PKG_VERSION` | version string | Stamps the console, the Windows VERSIONINFO and the shell's About/tray version. | build | rebuild |
+| `SUMMRISE_BUILD_VERSION` | `device/console/build.rs:17`; `device/build/versioninfo.rs:155`; `device/shell/src/app.rs:60` (P1 fallback only) | `CARGO_PKG_VERSION` | version string | Stamps the console, the Rust Windows VERSIONINFO and the fallback shell's About/tray version. The P1 Electron payload's version is not an environment variable: `installer.yml` and `publish-canary.bash` inject it through electron-builder's `extraMetadata` (packaged asar `package.json`/`app.getVersion()`), then `pe-face` stamps `$VERSION.0` into the PE; the committed `device/desktop-electron/package.json` stays `0.2.0`. | build | rebuild |
 | `SUMMRISE_VERSIONINFO_FILENAME` | `device/build/versioninfo.rs:165` | `<crate>.exe` | file name | The executable file name embedded in the Windows VERSIONINFO (the resource file itself is `versioninfo.rc`). | build | rebuild |
 | `WINDRES` | `device/build/versioninfo.rs:126` | unset: search for a resource compiler | path to an existing executable | The resource compiler used to stamp the Windows VERSIONINFO; a path that does not exist fails the build by name. | build | unset |
 
@@ -134,10 +147,10 @@ binary's identity.
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_BROWSER_SOURCE` | `scripts/publish-canary.bash:261` | unset: no browser pack source | directory | The browser pack source for a publish. | operator | unset |
-| `SUMMRISE_SIGN_PFX` | `scripts/publish-canary.bash:108` | empty: unsigned | path | The signing certificate for the publish. | operator | unset |
-| `SUMMRISE_SIGN_PASSWORD` | `scripts/publish-canary.bash:109` | empty | password | The signing certificate's password. Secret. | operator | unset |
-| `SUMMRISE_SIGN_TIMESTAMP` | `scripts/publish-canary.bash:110` | `http://timestamp.digicert.com` | URL | The timestamp authority for signing. | operator | unset |
+| `SUMMRISE_BROWSER_SOURCE` | `scripts/publish-canary.bash:312` | unset: no browser pack source | directory | The browser pack source for a publish. | operator | unset |
+| `SUMMRISE_SIGN_PFX` | `scripts/publish-canary.bash:105` | empty: unsigned | path | The signing certificate for the publish. | operator | unset |
+| `SUMMRISE_SIGN_PASSWORD` | `scripts/publish-canary.bash:106` | empty | password | The signing certificate's password. Secret. | operator | unset |
+| `SUMMRISE_SIGN_TIMESTAMP` | `scripts/publish-canary.bash:107` | `http://timestamp.digicert.com` | URL | The timestamp authority for signing. | operator | unset |
 | `SUMMRISE_KEYS_DIR` | `scripts/rehearse-release.sh:17`; `scripts/release-canary.sh:23` | `$HOME/canary-kit-archive-2026-10-22/keys` | directory | The release key archive the canary reads. | operator | unset |
 | `SUMMRISE_MIRROR` | `scripts/release-canary.sh:21` | required for a canary | URL | The public mirror the canary publishes to. | operator | unset |
 | `SUMMRISE_MIRROR_DIR` | `scripts/release-canary.sh:22` | required for a canary | directory | The directory that mirror serves. | operator | unset |
@@ -223,9 +236,11 @@ the value is read:
 | Console delivery and cutover (`SUMMRISE_C4_CONTROL_ACK`, `SUMMRISE_P6_CUTOVER`) | Restart the console: `C4_CONTROL_ACK` is read once (a `OnceLock`) and `P6_CUTOVER` is parsed at startup, where a typo is refused. `/health` re-reads the stage, but that is a report, not the plane a call takes. |
 | The page directory (`SUMMRISE_CONSOLE_PAGE_DIR`) | Restart the console to change the variable: it is read once at startup (`page_host.rs:93`, called from `http/console.rs:106`). Staged files inside the directory need no restart: the page re-reads and re-verifies the directory on every request against the signed manifest chain and the `SUMMRISE_PAGE_MANIFEST_MIN_EPOCH` floor (a failed verification is a request-time 500, never the embedded page). |
 | `SUMMRISE_OPS_STREAM` on the device, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE` | Nothing for the next request or call; an already-running browser keeps the executable and sandbox it started with. |
-| `SUMMRISE_CONSOLE_URL` for the shell | Nothing for the next window; the shell re-reads it on each window open. |
+| `SUMMRISE_CONSOLE_URL` for the Rust fallback shell | Takes effect on the next `--panel` window (it is re-read on each window open). The P1 Electron host does not read it and is unaffected. |
+| `SUMMRISE_HUB_ORIGIN`, `SUMMRISE_START_VISIBLE`, `SUMMRISE_WINDOW_STATE` for the Electron host | Restart `SummriseDesktop.exe` (quit from the tray and start it again, or sign out/in): all three are read once at process start. `--hub-origin` on a launch overrides the env for that process only; the Run value and shortcuts carry no arguments. |
+| The hub-origin file (`<install>\etc\hub-origin.txt`) | Read at boot; restart `SummriseDesktop.exe` to change it. The local `/session` `hub_origin` is authoritative when the local device answers. |
 | `SUMMRISE_LIVE_CONSOLE`, `SUMMRISE_MIRROR_CONSOLE` | Nothing: each invocation of `scripts/mirror-proof-console.sh` reads them. |
-| Compile-time seams (`SUMMRISE_LAUNCHER_PUBKEY`, `SUMMRISE_RELEASE_PUBKEY`, `SUMMRISE_CONSOLE_GRANT_KEY`, `SUMMRISE_BUILD_VERSION`, `SUMMRISE_VERSIONINFO_FILENAME`, `WINDRES`) | Rebuild and re-release. Changing `SUMMRISE_LAUNCHER_PUBKEY` is a full-reinstall boundary, not an update. |
+| Compile-time seams (`SUMMRISE_LAUNCHER_PUBKEY`, `SUMMRISE_RELEASE_PUBKEY`, `SUMMRISE_CONSOLE_GRANT_KEY`, `SUMMRISE_BUILD_VERSION`, `SUMMRISE_VERSIONINFO_FILENAME`, `WINDRES`) | Rebuild and re-release. Changing `SUMMRISE_LAUNCHER_PUBKEY` is a full-reinstall boundary, not an update. The Electron payload's version is injected by electron-builder `extraMetadata` and `pe-face` at build time (see `docs/OPERATIONS.md`), not by an environment variable at runtime. |
 
 ## Warnings
 

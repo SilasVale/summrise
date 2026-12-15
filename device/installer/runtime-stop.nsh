@@ -88,7 +88,10 @@ Function StopRuntime
   ; login Run entry (plus the start-shell task at the end of the section) starts the new one.
   !insertmacro RuntimeExec 'taskkill /F /IM summrise-shell.exe'
   Pop $0
-  Call StopNativeHelper
+  ; Electron is the P1 surface: close the desktop app and its helper, and prove both images are
+  ; released before any root payload copy. The Rust fallback helper is the same helper image, so
+  ; one cleanup covers both owners.
+  Call StopDesktopHelper
   ${If} $R5 != "1"
     StrCpy $R6 "0"
   ${EndIf}
@@ -118,12 +121,19 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-!macro NativeHelperCleanup PREFIX LOG
-Function ${PREFIX}StopNativeHelper
+!macro DesktopHelperCleanup PREFIX LOG
+; Desktop + helper cleanup: stop `SummriseDesktop.exe` (the Electron surface) and
+; `summrise-helper.exe`, then wait (bounded: 3.5 s deadline / 4 s budget, sticky $R5) until both
+; are absent from the process table AND both images are released. The image checks cover the
+; Electron image under `desktop\` and the flat fallback/helper image. A query failure or an
+; exhausted budget refuses replacement ($R5 = 0) rather than copying over a live image.
+Function ${PREFIX}StopDesktopHelper
   StrCpy $R5 "0"
   ; NOTE: NSIS System `.rN` writes to the plain variable `$N`, not `$RN` (see WinVer.nsh).
   ; $7/$8 are free here; $R3 is the elapsed-ms register the native fixture records.
   System::Call 'kernel32::GetTickCount() i .r7'
+  !insertmacro HelperExec 'taskkill /F /IM SummriseDesktop.exe'
+  Pop $0
   !insertmacro HelperExec 'taskkill /F /IM summrise-helper.exe'
   Pop $0
   ${Do}
@@ -132,7 +142,7 @@ Function ${PREFIX}StopNativeHelper
     ; Keep these elapsed checkpoints; nsExec /TIMEOUT=500 limits output-idle time, not total
     ; command duration. A command that keeps producing output has no hard wall from that option.
     ${If} $R3 >= 3500
-      FileWrite ${LOG} "helper: cleanup deadline; images retained ($R3 ms)$\r$\n"
+      FileWrite ${LOG} "desktop helper: cleanup deadline; images retained ($R3 ms)$\r$\n"
       Return
     ${EndIf}
     StrCpy $R0 "1"
@@ -140,7 +150,7 @@ Function ${PREFIX}StopNativeHelper
     Pop $0
     Pop $1
     ${If} $0 != "0"
-      FileWrite ${LOG} "helper: native query failed ($0); refusing replacement$\r$\n"
+      FileWrite ${LOG} "desktop helper: helper query failed ($0); refusing replacement$\r$\n"
       Return
     ${EndIf}
     StrCpy $3 '"summrise-helper.exe",'
@@ -149,22 +159,36 @@ Function ${PREFIX}StopNativeHelper
     ${If} $5 == $3
       StrCpy $R0 "0"
     ${EndIf}
+    !insertmacro HelperQuery 'tasklist /FI "IMAGENAME eq SummriseDesktop.exe" /FO CSV /NH'
+    Pop $0
+    Pop $1
+    ${If} $0 != "0"
+      FileWrite ${LOG} "desktop helper: desktop query failed ($0); refusing replacement$\r$\n"
+      Return
+    ${EndIf}
+    StrCpy $3 '"SummriseDesktop.exe",'
+    StrLen $4 $3
+    StrCpy $5 $1 $4
+    ${If} $5 == $3
+      StrCpy $R0 "0"
+    ${EndIf}
+    !insertmacro CheckHelperImage "$INSTDIR\desktop\SummriseDesktop.exe"
     !insertmacro CheckHelperImage "$INSTDIR\summrise-helper.exe"
     System::Call 'kernel32::GetTickCount() i .r8'
     IntOp $R3 $8 - $7
     ${If} $R3 >= 4000
-      FileWrite ${LOG} "helper: cleanup budget exhausted; refusing replacement ($R3 ms)$\r$\n"
+      FileWrite ${LOG} "desktop helper: cleanup budget exhausted; refusing replacement ($R3 ms)$\r$\n"
       Return
     ${EndIf}
     ${If} $R0 == "1"
       StrCpy $R5 "1"
-      FileWrite ${LOG} "helper: native processes absent and images released ($R3 ms)$\r$\n"
+      FileWrite ${LOG} "desktop helper: desktop and helper processes absent and images released ($R3 ms)$\r$\n"
       Return
     ${EndIf}
     Sleep 100
   ${Loop}
 FunctionEnd
 !macroend
-!insertmacro NativeHelperCleanup "" "$6"
-!insertmacro NativeHelperCleanup "un." "$9"
+!insertmacro DesktopHelperCleanup "" "$6"
+!insertmacro DesktopHelperCleanup "un." "$9"
 !endif

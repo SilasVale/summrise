@@ -19,10 +19,11 @@ The workspace has twenty-one members (`device/Cargo.toml`), six of which own dec
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
 and its change feed), `control` (the hub role's hosted control stores and in-process control
 router), `console-page` (the page role), `plugin-host` and `plugin-sdk` (the plugin
-subsystem), `kiln` (remote compile), `shell` (the tray and window), `ui` (the design tokens),
-`winsec` and `winsys` (the Windows platform), `summrise-shell-policy` and `summrise-url-policy`
-(retained Rust decisions of the retired Electron shell; no in-tree consumer builds or loads them),
-and `xtask` (the build and contract commands).
+subsystem), `kiln` (remote compile), `shell` (P1 fallback window/helper; removed in P2),
+`desktop-electron` (the P1 visible surface: Electron tray and hub/local window, helper owner), `ui`
+(the design tokens), `winsec` and `winsys` (the Windows platform), `summrise-shell-policy` and
+`summrise-url-policy` (Rust decisions compiled to wasm and loaded by `device/desktop-electron`;
+the fallback shell also uses the shell policy), and `xtask` (the build and contract commands).
 
 `console-logic` is not a member: it has its own manifest (`device/console-logic/Cargo.toml`) and
 holds the operator page's pure decisions, built to wasm for `device/console-page/web`.
