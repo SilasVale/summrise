@@ -16,7 +16,7 @@ width), and a gate-coverage marking:
 Gate legend: **layout** = `scripts/layout-gate.mjs` (`layout-gate.mjs` header),
 **a11y** = `scripts/device-ui-a11y.mjs` + its CI step "the extended device UI a11y
 gate (real Chrome)", **accept** = `scripts/device-ui-browser.mjs` browser-acceptance
-CDP step, **browser** = `device/console/web/scripts/browser-gate.mjs`.
+CDP step, **browser** = `device/console-page/web/scripts/browser-gate.mjs`.
 
 ## Evidence base
 

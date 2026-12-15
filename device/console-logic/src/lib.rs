@@ -2101,7 +2101,7 @@ pub fn audit_preset_range_json(
 
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
-// The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
+// The TypeScript shell (`device/console-page/web/src/entryIdentity.ts`) keeps every side effect: the
 // fetch, nonce minting, WebCrypto Ed25519, `URL` hostname parsing and `localStorage`. What it
 // used to decide itself — is this document well-formed for this nonce and host, is this nonce
 // usable, did the signature outcome block, does the presented pin match the stored one — is

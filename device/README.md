@@ -23,7 +23,7 @@ subsystem), `kiln` (remote compile), `shell` (the tray and window), `ui` (the de
 (the Electron shell's wasm policy), and `xtask` (the build and contract commands).
 
 `console-logic` is not a member: it has its own manifest (`device/console-logic/Cargo.toml`) and
-holds the operator page's pure decisions, built to wasm for `device/console/web`.
+holds the operator page's pure decisions, built to wasm for `device/console-page/web`.
 
 **The two one-writer rules are the design.** Only the serving `device` app writes the state document
 (the stager writes files, never the document); only `launch` writes the app binary. If a change needs
@@ -291,7 +291,7 @@ and it recovers without a restart the moment the document is replaced.
 
 ## The operator page (`GET /`)
 
-The console serves the React page: `device/console/web` is built by Vite into one self-contained
+The console serves the React page: `device/console-page/web` is built by Vite into one self-contained
 `dist/index.html`, and the `console-page` crate embeds and serves it; `/next` is a 303 shim that
 redeems a login code and hands the browser to it. The page asks for the operator token, exchanges it
 at `POST /auth`, and keeps the session token in memory, not in browser storage.

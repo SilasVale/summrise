@@ -1,7 +1,7 @@
 # console-logic — the console page's decisions, in Rust
 
 The console page is React for rendering; its **pure decisions are Rust**, compiled to one wasm module
-and called through a thin TypeScript seam (`device/console/web/src/logic.ts`). This crate is the
+and called through a thin TypeScript seam (`device/console-page/web/src/logic.ts`). This crate is the
 seam's other end: no DOM, no fetch, no clock of its own.
 
 ## What lives here
@@ -12,7 +12,7 @@ ago" vocabulary) and `retry_sentence` (the sentence a reconnected link gets). Ea
 because a boundary that only matches on the easy input is a guess.
 
 The second family is the entry-identity gate (brief C3-7, web half): the `entry_identity_*`
-functions mirror the pure decisions of `device/console/web/src/entryIdentity.ts` — document
+functions mirror the pure decisions of `device/console-page/web/src/entryIdentity.ts` — document
 validation against nonce/host, the canonical signed message, host normalization, pin parsing, the
 nonce gate, and the signature/TOFU state machine, blocked sentences included. The TypeScript keeps
 the side effects only: fetch, nonce minting, WebCrypto verification, `URL` host parsing and
@@ -45,7 +45,7 @@ pre-existing `sessionSpine.test.ts`/`liveActivity.test.ts` suites now running th
 as an oracle over the same tables.
 
 The fifth family is the principal canonical bytes (the pure half of
-`device/console/web/src/principal.ts`): `principal_assertion_message_json`,
+`device/console-page/web/src/principal.ts`): `principal_assertion_message_json`,
 `principal_holder_proof_message_json` and `principal_canonical_json` mirror the exact bytes the
 workspace root signs and the holder signs/hashes — field joins, JS `String(number)` spellings,
 canonical-JSON key sorting by UTF-16 code units and `JSON.stringify` string escaping. The shell
@@ -56,7 +56,7 @@ running through wasm (its Ed25519 verification signs the wasm's holder-proof mes
 `principalWasm.test.ts` running the verbatim pre-migration logic as an oracle.
 
 The sixth family is the terminal delivery classification (the pure half of
-`device/console/web/src/terminal.ts`): `terminal_classify_body_json`, `terminal_not_json`,
+`device/console-page/web/src/terminal.ts`): `terminal_classify_body_json`, `terminal_not_json`,
 `terminal_default_delivery` and `terminal_tool_failure` mirror every sentence and delivery
 certainty for a `/mcp` answer, with JS truthiness, trim and UTF-16 length semantics included.
 The shell keeps `fetch`, the text read, `JSON.parse` and `ToolError` identity. Equivalence is
@@ -172,7 +172,7 @@ running the verbatim pre-migration logic as an oracle.
 ./build.sh          # wasm-pack, wasm-opt -Oz, glue + bytes into the page, freshness stamp
 ```
 
-The artifact is **committed**: `device/console/web/src/wasm/console_logic.js`, `.d.ts`, the `.wasm`,
+The artifact is **committed**: `device/console-page/web/src/wasm/console_logic.js`, `.d.ts`, the `.wasm`,
 and `console_logic_bg.ts` (the same bytes base64-encoded into the single HTML the console embeds).
 `build.sh` requires `wasm-opt`; an unoptimized module is far larger than the optimized one, and
 nothing downstream re-derives these bytes.

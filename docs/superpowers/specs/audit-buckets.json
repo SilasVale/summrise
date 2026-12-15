@@ -1,5 +1,5 @@
 {
-  "$comment": "The audit's bucketing rule, as CASES rather than prose. Both implementations of the rule (the console's `is_client_call` in device/console/src/audit.rs and the page's `isClientCall` in device/console/web/src/activitySummary.ts) run this table in their own tests. A case that one side answers differently from the other is drift, and it fails in whichever repo changed. The fixtures' own key order is the line's JSON shape, which is what both read.",
+  "$comment": "The audit's bucketing rule, as CASES rather than prose. Both implementations of the rule (the console's `is_client_call` in device/console/src/audit.rs and the page's `isClientCall` in device/console-page/web/src/activitySummary.ts) run this table in their own tests. A case that one side answers differently from the other is drift, and it fails in whichever repo changed. The fixtures' own key order is the line's JSON shape, which is what both read.",
   "cases": [
     {
       "why": "a line that says it was a client is a client call",
