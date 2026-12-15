@@ -466,42 +466,27 @@ jobs:
   # dependencies does not download it; the lock's one `hasInstallScript` package, electron-winstaller,
   # copies a 7-Zip file that already ships in its tarball. A future electron bump that adds a
   # postinstall would need an explicit skip here.
+  #
+  # The tree is in-tree; the job is unconditional. The transition guard that named a missing
+  # `device/desktop-electron` and skipped the steps retired once the tree landed: a deleted or
+  # missing tree now fails at `npm ci` instead of passing as a skip.
   desktop-electron:
     name: desktop electron (shell typecheck + suite)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # The tree lands with `feat/electron-restore-route-a` and is not on main yet. An unguarded
-      # `working-directory: device/desktop-electron` would fail by missing path on every push and
-      # PR for a tree that has not landed, so the guard names that state and skips the remaining
-      # steps; the moment `device/desktop-electron/package.json` is tracked, every step runs and
-      # gates the tree. This is a transition guard: once the tree is on main, deleting it should
-      # fail the job, and this guard should go with that change.
-      - name: is the Electron tree in this checkout?
-        id: tree
-        run: |
-          if [ -f device/desktop-electron/package.json ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::device/desktop-electron is not in this ref yet; the desktop-electron steps skip until the tree lands"
-          fi
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: ${{ steps.tree.outputs.present == 'true' }}
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: device/desktop-electron/package-lock.json
       - name: install the desktop shell's build dependencies
-        if: ${{ steps.tree.outputs.present == 'true' }}
         working-directory: device/desktop-electron
         run: npm ci
       - name: the shell typechecks
-        if: ${{ steps.tree.outputs.present == 'true' }}
         working-directory: device/desktop-electron
         run: npm run typecheck
       - name: the shell's suite
-        if: ${{ steps.tree.outputs.present == 'true' }}
         working-directory: device/desktop-electron
         run: npm test
