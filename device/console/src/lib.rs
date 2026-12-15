@@ -19,33 +19,30 @@
 
 mod access;
 mod activity;
-mod assertion;
 mod audit;
 mod auth;
 mod captures;
 mod channels;
 mod config;
-mod control_plane;
 pub mod cutover;
 mod denials;
-mod directory;
 mod entry;
-mod grants;
 mod hash;
 mod hex;
 mod http;
 mod jsonl;
 mod mcp;
 mod migration;
-mod revocations;
-pub mod router;
 mod running;
 mod setup;
 mod store;
 
 // Domain state moved to the control crate; the console keeps these module names for its
 // remaining live routes until C5d. No control handler, router or token module is re-exported.
-pub use summrise_control::{codes, connections, devices, joins, tokens, workspace};
+pub use summrise_control::{
+    assertion, codes, connections, control_plane, devices, directory, grants, joins, revocations,
+    router, tokens, workspace,
+};
 
 pub use access::{Access, AccessError, ACCESS_HEADER};
 pub use config::{

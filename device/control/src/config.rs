@@ -23,7 +23,7 @@ pub const SUBKEY_KEY_FLAG: &str = "--subkey-key-file";
 pub const SUBKEY_CERTIFICATE_FLAG: &str = "--subkey-certificate-file";
 
 /// The epoch subkey configuration: where the seed and certificate live, and the floor.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubkeyConfig {
     /// The file holding the subkey's 32-byte Ed25519 seed, mode 0600.
     pub key_file: PathBuf,
@@ -33,11 +33,51 @@ pub struct SubkeyConfig {
     pub min_epoch: u64,
 }
 
-/// The control role's whole configuration.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The control role's whole configuration: where the store lives, which subkey signs, and the
+/// broker/identity coordinates the hub entry supplies. The hub boot owns construction; the
+/// control role reads it and never a private environment variable (floor comes from M5).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ControlConfig {
+    /// The hub's data root (`<data>`); the control store is `<data>/control/`.
+    pub data_dir: PathBuf,
+    /// The control store root, normally `data_dir/control`.
+    pub control_dir: PathBuf,
     /// The epoch subkey the role mints with. Always present: subkey-only is the shape.
     pub subkey: SubkeyConfig,
+    /// The operator token file the identity seam verifies (64 hex, mode 0600).
+    pub operator_token_file: PathBuf,
+    /// The mesh broker the workspace record falls back to, when it has none.
+    pub mesh_broker: Option<String>,
+    /// What the hub trusts about that broker when it asks about a device.
+    pub mesh_broker_trust: summrise_mesh::BrokerTrust,
+    /// Login-code lifetime, milliseconds (C5c custody primitive).
+    pub login_code_ttl_ms: u64,
+    /// Browser target route lifetime, milliseconds.
+    pub route_ttl_ms: u64,
+    /// Child grant lifetime for token-door calls, milliseconds.
+    pub token_grant_ttl_ms: u64,
+}
+
+impl ControlConfig {
+    /// The default TTLs and coordinates for a store rooted at `data_dir`:
+    /// `<data>/control/`, operator token at `<data>/operator.token`, mesh broker from the
+    /// workspace record, login codes 10 minutes, browser routes 30 s, token grants 60 s.
+    pub fn for_store(data_dir: impl Into<PathBuf>, subkey: SubkeyConfig) -> Self {
+        let data_dir = data_dir.into();
+        let control_dir = data_dir.join("control");
+        let operator_token_file = data_dir.join("operator.token");
+        Self {
+            data_dir,
+            control_dir,
+            subkey,
+            operator_token_file,
+            mesh_broker: None,
+            mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
+            login_code_ttl_ms: 10 * 60 * 1000,
+            route_ttl_ms: 30_000,
+            token_grant_ttl_ms: 60_000,
+        }
+    }
 }
 
 /// Why the control role refused to start.
@@ -275,6 +315,7 @@ mod tests {
                 certificate_file,
                 min_epoch,
             },
+            ..ControlConfig::default()
         }
     }
 
@@ -314,6 +355,7 @@ mod tests {
                 min_epoch: 4,
                 ..base.subkey.clone()
             },
+            ..ControlConfig::default()
         };
         // Restore the true certificate first so only the floor is wrong.
         let cert = sign_subkey(&root(), 3, &subkey().verifying_key(), NOW - 1_000);
@@ -335,6 +377,7 @@ mod tests {
                 certificate_file: base.subkey.certificate_file.clone(),
                 min_epoch: 3,
             },
+            ..ControlConfig::default()
         };
         assert!(
             wrong_key
@@ -349,6 +392,7 @@ mod tests {
                 certificate_file: base.subkey.certificate_file.clone(),
                 min_epoch: 3,
             },
+            ..ControlConfig::default()
         };
         assert!(matches!(
             missing.load_subkey(&root().verifying_key(), 3, NOW),

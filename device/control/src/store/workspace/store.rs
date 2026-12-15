@@ -41,6 +41,9 @@ pub struct Workspace {
     /// The mesh broker record provisioned to devices. `None` means this workspace has none; the
     /// console's own mesh view then falls back to its command line.
     pub mesh: Option<MeshTrust>,
+    /// The hub's own node id this workspace is bound to (`workspace.hub`). A hub role refuses to
+    /// open a store bound to another node or an unbound one (designate/deploy transform binds it).
+    pub hub: Option<String>,
 }
 
 /// A validated mesh record in memory: the canonical broker origin and the keys trusted for it.
@@ -140,12 +143,60 @@ impl Workspace {
             service_grants: Vec::new(),
             shares: Vec::new(),
             mesh: None,
+            hub: None,
         };
         persist(&path, &workspace).map_err(|source| StartupError::Registry {
             path: path.clone(),
             reason: format!("cannot write the local workspace id: {source}"),
         })?;
         Ok(workspace)
+    }
+
+    /// The hub role's strict read: `Ok(None)` when `<control>/workspace.json` is absent (a fresh
+    /// store, held in memory until the binding and subkey checks pass), `Ok(Some)` parsed whole,
+    /// and a hard [`StartupError::Registry`] when the file exists but is malformed. Unlike
+    /// [`Workspace::local`], the control role never quarantines and remints a hosted workspace.
+    pub fn load_strict(control_dir: &Path) -> Result<Option<Workspace>, StartupError> {
+        let path = control_dir.join(WORKSPACE_FILE);
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let stored: StoredWorkspace = serde_json::from_slice(&bytes).map_err(|reason| {
+                    StartupError::Registry {
+                        path: path.clone(),
+                        reason: format!("not a workspace file: {reason}"),
+                    }
+                })?;
+                let workspace = stored_to_workspace(stored).ok_or_else(|| StartupError::Registry {
+                    path: path.clone(),
+                    reason: "invalid workspace id or field".to_owned(),
+                })?;
+                Ok(Some(workspace))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(StartupError::Registry {
+                path,
+                reason: format!("cannot read the workspace: {error}"),
+            }),
+        }
+    }
+
+    /// A fresh in-memory workspace for a hub store with no file yet: a new workspace id at epoch
+    /// 1, unbound (`hub: None`), not persisted. The caller binds `hub` and persists only after
+    /// the subkey chain check has passed.
+    pub fn fresh() -> Workspace {
+        Workspace {
+            id: WorkspaceId::mint(),
+            name: "Local".to_owned(),
+            policy: None,
+            principals: 1,
+            granted: Vec::new(),
+            grant_epoch: 1,
+            members: Vec::new(),
+            service_grants: Vec::new(),
+            shares: Vec::new(),
+            mesh: None,
+            hub: None,
+        }
     }
 
     /// A deterministic workspace for the ownership tests; never used to mint a real identity.
@@ -161,6 +212,7 @@ impl Workspace {
             service_grants: Vec::new(),
             shares: Vec::new(),
             mesh: None,
+            hub: None,
         }
     }
 
@@ -251,6 +303,10 @@ pub async fn record_mesh_change(change: &MeshChange, now_ms: u64, audit: &dyn Co
 fn load_existing(path: &Path) -> Option<Workspace> {
     let bytes = fs::read(path).ok()?;
     let stored: StoredWorkspace = serde_json::from_slice(&bytes).ok()?;
+    stored_to_workspace(stored)
+}
+
+fn stored_to_workspace(stored: StoredWorkspace) -> Option<Workspace> {
     Some(Workspace {
         id: WorkspaceId::from_hex(&stored.id)?,
         name: stored.name,
@@ -280,6 +336,7 @@ fn load_existing(path: &Path) -> Option<Workspace> {
         mesh: stored
             .mesh
             .and_then(|mesh| MeshTrust::parse(&mesh.broker, &mesh.pins).ok()),
+        hub: stored.hub,
     })
 }
 
@@ -307,6 +364,7 @@ pub fn persist(path: &Path, workspace: &Workspace) -> std::io::Result<()> {
                 })
                 .collect(),
             mesh: workspace.mesh.as_ref().map(MeshTrust::stored),
+            hub: workspace.hub.clone(),
         },
     )
 }

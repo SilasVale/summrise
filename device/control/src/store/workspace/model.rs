@@ -170,6 +170,11 @@ pub struct StoredWorkspace {
     /// write - the rollback runbook keeps a copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<StoredMesh>,
+    /// The hub's own node id when this workspace is hosted by a hub (hub-role `workspace.hub`).
+    /// Absent in a console store; M4/M6 migration or `--designate-hub` sets it before a hub opens
+    /// the store. Additive and ignored by older console readers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<String>,
 }
 
 /// The mesh broker record on disk: where the broker is and which keys it may prove.

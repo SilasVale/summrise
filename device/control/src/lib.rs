@@ -17,11 +17,16 @@
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod directory;
 pub mod hash;
 pub mod hex;
+pub mod mint;
+pub mod role;
+pub mod router;
 pub mod store;
 
 #[cfg(test)]
 mod test_support;
 
-pub use store::{codes, connections, devices, joins, tokens, workspace};
+pub use mint::{assertion, control_plane, grants};
+pub use store::{codes, connections, devices, joins, revocations, tokens, workspace};

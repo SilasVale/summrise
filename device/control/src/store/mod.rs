@@ -13,6 +13,8 @@ pub mod codes;
 pub mod connections;
 pub mod devices;
 pub mod joins;
+pub mod lock;
+pub mod revocations;
 pub mod tokens;
 pub mod workspace;
 
