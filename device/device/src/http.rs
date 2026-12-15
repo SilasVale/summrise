@@ -136,33 +136,62 @@ async fn bind(config: &Config) -> io::Result<tokio::net::TcpListener> {
 /// not look healthy. Re-reading is the cheaper correct choice here — one small file per probe, and
 /// the answer recovers the moment an operator replaces the document, without a restart or a flag
 /// that a successful read would have to remember to clear.
+///
+/// A pin that could not be persisted degrades the same way with the closed `pin:` code: the
+/// in-memory floor is raised, but a restart would not restore it, so the launcher and tray must
+/// see the process as not ready rather than trust the next boot to keep the floor.
+fn readiness(
+    state_error: Option<&str>,
+    pin_degraded: Option<&str>,
+) -> (StatusCode, Option<DegradedHealth>) {
+    if let Some(error) = state_error {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some(DegradedHealth {
+                status: "degraded",
+                reason: format!("state: {error}"),
+            }),
+        );
+    }
+    if let Some(code) = pin_degraded {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some(DegradedHealth {
+                status: "degraded",
+                reason: format!("pin: {code}"),
+            }),
+        );
+    }
+    (StatusCode::OK, None)
+}
+
 async fn health(State(app): State<AppState>) -> Response {
     // Read the broker before the store: this await is bounded (400 ms for a live broker, 2 s for a
     // cold start) and its failure is data, not an error. The store still decides readiness below.
     let browse = app.browser.broker_health().await;
-    match app.store.load() {
-        Ok(_) => Json(Health {
-            status: "ok",
-            version: app.release.version.clone(),
-            channel: app.release.channel.clone(),
-            pid: std::process::id(),
-            txns_working: app.txns.working_count(),
-            txns_max: MAX_OPEN_TXNS,
-            browse,
-        })
-        .into_response(),
-        Err(error) => {
-            eprintln!("summrise-device: /api/health is degraded: {error}");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(DegradedHealth {
-                    status: "degraded",
-                    reason: format!("state: {error}"),
-                }),
-            )
-                .into_response()
+    let state = app.store.load();
+    let state_error = state.as_ref().err().map(|error| error.to_string());
+    let (code, degraded) = readiness(state_error.as_deref(), crate::node::pin_persist_degraded());
+    if let Some(degraded) = degraded {
+        match &state {
+            Err(error) => eprintln!("summrise-device: /api/health is degraded: {error}"),
+            Ok(_) => eprintln!(
+                "summrise-device: /api/health is degraded: {}",
+                degraded.reason
+            ),
         }
+        return (code, Json(degraded)).into_response();
     }
+    Json(Health {
+        status: "ok",
+        version: app.release.version.clone(),
+        channel: app.release.channel.clone(),
+        pid: std::process::id(),
+        txns_working: app.txns.working_count(),
+        txns_max: MAX_OPEN_TXNS,
+        browse,
+    })
+    .into_response()
 }
 
 /// The document the tray was written against.
@@ -177,35 +206,36 @@ async fn health(State(app): State<AppState>) -> Response {
 /// Readiness, like `/api/health`: a device that cannot read its state document cannot count its
 /// sessions or date its start, and a tray must not print a version from a refusal.
 async fn status(State(app): State<AppState>) -> Response {
-    match app.store.load() {
-        Ok(state) => Json(Status {
-            status: "ok",
-            version: app.release.version.clone(),
-            channel: app.release.channel.clone(),
-            pid: std::process::id(),
-            release: app.release.version.clone(),
-            uptime_secs: uptime_secs(&state.service.started_at),
-            live_sessions: state
-                .sessions
-                .iter()
-                .filter(|row| !matches!(row.state, SessionState::Reaped | SessionState::Closed))
-                .count(),
-            txns_working: app.txns.working_count(),
-            txns_max: MAX_OPEN_TXNS,
-        })
-        .into_response(),
-        Err(error) => {
-            eprintln!("summrise-device: /api/status is degraded: {error}");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(DegradedHealth {
-                    status: "degraded",
-                    reason: format!("state: {error}"),
-                }),
-            )
-                .into_response()
+    let state = app.store.load();
+    let state_error = state.as_ref().err().map(|error| error.to_string());
+    let (code, degraded) = readiness(state_error.as_deref(), crate::node::pin_persist_degraded());
+    if let Some(degraded) = degraded {
+        match &state {
+            Err(error) => eprintln!("summrise-device: /api/status is degraded: {error}"),
+            Ok(_) => eprintln!(
+                "summrise-device: /api/status is degraded: {}",
+                degraded.reason
+            ),
         }
+        return (code, Json(degraded)).into_response();
     }
+    let state = state.expect("a ready readiness means the store loaded");
+    Json(Status {
+        status: "ok",
+        version: app.release.version.clone(),
+        channel: app.release.channel.clone(),
+        pid: std::process::id(),
+        release: app.release.version.clone(),
+        uptime_secs: uptime_secs(&state.service.started_at),
+        live_sessions: state
+            .sessions
+            .iter()
+            .filter(|row| !matches!(row.state, SessionState::Reaped | SessionState::Closed))
+            .count(),
+        txns_working: app.txns.working_count(),
+        txns_max: MAX_OPEN_TXNS,
+    })
+    .into_response()
 }
 
 /// Seconds since `started_at` (the RFC3339 stamp `refresh_start` writes), or `None` when the
@@ -3996,6 +4026,40 @@ mod tests {
         assert!(
             reason.starts_with("state: ") && reason.contains("state file is corrupt"),
             "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_pin_persist_failure_makes_health_degraded_with_a_closed_reason() {
+        let (code, degraded) = readiness(None, Some("pin_io"));
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+        let degraded = degraded.expect("a pin write failure degrades readiness");
+        assert_eq!(degraded.status, "degraded");
+        assert!(
+            degraded.reason.contains("pin: pin_io"),
+            "the reason names the closed pin code: {}",
+            degraded.reason
+        );
+        for forbidden in ["abababababababababababababababab", "workspace-pin", "/tmp/"] {
+            assert!(
+                !degraded.reason.contains(forbidden),
+                "the reason names no workspace, epoch or path: {}",
+                degraded.reason
+            );
+        }
+
+        let (code, degraded) = readiness(None, None);
+        assert_eq!(code, StatusCode::OK);
+        assert!(degraded.is_none(), "a healthy state and pin are 200 ok");
+
+        // A state failure still wins and names the state, exactly as before.
+        let (code, degraded) = readiness(Some("state file is corrupt"), Some("pin_io"));
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+        let degraded = degraded.expect("a state failure degrades readiness");
+        assert!(
+            degraded.reason.starts_with("state: "),
+            "the state failure keeps its own reason: {}",
+            degraded.reason
         );
     }
 

@@ -244,13 +244,21 @@ pub(crate) fn current_pin() -> Option<WorkspacePin> {
 /// Apply a verified control-state fact to the boot's pin. Silent on a mismatch or replay.
 pub(crate) fn raise_pin(workspace: &str, epoch: u64, now_ms: u64) -> bool {
     let mut pin = pin_state().lock().expect("the epoch pin");
-    raise(&mut pin, workspace, epoch, now_ms).unwrap_or(false)
+    let moved = raise(&mut pin, workspace, epoch, now_ms).unwrap_or(false);
+    if moved {
+        persist_move(&pin, now_ms);
+    }
+    moved
 }
 
 /// Confirm the boot's pin from a signed control fact. Silent on a mismatch or replay.
 pub(crate) fn confirm_pin(workspace: &str, epoch: u64, now_ms: u64) -> bool {
     let mut pin = pin_state().lock().expect("the epoch pin");
-    confirm(&mut pin, workspace, epoch, now_ms).unwrap_or(false)
+    let moved = confirm(&mut pin, workspace, epoch, now_ms).unwrap_or(false);
+    if moved {
+        persist_move(&pin, now_ms);
+    }
+    moved
 }
 
 /// Admit one credential epoch against the boot's pin and, when it is a higher signed fact, raise
@@ -274,6 +282,7 @@ pub(crate) fn admit_credential_epoch(
     if grant_epoch > pinned {
         raise(&mut pin, &workspace, grant_epoch, now_ms)
             .expect("the fact names the pinned workspace");
+        persist_move(&pin, now_ms);
     }
     Ok(())
 }
@@ -281,9 +290,62 @@ pub(crate) fn admit_credential_epoch(
 /// The production pin store installed by the boot: absent in unit tests and before the boot.
 static PIN_STORE: OnceLock<PinStore> = OnceLock::new();
 
+/// The last production pin write failure, as its closed code; cleared by the next successful
+/// production write. Fieldless: no workspace, epoch or path. Tests never install a global store,
+/// so no unit test can set this.
+static PIN_PERSIST_DEGRADED: Mutex<Option<&'static str>> = Mutex::new(None);
+
 /// The production pin store, when the boot installed one.
 fn global_store() -> Option<PinStore> {
     PIN_STORE.get().cloned()
+}
+
+/// The closed code of the last production pin write failure, if any.
+///
+/// `/api/health` and `/api/status` read this to degrade to 503 (`pin: <code>`) while the
+/// in-memory pin and floor stay moved; the next successful production write clears it.
+pub(crate) fn pin_persist_degraded() -> Option<&'static str> {
+    *PIN_PERSIST_DEGRADED
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn set_pin_persist_degraded(code: &'static str) {
+    *PIN_PERSIST_DEGRADED
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(code);
+}
+
+fn clear_pin_persist_degraded() {
+    *PIN_PERSIST_DEGRADED
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = None;
+}
+
+/// Persist a moved production pin: raise the process floor first, then write the file.
+///
+/// Only a boot-installed store (production) persists; every unit test has none, so the
+/// production wrappers stay memory-only there. A failed write is never rolled back in memory:
+/// the floor stays raised, degraded health names the closed code, and a restart is expected to
+/// run with the env floor set until the file can be written (O4 runbook / D12).
+fn persist_move(pin: &Option<WorkspacePin>, now_ms: u64) {
+    let Some(store) = global_store() else {
+        return;
+    };
+    let Some(current) = pin.as_ref() else {
+        return;
+    };
+    set_persisted_floor(current.grant_epoch());
+    match store.record(current, now_ms) {
+        Ok(()) => clear_pin_persist_degraded(),
+        Err(error) => {
+            set_pin_persist_degraded(error.code());
+            eprintln!(
+                "summrise-device: the workspace pin was not persisted: {}",
+                error.code()
+            );
+        }
+    }
 }
 
 /// What a boot's pin load produced: the in-memory pin (if any) and the persisted floor to install.
@@ -396,18 +458,115 @@ pub(crate) fn merge_pin_with(
     Ok(moved)
 }
 
+/// Why an explicit credential admission did not move the pin as asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PinUpdateError {
+    /// The credential epoch was refused by the pin: below it, or unconfirmed at an equal epoch.
+    Refused(EpochRefusal),
+    /// The credential was admitted and the pin moved, but the new pin could not be written.
+    Persist(PinFileError),
+}
+
+impl fmt::Display for PinUpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(refusal) => write!(f, "{refusal}"),
+            Self::Persist(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for PinUpdateError {}
+
+/// Raise an explicit pin and persist the move through an explicit store.
+///
+/// No process global is touched. A foreign workspace or a non-raising replay returns `Ok(false)`
+/// without a write; a move records the new pin and returns `Ok(true)`, or the typed I/O error
+/// while the in-memory pin stays moved.
+pub(crate) fn raise_pin_with(
+    pin: &mut Option<WorkspacePin>,
+    store: &PinStore,
+    workspace: &str,
+    epoch: u64,
+    now_ms: u64,
+) -> Result<bool, PinFileError> {
+    let moved = match raise(pin, workspace, epoch, now_ms) {
+        Ok(moved) => moved,
+        Err(_) => return Ok(false),
+    };
+    if moved {
+        store.record(pin.as_ref().expect("a move leaves a pin"), now_ms)?;
+    }
+    Ok(moved)
+}
+
+/// Confirm an explicit pin and persist the move through an explicit store.
+///
+/// No process global is touched. A mismatch or a replay that confirms nothing returns
+/// `Ok(false)` without a write; a move records the new pin and returns `Ok(true)`, or the typed
+/// I/O error while the in-memory pin stays moved.
+pub(crate) fn confirm_pin_with(
+    pin: &mut Option<WorkspacePin>,
+    store: &PinStore,
+    workspace: &str,
+    epoch: u64,
+    now_ms: u64,
+) -> Result<bool, PinFileError> {
+    let moved = match confirm(pin, workspace, epoch, now_ms) {
+        Ok(moved) => moved,
+        Err(_) => return Ok(false),
+    };
+    if moved {
+        store.record(pin.as_ref().expect("a move leaves a pin"), now_ms)?;
+    }
+    Ok(moved)
+}
+
+/// Admit one credential epoch against an explicit pin and persist a raise it causes.
+///
+/// No process global is touched. A refusal is `PinUpdateError::Refused`; an admitted raise that
+/// cannot be written is `PinUpdateError::Persist` while the in-memory pin stays raised.
+pub(crate) fn admit_credential_epoch_with(
+    pin: &mut Option<WorkspacePin>,
+    store: &PinStore,
+    grant_epoch: u64,
+    enforce_confirm: bool,
+    now_ms: u64,
+) -> Result<bool, PinUpdateError> {
+    admit_epoch(grant_epoch, pin.as_ref(), enforce_confirm).map_err(PinUpdateError::Refused)?;
+    let Some((workspace, pinned)) = pin
+        .as_ref()
+        .map(|pin| (pin.workspace().to_owned(), pin.grant_epoch()))
+    else {
+        return Ok(false);
+    };
+    if grant_epoch <= pinned {
+        return Ok(false);
+    }
+    raise(pin, &workspace, grant_epoch, now_ms).expect("the fact names the pinned workspace");
+    store
+        .record(pin.as_ref().expect("a move leaves a pin"), now_ms)
+        .map_err(PinUpdateError::Persist)?;
+    Ok(true)
+}
+
 /// Merge a verified credential into the boot's pin monotonically (a channel reconnect).
 ///
 /// `None` seeds the pin; a `Some` pin keeps its confirmation and never moves to a lower epoch or
 /// another workspace. Before the boot installs a pin store (all unit tests) this moves memory
-/// only; once the store is installed, a move is also persisted and its floor raised.
+/// only; once the store is installed, a move is also persisted (floor first, then the file; a
+/// failed write degrades health and never rolls the pin back).
 pub(crate) fn merge_pin(learned: WorkspacePin) -> bool {
     let mut pin = pin_state().lock().expect("the epoch pin");
-    match pin.as_mut() {
+    let moved = match pin.as_mut() {
         None => {
             *pin = Some(learned);
             true
         }
         Some(current) => current.merge_learned(&learned),
+    };
+    if moved {
+        persist_move(&pin, crate::http::now_ms().max(0) as u64);
     }
+    moved
 }

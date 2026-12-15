@@ -534,3 +534,182 @@ fn a_reconnect_merge_persists_a_higher_credential() {
     assert_eq!(file.confirmed_at_ms, None);
     assert_eq!(file.updated_at_ms, 5_000);
 }
+
+// ---- M5 P5: a moved pin is persisted; a failed write is reported and degrades health ----
+
+#[test]
+fn a_raise_rewrites_the_pin_file() {
+    let _lock = EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let (_dir, data) = data_dir("persist-raise");
+    let identity = Identity::generate();
+    let workspace = workspace_a();
+    let store = PinStore::new(&data, identity.clone());
+    let mut pin = Some(credential_pin(&workspace, 5));
+    let before = persisted_floor();
+
+    let moved =
+        raise_pin_with(&mut pin, &store, &workspace, 7, 2_000).expect("the raise is persisted");
+
+    assert!(moved);
+    assert_eq!(pin.as_ref().expect("pin kept").grant_epoch(), 7);
+    let file = load_pin_file(&data, &identity.verifying_key())
+        .expect("readable")
+        .expect("the raise wrote the pin file");
+    assert_eq!(file.grant_epoch, 7);
+    assert_eq!(file.confirmed_at_ms, Some(2_000));
+    assert_eq!(file.updated_at_ms, 2_000);
+    assert_eq!(
+        persisted_floor(),
+        before,
+        "the explicit surface never moves the process floor"
+    );
+}
+
+#[test]
+fn a_confirmation_rewrites_the_confirmation_instant() {
+    let (_dir, data) = data_dir("persist-confirm");
+    let identity = Identity::generate();
+    let workspace = workspace_a();
+    let store = PinStore::new(&data, identity.clone());
+    let mut pin = Some(credential_pin(&workspace, 7));
+
+    let moved = confirm_pin_with(&mut pin, &store, &workspace, 7, 3_000)
+        .expect("the confirmation is persisted");
+
+    assert!(moved);
+    let file = load_pin_file(&data, &identity.verifying_key())
+        .expect("readable")
+        .expect("the confirmation wrote the pin file");
+    assert_eq!(file.grant_epoch, 7);
+    assert_eq!(file.confirmed_at_ms, Some(3_000));
+    assert_eq!(file.updated_at_ms, 3_000);
+}
+
+#[test]
+fn a_credential_that_raises_the_pin_is_persisted() {
+    let (_dir, data) = data_dir("persist-admit");
+    let identity = Identity::generate();
+    let workspace = workspace_a();
+    let store = PinStore::new(&data, identity.clone());
+    let mut pin = Some(credential_pin(&workspace, 5));
+
+    let moved = admit_credential_epoch_with(&mut pin, &store, 7, true, 4_000)
+        .expect("the higher credential is admitted and persisted");
+
+    assert!(moved);
+    let pin = pin.expect("the pin moved");
+    assert_eq!(pin.grant_epoch(), 7);
+    assert_eq!(pin.confirmed_at_ms(), Some(4_000));
+    let file = load_pin_file(&data, &identity.verifying_key())
+        .expect("readable")
+        .expect("the admitted credential wrote the pin file");
+    assert_eq!(file.grant_epoch, 7);
+    assert_eq!(file.confirmed_at_ms, Some(4_000));
+    assert_eq!(file.updated_at_ms, 4_000);
+}
+
+#[test]
+fn a_replayed_fact_that_changes_nothing_does_not_touch_the_file() {
+    let (_dir, data) = data_dir("persist-replay");
+    let identity = Identity::generate();
+    let workspace = workspace_a();
+    let store = PinStore::new(&data, identity.clone());
+    let original = stored_pin(&workspace, 7, Some(1_500), 1_000);
+    store_pin_file(&data, &identity, &original).expect("the pin file is written");
+    let mut pin = Some(WorkspacePin::from_persisted(original.clone()));
+
+    let moved =
+        confirm_pin_with(&mut pin, &store, &workspace, 7, 5_000).expect("a replay is not an error");
+
+    assert!(!moved, "an equal, already-confirmed epoch is a replay");
+    assert_eq!(
+        load_pin_file(&data, &identity.verifying_key()),
+        Ok(Some(original)),
+        "a replay does not rewrite the file (not even updated_at_ms)"
+    );
+}
+
+#[test]
+fn a_store_failure_is_reported_and_does_not_lower_the_in_memory_pin() {
+    let _lock = EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let (_dir, data) = data_dir("persist-failure");
+    let identity = Identity::generate();
+    let workspace = workspace_a();
+    let store = PinStore::new(&data, identity);
+    let before = persisted_floor();
+    // A pre-existing directory at the temporary sibling makes every write fail portably.
+    fs::create_dir(data.join("workspace-pin.json.tmp")).expect("the temporary sibling is blocked");
+
+    let mut pin = Some(credential_pin(&workspace, 5));
+    assert_eq!(
+        raise_pin_with(&mut pin, &store, &workspace, 7, 1_000),
+        Err(PinFileError::Io)
+    );
+    assert_eq!(
+        pin.as_ref().expect("pin kept").grant_epoch(),
+        7,
+        "a failed write does not roll the moved pin back"
+    );
+
+    let mut pin = Some(credential_pin(&workspace, 5));
+    assert_eq!(
+        admit_credential_epoch_with(&mut pin, &store, 7, true, 2_000),
+        Err(PinUpdateError::Persist(PinFileError::Io))
+    );
+    assert_eq!(
+        pin.as_ref().expect("pin kept").grant_epoch(),
+        7,
+        "the admitted credential stays raised in memory when the write fails"
+    );
+
+    assert_eq!(
+        persisted_floor(),
+        before,
+        "explicit surfaces never move the process floor"
+    );
+    assert_eq!(
+        pin_persist_degraded(),
+        None,
+        "explicit surfaces do not set degraded health"
+    );
+}
+
+#[test]
+fn a_restart_after_a_raise_still_refuses_the_previous_epoch() {
+    let (_dir, data) = data_dir("persist-restart");
+    let identity = Identity::generate();
+    let workspace = workspace_a();
+    let store = PinStore::new(&data, identity.clone());
+    let mut pin = Some(credential_pin(&workspace, 5));
+    assert!(raise_pin_with(&mut pin, &store, &workspace, 7, 1_000).expect("the raise is persisted"));
+
+    let seeded = load_or_seed(
+        &data,
+        &identity,
+        Some(&credential_pin(&workspace, 5)),
+        2_000,
+    )
+    .expect("a restart reads the raised floor back");
+
+    assert_eq!(seeded.floor, 7);
+    assert_eq!(seeded.pin.as_ref().expect("pin restored").grant_epoch(), 7);
+    let root = ed25519_dalek::SigningKey::from_bytes(&[0x71; 32]);
+    let subkey = ed25519_dalek::SigningKey::from_bytes(&[0x72; 32]);
+    let certificate = summrise_protocol::sign_subkey(&root, 6, &subkey.verifying_key(), 1_000);
+    let trust = crate::entry::subkey::SubkeyTrust {
+        root_key: root.verifying_key(),
+        min_epoch: seeded.floor,
+    };
+    assert_eq!(
+        trust.verify(&certificate, 6, 2_000),
+        Err(summrise_protocol::SubkeyError::RevokedEpoch {
+            epoch: 6,
+            min_epoch: 7
+        }),
+        "the epoch-6 certificate that was valid before the raise is refused after the restart"
+    );
+}
