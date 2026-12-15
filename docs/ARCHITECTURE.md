@@ -80,6 +80,28 @@ rollback, and the default), `shadow` (the relay answers, a route is observed bes
 (`features.data_plane`). Until the P5 mesh data plane ships there is no route issuer, so every
 call stays on the relay: the flag is staged, never a silent switch, and `legacy` is the rollback.
 
+**Journal events (`/events`) are entry-local and console-free (S3b).** Each device's
+`summrise-bus` journal is the only authority for its rows; no console process, console relay or
+shared upstream feed sits on the path. The hub entry's `GET /events` (cookie-gated, one verify
+per open) follows the hub's own journal in-process and, for every other workspace device the
+control presence seam lists online, one `events.follow` stream over the mesh: the node's
+`events.follow` internal route (`Kind::Req` open, `Kind::Stream` chunks carrying `hello` +
+optional `reset` + verbatim journal `row` + `heartbeat`) is admitted by the target under
+`journal.read` with the entry's portable principal credential (assertion from the browser cookie,
+proof bound to `mcp:<device>` and `GET /events {"cursor":N}`). One `journal.read` allow begin/end
+pair spans a follow; a refused open is one denied pair. The entry's merged stream is per viewer
+and per cursor: the page's preserved wire (`snapshot` with no id, `device`, `reset`, `lagged`) with
+a composite per-device `id: ev1.<base64url(map)>` (legacy `device:<d>:<seq>` tolerated, `?from=`
+dropped). The entry writes one `entry_route` ingress row per remote dial attempt (`route:
+events.follow`) and never a decision or a target audit pair. The local entry mounts the same
+engine self-only behind the local gate (no cookie, no sign-in, no dials). `activity`, `started`,
+`finished`, `fleet` and `token` are no longer emitted by the entry; the console page-host
+`/events` relay that fed them retires with S5/M2. The fleet seam (`entry/events/fleet.rs`) reads
+the hub control role's registered devices + presence source (`control.presence()`) and mints
+routes through `route_for_browser`; until the presence source and directory are attached to the
+hub runtime (S4b/S5), the production hub entry's fleet is self-only — never a fabricated online
+device and never a console fallback.
+
 **The console process location is staged too (P6-D2).** The live console this release is the
 Windows task `SummriseConsole` on DESKTOP-9VH92BJ. A Linux staging instance
 (`summrise-console-staging.service`) can run beside it on the always-on host, on a spare loopback

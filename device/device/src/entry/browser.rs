@@ -26,6 +26,5 @@ pub(crate) use call::*;
 pub(crate) use dial::*;
 pub(crate) use door::*;
 pub(crate) use facts::*;
-#[cfg(test)]
 pub(crate) use route::*;
 pub(crate) use target::handle as target_handle;

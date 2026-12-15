@@ -23,6 +23,7 @@ async fn a_node_never_binds_the_hub_entry() {
         &config,
         test_support::test_facts(Arc::new(FakeControlPlane::new())),
         None,
+        None,
     )
     .await
     .expect("a node is not an error");
@@ -44,6 +45,7 @@ async fn the_entry_does_not_start_without_allowed_hosts() {
         &config,
         test_support::test_facts(Arc::new(FakeControlPlane::new())),
         None,
+        None,
     )
     .await
     .expect_err("a hub entry with no Host allowlist is refused");
@@ -61,6 +63,7 @@ async fn the_entry_does_not_start_on_a_non_loopback_bind() {
     let error = serve_entry(
         &config,
         test_support::test_facts(Arc::new(FakeControlPlane::new())),
+        None,
         None,
     )
     .await
@@ -237,9 +240,11 @@ async fn the_public_router_serves_no_device_api_route() {
     );
 }
 
-/// **THE PUBLIC ROUTES AND THE LOOPBACK ROUTES SHARE EXACTLY ONE NAME, AND IT IS THE PAGE.**
-/// `/` is the React page on the public door and the panel on the loopback one; the public
-/// handler is the page's, proven by its version stamp and by the panel token's absence.
+/// **THE PUBLIC ROUTES AND THE LOOPBACK ROUTES SHARE ONLY THE PAGE AND THE TWO SCOPE PROBES**
+/// (plus `/events`, mounted on both listeners with different gates and scope, pinned by the
+/// S3b entry tests). `/` is the React page on the public door and the panel on the loopback one;
+/// the public handler is the page's, proven by its version stamp and by the panel token's
+/// absence.
 #[tokio::test]
 async fn the_public_door_never_reaches_a_loopback_handler() {
     let door = test_support::start().await;
@@ -283,7 +288,9 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
     // No local runtime route is served at the hub entry: every local `/api/*`, `/helper` path
     // and the local `/mcp` door is unknown here and answers the closed 404. `/journal/read` is a
     // matrix Control row whose S4b handler is not mounted yet: the entry answers the closed 501
-    // `entry_not_routed`, never the local device journal.
+    // `entry_not_routed`, never the local device journal. (`/events` is the one runtime route
+    // both listeners mount: hub aggregate behind the cookie gate, local self-only behind the
+    // local gate; neither reaches the other's handler.)
     for path in ["/api/panel", "/helper"] {
         let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
@@ -721,11 +728,11 @@ async fn c36_wrong_method_stays_closed_404() {
 fn registry_same_key_shares_one_feed() {
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
-    let first = registry.get_or_create(FeedKey::Events, limits);
-    let second = registry.get_or_create(FeedKey::Events, limits);
+    let first = registry.get_or_create(FeedKey::OpsFrames, limits);
+    let second = registry.get_or_create(FeedKey::OpsFrames, limits);
     assert!(Arc::ptr_eq(&first, &second));
-    assert!(registry.evict(&FeedKey::Events));
-    let third = registry.get_or_create(FeedKey::Events, limits);
+    assert!(registry.evict(&FeedKey::OpsFrames));
+    let third = registry.get_or_create(FeedKey::OpsFrames, limits);
     assert!(!Arc::ptr_eq(&first, &third));
 }
 
@@ -748,7 +755,7 @@ fn registry_keys_do_not_cross_sessions() {
             device: "dev2".to_owned(),
             session: "sess1".to_owned(),
         },
-        FeedKey::Events,
+        FeedKey::OpsFrames,
         FeedKey::OpsFrames,
     ];
     let unique: HashSet<&FeedKey> = keys.iter().collect();
@@ -781,14 +788,14 @@ fn registry_resubscribe_distinguishes_ended_vs_full() {
     let limits = RelayLimits::default();
 
     // (a) terminal: replaced exactly once by the open path.
-    let (ended, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    let (ended, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(opener);
-    registry.finish_open(&FeedKey::Events);
+    registry.finish_open(&FeedKey::OpsFrames);
     assert!(ended.subscribe(&caps).is_some());
     ended.end(StreamEnd::UpstreamEnd);
     assert!(ended.is_ended());
     assert!(ended.subscribe(&caps).is_none());
-    let (replacement, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    let (replacement, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(opener);
     assert!(!Arc::ptr_eq(&ended, &replacement));
     assert!(replacement.subscribe(&caps).is_some());
@@ -824,7 +831,7 @@ fn viewer_caps_bound_across_feeds() {
         viewers_per_feed: 64,
         ..RelayLimits::default()
     };
-    let first = registry.get_or_create(FeedKey::Events, limits);
+    let first = registry.get_or_create(FeedKey::OpsFrames, limits);
     let second = registry.get_or_create(FeedKey::OpsFrames, limits);
     let caps = Arc::new(ViewerCaps::new(16));
     let mut viewers = Vec::new();
@@ -858,26 +865,26 @@ fn door_state_clone_shares_registry() {
 fn registry_open_once_is_atomic() {
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
-    let (feed, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    let (feed, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(opener);
-    let (again, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    let (again, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(!opener, "the key is already opening");
     assert!(Arc::ptr_eq(&feed, &again));
-    registry.finish_open(&FeedKey::Events);
-    let (after, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    registry.finish_open(&FeedKey::OpsFrames);
+    let (after, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(!opener, "a live feed is not reopened");
     assert!(Arc::ptr_eq(&feed, &after));
 
-    let foreign = StreamRegistry::default().get_or_create(FeedKey::Events, limits);
-    assert!(!registry.evict_if_same(&FeedKey::Events, &foreign));
-    let still = registry.get_or_create(FeedKey::Events, limits);
+    let foreign = StreamRegistry::default().get_or_create(FeedKey::OpsFrames, limits);
+    assert!(!registry.evict_if_same(&FeedKey::OpsFrames, &foreign));
+    let still = registry.get_or_create(FeedKey::OpsFrames, limits);
     assert!(
         Arc::ptr_eq(&feed, &still),
         "a foreign cleanup deleted nothing"
     );
 
-    assert!(registry.evict_if_same(&FeedKey::Events, &feed));
-    let (fresh, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    assert!(registry.evict_if_same(&FeedKey::OpsFrames, &feed));
+    let (fresh, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(opener, "an evicted key opens again");
     assert!(!Arc::ptr_eq(&feed, &fresh));
 }
