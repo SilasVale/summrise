@@ -100,6 +100,15 @@
   border-left: 0;
   border-top: 1px solid var(--line);
 }
+/* THE FOOTER MUST FIT THE BOX THAT CLIPS IT. The stacked rail shares the phone's scroll reach
+   with the stage, and the opened record-limits disclosure is taller than that reach's viewport at
+   390 (174 px against 147–197 px), so its top could never be shown whole. Bound the footer and let
+   its own text scroll: every disclosure line stays reachable, and the summary keeps its control
+   height. The wide rail below is a full-height sidebar and resets this cap. */
+.terminal-workspace .terminal-context > .activity-rail .activity-rail-foot {
+  max-height: 8rem;
+  overflow-y: auto;
+}
 .terminal-workspace .terminal-start { grid-column: 1 / -1; padding: var(--sp-5); }
 .terminal-workspace-empty .terminal-layout { align-content: start; grid-template-rows: auto; }
 .terminal-workspace-empty .terminal-main-pane { display: none; }
@@ -115,6 +124,7 @@
 @container terminal-pane (min-width: 48rem) {
   .terminal-workspace .terminal-stage { grid-template-columns: minmax(0, 1fr) 15rem; grid-template-rows: minmax(18rem, 1fr); }
   .terminal-workspace .terminal-context > .activity-rail { border-top: 0; border-left: 1px solid var(--line); }
+  .terminal-workspace .terminal-context > .activity-rail .activity-rail-foot { max-height: none; overflow-y: visible; }
 }
 
 /* The stage is the primary plane; control sections form one continuous inspector. */

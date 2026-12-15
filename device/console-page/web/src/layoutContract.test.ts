@@ -715,6 +715,21 @@ describe("S5 light layout contract", () => {
     expect(valueFor(readSource("styles/workspaces.css"), ".terminal-workspace .terminal-main-pane", "min-height")).toBe("0");
   });
 
+  it("bounds the stacked rail footer so its disclosures stay inside the viewport they scroll in", () => {
+    const workspaces = readSource("styles/workspaces.css");
+    const foot = ".terminal-workspace .terminal-context > .activity-rail .activity-rail-foot";
+    // THE FOOTER MUST FIT THE BOX THAT CLIPS IT. When the rail stacks under the terminal it shares
+    // the phone's scroll reach with the stage; the opened record-limits disclosure measured 174 px
+    // against a 147–197 px layout viewport at 390, so its top could never be shown whole. The
+    // footer is the bounded scroll owner instead of growing past the layout's edge.
+    expect(valueFor(workspaces, foot, "overflow-y")).toBe("auto");
+    const cap = valueFor(workspaces, foot, "max-height");
+    expect(cap).toMatch(/^[0-9.]+rem$/);
+    expect(parseFloat(cap)).toBeLessThanOrEqual(8);
+    // The wide rail is a full-height sidebar, so nothing is capped there.
+    expect(valueFor(workspaces, foot, "max-height", ["@container terminal-pane (min-width: 48rem)"])).toBe("none");
+  });
+
   it("keeps overview metrics and the main/aside work planes distinct", () => {
     expect(splitCss(valueFor(css(), ".dashboard-grid", "grid-template-columns"), " ")).toHaveLength(2);
     for (const selector of [".dashboard-main", ".dashboard-aside"]) expect(valueFor(css(), selector, "min-width")).toBe("0");
