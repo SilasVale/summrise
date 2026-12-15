@@ -53,6 +53,9 @@ pub enum SubkeyError {
     },
     /// The certificate is older than [`MAX_SUBKEY_CERT_AGE_MS`].
     Expired,
+    /// The configured signing key is not the public key the certificate names: the mint
+    /// would sign with a key no verifier can chain to this certificate.
+    KeyMismatch,
 }
 
 impl fmt::Display for SubkeyError {
@@ -71,6 +74,7 @@ impl fmt::Display for SubkeyError {
                 "signed epoch {signed_epoch} != subkey epoch {certificate_epoch}"
             ),
             SubkeyError::Expired => f.write_str("subkey certificate expired"),
+            SubkeyError::KeyMismatch => f.write_str("subkey key does not match its certificate"),
         }
     }
 }
@@ -240,6 +244,68 @@ pub fn sign_subkey(
     }
 }
 
+/// The epoch subkey one mint signs with: the key, the root-signed certificate that chains
+/// it to the root, and the revocation floor the chain is checked against.
+pub struct SubkeyMint<'a> {
+    /// The signing key the certificate names.
+    pub key: &'a SigningKey,
+    /// The root-signed certificate for `key`.
+    pub certificate: &'a SubkeyCertificate,
+    /// The lowest epoch still believed.
+    pub min_epoch: u64,
+}
+
+/// A configured epoch subkey: the signing key, its root-signed certificate and the floor.
+///
+/// Owned because it lives for the process in the minter's state; [`SubkeyMint`] is the
+/// per-mint borrow of it.
+#[derive(Clone)]
+pub struct Subkey {
+    /// The signing key the certificate names.
+    pub key: SigningKey,
+    /// The root-signed certificate for `key`.
+    pub certificate: SubkeyCertificate,
+    /// The lowest epoch still believed.
+    pub min_epoch: u64,
+}
+
+impl Subkey {
+    /// The mint view of this subkey.
+    pub fn mint(&self) -> SubkeyMint<'_> {
+        SubkeyMint {
+            key: &self.key,
+            certificate: &self.certificate,
+            min_epoch: self.min_epoch,
+        }
+    }
+}
+
+/// The key one mint signs with, and the certificate to carry beside the document.
+///
+/// The one mint-side chain check every duty reuses: the subkey is believed only when its
+/// certificate chains to `root` (the workspace root's public half — the anchor this crate's
+/// verifiers pin, so a minter holding no root seed can still check) at the document's own
+/// `signed_epoch` and not below the configured floor, and only when the configured key is
+/// the one the certificate names ([`SubkeyError::KeyMismatch`]). Any failure is the
+/// caller's refusal to map onto its own closed code: a broken subkey never silently falls
+/// back to the root, and this function cannot fall back either — it holds no root key, only
+/// its public half. The console's root path (`None` subkey) stays the console wrapper's
+/// arm, exactly as it was before the sink.
+pub fn subkey_signing_key<'a>(
+    root: &VerifyingKey,
+    subkey: SubkeyMint<'a>,
+    signed_epoch: u64,
+    now_ms: u64,
+) -> Result<(&'a SigningKey, SubkeyCertificate), SubkeyError> {
+    let chained = subkey
+        .certificate
+        .verify_chain(root, subkey.min_epoch, signed_epoch, now_ms)?;
+    if chained != subkey.key.verifying_key() {
+        return Err(SubkeyError::KeyMismatch);
+    }
+    Ok((subkey.key, subkey.certificate.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,6 +421,90 @@ mod tests {
         let read: SubkeyCertificate = serde_json::from_str(&text).expect("reads back");
         assert_eq!(read, cert);
         assert_eq!(SubkeyCertificate::from_value(&cert.to_value()), Ok(cert));
+    }
+
+    #[test]
+    fn the_mint_helper_returns_the_chained_subkey_and_its_certificate() {
+        let cert = certificate();
+        let key = subkey();
+        let mint = SubkeyMint {
+            key: &key,
+            certificate: &cert,
+            min_epoch: 3,
+        };
+        let (signing, carried) =
+            subkey_signing_key(&root().verifying_key(), mint, 3, NOW).expect("the chain verifies");
+        assert_eq!(signing.verifying_key(), key.verifying_key());
+        assert_eq!(carried, cert);
+    }
+
+    #[test]
+    fn the_mint_helper_refuses_every_broken_chain_without_a_fallback() {
+        let cert = certificate();
+        let key = subkey();
+        fn mint<'a>(
+            key: &'a SigningKey,
+            certificate: &'a SubkeyCertificate,
+            min_epoch: u64,
+        ) -> SubkeyMint<'a> {
+            SubkeyMint {
+                key,
+                certificate,
+                min_epoch,
+            }
+        }
+        // A certificate another root signed: the chain is refused, never the root tried instead.
+        let foreign = sign_subkey(
+            &SigningKey::from_bytes(&[0x53; 32]),
+            3,
+            &key.verifying_key(),
+            NOW,
+        );
+        assert_eq!(
+            subkey_signing_key(&root().verifying_key(), mint(&key, &foreign, 3), 3, NOW),
+            Err(SubkeyError::BadSignature)
+        );
+        // The floor revokes this epoch.
+        assert_eq!(
+            subkey_signing_key(&root().verifying_key(), mint(&key, &cert, 4), 3, NOW),
+            Err(SubkeyError::RevokedEpoch {
+                epoch: 3,
+                min_epoch: 4
+            })
+        );
+        // The document names another epoch than the certificate.
+        assert_eq!(
+            subkey_signing_key(&root().verifying_key(), mint(&key, &cert, 3), 2, NOW),
+            Err(SubkeyError::EpochMismatch {
+                signed_epoch: 2,
+                certificate_epoch: 3
+            })
+        );
+        // The certificate is expired at the mint instant.
+        assert_eq!(
+            subkey_signing_key(
+                &root().verifying_key(),
+                mint(&key, &cert, 3),
+                3,
+                NOW + MAX_SUBKEY_CERT_AGE_MS + 1
+            ),
+            Err(SubkeyError::Expired)
+        );
+        // The configured key is not the one the certificate names.
+        let other = SigningKey::from_bytes(&[0x54; 32]);
+        assert_eq!(
+            subkey_signing_key(&root().verifying_key(), mint(&other, &cert, 3), 3, NOW),
+            Err(SubkeyError::KeyMismatch)
+        );
+        // The owned form hands out the same borrow.
+        let owned = Subkey {
+            key: subkey(),
+            certificate: certificate(),
+            min_epoch: 3,
+        };
+        let (signing, _) = subkey_signing_key(&root().verifying_key(), owned.mint(), 3, NOW)
+            .expect("the owned subkey chains");
+        assert_eq!(signing.verifying_key(), owned.key.verifying_key());
     }
 
     #[test]

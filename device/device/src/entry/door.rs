@@ -469,11 +469,14 @@ fn shot_reply(reply: &Value) -> Result<Response, &'static str> {
 
 /// The matrix's one demultiplexer: classify, then answer the row's closed disposition.
 ///
-/// Control rows in slice C3-4 relay through [`super::proxy`] when this door has an auth state -
-/// the classification gate, with the auth gate right behind it (`auth=None` keeps the closed 501,
-/// so no unauthenticated relay is ever possible; T6). Every other row answers byte-identically to
-/// before C3-4: Target and later-slice Control rows 501, the refused row 403, a local row that
-/// reaches the fallback (mount and matrix disagreeing) 501.
+/// Control rows in slice C3-4 relay through [`super::proxy`] to the control plane's door —
+/// behind the `ControlPlane` seam, whose transport the matrix does not name (the console
+/// channel in the M3a transition; the mesh control door when the console handlers retire,
+/// C5b M3b) — when this door has an auth state: the classification gate, with the auth gate
+/// right behind it (`auth=None` keeps the closed 501, so no unauthenticated relay is ever
+/// possible; T6). Every other row answers byte-identically to before C3-4: Target and
+/// later-slice Control rows 501, the refused row 403, a local row that reaches the fallback
+/// (mount and matrix disagreeing) 501.
 async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
@@ -483,8 +486,7 @@ async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> 
         }
         Err(RouteError::Unknown) => entry_error(StatusCode::NOT_FOUND, "entry_route_unknown", None),
         Ok(classified)
-            if classified.class == RouteClass::Control
-                && classified.slice == routes::Slice::C3_4 =>
+            if classified.class.is_control() && classified.slice == routes::Slice::C3_4 =>
         {
             match &state.auth {
                 Some(auth) => {

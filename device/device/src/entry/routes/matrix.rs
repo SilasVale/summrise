@@ -11,8 +11,12 @@ pub(crate) enum RouteClass {
     /// The entry serves it itself: the secret-free page, its assets, the identity document and the
     /// entry-local probes.
     Local,
-    /// The control-plane class: the C3-4 rows are relayed over the device channel by the proxy;
-    /// later-slice rows still answer 501.
+    /// The control-plane class: the C3-4 rows are relayed by the proxy to the control
+    /// plane's door; later-slice rows still answer 501. The relay target is the control
+    /// plane behind the `ControlPlane` seam — over the console channel in the M3a
+    /// transition, over the mesh to the control device's control door once the console
+    /// handlers retire (C5b M3b); the classification here does not change with the
+    /// transport, and neither does the wire.
     Control,
     /// A device-addressed class: dialed over the mesh in a later slice. 501 today.
     Target,
@@ -32,7 +36,8 @@ pub(crate) enum Slice {
     C3_2,
     /// Browser authentication at the entry (C3-3).
     C3_3,
-    /// The control-plane class over the device channel (C3-4).
+    /// The control-plane class over the control door (C3-4; the door's transport is the
+    /// `ControlPlane` seam's choice, console channel today, mesh control door at C5b M3b).
     C3_4,
     /// Target-addressed MCP routing over the mesh (C3-5).
     C3_5,
@@ -40,6 +45,14 @@ pub(crate) enum Slice {
     C3_6,
     /// No slice ever carries it: the route is refused by design.
     Never,
+}
+
+impl RouteClass {
+    /// Whether this class is the control-plane class: the one relay target question the
+    /// door asks before it hands a row to the proxy. There is no second spelling.
+    pub(crate) const fn is_control(self) -> bool {
+        matches!(self, RouteClass::Control)
+    }
 }
 
 /// A route's stable name. It is what an error body carries - never the raw request path.
