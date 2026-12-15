@@ -770,6 +770,28 @@ function pushEvent(name, data) {
   }
 }
 
+/**
+ * **THE LINE THE SESSION CARD MUST JOIN IS SPLIT BY THE PAGE, NOT BY A RACE WITH THE CLOCK.**
+ *
+ * The first `terminal.write` answer is held until the gate has typed the whole marker into xterm:
+ * the first chunk leaves at once, everything typed behind it waits in the page's own batcher, and
+ * the remainder leaves as the next write when the held answer lands. The old fixed 400 ms hold
+ * raced the typing speed — a loaded host could deliver keys so slowly that the first write's row
+ * and the rest straddled the product's `WRITE_BURST_MS`, and the card then drew only the tail,
+ * `ate-marker-7f3a`. This hold is a handshake, not a timer.
+ *
+ * The rows of one such typed line are stamped from the burst's own instant: the first row when its
+ * held answer is released (the console publishes a call's live row on completion), the next write
+ * one millisecond later, and the other-actor leg's client row two milliseconds later. The product
+ * defines one line by writes published within `WRITE_BURST_MS`; a fixture whose rows straddle that
+ * bound because the host was busy is testing the host, not the join. The bound itself is covered
+ * by the session-card and console-logic unit tests.
+ */
+let releaseHeldWrite = () => {};
+const heldWrite = new Promise((resolve) => { releaseHeldWrite = resolve; });
+/** The burst's instant, taken when the first held answer is released; null before that. */
+let writeBurstAt = null;
+
 const unhandledRequests = [];
 /** How many bounded `runs.status` reads the recovery case's one "Check status" press made. */
 let statusReads = 0;
@@ -1141,30 +1163,47 @@ function apiReply(request, url) {
       return json({ result: { content: [{ type: 'text', text: JSON.stringify({ rows: 24, cols: 80 }) }] } });
     }
     if (name === 'terminal.write') {
-      state.writes += String(args.data ?? '');
+      const data = String(args.data ?? '');
+      state.writes += data;
       if (state.writes.includes(MARKER)) state.echoed = true;
       state.writeCalls += 1;
       // **THE CONSOLE PUBLISHES ONE ACTIVITY LINE PER WRITE.** Its `terminal.write` evidence is the
       // session and the input; the page's session card reads exactly that. Without it the card has
       // no last input, so the card's line is a fact of the live stream, not of the MCP answer.
-      pushEvent('activity', {
-        ts_ms: Date.now(),
-        kind: 'mcp',
-        device_id: DEVICE.id,
-        status: 200,
-        tool: 'terminal.write',
-        caller: 'console',
-        live: true,
-        sentence: 'Typed into a terminal',
-        evidence: { session: String(args.id ?? ''), input: String(args.data ?? '') }
-      });
+      const publish = (ts_ms) => {
+        pushEvent('activity', {
+          ts_ms,
+          kind: 'mcp',
+          device_id: DEVICE.id,
+          status: 200,
+          tool: 'terminal.write',
+          caller: 'console',
+          live: true,
+          sentence: 'Typed into a terminal',
+          evidence: { session: String(args.id ?? ''), input: data }
+        });
+      };
       // **HOLD THE FIRST REPLY SO THE PAGE'S OWN BATCHER SPLITS THE LINE.** The first chunk goes out
       // at once and the rest wait behind it; the measured 84T split `echo audit37-terminal` into two
       // writes 923 ms apart. The card must join them, not draw the newest batch (the measured
-      // `cho audit37-terminal`). A run that sent one write cannot prove the join, so the leg below
-      // refuses it.
+      // `cho audit37-terminal`). The hold is released by the leg once the whole marker is typed, so
+      // the split does not race the host's typing speed. A run that sent one write cannot prove the
+      // join, so the leg below refuses it.
       const answer = { result: { content: [{ type: 'text', text: '{}' }] } };
-      return state.writeCalls === 1 ? { ...json(answer), delayMs: 400 } : json(answer);
+      if (state.writeCalls === 1) {
+        return {
+          ...json(answer),
+          holdFor: heldWrite,
+          // The console publishes a call's row when the call completes; releasing the held answer
+          // is that moment, and the burst's rows are stamped from it (see `writeBurstAt`).
+          atRelease: () => {
+            writeBurstAt = Date.now();
+            publish(writeBurstAt);
+          }
+        };
+      }
+      publish(writeBurstAt === null ? Date.now() : writeBurstAt + 1);
+      return json(answer);
     }
     if (name === 'terminal.read') {
       if (args.id === 'gate-pty-3') {
@@ -1479,7 +1518,10 @@ await page.route('**/*', async (route) => {
   if (streamRoute.test(url.pathname)) return route.continue();
   const reply = apiReply(route.request(), url);
   // A held reply is how the page's own write batcher is made to split one typed line (see the
-  // `terminal.write` branch): the delay is on the answer, not on the pass-through.
+  // `terminal.write` branch): the hold is a gate handshake, not a timer, and the row is published
+  // when it is released, as the console publishes a call's row on completion.
+  if (reply.holdFor) await reply.holdFor;
+  if (reply.atRelease) reply.atRelease();
   if (reply.delayMs) await new Promise((resolve) => setTimeout(resolve, reply.delayMs));
   const headers = { 'cache-control': 'no-store' };
   if (reply.status === 204) return route.fulfill({ status: 204, headers });
@@ -4436,20 +4478,36 @@ try {
   // evidence leg below pass on nothing, so the stream is a precondition, not a detail.
   if (eventStreams.size === 0) throw new Error('the page never opened its activity stream');
   await page.locator('.term-host .xterm').click();
-  await page.keyboard.type(MARKER, { delay: 15 });
+  // **THE SPLIT IS CONSTRUCTED, NOT TIMED.** Type the whole line while the first write's answer
+  // is held: the first chunk leaves at once and the rest queues behind it in the page's own
+  // batcher. The hold is released when every key has been dispatched, so the split is the page's
+  // and never a race against how fast the host delivers keys. (`keyboard.type` cannot wait for the
+  // echo here: the host's echo of the marker only exists once the rest of the line has left, and
+  // that write only leaves when the held answer lands.)
+  try {
+    await page.keyboard.type(MARKER, { delay: 15 });
+  } finally {
+    releaseHeldWrite();
+  }
+  // The remainder leaves as the next write once the held answer lands; wait for it to reach the
+  // mock before reading the fixture's counters (its arrival, not a timer, is the signal), then for
+  // the marker's echo to come back down the open terminal stream.
+  if (!(await waitForCondition(() => state.writes.includes(MARKER), { timeout: 10_000 }))) {
+    throw new Error('the marker never reached terminal.write after the first answer was released');
+  }
   await page.waitForFunction(
     (marker) => document.querySelector('.term-host .xterm-rows')?.textContent?.includes(marker) ?? false,
     MARKER,
     { timeout: waitBudget(10_000) }
   );
-  if (!state.writes.includes(MARKER)) throw new Error('the marker never reached terminal.write');
   if (!state.streamOpened) throw new Error('the page never subscribed to the terminal stream');
   step('typed a marker; it reached terminal.write and returned down the open stream');
 
-  // **THE CARD JOINS ONE LINE'S WRITES.** The first write's reply was held, so the page's batcher
-  // split the marker into two calls; each call published its own evidence. The card must draw the
-  // line, not the newest batch — the measured 1440 card read `cho audit37-terminal` for the same
-  // split. One write would prove nothing, so it is a refusal, not a pass.
+  // **THE CARD JOINS ONE LINE'S WRITES.** The first write's answer was held until the whole line
+  // was typed, so the page's batcher split the marker into the first chunk and the rest; each call
+  // published its own evidence, stamped as one burst. The card must draw the line, not the newest
+  // batch — the measured 1440 card read `cho audit37-terminal` for the same split. One write would
+  // prove nothing, so it is a refusal, not a pass.
   if (state.writeCalls < 2) {
     throw new Error(
       `the page sent ${state.writeCalls} write(s); the split line this leg reads was not produced`
@@ -4578,7 +4636,9 @@ try {
   step('the session screen is read once when its disclosure opens, never while it stays closed');
 
   pushEvent('activity', {
-    ts_ms: Date.now(),
+    // The other actor's row is part of this burst too: stamped 2 ms after the console's writes so
+    // the card and rail must keep the actors apart by identity, not by a clock gap the host opened.
+    ts_ms: writeBurstAt === null ? Date.now() : writeBurstAt + 2,
     kind: 'mcp',
     device_id: DEVICE.id,
     status: 200,
@@ -4607,9 +4667,10 @@ try {
   }
   step("the client's write reads \"gate-laptop\" and its command; both typed rows offer a jump");
 
-  // **ONE ACTOR'S LINE IS NOT THE NEXT ACTOR'S.** The client's write came within the card's 2 s
-  // burst of the console's marker; time alone would join them into one line. The card must show the
-  // newest actor's own command, and the rail must still draw the two commands as two rows.
+  // **ONE ACTOR'S LINE IS NOT THE NEXT ACTOR'S.** The client's row is stamped into the same 2 s
+  // burst as the console's typed line (see the burst's instant above); time alone would join them
+  // into one line. The card must show the newest actor's own command, and the rail must still draw
+  // the two commands as two rows.
   try {
     await page.waitForFunction(
       () => document.querySelector('.session-card-input')?.textContent === 'npm test -- --run',
