@@ -259,6 +259,7 @@ impl Envelope {
 /// The error is already the closed wire answer: parse error, `-32600` with null id, or `-32600`
 /// with the request's own id. A notification is valid and returns `Ok` with `id: None`; the caller
 /// answers 202 before looking at the method.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 pub(crate) fn validate_request(body: &[u8]) -> Result<Envelope, Response> {
     let request: Value = match serde_json::from_slice(body) {
         Ok(request) => request,
@@ -268,6 +269,7 @@ pub(crate) fn validate_request(body: &[u8]) -> Result<Envelope, Response> {
 }
 
 /// The same validation over an already-parsed JSON value.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 pub(crate) fn validate_value(request: Value) -> Result<Envelope, Response> {
     let Some(object) = request.as_object() else {
         return Err(invalid_protocol_request(Value::Null, "invalid request"));
@@ -378,7 +380,8 @@ mod tests {
         let absent = validate_request(br#"{"jsonrpc":"2.0","method":"ping"}"#).unwrap();
         assert_eq!(absent.id, None);
         assert_eq!(absent.reply_id(), Value::Null);
-        let present_null = validate_request(br#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#).unwrap();
+        let present_null =
+            validate_request(br#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#).unwrap();
         assert_eq!(present_null.id, Some(Value::Null));
         assert_eq!(present_null.reply_id(), Value::Null);
     }
@@ -429,7 +432,10 @@ mod tests {
         let response = WireError::forbidden("workspace_mcp_denied").into_response();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
-        assert_eq!(body_json(response).await, json!({"error":"workspace_mcp_denied"}));
+        assert_eq!(
+            body_json(response).await,
+            json!({"error":"workspace_mcp_denied"})
+        );
     }
 
     #[tokio::test]
@@ -453,7 +459,10 @@ mod tests {
     #[tokio::test]
     async fn bare_challenge_and_invalid_token_challenge_are_distinct() {
         let bare = WireError::unauthorized().challenging().into_response();
-        assert_eq!(bare.headers().get(header::WWW_AUTHENTICATE).unwrap(), BEARER_CHALLENGE);
+        assert_eq!(
+            bare.headers().get(header::WWW_AUTHENTICATE).unwrap(),
+            BEARER_CHALLENGE
+        );
         let invalid = WireError::unauthorized()
             .with_invalid_bearer()
             .into_response();
@@ -471,7 +480,9 @@ mod tests {
             map
         };
         assert!(content_type_is_json(&headers("application/json")));
-        assert!(content_type_is_json(&headers("Application/JSON; charset=utf-8")));
+        assert!(content_type_is_json(&headers(
+            "Application/JSON; charset=utf-8"
+        )));
         assert!(!content_type_is_json(&headers("text/plain")));
         assert!(!content_type_is_json(&HeaderMap::new()));
     }

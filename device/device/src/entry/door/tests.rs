@@ -23,6 +23,7 @@ async fn a_node_never_binds_the_hub_entry() {
         &config,
         test_support::test_facts(Arc::new(FakeControlPlane::new())),
         None,
+        None,
     )
     .await
     .expect("a node is not an error");
@@ -44,6 +45,7 @@ async fn the_entry_does_not_start_without_allowed_hosts() {
         &config,
         test_support::test_facts(Arc::new(FakeControlPlane::new())),
         None,
+        None,
     )
     .await
     .expect_err("a hub entry with no Host allowlist is refused");
@@ -61,6 +63,7 @@ async fn the_entry_does_not_start_on_a_non_loopback_bind() {
     let error = serve_entry(
         &config,
         test_support::test_facts(Arc::new(FakeControlPlane::new())),
+        None,
         None,
     )
     .await
@@ -298,9 +301,11 @@ async fn the_public_router_serves_no_device_api_route() {
     );
 }
 
-/// **THE PUBLIC ROUTES AND THE LOOPBACK ROUTES SHARE EXACTLY ONE NAME, AND IT IS THE PAGE.**
-/// `/` is the React page on the public door and the panel on the loopback one; the public
-/// handler is the page's, proven by its version stamp and by the panel token's absence.
+/// **THE PUBLIC ROUTES AND THE LOOPBACK ROUTES SHARE ONLY THE PAGE AND THE TWO SCOPE PROBES**
+/// (plus `/events`, mounted on both listeners with different gates and scope, pinned by the
+/// S3b entry tests). `/` is the React page on the public door and the panel on the loopback one;
+/// the public handler is the page's, proven by its version stamp and by the panel token's
+/// absence.
 #[tokio::test]
 async fn the_public_door_never_reaches_a_loopback_handler() {
     let door = test_support::start().await;
@@ -344,7 +349,9 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
     // No local runtime route is served at the hub entry: every local `/api/*`, `/helper` path
     // and the local `/mcp` door is unknown here and answers the closed 404. `/journal/read` is a
     // matrix Control row whose S4b handler is not mounted yet: the entry answers the closed 501
-    // `entry_not_routed`, never the local device journal.
+    // `entry_not_routed`, never the local device journal. (`/events` is the one runtime route
+    // both listeners mount: hub aggregate behind the cookie gate, local self-only behind the
+    // local gate; neither reaches the other's handler.)
     for path in ["/api/panel", "/helper"] {
         let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
@@ -837,11 +844,11 @@ async fn c36_wrong_method_stays_closed_404() {
 fn registry_same_key_shares_one_feed() {
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
-    let first = registry.get_or_create(FeedKey::Events, limits);
-    let second = registry.get_or_create(FeedKey::Events, limits);
+    let first = registry.get_or_create(FeedKey::OpsFrames, limits);
+    let second = registry.get_or_create(FeedKey::OpsFrames, limits);
     assert!(Arc::ptr_eq(&first, &second));
-    assert!(registry.evict(&FeedKey::Events));
-    let third = registry.get_or_create(FeedKey::Events, limits);
+    assert!(registry.evict(&FeedKey::OpsFrames));
+    let third = registry.get_or_create(FeedKey::OpsFrames, limits);
     assert!(!Arc::ptr_eq(&first, &third));
 }
 
@@ -864,7 +871,10 @@ fn registry_keys_do_not_cross_sessions() {
             device: "dev2".to_owned(),
             session: "sess1".to_owned(),
         },
-        FeedKey::Events,
+        FeedKey::Terminal {
+            device: "dev2".to_owned(),
+            session: "sess2".to_owned(),
+        },
         FeedKey::OpsFrames,
     ];
     let unique: HashSet<&FeedKey> = keys.iter().collect();
@@ -897,14 +907,14 @@ fn registry_resubscribe_distinguishes_ended_vs_full() {
     let limits = RelayLimits::default();
 
     // (a) terminal: replaced exactly once by the open path.
-    let (ended, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    let (ended, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(opener);
-    registry.finish_open(&FeedKey::Events);
+    registry.finish_open(&FeedKey::OpsFrames);
     assert!(ended.subscribe(&caps).is_some());
     ended.end(StreamEnd::UpstreamEnd);
     assert!(ended.is_ended());
     assert!(ended.subscribe(&caps).is_none());
-    let (replacement, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    let (replacement, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(opener);
     assert!(!Arc::ptr_eq(&ended, &replacement));
     assert!(replacement.subscribe(&caps).is_some());
@@ -914,14 +924,18 @@ fn registry_resubscribe_distinguishes_ended_vs_full() {
         viewers_per_feed: 1,
         ..RelayLimits::default()
     };
-    let (full, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, small);
+    let full_key = FeedKey::Terminal {
+        device: "dev-full".to_owned(),
+        session: "sess-full".to_owned(),
+    };
+    let (full, opener) = registry.get_or_create_or_open(full_key.clone(), small);
     assert!(opener);
-    registry.finish_open(&FeedKey::OpsFrames);
+    registry.finish_open(&full_key);
     let held = full.subscribe(&caps).expect("the first viewer");
     assert!(full.subscribe(&caps).is_none());
     assert!(!full.is_ended(), "a full feed is not a terminal one");
     let used = caps.used();
-    let (same, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, small);
+    let (same, opener) = registry.get_or_create_or_open(full_key, small);
     assert!(!opener);
     assert!(Arc::ptr_eq(&full, &same));
     assert_eq!(caps.used(), used, "the held viewer was not evicted");
@@ -940,7 +954,7 @@ fn viewer_caps_bound_across_feeds() {
         viewers_per_feed: 64,
         ..RelayLimits::default()
     };
-    let first = registry.get_or_create(FeedKey::Events, limits);
+    let first = registry.get_or_create(FeedKey::OpsFrames, limits);
     let second = registry.get_or_create(FeedKey::OpsFrames, limits);
     let caps = Arc::new(ViewerCaps::new(16));
     let mut viewers = Vec::new();
@@ -974,26 +988,26 @@ fn door_state_clone_shares_registry() {
 fn registry_open_once_is_atomic() {
     let registry = StreamRegistry::default();
     let limits = RelayLimits::default();
-    let (feed, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    let (feed, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(opener);
-    let (again, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    let (again, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(!opener, "the key is already opening");
     assert!(Arc::ptr_eq(&feed, &again));
-    registry.finish_open(&FeedKey::Events);
-    let (after, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    registry.finish_open(&FeedKey::OpsFrames);
+    let (after, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(!opener, "a live feed is not reopened");
     assert!(Arc::ptr_eq(&feed, &after));
 
-    let foreign = StreamRegistry::default().get_or_create(FeedKey::Events, limits);
-    assert!(!registry.evict_if_same(&FeedKey::Events, &foreign));
-    let still = registry.get_or_create(FeedKey::Events, limits);
+    let foreign = StreamRegistry::default().get_or_create(FeedKey::OpsFrames, limits);
+    assert!(!registry.evict_if_same(&FeedKey::OpsFrames, &foreign));
+    let still = registry.get_or_create(FeedKey::OpsFrames, limits);
     assert!(
         Arc::ptr_eq(&feed, &still),
         "a foreign cleanup deleted nothing"
     );
 
-    assert!(registry.evict_if_same(&FeedKey::Events, &feed));
-    let (fresh, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+    assert!(registry.evict_if_same(&FeedKey::OpsFrames, &feed));
+    let (fresh, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, limits);
     assert!(opener, "an evicted key opens again");
     assert!(!Arc::ptr_eq(&feed, &fresh));
 }
@@ -1045,15 +1059,9 @@ async fn the_hub_entry_control_rows_are_closed_until_mounted() {
     assert_eq!(status_code(&answer), 404, "{answer}");
 }
 
-
 /// One direct dispatch through the door's own demultiplexer (no listener), for the MCP-row
 /// dispatch tests: the row class must never decide who serves an MCP id.
-async fn dispatch_answer(
-    state: DoorState,
-    method: &str,
-    path: &str,
-    body: &str,
-) -> (u16, Value) {
+async fn dispatch_answer(state: DoorState, method: &str, path: &str, body: &str) -> (u16, Value) {
     let request = Request::builder()
         .method(method)
         .uri(path)
@@ -1066,7 +1074,10 @@ async fn dispatch_answer(
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("a response body");
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 /// A state-less MCP gate state: role and control only, with the ingress audit in a temp dir.
@@ -1095,7 +1106,11 @@ fn gate_mcp_state(role: crate::config::Role) -> Arc<crate::entry::mcp::McpState>
 /// `503 unavailable`, and none of the three is the old Control/Target relay 501.
 #[tokio::test]
 async fn every_mcp_row_answers_the_hub_without_control_gate_and_never_relays() {
-    for path in ["/mcp", "/mcp/all", "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] {
+    for path in [
+        "/mcp",
+        "/mcp/all",
+        "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ] {
         let mut state = test_support::state();
         state.mcp = Some(gate_mcp_state(crate::config::Role::Hub));
         let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
@@ -1105,7 +1120,10 @@ async fn every_mcp_row_answers_the_hub_without_control_gate_and_never_relays() {
     for path in ["/mcp", "/mcp/all", "/mcp/x"] {
         let state = test_support::state();
         let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
-        assert_eq!(status, 503, "{path}: state-less fixture is still the hub-without-control gate");
+        assert_eq!(
+            status, 503,
+            "{path}: state-less fixture is still the hub-without-control gate"
+        );
         assert_eq!(body, json!({"error":"unavailable"}), "{path}");
     }
 }
@@ -1135,12 +1153,18 @@ async fn every_mcp_row_is_hub_only_on_a_node_door() {
 /// aggregate row, not `/mcp/:id`, and `/mcp/:id` extracts its path wire id.
 #[tokio::test]
 async fn mcp_rows_dispatch_by_id_before_matrix_class() {
-    for path in ["/mcp/all", "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] {
+    for path in [
+        "/mcp/all",
+        "/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ] {
         let mut state = test_support::state();
         state.mcp = Some(gate_mcp_state(crate::config::Role::Hub));
         let (status, body) = dispatch_answer(state, "POST", path, "{}").await;
         assert_eq!(status, 503, "{path}");
         assert_eq!(body["error"], "unavailable", "{path}");
-        assert!(body.get("route").is_none(), "{path} reached the MCP door, not the class fallback");
+        assert!(
+            body.get("route").is_none(),
+            "{path} reached the MCP door, not the class fallback"
+        );
     }
 }

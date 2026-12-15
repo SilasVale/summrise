@@ -1,8 +1,8 @@
 //! Entry-side principal verification shared by `/mcp` and principal-compat `/mcp/:device`.
 //!
 //! The entry verifies the holder proof as a fact before forwarding; the target still runs its own
-//! admission. `/mcp` binds the proof to the full proxy body (the page's `POST\n/mcp\n<canonical
-//! body>`), while `/mcp/:device` keeps S1's raw-MCP binding.
+//! admission. Both `/mcp` and `/mcp/:device` bind the proof to the inner JSON-RPC request
+//! (`Mcp`), the binding every target and self admission pass checks on the forwarded credential.
 
 use axum::response::{IntoResponse, Response};
 
@@ -39,7 +39,7 @@ impl PrincipalGateError {
 }
 
 /// Verify one principal for `target_peer` at the entry: pin, workspace, key chain, proof binding
-/// and replay. `binding` is `PageApi` for the `/mcp` proxy body and `Mcp` for S1's raw target row.
+/// and replay. `binding` is `Mcp` over the request the target will receive.
 pub(crate) fn verify_principal_at_entry(
     state: &McpState,
     credential: &PrincipalCredential,
@@ -55,7 +55,10 @@ pub(crate) fn verify_principal_at_entry(
     if claims.workspace != *workspace {
         return Err(PrincipalGateError::Unknown);
     }
-    let trust = state.route_trust.as_ref().ok_or(PrincipalGateError::Unauthorized)?;
+    let trust = state
+        .route_trust
+        .as_ref()
+        .ok_or(PrincipalGateError::Unauthorized)?;
     let key = trust
         .document_key(certificate, claims.grant_epoch, now_ms)
         .map_err(|_| PrincipalGateError::Unauthorized)?;

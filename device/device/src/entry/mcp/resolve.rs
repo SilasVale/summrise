@@ -49,7 +49,9 @@ pub(crate) fn take_aggregate_device(request: &mut Value) -> AggregateDeviceArgum
 }
 
 /// Decide the device for a `tools/call` that omitted `params.arguments.device`.
-pub(crate) fn default_aggregate_device(devices: &[super::control::DeviceRef]) -> Result<String, String> {
+pub(crate) fn default_aggregate_device(
+    devices: &[super::control::DeviceRef],
+) -> Result<String, String> {
     match devices {
         [only] => Ok(only.wire_id.clone()),
         [] => Err(
@@ -85,7 +87,9 @@ pub(crate) fn aggregate_call_device(
 ///
 /// `://` is the reserved marker: a value carrying it is a URI attempt, so a parse failure is
 /// refused as a URI and never re-read as a device id or name.
-pub(crate) fn aggregate_service_uri(requested: &str) -> Result<Option<ServiceUri>, ServiceUriError> {
+pub(crate) fn aggregate_service_uri(
+    requested: &str,
+) -> Result<Option<ServiceUri>, ServiceUriError> {
     match ServiceUri::parse(requested) {
         Ok(uri) => Ok(Some(uri)),
         Err(ServiceUriError::NotAUri) => Ok(None),
@@ -236,8 +240,12 @@ pub(crate) fn control_denial_detail(resolution: &Resolution) -> &'static str {
         Resolution::Unknown => "unknown_device",
         Resolution::OutOfScope => "device_not_permitted",
         Resolution::Ambiguous(_) | Resolution::AmbiguousService(_) => "device_not_permitted",
-        Resolution::PolicyDenied { workspace_mismatch: true } => "workspace_mismatch",
-        Resolution::PolicyDenied { workspace_mismatch: false } => "workspace_policy_denied",
+        Resolution::PolicyDenied {
+            workspace_mismatch: true,
+        } => "workspace_mismatch",
+        Resolution::PolicyDenied {
+            workspace_mismatch: false,
+        } => "workspace_policy_denied",
         Resolution::Revoked => "revoked_peer",
     }
 }
@@ -309,8 +317,8 @@ pub(crate) fn wrong_door_uri(uri: &ServiceUri) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::control::DeviceRef;
+    use super::*;
     use axum::body::to_bytes;
     use axum::response::IntoResponse;
     use serde_json::json;
@@ -330,7 +338,8 @@ mod tests {
 
     #[test]
     fn take_aggregate_device_removes_the_argument_and_reports_its_shape() {
-        let mut named = json!({"method":"tools/call","params":{"name":"x","arguments":{"device":"abc","n":1}}});
+        let mut named =
+            json!({"method":"tools/call","params":{"name":"x","arguments":{"device":"abc","n":1}}});
         assert_eq!(
             take_aggregate_device(&mut named),
             AggregateDeviceArgument::Named("abc".to_owned())
@@ -338,17 +347,32 @@ mod tests {
         assert_eq!(named["params"]["arguments"], json!({"n":1}));
 
         let mut absent = json!({"method":"tools/call","params":{"arguments":{"n":1}}});
-        assert_eq!(take_aggregate_device(&mut absent), AggregateDeviceArgument::Absent);
+        assert_eq!(
+            take_aggregate_device(&mut absent),
+            AggregateDeviceArgument::Absent
+        );
         let mut no_params = json!({"method":"tools/call"});
-        assert_eq!(take_aggregate_device(&mut no_params), AggregateDeviceArgument::Absent);
+        assert_eq!(
+            take_aggregate_device(&mut no_params),
+            AggregateDeviceArgument::Absent
+        );
         let mut null_arguments = json!({"method":"tools/call","params":{"arguments":null}});
-        assert_eq!(take_aggregate_device(&mut null_arguments), AggregateDeviceArgument::Absent);
+        assert_eq!(
+            take_aggregate_device(&mut null_arguments),
+            AggregateDeviceArgument::Absent
+        );
 
         let mut empty_arguments = json!({"method":"tools/call","params":{"arguments":{}}});
-        assert_eq!(take_aggregate_device(&mut empty_arguments), AggregateDeviceArgument::Absent);
+        assert_eq!(
+            take_aggregate_device(&mut empty_arguments),
+            AggregateDeviceArgument::Absent
+        );
         for invalid in [json!({"device": ""}), json!({"device": 7}), json!([])] {
             let mut request = json!({"method":"tools/call","params":{"arguments": invalid}});
-            assert_eq!(take_aggregate_device(&mut request), AggregateDeviceArgument::Invalid);
+            assert_eq!(
+                take_aggregate_device(&mut request),
+                AggregateDeviceArgument::Invalid
+            );
         }
     }
 
@@ -369,9 +393,11 @@ mod tests {
             aggregate_call_device(AggregateDeviceArgument::Named("b".to_owned()), &two).unwrap(),
             "b"
         );
-        assert!(aggregate_call_device(AggregateDeviceArgument::Invalid, &only)
-            .unwrap_err()
-            .contains("requires params.arguments.device"));
+        assert!(
+            aggregate_call_device(AggregateDeviceArgument::Invalid, &only)
+                .unwrap_err()
+                .contains("requires params.arguments.device")
+        );
     }
 
     #[test]
@@ -427,7 +453,10 @@ mod tests {
             "device name dup is ambiguous: it matches more than one machine in this token's fleet; use the machine id instead"
         );
         assert_eq!(body["error"]["data"]["next"]["action"], "use_machine_id");
-        assert!(body["error"]["data"]["next"]["hint"].as_str().unwrap().contains("machine id"));
+        assert!(body["error"]["data"]["next"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("machine id"));
     }
 
     #[tokio::test]
@@ -455,8 +484,14 @@ mod tests {
         let revoked = resolve_for_wire("abc", None, Resolution::Revoked).unwrap_err();
         assert_eq!(unknown.status, StatusCode::NOT_FOUND);
         assert_eq!(unknown.code, -32602);
-        assert_eq!(unknown, out, "out-of-scope must be byte-identical to unknown");
-        assert_eq!(unknown, revoked, "revoked must be byte-identical to unknown");
+        assert_eq!(
+            unknown, out,
+            "out-of-scope must be byte-identical to unknown"
+        );
+        assert_eq!(
+            unknown, revoked,
+            "revoked must be byte-identical to unknown"
+        );
         assert_eq!(
             unknown.message,
             "unknown device: abc is not in this console's fleet; check the id on the Machines page"
@@ -466,19 +501,29 @@ mod tests {
 
     #[test]
     fn control_denial_details_distinguish_what_the_wire_collapses() {
-        assert_eq!(control_denial_detail(&Resolution::Unknown), "unknown_device");
-        assert_eq!(control_denial_detail(&Resolution::OutOfScope), "device_not_permitted");
+        assert_eq!(
+            control_denial_detail(&Resolution::Unknown),
+            "unknown_device"
+        );
+        assert_eq!(
+            control_denial_detail(&Resolution::OutOfScope),
+            "device_not_permitted"
+        );
         assert_eq!(control_denial_detail(&Resolution::Revoked), "revoked_peer");
         assert_eq!(
             control_denial_detail(&Resolution::Ambiguous(vec![])),
             "device_not_permitted"
         );
         assert_eq!(
-            control_denial_detail(&Resolution::PolicyDenied { workspace_mismatch: false }),
+            control_denial_detail(&Resolution::PolicyDenied {
+                workspace_mismatch: false
+            }),
             "workspace_policy_denied"
         );
         assert_eq!(
-            control_denial_detail(&Resolution::PolicyDenied { workspace_mismatch: true }),
+            control_denial_detail(&Resolution::PolicyDenied {
+                workspace_mismatch: true
+            }),
             "workspace_mismatch"
         );
     }
@@ -488,7 +533,9 @@ mod tests {
         let refusal = device_resolution_refusal(
             "abc",
             None,
-            &Resolution::PolicyDenied { workspace_mismatch: false },
+            &Resolution::PolicyDenied {
+                workspace_mismatch: false,
+            },
         );
         assert_eq!(refusal.status, StatusCode::FORBIDDEN);
         assert_eq!(refusal.code, -32001);
@@ -537,14 +584,18 @@ mod tests {
             target
         );
         assert_eq!(
-            resolve_for_wire("a", None, Resolution::Unknown).unwrap_err().status,
+            resolve_for_wire("a", None, Resolution::Unknown)
+                .unwrap_err()
+                .status,
             StatusCode::NOT_FOUND
         );
         assert_eq!(
             resolve_for_wire(
                 "a",
                 None,
-                Resolution::PolicyDenied { workspace_mismatch: true }
+                Resolution::PolicyDenied {
+                    workspace_mismatch: true
+                }
             )
             .unwrap_err()
             .status,
@@ -565,7 +616,10 @@ mod tests {
         );
         let denied = workspace_policy_wire();
         assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-        assert_eq!(body_json(denied.into_response()).await, json!({"error":"workspace_policy_denied"}));
+        assert_eq!(
+            body_json(denied.into_response()).await,
+            json!({"error":"workspace_policy_denied"})
+        );
     }
 
     #[test]
@@ -574,7 +628,9 @@ mod tests {
         let via = device_resolution_refusal(
             "abcdef",
             None,
-            &Resolution::PolicyDenied { workspace_mismatch: false },
+            &Resolution::PolicyDenied {
+                workspace_mismatch: false,
+            },
         );
         assert_eq!(direct, via);
     }

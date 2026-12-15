@@ -72,7 +72,7 @@ impl ProductionControl {
         control_token::TokenFacts {
             id: facts.id.clone(),
             name: String::new(),
-            kind: if facts.device_ids.is_none() {
+            kind: if facts.fleet {
                 TokenKind::Fleet
             } else {
                 TokenKind::Device
@@ -167,16 +167,13 @@ fn map_route_refusal(refusal: RouteIssueRefusal) -> PrepareRefusal {
 
 #[axum::async_trait]
 impl McpControl for ProductionControl {
-    fn authenticate_token(
-        &self,
-        secret: &str,
-        now_ms: u64,
-    ) -> Result<TokenFacts, TokenRefusal> {
+    fn authenticate_token(&self, secret: &str, now_ms: u64) -> Result<TokenFacts, TokenRefusal> {
         let facts = control_token::authenticate_token(&self.state, secret, now_ms)
             .map_err(map_token_refusal)?;
         let role = role_from_control(facts.role_or_operator());
         Ok(TokenFacts {
             id: facts.id,
+            fleet: facts.kind == TokenKind::Fleet,
             device_ids: facts.device_ids,
             device_id: facts.device_id,
             tools: facts.tools,
@@ -189,11 +186,11 @@ impl McpControl for ProductionControl {
     }
 
     fn opens_device(&self, facts: &TokenFacts) -> bool {
-        facts.device_ids.is_some()
+        !facts.fleet
     }
 
     fn opens_aggregate(&self, facts: &TokenFacts) -> bool {
-        facts.device_ids.is_none()
+        facts.fleet
     }
 
     fn scoped_devices(&self, facts: &TokenFacts, now_ms: u64) -> Vec<DeviceRef> {
@@ -217,11 +214,7 @@ impl McpControl for ProductionControl {
         ))
     }
 
-    fn resolve_wire_device(
-        &self,
-        wire_id: &str,
-        now_ms: u64,
-    ) -> Result<DeviceRef, WireRefusal> {
+    fn resolve_wire_device(&self, wire_id: &str, now_ms: u64) -> Result<DeviceRef, WireRefusal> {
         control_token::resolve_wire_device(&self.state, wire_id, now_ms)
             .map(Self::device_out)
             .map_err(map_wire_refusal)

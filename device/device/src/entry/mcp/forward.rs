@@ -319,8 +319,8 @@ pub(crate) fn check_issued_route(
     if !envelope.understood() {
         return Err(ForwardError::BadAnswer);
     }
-    let signature_bytes =
-        summrise_mesh::keys::hex_decode(&envelope.signature).map_err(|_| ForwardError::BadAnswer)?;
+    let signature_bytes = summrise_mesh::keys::hex_decode(&envelope.signature)
+        .map_err(|_| ForwardError::BadAnswer)?;
     let signature = ed25519_dalek::Signature::from_slice(&signature_bytes)
         .map_err(|_| ForwardError::BadAnswer)?;
     let body = &envelope.route_grant;
@@ -370,6 +370,7 @@ pub(crate) fn prepare_refusal_response(refusal: PrepareRefusal) -> Response {
 
 /// Prepare the child grant and route for one token-door call, check the route as a fact, and
 /// record its directory fact. A refusal writes no ingress row and dials nothing.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 pub(crate) async fn prepare_target(
     state: &McpState,
     control: &dyn McpControl,
@@ -391,6 +392,7 @@ pub(crate) async fn prepare_target(
 
 /// Issue the one route for a grant-bearing or principal call (no second grant). `Ok(None)` is the
 /// hub's own device, which needs no route.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 pub(crate) async fn issue_route_for_target(
     state: &McpState,
     control: &dyn McpControl,
@@ -694,16 +696,16 @@ pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>)
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::audit::tests::RecordedAudit;
     use super::super::wire::unpack_mesh_answer;
+    use super::*;
     use crate::test_support::TempDir;
     use axum::http::Method;
     use serde_json::json;
     use summrise_core::grant::Grant;
     use summrise_protocol::{
-        GrantEnvelope, RouteGrantEnvelope, RouteGrantV1, ServiceName, ServiceRef, SubkeyCertificate,
-        UriScheme,
+        GrantEnvelope, RouteGrantEnvelope, RouteGrantV1, ServiceName, ServiceRef,
+        SubkeyCertificate, UriScheme,
     };
 
     fn grant() -> GrantEnvelope {
@@ -768,7 +770,9 @@ mod tests {
         let one = mint_trace();
         let two = mint_trace();
         assert_eq!(one.len(), 32);
-        assert!(one.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert!(one
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         assert_ne!(one, two);
     }
 
@@ -784,7 +788,12 @@ mod tests {
         assert!(payload.get("subkey").is_none());
         assert_eq!(payload["route"]["route_grant"]["target"], "bb".repeat(32));
         assert_eq!(payload["trace"].as_str().unwrap().len(), 32);
-        let mut keys: Vec<&str> = payload.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut keys: Vec<&str> = payload
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         keys.sort_unstable();
         assert_eq!(keys, vec!["grant", "id", "mcp", "route", "trace"]);
     }
@@ -862,7 +871,8 @@ mod tests {
         let mut small = mcp();
         small["params"]["arguments"]["pad"] = json!("x".repeat(1024));
         let frame_id = grant_frame_id(&small, 0);
-        let payload = grant_frame_payload(&small, &grant(), None, &route(), &mint_trace(), frame_id).unwrap();
+        let payload =
+            grant_frame_payload(&small, &grant(), None, &route(), &mint_trace(), frame_id).unwrap();
         let bytes = check_frame_budget(&payload, frame_id).unwrap();
         let frame = summrise_mesh::Frame {
             kind: summrise_mesh::Kind::Req,
@@ -879,7 +889,8 @@ mod tests {
         // A payload whose serialized frame is over the 1 MiB cap.
         large["params"]["arguments"]["pad"] = json!("x".repeat(MAX_FRAME_BYTES));
         let frame_id = grant_frame_id(&large, 0);
-        let payload = grant_frame_payload(&large, &grant(), None, &route(), &mint_trace(), frame_id).unwrap();
+        let payload =
+            grant_frame_payload(&large, &grant(), None, &route(), &mint_trace(), frame_id).unwrap();
         let error = check_frame_budget(&payload, frame_id).unwrap_err();
         assert!(error.bytes > MAX_FRAME_BYTES);
         assert_eq!(MAX_FRAME_BYTES, 1024 * 1024);
@@ -916,7 +927,11 @@ mod tests {
         assert_eq!(rows.len(), 1, "exactly one ingress row: {rows:?}");
         assert_eq!(rows[0]["kind"], "entry_route");
         assert_eq!(rows[0]["trace"], trace);
-        assert_eq!(rows[0]["target"], "bb".repeat(32), "ingress names the peer id");
+        assert_eq!(
+            rows[0]["target"],
+            "bb".repeat(32),
+            "ingress names the peer id"
+        );
         assert_eq!(rows[0]["route"], "mcp.aggregate");
         assert_eq!(rows[0]["status"], 200);
         assert_eq!(rows[0]["bytes"], 512);
@@ -943,7 +958,15 @@ mod tests {
             name: None,
             peer_id: "bb".repeat(32),
         };
-        let attempt = Attempt::begin(&target, route_id(), &audit, &sink, Some(Caller::Console), None, None);
+        let attempt = Attempt::begin(
+            &target,
+            route_id(),
+            &audit,
+            &sink,
+            Some(Caller::Console),
+            None,
+            None,
+        );
         let trace = attempt.trace.clone();
         attempt.finish(502, 0, None).await;
         let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
@@ -984,8 +1007,14 @@ mod tests {
             unwrap_answer(good).unwrap(),
             json!({"jsonrpc":"2.0","id":1,"result":{}})
         );
-        assert!(matches!(unwrap_answer(json!({"id": 1})), Err(ForwardError::BadAnswer)));
-        assert!(matches!(unwrap_answer(json!([])), Err(ForwardError::BadAnswer)));
+        assert!(matches!(
+            unwrap_answer(json!({"id": 1})),
+            Err(ForwardError::BadAnswer)
+        ));
+        assert!(matches!(
+            unwrap_answer(json!([])),
+            Err(ForwardError::BadAnswer)
+        ));
         assert!(matches!(
             unpack_mesh_answer(json!({"id":1,"result":{},"error":{}})),
             Err(super::super::wire::UnpackError::NotEnvelope)

@@ -202,7 +202,10 @@ pub(crate) mod tests {
             "txn",
             "machine_seq",
         ] {
-            assert!(!row.as_object().unwrap().contains_key(key), "{key} must be omitted");
+            assert!(
+                !row.as_object().unwrap().contains_key(key),
+                "{key} must be omitted"
+            );
         }
     }
 }
