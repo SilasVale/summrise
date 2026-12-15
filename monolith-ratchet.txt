@@ -106,9 +106,17 @@
 #   moved verbatim to device/console-logic/src/value.rs (184 production
 #   lines); 8371 is the measured production count at the split's tip
 #   (scripts/check-monolith-ratchet.py).
+# - 2026-12-15 console-logic S1: 8371 -> 8224. The Recovery line family
+#   (banner, three thresholds, json_number, console_restarted_in,
+#   journal_recovery, recovery_story_value, recovery_story_json and its 11
+#   tests) moved verbatim to device/console-logic/src/recovery.rs (164
+#   production lines, 459 total); the root keeps a pub use plus a
+#   pub(crate) json_number forward for the families still in lib.rs; 8224 is
+#   the measured production count at the split's tip
+#   (scripts/check-monolith-ratchet.py).
 #
 # Capped files (over the 1500 new-file limit when the gate landed):
-device/console-logic/src/lib.rs 8371
+device/console-logic/src/lib.rs 8224
 device/device/src/http.rs 500
 device/device/src/capabilities/terminal.rs 200 minus-test-mods
 device/plugin-host/src/host.rs 56
