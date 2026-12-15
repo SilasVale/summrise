@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Summrise</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  html, body { min-height: 100%; margin: 0; }
+  body { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; background: #f3f0e8; color: #1d1c1a; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .offline-sidebar { display: flex; flex-direction: column; gap: 32px; padding: 28px 24px; border-right: 1px solid #ddd6c9; background: #fbf9f4; color: #1d1c1a; }
+  .brand { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 19px; font-weight: 650; }
+  .brand-mark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: #b4451f; color: #ffffff; font-size: 20px; font-weight: 700; }
+  .sidebar-caption { margin: 0; color: #6f6a61; font-size: 12px; line-height: 18px; }
+  .sidebar-location { margin: 0; padding: 12px; border-left: 3px solid #b4451f; border-radius: 6px; background: #f6e5d8; color: #1d1c1a; font-weight: 600; }
+  .offline-shell { min-width: 0; }
+  .utility-header { display: flex; align-items: center; min-height: 64px; padding: 12px 32px; border-bottom: 1px solid #ddd6c9; background: #fbf9f4; color: #6f6a61; font-size: 13px; }
+  main { width: 100%; max-width: 1440px; padding: 40px 32px; }
+  .eyebrow { margin: 0 0 8px; color: #b4451f; font-size: 12px; line-height: 18px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
+  h1 { margin: 0; font-size: 28px; font-weight: 650; line-height: 36px; }
+  #note { max-width: 72ch; margin: 12px 0 0; font-size: 14px; line-height: 21px; color: #6f6a61; }
+  .recovery-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; align-items: start; gap: 32px; margin-top: 32px; }
+  .requested-device { min-width: 0; padding: 24px; border: 1px solid #ddd6c9; border-radius: 10px; background: #fbf9f4; }
+  h2 { margin: 0 0 16px; font-size: 18px; line-height: 26px; font-weight: 600; }
+  .status { display: inline-block; margin: 0 0 20px; padding: 4px 8px; border: 1px solid #934f3b; border-radius: 5px; font-size: 13px; line-height: 19.5px; color: #934f3b; }
+  dl { margin: 0 0 24px; }
+  dt { color: #6b6252; font-size: 12px; line-height: 18px; }
+  dd { margin: 6px 0 0; color: #1d1c1a; overflow-wrap: anywhere; user-select: text; }
+  #retry { min-height: 32px; padding: 7px 14px; border: 1px solid #b4451f; border-radius: 6px; background: #b4451f; color: #ffffff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+  #retry:hover { background: #9a3716; }
+  #retry:focus-visible { outline: 2px solid #b4451f; outline-offset: 3px; }
+  .recovery-help { color: #6f6a61; }
+  .recovery-help p { margin: 0 0 16px; }
+  .hint { font-size: 13px; line-height: 19.5px; }
+  @media (max-width: 1000px) { .recovery-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; } }
+  @media (max-width: 640px) {
+    body { display: block; }
+    .offline-sidebar { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; padding: 16px; }
+    .sidebar-caption { display: none; }
+    .sidebar-location { padding: 8px 12px; font-size: 13px; }
+    .utility-header { min-height: 44px; padding: 8px 16px; }
+    main { padding: 28px 16px; }
+    .recovery-layout { margin-top: 24px; }
+    .requested-device { padding: 20px; }
+    #retry { min-height: 40px; }
+  }
+  /* ── S5 light alignment ────────────────────────────────────────────────────
+     Scoped override on the A3 literals above, the same shape as the device
+     panel's FINAL_S5 light layer. White ground, ink primary, hairline, 20px
+     card + soft ambient shadow; the brand mark keeps its terracotta verbatim.
+     No dark layer: the page has always declared one light scheme. */
+  body { background: #ffffff; color: #1d1d1f; }
+  .offline-sidebar { border-right-color: #ececf0; background: #ffffff; color: #1d1d1f; }
+  .brand-mark { background: #b4451f; }
+  .sidebar-caption { color: #6e6e73; }
+  .sidebar-location { border-left-color: #1d1d1f; background: #f2f2f5; color: #1d1d1f; }
+  .utility-header { border-bottom-color: #ececf0; background: #ffffff; color: #6e6e73; }
+  .eyebrow { color: #1d1d1f; }
+  #note { color: #6e6e73; }
+  .requested-device { border-color: #ececf0; border-radius: 20px; background: #ffffff; box-shadow: 0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 rgba(255,255,255,.9); }
+  .status { border-color: #ececf0; color: #a52a22; }
+  dt { color: #6e6e73; }
+  dd { color: #1d1d1f; }
+  #retry { border-color: #1d1d1f; border-radius: 10px; background: #1d1d1f; color: #ffffff; }
+  #retry:hover { background: #3a3a3c; }
+  #retry:focus-visible { outline-color: #1d1d1f; }
+  .recovery-help { color: #6e6e73; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+  @media (forced-colors: active) {
+    body, .offline-sidebar, .requested-device, .utility-header { background: Canvas; color: CanvasText; }
+    .sidebar-location { background: Canvas; color: CanvasText; border-color: Highlight; }
+    .brand-mark, #retry, #retry:hover { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
+    .requested-device, .utility-header, .status { border-color: ButtonText; }
+    .sidebar-caption, .eyebrow, .status, #note, dt, dd, .recovery-help { color: CanvasText; }
+    #retry:focus-visible { outline-color: Highlight; }
+  }
+</style>
+</head>
+<body>
+<aside class="offline-sidebar" aria-label="Desktop workspace"><p class="brand"><span class="brand-mark" aria-hidden="true">S</span>Summrise</p><div><p class="sidebar-caption">Desktop workspace</p><p class="sidebar-location">Device recovery</p></div></aside>
+<div class="offline-shell">
+  <header class="utility-header">Desktop workspace / Device connection</header>
+  <main aria-labelledby="heading">
+    <header><p class="eyebrow">Connection recovery</p><h1 id="heading">Device is not answering</h1><p id="note" role="status">Retrying automatically</p></header>
+    <div class="recovery-layout">
+      <section class="requested-device" aria-labelledby="requested-heading"><p class="status">Waiting for device</p><h2 id="requested-heading">Requested device</h2><dl><dt>Device address</dt><dd id="address">This machine</dd></dl><button id="retry" type="button" aria-describedby="note">Retry now</button></section>
+      <aside class="recovery-help" aria-labelledby="recovery-heading"><h2 id="recovery-heading">Automatic recovery</h2><p>The requested page opens as soon as the device answers.</p><p class="hint">This page retries on its own. If the device stays silent, check that the Summrise device service is running on the machine this window belongs to.</p></aside>
+    </div>
+  </main>
+</div>
+<script>
+  // The ONLY action on this page is a reload; the shell re-probes on every load (did-finish-load).
+  (function () {
+    "use strict";
+    var query = new URLSearchParams(location.search);
+    var address = query.get("address") || "this machine";
+    var page = query.get("page") === "panel" ? "panel" : "activity";
+    document.getElementById("address").textContent = address;
+    document.getElementById("note").textContent =
+      "Retrying automatically. The " + page + " page opens as soon as the device answers.";
+    document.getElementById("retry").addEventListener("click", function () {
+      location.reload();
+    });
+    document.getElementById("retry").focus();
+  })();
+</script>
+</body>
+</html>
