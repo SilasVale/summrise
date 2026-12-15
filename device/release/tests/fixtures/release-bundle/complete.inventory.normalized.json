@@ -3,8 +3,7 @@
     "console": "summrise-console-2.0.987-canary.exe",
     "device": "summrise-device-2.0.987-canary.exe",
     "launch": "summrise-launch-2.0.987-canary.exe",
-    "setup": "SummriseSetup-2.0.987-canary.exe",
-    "shell": "summrise-shell-2.0.987-canary.exe"
+    "setup": "SummriseSetup-2.0.987-canary.exe"
   },
   "channel": "canary",
   "files": {
@@ -39,14 +38,6 @@
     "summrise-launch-2.0.987-canary.sidecar.json": {
       "bytes": 277,
       "sha256": "ed5ea0363692b681844ca541b96ad6bbf77a74b73714d4b94efcd8c4daf22fd5"
-    },
-    "summrise-shell-2.0.987-canary.exe": {
-      "bytes": 35,
-      "sha256": "8ff937ca7be6fd6d851650a457d400be6fc881bfe83900c94455b3d7fcac4b01"
-    },
-    "summrise-shell-2.0.987-canary.sidecar.json": {
-      "bytes": 277,
-      "sha256": "3b53f30fdc2b584c4f6b059899aa6be5818f650e415928ad39dfd0a88bc47d0d"
     }
   },
   "minVersion": "0.1.0",

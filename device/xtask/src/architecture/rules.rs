@@ -107,11 +107,12 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
         "summrise-console-page",
         &[perm_kinds("summrise-ui", &["dev"])],
     ),
-    // The Electron shell's wasm policies: leaf crates over the browser APIs, and the shell
+    // The Electron tree's wasm policies: leaf crates over the browser APIs, and the shell
     // policy deliberately does not link the url policy.
     ("summrise-shell-policy", &[]),
     ("summrise-url-policy", &[]),
-    ("summrise-shell", &[perm("summrise-winsys")]),
+    // The Electron-owned native helper: the OS boundary only (capture, parent pin, lease).
+    ("summrise-helper", &[perm("summrise-winsys")]),
 ];
 
 pub(crate) struct RawPermission {

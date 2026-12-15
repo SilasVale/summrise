@@ -54,11 +54,11 @@ It refuses a translation that exists on only one side, a broken anchor, a missin
 pair under WCAG AA, and a social card that is not 1200×630. CI's `landing` job runs the same check
 and `scripts/layout-gate.mjs` on the page.
 
-## The Electron desktop host (P1)
+## The Electron desktop host (P2)
 
-The visible surface is the Electron desktop app in `device/desktop-electron` (P1; `device/shell` is
-the window-only `--panel` fallback and is removed in P2). Its unit suite runs on Node builtins and
-needs no Electron binary:
+The one desktop shell is the Electron app in `device/desktop-electron` (`SummriseDesktop.exe`, with
+its pinned Electron/Chromium; no WebView2 requirement). The old Rust desktop shell and its
+window-only fallback are gone. Its unit suite runs on Node builtins and needs no Electron binary:
 
 ```bash
 cd device/desktop-electron
@@ -104,10 +104,11 @@ grants `BUILTIN\Users` RX on the tree before writing Run/shortcuts. `SummriseShe
 one-shot task that is deleted on every path; the old `SummriseDesktop` task and Run value are
 removed at install (a failed task delete aborts as a refusal to create a second owner). The launcher
 `--start-shell` starts the desktop app and does **not** start the helper; the Electron host owns it
-(`summrise-helper.exe`, parent-pinned, `Local\SummriseShell` lease). The P1 Rust fallback still
-ships and the launcher starts its helper only for that fallback. Uninstall stops desktop/helper,
-deletes the flat binaries and `desktop\`, removes all four tasks plus the relay task and the Run
-values, and (silent uninstall) keeps the data directory.
+(`summrise-helper.exe`, parent-pinned, `Local\SummriseShell` lease). The launcher no longer starts
+any helper itself. Install and uninstall both defensively delete a stale Rust shell executable from
+an older release, and no release ships one. Uninstall stops desktop/helper, deletes the flat
+binaries and `desktop\`, removes all four tasks plus the relay task and the Run values, and
+(silent uninstall) keeps the data directory.
 
 **Hub origin and local entry.** Precedence, highest first: `--hub-origin` argv (acceptance/debug
 only; Run/shortcuts pass none) > `SUMMRISE_HUB_ORIGIN` env (an empty value means explicitly no hub)
@@ -121,22 +122,23 @@ outside the admitted entry pages (hub `/`, `/app`, `/next`; local `/`, `/app`) i
 failed hub load falls back to local; see `device/desktop-electron/README.md`.
 
 **Window state and start mode.** The Electron host persists window position/size, maximized and
-per-origin zoom in `%LOCALAPPDATA%\Summrise\desktop-window.json` (not the Rust shell's
-`window.json`). A missing, unreadable or wrong-version file falls back to a centred 1200×800 window;
+per-origin zoom in `%LOCALAPPDATA%\Summrise\desktop-window.json` (not the device's window
+state). A missing, unreadable or wrong-version file falls back to a centred 1200×800 window;
 `SUMMRISE_WINDOW_STATE=0` disables persistence. Closing the window hides to the tray in either
 mode. `SUMMRISE_START_VISIBLE=0` restores tray-first start; the default shows the window.
 
 **CLI checks and diagnostics.** `SummriseDesktop.exe --self-check` prints one JSON document on
 stdout and exits with its verdict; it needs no window and works in session 0. Its items include
 `install-root`, `app-payload`, `executable`, `hub-origin`, `local-entry`, `entry-target`, the hub
-tripwire items (required only when a hub origin is configured), `helper-payload`, `shell-payload`
-and `session`. `SummriseDesktop.exe --check-window` is the installer smoke: session 0 refuses with
-exit 2 and a named session line; an interactive session builds a visible window on the local entry
-(never the hub, never the window state) and logs `window and view built`, exit 0. **Never judge the
-Electron host by `shell.log`** — it writes none; `%LOCALAPPDATA%\Summrise\shell.log` is the Rust
-fallback's log. Tray "Diagnostics" shows the hub origin, local entry and log folder (no
-credentials). The Rust fallback's `--check-window`/`--panel` remain the fallback smoke; `--panel`
-needs WebView2, which is no longer bundled (the setup only logs the runtime state).
+tripwire items (required only when a hub origin is configured), `helper-payload` and `session`
+(no `shell-payload`: the Rust shell payload retired in P2). `SummriseDesktop.exe --check-window`
+is the installer smoke: session 0 refuses with exit 2 and a named session line; an interactive
+session builds a visible window on the local entry (never the hub, never the window state) and
+logs `window and view built`, exit 0. **Never judge the Electron host by `shell.log`** — it writes
+none; `%LOCALAPPDATA%\Summrise\shell.log` is the helper's note log, not the host's. Tray
+"Diagnostics" shows the hub origin, local entry and desktop data folder (no credentials). The
+setup only logs the WebView2 runtime state as information; the host carries its own Chromium and
+requires no WebView2.
 
 ## Install (from a release)
 
@@ -163,11 +165,11 @@ summrise-launch.exe --self-check C:\SummriseInstall --data C:\ProgramData\Summri
 "C:\SummriseInstall\desktop\SummriseDesktop.exe" --self-check
 ```
 
-P1 installs the Electron desktop payload at `<install>\desktop\SummriseDesktop.exe` (+
-`resources\app.asar`); `SummriseShell` in `HKLM\...\Run` and both common shortcuts start it with
-zero arguments. `summrise-shell.exe` remains the window-only P1 fallback (`--panel`), not the
-default surface. The Electron `--self-check` outputs one JSON document; see "The Electron desktop
-host (P1)" above for its items and for the session rules of `--check-window`.
+P2 installs the Electron desktop payload at `<install>\desktop\SummriseDesktop.exe` (+`resources\app.asar`,
++ the helper `summrise-helper.exe`); `SummriseShell` in `HKLM\...\Run` and both common shortcuts
+start the desktop executable with zero arguments. No Rust shell binary is installed. The
+Electron `--self-check` outputs one JSON document; see "The Electron desktop host (P2)" above for
+its items and for the session rules of `--check-window`.
 
 Defaults: install `%ProgramFiles%\Summrise`, data `%ProgramData%\Summrise`, service
 `SummriseLaunch`. **Port:** published canary devices listen on `127.0.0.1:18090` — read the live
@@ -496,8 +498,9 @@ is gone and the loopback surface never changed. The certificate and key files ma
 2. **Prove the installer, not just the build**: run it on a canary machine (`/S /D=<dir>`), then
    `summrise-launch --self-check <dir> --data <data>`, `<dir>\desktop\SummriseDesktop.exe
    --self-check` and `curl http://127.0.0.1:<port>/api/health`. All must pass (with the
-   `electron-windows-acceptance.md` §B real-machine checklist during P1) before the version is
-   called released.
+   `electron-windows-acceptance.md` §B/§C real-machine checklist for P2) before the version is
+   called released. The staged draft is checked by `scripts/verify-release.py` against the P2
+   interim asset set (4 roles / 14 assets, console retained until C5e; see `docs/RELEASE.md`).
 3. **Tag and publish**: `git tag -a v<v> -m "..." && git push origin v<v>`. `installer.yml` builds the
    assets, installs its own installer on the runner, and attaches them to the release when Actions can
    start a job; when it cannot, assemble the release from the local build and say so in the notes.

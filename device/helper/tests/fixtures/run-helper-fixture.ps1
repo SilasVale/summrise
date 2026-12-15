@@ -75,7 +75,10 @@ try {
     'UNEXECUTED: WTS suite requires exactly one eligible session, the expected active session; launcher not invoked' | Set-Content (Join-Path $root 'interactive-unexecuted.txt')
     return
   }
-  Copy-Item -LiteralPath $driver -Destination (Join-Path $root 'summrise-shell.exe')
+  # The Electron desktop shell is the only owner: stage the owner driver where the launcher
+  # and the helper expect the installed surface, `desktop\SummriseDesktop.exe`.
+  New-Item -ItemType Directory -Path (Join-Path $root 'desktop') | Out-Null
+  Copy-Item -LiteralPath $driver -Destination (Join-Path $root 'desktop\SummriseDesktop.exe')
   # Private synthetic artifacts only: the selected interactive user must be able to write results.
   & icacls.exe $root /grant '*S-1-5-32-545:(OI)(CI)(M)' | Out-File (Join-Path $root 'private-acl.log')
   if ($LASTEXITCODE -ne 0) { throw 'private fixture ACL unavailable; launcher not invoked' }

@@ -111,15 +111,19 @@ permanent rail seat, and a sixth destination needs a deletion in the same change
 - **Not a plugin marketplace.** v1 installs an MCP server from a directory the operator trusts. There
   is no registry, signature or sandbox, and installing is trusting; the product says so plainly.
 - **Not an orchestrator.** Tasks, plans, teams and conversation threads belong to the agent client.
-- **No runtime Node in the console; one desktop host.** One launcher, one app, one console, one
-  style of shell. The console page is React 19 built at build time into one HTML file and embedded
-  in the Rust binary; the console has no Node at runtime and there is no cloud IDE. In the P1
-  canary the desktop host is the Electron app (`device/desktop-electron`, shipping its own
-  Chromium): a tray and window over the hub page, with the local device page at `/` when the hub
-  is unreachable. The Rust `device/shell` remains only the window-only `--panel` fallback in P1
-  and is removed in P2. The legacy Electron CDP panes and preload bridges are not restored: the
-  9444 control-door policy stays Rust (`device/summrise-shell-policy`), and the host is a client of
-  the loopback route the old host used to bind, not its listener.
+- **No runtime Node in the console; one desktop shell.** One launcher, one app, one console, one
+  desktop shell. The operator page is React 19 built at build time into one HTML file and embedded
+  in the signed runtime artifacts: the device runtime serves it at the local entry and, while the
+  console role remains in the P2 interim set (C5e removes it), the console serves the same page at
+  the hub entry. There is no npm install or Node runtime on the machine. The one desktop shell is
+  Electron (`SummriseDesktop.exe`, built from `device/desktop-electron`, with its pinned
+  Electron/Chromium):
+  a tray and main window over the hub page with the local entry at `/` when the hub is unreachable,
+  plus the helper (`summrise-helper.exe`) it owns as its native child. No WebView2 runtime is
+  required, and no Rust desktop shell, window-only fallback or legacy Electron panes and preload
+  bridges ship. The 9444 control-door policy stays Rust (`device/summrise-shell-policy`), loaded as
+  wasm by the Electron host, which is a client of the loopback route the old host used to bind, not
+  its listener.
 
 ## The design rules
 

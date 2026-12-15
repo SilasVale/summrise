@@ -3,7 +3,7 @@
 // Five things are load-bearing here, and only the first is about the happy path:
 //   1. THE SHAPE IS THE CONTRACT (`plan.md:64-74`): the exact key set, the types, the values a temp
 //      install can produce, and the hashes of the bytes that are actually on disk.
-//   2. ABSENCE IS DATA, NOT A CRASH: a missing config, missing exe/asar/shell and an agent that never
+//   2. ABSENCE IS DATA, NOT A CRASH: a missing config, missing exe/asar and an agent that never
 //      answers all produce nulls/false in the same document — the handler must be able to answer 200
 //      with an installation that is broken, and the 500 path is for the unexpected throw. A DENIED
 //      config is not absence: it is present but unreadable, with the token unknown.
@@ -46,7 +46,6 @@ function tempInstall(t) {
     config: path.join(root, "etc", "config.yaml"),
     exe: path.join(root, "desktop", "SummriseDesktop.exe"),
     asar: path.join(root, "desktop", "resources", "app.asar"),
-    shell: path.join(root, "summrise-shell.exe"),
     current: path.join(root, "current.txt"),
     previous: path.join(root, "previous.txt"),
   };
@@ -66,7 +65,6 @@ function deps(p, over = {}) {
     exePath: p.exe,
     electron: "33.4.11",
     appVersion: "0.2.0",
-    shellPath: p.shell,
     currentPath: p.current,
     previousPath: p.previous,
     ...over,
@@ -78,11 +76,9 @@ test("the document is the pinned shape, from a temp install, with real hashes", 
   const configBody = `# ${CANARY}\nserver:\n  port: 18090\n`;
   const exeBytes = Buffer.from("MZ-temp-desktop-exe");
   const asarBytes = Buffer.from("temp-asar-bytes");
-  const shellBytes = Buffer.from("temp-shell-bytes");
   fs.writeFileSync(p.config, configBody);
   fs.writeFileSync(p.exe, exeBytes);
   fs.writeFileSync(p.asar, asarBytes);
-  fs.writeFileSync(p.shell, shellBytes);
   fs.writeFileSync(p.current, "2.0.9\n");
   fs.writeFileSync(p.previous, "2.0.8\n");
 
@@ -90,13 +86,12 @@ test("the document is the pinned shape, from a temp install, with real hashes", 
 
   // The exact key set — a new fact is a contract change and must be deliberate.
   assert.deepEqual(Object.keys(doc).sort(),
-    ["agent", "at", "config", "host", "install", "install_root", "ok", "route", "schema", "shell"]);
+    ["agent", "at", "config", "host", "install", "install_root", "ok", "route", "schema"]);
   assert.deepEqual(Object.keys(doc.config).sort(),
     ["bytes", "exists", "path", "readable", "token_present"]);
   assert.deepEqual(Object.keys(doc.agent).sort(), ["base", "health"]);
   assert.deepEqual(Object.keys(doc.host).sort(),
     ["app_version", "asar", "asar_bytes", "asar_sha256", "electron", "exe", "exe_bytes", "pid"]);
-  assert.deepEqual(Object.keys(doc.shell).sort(), ["bytes", "path", "sha256"]);
   assert.deepEqual(Object.keys(doc.install).sort(), ["current", "previous"]);
 
   assert.equal(doc.ok, true);
@@ -122,7 +117,6 @@ test("the document is the pinned shape, from a temp install, with real hashes", 
   assert.equal(doc.host.electron, "33.4.11");
   assert.equal(doc.host.app_version, "0.2.0");
 
-  assert.deepEqual(doc.shell, { path: p.shell, bytes: shellBytes.length, sha256: sha256(shellBytes) });
   assert.deepEqual(doc.install, { current: "2.0.9", previous: "2.0.8" });
 
   // The config body is never copied into the answer.
@@ -144,8 +138,6 @@ test("missing config/files and a dead agent answer nulls/false, and never throw"
   assert.equal(doc.host.exe_bytes, null);
   assert.equal(doc.host.asar_bytes, null);
   assert.equal(doc.host.asar_sha256, null);
-  assert.equal(doc.shell.bytes, null);
-  assert.equal(doc.shell.sha256, null);
   assert.deepEqual(doc.install, { current: null, previous: null });
 });
 
@@ -208,9 +200,7 @@ test("the running archive is read through the raw reader, never Electron's patch
   // state without Electron.
   fs.mkdirSync(p.asar);
   const exeBytes = Buffer.from("exe");
-  const shellBytes = Buffer.from("shell");
   fs.writeFileSync(p.exe, exeBytes);
-  fs.writeFileSync(p.shell, shellBytes);
 
   const archiveBytes = Buffer.from("asar-archive-bytes-through-the-raw-reader");
   const calls = [];
@@ -227,9 +217,8 @@ test("the running archive is read through the raw reader, never Electron's patch
   assert.equal(doc.host.asar_bytes, archiveBytes.length);
   assert.equal(doc.host.asar_sha256, sha256(archiveBytes));
 
-  // The other paths keep the normal fs: the exe and shell really are stat'd/read on disk.
+  // The other paths keep the normal fs: the exe really is stat'd on disk.
   assert.equal(doc.host.exe_bytes, exeBytes.length);
-  assert.deepEqual(doc.shell, { path: p.shell, bytes: shellBytes.length, sha256: sha256(shellBytes) });
 
   // The simulated patched fs really is blind to the archive — so without the raw reader the document
   // answers null. That is the live defect this test exists to keep from coming back.

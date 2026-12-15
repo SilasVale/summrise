@@ -1,12 +1,14 @@
-//! summrise-url-policy — the Electron shell's URL, origin and certificate policy, in Rust.
+//! summrise-url-policy — the desktop host's URL, origin and certificate policy, in Rust.
 //!
-//! Landing 6 of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It replaces
-//! `the retired Electron shell's url-policy.ts` (222 lines, 11 cases in its `.mjs` suite) and
-//! Retired as a shipped artifact with the Electron shell: no in-tree consumer builds or loads
-//! this crate's wasm any more, so there is no build script, no `pkg/` convention and no
-//! committed artifact. The crate is retained as the tested Rust source of these decisions —
-//! `cargo test -p summrise-url-policy` runs the ported cases natively — and `src/wasm.rs`
-//! remains, compiled only on wasm32, for a possible future host.
+//! Landing 6 of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It ports the
+//! URL/origin/certificate decisions originally written in the earlier Electron `url-policy.ts`
+//! (222 lines, 11 cases in its `.mjs` suite). The Electron tree ships the committed wasm/glue built
+//! from this crate in `device/desktop-electron/src/summrise_url_policy.*` and pins the loaded
+//! surface (`test/url-policy-wasm.test.mjs`); the Rust sources and
+//! `cargo test -p summrise-url-policy` are the exercised record of these decisions. There is no
+//! in-tree build script or freshness gate (D10 accepted): a policy Rust change must rebuild the
+//! wasm and commit it together with the updated pins. `src/wasm.rs` remains compiled only on
+//! wasm32.
 //!
 //! # Why wasm and not a napi addon (the original landing-6 reasoning)
 //!

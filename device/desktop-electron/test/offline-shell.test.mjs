@@ -1,4 +1,4 @@
-// DOM tests for the offline / fallback shell: src/offline.html, the static page the main process
+// DOM tests for the offline page: src/offline.html, the static page the main process
 // loads when the device does not answer (main.js `showOffline`). It has no preload and no asset
 // references, so the whole page - markup and inline script - is exercised here against the
 // deterministic DOM in test/fixtures/dom.mjs.

@@ -1,11 +1,13 @@
-//! summrise-shell-policy — the Electron shell's remaining DECISIONS, in Rust.
+//! summrise-shell-policy — the desktop host's remaining DECISIONS, in Rust.
 //!
-//! Landing 6b of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It replaces the
-//! decisions of `the retired Electron shell's main.ts` (1,468 lines). Retired as a shipped
-//! artifact with that shell: no in-tree consumer builds or loads this crate's wasm any more, so
-//! there is no build script, no `pkg/` convention and no committed artifact. The crate is
-//! retained as the tested Rust source of these decisions, and `src/wasm.rs` remains, compiled
-//! only on wasm32, for a possible future host.
+//! Landing 6b of `docs/superpowers/specs/2026-10-08-every-decision-is-rust-design.md`. It ports the
+//! decisions of the earlier Electron `main.ts` (1,468 lines). The Electron tree ships the committed
+//! wasm/glue built from this crate in `device/desktop-electron/src/summrise_shell_policy.*` and
+//! pins the loaded surface (`test/shell-policy-wasm.test.mjs`); the Rust sources and
+//! `cargo test -p summrise-shell-policy` are the exercised record of these decisions. There is no
+//! in-tree build script or freshness gate (D10 accepted): a policy Rust change must rebuild the
+//! wasm and commit it together with the updated pins. `src/wasm.rs` remains compiled only on
+//! wasm32.
 //!
 //! # THE TWO CRATES ARE SIBLINGS AND NEITHER DEPENDS ON THE OTHER, WHICH IS A MEASURED CONSTRAINT
 //!
@@ -26,7 +28,7 @@
 //!
 //! # What is here, and what stayed
 //!
-//! The retired Electron `main.ts` was the **native host**: it created windows, owned the tray, wired `ipcMain`, opened CDP,
+//! The earlier Electron `main.ts` was the **native host**: it created windows, owned the tray, wired `ipcMain`, opened CDP,
 //! spawns `schtasks`, reads `config.yaml` and makes HTTP requests. Every question those surfaces ASK is
 //! answered here. The classification was made before a line of Rust was written, and it is the six
 //! groups below — the first four are the ones the boundary manifest named ("token/auth, the loopback

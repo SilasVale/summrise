@@ -2,8 +2,9 @@
 """Cross-check the release role list and asset count across every source.
 
 The role list is copied in several layers (Python staging helper, Rust release crate, finalizer,
-verifier, CI, tests, fixtures, docs). R0 (legacy 2.0.x) expects the current 5 roles / 16 assets;
-the R1 cutover flips EXPECTED_ROLES to the 8 final roles and EXPECTED_COUNT to 22 (with
+verifier, CI, tests, fixtures, docs). P2 retires `shell` while `console` is still a shipped role
+(C5e removes it), so the current set is 4 roles / 14 assets: launch, device, console, setup.
+The R1 cutover flips EXPECTED_ROLES to the 8 final roles and EXPECTED_COUNT to 22 (with
 `launch, device, setup` as the Windows roles and `helper`/`desktop`/`hub`/`broker`/`relay` new),
 and this script then fails until every source agrees and `console`/`shell` are gone.
 
@@ -17,11 +18,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# R0: legacy 5-role / 16-asset contract (2.0.x). R1: replace with the 8-role / 22-asset set and
-# RETIRED = {"console", "shell"} must be absent from every source list.
-EXPECTED_ROLES = ["launch", "device", "console", "shell", "setup"]
-EXPECTED_COUNT = 16
-RETIRED = {"console", "shell"}
+# P2: 4-role / 14-asset contract (shell retired; console remains until C5e). R1: replace with the
+# 8-role / 22-asset set and RETIRED = {"console", "shell"} must be absent from every source list.
+EXPECTED_ROLES = ["launch", "device", "console", "setup"]
+EXPECTED_COUNT = 14
+RETIRED = {"shell"}
 
 errors: list[str] = []
 ok: list[str] = []
@@ -160,19 +161,32 @@ check(2 * len(EXPECTED_ROLES) + 6 == EXPECTED_COUNT,
       if 2 * len(EXPECTED_ROLES) + 6 == EXPECTED_COUNT
       else f"role/count formula: 2*{len(EXPECTED_ROLES)}+6 != {EXPECTED_COUNT}")
 
-# 12. Retired roles: only allowed while they are still expected (R0 legacy); the R1 flip makes
-# any remaining console/shell in a source list a failure through compare_roles above.
+# 12. Retired roles: only allowed while they are still expected (legacy R0 sets); once a role is
+# not expected, any remaining appearance in a role-list source is a failure. `installer.yml` and
+# the finalizer may keep stale-cleanup strings for a retired binary name (`summrise-shell.exe`),
+# so the workflow check is that no `--shell` role argument or `summrise-shell-<v>` asset stem
+# survives, and the other three role lists must not name the retired role at all.
 if RETIRED.isdisjoint(EXPECTED_ROLES):
-    check(all(not (RETIRED & set(words(source))) for source in [
-        read("scripts/stage-release-bundle.py"), rust_const,
-        read("scripts/finalize-release.py"), read(".github/workflows/installer.yml")]),
-        "retired roles absent from release role lists"
-        if all(not (RETIRED & set(words(source))) for source in [
-            read("scripts/stage-release-bundle.py"), rust_const,
-            read("scripts/finalize-release.py"), read(".github/workflows/installer.yml")])
-        else "retired roles still named in a release role list")
+    # A quoted role literal is a role-list member; comments may explain the retirement by name.
+    def quoted_retired(source: str) -> bool:
+        return any(re.search(r"['\"]" + re.escape(role) + r"['\"]", source) for role in RETIRED)
+    for rel, source in [
+        ("scripts/stage-release-bundle.py", read("scripts/stage-release-bundle.py")),
+        ("device/release/src/release_bundle/consts.rs", rust_const),
+        ("scripts/finalize-release.py", read("scripts/finalize-release.py")),
+    ]:
+        check(not quoted_retired(source),
+              f"{rel}: retired roles absent from release role lists"
+              if not quoted_retired(source)
+              else f"{rel}: retired roles still named in a release role list")
+    installer = read(".github/workflows/installer.yml")
+    shell_role = "--shell" in installer or "summrise-shell-" in installer
+    check(not shell_role,
+          ".github/workflows/installer.yml: no --shell role argument or summrise-shell-* asset"
+          if not shell_role
+          else ".github/workflows/installer.yml: retired shell role still passed or named as an asset")
 else:
-    ok.append("legacy R0 set still includes console/shell (R1 removes them)")
+    ok.append("legacy set still includes retired roles (R1 removes them)")
 
 for line in ok:
     print("ok: " + line)

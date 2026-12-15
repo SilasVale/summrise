@@ -156,13 +156,13 @@ const RULES = {
   // so the test crate dev-depends on the leaf `summrise-ui` without linking it into the page.
   "summrise-console-page": { mayUse: [{ name: "summrise-ui", kinds: ["dev"] }] },
 
-  // The Electron shell's wasm policies: leaf crates over the browser APIs only, and the shell
+  // The Electron tree's wasm policies: leaf crates over the browser APIs only, and the shell
   // policy deliberately does not link the url policy.
   "summrise-shell-policy": { mayUse: [] },
   "summrise-url-policy": { mayUse: [] },
 
-  // The desktop shell: the OS boundary only. It is a surface, not a library the app links.
-  "summrise-shell": { mayUse: ["summrise-winsys"] }
+  // The Electron-owned native helper: the OS boundary only; the Electron host is its only owner.
+  "summrise-helper": { mayUse: ["summrise-winsys"] }
 };
 
 const USAGE = `usage: node scripts/check-architecture.mjs [--metadata <cargo-metadata.json>] [--self-test]`;
@@ -464,7 +464,7 @@ function runSelfTest(rules) {
     ["summrise-console", "summrise-mesh"],
     ["summrise-console", "summrise-ui"],
     ["summrise-console-page", "summrise-ui", "dev"],
-    ["summrise-shell", "summrise-winsys"]
+    ["summrise-helper", "summrise-winsys"]
   ].map(([from, to, kind = "normal"]) => ({ from, to, kind, target: null, manifestPath: null }));
 
   const clean = checkGraph({ packages, edges }, rules);

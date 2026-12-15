@@ -31,7 +31,7 @@ pub(crate) fn self_test_edges() -> Vec<Edge> {
         ("summrise-console", "summrise-mesh", None),
         ("summrise-console", "summrise-ui", None),
         ("summrise-console-page", "summrise-ui", Some("dev")),
-        ("summrise-shell", "summrise-winsys", None),
+        ("summrise-helper", "summrise-winsys", None),
     ];
     rows.iter()
         .map(|(from, to, kind)| Edge {
