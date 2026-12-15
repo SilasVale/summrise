@@ -49,7 +49,7 @@ rows, `failed`, no secrets) and `.tsv`.
 | `A6-listener-relay` | :8444 | only `100.85.163.159:8444` |
 | `A6-listener-proxy` | :443 | only `100.85.163.159:443` (tailnet-only nginx; never `0.0.0.0`) |
 | `A6-nginx-upstream` | live vhost | exactly one active `proxy_pass http://127.0.0.1:7736;`; no old console upstream on an active line; `server_name` includes the origin host; TLS cert/key present; `Host`, `X-Forwarded-User $tailnet_login`, `X-Forwarded-Proto` pass-through; `proxy_buffering off`; `gzip off` |
-| `B2-nginx-snippet` | live mirror snippet | leaf union (console/shell + launch/device/helper/desktop/hub/broker/relay + `SummriseSetup`; pointer `release-canary.json`), `immutable`, GET/HEAD only, `autoindex off`, `disable_symlinks`, `/installers/` 404 fallback, mirror root `/var/lib/summrise/`; never `/var/lib/summrise-hub` |
+| `B2-nginx-snippet` | live mirror snippet | leaf union (console/shell + launch/device/helper/desktop/hub/broker/relay + `SummriseSetup`; pointer `release-canary.json`) with canonical sidecar names (extension replaced for `.exe`/`.zip`/`.json` — `SummriseSetup-<v>-<ch>.sidecar.json`, `SummriseDesktop-<v>-<ch>.sidecar.json`, `release-<v>-<ch>.sidecar.json`, `inventory.sidecar.json`; Linux names append — `summrise-hub-<v>-<ch>-linux-x86_64.sidecar.json`; old appended `*.exe.sidecar.json`/`*.json.sidecar.json` not matched), `immutable`, GET/HEAD only, `autoindex off`, `disable_symlinks`, `/installers/` 404 fallback, mirror root `/var/lib/summrise/`; never `/var/lib/summrise-hub` |
 | `A6-no-console` | `ps` + `systemctl list-units --all --type=service` | no `summrise-console*` process and no console/staging unit |
 | `A7-host-gate` | `Host: evil.example` to loopback entry `/` | 421 |
 | `A7-origin-fleet-no-session` | origin `/fleet` without a session | 401 (not 200, not 404) |
@@ -86,7 +86,9 @@ Notes on what the script does **not** prove:
 - `A9-cert` failure: renew (per the survey mechanism) before publishing; record the new expiry.
 - The fixture tests in `scripts/deploy/test-shell-tools.sh` exercise the good path, cert expiry, and a
   negative run (wildcard bind, console process/unit, old upstream, snippet drift, ignored Host,
-  forged-header acceptance, 200 on unauth MCP). They prove the checks trip; they are not host evidence.
+  forged-header acceptance, 200 on unauth MCP); they also compile the snippet's union regex and assert
+  the canonical sidecar names match while old appended suffixes are rejected. They prove the checks
+  trip; they are not host evidence.
 
 ## Evidence
 

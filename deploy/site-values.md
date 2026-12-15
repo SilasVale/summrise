@@ -10,14 +10,15 @@ survey before any host change; the runbook stops on drift that changes a step.
 | Public origin | `https://console.saisi.online` | acceptance, token proof, retire script | `Host` header for the loopback entry |
 | Hub entry bind | `127.0.0.1:7736` | `role.json`, unit, nginx, acceptance | loopback HTTP only; TLS terminates at nginx |
 | Hub local entry | `127.0.0.1:7737` | unit `--port`, acceptance | device default `SUMMRISE_PORT`; confirm in survey (canary installers used 18090) |
-| Hub install dir | `/opt/summrise-hub` | `install-hub.sh`, `deploy-hub.sh`, units | binary, mesh binaries, `.bak-*` |
+| Hub install dir | `/opt/summrise-hub` | `install-hub.sh`, `deploy-hub.sh`, units | binary, mesh binaries, `.bak-*`, `.rollback-*` |
 | Hub data dir | `/var/lib/summrise-hub` | `install-hub.sh`, role.json, migration | `control/`, `secrets/`, `mesh/`, `import/`, `evidence/` |
+| Hub release facts | `--release-version 2.1.0 --release-sha <hub artifact sha256> --release-channel canary` | `packaging/linux/summrise-hub.service` (template placeholders), `install-hub.sh` render, `deploy-hub.sh` update, `hub-acceptance.sh` A2/A11 | existing `summrise-device` flags (`device/device/src/config/flags.rs:60-62`); makes `/health.version` = 2.1.0; sha = installed binary sha; never a placeholder in the installed unit; `hub-acceptance --expected-release-sha` defaults to `/opt/summrise-hub/summrise-device` sha |
 | Mirror root | `/var/lib/summrise` | nginx snippet, `install-hub.sh` collision guard | **not** the hub data dir; owned `zss`; contains `channels/release-canary.json`, `releases/v2.0.50/canary` (16), `releases/v2.0.49/canary` |
 | Broker | `100.85.163.159:8443` | `install-mesh-infra.sh`, workspace mesh record | TLS 1.3, Ed25519 pin; identity `/var/lib/summrise-hub/mesh/broker.key`; pin via `--print-pin` |
 | Relay | `100.85.163.159:8444` | `install-mesh-infra.sh`, `Environment=SUMMRISE_MESH_RELAY` | opaque TCP; no TLS at relay; no STUN in 2.1.0 (D8) |
 | Broker health | `GET https://100.85.163.159:8443/health` (`-k`) | acceptance C2 | broker serves `{v, service, status}`; pin is identity |
 | nginx site | `/etc/nginx/sites-enabled/console-saisi.conf` | `hub-nginx-switch.sh`, exposure | root-owned; pre-cutover upstream `http://100.74.250.98:7736` |
-| nginx snippet | `/etc/nginx/snippets/summrise-static-artifacts.conf` | exposure, operator | union regex while rollback window open |
+| nginx snippet | `/etc/nginx/snippets/summrise-static-artifacts.conf` | exposure, operator | union regex while rollback window open; canonical sidecars only (extension replaced for `.exe`/`.zip`/`.json`; Linux names append) |
 | TLS cert | `/home/zss/.config/dsh-tls-console/fullchain.pem` (key path **survey**) | exposure A9 | LE cert `CN=console.saisi.online`, expires 2027-02-02; renewal mechanism survey |
 | Mirror pointer | `/var/lib/summrise/channels/release-canary.json` | candidate check, release lane | current: 2.0.50, 605 B, raw sha `c6be6109…`; never hand-edit |
 | Old console host | `DESKTOP-9VH92BJ` (`100.74.250.98`) | 9VH scripts, `runbooks/rollback.md` | console task `SummriseConsole`, root `C:\SummriseConsole`, data `C:\SummriseConsole\data` |
@@ -28,7 +29,9 @@ survey before any host change; the runbook stops on drift that changes a step.
 | Node 2 | `DESKTOP-84T3LIN` (`100.112.30.125`) | runbook | 2.1.0 node + Electron; its nginx/ssh-forward for `work.saisi.online` untouched |
 | Node offline | `DESKTOP-CPH4KB2` (`100.79.123.140`) | runbook | offline ~30d; left untouched (D13) |
 | 2.0.50 Setup for Drill B | `SummriseSetup-2.0.50-canary.exe` from `releases/v2.0.50/canary` | Drill B | retain until rollback window closes |
-| Release version | `2.1.0` (canary); tag `v2.1.0` | candidate/release scripts | 8 roles / 22 assets default (D3/D16); fallback 3-role + separately signed Linux artifacts |
+| Release version | `2.1.0` (canary); tag `v2.1.0` | candidate/release scripts | **default 8 roles / 22 assets**; D3 fallback **6 roles / 18 assets** = `launch,device,setup,hub,broker,relay` (only with recorded Lead approval; D16 omit-desktop 7 roles/20 assets is a separate option, not the fallback); release R1 lands the map after P1/P2/C5e |
+| Release signing keys (public) | launcher key (`SUMMRISE_LAUNCHER_PUBKEY`) and release key (`SUMMRISE_RELEASE_PUBKEY`), 64-hex public keys from release evidence | `candidate-check.py --launcher-public-key/--release-public-key --release-cmd`, `deploy-hub.sh --sidecar/--release-public-key`, `install-mesh-infra.sh` | Windows artifact sidecars (`launch`,`device`,`helper`,`desktop`,`setup`) → **launcher**; Linux (`hub`,`broker`,`relay`) → **release**; `release-<v>-<ch>.json` + sidecar + `inventory.json` + sidecar → **release**; public keys are never secrets; seeds (`SUMMRISE_LAUNCHER_SEED`, `SUMMRISE_RELEASE_SEED`) are CI/holder-only and never passed to deploy tools |
+| Sidecar names | canonical release convention | `candidate-check.py`, nginx snippet, runbooks | `.exe`/`.zip`/`.json` replace extension (`SummriseSetup-2.1.0-canary.sidecar.json`, `SummriseDesktop-2.1.0-canary.sidecar.json`, `release-2.1.0-canary.sidecar.json`, `inventory.sidecar.json`); extensionless Linux append (`summrise-hub-2.1.0-canary-linux-x86_64.sidecar.json`); old appended `*.exe.sidecar.json`/`*.json.sidecar.json` are rejected |
 | Rollback window | recommended 30 days, minimum 7 days after soak (D20) | decommission/prune | record owner and date |
 
 ## Environment / tooling assumptions

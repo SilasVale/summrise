@@ -33,6 +33,12 @@ Inputs:
 - Broker print-pin command (`--broker-print-pin-cmd`, default `/opt/summrise-hub/summrise-broker
   --print-pin --tls-identity /var/lib/summrise-hub/mesh/broker.key`) and broker TLS health URL
   (`--broker-health-url`, default `https://100.85.163.159:8443/health`).
+- Hub release facts: `--expected-release-sha HEX` (default: sha256 of the installed hub binary
+  `--hub-binary`, default `/opt/summrise-hub/summrise-device`; the same sha the hub unit passes as
+  `--release-sha`) and `--expected-release-channel canary|stable` (default `canary`). A2 compares
+  release sha/channel fields when the health body exposes them; A11 `unit-scan` requires the hub
+  ExecStart to carry `--release-version <expected> --release-sha <expected> --release-channel
+  <expected>` with no template placeholders. Fixture mode requires explicit `--expected-release-sha`.
 
 ```bash
 TS=$(date -u +%Y%m%dT%H%MZ); EV=/var/lib/summrise-hub/evidence/$TS
@@ -42,6 +48,8 @@ sudo scripts/deploy/hub-acceptance.sh \
   --control-dir /var/lib/summrise-hub/control --hub-data /var/lib/summrise-hub \
   --inventory-report /var/lib/summrise-hub/evidence/inventory-2.0.50-<TS>.json \
   --migration-report /var/lib/summrise-hub/evidence/migrate-import-2.0.50-<TS>.json \
+  --expected-release-sha <sha256 of /opt/summrise-hub/summrise-device> \
+  --expected-release-channel canary \
   --expected-owner summrise \
   --evidence-dir "$EV/acceptance"
 
@@ -62,8 +70,10 @@ A10 origin `/session` hub scope unauthenticated, retired `/installer*` `/ops/*` 
 `/devices/x/channel` (404/410), `/fleet` `/tokens` `/workspace` `/members` unauth 401, POST `/auth`
 typed error (not a console session), `/next` redirect or typed refusal (never a 200 page), unauth
 `POST /mcp/<id>` 401/403, loopback `/session` hub scope; A11 journal scan (root-seed/page-dir/panic/
-ERROR counts, redacted), unit scan (no secret/root-seed/page-dir/public-bind/STUN flags, ExecStart
-recorded), data dir separate from `/var/lib/summrise`; B1 migrate compare inventory==import; B2
+ERROR counts, redacted), unit scan (no secret/root-seed/page-dir/public-bind/STUN flags; hub
+ExecStart carries the expected `--release-version/--release-sha/--release-channel` with no template
+placeholders; ExecStart recorded), data dir separate from `/var/lib/summrise`; B1 migrate compare
+inventory==import; B2
 control hashes vs import after-manifest, 7 files/0600/0700/owner, role/custody store_dir/min_epoch/
 subkey owner-only; B3 token call; B6 no root seed under hub data; B8 no sessions store; C1 broker
 print-pin ∈ workspace.mesh.pins + `mesh.broker`; C2 mesh units active+enabled, tailnet-only binds,
@@ -79,7 +89,7 @@ connection to 7736/7737 refused; A8 unauth `POST /mcp/<id>` 401/403; A9 cert exp
 | # | Automated by | Manual / other evidence |
 |---|---|---|
 | A1 | `hub-acceptance` | `systemctl status summrise-hub` saved in evidence |
-| A2 | `hub-acceptance` (`A2-health-loopback`) | health JSON saved (`health-loopback.json`) |
+| A2 | `hub-acceptance` (`A2-health-loopback`; `/health.version` + any exposed release sha/channel fields) | health JSON saved (`health-loopback.json`); `/health.version` comes from the hub unit's `--release-version` |
 | A3 | `hub-acceptance` (`A3-*` rows, per node device id) | `local-scope.txt`: local page/session/control probes, no cookie/sign-in, no state change, no mesh dial; repeat on 84T |
 | A4 | `hub-acceptance` (`A4-*`) | `origin-health.txt` + `page.html` (record bytes; page == 2.1.0 embedded; `SUMMRISE_CONSOLE_PAGE_DIR`/`--page-dir` absent — A11 unit/journal scan covers flags; record no page-dir override) |
 | A5 | — (`console-retire.ps1 -VerifyOnly`/preconditions; `backup-console-host.ps1`) | 9VH: `schtasks /query /tn SummriseConsole`, `Get-Service SummriseConsole`, `Get-Process summrise-console`, `Test-Path C:\SummriseConsole\summrise-console.exe`, `curl http://100.74.250.98:7736/` refused → `no-console-9vh.txt`; `retire.json` after Phase K |
@@ -88,7 +98,7 @@ connection to 7736/7737 refused; A8 unauth `POST /mcp/<id>` 401/403; A9 cert exp
 | A8 | `exposure-audit` (`A8-unauth-mcp`), `hub-acceptance` (`A10-mcp-unauth`) | no operator page without sign-in; record actual 401 body |
 | A9 | `exposure-audit` (`A9-cert`) | `cert.txt`: expiry + renewal mechanism/timer/owner (survey; do not assume auto-renewal) |
 | A10 | `hub-acceptance` (`A10-*`) | real `POST /auth` exchange with the operator sign-in credential (browser/operator script; typed JSON or cookie exchange recorded, no token in evidence); `/next` actual status (C5c pending B-10); console session store absent |
-| A11 | `hub-acceptance` (`A11-journal`, `A11-unit-scan`, `A11-data-separate`) | redacted `systemctl cat`/`show -p ExecStart`; `/var/lib/summrise-hub` not inside mirror; `ps` no console; counts only in `journal-scan.txt` |
+| A11 | `hub-acceptance` (`A11-journal`, `A11-unit-scan`, `A11-data-separate`; release flags + `--release-sha` matched to expected) | redacted `systemctl cat`/`show -p ExecStart` showing `--release-version 2.1.0 --release-sha <hub sha> --release-channel canary` and no `__RELEASE_*__`; `/var/lib/summrise-hub` not inside mirror; `ps` no console; counts only in `journal-scan.txt` |
 
 ## 2. B — Migration, controls, custody
 
@@ -129,10 +139,10 @@ Phase K retirement tool for D5; `backup-console-host.ps1`/`restore-console-host.
 | # | Owner / tool |
 |---|---|
 | E1 | Release lane pointer CAS; verify `curl $ORIGIN/installers/release-canary.json` version 2.1.0, raw sha/bytes = S4, `artifactUrl` v2.1.0/canary device exe; previous 2.0.50 sha; `pointer.txt` |
-| E2 | Release lane `verify-release.py` (all PASS, assets 22 or approved list, hub checks, git tag/source); deploy `candidate-check.py` is the pre-pointer gate (`candidate-release.md`) |
-| E3 | Release lane mirror `SHA256SUMS` 22/22, console URL 404, v2.0.50 mirror 16/16 intact (`mirror-2.1.0.txt`) |
+| E2 | Release lane `verify-release.py` (all PASS, 22 assets or the approved 18-asset D3 fallback, hub checks, git tag/source); deploy `candidate-check.py` is the pre-pointer gate (`candidate-release.md`; per-role launcher/release keys) |
+| E3 | Release lane mirror `SHA256SUMS` 22/22 (or 18/18 fallback), console URL 404, v2.0.50 mirror 16/16 intact (`mirror-2.1.0.txt`) |
 | E4 | Phase J soak ≥60 min (`SOAK-GREEN`: pointer stable, 2 devices 2.1.0 online, one update each, no restart loop, page meta 2.1.0, hub uptime increasing, `.bak` exists, no console) |
-| E5 | Release lane `RELEASE.md` record: 22 pins, tag/source, topology, migration, rollback, known limits (no STUN), evidence paths |
+| E5 | Release lane `RELEASE.md` record: 22 pins (or 18 for the approved fallback), tag/source, topology, migration, rollback, known limits (no STUN), evidence paths |
 | E6 | Docs/CI lanes: `git grep` live docs/scripts, doc gates, CI green, deleted console routes/scripts, `build-web.sh --check`, verifier self-tests |
 | E7 | Decommission: `console-retire.ps1` output + `retire.json` (task deleted, live tree absent, archive outside live path, device/Electron preserved), vm2 no staging unit/console upstream, mirror regex pruned only after the window, `decommission-*.txt` |
 
@@ -150,7 +160,8 @@ Phase K retirement tool for D5; `backup-console-host.ps1`/`restore-console-host.
 - `bash scripts/deploy/test-shell-tools.sh` — units/templates, install/deploy/mesh/nginx switch,
   exposure + acceptance positive/negative runs against loopback fixtures, PS static guards.
 - `python3 scripts/deploy/test-python-tools.py -v` — migration, token proof, rollback-kit verifier,
-  candidate check.
+  candidate check (22-asset default and 6-role/18-asset fallback fixtures, canonical sidecar names,
+  per-role launcher/release key verification, skipped-signature marking).
 These run on the dev host with `--fixture`/temp dirs only; their output is never a host acceptance
 record. The PowerShell scripts are **not** executed on this host (no PowerShell); their `-DryRun`/
 `-VerifyOnly` runs are Phase 1/Phase K on 9VH and must be recorded from there.

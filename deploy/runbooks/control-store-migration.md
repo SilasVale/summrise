@@ -16,6 +16,11 @@ stretching the allowlist.
 `connections.json`, `peer-revocations.json` (7 files; `control.lock` is tolerated as a runtime lock
 and never copied). Everything else is reported and skipped, never copied:
 
+- **B-5 note (Lead ruling):** M3b will land the console-shape store names above under
+  `<data>/control`. Do **not** migrate through M3a's narrowed names (`control-devices.json`,
+  `control-codes.json`, `control-joins.json`; taskbook §1.5.2/§4.2); this allowlist stays until M3b
+  lands, then re-verify B-5 on the landed tree and update the allowlist/tests in one commit if the
+  contract changed (STOP on any mismatch).
 - `sessions.json` / session stores — **not migrated** (B8; testers re-sign-in at the hub origin);
 - `audit.db*`, `denials.db*`, `p3-migration.json`, `login.code`, `page/`, `installer/`, `console.log`,
   `.bak*`, `operator.token`, seed files (`grant.key`/`*.seed`), and any unknown file.

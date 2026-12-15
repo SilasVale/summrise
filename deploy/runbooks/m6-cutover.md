@@ -34,7 +34,11 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
    for pending shapes (B-4); `/next`, `/auth` and other C5c/M3b-owned responses are recorded actual.
 7. **Candidate gate**: `candidate-check.py` runs before the pointer CAS; the release lane owns the
    finalizer/verifier/asset map/pointer CAS (B-11). `candidate-check` after the pointer advances is
-   expected to fail.
+   expected to fail. It verifies canonical sidecar names (extension replaced for `.exe`/`.zip`/`.json`;
+   Linux names append) and per-role signatures: Windows artifacts with the **launcher** public key,
+   Linux artifacts plus the release document/inventory with the **release** public key
+   (`--launcher-public-key`, `--release-public-key`, `--release-cmd`; see `candidate-release.md`).
+   The D3 fallback shape is 6 roles / 18 assets (`launch,device,setup,hub,broker,relay`).
 8. **No STUN in 2.1.0** (D8): `--mesh-stun`/`MESH_STUN` stay unset; record as a known limit (C5) — no
    reflector is installed or claimed.
 9. **PowerShell scripts** are not executed on the dev/CI host; their `-DryRun`/`-VerifyOnly` runs happen
@@ -42,12 +46,20 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 10. **Docs/CI handoff**: live docs (`docs/OPERATIONS.md`, `RELEASE*`, `ENVIRONMENT.md`,
     `MAINTENANCE.md`, `docs/console-deploy.md`) and `.github/workflows/**` are owned by other lanes;
     this lane's handoff deltas are in the lane report, not edits there.
+11. **Hub release facts**: the hub unit carries the existing `summrise-device` flags
+    `--release-version <v> --release-sha <hub artifact sha> --release-channel <channel>`.
+    `install-hub.sh` renders the `packaging/linux/summrise-hub.service` template placeholders;
+    `deploy-hub.sh` updates the installed unit in place on deploy/rollback (backup
+    `summrise-hub.service.bak-<prev>`), so `/health.version` is `2.1.0`, not the crate version.
+    `hub-acceptance.sh --expected-release-sha` defaults to the installed
+    `/opt/summrise-hub/summrise-device` sha and unit-scan asserts the ExecStart flags.
 
 ## Phase A — Preconditions (no host change)
 
 - [ ] `main` has the final architecture and the M6 gate set green (taskbook A.1–A.4); the tree you
       deploy is that commit; record git HEAD/tag and candidate sha.
-- [ ] Release lane asset map/`ROLES` consistent (8 roles/22 assets default, or approved fallback);
+- [ ] Release lane asset map/`ROLES` consistent (8 roles/22 assets default; D3 fallback 6 roles/18
+      assets = `launch,device,setup,hub,broker,relay` only with recorded Lead approval);
       `summrise-broker`/`summrise-relay` are in the signed release; no console/shell assets (B-11).
 - [ ] `deploy/interfaces-pending.md` B-1…B-12 re-verified on the landed tree + Phase 0 survey; any
       material contradiction reported to Lead before continuing.
@@ -69,21 +81,27 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 
 - [ ] Release lane builds/signs the candidate (taskbook Phase B); candidate dir + S4 evidence; pointer
       remains 2.0.50.
-- [ ] Run `candidate-check.py` per `candidate-release.md`; save report; fix/re-run on FAIL; record
-      pointer raw sha + `--previous-version 2.0.50`. Do not advance the pointer.
+- [ ] Run `candidate-check.py` per `candidate-release.md` with the launcher + release public keys and
+      pinned `--release-cmd`; save report; fix/re-run on FAIL; record pointer raw sha +
+      `--previous-version 2.0.50`. Do not advance the pointer. (Signature rows SKIPPED via
+      `--skip-signature-check` are offline review only, never acceptance evidence.)
 
 ## Phase C — Hub install and custody (vm2)
 
 - [ ] `install-hub.sh --check-only` then `--dry-run` then apply (root), with the candidate Linux hub
       artifact, its sha256, `--version 2.1.0`, `--min-epoch $N`; add `--sidecar`/`--release-public-key`
-      if landed. It refuses mirror-root overlap, differing existing binary/role; installs
+      if landed (the Linux hub sidecar verifies with the **release** key). It refuses mirror-root
+      overlap, differing existing binary/role; renders the hub unit from the packaging template with
+      `--release-version 2.1.0 --release-sha <hub sha> --release-channel canary`; installs
       `/opt/summrise-hub/summrise-device`, unit, `/var/lib/summrise-hub/{control,secrets,mesh,import,evidence}`,
       `role.json` (0600), enables (does **not** start) `summrise-hub.service`.
 - [ ] Custody ceremony (C5b-M4/M5 runbook; not invented here): epoch-`N` subkey
       `secrets/epoch-N.seed` + signed `secrets/epoch-N.cert.json` (0600, owner `summrise`); optional
       `N+1`; root seed stays with the holder — **never** on the hub. `role.json` `min_epoch` matches.
-- [ ] Review `systemctl cat summrise-hub` / `show -p ExecStart` (no secret/root-seed/page-dir flags;
-      no `--allow-public-bind`), modes/ownership, `nginx -t`; nothing listens on 7736/7737 yet.
+- [ ] Review `systemctl cat summrise-hub` / `show -p ExecStart`: it must include
+      `--release-version 2.1.0 --release-sha <hub sha> --release-channel canary` and no
+      `__RELEASE_*__` placeholders (no secret/root-seed/page-dir flags; no `--allow-public-bind`),
+      modes/ownership, `nginx -t`; nothing listens on 7736/7737 yet.
 - [ ] Evidence: install output, role/secret modes, redacted unit, `ss` before start, custody statement.
 
 ## Phase D — Mesh infrastructure (vm2; no origin impact)
@@ -121,7 +139,8 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
        On any diff/refusal: STOP, do not start the hub.
 5. [ ] Start hub: `sudo systemctl enable --now summrise-hub`; wait; loopback
        `curl -sS -H 'Host: console.saisi.online' http://127.0.0.1:7736/health` → 200
-       `status=ok, version=2.1.0, role=hub, scope=hub`; `ss -ltnp` shows 7736/7737 on 127.0.0.1 only;
+       `status=ok, version=2.1.0, role=hub, scope=hub` (the version comes from the unit's
+       `--release-version` fact); `ss -ltnp` shows 7736/7737 on 127.0.0.1 only;
        wrong Host → 421; journal has no root-seed load. If it fails → recovery/rollback; do not switch
        origin.
 6. [ ] Switch origin: `hub-nginx-switch.sh --to hub --check`; then apply with
@@ -141,13 +160,17 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 - [ ] No `sessions.json`/`sessions.db*` under hub data; old console cookie does not authenticate;
       browser fresh sign-in works (manual, redacted).
 - [ ] Run `exposure-audit.sh` in deployment mode (`exposure-audit.md`); fix failures before proceeding.
-- [ ] Optional baseline `hub-acceptance.sh` run (37 rows) before devices/drills; record FAILs (drills
-      G/H may temporarily switch origin — re-run after re-cutover).
+- [ ] Optional baseline `hub-acceptance.sh` run (37 rows) before devices/drills; pass
+      `--expected-release-sha <hub sha> --expected-release-channel canary` (or let it default to the
+      installed hub binary sha); A2 checks `/health.version`, A11 unit-scan checks the hub ExecStart
+      release flags. Record FAILs (drills G/H may temporarily switch origin — re-run after re-cutover).
 
 ## Phase G — Drill A (origin/console rollback) and re-cutover (before devices upgrade)
 
 - [ ] Execute `rollback.md` §4: hub stop/disable; `hub-nginx-switch.sh --to console`; restore console
-      from the kit + holder seed (`restore-console-host.ps1 -Force -Start`); verify 2.0.50 origin
+      from the kit + holder seed (`restore-console-host.ps1 -Force -Start`); if the hub binary/unit
+      changed, roll back through `deploy-hub.sh --rollback --previous` (it restores both binary and
+      unit release facts); verify 2.0.50 origin
       health/page meta/token/`/installer`; record timings.
 - [ ] Re-cutover: stop console; remove and re-seal the seed; fresh control-store import/designate/
       compare (or recorded pre-drill restore); start hub; `hub-nginx-switch.sh --to hub`; verify
@@ -178,13 +201,14 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 
 - [ ] S6 pointer CAS (release lane) to 2.1.0; E1 pointer checks (version, raw sha/bytes = S4,
       `artifactUrl` v2.1.0/canary device exe, previous 2.0.50 raw sha); E2 `verify-release.py` all PASS
-      (22 assets or approved list, hub checks, no console/shell, tag/source); E3 mirror 22/22 +
-      console URL 404 + v2.0.50 16/16 intact.
+      (22 assets, or the approved 18-asset D3 fallback, hub checks, no console/shell, tag/source);
+      E3 mirror 22/22 (or 18/18 fallback) + console URL 404 + v2.0.50 16/16 intact.
 - [ ] `candidate-check.py` now fails (`candidate-before-pointer violated`) — expected; do not use as a
       post-advance gate.
 - [ ] Soak ≥ 60 min: pointer stable, 2 devices 2.1.0 online, one update each, no restart loop, page
       meta 2.1.0, hub uptime increasing, `.bak` exists, no console (`soak/`).
-- [ ] E5 `RELEASE.md`: 22 pins, tag/source, topology, migration, rollback/kit/retention, known limits
+- [ ] E5 `RELEASE.md`: 22 pins (or 18 for the approved fallback), tag/source, topology, migration,
+      rollback/kit/retention, known limits
       (no STUN 2.1.0, Electron fallback, pending shapes), evidence paths; E6 docs/CI gates (other lanes).
 
 ## Phase K — Decommission the old console (after S6 PASS)

@@ -58,6 +58,18 @@ landed hub-role / M3b / M4 config contract):
 - **`operator.token`:** the hub's typed sign-in credential/config secret (not a client `srm_`
   token; never a control-store file). Proposed location `secrets/operator.token`; if landed
   config names a different path/field, pass it explicitly. Never printed, never in argv.
+- **Unit release facts (`/health.version`):** the hub has no launcher, so the unit passes the
+  existing `summrise-device` flags `--release-version <v> --release-sha <hub artifact sha>
+  --release-channel <canary|stable>`; `/health.version` then reports the release version (2.1.0).
+  `packaging/linux/summrise-hub.service` is a template for those three placeholders (plus paths,
+  user/group, port, relay, optional root key). `install-hub.sh` renders it; `deploy-hub.sh` updates
+  the installed unit in place on deploy/rollback and keeps `<unit>.bak-<prev>` alongside the binary
+  backup; `hub-acceptance.sh` A11 unit-scan asserts the flags and absence of `__RELEASE_*__`.
+  Never install the raw template.
+- **Control-store names (B-5):** migration currently copies the 7 console-shape files
+  (`workspace.json`, `tokens.json`, `devices.json`, `codes.json`, `join-codes.json`,
+  `connections.json`, `peer-revocations.json`) into `control/`. Lead ruling: M3b lands those names;
+  do not migrate through M3a's narrowed `control-*.json` names; re-verify B-5 after M3b lands.
 
 ## Ordering (migration before first start)
 

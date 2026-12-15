@@ -40,7 +40,10 @@ IP/DNS/TLS moves, the maintenance window, and the rollback owner. Freeze control
 1. Same install path: `scripts/deploy/install-hub.sh --check-only` then apply with the **same signed
    artifact/sha/version** and `--min-epoch N`; it creates `/opt/summrise-hub`, `/var/lib/summrise-hub`
    (`control/`, `secrets/`, `mesh/`, `import/`, `evidence/`), `role.json` (0600, `store_dir: "control"`,
-   `secrets/epoch-N.seed`, `secrets/epoch-N.cert.json`), and enables (does not start) the unit.
+   `secrets/epoch-N.seed`, `secrets/epoch-N.cert.json`), renders the unit with the release facts
+   `--release-version 2.1.0 --release-sha <hub artifact sha> --release-channel <canary|stable>` (no
+   `__RELEASE_*__` placeholders), and enables (does not start) the unit. On a moved host the hub
+   binary/sha may differ from the old host; record the new sha and pass it to acceptance.
 2. Restore custody files from the backup (0600, owner `summrise`; key owner-only) and the 7 control
    files into `control/` (0700 dir, 0600 files, owner `summrise`); copy `operator.token` to
    `secrets/operator.token` (0600). Do not start the hub yet.
@@ -66,14 +69,16 @@ IP/DNS/TLS moves, the maintenance window, and the rollback owner. Freeze control
    tailnet IP, update the A record/tailnet name and TLS cert validation; do not widen the listener.
 2. Start `summrise-hub` (and broker/relay if they moved); `systemctl is-active`/`is-enabled`; confirm
    `ss -ltnp` shows 7736/7737 only on 127.0.0.1 and mesh ports only on the tailnet IP; `curl` loopback
-   `/health` with the origin `Host` → 200 hub/2.1.0; wrong Host → 421.
+   `/health` with the origin `Host` → 200 hub/2.1.0 (from the unit's `--release-version` fact); wrong
+   Host → 421; `systemctl cat summrise-hub` shows the release flags matching the new hub binary sha.
 3. Repoint clients/origin and reload nginx (`nginx -t` first); never restart DSH/cloudflared.
 
 ## 4. Re-verify (same acceptance bar as the cutover)
 
 - `scripts/deploy/exposure-audit.sh --device-id <device>` passes in deployment mode;
 - `scripts/deploy/hub-acceptance.sh` passes with the migration reports (or fresh inventory/compare of
-  the restored store), control-dir hashes and role/custody checks;
+  the restored store), control-dir hashes and role/custody checks, and `--expected-release-sha
+  <new hub binary sha> --expected-release-channel <channel>` (A11 unit-scan + A2 `/health.version`);
 - an existing pre-move device token works at the origin (`hub-token-proof.py` / B3), `/fleet` shows
   nodes online, a cross-device call produces exactly one authorization + audit pair, enroll/mint/
   revoke/refusal works, page meta 2.1.0, fresh operator sign-in works, no sessions store;

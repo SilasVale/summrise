@@ -84,6 +84,35 @@ archives a non-empty target as `C:\SummriseConsole.pre-restore-<TS>`, copies the
 to the path named by `run-console.cmd`, and restricts the seed ACL (warning if `icacls` cannot be
 confirmed). It never touches the Electron/device install. Record stop→restore→start timings.
 
+## 3.1 Hub binary and unit rollback (`deploy-hub.sh`, vm2)
+
+The hub unit carries the release facts behind `/health.version`: `install-hub.sh` renders
+`packaging/linux/summrise-hub.service` with `--release-version <v> --release-sha <hub sha>
+--release-channel <channel>`; a first install or re-provision must leave no `__RELEASE_*__`
+placeholders. `deploy-hub.sh` updates the installed unit in place on deploy, backs up both binary
+(`summrise-device.bak-<prev>`) and unit (`<unit>.bak-<prev>`), records `previous.channel` /
+`previous.unit_backup` in `.deploy-state.json`, runs `daemon-reload` + restart and checks health.
+
+- **Rollback**: `sudo scripts/deploy/deploy-hub.sh --rollback --previous --unit-dir /etc/systemd/system`
+  (or `--rollback --to <binary backup> --version <prev> [--channel canary|stable]`) restores the
+  target binary and unit, reloads/restarts and verifies health. The target unit is the matching
+  recorded/versioned unit backup; if none exists, the script derives the target release flags from
+  the installed unit (preserving install paths, user/group, port and root-key flags) and refuses an
+  old unit backup whose recorded release facts disagree with the rollback target. The replaced
+  current binary/unit are kept as `.rollback-<cur-version>`.
+- **Auto-rollback**: a failed deploy health poll or restart restores both binary and unit before
+  re-health-checking. `--no-auto-rollback` leaves both candidate binary and unit installed and prints
+  the exact `install_atomic`/`daemon-reload`/`restart` recovery commands.
+- **check-only**: fails when the installed unit is missing, lacks valid release flags, or its
+  `--release-version`/`--release-sha` disagree with health / the installed binary sha.
+- If the installed unit predates the template/placeholders (or is an unrendered template), re-run
+  `install-hub.sh` with the same binary sha to render it before deploying/rolling back.
+- Evidence: deploy/rollback JSON includes the binary and unit backup paths and release facts; keep
+  redacted `systemctl cat`/`show -p ExecStart`. After rollback, `hub-acceptance.sh` A11 unit-scan
+  must pass with `--expected-release-sha` (default: installed hub binary sha) and
+  `--expected-release-channel`. This path does not touch the 9VH rollback kit, mirror, pointer or
+  nginx.
+
 ## 4. Drill A — origin/console rollback and re-cutover (Phase G, before devices are upgraded)
 
 Run while devices are still 2.0.50; do not advance the pointer.
@@ -142,6 +171,9 @@ sequence (Phase E/F) and re-run the exposure audit + acceptance.
   reports `OlderThanInstalled` while the pointer is newer.
 - The newer release's own rollback kit must be built/tested the same way (same scripts; new expected
   sha/version); an older kit is not a rollback for a newer state without a recorded plan.
+- Hub binary/unit rollout on a later release uses the same `deploy-hub.sh` path with the new
+  `--version`, candidate `--sha256`, `--channel` and (if signed) `--sidecar`/`--release-public-key`;
+  the unit release facts move with the binary and rollback restores both (§3.1).
 
 ## 8. Retention and cleanup
 
