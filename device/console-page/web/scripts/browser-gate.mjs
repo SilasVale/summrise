@@ -3434,13 +3434,73 @@ try {
   // the machine and left #home, so the one action the block exists for did nothing where the
   // operator was looking. It now selects and opens Device → Machine, where an absent machine's
   // last facts live.
+  const entries = () => page.evaluate(() => history.length);
+  const beforeAttention = await entries();
   await page.getByRole('button', { name: 'Open machine for DESKTOP-CPH4KB2' }).click();
   await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const attentionHash = await page.evaluate(() => window.location.hash);
-  if (attentionHash !== '#device/machine') {
+  // The machine rides the fragment as `?machine=`; the door's position is the part before it.
+  if (attentionHash.split('?')[0] !== '#device/machine') {
     throw new Error(`the attention door landed on ${JSON.stringify(attentionHash)}`);
   }
   step('the attention door opened DESKTOP-CPH4KB2 on Device → Machine');
+  // **A DOOR PUSHES ONCE; A TAB REPLACES; BACK RETURNS TO THE DOOR'S ORIGIN.** The attention door
+  // is the cheapest real door on this page, and the tab strip the cheapest switcher.
+  if ((await entries()) !== beforeAttention + 1) {
+    throw new Error('a machine door did not add exactly one history entry');
+  }
+  await page
+    .getByRole('navigation', { name: 'Machine sections' })
+    .getByRole('button', { name: 'Files', exact: true })
+    .click();
+  await page.waitForFunction(() => location.hash.startsWith('#device/files'), null, { timeout: 10_000 });
+  if ((await entries()) !== beforeAttention + 1) {
+    throw new Error('a Device tab added a history entry');
+  }
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => location.hash === '#home', null, { timeout: 10_000 });
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
+  if ((await entries()) !== beforeAttention + 1) {
+    throw new Error('Back wrote a new history entry');
+  }
+  step('a machine door pushed one entry, a tab replaced it, and Back returned to Home');
+
+  // **THE MACHINE RIDES ONLY THE DESTINATIONS SCOPED TO IT.** Activity's window is the selected
+  // machine's, so its address names the machine; Home is the fleet's dashboard, so the same
+  // selection is not pinned into `#home`. Reloading Activity's address is the same position:
+  // with the remembered machine dropped, only the URL can put it back.
+  const scopedMachine = await page.evaluate(() => localStorage.getItem('summrise.selected.device'));
+  if (!scopedMachine) throw new Error('the Home leg left no selected machine to scope Activity');
+  await clickWorkspace('Activity');
+  await page.waitForFunction(() => location.hash.startsWith('#activity'), null, { timeout: 10_000 });
+  const activityAddress = await page.evaluate(() => location.hash);
+  const activityMachine = new URLSearchParams(activityAddress.split('?')[1] ?? '').get('machine');
+  if (activityMachine !== scopedMachine) {
+    throw new Error(
+      `Activity's address ${JSON.stringify(activityAddress)} does not name ${scopedMachine}`
+    );
+  }
+  const scopedLabel = (await page.locator('.machine-menu-label').textContent())?.trim();
+  if (!scopedLabel) throw new Error('Activity drew no machine label');
+  step(`Activity names the selected machine in its address (${activityAddress})`);
+
+  await page.evaluate(() => localStorage.removeItem('summrise.selected.device'));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(
+    (label) => document.querySelector('.machine-menu-label')?.textContent?.trim() === label,
+    scopedLabel,
+    { timeout: 10_000 }
+  );
+  const reloadedAddress = await page.evaluate(() => location.hash);
+  if (reloadedAddress !== activityAddress) {
+    throw new Error(`reloading Activity moved its address: ${reloadedAddress}`);
+  }
+  await page.evaluate((id) => localStorage.setItem('summrise.selected.device', id), scopedMachine);
+  step(`reloading ${activityAddress} restored ${scopedLabel} from the address alone`);
+
+  await clickWorkspace('Overview');
+  await page.waitForFunction(() => location.hash === '#home', null, { timeout: 10_000 });
+  step("Home stays #home with a machine selected: the fleet page is not one machine's");
 
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
@@ -4462,7 +4522,7 @@ try {
   if (state.created !== createdBeforeLink) {
     throw new Error('the terminal deep link created a session; it may only open the dialog');
   }
-  await page.waitForFunction(() => window.location.hash === '#device/terminal', null, {
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/terminal', null, {
     timeout: 10_000
   });
   // The dialog's entrance and the tab strip's segment wash are transitions, and the screenshot is
@@ -4500,7 +4560,7 @@ try {
   if (state.browserOpens !== browserOpensBeforeLink) {
     throw new Error('the browser deep link called browser.open; it may only prefill the address');
   }
-  await page.waitForFunction(() => window.location.hash === '#device/screen/browser', null, {
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/screen/browser', null, {
     timeout: 10_000
   });
   // The tab strip's segment wash and the Screen view's segment are transitions; settle before the
@@ -4514,7 +4574,7 @@ try {
   // The page keeps the Screen view in state across fragment changes; the later Screen legs measure
   // the desktop view, so this leg gives it back before moving on.
   await page.getByRole('button', { name: 'Machine screen' }).click();
-  await page.waitForFunction(() => window.location.hash === '#device/screen', null, {
+  await page.waitForFunction(() => window.location.hash.split('?')[0] === '#device/screen', null, {
     timeout: 10_000
   });
 

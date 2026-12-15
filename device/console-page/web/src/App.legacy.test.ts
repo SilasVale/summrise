@@ -107,6 +107,14 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "29fc391bcd68c2cd330473e5562f502fab50ecd31b0f363678297d1e5f8985f7",
     why: "integration/stage3: copy-clarity merged over the Stage 2 page (plain-word copy replayed on the final structure; Ops copy hunks dropped with the retired tree)",
   },
+  {
+    sha: "1c43de1de3ea832fe04eeba5205e35b0250e0087a5ad1bc185bd0bba8724d9dc",
+    why: "history navigation: one address writer (doors push, switchers replace), the machine rides the fragment, the skip link focuses without an entry, overlays close on a position change - a04e7d93",
+  },
+  {
+    sha: "66a2f6bf93eec9f57e8343ae2896499fefd474d2cd6a3160cef698b2b5303477",
+    why: "integration/stage3: history-nav merged over the Stage 2 page (address writer and Back restore on the six-tab Device; the retired Overview tab's entries adapted to Terminal)",
+  },
 ];
 
 describe("flag-off legacy page", () => {
