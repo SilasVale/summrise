@@ -37,7 +37,7 @@ pub(crate) async fn aggregate_mcp(
     let Some(bearer) = crate::mcp::bearer_from_headers(&headers, false) else {
         let problem = crate::mcp::bearer_problem(&headers);
         let error = bearer_unauthorized("/mcp/all", problem, "a fleet token (srm_…)");
-        let detail = error.code;
+        let detail = error.code();
         return app
             .refuse_attributed(&headers, "/mcp/all", peer, None, error, detail)
             .await

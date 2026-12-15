@@ -46,6 +46,8 @@ use crate::router::{
 use crate::workspace::{PrincipalId, Role as ConsoleRole};
 use crate::{auth, hex};
 
+mod audit;
+
 mod bootstrap;
 
 use bootstrap::{exchange, refresh};
@@ -53,8 +55,6 @@ use bootstrap::{exchange, refresh};
 mod dispatch;
 
 mod frames;
-
-mod http_dispatch;
 
 mod route_grant;
 
@@ -76,9 +76,6 @@ pub(crate) use dispatch::{
 
 pub(crate) use stream::{stream_cursor, stream_up_receive};
 pub(crate) use verify::{verify_assertion, verify_credential};
-
-#[cfg(test)]
-mod tests_http;
 
 #[cfg(test)]
 mod tests_stream;

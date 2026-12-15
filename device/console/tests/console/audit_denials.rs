@@ -49,7 +49,6 @@ async fn the_audit_lists_the_newest_lines_first() {
         vec![
             json!("grant"),
             json!("register"),
-            json!("enroll"),
             json!("auth"),
             json!("enroll"),
             json!("auth")
@@ -679,7 +678,7 @@ async fn the_denials_list_the_newest_lines_first() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = send(fixture.app(), get("/fleet", None)).await;
+    let (status, _) = send(fixture.app(), get("/audit", None)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let session = fixture.authenticate().await;

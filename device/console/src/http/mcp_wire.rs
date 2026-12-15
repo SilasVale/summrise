@@ -122,7 +122,7 @@ pub(super) fn owned_address(
 ) -> Result<(), ApiError> {
     match app.device_for(&app.principal(), device_id, code) {
         Ok(_) => Ok(()),
-        Err(error) if error.code == code => Err(ApiError::forbidden(code)),
+        Err(error) if error.code() == code => Err(ApiError::forbidden(code)),
         Err(error) => Err(error),
     }
 }
@@ -448,5 +448,52 @@ mod tests {
             "params": { "name": "" },
         });
         assert_eq!(requested_tool(&empty), Err(()));
+    }
+
+    /// A token's role claim is its ceiling at the MCP door: a member token is refused with its own
+    /// detail, while operator, admin and legacy (no claim) tokens are admitted as before.
+    #[tokio::test]
+    async fn a_member_token_cannot_call_a_service_but_operator_and_legacy_tokens_can() {
+        use crate::tokens::{Draft, TokenScope};
+
+        let console = crate::http::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+        let mint = |role: Option<Role>| {
+            let draft = Draft {
+                name: "door".to_owned(),
+                scope: TokenScope::Device("ab".repeat(32)),
+                tools: vec!["files.read".to_owned()],
+                advertised_tools: std::collections::BTreeSet::new(),
+                allow_destructive: false,
+                expires_in_s: None,
+                grant_epoch: None,
+                role,
+            };
+            lock(&app.tokens)
+                .create_for(draft, |_| true, 1_000, &here)
+                .expect("a token is minted")
+                .1
+        };
+
+        let member = mint(Some(Role::Member));
+        assert!(
+            matches!(
+                live_token(&app, &member),
+                Err(TokenRefusal::Unauthenticated("member_api_token"))
+            ),
+            "a member token may not call a service"
+        );
+
+        for secret in [
+            mint(Some(Role::Operator)),
+            mint(Some(Role::Admin)),
+            mint(None),
+        ] {
+            assert!(
+                live_token(&app, &secret).is_ok(),
+                "an operator, admin or legacy token calls"
+            );
+        }
     }
 }

@@ -388,7 +388,7 @@ pub(super) fn resolve_panel_target(app: &AppState) -> Result<Option<String>, Api
     };
     match app.device_for(&app.principal(), id, WS_DEVICE_DENIED) {
         Ok(_) => {}
-        Err(error) if error.status == StatusCode::NOT_FOUND => return Err(unknown_device(id)),
+        Err(error) if error.status() == StatusCode::NOT_FOUND => return Err(unknown_device(id)),
         Err(error) => return Err(error),
     }
     if !app.channels.online_for(&app.principal().workspace, id) {

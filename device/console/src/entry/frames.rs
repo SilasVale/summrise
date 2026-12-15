@@ -53,7 +53,7 @@ mod tests {
     use serde_json::{json, Value};
     use summrise_protocol::{EntryCall, EntryReply, EntryStreamFrame, EntryStreamUp, StreamKind};
 
-    use crate::entry::http_dispatch::base64_encode;
+    use crate::entry::audit::base64_encode;
     use crate::http::AppState;
 
     use super::super::stream::{stream_cursor, stream_up_receive, StreamUpOutcome};

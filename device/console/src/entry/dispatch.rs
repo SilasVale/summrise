@@ -15,13 +15,12 @@ use axum::Router;
 use serde_json::Value;
 use summrise_protocol::{
     EntryCall, EntryCallError, EntryReply, EntryStreamFrame, EntryStreamUp, ENTRY_OP_EXCHANGE,
-    ENTRY_OP_HTTP_REQUEST, ENTRY_OP_REFRESH, ENTRY_OP_ROUTE_GRANT,
+    ENTRY_OP_REFRESH, ENTRY_OP_ROUTE_GRANT,
 };
 
 use crate::http::AppState;
 use crate::workspace::{PrincipalId, Role as ConsoleRole};
 
-use super::http_dispatch::{audit_http_dispatch, http_request};
 use super::stream::stream_request;
 use super::{exchange, refresh, route_grant};
 
@@ -197,32 +196,11 @@ async fn handle(
             EntryCallError::UnknownOp => "unknown_op",
             EntryCallError::Malformed => "malformed",
         };
-        // An http call refused here never reaches its arm, but it is still a dispatch
-        // refusal (ruling Q3): it writes its one `entry_route` row, with no verified
-        // actor - the body that failed validation names no trusted principal.
-        if call.op == ENTRY_OP_HTTP_REQUEST {
-            let claimed = |name: &str, hex_len: usize| {
-                let text = call
-                    .body
-                    .get(name)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if text.len() == hex_len {
-                    text.to_owned()
-                } else {
-                    String::new()
-                }
-            };
-            let entry_device = claimed("entry_device", 64);
-            let request_id = claimed("request_id", 32);
-            audit_http_dispatch(&app, &entry_device, &request_id, 0, Some(code), None).await;
-        }
         return EntryReply::refused(code);
     }
     match call.op.as_str() {
         ENTRY_OP_EXCHANGE => exchange(&router, &app, &call.body).await,
         ENTRY_OP_REFRESH => refresh(&router, &app, &call.body).await,
-        ENTRY_OP_HTTP_REQUEST => http_request(&router, &app, &call.body).await,
         ENTRY_OP_ROUTE_GRANT => route_grant(&app, &caller, &call.body).await,
         // `validate` closed the set; this arm is the compiler's exhaustive answer, not a policy.
         _ => EntryReply::refused("unknown_op"),

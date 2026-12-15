@@ -16,7 +16,7 @@ mod tests {
     use serde_json::{json, Value};
     use summrise_protocol::{EntryCall, EntryReply, EntryStreamFrame, StreamKind};
 
-    use super::super::http_dispatch::base64_encode;
+    use super::super::audit::base64_encode;
     use super::super::stream::StreamUpOutcome;
     use super::super::tests::{
         assert_stream_frame_discipline, caller_id, collecting_sink, console, minted_assertion,

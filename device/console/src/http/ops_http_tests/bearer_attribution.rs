@@ -106,7 +106,7 @@ async fn a_refusal_without_a_bearer_still_names_the_route_and_source() {
 #[tokio::test]
 async fn an_operator_route_refusal_names_its_route_and_source() {
     let console = real_console();
-    for uri in ["/tokens", "/ops/query"] {
+    for uri in ["/audit", "/ops/query"] {
         let mut request = Request::builder()
             .uri(uri)
             .body(Body::empty())

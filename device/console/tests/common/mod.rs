@@ -28,6 +28,7 @@ use summrise_console::Config;
 use summrise_console::Console;
 use summrise_console::OpsPolicy;
 use summrise_console::SubkeyConfig;
+use summrise_console::testing;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -271,16 +272,14 @@ impl Fixture {
         authenticate_on(&self.console).await
     }
 
-    /// A real member session: mint a join code as the admin, then spend it on `/join`.
+    /// A real member session: seed a join code in the console's own store, then spend it on the
+    /// kept `/join` route. `/members/join-codes` moved to the control role (C3), so the code is
+    /// seeded through the test-only `testing` seam instead of the removed HTTP route.
     pub(crate) async fn member_session(&self) -> String {
-        let admin = self.authenticate().await;
-        let (status, body) = send(
-            self.app(),
-            post_json_bearer("/members/join-codes", &admin, json!({ "role": "member" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "join code: {body}");
-        let code = body["code"].as_str().expect("a join code").to_owned();
+        let (code, _expires) =
+            testing::seed_join_code(&self.console, summrise_console::workspace::Role::Member, self.now_ms())
+                .await
+                .expect("a join code is seeded");
         let (status, body) = send(self.app(), post_json("/join", json!({ "code": code }))).await;
         assert_eq!(status, StatusCode::OK, "join: {body}");
         body["token"]
@@ -289,43 +288,48 @@ impl Fixture {
             .to_owned()
     }
 
-    /// `POST /enroll`, asserting the operator session is enough and returning the code.
-    pub(crate) async fn enroll(&self, session: &str) -> (String, u64) {
-        let (status, body) =
-            send(self.app(), post_json_bearer("/enroll", session, json!({}))).await;
-        assert_eq!(status, StatusCode::OK, "enrollment: {body}");
-        let code = body["code"]
-            .as_str()
-            .expect("an enrollment code is a string")
-            .to_owned();
-        let expires_at_ms = body["expires_at_ms"]
-            .as_u64()
-            .expect("an enrollment code has an expiry");
-        (code, expires_at_ms)
+    /// Seed one outstanding enrollment code, as `POST /enroll` did before C3b removed the route.
+    pub(crate) async fn enroll(&self, _session: &str) -> (String, u64) {
+        testing::seed_enrollment_code(&self.console, self.now_ms())
+            .await
+            .expect("an enrollment code is seeded")
     }
 
-    /// Register a device end to end: operator session, one-time code, signed registration.
+    /// Register a device as `POST /devices` did before C3b removed the route: the registry row
+    /// (with the channel token's hash) and the `register` audit row are seeded through the
+    /// test-only `testing` seam. The exact token is returned so a channel test can present it.
     pub(crate) async fn register(&self, key: &SigningKey) -> (String, String) {
         let session = self.authenticate().await;
-        let (code, _) = self.enroll(&session).await;
-        let (status, body) = self.register_with_code(key, &code, self.now_ms()).await;
-        assert_eq!(status, StatusCode::OK, "registration: {body}");
-        let id = body["id"].as_str().expect("an id").to_owned();
-        let token = body["token"].as_str().expect("a device token").to_owned();
-        (id, token)
-    }
-
-    pub(crate) async fn register_with_code(
-        &self,
-        key: &SigningKey,
-        code: &str,
-        ts_ms: u64,
-    ) -> (StatusCode, Value) {
-        send(
-            self.app(),
-            post_json("/devices", registration_body(key, code, ts_ms)),
+        let _ = session;
+        let token = registration_token();
+        let id = testing::seed_device(
+            &self.console,
+            &public_hex(key),
+            None,
+            &token,
+            self.now_ms(),
         )
         .await
+        .expect("the test device registers");
+        (id, hex(&token))
+    }
+
+    /// Register a device already carrying a display name.
+    ///
+    /// Device naming moved to the control role with the removal of `POST /fleet/:id/name` (C3b);
+    /// the console's aggregate door still resolves names, so tests seed the name directly.
+    pub(crate) async fn register_named(&self, key: &SigningKey, name: &str) -> (String, String) {
+        let token = registration_token();
+        let id = testing::seed_device(
+            &self.console,
+            &public_hex(key),
+            Some(name),
+            &token,
+            self.now_ms(),
+        )
+        .await
+        .expect("the test device registers");
+        (id, hex(&token))
     }
 
     pub(crate) async fn create_grant(
@@ -357,22 +361,17 @@ impl Fixture {
         expires_in_s: u64,
         allow_destructive: bool,
     ) -> Value {
-        let (status, body) = send(
-            self.app(),
-            post_json_bearer(
-                "/grants",
-                session,
-                json!({
-                    "device_id": device_id,
-                    "tools": tools,
-                    "expires_in_s": expires_in_s,
-                    "allow_destructive": allow_destructive,
-                }),
-            ),
+        let _ = session;
+        testing::seed_grant(
+            &self.console,
+            device_id,
+            tools,
+            expires_in_s,
+            allow_destructive,
+            self.now_ms(),
         )
-        .await;
-        assert_eq!(status, StatusCode::OK, "grant: {body}");
-        body
+        .await
+        .expect("the grant is signed")
     }
 
     /// `POST /tokens`: the operator's permanent-token mint, with every field named.
@@ -399,19 +398,32 @@ impl Fixture {
         allow_destructive: bool,
         expires_in_s: Option<u64>,
     ) -> (StatusCode, Value) {
-        let mut body = json!({
-            "name": name,
-            "device_id": device_id,
-            "tools": tools,
-            "allow_destructive": allow_destructive,
-        });
-        if let Some(seconds) = expires_in_s {
-            body["expires_in_s"] = json!(seconds);
+        let _ = session;
+        let role = summrise_console::workspace::Role::Admin;
+        match testing::seed_token(
+            &self.console,
+            name,
+            Some(device_id),
+            None,
+            tools,
+            &[],
+            allow_destructive,
+            expires_in_s,
+            role,
+            self.now_ms(),
+        )
+        .await
+        {
+            Ok(body) => (StatusCode::CREATED, body),
+            Err(error) => (
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "seed_refused", "detail": error }),
+            ),
         }
-        send(self.app(), post_json_bearer("/tokens", session, body)).await
     }
 
-    /// `POST /tokens` for one aggregate token: an explicit device list, no single device.
+    /// An aggregate token, as `POST /tokens` minted it before C3b removed the route: an explicit
+    /// device list, no single device, seeded through the test-only `testing` seam.
     pub(crate) async fn create_aggregate_token(
         &self,
         session: &str,
@@ -419,20 +431,28 @@ impl Fixture {
         device_ids: &[String],
         tools: &[&str],
     ) -> (StatusCode, Value) {
-        send(
-            self.app(),
-            post_json_bearer(
-                "/tokens",
-                session,
-                json!({
-                    "name": name,
-                    "device_ids": device_ids,
-                    "tools": tools,
-                    "allow_destructive": false,
-                }),
-            ),
+        let _ = session;
+        let role = summrise_console::workspace::Role::Admin;
+        match testing::seed_token(
+            &self.console,
+            name,
+            None,
+            Some(device_ids),
+            tools,
+            &[],
+            false,
+            None,
+            role,
+            self.now_ms(),
         )
         .await
+        {
+            Ok(body) => (StatusCode::CREATED, body),
+            Err(error) => (
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "seed_refused", "detail": error }),
+            ),
+        }
     }
 
     /// `POST /tokens/:id/rotate`: replace one token's secret, keeping its scope.
@@ -572,6 +592,16 @@ pub(crate) fn public_hex(key: &SigningKey) -> String {
     hex(&key.verifying_key().to_bytes())
 }
 
+/// One deterministic channel token for a seeded test device: unique per call so two devices never
+/// share a token, never zero so a "wrong token" test differs from an absent one.
+pub(crate) fn registration_token() -> [u8; 32] {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut token = [0x5a_u8; 32];
+    token[..8].copy_from_slice(&sequence.to_le_bytes());
+    token
+}
+
 /// The exact body a device sends to register: a code, its clock, and a signature over
 /// `register\n{id}\n{code}\n{ts_ms}`.
 pub(crate) fn registration_body(key: &SigningKey, code: &str, ts_ms: u64) -> Value {
@@ -608,41 +638,40 @@ pub(crate) async fn register_fixture_device(fixture: &Fixture, key: &SigningKey)
     fixture.register(key).await.0
 }
 
-/// One device's row from `/fleet`, or a failure that shows the whole answer.
-pub(crate) async fn fleet_row(app: Router, session: &str, device_id: &str) -> Value {
-    let (status, fleet) = send(app, get("/fleet", Some(session))).await;
-    assert_eq!(status, StatusCode::OK, "the fleet read: {fleet}");
-    fleet
-        .as_array()
-        .expect("the fleet is a list")
-        .iter()
-        .find(|entry| entry["id"] == json!(device_id))
-        .cloned()
-        .unwrap_or_else(|| panic!("the device {device_id} is listed: {fleet}"))
-}
-
-/// Wait until the console has processed the dropped socket and the row says offline.
-pub(crate) async fn wait_until_offline(app: Router, session: &str, device_id: &str) -> Value {
+/// Wait until the console's `/health` counts at least one connected device.
+///
+/// The `/fleet` row that used to be the presence barrier moved to the control role (C3), so the
+/// kept console tests observe the same channel-presence decision through `/health`'s `online`
+/// count instead. A single-device test sees `online` go from 0 to 1 when its channel is counted.
+pub(crate) async fn wait_until_online(
+    app: Router,
+    _session: &str,
+    _device_id: &str,
+) -> Value {
     for _ in 0..100 {
-        let listed = fleet_row(app.clone(), session, device_id).await;
-        if listed["online"] == json!(false) {
-            return listed;
+        let (status, health) = send(app.clone(), get("/health", None)).await;
+        if status == StatusCode::OK && health["online"].as_u64().unwrap_or(0) >= 1 {
+            return health;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the dropped channel still counts as online");
+    panic!("the channel never counted as online in /health");
 }
 
-/// Wait until a frame has been recorded and the row says online.
-pub(crate) async fn wait_until_online(app: Router, session: &str, device_id: &str) -> Value {
+/// Wait until the console has processed the dropped socket and `/health` counts no online device.
+pub(crate) async fn wait_until_offline(
+    app: Router,
+    _session: &str,
+    _device_id: &str,
+) -> Value {
     for _ in 0..100 {
-        let listed = fleet_row(app.clone(), session, device_id).await;
-        if listed["online"] == json!(true) {
-            return listed;
+        let (status, health) = send(app.clone(), get("/health", None)).await;
+        if status == StatusCode::OK && health["online"] == json!(0) {
+            return health;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the channel never carried a frame");
+    panic!("the dropped channel still counts as online in /health");
 }
 
 // ---- the device channel and the operator's /mcp proxy -------------------------------------------
@@ -971,6 +1000,36 @@ pub(crate) fn seed_audit_file(fixture: &Fixture, name: &str, lines: &[Value]) {
         .expect("the lines are recorded");
 }
 
+/// One token record as persisted in `<data>/tokens.json`, found by id.
+///
+/// The token CRUD/list routes moved to the control role (C3), so a kept console test that needs a
+/// token fact reads the registry file the console still writes to.
+pub(crate) fn stored_token(fixture: &Fixture, id: &str) -> Value {
+    let text = fs::read_to_string(fixture.config.data.join("tokens.json"))
+        .expect("the tokens file is readable");
+    let records: Vec<Value> = serde_json::from_str(&text).expect("the tokens file is JSON");
+    records
+        .into_iter()
+        .find(|record| record["id"] == json!(id))
+        .unwrap_or_else(|| panic!("the token {id} is in the registry"))
+}
+
+/// Remove a seeded token's record from `<data>/tokens.json`.
+///
+/// This is the state a successful `DELETE /tokens/:id` leaves (the registry keeps no revoked flag,
+/// the record is gone). The caller reloads the console: `fixture.console = fixture.restart()`.
+pub(crate) fn drop_token_record(fixture: &Fixture, id: &str) {
+    let path = fixture.config.data.join("tokens.json");
+    let text = fs::read_to_string(&path).expect("the tokens file is readable");
+    let mut records: Vec<Value> = serde_json::from_str(&text).expect("the tokens file is JSON");
+    records.retain(|record| record["id"] != json!(id));
+    fs::write(
+        &path,
+        serde_json::to_string(&records).expect("the tokens file serializes"),
+    )
+    .expect("the token record is removed");
+}
+
 /// The audit lines as text, for "no body was logged" checks.
 pub(crate) fn audit_text(fixture: &Fixture) -> String {
     let mut text = String::new();
@@ -991,7 +1050,29 @@ pub(crate) async fn connected_device(
     server: &TestServer,
     key: &SigningKey,
 ) -> (String, String, DeviceSocket) {
-    let (device_id, token) = fixture.register(key).await;
+    connected_with(fixture, server, key, None).await
+}
+
+/// [`connected_device`] for a device that must carry a display name; see [`Fixture::register_named`].
+pub(crate) async fn connected_device_named(
+    fixture: &Fixture,
+    server: &TestServer,
+    key: &SigningKey,
+    name: &str,
+) -> (String, String, DeviceSocket) {
+    connected_with(fixture, server, key, Some(name)).await
+}
+
+async fn connected_with(
+    fixture: &Fixture,
+    server: &TestServer,
+    key: &SigningKey,
+    name: Option<&str>,
+) -> (String, String, DeviceSocket) {
+    let (device_id, token) = match name {
+        Some(name) => fixture.register_named(key, name).await,
+        None => fixture.register(key).await,
+    };
     let mut device = open_channel(server, &device_id, &token)
         .await
         .expect("the device channel");
@@ -1059,41 +1140,6 @@ pub(crate) async fn pinned_device(
     let session = fixture.authenticate().await;
     wait_until_online(fixture.app(), &session, &device_id).await;
     (device_id, token, device)
-}
-
-/// The `services` field `/fleet` serves for `device_id`, or `None` when the row omits it.
-pub(crate) async fn fleet_services(
-    fixture: &Fixture,
-    session: &str,
-    device_id: &str,
-) -> Option<Vec<String>> {
-    let row = fleet_row(fixture.app(), session, device_id).await;
-    row.get("services").and_then(Value::as_array).map(|names| {
-        names
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    })
-}
-
-/// Wait until `/fleet` serves exactly `expected` as the device's services.
-pub(crate) async fn wait_for_services(
-    fixture: &Fixture,
-    session: &str,
-    device_id: &str,
-    expected: Option<&[&str]>,
-) -> Option<Vec<String>> {
-    let expected: Option<Vec<String>> =
-        expected.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
-    for _ in 0..100 {
-        let served = fleet_services(fixture, session, device_id).await;
-        if served == expected {
-            return served;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("the services never became {expected:?}");
 }
 
 /// Register `names` on a device's channel, as a real device does.

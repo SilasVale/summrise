@@ -1,8 +1,7 @@
 //! the documented-routes matrix against docs/CONSOLE-ROUTES.md.
 
 use crate::common::{
-    c1_assertions, http_status, matrix_request, probe, registration_body, signing_key, BodyRead,
-    Fixture, TestServer,
+    http_status, matrix_request, probe, signing_key, BodyRead, Fixture, TestServer,
 };
 use axum::http::header;
 use axum::http::StatusCode;
@@ -13,7 +12,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 73 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 39 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -31,7 +30,6 @@ enum Door {
     CredentialInBody,
     OneTimeCode,
     Operator,
-    OperatorAdmin,
     OperatorRole,
     OperatorOps,
     OperatorTakeover,
@@ -40,7 +38,6 @@ enum Door {
     FleetToken,
     DeviceTokenOrGrant,
     Heartbeat,
-    C1Mint,
 }
 
 impl Door {
@@ -50,8 +47,6 @@ impl Door {
     fn from_cell(cell: &str) -> Option<Self> {
         if cell.contains("public") {
             Some(Door::Public)
-        } else if cell.contains("C1 mint") {
-            Some(Door::C1Mint)
         } else if cell.contains("credential in body") {
             Some(Door::CredentialInBody)
         } else if cell.contains("one-time code in query") {
@@ -72,8 +67,6 @@ impl Door {
             Some(Door::OperatorTakeover)
         } else if cell.contains("operator role") {
             Some(Door::OperatorRole)
-        } else if cell.contains("admin") {
-            Some(Door::OperatorAdmin)
         } else if cell.contains("OperatorSession") {
             Some(Door::Operator)
         } else {
@@ -143,16 +136,12 @@ fn documented_route_rows() -> Vec<DocRow> {
 
 #[tokio::test]
 async fn every_documented_route_enforces_its_documented_auth_class() {
-    // The P3-5 routes are flag-gated at load; the matrix must prove them, not their 404 fallback.
-    std::env::set_var("SUMMRISE_P3_PRINCIPALS", "1");
-    // The C1 mint is flag-gated too; the flag-off half is the test right below.
-    let _c1 = c1_assertions(true);
     let fixture = Fixture::new("route-auth-matrix");
     let session = fixture.authenticate().await;
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 73, "the doc names 73 method+path pairs");
+    assert_eq!(rows.len(), 39, "the doc names 39 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -180,44 +169,6 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
 /// The path is not merely a handler answering 404: it falls to the console's page-shaped
 /// fallback, and a registered path would answer 405 to the wrong method and name its methods in
 /// `Allow`. Both are asserted, so "absent" means absent from the router.
-#[tokio::test]
-async fn the_c1_mint_row_is_absent_when_its_flag_is_off() {
-    let _c1 = c1_assertions(false);
-    let fixture = Fixture::new("route-auth-matrix-c1-off");
-    let row = documented_route_rows()
-        .into_iter()
-        .find(|row| row.door == Door::C1Mint)
-        .expect("the doc names the C1 mint");
-    for method in ["POST", "PUT"] {
-        let reply = probe(
-            fixture.app(),
-            matrix_request(method, &row.uri(), None, None),
-            BodyRead::Read,
-        )
-        .await;
-        assert_eq!(
-            reply.status,
-            StatusCode::SEE_OTHER,
-            "{} {method} is not a route",
-            row.label()
-        );
-        assert_eq!(
-            reply
-                .headers
-                .get(header::LOCATION)
-                .and_then(|value| value.to_str().ok()),
-            Some("/#principal/assertion"),
-            "{} {method} falls to the page fallback",
-            row.label()
-        );
-        assert!(
-            reply.headers.get(header::ALLOW).is_none(),
-            "{} {method}: a registered path would name its methods",
-            row.label()
-        );
-    }
-}
-
 /// The entry door's namespace is not a page destination (2.0.50).
 ///
 /// The device's entry door owns `/entry/*`; the console owns none of it, and the page has no
@@ -277,7 +228,6 @@ async fn exercise_documented_row(
         Door::CredentialInBody => verify_credential_in_body(fixture, row).await,
         Door::OneTimeCode => verify_one_time_code(fixture, row, &uri).await,
         Door::Operator
-        | Door::OperatorAdmin
         | Door::OperatorOps
         | Door::OperatorTakeover
         | Door::OperatorPage
@@ -287,7 +237,6 @@ async fn exercise_documented_row(
         Door::FleetToken | Door::DeviceTokenOrGrant => {
             verify_mcp_door(fixture, session, row, &uri).await
         }
-        Door::C1Mint => verify_c1_mint(fixture, session, row, &uri).await,
     }
 }
 
@@ -440,65 +389,6 @@ async fn verify_credential_in_body(fixture: &Fixture, row: &DocRow) -> Option<&'
                 row.label()
             );
         }
-        "/devices" => {
-            // The body IS the credential: no session exists yet. An empty body is refused by the
-            // shape, a well-shaped one by the signature, and a correctly signed one by the
-            // one-time code. None of them mints a device.
-            let key = signing_key(0x77);
-            let empty = probe(
-                fixture.app(),
-                matrix_request("POST", "/devices", None, Some(json!({}))),
-                BodyRead::Read,
-            )
-            .await;
-            assert_eq!(
-                empty.status,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "{} refuses an empty body",
-                row.label()
-            );
-
-            let mut bad_signature = registration_body(&key, &"0".repeat(64), fixture.now_ms());
-            bad_signature["signature"] = json!("00".repeat(64));
-            let refused = probe(
-                fixture.app(),
-                matrix_request("POST", "/devices", None, Some(bad_signature)),
-                BodyRead::Read,
-            )
-            .await;
-            assert_eq!(
-                refused.status,
-                StatusCode::FORBIDDEN,
-                "{} refuses a bad signature",
-                row.label()
-            );
-            assert_eq!(
-                refused.json()["error"],
-                json!("bad_signature"),
-                "{}",
-                row.label()
-            );
-
-            let unknown_code = registration_body(&key, &"0".repeat(64), fixture.now_ms());
-            let refused = probe(
-                fixture.app(),
-                matrix_request("POST", "/devices", None, Some(unknown_code)),
-                BodyRead::Read,
-            )
-            .await;
-            assert_eq!(
-                refused.status,
-                StatusCode::FORBIDDEN,
-                "{} refuses an unknown one-time code",
-                row.label()
-            );
-            assert_eq!(
-                refused.json()["error"],
-                json!("unknown_code"),
-                "{}",
-                row.label()
-            );
-        }
         "/join" => {
             // The join code is the credential: no session exists yet, and a missing or unknown
             // code mints no principal.
@@ -579,10 +469,6 @@ async fn verify_one_time_code(fixture: &Fixture, row: &DocRow, uri: &str) -> Opt
 /// The body a signed-in probe sends: the real shape where the handler reads one, `{}` elsewhere.
 fn operator_body(row: &DocRow) -> Option<Value> {
     match row.path.as_str() {
-        "/workspace/policy" => Some(json!({ "policy": "open" })),
-        "/workspace/grants" => Some(json!({ "device_id": MATRIX_DEVICE })),
-        "/workspace/grants/revoke" => Some(json!({ "device_id": MATRIX_DEVICE })),
-        "/grants" => Some(json!({ "device_id": MATRIX_DEVICE, "tools": [], "expires_in_s": 60 })),
         "/mcp" => Some(json!({ "device_id": MATRIX_DEVICE, "request": {} })),
         _ if row.method == "POST" => Some(json!({})),
         _ => None,
@@ -638,16 +524,6 @@ async fn verify_operator(
         row.label(),
         signed_in.status
     );
-    if row.door == Door::OperatorAdmin {
-        // This workspace's principal is its admin; the doc's second line must not refuse it.
-        assert_ne!(
-            signed_in.status,
-            StatusCode::FORBIDDEN,
-            "{} passes the admin line for this workspace's admin (got {})",
-            row.label(),
-            signed_in.status
-        );
-    }
     None
 }
 
@@ -772,54 +648,11 @@ async fn verify_mcp_door(
     None
 }
 
-/// The C1 mint row: the gate takes one authority, and only a verified caller reaches the handler.
-///
-/// The flag-on half lives here; the flag-off half is
-/// [`the_c1_mint_row_is_absent_when_its_flag_is_off`]. The token half of the dual read is proved in
-/// `workspace.rs` (`a_token_backed_request_projects_its_services_and_a_session_omits_them`).
-async fn verify_c1_mint(
-    fixture: &Fixture,
-    session: &str,
-    row: &DocRow,
-    uri: &str,
-) -> Option<&'static str> {
-    let anonymous = probe(
-        fixture.app(),
-        matrix_request(row.method, uri, None, Some(json!({}))),
-        BodyRead::Read,
-    )
-    .await;
-    assert_eq!(
-        anonymous.status,
-        StatusCode::UNAUTHORIZED,
-        "{} refuses an anonymous caller",
-        row.label()
-    );
-
-    // A session passes the gate; the empty mint body is then refused by its shape, never as
-    // anonymous.
-    let signed_in = probe(
-        fixture.app(),
-        matrix_request(row.method, uri, Some(session), Some(json!({}))),
-        BodyRead::Read,
-    )
-    .await;
-    assert_eq!(
-        signed_in.status,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "{} accepts a session and refuses an empty mint body: {}",
-        row.label(),
-        signed_in.json()
-    );
-    None
-}
-
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 73 pairs as a set, not just a count.
+/// is registered) this pins the 39 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
-    let _c1 = c1_assertions(true);
     let fixture = Fixture::new("route-method-matrix");
     let session = fixture.authenticate().await;
     let rows = documented_route_rows();
@@ -905,5 +738,99 @@ fn every_registered_route_path_is_documented() {
         registered, documented,
         "the routers and docs/CONSOLE-ROUTES.md name the same paths"
     );
-    assert_eq!(registered.len(), 69, "73 method+path pairs over 69 paths");
+    assert_eq!(registered.len(), 39, "39 method+path pairs over 39 paths");
+}
+
+/// The 34 control pairs over 30 paths that C3b moved to `summrise-control` are gone from this
+/// router, not merely undocumented: absent from `Console::registered_route_paths()`, absent from
+/// the route doc, and every one answers as a non-route (404 or the page-shaped 303 fallback) with
+/// no `Allow` header. The control role mounts them; the console must not keep a shadow copy.
+#[tokio::test]
+async fn the_moved_control_routes_are_not_mounted_here() {
+    const MOVED_PATHS: [&str; 30] = [
+        "/principal/assertion",
+        "/enroll",
+        "/enroll/status",
+        "/devices",
+        "/grants",
+        "/tokens",
+        "/tokens/:id",
+        "/tokens/:id/rotate",
+        "/fleet",
+        "/fleet/:id",
+        "/fleet/:id/name",
+        "/fleet/:id/connections",
+        "/fleet/:id/connections/:connection",
+        "/fleet/:id/mesh",
+        "/mesh",
+        "/tools",
+        "/workspace",
+        "/workspace/policy",
+        "/workspace/grants",
+        "/workspace/grants/revoke",
+        "/workspace/mesh",
+        "/members",
+        "/members/join-codes",
+        "/members/:id/role",
+        "/members/:id/remove",
+        "/peer/resolve",
+        "/workspace/services",
+        "/workspace/services/revoke",
+        "/workspace/shares",
+        "/workspace/shares/revoke",
+    ];
+    const MOVED_PAIR_COUNT: usize = 34;
+
+    let registered: std::collections::BTreeSet<String> =
+        summrise_console::Console::registered_route_paths()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    let documented: std::collections::BTreeSet<String> = documented_route_rows()
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    for path in MOVED_PATHS {
+        assert!(
+            !registered.contains(path),
+            "{path} moved to summrise-control but the console still registers it"
+        );
+        assert!(
+            !documented.contains(path),
+            "{path} moved to summrise-control but docs/CONSOLE-ROUTES.md still documents it"
+        );
+    }
+    assert_eq!(
+        MOVED_PATHS.len(),
+        30,
+        "the 34 moved method+path pairs covered {MOVED_PAIR_COUNT} pairs over 30 paths"
+    );
+
+    let fixture = Fixture::new("moved-routes-absent");
+    let session = fixture.authenticate().await;
+    for path in MOVED_PATHS {
+        let uri = path
+            .split('/')
+            .map(|segment| match segment {
+                ":device" | ":id" | ":connection" => MATRIX_DEVICE,
+                other => other,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        let reply = probe(
+            fixture.app(),
+            matrix_request("GET", &uri, Some(&session), None),
+            BodyRead::Read,
+        )
+        .await;
+        assert!(
+            matches!(reply.status, StatusCode::NOT_FOUND | StatusCode::SEE_OTHER),
+            "GET {uri} must not be a console route (got {}): moved pairs live in summrise-control",
+            reply.status
+        );
+        assert!(
+            reply.headers.get(header::ALLOW).is_none(),
+            "GET {uri}: a registered path would name its methods"
+        );
+    }
 }

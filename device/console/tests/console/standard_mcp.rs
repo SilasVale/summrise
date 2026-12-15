@@ -15,6 +15,7 @@ use serde_json::json;
 use serde_json::Value;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tower::ServiceExt;
 
 #[tokio::test]
 async fn a_standard_client_initializes_with_a_grant() {
@@ -173,56 +174,6 @@ async fn an_unknown_device_without_a_grant_is_unauthorized_not_not_found() {
         body["error"],
         json!("unauthorized"),
         "the route must not confirm which ids are registered"
-    );
-}
-
-#[tokio::test]
-async fn a_grant_for_a_removed_device_is_stale_and_denied() {
-    let fixture = Fixture::new("standard-removed-device");
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token, _device) = pinned_device(&fixture, &server, &signing_key(0xd5)).await;
-    let session = fixture.authenticate().await;
-    let grant = fixture.create_grant(&session, &device_id, 60).await;
-
-    let (status, _) = send(
-        fixture.app(),
-        Request::builder()
-            .method("DELETE")
-            .uri(format!("/fleet/{device_id}"))
-            .header(header::AUTHORIZATION, format!("Bearer {session}"))
-            .body(Body::empty())
-            .expect("the request builds"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-
-    let (status, body) = send(
-        fixture.app(),
-        post_standard(&device_id, &grant, ping_request()),
-    )
-    .await;
-
-    // The removal bumped the workspace's grant epoch, so the grant is stale even inside its own
-    // expiry: a closed-set refusal, checked before any registry lookup.
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(body["error"], json!("stale_epoch"));
-    assert!(
-        body.get("device").is_none() && body.get("workspace").is_none(),
-        "the refusal names nothing: {body}"
-    );
-    let denials = denial_lines(&fixture);
-    assert!(
-        denials
-            .iter()
-            .any(|line| line["kind"] == json!("denied") && line["detail"] == json!("stale_epoch")),
-        "the stale refusal is recorded: {denials:?}"
-    );
-    let audit = audit_lines(&fixture);
-    assert!(
-        audit
-            .iter()
-            .any(|line| line["kind"] == json!("workspace.epoch")),
-        "the removal recorded the epoch change: {audit:?}"
     );
 }
 
@@ -788,4 +739,159 @@ async fn the_official_mcp_client_can_connect() {
             }
         }
     }
+}
+
+/// The doors that name a device, with no credential: every one authenticates before it resolves.
+fn unauthenticated_doors(id: &str) -> Vec<(&'static str, Request<Body>)> {
+    let json_post = |uri: String, body: Value| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("a request")
+    };
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    vec![
+        ("standard mcp", json_post(format!("/mcp/{id}"), ping.clone())),
+        ("aggregate mcp", json_post("/mcp/all".to_owned(), ping.clone())),
+        (
+            "custom mcp",
+            json_post("/mcp".to_owned(), json!({ "device_id": id, "request": ping })),
+        ),
+        (
+            "fleet tools",
+            Request::builder()
+                .uri(format!("/fleet/{id}/tools"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "journal read",
+            Request::builder()
+                .uri(format!("/journal/read?device={id}"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "capture",
+            Request::builder()
+                .uri(format!("/activity/shot/{id}/deadbeef"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "terminal stream",
+            Request::builder()
+                .uri(format!("/terminal/{id}/session/stream"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "device channel",
+            Request::builder()
+                .uri(format!("/devices/{id}/channel"))
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header(header::SEC_WEBSOCKET_VERSION, "13")
+                .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+    ]
+}
+
+/// The answer with every guessed id (and its short door form) replaced, so two answers can be
+/// compared for everything except the caller's own input.
+fn mask_ids(text: &str, ids: &[&str]) -> String {
+    let mut masked = text.to_owned();
+    for id in ids {
+        let short = format!("{}…", &id[..12]);
+        masked = masked.replace(&short, "<id>").replace(id, "<id>");
+    }
+    masked
+}
+
+/// **AN UNAUTHENTICATED CALLER CANNOT TELL DEVICES APART.** Every door that names a device
+/// authenticates before it resolves. With no credential, a registered id, a second registered id
+/// and an id that exists nowhere get the same answer and the same bounded body (the only variable
+/// text is the id the caller itself sent), and no audit line: a forward needs a credential.
+/// (The fleet, connection, workspace and grant doors this matrix used to cover moved to the
+/// control role with C3b; the kept doors are the ones that still resolve a device at the console.)
+#[tokio::test]
+async fn an_unauthenticated_caller_cannot_tell_devices_apart() {
+    let fixture = Fixture::new("unauth-device-matrix");
+    let (local, _) = fixture.register(&signing_key(0xa1)).await;
+    let (second, _) = fixture.register_named(&signing_key(0xa2), "B desk").await;
+    let missing = "cd".repeat(32);
+    let ids = [local.as_str(), second.as_str(), missing.as_str()];
+    let stored: Value = serde_json::from_slice(
+        &std::fs::read(fixture.config.data.join("workspace.json"))
+            .expect("the workspace file is persisted"),
+    )
+    .expect("the workspace file is JSON");
+    let workspace = stored["id"].as_str().expect("a workspace id").to_owned();
+    let audit_before = audit_lines(&fixture);
+
+    /// A door's answer as raw text: the channel's upgrade refusal is not JSON.
+    async fn send_any(
+        app: axum::Router,
+        request: Request<Body>,
+    ) -> (StatusCode, String) {
+        let response = app.oneshot(request).await.expect("the router answers");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("a bounded body");
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    let mut not_unauthorized = Vec::new();
+    let door_count = unauthenticated_doors(ids[0]).len();
+    for index in 0..door_count {
+        let mut answers = Vec::new();
+        for id in ids {
+            let (door, request) = unauthenticated_doors(id).swap_remove(index);
+            let (status, body) = send_any(fixture.app(), request).await;
+            answers.push((door, status, body));
+        }
+        let door = answers[0].0;
+        let first_status = answers[0].1;
+        for (_, status, text) in &answers {
+            assert_eq!(
+                *status, first_status,
+                "{door}: the status depends on which id was guessed: {text}"
+            );
+            assert!(text.len() <= 1024, "{door}: the refusal is bounded: {text}");
+            assert_eq!(
+                mask_ids(text, &ids),
+                mask_ids(&answers[0].2, &ids),
+                "{door}: the answer depends on which id was guessed: {text}"
+            );
+            assert!(!text.contains("B desk"), "{door}: no device name: {text}");
+            assert!(!text.contains(&workspace), "{door}: no workspace id: {text}");
+        }
+        if first_status != StatusCode::UNAUTHORIZED {
+            not_unauthorized.push((door, first_status));
+        }
+    }
+    // The upgrade extractor is the only door that answers before its handler; it must not be a
+    // second door hiding a registry answer.
+    assert_eq!(
+        not_unauthorized,
+        vec![("device channel", StatusCode::UPGRADE_REQUIRED)],
+        "only the websocket extractor answers before the handler"
+    );
+    // Reading the audit needs a session, and issuing one writes its own `auth` line. Drop those
+    // from both reads: what is compared is everything the matrix itself could have written.
+    fn without_auth(mut lines: Vec<Value>) -> Vec<Value> {
+        lines.retain(|line| line["kind"] != json!("auth"));
+        lines
+    }
+    assert_eq!(
+        without_auth(audit_lines(&fixture)),
+        without_auth(audit_before),
+        "an unauthenticated call forwards nothing, so it audits nothing"
+    );
 }

@@ -3,10 +3,11 @@
 use crate::common::{
     aggregate_request, aggregate_token_for, answer, answer_already_open, answer_begin,
     answer_refused, answer_tool, audit_lines, audit_text, authenticate_on, connected_device,
-    delete, denial_lines, expect_begin, expect_call, frame_arguments, frame_tool, frame_txn,
-    from_peer, get, next_json, next_json_raw, open_events, ping_request, post_json,
+    delete, denial_lines, drop_token_record, expect_begin, expect_call, frame_arguments, frame_tool,
+    frame_txn, from_peer, get, next_json, next_json_raw, open_events, ping_request, post_json,
     post_json_bearer, post_standard, post_token, read_until, send, send_with_headers, signing_key,
-    standard_request, tool_result, tools_call_answer, DeviceSocket, Fixture, TestServer, START_MS,
+    standard_request, stored_token, tool_result, tools_call_answer, DeviceSocket, Fixture,
+    TestServer, START_MS,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -238,22 +239,24 @@ async fn an_old_shaped_token_begins_works_and_commits_through_the_console() {
 #[tokio::test]
 async fn a_revoked_token_cannot_begin_a_transaction() {
     let fixture = Fixture::new("revoked-token-control-plane");
-    let server = TestServer::start(&fixture.console).await;
-    let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0xb9)).await;
     let session = fixture.authenticate().await;
+    let (device_id, _token) = fixture.register(&signing_key(0xb9)).await;
     let (status, created) = fixture
         .create_token(&session, &device_id, "dsh-revoked", &["files.write"], false)
         .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let token = created["token"].as_str().expect("the token").to_owned();
     let id = created["id"].as_str().expect("an id").to_owned();
-    let (status, _) = send(
-        fixture.app(),
-        delete(&format!("/tokens/{id}"), Some(&session)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Revocation (DELETE /tokens/:id) moved to the control role with the token CRUD routes; the
+    // state it leaves is the record gone from the registry, so seed that state and reload.
+    drop_token_record(&fixture, &id);
+    let mut fixture = fixture;
+    fixture.console = fixture.restart();
+    let server = TestServer::start(&fixture.console).await;
+    let session = fixture.authenticate().await;
+    let (device_id, _token, mut device) =
+        connected_device(&fixture, &server, &signing_key(0xb9)).await;
+    let _ = session;
 
     let begin = json!({ "jsonrpc": "2.0", "id": 31, "method": "tools/call",
         "params": { "name": "txn.begin", "arguments": { "purpose": "revoked" } } });
@@ -592,16 +595,18 @@ async fn a_token_call_moves_last_used_and_names_the_token_in_the_audit() {
     let ((status, body), ()) = tokio::join!(http, device_side);
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let (status, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
-    assert_eq!(status, StatusCode::OK, "{list}");
+    // The token list route moved to the control role; the persisted record is the same fact read
+    // where the console still owns it.
+    let stored = stored_token(&fixture, &id);
     assert_eq!(
-        list[0]["last_used_ms"],
+        stored["last_used_ms"],
         json!(listed_at),
-        "the list shows when the token was used: {list}"
+        "the record shows when the token was used: {stored}"
     );
 
-    // A tools/call carries the tool as well as the token.
-    fixture.advance_ms(1_000);
+    // A tools/call carries the tool as well as the token. The mark is persisted at most once a
+    // minute, so a second call after the save window moves the record on disk too.
+    fixture.advance_ms(61_000);
     let call_at = fixture.now_ms();
     let call = json!({
         "jsonrpc": "2.0",
@@ -651,11 +656,11 @@ async fn a_token_call_moves_last_used_and_names_the_token_in_the_audit() {
     );
     assert_eq!(mcp[1]["tool"], json!("files.read"));
 
-    let (_, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
+    let stored = stored_token(&fixture, &id);
     assert_eq!(
-        list[0]["last_used_ms"],
+        stored["last_used_ms"],
         json!(call_at),
-        "a second call moves the use even inside the save window: {list}"
+        "a second call after the save window moves the persisted use: {stored}"
     );
 
     let audit = audit_text(&fixture);
@@ -987,10 +992,10 @@ async fn an_unknown_revoked_or_mismatched_token_is_unauthorized() {
         message.contains(&door),
         "the 401 named {message:?}, not the token's own door {door:?}"
     );
-    let (_, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
+    let stored = stored_token(&fixture, &id);
     assert!(
-        list[0].get("last_used_ms").is_none(),
-        "a foreign-device attempt is not a use: {list}"
+        stored.get("last_used_ms").is_none(),
+        "a foreign-device attempt is not a use: {stored}"
     );
 
     let unknown = format!("srm_{}", "00".repeat(32));
@@ -1016,16 +1021,11 @@ async fn an_unknown_revoked_or_mismatched_token_is_unauthorized() {
         "{body}"
     );
 
-    let (status, _) = send(
-        fixture.app(),
-        delete(&format!("/tokens/{id}"), Some(&session)),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::NO_CONTENT,
-        "the operator revokes the token"
-    );
+    // Revocation (DELETE /tokens/:id) moved to the control role; the state it leaves is the record
+    // gone from the registry, so seed that state and reload the console over it.
+    drop_token_record(&fixture, &id);
+    let mut fixture = fixture;
+    fixture.console = fixture.restart();
     let (status, body) = send(fixture.app(), post_token(&device_a, &token, ping_request())).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(body["error"], json!("unauthorized"));
@@ -1059,19 +1059,6 @@ async fn an_unknown_revoked_or_mismatched_token_is_unauthorized() {
         "the foreign-device attempt is in the operator's audit and names no token: {audit:?}"
     );
 
-    for request in [
-        get("/tokens", None),
-        post_json("/tokens", json!({})),
-        post_json(&format!("/tokens/{id}/rotate"), json!({})),
-        delete(&format!("/tokens/{id}"), None),
-    ] {
-        let (status, _) = send(fixture.app(), request).await;
-        assert_eq!(
-            status,
-            StatusCode::UNAUTHORIZED,
-            "management needs the operator"
-        );
-    }
 }
 
 /// **A 401 TELLS THE CLIENT WHICH DOOR AND WHY.** Missing, non-bearer and unreadable credentials all
@@ -1340,193 +1327,6 @@ async fn an_unknown_device_in_an_aggregate_call_is_not_a_scope_refusal() {
 
 /// Removing a device removes its tokens with it: no token outlives the machine it was scoped to.
 #[tokio::test]
-async fn removing_a_device_revokes_its_tokens() {
-    let fixture = Fixture::new("token-device-removed");
-    let (device_id, _channel) = fixture.register(&signing_key(0xb5)).await;
-    let session = fixture.authenticate().await;
-    let (status, created) = fixture
-        .create_token(&session, &device_id, "laptop-dsh", &["files.read"], false)
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-
-    let request = Request::builder()
-        .method("DELETE")
-        .uri(format!("/fleet/{device_id}"))
-        .header(header::AUTHORIZATION, format!("Bearer {session}"))
-        .body(Body::empty())
-        .expect("the request builds");
-    let (status, _) = send(fixture.app(), request).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-
-    let (status, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(list, json!([]), "the device's token is gone: {list}");
-    assert!(
-        audit_lines(&fixture)
-            .iter()
-            .any(|line| line["kind"] == json!("token_revoke")
-                && line["device_id"] == json!(device_id)
-                && line["detail"] == json!("device_removed")),
-        "the removal is audited with the device"
-    );
-}
-
-/// Every refusal is the console's typed code, not a prose error.
-#[tokio::test]
-async fn token_management_refusals_are_typed() {
-    let fixture = Fixture::new("token-refusals");
-    let (device_id, _token) = fixture.register(&signing_key(0xb5)).await;
-    let session = fixture.authenticate().await;
-
-    let long = "n".repeat(81);
-    let cases = [
-        ("   ", StatusCode::BAD_REQUEST, "name_empty"),
-        (long.as_str(), StatusCode::BAD_REQUEST, "invalid_name"),
-    ];
-    for (name, expected, code) in cases {
-        let (status, body) = fixture
-            .create_token(&session, &device_id, name, &["files.read"], false)
-            .await;
-        assert_eq!(status, expected, "{code}: {body}");
-        assert_eq!(body["error"], json!(code));
-    }
-
-    let (status, body) = fixture
-        .create_token(&session, &device_id, "no-tools", &[], false)
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["error"], json!("empty_tools"));
-
-    let (status, body) = fixture
-        .create_token(
-            &session,
-            &device_id,
-            "unknown-tool",
-            &["no.such.tool"],
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["error"], json!("unknown_tool"));
-
-    let unknown_device = "cd".repeat(32);
-    let (status, body) = fixture
-        .create_token(&session, &unknown_device, "ghost", &["files.read"], false)
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["error"], json!("unknown_device"));
-
-    let (status, body) = send(
-        fixture.app(),
-        delete(&format!("/tokens/{}", "ee".repeat(32)), Some(&session)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["error"], json!("no_such_token"));
-
-    for index in 0..64 {
-        let (status, body) = fixture
-            .create_token(
-                &session,
-                &device_id,
-                &format!("client-{index}"),
-                &["files.read"],
-                false,
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "token {index}: {body}");
-    }
-    let (status, body) = fixture
-        .create_token(&session, &device_id, "one-too-many", &["files.read"], false)
-        .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    assert_eq!(body["error"], json!("too_many_tokens"));
-}
-
-/// A token minted with a lifetime reports the absolute date in its answer, in the list and after a
-/// restart: the operator can see when it will stop working.
-#[tokio::test]
-async fn a_token_created_with_a_lifetime_reports_when_it_expires() {
-    let fixture = Fixture::new("token-expiry-create");
-    let (device_id, _token) = fixture.register(&signing_key(0xba)).await;
-    let session = fixture.authenticate().await;
-    let now = fixture.now_ms();
-    let thirty_days_s = 30 * 24 * 3_600;
-    let thirty_days_ms = thirty_days_s * 1_000;
-
-    let (status, created) = fixture
-        .create_token_with_expiry(
-            &session,
-            &device_id,
-            "laptop-dsh",
-            &["files.read"],
-            false,
-            Some(thirty_days_s),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    assert_eq!(
-        created["expires_at_ms"],
-        json!(now + thirty_days_ms),
-        "the create answer carries the date"
-    );
-
-    let (status, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
-    assert_eq!(status, StatusCode::OK, "{list}");
-    assert_eq!(
-        list[0]["expires_at_ms"],
-        json!(now + thirty_days_ms),
-        "the list shows the date: {list}"
-    );
-
-    let restarted = fixture.restart();
-    let session = authenticate_on(&restarted).await;
-    let (status, list) = send(restarted.router(), get("/tokens", Some(&session))).await;
-    assert_eq!(status, StatusCode::OK, "{list}");
-    assert_eq!(
-        list[0]["expires_at_ms"],
-        json!(now + thirty_days_ms),
-        "a restart keeps the date: {list}"
-    );
-}
-
-/// Absent is permanent and stays absent: a create without the field, its list row, and a rotation
-/// all carry no expiry fact.
-#[tokio::test]
-async fn a_token_created_without_a_lifetime_is_permanent() {
-    let fixture = Fixture::new("token-expiry-default");
-    let (device_id, _token) = fixture.register(&signing_key(0xbb)).await;
-    let session = fixture.authenticate().await;
-
-    let (status, created) = fixture
-        .create_token(&session, &device_id, "laptop-dsh", &["files.read"], false)
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    assert!(
-        created.get("expires_at_ms").is_none(),
-        "an absent lifetime is no fact: {created}"
-    );
-
-    let (_, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
-    assert!(
-        list[0].get("expires_at_ms").is_none(),
-        "the list omits the absent fact: {list}"
-    );
-
-    let id = created["id"].as_str().expect("an id").to_owned();
-    fixture.advance_ms(1_000);
-    let (status, rotated) = fixture.rotate_token(&session, &id).await;
-    assert_eq!(status, StatusCode::CREATED, "{rotated}");
-    assert!(
-        rotated.get("expires_at_ms").is_none(),
-        "rotation keeps a permanent token permanent: {rotated}"
-    );
-}
-
-/// At `now == expires_at_ms` the token is expired: 401, a denial detail naming expiry, no grant, no
-/// last use and no audit line. The check comes before the scope check, so a foreign device sees the
-/// same expiry refusal rather than a device mismatch.
-#[tokio::test]
 async fn an_expired_token_is_refused_as_expired_without_a_grant_or_an_audit() {
     // A short `/mcp` wait, so the pre-implementation run fails fast instead of waiting for a device
     // that was never meant to answer.
@@ -1614,15 +1414,15 @@ async fn an_expired_token_is_refused_as_expired_without_a_grant_or_an_audit() {
         "neither attempt touches the operator's audit"
     );
 
-    let (_, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
+    let stored = stored_token(&fixture, &created["id"].as_str().expect("an id"));
     assert!(
-        list[0].get("last_used_ms").is_none(),
-        "an expired token is not marked used: {list}"
+        stored.get("last_used_ms").is_none(),
+        "an expired token is not marked used: {stored}"
     );
     assert_eq!(
-        list[0]["expires_at_ms"],
+        stored["expires_at_ms"],
         json!(expires_at_ms),
-        "the list still shows the date: {list}"
+        "the persisted record still shows the date: {stored}"
     );
 }
 
@@ -1688,84 +1488,87 @@ async fn a_token_works_one_millisecond_before_it_expires() {
     assert_eq!(body["result"]["tools"], json!([]));
 }
 
-/// Rotation starts a fresh version of the old policy: a thirty-day token rotates to now plus thirty
-/// days, not the old absolute date, and a permanent one stays permanent.
+
+/// **A TOKEN THAT DOES NOT NAME A MACHINE LEARNS NOTHING FROM THE REGISTRY.** A live device token
+/// for A (and a fleet token) at another machine's standard MCP door gets one answer whether that
+/// machine is registered here or exists nowhere: the same 401 naming only the token's own door.
+/// The registry is asked only about a device the credential names, so a refused probe is not a use.
 #[tokio::test]
-async fn rotation_carries_the_tokens_lifetime() {
-    let fixture = Fixture::new("token-rotate-expiry");
-    let (device_id, _token) = fixture.register(&signing_key(0xbf)).await;
-    let session = fixture.authenticate().await;
-    let created_at = fixture.now_ms();
-    let thirty_days_s = 30 * 24 * 3_600;
-    let thirty_days_ms = thirty_days_s * 1_000;
-
-    let (status, created) = fixture
-        .create_token_with_expiry(
-            &session,
-            &device_id,
-            "laptop-dsh",
-            &["files.read"],
-            false,
-            Some(thirty_days_s),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let id = created["id"].as_str().expect("an id").to_owned();
-    assert_eq!(created["expires_at_ms"], json!(created_at + thirty_days_ms));
-
-    fixture.advance_ms(5_000);
-    let rotated_at = fixture.now_ms();
-    let (status, rotated) = fixture.rotate_token(&session, &id).await;
-    assert_eq!(status, StatusCode::CREATED, "{rotated}");
-    assert_eq!(rotated["created_at_ms"], json!(rotated_at));
-    assert_eq!(
-        rotated["expires_at_ms"],
-        json!(rotated_at + thirty_days_ms),
-        "the policy is thirty days from the rotation, not the old date"
-    );
-
-    let (_, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
-    assert_eq!(
-        list[0]["expires_at_ms"],
-        json!(rotated_at + thirty_days_ms),
-        "the list shows the new date: {list}"
-    );
-
-    let (status, permanent) = fixture
-        .create_token(&session, &device_id, "permanent", &["files.read"], false)
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{permanent}");
-    let permanent_id = permanent["id"].as_str().expect("an id").to_owned();
-    let (status, rotated_permanent) = fixture.rotate_token(&session, &permanent_id).await;
-    assert_eq!(status, StatusCode::CREATED, "{rotated_permanent}");
-    assert!(
-        rotated_permanent.get("expires_at_ms").is_none(),
-        "a permanent token stays permanent: {rotated_permanent}"
-    );
-}
-
-/// A lifetime outside one hour to one year is the console's typed 400, and mints nothing.
-#[tokio::test]
-async fn a_token_expiry_outside_the_window_is_a_typed_400() {
-    let fixture = Fixture::new("token-expiry-bounds");
-    let (device_id, _token) = fixture.register(&signing_key(0xc0)).await;
-    let session = fixture.authenticate().await;
-
-    for (expires_in_s, code) in [(3_599, "expiry_too_short"), (31_536_001, "expiry_too_long")] {
-        let (status, body) = fixture
-            .create_token_with_expiry(
-                &session,
-                &device_id,
-                "bounds",
-                &["files.read"],
-                false,
-                Some(expires_in_s),
-            )
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{code}: {body}");
-        assert_eq!(body["error"], json!(code));
+async fn a_token_that_does_not_name_a_machine_learns_nothing_from_the_registry() {
+    fn mask_ids(text: &str, ids: &[&str]) -> String {
+        let mut masked = text.to_owned();
+        for id in ids {
+            let short = format!("{}…", &id[..12]);
+            masked = masked.replace(&short, "<id>").replace(id, "<id>");
+        }
+        masked
     }
 
-    let (_, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
-    assert_eq!(list, json!([]), "a refused expiry mints nothing: {list}");
+    let fixture = Fixture::new("token-probe");
+    let (a_id, _) = fixture.register(&signing_key(0x31)).await;
+    let (b_local, _) = fixture.register_named(&signing_key(0x32), "B desk").await;
+    let b_unregistered = "ef".repeat(32);
+    let missing = "cd".repeat(32);
+    let session = fixture.authenticate().await;
+    let (status, created) = fixture
+        .create_token(&session, &a_id, "door", &["files.read"], false)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let device_token = created["token"].as_str().expect("a token").to_owned();
+    let device_token_id = created["id"].as_str().expect("an id").to_owned();
+    let (fleet_token_id, fleet_token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a_id),
+        &["files.read"],
+    )
+    .await;
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+
+    for (token, token_door, token_id) in [
+        (
+            device_token.as_str(),
+            format!("/mcp/{}…", &a_id[..12]),
+            device_token_id.as_str(),
+        ),
+        (fleet_token.as_str(), "/mcp/all".to_owned(), fleet_token_id.as_str()),
+    ] {
+        let ids = [b_local.as_str(), b_unregistered.as_str(), missing.as_str()];
+        let mut answers = Vec::new();
+        for id in ids {
+            answers.push(
+                send(
+                    fixture.app(),
+                    post_json_bearer(&format!("/mcp/{id}"), token, ping.clone()),
+                )
+                .await,
+            );
+        }
+        // The requested id is the caller's own input; every answer is compared with it masked.
+        let masked: Vec<(StatusCode, String)> = answers
+            .iter()
+            .map(|(status, body)| (*status, mask_ids(&body.to_string(), &ids)))
+            .collect();
+        assert_eq!(
+            masked[0], masked[1],
+            "a registered machine and an unregistered one answer the same"
+        );
+        assert_eq!(
+            masked[1], masked[2],
+            "an unregistered machine and no machine answer the same"
+        );
+        assert_eq!(masked[0].0, StatusCode::UNAUTHORIZED);
+        let text = &masked[0].1;
+        assert!(
+            text.contains(&token_door),
+            "the refusal names the token's own door {token_door}: {text}"
+        );
+        assert!(!text.contains("B desk"), "{text}");
+
+        let stored = stored_token(&fixture, token_id);
+        assert!(
+            stored.get("last_used_ms").is_none(),
+            "a refused probe marks no token used: {stored}"
+        );
+    }
 }

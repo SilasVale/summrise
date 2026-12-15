@@ -1,9 +1,10 @@
 //! how runs and calls are audited.
 
 use crate::common::{
-    answer, audit_lines, audit_text, connected_device, denial_lines, get, http_status, next_json,
-    open_channel, open_events, post_json, post_json_bearer, public_hex, read_until,
-    seed_audit_file, send, signing_key, tools_call_answer, Fixture, TestServer, START_MS,
+    answer, audit_lines, audit_text, connected_device, denial_lines, get, hex, http_status,
+    next_json, open_channel, open_events, post_json, post_json_bearer, public_hex, read_until,
+    seed_audit_file, send, signing_key, tools_call_answer, Fixture, TestServer, OPERATOR_TOKEN,
+    START_MS,
 };
 use axum::http::StatusCode;
 use futures_util::SinkExt;
@@ -59,7 +60,6 @@ async fn an_operator_mcp_call_is_one_audit_line_without_its_payload() {
         kinds,
         vec![
             json!("auth"),
-            json!("enroll"),
             json!("register"),
             // The channel's own join: a console fact, not a call, and not what this test counts.
             json!("device"),
@@ -641,44 +641,6 @@ async fn a_request_without_an_operator_session_is_a_denial_line() {
 }
 
 #[tokio::test]
-async fn a_spent_enrollment_code_is_a_denial_with_the_device_id() {
-    let fixture = Fixture::new("denial-spent-code");
-    let key = signing_key(0xa4);
-    let session = fixture.authenticate().await;
-    let (code, _) = fixture.enroll(&session).await;
-    let (status, _) = fixture
-        .register_with_code(&key, &code, fixture.now_ms())
-        .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let (status, body) = fixture
-        .register_with_code(&key, &code, fixture.now_ms())
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body["error"], json!("unknown_code"));
-
-    // The successful registration is an authenticated action; the replay proves no credential and
-    // is a denial.
-    let audit = audit_lines(&fixture);
-    let kinds: Vec<Value> = audit.iter().map(|line| line["kind"].clone()).collect();
-    assert_eq!(
-        kinds,
-        vec![json!("auth"), json!("enroll"), json!("register")],
-        "the sign-in, then the actions it bought"
-    );
-
-    let denied = denial_lines(&fixture).pop().expect("the denial line");
-    assert_eq!(denied["kind"], json!("denied"));
-    assert_eq!(denied["status"], json!(403));
-    assert_eq!(denied["detail"], json!("unknown_code"));
-    assert_eq!(
-        denied["device_id"],
-        json!(public_hex(&key)),
-        "the denied registration names the key it tried to use"
-    );
-}
-
-#[tokio::test]
 async fn an_expired_grant_is_audited_as_denied_with_its_reason() {
     let fixture = Fixture::new("audit-expired-grant");
     let (device_id, _token) = fixture.register(&signing_key(0xa5)).await;
@@ -728,8 +690,8 @@ async fn a_channel_with_a_bad_device_token_is_a_denial_line() {
     assert_eq!(denied["device_id"], json!(device_id));
     assert_eq!(
         audit_lines(&fixture).len(),
-        3,
-        "the registration's sign-in, enroll and register lines are the audit lines"
+        2,
+        "the sign-in and the seeded registration are the only audit lines"
     );
 }
 
@@ -741,19 +703,13 @@ async fn the_audit_cap_prunes_the_oldest_lines_and_keeps_the_newest() {
     for _ in 0..40 {
         let (status, _) = send(
             fixture.app(),
-            post_json_bearer(
-                "/grants",
-                &session,
-                json!({
-                    "device_id": "ab".repeat(32),
-                    "tools": ["files.read"],
-                    "expires_in_s": 60,
-                }),
-            ),
+            post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
         )
         .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::OK);
     }
+    // Forty sign-ins overflow the session table; read the audit with a fresh session.
+    let session = fixture.authenticate().await;
 
     let record = summrise_record::Record::open_file(fixture.config.data.join("audit.db"), u64::MAX)
         .expect("the audit record opens");
@@ -842,19 +798,13 @@ async fn the_audit_source_size_is_within_its_cap() {
     for _ in 0..40 {
         let (status, _) = send(
             fixture.app(),
-            post_json_bearer(
-                "/grants",
-                &session,
-                json!({
-                    "device_id": "ab".repeat(32),
-                    "tools": ["files.read"],
-                    "expires_in_s": 60,
-                }),
-            ),
+            post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
         )
         .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::OK);
     }
+    // Forty sign-ins overflow the session table; read the source with a fresh session.
+    let session = fixture.authenticate().await;
 
     let file_bytes = std::fs::metadata(fixture.config.data.join("audit.db"))
         .expect("the record exists")
