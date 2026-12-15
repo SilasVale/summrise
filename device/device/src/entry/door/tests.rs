@@ -5,16 +5,12 @@ use axum::http::HeaderMap;
 use serde_json::Value;
 
 use super::*;
-use crate::config::{HubEntryConfig, RoleConfig};
+use crate::config::role_file::HubEntryConfig;
+use crate::config::RoleConfig;
 use crate::entry::stream::{RelayLimits, StreamEnd, ViewerCaps};
 use crate::entry::upstream::fake::FakeControlPlane;
 use crate::entry::{headers as header_rules, identity, serve_entry, test_support, EntryError};
-
-/// A loopback port nothing is listening on right now.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-    listener.local_addr().expect("an address").port()
-}
+use tower::ServiceExt as _;
 
 /// **A NODE HAS NO HUB ENTRY.** The role decides: a node reads no entry facts and binds no
 /// listener; `serve_entry` answers `None` without touching the loopback port.
@@ -23,9 +19,13 @@ async fn a_node_never_binds_the_hub_entry() {
     let dir = test_support::temp_dir("off");
     let mut config = test_support::config(&dir);
     config.role = RoleConfig::default();
-    let door = serve_entry(&config, test_support::test_facts(Arc::new(FakeControlPlane::new())))
-        .await
-        .expect("a node is not an error");
+    let door = serve_entry(
+        &config,
+        test_support::test_facts(Arc::new(FakeControlPlane::new())),
+        None,
+    )
+    .await
+    .expect("a node is not an error");
     assert!(door.is_none(), "a node starts no hub entry");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -40,9 +40,13 @@ async fn the_entry_does_not_start_without_allowed_hosts() {
         bind: "127.0.0.1:0".parse().expect("an address"),
         ..HubEntryConfig::default()
     };
-    let error = serve_entry(&config, test_support::test_facts(Arc::new(FakeControlPlane::new())))
-        .await
-        .expect_err("a hub entry with no Host allowlist is refused");
+    let error = serve_entry(
+        &config,
+        test_support::test_facts(Arc::new(FakeControlPlane::new())),
+        None,
+    )
+    .await
+    .expect_err("a hub entry with no Host allowlist is refused");
     assert!(matches!(error, EntryError::MissingHosts), "{error:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -54,9 +58,13 @@ async fn the_entry_does_not_start_on_a_non_loopback_bind() {
     let dir = test_support::temp_dir("non-loopback");
     let mut config = test_support::config(&dir);
     config.role.hub_entry.bind = "0.0.0.0:0".parse().expect("an address");
-    let error = serve_entry(&config, test_support::test_facts(Arc::new(FakeControlPlane::new())))
-        .await
-        .expect_err("a non-loopback entry is refused");
+    let error = serve_entry(
+        &config,
+        test_support::test_facts(Arc::new(FakeControlPlane::new())),
+        None,
+    )
+    .await
+    .expect_err("a non-loopback entry is refused");
     assert!(matches!(error, EntryError::NonLoopback(_)), "{error:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -186,8 +194,7 @@ async fn the_identity_document_refuses_a_missing_or_unbounded_nonce() {
         ),
     ];
     for (path, code) in cases {
-        let answer =
-            test_support::http(door.address, &test_support::get("localhost", &path)).await;
+        let answer = test_support::http(door.address, &test_support::get("localhost", &path)).await;
         assert_eq!(
             test_support::status(&answer),
             "HTTP/1.1 400 Bad Request",
@@ -290,9 +297,13 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         &test_support::get("localhost", "/journal/read"),
     )
     .await;
-    assert_eq!(test_support::status(&answer), "HTTP/1.1 501 Not Implemented");
     assert_eq!(
-        json_body(&answer)["error"], "entry_not_routed",
+        test_support::status(&answer),
+        "HTTP/1.1 501 Not Implemented"
+    );
+    assert_eq!(
+        json_body(&answer)["error"],
+        "entry_not_routed",
         "the S4b journal row is closed at the hub entry: {answer}"
     );
 }
@@ -485,7 +496,7 @@ async fn known_unrouted_routes_answer_one_closed_code() {
                 assert_eq!(status_code(&answer), 403, "{path}");
                 assert_eq!(body["error"], "entry_route_refused", "{path}");
             }
-            RouteClass::Control | RouteClass::Target => {
+            RouteClass::Control | RouteClass::Target | RouteClass::Enroll => {
                 assert_eq!(status_code(&answer), 501, "{path}");
                 assert_eq!(body["error"], "entry_not_routed", "{path}");
             }
@@ -886,7 +897,10 @@ async fn no_store_stays_on_every_answer() {
             .expect("a request");
         let response = door
             .router()
-            .layer(Extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234)))))
+            .layer(Extension(ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                1234,
+            )))))
             .oneshot(request)
             .await
             .expect("the router answers");

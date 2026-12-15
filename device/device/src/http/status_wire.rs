@@ -107,6 +107,7 @@ pub(super) fn error_response(
 
 /// An error body whose sentence is owned: enrollment refusals are `EnrollError`'s Display, and the
 /// panel shows that sentence rather than a second text.
+#[allow(dead_code)]
 pub(super) fn sentence_response(status: StatusCode, sentence: &str) -> Response {
     (status, Json(serde_json::json!({ "error": sentence }))).into_response()
 }

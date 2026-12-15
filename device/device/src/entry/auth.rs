@@ -213,16 +213,7 @@ pub(crate) fn check_origin(
 
 /// Whether one Origin value is exactly this door's HTTPS origin.
 fn check_origin_value(origin: &str, allowed_hosts: &[String]) -> Result<(), AuthError> {
-    let origin = origin.trim_end_matches('/');
-    let allowed = allowed_hosts.iter().any(|host| {
-        let host = host.trim_end_matches('/');
-        origin.eq_ignore_ascii_case(&format!("https://{host}"))
-    });
-    if allowed {
-        Ok(())
-    } else {
-        Err(AuthError::CrossOrigin)
-    }
+    super::origin::check_origin(origin, allowed_hosts)
 }
 
 /// The origin policy for a request that MINTS cookies (sign-in).
@@ -286,6 +277,11 @@ pub struct EntryAuth {
     /// The epoch subkey pinned in the data directory, if any: an assertion the root did not
     /// sign may be verified under it. `None` is the root path, unchanged.
     pub(crate) subkey: Option<VerifyingKey>,
+    /// The root-signed certificate naming [`Self::subkey`]; the entry re-checks the chain on
+    /// every request at the assertion's own epoch under the floor and not expired.
+    pub(crate) subkey_certificate: Option<summrise_protocol::SubkeyCertificate>,
+    /// The revocation floor the certificate is checked under.
+    pub(crate) subkey_min_epoch: u64,
     /// `(workspace hex, epoch floor)`, or `None` on a device that has not enrolled.
     pub(crate) workspace_pin: Option<(String, u64)>,
     /// The page door's proof target: `page:<32 hex>`.
@@ -306,6 +302,8 @@ impl EntryAuth {
         control: Arc<dyn ControlPlane>,
         root_key: Option<VerifyingKey>,
         subkey: Option<VerifyingKey>,
+        subkey_certificate: Option<summrise_protocol::SubkeyCertificate>,
+        subkey_min_epoch: u64,
         workspace_pin: Option<(String, u64)>,
         target: String,
         allowed_hosts: Arc<Vec<String>>,
@@ -319,6 +317,8 @@ impl EntryAuth {
             holder: SigningKey::from_bytes(&seed),
             root_key,
             subkey,
+            subkey_certificate,
+            subkey_min_epoch,
             workspace_pin,
             target,
             allowed_hosts,
@@ -410,16 +410,39 @@ impl EntryAuth {
             &self.replay,
             self.root_key.as_ref(),
         ) {
-            // The root did not sign it: a pinned epoch subkey may have. Only the signature
-            // step failed, and nothing before the replay log has a side effect, so the retry
-            // is still one decision - at most one pass can reach the replay insert.
-            Err(crate::principal::PrincipalRefusal::BadSignature) if self.subkey.is_some() => {
+            // The root did not sign it: a pinned epoch subkey may have. Only the signature step
+            // failed, and nothing before the replay log has a side effect, so the retry is still
+            // one decision - at most one pass can reach the replay insert. The subkey is never
+            // trusted bare: its root-signed certificate is re-checked here at the assertion's own
+            // epoch under the configured floor and expiry, and only a chain that names the
+            // configured key is tried.
+            Err(crate::principal::PrincipalRefusal::BadSignature) => {
+                let bad =
+                    || AuthError::Refused(crate::principal::PrincipalRefusal::BadSignature.code());
+                let (Some(root), Some(subkey), Some(certificate)) = (
+                    self.root_key.as_ref(),
+                    self.subkey.as_ref(),
+                    self.subkey_certificate.as_ref(),
+                ) else {
+                    return Err(bad());
+                };
+                let chained = certificate
+                    .verify_chain(
+                        root,
+                        self.subkey_min_epoch,
+                        envelope.assertion.grant_epoch,
+                        now,
+                    )
+                    .map_err(|_| bad())?;
+                if chained != *subkey {
+                    return Err(bad());
+                }
                 crate::principal::verify_with_key_for_request(
                     &credential,
                     context,
                     binding,
                     &self.replay,
-                    self.subkey.as_ref(),
+                    Some(subkey),
                 )
             }
             other => other,

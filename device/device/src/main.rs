@@ -24,8 +24,6 @@ mod check_record;
 mod config;
 mod console;
 mod console_entry;
-mod control;
-mod hub;
 mod enroll;
 mod entry;
 mod event_log;
@@ -34,6 +32,7 @@ mod fsutil;
 mod helper;
 mod host;
 mod http;
+mod hub;
 mod identity;
 mod live_resource;
 mod lock;
@@ -83,22 +82,9 @@ use serve::{
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // The hub-move designation is a one-shot: it opens the control store, binds it to this hub's
-    // node id, prints the inventory and exits. It never serves and never bumps the epoch.
-    if args
-        .iter()
-        .any(|argument| argument.to_str() == Some(config::DESIGNATE_HUB_FLAG))
-    {
-        return match hub::designate_from_args(&args).await {
-            Ok(inventory) => {
-                println!("{inventory}");
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("summrise-device: {error}");
-                ExitCode::from(2)
-            }
-        };
+    // The hub-move designation is a one-shot; `hub` owns the flag, inventory and exit code.
+    if hub::is_designate(&args) {
+        return hub::designate_main(&args).await;
     }
     if args.first().and_then(|argument| argument.to_str()) == Some("--stage") {
         return match stage_from_args(&args[1..]) {

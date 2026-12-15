@@ -1,14 +1,21 @@
 # Console HTTP routes
 
-The console's complete HTTP surface, one row per method and path: **73 pairs** — 66 registered
-by the control role in `device/console/src/http/console.rs` (`router()`) and 7 by the page role in
-`device/console-page/src/events.rs` (`router()`). One of the 73 is flag-gated: the C1 mint row is
-mounted only when `SUMMRISE_C1_ASSERTIONS=1` (it is not a route at all when its flag is off).
-The server-rendered Rust shell rows were removed; the React page is the only operator surface.
+The console's remaining HTTP surface, one row per method and path: **39 pairs over 39 paths** —
+32 registered by the console's control role in `device/console/src/http/console.rs`
+(`Console::control_route_table()`) and 7 by the page role in
+`device/console-page/src/events.rs` (`router()`). The server-rendered Rust shell rows were removed;
+the React page is the only operator surface.
 
 This file is the map; the source is the contract. When a route is added, removed or re-gated,
 change the router and this table together. [ARCHITECTURE.md](ARCHITECTURE.md) keeps the short
 version and points here.
+
+C3b of C5b M3b removed 34 control pairs over 30 paths from this surface: enrollment, registration,
+grants, tokens, fleet, connections, static tools, workspace, members, peer resolution, mesh and the
+principal-assertion mint now live in the control role (`summrise-control`,
+`device/control/src/serve/`). This document covers only what the console still mounts; the control
+role's routes are its own contract. The hub entry mounts the control role's rows in-process
+behind its assertion/CSRF gate (see "Hub entry control mount" below).
 
 Scope: the **console** HTTP surface only. The device's own local server (MCP and the local page),
 the enrollment and browse brokers and the mesh broker build their own axum routers and are covered
@@ -23,14 +30,15 @@ themselves, and the `/ops/*` namespace is gated by middleware.
 | Class | What the caller presents | Decided by |
 |---|---|---|
 | `OperatorSession` | One of: a Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`, when Access is configured); the trusted-proxy identity header, **only** when the connecting peer is exactly the configured `--trusted-proxy` address; a console session token (`Authorization: Bearer <64 hex chars>`); or the `summrise_session` cookie. | `OperatorSession` extractor → `Inner::operator_from` → `identity_from` |
-| `OperatorSession + admin` | A valid session, and the workspace principal is an admin. | `admin_principal` inside the handler |
 | `OperatorSession + operator role` | A valid session, and the workspace principal may call device services: an operator or an admin. A member is authenticated but read-only and is refused. | `require_operator` inside the handler |
-| `C1 mint` (flag-gated) | A console session (the cookie or a bearer session token), or a permanent API token (`srm_…`); one authority per request, never both. | `MintCaller` extractor in `http.rs`; the route exists only when `SUMMRISE_C1_ASSERTIONS=1` |
+| `OperatorSession (page gate)` | A valid session; the page role cannot authenticate anyone, so the console wraps `/events` with `page_operator_gate`. | `OperatorSession` in `page_host::operator_gate` |
+| `OperatorSession + ops view grant` | A valid session whose principal holds the ops read grant. | `ops_capability_gate` → `ops::capability::authorize` |
+| `OperatorSession + takeover grant` | A valid session whose principal holds the ops takeover grant. | `ops_capability_gate` → `ops::capability::authorize` |
+| `verified bearer + heartbeat grant` | A bearer that verifies as an operator principal; the heartbeat grant is derived from that identity, never from the bearer's presence. | `ops_capability_gate` → `ops::capability::authorize` |
 | `device token` | The channel token a machine received at enrollment (held in its registry hash, never re-served). | `AppState::device_authorized` inside the handler |
 | `fleet token` | A permanent API token (`srm_…`) scoped to several machines. Grants are refused on this door. | `crate::mcp::bearer_from_headers` + `live_token` |
 | `device token or grant` | A permanent device token, or a signed one-device grant envelope. | same, with `verify_presented` for grants |
-| `verified bearer + heartbeat grant` | A bearer that verifies as an operator principal; the heartbeat grant is derived from that identity, never from the bearer's presence. | `ops_capability_gate` |
-| `credential in body` | No session yet: an operator token/login code (`/auth`) or a device key signature plus a one-time code (`/devices`). | handler |
+| `credential in body` | No session yet: an operator token/login code (`/auth`) or a one-time join code (`/join`). | handler |
 | `one-time code in query` | A login code issued by `--login-link` (`/next`). | handler |
 | `public` | Nothing. Page bootstrap, assets and diagnostics; listed with their justification [below](#public-and-unauthenticated-routes). | none |
 
@@ -70,71 +78,13 @@ sign-in included, with the identity warning (2.0.50 regression; guarded by
 | GET | `/session` | public | Identity probe for the sign-in UI: who, if anyone, this request is. | JSON `{authenticated, email?, via?, access:{configured, header, error?}}` |
 | POST | `/logout` | `OperatorSession` | End the session and clear the cookie. | JSON `{access_logout: url\|null}` + clearing `Set-Cookie` |
 
-### Principal assertion (1, flag-gated)
-
-`POST /principal/assertion` is the C1 mint: the console is the one holder of the workspace root
-key, so it is the one place that can say *who a caller is* in a form a device verifies offline.
-It is additive and optional — mounted only when `SUMMRISE_C1_ASSERTIONS=1`; with the flag off
-the path is not a route at all (the page-shaped fallback answers 303 and no method is allowed).
-Nothing is persisted: the response is the credential's only copy, and the client keeps its
-holder key.
+### Device channel, join and live catalogue (3)
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
-| POST | `/principal/assertion` | `OperatorSession` or `srm_` token (C1 mint) | Mint one root-signed portable assertion for the verified caller; the claims come from console state, never from the request body. | JSON `AssertionEnvelope` `{assertion, signature}`; 401 anonymous, 422 malformed body, 400/403 named refusals |
-
-### Enrollment and device channel (3)
-
-| Method | Path | Auth | Purpose | Response |
-|---|---|---|---|---|
-| POST | `/enroll` | `OperatorSession` | Mint a one-time code a machine may enroll with. | JSON `{code, expires_at_ms, outstanding_codes, earliest_expires_at_ms}`; a full store answers 429 `too_many_codes` with the same capacity fields and `retry_after_ms` |
-| GET | `/enroll/status` | `OperatorSession` | The live, non-secret pairing-code capacity: how many codes are outstanding and when the first slot frees. | JSON `{outstanding_codes, earliest_expires_at_ms}` |
-| POST | `/devices` | credential in body | A machine proves its Ed25519 key and spends the one-time code; it receives the token its channel uses. | JSON `RegisterResponse` (flattened `Device` + one-time `token`) |
-| GET | `/devices/:id/channel` | `device token` | The machine's WebSocket channel; query carries `v` (version), `a`/`e` (last attempt), `n` (name). | WebSocket upgrade (101); 401 JSON on a bad token |
-
-### Grants and tokens (5)
-
-| Method | Path | Auth | Purpose | Response |
-|---|---|---|---|---|
-| POST | `/grants` | `OperatorSession + operator role` | Mint a signed one-device grant envelope. | JSON `GrantEnvelope` |
-| GET | `/tokens` | `OperatorSession` | List permanent API tokens (metadata only, no secrets). | JSON `Vec<TokenMeta>` |
-| POST | `/tokens` | `OperatorSession + admin` | Create a permanent API token; the secret is shown once. | 201 JSON `CreatedToken` |
-| DELETE | `/tokens/:id` | `OperatorSession + admin` | Revoke a token. | Status (no body) |
-| POST | `/tokens/:id/rotate` | `OperatorSession + admin` | Replace a token's secret; the new one is shown once. | JSON `CreatedToken` |
-
-### Fleet, tools and workspace (22)
-
-| Method | Path | Auth | Purpose | Response |
-|---|---|---|---|---|
-| GET | `/fleet` | `OperatorSession` | List the machines this console knows. | JSON `Vec<DeviceView>` |
-| DELETE | `/fleet/:id` | `OperatorSession` | Forget a machine. | Status (no body) |
-| POST | `/fleet/:id/name` | `OperatorSession` | Rename a machine. | JSON `DeviceView` |
-| GET | `/fleet/:id/connections` | `OperatorSession` | List the selected machine's saved connections. | JSON `Vec<Connection>` |
-| POST | `/fleet/:id/connections` | `OperatorSession` | Save a connection for the machine. | 201 JSON `Connection` |
-| DELETE | `/fleet/:id/connections/:connection` | `OperatorSession` | Remove one saved connection. | Status (no body) |
-| GET | `/fleet/:id/tools` | `OperatorSession` | The selected machine's live `tools/list`, read over its channel; no cache, no copy. | JSON live tool list (`builtin`/namespace, `destructive`); a refusal is a sentence |
-| GET | `/fleet/:id/mesh` | `OperatorSession` | Mesh readiness of one machine, asked of every configured broker. | JSON `{configured, reachable, candidates, brokers}` (each broker `{url, reachable[, error]}`), or a refusal |
-| GET | `/mesh` | `OperatorSession` | Mesh configuration as the console sees it, with one reachability probe per endpoint. | JSON `{configured, broker, brokers, pinned, pins}`; a stored broker value that does not parse is refused whole with 502 `invalid_broker_configuration` (named with its detail, no endpoint probed) |
-| GET | `/tools` | `OperatorSession` | The static built-in tool registry the grant form reads. | JSON `Vec<ToolView>` |
-| GET | `/workspace` | `OperatorSession` | The workspace trust profile. | JSON `WorkspaceView` |
-| POST | `/workspace/policy` | `OperatorSession + admin` | Set the workspace policy explicitly. | JSON `WorkspaceView` |
-| POST | `/workspace/grants` | `OperatorSession + admin` | Grant one device to the workspace. | JSON `WorkspaceView` |
-| POST | `/workspace/grants/revoke` | `OperatorSession + admin` | Revoke one device's grant from the workspace. | JSON `WorkspaceView` |
-| GET | `/workspace/mesh` | `OperatorSession` | The workspace's mesh broker record: the provisioning source for enrolled devices. | JSON `{configured, broker, pins}` |
-| POST | `/workspace/mesh` | `OperatorSession + admin` | Set it: a broker origin and 0-2 pins, validated by the mesh broker policy. | JSON `{configured, broker, pins}` |
-| DELETE | `/workspace/mesh` | `OperatorSession + admin` | Clear it; devices keep their last file. | JSON `{configured, broker, pins}` |
-| GET | `/members` | `OperatorSession` | Read the workspace's members (principal ids, roles, join times). | JSON `MembersView` |
-| POST | `/members/join-codes` | `OperatorSession + admin` | Mint a one-time member/operator join code; `admin` is never minted. | JSON `{code, expires_at_ms}` |
-| POST | `/join` | credential in body | Spend a join code and mint a new principal's session; needs no prior session. | JSON `{token, expires_at_ms}` + `Set-Cookie` |
-| POST | `/members/:id/role` | `OperatorSession + admin` | Change one member's role; bumps the epoch and drops that member's sessions. | JSON `MembersView` |
-| POST | `/members/:id/remove` | `OperatorSession + admin` | Remove one member; bumps the epoch and drops that member's sessions. | Status (no body) |
-
-The device grant is one-way: `POST /workspace/grants` adds a device and no route removes one. The
-service ACL and shares each pair their grant with a revoke (`/workspace/services/revoke`,
-`/workspace/shares/revoke`); a device grant goes away only with the device itself
-(`DELETE /fleet/:id`), so the Access page lists granted devices without a revoke control. A revoke
-route is a product API addition that needs its own design first (route shape, grant-epoch
-semantics, audit row); until that exists there is no row to add here.
+| GET | `/devices/:id/channel` | `device token` | The machine's WebSocket channel; query carries `v` (version), `a`/`e` (last attempt), `n` (name). Device registration (`POST /devices`) is the control role's pre-auth route. | WebSocket upgrade (101); 401 JSON on a bad token |
+| GET | `/fleet/:id/tools` | `OperatorSession` | The selected machine's live `tools/list`, read over its channel; no cache, no copy. The static `/tools` catalogue and the fleet's other rows moved to the control role. | JSON live tool list (`builtin`/namespace, `destructive`); a refusal is a sentence |
+| POST | `/join` | credential in body | Spend a join code and mint a new principal's session; needs no prior session. Join codes are minted by the control role's `/members/join-codes`. | JSON `{token, expires_at_ms}` + `Set-Cookie` |
 
 ### MCP doors (3)
 
@@ -146,22 +96,9 @@ semantics, audit row); until that exists there is no row to add here.
 
 All three require JSON content type and an `Accept` that allows JSON, and forward the call to the
 device's own MCP server. `docs/mcp-endpoint.md` covers the public door, `docs/CONNECT-MCP.md` the
-client's long form.
-
-### Peer routing and shares (5)
-
-The node-to-node door and the workspace objects that narrow or open it. Same-workspace services are
-callable by default under `open`; `strict` admits only the service ACL rows; another workspace is
-admitted only by one explicit share, which is audited when recorded and revoked. A refusal is a
-bare wire code and names no node, service or workspace beyond what the caller sent.
-
-| Method | Path | Auth | Purpose | Response |
-|---|---|---|---|---|
-| POST | `/peer/resolve` | `OperatorSession` (a node's permanent token is also accepted) | One node asks to reach a service another node registered in this workspace. | JSON `{resolution, device}` or a bare wire code |
-| POST | `/workspace/services` | `OperatorSession + admin` | Add one `(device, service)` row to the workspace ACL. | JSON `WorkspaceView` |
-| POST | `/workspace/services/revoke` | `OperatorSession + admin` | Remove one `(device, service)` row from the workspace ACL. | JSON `WorkspaceView` |
-| POST | `/workspace/shares` | `OperatorSession + admin` | Share one service of one local device with one peer workspace. | JSON `WorkspaceView` |
-| POST | `/workspace/shares/revoke` | `OperatorSession + admin` | Revoke one share by its opaque id. | JSON `WorkspaceView` |
+client's long form. Token issuance and management (`/tokens`, `/tokens/:id/rotate`) and grant
+minting (`/grants`) are the control role's routes; the doors above keep accepting the credentials
+they issue.
 
 ### Ops (9)
 
@@ -211,7 +148,7 @@ to that path only.
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
-| GET | `/health` | public | Liveness for a supervisor or a person before any credential exists. | JSON `Health{status, devices, online, uptime_s, access_configured, max_queued_frames, version, features{service_uri, resolve?}}` |
+| GET | `/health` | public | Liveness for a supervisor or a person before any credential exists. | JSON `Health{status, devices, online, uptime_s, access_configured, max_queued_frames, version, features{service_uri, assertion, resolve?}}` |
 | GET | `/installer` | `OperatorSession` | Facts about the staged Windows installer the Add-a-machine flow offers. | JSON `{available:false}` or `{available, filename, version, size_bytes, sha256}` |
 | GET | `/installer/download` | `OperatorSession` | The staged installer bytes as an attachment. | `application/octet-stream` `.exe`; JSON 404 `no_installer` if none |
 
@@ -222,13 +159,13 @@ bounded in what it may say:
 
 | Route | Why it is public | What it exposes |
 |---|---|---|
-| `GET /health` | A supervisor and a person need one route that answers before any credential has been presented. | Counts, liveness, uptime, version, queue high-water mark, whether Access is configured, the page capabilities it advertises (`service_uri` always; `resolve` unless `SUMMRISE_P4_ROUTER=0`). No device details, no secrets. |
+| `GET /health` | A supervisor and a person need one route that answers before any credential has been presented. | Counts, liveness, uptime, version, queue high-water mark, whether Access is configured, the page capabilities it advertises (`service_uri` always; `assertion` while the mint is configured; `resolve` unless `SUMMRISE_P4_ROUTER=0`). No device details, no secrets. |
 | `GET /ops/health` | The ops diagnostic shape: the first question about a dark stream is "is it deliberately dark?" — so it must answer even at `off`. See [below](#opshealth). | Ops mode and state, buffer counts, configured frame target, uptime, source states. No viewer, no credential, no event payloads. |
 | `GET /session` | The sign-in UI must be able to ask "am I signed in?" before it can draw a login box; it reports `authenticated:false` rather than refusing. | The caller's own identity on this request, and Access configuration facts. Never another caller's data. |
 | `GET /next` | It *is* the credential exchange: the one-time code in the query is the secret, and it is spent atomically. | A session cookie on success, a 401 sentence on failure. |
 | `GET /`, `/app`, `/favicon.ico`, `/assets/icon.png`, `/assets/icon-16.png`, `/assets/icon-32.png` | The page shell and its assets are the same bytes for everyone and carry no data; every fact they display is fetched from an authenticated route. | Static HTML/PNG. |
 | `POST /auth` | A session cannot exist before this exchange; the credential is in the body. | A session token, only for a valid operator token or login code. |
-| `POST /devices` | A machine has no session yet; it proves its key and spends a one-time code, in that order. | A channel token, only after the signature verifies and the code is consumed. |
+| `POST /join` | A member has no session yet; the join code is the credential, spent atomically. | A session token, only for a valid unspent join code. |
 
 Everything else refuses an anonymous caller. The refusal is written to the denial log, never to
 the operator's `audit.db`, so an unauthenticated caller cannot prune the audit history away.
@@ -249,17 +186,21 @@ never an event payload, a credential or a viewer identity.
 
 ## Gates and layers
 
-The control router is built with four layers. A request meets them in this order, outermost
+The assembled router is built with these layers. A request meets them in this order, outermost
 first:
 
-1. `ops_capability_gate` — only `/ops/*`; derives the viewer from the authenticated principal and
+1. `CompressionLayer` — every answer, from the page's to the MCP door's, meets the client's
+   offered codings; only a JSON body is compressed.
+2. `origin_gate` — the CSRF-1 origin gate: a cross-origin write answers `csrf_origin_refused`
+   before any session minting or capability decision.
+3. `ops_capability_gate` — only `/ops/*`; derives the viewer from the authenticated principal and
    the ops policy, then checks the route's grant. Writes an audit line for every subscribe,
    resume and refusal.
-2. `access_sign_in` — on `GET /next` only: if Cloudflare Access already signed the request in,
+4. `access_sign_in` — on `GET /next` only: if Cloudflare Access already signed the request in,
    mint the console session cookie before the handler runs.
-3. `no_store` — every answer is one request's answer; the one exception is `/activity/shot`, which
+5. `no_store` — every answer is one request's answer; the one exception is `/activity/shot`, which
    sets its own private one-minute cache.
-4. `page_operator_gate` — only `/events`; applies `OperatorSession` to the page role's single
+6. `page_operator_gate` — only `/events`; applies `OperatorSession` to the page role's single
    private route.
 
 The page role's router is merged in and holds no credential; it cannot authenticate anyone.
@@ -268,8 +209,35 @@ The page role's router is merged in and holds no credential; it cannot authentic
 
 - The router is the list. `router()` asserts that every `ops::OPS_ROUTES` entry stays inside the
   `/ops/*` namespace, and `ops/mod.rs` asserts the table has nine unique paths, so an ops route
-  cannot be registered without a test seeing it.
+  cannot be registered without a test seeing it. `routes_doc::every_registered_route_path_is_documented`
+  compares the doc's paths against `Console::registered_route_paths()` (39 paths, 39 method+path
+  pairs), and `routes_doc::the_moved_control_routes_are_not_mounted_here` proves the 30 control
+  paths removed in C3b are absent from both the registered paths and the doc.
 - A new route needs a row here and, if it is public, a justification in
   [Public and unauthenticated routes](#public-and-unauthenticated-routes).
 - The router's fallback (`.fallback(not_found)`) is not a route: a path-shaped 404 becomes a
   `/#<path>` redirect, an API-shaped one stays an empty or JSON 404.
+
+## Hub entry control mount (C5b M3b)
+
+The hub entry (`device/device/src/entry/`) mounts the control role's rows directly:
+
+- `summrise_control::serve::router(state)` — the **32 control rows over 28 paths** in
+  `device/control/src/serve/routes.rs` (`CONTROL_ROUTES`), behind the entry's assertion gate
+  (root or chained epoch subkey), its existing origin/CSRF rule on state-changing methods, and
+  one `entry_route` ingress row per dispatched control request (`target: "console"` until C5d).
+  The entry verifies the cookie assertion once and inserts the control crate's
+  `VerifiedPrincipal` extension; handlers never re-verify it.
+- `summrise_control::preauth::router(state)` — the one pre-assertion row **`POST /devices`**
+  (`PREAUTH_ROUTES`), mounted outside the assertion gate and still behind the door's host,
+  hygiene and security layers. It also writes its one `entry_route` ingress row when dispatched.
+
+The entry's route matrix (`device/device/src/entry/routes/matrix.rs`) gains the **13 control
+rows** the M3b move added (`enroll.status`, `workspace.services{,.revoke}`,
+`workspace.shares{,.revoke}`, `workspace.mesh` GET/POST/DELETE, `members.list`,
+`members.join-codes` wire path `/members/join-codes` id `members.join_codes`, `members.role`,
+`members.remove`, `principal/assertion` id `assertion.mint`) and classifies **`devices.register`
+(`POST /devices`) as `Enroll`** — the pre-assertion class, distinct from `Control`. A local/node
+entry has no control state and mounts none of these rows: they keep the closed 501/`Refused`
+answers of the matrix, and no control store is ever opened. S4's `/mcp*` doors, S5's retired
+rows, and S4b's `/audit*`/`/journal/*`/`/denials` are not mounted here.

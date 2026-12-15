@@ -27,6 +27,8 @@ pub(crate) mod events;
 pub(crate) mod frames;
 pub(crate) mod headers;
 pub(crate) mod identity;
+pub(crate) mod mount;
+pub(crate) mod origin;
 pub(crate) mod routes;
 pub(crate) mod sessions;
 pub(crate) mod stream;
@@ -51,6 +53,11 @@ pub(crate) struct HubAuthFacts {
     pub(crate) root_key: Option<VerifyingKey>,
     /// The epoch subkey the control role mints assertions with, already chain-checked at open.
     pub(crate) subkey: Option<VerifyingKey>,
+    /// The root-signed certificate naming [`Self::subkey`]; the entry re-checks the chain on
+    /// every request at the assertion's own epoch under the floor.
+    pub(crate) subkey_certificate: Option<summrise_protocol::SubkeyCertificate>,
+    /// The revocation floor the certificate is checked under.
+    pub(crate) subkey_min_epoch: u64,
     /// `(workspace hex, grant epoch)` this hub serves; `None` refuses every assertion.
     pub(crate) workspace_pin: Option<(String, u64)>,
 }
@@ -137,6 +144,7 @@ impl From<crate::identity::IdentityError> for EntryError {
 pub(crate) async fn serve_entry(
     config: &Config,
     facts: HubAuthFacts,
+    control: Option<summrise_control::serve::ControlState>,
 ) -> Result<Option<door::EntryDoor>, EntryError> {
     if config.role.role != Role::Hub {
         return Ok(None);
@@ -169,6 +177,8 @@ pub(crate) async fn serve_entry(
         facts.control,
         facts.root_key,
         facts.subkey,
+        facts.subkey_certificate,
+        facts.subkey_min_epoch,
         facts.workspace_pin,
         format!("page:{page_id}"),
         Arc::new(entry.allowed_hosts.clone()),
@@ -184,11 +194,14 @@ pub(crate) async fn serve_entry(
         started: std::time::Instant::now(),
         // The browser call door is a separate opt-in: without it the entry is the page, the
         // identity document and the sign-in routes only.
-        browser: browser::from_config(config),
+        browser: browser::from_config(config, control.clone()),
         auth: Some(auth),
         // The control router's one ingress row goes to the same audit log as every other door
         // row (the data directory `browser.rs`'s ingress row is built from).
         audit: Arc::new(crate::mcp::Audit::new(&config.data)),
+        // The opened control state, when this entry is the hub (the hub boot opened it before
+        // binding). A direct test fixture may serve the page/probes without one.
+        control,
         // The C3_6 streaming state (N5): one process-wide registry and viewer cap, empty at boot.
         feeds: Arc::new(door::StreamRegistry::default()),
         viewer_caps: Arc::new(stream::ViewerCaps::new(stream::MAX_VIEWERS_TOTAL)),

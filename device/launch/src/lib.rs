@@ -1493,13 +1493,18 @@ pub fn session_can_start_shell(state: u32) -> bool {
     matches!(state, 0 | 1 | 4)
 }
 
-/// Which local surface `--start-shell` runs: the Rust shell, unconditionally. The Electron
-/// payload is no longer shipped or installed, and a stale Electron payload from an older
-/// install is deliberately ignored rather than resurrected — one shell per session, and
-/// the surface that starts is the one this release carries. The helper start that follows it
-/// anchors to this shell process in the session (see the shell crate's helper role), so the
-/// creator here is only ever the launcher.
+/// Which local surface `--start-shell` runs: the installed Electron desktop app first
+/// (`desktop\SummriseDesktop.exe`), else the Rust shell fallback. P1 ships both — Electron is the
+/// surface, and `summrise-shell.exe` remains the transitional fallback (removed in P2). One
+/// surface per start: desktop wins whenever it is present, even if a stale Rust shell is beside it.
+/// The creator of an Electron-surfaced start is only ever the launcher; the Electron host owns the
+/// helper and its parent pin. For the Rust fallback, the helper start that follows anchors to the
+/// shell process in the session (see the shell crate's helper role).
 pub fn shell_executable(install: &Path) -> Option<PathBuf> {
+    let desktop = install.join("desktop").join("SummriseDesktop.exe");
+    if desktop.is_file() {
+        return Some(desktop);
+    }
     let shell = install.join("summrise-shell.exe");
     if shell.is_file() {
         return Some(shell);
@@ -1528,6 +1533,18 @@ pub fn helper_should_start(installed: bool, already_running: bool) -> bool {
     installed && !already_running
 }
 
+/// Whether `--start-shell` starts the per-user helper for the selected surface. The Electron host
+/// owns its helper (`helper-host` is the sole starter/owner when the desktop payload is the
+/// surface); only the Rust fallback still needs the launcher to start it, when it is installed and
+/// none is already running in the session.
+pub fn launcher_starts_helper(
+    desktop_surface: bool,
+    helper_installed: bool,
+    already_running: bool,
+) -> bool {
+    !desktop_surface && helper_installed && !already_running
+}
+
 #[cfg(test)]
 mod session_tests {
     use super::session_can_start_shell;
@@ -1547,7 +1564,7 @@ mod session_tests {
 
 #[cfg(test)]
 mod shell_executable_tests {
-    use super::shell_executable;
+    use super::{launcher_starts_helper, shell_executable};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -1565,27 +1582,40 @@ mod shell_executable_tests {
     }
 
     #[test]
-    fn the_rust_shell_wins_over_a_stale_desktop_payload() {
+    fn the_installed_desktop_app_wins_over_the_rust_shell() {
         let dir = scratch("desktop");
         touch(&dir.join("desktop").join("SummriseDesktop.exe"));
         touch(&dir.join("summrise-shell.exe"));
-        assert_eq!(shell_executable(&dir), Some(dir.join("summrise-shell.exe")));
+        assert_eq!(
+            shell_executable(&dir),
+            Some(dir.join("desktop").join("SummriseDesktop.exe")),
+            "the Electron surface wins when both payloads are installed"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_stale_desktop_payload_alone_is_no_shell() {
-        let dir = scratch("stale-desktop");
-        touch(&dir.join("desktop").join("SummriseDesktop.exe"));
-        assert_eq!(shell_executable(&dir), None);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_rust_shell_is_the_surface() {
+    fn the_rust_shell_is_the_fallback_when_the_desktop_payload_is_absent() {
         let dir = scratch("shell");
         touch(&dir.join("summrise-shell.exe"));
-        assert_eq!(shell_executable(&dir), Some(dir.join("summrise-shell.exe")));
+        assert_eq!(
+            shell_executable(&dir),
+            Some(dir.join("summrise-shell.exe")),
+            "the Rust shell remains the P1 fallback"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_desktop_directory_without_the_executable_falls_back_to_the_rust_shell() {
+        let dir = scratch("empty-desktop");
+        fs::create_dir_all(dir.join("desktop")).unwrap();
+        touch(&dir.join("summrise-shell.exe"));
+        assert_eq!(
+            shell_executable(&dir),
+            Some(dir.join("summrise-shell.exe")),
+            "an empty desktop directory is not a surface; the fallback runs"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1594,6 +1624,28 @@ mod shell_executable_tests {
         let dir = scratch("empty");
         assert_eq!(shell_executable(&dir), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_launcher_starts_the_helper_only_for_the_rust_fallback() {
+        let table = [
+            // desktop surface: never the launcher's helper, whatever is installed/running
+            ((true, true, false), false),
+            ((true, true, true), false),
+            ((true, false, false), false),
+            // Rust fallback: only when installed and none is already running
+            ((false, true, false), true),
+            ((false, true, true), false),
+            ((false, false, false), false),
+            ((false, false, true), false),
+        ];
+        for ((desktop_surface, helper_installed, already_running), expected) in table {
+            assert_eq!(
+                launcher_starts_helper(desktop_surface, helper_installed, already_running),
+                expected,
+                "desktop={desktop_surface} installed={helper_installed} running={already_running}"
+            );
+        }
     }
 }
 

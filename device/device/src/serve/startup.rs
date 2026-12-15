@@ -82,6 +82,20 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     // capability's root is the device's own directory, created here before anything can call it;
     // otherwise every `files.*` call on a new device is `NotFound` with no MCP tool to fix it.
     ensure_files_root(&config)?;
+    // M5/M4a: the persisted pin floor is installed before the hub boot opens the control role
+    // or any entry door. A hub has no console endpoint to seed a pin from, so it preloads the
+    // persisted floor only here; a node keeps the console-seeded `boot_pin` after its bootstrap
+    // enrollment below. One custody path either way: `node::boot_pin` is the only installer.
+    let hub_boot_pin = config.role.role == crate::config::Role::Hub;
+    if hub_boot_pin {
+        let identity = crate::identity::load_or_mint(&config.data)?;
+        crate::node::boot_pin(
+            &config.data,
+            &identity,
+            None,
+            crate::http::now_ms().max(0) as u64,
+        )?;
+    }
     // The hub role opens its control role before anything binds: a node returns `None` without
     // touching the control store or the entry port, and a hub whose control role cannot open
     // refuses startup (no partial hub, no fallback to a console link).
@@ -114,6 +128,20 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
         }
     }
     let console = crate::console::ConsoleEndpoint::from_config(&config)?;
+    // M5: the persisted workspace pin is loaded (or seeded from the verified credential) and
+    // installed before anything serves. The entry door reads the boot pin and the process floor
+    // when it opens (http::serve), so this must not be left to the console task, which starts
+    // later and may race it. `load_or_mint` creates `<data>/identity.key` on a first start — the
+    // same identity the mesh link loads below and the pin file is signed with.
+    if !hub_boot_pin {
+        let identity = crate::identity::load_or_mint(&config.data)?;
+        crate::node::boot_pin(
+            &config.data,
+            &identity,
+            console.as_ref().and_then(|endpoint| endpoint.pin()),
+            crate::http::now_ms().max(0) as u64,
+        )?;
+    }
     // The mesh link is built before serving for the same reason: a broker URL the rendezvous
     // cannot speak, or an identity file that is not this device's key, is a startup error naming
     // the fact rather than a device that silently serves nothing on the mesh. `None` — no

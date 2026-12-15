@@ -75,7 +75,10 @@ pub(crate) fn router(entry: Arc<BrowserEntry>) -> Router {
 ///
 /// Every missing fact is one log line and no door: a half-armed public call door is worse than
 /// none, and the flag-off process stays byte-for-byte what it was.
-pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserEntry>> {
+pub(crate) fn from_config(
+    config: &crate::config::Config,
+    control: Option<summrise_control::serve::ControlState>,
+) -> Option<Arc<BrowserEntry>> {
     if !enabled() {
         return None;
     }
@@ -104,7 +107,7 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
         subkey,
         pin: None,
         peer_id,
-        routes: route_source(config, directory.clone(), subkey),
+        routes: route_source(control, directory.clone()),
         calls: Arc::new(MeshCall {
             dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(
                 link,

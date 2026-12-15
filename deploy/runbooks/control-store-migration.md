@@ -1,0 +1,198 @@
+# Control-store migration: 2.0.50 console store → hub control store
+
+Copy-based, **one-way**, **no live dual-run**. Source is the 9VH console **state-only** snapshot
+(`snapshot\data` from `backup-console-host.ps1`, full or `-StateOnly`) taken while the console is
+stopped and quiesced (taskbook §4, §5.2, Phase E; `tokens.json` drifts while it runs). The real 9VH
+data root is `C:\SummriseConsole` itself (`run-console.cmd --data C:\SummriseConsole`), **not**
+`C:\SummriseConsole\data`; state files sit beside the exe. Destination is `vm2` `/var/lib/summrise-hub/control/`
+(owner `summrise`, dir `0700`, files `0600`). `workspace.hub` is **not** set by the copy: production
+binds the hub in a separate `summrise-device --designate-hub` run while `summrise-hub.service` is
+stopped (B-1). `--hub-node-id` is fixture/recovery only and must not be used in production.
+
+Read `deploy/interfaces-pending.md` (B-1, B-2, B-5) and the Phase 0 survey first — if a **required
+state file is malformed** (`workspace.json`, `tokens.json`, `devices.json`) or the shapes differ from
+the contract, **STOP** and report rather than stretching the allowlist. Non-state files in the source
+are ignored and reported, never copied.
+
+## Allowlist (all that is copied)
+
+`workspace.json`, `tokens.json`, `devices.json`, `codes.json`, `join-codes.json`,
+`connections.json`, `peer-revocations.json` (the 7-name allowlist; `control.lock` is tolerated as a
+runtime lock and never copied). Only **present** files are copied: on the real 9VH store **5 of 7**
+exist — `workspace.json`, `tokens.json`, `devices.json`, `codes.json` (`[]`), `connections.json`
+(`[]`); `join-codes.json` and `peer-revocations.json` are **absent** (lazy-created) and mean empty/0,
+not drift. Everything else is reported and skipped, never copied:
+
+- **B-5 note (Lead ruling, re-verified by survey 2026-12-16):** the filenames above are the contract;
+  the source root has many non-state extras (`grant.seed*`, `.bak*`, `page/`, installer, audit DBs,
+  `sessions.json`, `operator.token`, `console.json`, `console-token.json`, `access-jwks.json`). They
+  are ignored (reported under `excluded.unknown`/`excluded.custody`/`excluded.skipped`), never copied
+  and never a STOP. M3b will land the console-shape store names above under
+  `<data>/control`. Do **not** migrate through M3a's narrowed names (`control-devices.json`,
+  `control-codes.json`, `control-joins.json`; taskbook §1.5.2/§4.2); this allowlist stays until M3b
+  lands, then re-verify B-5 on the landed tree and update the allowlist/tests in one commit if the
+  contract changed (STOP on any mismatch).
+- `sessions.json` / session stores — **not migrated** (B8; testers re-sign-in at the hub origin);
+- `audit.db*`, `denials.db*`, `p3-migration.json`, `login.code`, `page/`, `installer/`, `console.log`,
+  `.bak*`, `operator.token`, seed files (`grant.key`/`*.seed`), and any unknown file.
+
+`operator.token` is handled separately: `--operator-token-dest /var/lib/summrise-hub/secrets/operator.token`
+copies it to the custody dir (0600, never in `control/`, never printed). The old console's operator
+token remains the hub sign-in credential unless C5c/M4 defines a new one (B-3, B-10).
+The root seed stays with the offline holder; the epoch-`N` **subkey** seed/cert are generated on the
+hub in Phase C (`secrets/epoch-N.seed`, `secrets/epoch-N.cert.json`; see the C5b-M4/M5 runbook).
+
+Legacy workspace defaults (console `workspace/model.rs`): a row with only `id`+`name` is read as
+`grant_epoch` **1**, `principals` 1, policy **Open** (for ≤1 principal), and no
+`granted`/`members`/`service_grants`/`shares`/`mesh`/`hub`. The inventory report records the absent
+fields and their effective values (`grant_epoch_present`, `policy_present`, `policy_effective`,
+`principals_present`, `principals_effective`, `defaults_applied`) and preserves absent fields rather
+than inventing data; migration keeps `hub` unset until designate.
+
+## 0. Preconditions
+
+- `summrise-console` on 9VH is stopped and quiesced (no process, no `:7736` listener); the snapshot
+  `snapshot\data` was copied to `vm2` `/var/lib/summrise-hub/import/console-2.0.50-<TS>/`, owner
+  `summrise`, mode `0700` (snapshot is secret: token hashes/device keys).
+- Phase C done: `install-hub.sh` installed the hub binary + unit + `/var/lib/summrise-hub/role.json`
+  and created `control/`, `secrets/`, `mesh/`, `import/`, `evidence/`; custody files for epoch `N`
+  exist (0600) and `min_epoch` matches; `summrise-hub.service` is **not running** and `control/` is
+  empty.
+- Run the tools as the `summrise` user (`sudo -u summrise`) so the created files are owned `summrise`;
+  if run as root, `chown -R summrise:summrise /var/lib/summrise-hub/control` afterwards and re-check
+  B2. The snapshot/report dirs must be readable/writable by that user.
+- `N` = the migrated workspace `grant_epoch` from the survey. Do **not** bump it in migration; do not
+  use `--allow-epoch-0` unless the survey/Lead explicitly accepts a 0-epoch store.
+
+Set shell variables for the steps:
+
+```bash
+TS=$(date -u +%Y%m%dT%H%MZ)
+REPO=/home/zss/summrise-product
+SNAP=/var/lib/summrise-hub/import/console-2.0.50-$TS
+EV=/var/lib/summrise-hub/evidence
+N=<migrated workspace grant_epoch>
+```
+
+## 1. Inventory (read-only; secrets never printed)
+
+```bash
+sudo -u summrise python3 "$REPO/scripts/deploy/migrate-control-state.py" inventory \
+  --source "$SNAP" --report "$EV/inventory-2.0.50-$TS.json"
+```
+
+Expected report (`schema: 1`, `kind: console-control-inventory`): `workspace` id hash, policy,
+principals, `grant_epoch`, members/service_grants/shares counts, mesh present, and the
+present/effective/defaults fields above; `tokens` total,
+by_kind, by_role, epoch_present/absent, expired/live; `devices` count+ids; `codes`
+total/unspent/expired; `joins` total/outstanding/spent; `connections` count; `revocations`
+epoch/count; `excluded.skipped` lists sessions/audit/page/installer/logs/backups; `excluded.custody`
+lists seeds/operator token; `excluded.unknown` lists ignored non-allowlist entries;
+`operator_token.present: true`; `files.manifest` hashes. The report
+contains no token hashes/names, no device private material, no seed/token values.
+
+Check before continuing:
+
+- compare the counts with the Phase 0 survey (2026-12-16: `workspace` effective `grant_epoch` 1,
+  absent policy/principals/members/grants/shares/mesh; `tokens` 14 = 13 fleet/1 device, 10 expired/
+  **4 live**; `devices` 4; `codes` 0; `joins` 0 (absent); `connections` 0; `revocations` 0 (absent);
+  `tokens.epoch_present` 0). A mismatch is a **STOP**;
+- `warnings` should list only the expected legacy-default and absent-join/revocation notices;
+  `excluded.unknown` lists ignored non-state entries (e.g. `console-token.json`, `console.json`), not
+  an error; `--allow-unknown` remains accepted for compatibility but is a no-op (unknown source files
+  are never copied);
+- `operator_token.present` must be true (needed for `--operator-token-dest`);
+- save `inventory-*.json` as evidence (B1).
+
+Optional dry run (writes only the report; no destination files, no designate):
+
+```bash
+sudo -u summrise python3 "$REPO/scripts/deploy/migrate-control-state.py" import \
+  --source "$SNAP" --hub-data /var/lib/summrise-hub \
+  --role-json /var/lib/summrise-hub/role.json \
+  --dry-run --report "$EV/migrate-dryrun-2.0.50-$TS.json"
+```
+
+`--dry-run` fails if `workspace.grant_epoch` is 0 (unless `--allow-epoch-0`), if the role.json
+custody paths are missing/unsafe, or if the destination has non-state entries.
+
+## 2. Import + designate (the cutover write; `summrise-hub.service` stopped)
+
+```bash
+sudo -u summrise python3 "$REPO/scripts/deploy/migrate-control-state.py" import \
+  --source "$SNAP" --hub-data /var/lib/summrise-hub \
+  --role-json /var/lib/summrise-hub/role.json \
+  --operator-token-dest /var/lib/summrise-hub/secrets/operator.token \
+  --designate-hub --device-binary /opt/summrise-hub/summrise-device \
+  --report "$EV/migrate-import-2.0.50-$TS.json"
+```
+
+What it does, in order: validates source/destination/role.json/custody (key + cert exist, owner-only,
+`min_epoch <= workspace.grant_epoch`; store dir matches); copies the **present allowlist files** to
+`control/` atomically (0600; on 9VH 5 files — absent `join-codes.json`/`peer-revocations.json` are
+not fabricated, the hub reads them as empty), leaving `workspace.hub` **unset**; copies
+`operator.token` to `secrets/operator.token` (0600,
+outside the control store); runs `/opt/summrise-hub/summrise-device --designate-hub --data
+/var/lib/summrise-hub` and requires exit 0; re-inventories the destination and compares it with the
+source; writes the report (no secrets). If designate fails, the command exits 1 and **does not** write
+a passing report — the hub stays unbound; do not start it; fix the designate cause and restore the
+fresh destination (see below) before retrying.
+
+Refusals to expect (all exit 1, destination untouched or left for inspection):
+
+- destination `control/` non-empty without `--force` (never hand-edit/`rm` a live store; for a fresh
+  retry in the cutover window, move the partial directory to `control.failed-<TS>/` and record it);
+- malformed required source state file (`workspace.json`/`tokens.json`/`devices.json`) or an invalid
+  allowlisted JSON file (STOP; unknown/non-state source files are ignored, not a refusal);
+- `control/` already contains a `hub` different from the one `--designate-hub` binds;
+- `role.json` mismatch: `store_dir` != `control`, custody file missing or not owner-only,
+  `min_epoch > workspace.grant_epoch`;
+- `--operator-token-dest` inside `control/`.
+
+Production never uses `--hub-node-id` (that sets `hub` in JSON without the device's self-enrollment;
+fixture/recovery only). `--designate-hub` and `--hub-node-id` are mutually exclusive.
+
+## 3. Verify the copy and the report pair
+
+```bash
+SNAP_INV=$(ls -t "$EV"/inventory-2.0.50-*.json | head -1)
+IMPORT=$(ls -t "$EV"/migrate-import-2.0.50-*.json | head -1)
+python3 "$REPO/scripts/deploy/migrate-control-state.py" compare --before "$SNAP_INV" --after "$IMPORT"
+```
+
+`compare` must exit 0 (`compare OK`); it ignores only the documented volatile fields and the
+`hub` addition. Any `DIFF` is a **STOP**.
+
+On `vm2` check the destination (B2): every file in the import report's after-manifest is present with
+matching sha256/bytes — on 9VH **5 state files** (`workspace.json`, `tokens.json`, `devices.json`,
+`codes.json`, `connections.json`; absent `join-codes.json`/`peer-revocations.json` are not created),
+no extra files; dir `0700`, files `0600`, owner `summrise`; `workspace.json` has `hub` set by
+designate and its `mesh`
+unchanged from the source; no `sessions.json`, no seeds, no `operator.token` in `control/`; custody
+files in `secrets/` are 0600 and the epoch seed is not a root seed. `hub-acceptance.sh` re-checks
+all of this (B1/B2/B6/B8) with the two reports:
+
+```bash
+sudo scripts/deploy/hub-acceptance.sh \
+  --origin https://console.saisi.online --device-id <fleet device id> \
+  --token-file /run/summrise/acceptance-token \
+  --control-dir /var/lib/summrise-hub/control --hub-data /var/lib/summrise-hub \
+  --inventory-report "$SNAP_INV" --migration-report "$IMPORT" \
+  --evidence-dir "$EV/acceptance-$(date -u +%Y%m%dT%H%MZ)"
+```
+
+## 4. What "keeps working" and what does not
+
+- Tokens, device rows, unspent codes/joins, connections and peer revocations are copied byte-for-byte;
+  existing tokens (minted before cutover) authenticate at the hub origin at the same epoch (B3, B5,
+  B10). Re-sign-in at the origin is fresh: no console session is migrated (B8).
+- Audit rows are not migrated into the control store as a second truth; continuity is proven by the
+  hub fan-out/export evidence (B9, taskbook §4.5) and the archived console audit export in the kit.
+- The old console tree/kit is never a live store: do not restart the console while the hub is running.
+
+## 5. If the window is aborted after import
+
+Stop, record the report/state, and follow `deploy/runbooks/rollback.md` (Drill A / first-release
+rollback) with the holder seed. A fresh cutover attempt must start from a **fresh destination**
+(move the partial `control/` aside, re-run inventory→import→compare) — never copy over a populated
+control store without `--force` review, and never hand-edit live state.

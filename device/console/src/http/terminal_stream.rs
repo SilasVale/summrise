@@ -33,7 +33,7 @@ pub(super) async fn terminal_stream(
     Path((device_id, session_id)): Path<(String, String)>,
     Query(query): Query<TerminalStreamQuery>,
 ) -> Response {
-    if let Err(error) = workspace::require_operator(&app, &session.principal).await {
+    if let Err(error) = require_operator(&app, &session.principal).await {
         return error.into_response();
     }
     let Some(session_id) = as_session_id(&session_id) else {

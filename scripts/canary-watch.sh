@@ -1,24 +1,37 @@
 #!/usr/bin/env bash
 # Watch one device after a canary publish; optionally withdraw the channel pointer explicitly.
 #
-#   canary-watch.sh <new-version> <device-name> [--console URL] [--timeout SECONDS]
+#   canary-watch.sh <new-version> <device-name> [--hub URL | --console URL] [--timeout SECONDS]
+#                   [--cookie-jar FILE | --fleet-json FILE]
 #                   [--withdraw <previous-version>] [--yes] [--mirror-dir DIR]
 #
-# Watch mode (the default) polls `$CONSOLE/fleet` for the named device reporting <new-version>. It is
+# Watch mode (the default) polls `$ORIGIN/fleet` for the named device reporting <new-version>. It is
 # read-only: on timeout or a non-matching version it exits 2 and never signs or writes anything.
 # Withdrawal is only ever explicit: --withdraw <previous-version> reuses an already signed document
 # for that version, and only --yes actually replaces the pointer. A 401/curl/parse failure never
 # triggers a withdrawal. Pointer changes require an explicit publish; 2.x is forward-only.
+#
+# Hub mode (2.1.0): pass `--hub https://console.saisi.online` (or `--origin URL`). The hub origin's
+# `/fleet` is a control route and requires an operator session, so supply either a curl cookie jar
+# (`--cookie-jar FILE` or `CANARY_COOKIE_JAR`) or a saved `/fleet` JSON snapshot (`--fleet-json
+# FILE`); without one the unauthenticated GET is tried and a 401/403 is a probe failure, never a
+# pointer change. Withdrawal is deliberately retired in hub mode: the 2.1.0 pointer is forward-only;
+# never hand-edit it (fix forward with a higher version). `--console` remains for legacy 2.0.x hosts.
 set -euo pipefail
 
 usage() {
     cat <<'EOF'
-usage: canary-watch.sh <new-version> <device-name> [--console URL] [--timeout SECONDS]
+usage: canary-watch.sh <new-version> <device-name> [--hub URL | --console URL] [--timeout SECONDS]
+                       [--cookie-jar FILE | --fleet-json FILE]
                        [--withdraw <previous-version>] [--yes] [--mirror-dir DIR]
 Watch mode is read-only (exit 0 on match, 2 on timeout/non-match; no pointer writes).
+Hub mode (--hub/--origin) watches the 2.1.0 hub origin: /fleet needs an operator session, so pass
+--cookie-jar FILE (curl cookie jar) or --fleet-json FILE (saved /fleet JSON). Withdrawal is retired
+in hub mode: the 2.1.0 pointer is forward-only; never hand-edit it.
 --withdraw <previous-version> [--yes] reuses an existing signed document to point the canary
 channel back to a known-good version; without --yes it is a dry run. Requires a successful
 /fleet response and an existing signed release-<previous-version>.json in the mirror dir.
+Legacy console mode only (--console or no --hub).
 EOF
     exit "${1:-0}"
 }
@@ -35,9 +48,13 @@ require_value() {
     fi
 }
 
-VERSION="${1:?usage: canary-watch.sh <new-version> <device-name> [--console URL] [--timeout SECONDS]}"
+VERSION="${1:?usage: canary-watch.sh <new-version> <device-name> [--hub URL | --console URL] [--timeout SECONDS]}"
 DEVICE_NAME="${2:?the device to watch, e.g. DESKTOP-CPH4KB2}"
 CONSOLE="${CONSOLE:-https://console.saisi.online}"
+hub=""
+console_given=0
+cookie_jar="${CANARY_COOKIE_JAR:-}"
+fleet_json=""
 TIMEOUT="${TIMEOUT:-600}"
 MIRROR="${MIRROR:-http://100.85.163.159:18100}"
 MIRROR_DIR="${MIRROR_DIR:-/home/zss/canary-mirror}"
@@ -48,7 +65,10 @@ confirmed=0
 shift 2
 while [ $# -gt 0 ]; do
     case "$1" in
-        --console) require_value "$1" "$#"; CONSOLE="$2"; shift 2 ;;
+        --console) require_value "$1" "$#"; CONSOLE="$2"; console_given=1; shift 2 ;;
+        --hub|--origin) require_value "$1" "$#"; hub="$2"; shift 2 ;;
+        --cookie-jar) require_value "$1" "$#"; cookie_jar="$2"; shift 2 ;;
+        --fleet-json) require_value "$1" "$#"; fleet_json="$2"; shift 2 ;;
         --timeout) require_value "$1" "$#"; TIMEOUT="$2"; shift 2 ;;
         --withdraw) require_value "$1" "$#"; previous="$2"; withdraw=1; shift 2 ;;
         --yes) confirmed=1; shift ;;
@@ -58,6 +78,30 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ -n "$hub" ] && [ "$console_given" -eq 1 ]; then
+    echo "canary-watch: --hub/--origin and --console are mutually exclusive" >&2
+    exit 2
+fi
+if [ -n "$fleet_json" ] && [ -z "$hub" ]; then
+    echo "canary-watch: --fleet-json requires --hub/--origin (hub mode)" >&2
+    exit 2
+fi
+if [ -n "$cookie_jar" ] && [ -n "$fleet_json" ]; then
+    echo "canary-watch: --cookie-jar and --fleet-json are mutually exclusive" >&2
+    exit 2
+fi
+if [ -n "$hub" ]; then
+    origin="$hub"
+    mode="hub"
+    if [ "$withdraw" -eq 1 ]; then
+        echo "canary-watch: withdrawal is retired in hub mode: the 2.1.0 pointer is forward-only and must never be hand-edited; fix forward with a higher version" >&2
+        exit 2
+    fi
+else
+    origin="$CONSOLE"
+    mode="console"
+fi
+
 # Guard the arithmetic below: a non-numeric --timeout must be a usage error, not a
 # `set -e` arithmetic failure.
 if ! [[ "$TIMEOUT" =~ ^[0-9]+$ ]]; then
@@ -65,15 +109,9 @@ if ! [[ "$TIMEOUT" =~ ^[0-9]+$ ]]; then
     usage 2
 fi
 
-# Return 0 only for HTTP 200 with parseable JSON; print the device's reported version (empty when
-# the device is absent or offline). A 401/curl/parse failure returns nonzero and prints nothing.
-fleet_probe() {
-    local response status body
-    response="$(curl -sS --max-time 10 -w $'\n%{http_code}' "$CONSOLE/fleet")" || return 1
-    status="${response##*$'\n'}"
-    body="${response%$'\n'*}"
-    [ "$status" = "200" ] || return 1
-    printf '%s' "$body" | DEVICE_NAME="$DEVICE_NAME" python3 -c '
+# Print the named device's reported version from a /fleet JSON array (empty when absent/offline).
+parse_fleet() {
+    DEVICE_NAME="$DEVICE_NAME" python3 -c '
 import json, os, sys
 try:
     rows = json.load(sys.stdin)
@@ -82,7 +120,28 @@ try:
     print(hit[0].get("version", "") if hit and hit[0].get("online") else "")
 except Exception:
     sys.exit(1)
-' || return 1
+'
+}
+
+# Return 0 only for HTTP 200 with parseable JSON; print the device's reported version (empty when
+# the device is absent or offline). A 401/curl/parse failure returns nonzero and prints nothing.
+# Hub mode can read a saved snapshot (--fleet-json) or send a curl cookie jar (--cookie-jar);
+# legacy console mode keeps the unauthenticated GET.
+fleet_probe() {
+    local response status body
+    if [ -n "$fleet_json" ]; then
+        parse_fleet < "$fleet_json" || return 1
+        return 0
+    fi
+    local curl_args=(-sS --max-time 10 -w $'\n%{http_code}')
+    if [ -n "$cookie_jar" ]; then
+        curl_args+=(-b "$cookie_jar")
+    fi
+    response="$(curl "${curl_args[@]}" "$origin/fleet")" || return 1
+    status="${response##*$'\n'}"
+    body="${response%$'\n'*}"
+    [ "$status" = "200" ] || return 1
+    printf '%s' "$body" | parse_fleet || return 1
 }
 
 # A document is accepted only if the release CLI's native verify-document passes (when the CLI in
@@ -196,8 +255,14 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
             exit 0
         fi
     fi
-    sleep 15
+    remaining=$(( deadline - $(date +%s) ))
+    [ "$remaining" -gt 0 ] || break
+    sleep $(( remaining < 15 ? remaining : 15 ))
 done
 
-echo "canary-watch: $DEVICE_NAME did not report $VERSION; no pointer change; to withdraw use --withdraw <previous-version> --yes" >&2
+if [ "$mode" = "hub" ]; then
+    echo "canary-watch: $DEVICE_NAME did not report $VERSION; no pointer change; the 2.1.0 pointer is forward-only (fix forward; never hand-edit it)" >&2
+else
+    echo "canary-watch: $DEVICE_NAME did not report $VERSION; no pointer change; to withdraw use --withdraw <previous-version> --yes" >&2
+fi
 exit 2

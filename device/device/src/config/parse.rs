@@ -29,8 +29,7 @@ impl Config {
     /// variable is an operator's direct instruction and must win over a file a previous install
     /// wrote, per feature.
     pub fn from_args() -> Result<Config, ConfigError> {
-        let mut config =
-            Config::parse(std::env::args_os().skip(1), |name| std::env::var_os(name))?;
+        let mut config = Config::parse(std::env::args_os().skip(1), |name| std::env::var_os(name))?;
         config.resolve_console_file()?;
         Ok(config)
     }
@@ -112,9 +111,7 @@ impl Config {
                 Flag::MeshBrokerPinNext => {
                     mesh_broker_pin_next = Some(text_value(&value, flag.name())?)
                 }
-                Flag::EntryBind => {
-                    entry_bind = Some(parse_socket_addr(&value, ENTRY_BIND_FLAG)?)
-                }
+                Flag::EntryBind => entry_bind = Some(parse_socket_addr(&value, ENTRY_BIND_FLAG)?),
                 Flag::EntryHost => entry_hosts.push(text_value(&value, flag.name())?),
                 Flag::EntryTrustedProxy => {
                     entry_trusted_proxy = Some(parse_ip_addr(&value, ENTRY_TRUSTED_PROXY_FLAG)?)
@@ -128,9 +125,7 @@ impl Config {
                     })?);
                 }
                 Flag::SubkeyKeyFile => subkey_key_file = Some(PathBuf::from(value)),
-                Flag::SubkeyCertificateFile => {
-                    subkey_certificate_file = Some(PathBuf::from(value))
-                }
+                Flag::SubkeyCertificateFile => subkey_certificate_file = Some(PathBuf::from(value)),
                 Flag::SubkeyMinEpoch => {
                     let text = text_value(&value, flag.name())?;
                     subkey_min_epoch =

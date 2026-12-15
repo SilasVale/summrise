@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-use crate::assertion;
 use crate::config::StartupError;
 use crate::hex;
 use crate::workspace::{PrincipalId, Role};
@@ -62,7 +61,6 @@ async fn csrf_console(allowed: Option<Vec<String>>, secure: SecureCookieMode) ->
         inner.allowed_origins = allowed;
         inner.secure_cookie = secure;
         inner.c1_assertions = true;
-        inner.p3_principals = true;
     }
     let (_session, token) = new_session(
         &console.inner,

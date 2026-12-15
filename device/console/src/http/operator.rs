@@ -1,18 +1,17 @@
 //! The operator identities every authenticated route extracts: who is asking
-//! ([`Operator`]), the authenticated session ([`OperatorSession`]) and the C1 mint's
-//! verified caller ([`MintCaller`]).
+//! ([`Operator`]) and the authenticated session ([`OperatorSession`]).
 //!
 //! Split from `http.rs` as the contiguous extractor block: the identity types, the one label
-//! derivation the audit uses, and the two `FromRequestParts` implementations that authenticate
-//! before a handler's body is read.
+//! derivation the audit uses, and the `FromRequestParts` implementation that authenticates before
+//! a handler's body is read. The C1 mint's `MintCaller` extractor moved with the assertion-mint
+//! route to `summrise-control` (C3b of C5b M3b); the console's remaining routes take
+//! [`OperatorSession`].
 
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, MatchedPath};
 
-use super::mcp_wire::{live_token, TokenRefusal};
 use super::{ApiError, AppState};
-use crate::assertion::{self, DeviceScope};
 use crate::workspace::{Principal, PrincipalId, Role};
 
 /// Who the console believes is asking: a session, or an Access identity.
@@ -103,147 +102,80 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
     }
 }
 
-/// The verified caller of the C1 mint: a live session, or a permanent API token.
-///
-/// Dual-read, one credential. A session - the cookie or a bearer session token - is the principal
-/// it names. An `srm_` bearer is its token record: its tool list is the assertion's `services`
-/// ceiling, its role claim the role, and its device scope the most the assertion may address. The
-/// two are never combined; one request presents one authority.
-pub(crate) struct MintCaller {
-    pub(super) caller: assertion::Caller,
-    /// The credential the page presented, when it did; bound to the holder the mint names.
-    pub(super) credential: Option<summrise_protocol::PrincipalCredential>,
-}
+#[cfg(test)]
+mod tests {
+    use axum::http::header;
+    use axum::http::{HeaderMap, HeaderValue};
 
-#[axum::async_trait]
-impl axum::extract::FromRequestParts<AppState> for MintCaller {
-    type Rejection = ApiError;
+    use crate::auth::Session;
+    use crate::http::lock;
+    use crate::http::session::hash_of;
+    use crate::workspace::{PrincipalId, Role};
 
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        // One authority member per request, read before the session fallback: a page cannot send
-        // both a credential and a bearer record and ask two readers to choose between them.
-        // The C1 credential on a page API request. The console parses the shape and binds it to
-        // the mint; it never trusts its claims for authority - only the device pins the root key
-        // and verifies the proof.
-        let mut values = parts
-            .headers
-            .get_all(crate::mcp::PRINCIPAL_CREDENTIAL_HEADER)
-            .iter();
-        let presented = values.next();
-        let credential = if let Some(value) = presented {
-            if values.next().is_some() {
-                return Err(state
-                    .deny(None, ApiError::bad_request("multiple_authorities"))
-                    .await);
-            }
-            let Some(text) = value
-                .to_str()
-                .ok()
-                .filter(|text| text.len() <= summrise_protocol::MAX_CREDENTIAL_BYTES)
-            else {
-                return Err(state.deny(None, ApiError::bad_request("malformed")).await);
-            };
-            let Ok(body) = serde_json::from_str::<serde_json::Value>(text) else {
-                return Err(state.deny(None, ApiError::bad_request("malformed")).await);
-            };
-            match summrise_protocol::PrincipalCredential::from_value(&body) {
-                Ok(credential) => Some(credential),
-                Err(_) => return Err(state.deny(None, ApiError::bad_request("malformed")).await),
-            }
-        } else {
-            None
+    /// The entry extension is believed after Access and before a session; a bare header never is.
+    /// (Moved from `entry.rs` when C4 deleted the unary entry arms; the identity read is the same.)
+    #[tokio::test]
+    async fn the_entry_extension_is_believed_after_access_and_before_a_session() {
+        let console = crate::http::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let entry = crate::entry::EntryPrincipal {
+            email: None,
+            role: Role::Operator,
+            principal: PrincipalId::OWNER,
         };
-        if let Some(token) = crate::mcp::bearer_value(&parts.headers) {
-            if credential.is_some() {
-                return Err(state
-                    .deny(None, ApiError::bad_request("multiple_authorities"))
-                    .await);
-            }
-            if token.starts_with(crate::tokens::TOKEN_PREFIX) {
-                // The same one decision the MCP doors make about a token bearer: unknown,
-                // expired, stale-epoch and member tokens are all refused here too.
-                let record = match live_token(state, token) {
-                    Ok(record) => record,
-                    Err(TokenRefusal::Unauthenticated(detail)) => {
-                        return Err(state
-                            .refuse_as(None, ApiError::unauthorized(), detail)
-                            .await)
-                    }
-                    Err(_) => {
-                        return Err(state
-                            .refuse_as(None, ApiError::unauthorized(), "unauthorized")
-                            .await)
-                    }
-                };
-                let services = match assertion::services_from_tools(&record.tools) {
-                    Ok(services) => services,
-                    Err(refusal) => {
-                        return Err(state
-                            .deny(None, ApiError::bad_request(refusal.code()))
-                            .await)
-                    }
-                };
-                let device_scope = match &record.device_ids {
-                    Some(ids) => DeviceScope::Devices(ids.clone()),
-                    None => DeviceScope::Device(record.device_id.clone()),
-                };
-                return Ok(MintCaller {
-                    caller: assertion::Caller {
-                        principal: Principal {
-                            workspace: state.workspace_id(),
-                            // A token row stores no principal id: it is a workspace-level
-                            // capability, so it carries the owner id the edge identities use.
-                            principal: PrincipalId::OWNER,
-                            // A row from before roles carried no claim and kept today's power;
-                            // the assertion gives it the narrowest role that may call a service,
-                            // never an admin the record did not say.
-                            role: record.role.unwrap_or(Role::Operator),
-                        },
-                        services: Some(services),
-                        allow_destructive: record.allow_destructive,
-                        device_scope: Some(device_scope),
-                        credential_expires_at_ms: record.expires_at_ms,
-                    },
-                    credential,
+        let headers = HeaderMap::new();
+        let (operator, _) = app.identity_from(&headers, None, Some(&entry));
+        assert_eq!(operator.expect("the entry is an identity").via, "entry");
+        // A header alone is not: the trusted-proxy list is empty, so x-forwarded-user means nothing.
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-user", "someone".parse().unwrap());
+        let (operator, _) = app.identity_from(&headers, None, None);
+        assert!(operator.is_none(), "a header never makes an operator");
+        // An entry identity outranks a session cookie (the brief's order: Access, entry, session).
+        assert_eq!(
+            app.identity_from(&headers, None, Some(&entry))
+                .0
+                .expect("the entry still wins")
+                .via,
+            "entry"
+        );
+    }
+
+    /// A session's stored role is what its verified principal carries: no route can widen it.
+    #[tokio::test]
+    async fn a_session_role_reaches_the_principal() {
+        let console = crate::http::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+        let secret = [0x5a; 32];
+        let headers: HeaderMap = [(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&secret)))
+                .expect("a header value"),
+        )]
+        .into_iter()
+        .collect();
+
+        for role in [Role::Member, Role::Operator, Role::Admin] {
+            {
+                let mut sessions = lock(&app.sessions);
+                sessions.clear();
+                sessions.push(Session {
+                    token_hash: hash_of(&secret),
+                    expires_at_ms: 2_000,
+                    csrf: [0; 32],
+                    workspace: here,
+                    role,
+                    principal: PrincipalId::OWNER,
                 });
             }
+            assert_eq!(
+                app.operator_from(&headers, None, None)
+                    .expect("a session")
+                    .role,
+                role,
+                "the session's role is the principal's role"
+            );
         }
-        if let Some(session) = state.session_from(&parts.headers) {
-            return Ok(MintCaller {
-                caller: assertion::Caller {
-                    principal: Principal {
-                        workspace: session.workspace,
-                        role: session.role,
-                        principal: session.principal,
-                    },
-                    services: None,
-                    allow_destructive: false,
-                    device_scope: None,
-                    credential_expires_at_ms: Some(session.expires_at_ms),
-                },
-                credential,
-            });
-        }
-        let route = parts
-            .extensions
-            .get::<MatchedPath>()
-            .map(|matched| matched.as_str().to_owned());
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(address)| address.ip());
-        Err(state
-            .refuse_attributed(
-                &parts.headers,
-                route.as_deref().unwrap_or("unknown"),
-                peer,
-                None,
-                ApiError::unauthorized(),
-                "unauthorized",
-            )
-            .await)
     }
 }

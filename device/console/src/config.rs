@@ -32,9 +32,7 @@ pub use panel_device::{panel_device, PanelDeviceError};
 
 pub use secrets::StartupError;
 
-pub(crate) use secrets::{
-    check_private_file, load_grant_key, load_operator_token, load_ops_device_token, load_subkey,
-};
+pub(crate) use secrets::{load_grant_key, load_operator_token, load_ops_device_token, load_subkey};
 
 #[cfg(test)]
 mod tests;

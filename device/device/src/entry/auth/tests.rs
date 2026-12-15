@@ -103,6 +103,19 @@ fn fixture_with_subkey(
     now_ms: u64,
     subkey: Option<VerifyingKey>,
 ) -> Fixture {
+    let certificate = subkey
+        .map(|key| summrise_protocol::sign_subkey(&root(), 1, &key, now_ms.saturating_sub(1_000)));
+    fixture_with_trust(control, now_ms, subkey, certificate, 1)
+}
+
+/// One entry auth with an explicit subkey trust set: the key, its certificate and the floor.
+fn fixture_with_trust(
+    control: FakeControlPlane,
+    now_ms: u64,
+    subkey: Option<VerifyingKey>,
+    certificate: Option<summrise_protocol::SubkeyCertificate>,
+    min_epoch: u64,
+) -> Fixture {
     let dir = TempDir::new("entry-auth");
     let sessions = EntrySessions::open(&dir).expect("an empty store");
     let control = Arc::new(control);
@@ -113,6 +126,8 @@ fn fixture_with_subkey(
         Arc::clone(&control) as Arc<dyn ControlPlane>,
         Some(root().verifying_key()),
         subkey,
+        certificate,
+        min_epoch,
         Some((workspace(), 1)),
         TARGET.to_owned(),
         Arc::new(vec![HOST.to_owned()]),
@@ -844,4 +859,107 @@ fn a_pinned_epoch_subkey_verifies_its_assertion_beside_the_root() {
         &subkey(),
     );
     assert!(verify_cookie(&plain.auth, &subkey_signed).is_err());
+}
+
+/// The subkey is never trusted bare: its root-signed certificate is re-checked on every request
+/// at the assertion's own epoch, under the floor and within its validity window.
+#[test]
+fn a_subkey_assertion_needs_a_current_chained_certificate() {
+    let holder_of = |fixture: &Fixture| fixture.auth.holder_hex();
+
+    // Expired certificate (issued past MAX_SUBKEY_CERT_AGE_MS): refused even though the root
+    // signed it and the assertion's own window is valid.
+    let expired_issued =
+        START.saturating_sub(summrise_protocol::MAX_SUBKEY_CERT_AGE_MS.saturating_add(1_000));
+    let expired_cert =
+        summrise_protocol::sign_subkey(&root(), 1, &subkey().verifying_key(), expired_issued);
+    let expired = fixture_with_trust(
+        FakeControlPlane::new(),
+        START,
+        Some(subkey().verifying_key()),
+        Some(expired_cert),
+        1,
+    );
+    let assertion = assertion_signed_by(
+        &holder_of(&expired),
+        &workspace(),
+        START,
+        START + 300_000,
+        None,
+        &subkey(),
+    );
+    assert!(
+        verify_cookie(&expired.auth, &assertion).is_err(),
+        "an expired certificate admits nothing"
+    );
+
+    // Certificate for another epoch than the assertion names: refused.
+    let wrong_epoch =
+        summrise_protocol::sign_subkey(&root(), 2, &subkey().verifying_key(), START - 1_000);
+    let epoch_fixture = fixture_with_trust(
+        FakeControlPlane::new(),
+        START,
+        Some(subkey().verifying_key()),
+        Some(wrong_epoch),
+        1,
+    );
+    let assertion = assertion_signed_by(
+        &holder_of(&epoch_fixture),
+        &workspace(),
+        START,
+        START + 300_000,
+        None,
+        &subkey(),
+    );
+    assert!(
+        verify_cookie(&epoch_fixture.auth, &assertion).is_err(),
+        "a certificate for another epoch admits nothing"
+    );
+
+    // Certificate epoch below the floor: refused.
+    let below_floor =
+        summrise_protocol::sign_subkey(&root(), 1, &subkey().verifying_key(), START - 1_000);
+    let floor_fixture = fixture_with_trust(
+        FakeControlPlane::new(),
+        START,
+        Some(subkey().verifying_key()),
+        Some(below_floor),
+        2,
+    );
+    let assertion = assertion_signed_by(
+        &holder_of(&floor_fixture),
+        &workspace(),
+        START,
+        START + 300_000,
+        None,
+        &subkey(),
+    );
+    assert!(
+        verify_cookie(&floor_fixture.auth, &assertion).is_err(),
+        "a certificate below the floor admits nothing"
+    );
+
+    // Certificate names a different key than the configured one: refused.
+    let other = SigningKey::from_bytes(&[0x23; 32]);
+    let mismatch =
+        summrise_protocol::sign_subkey(&root(), 1, &other.verifying_key(), START - 1_000);
+    let mismatch_fixture = fixture_with_trust(
+        FakeControlPlane::new(),
+        START,
+        Some(subkey().verifying_key()),
+        Some(mismatch),
+        1,
+    );
+    let assertion = assertion_signed_by(
+        &holder_of(&mismatch_fixture),
+        &workspace(),
+        START,
+        START + 300_000,
+        None,
+        &other,
+    );
+    assert!(
+        verify_cookie(&mismatch_fixture.auth, &assertion).is_err(),
+        "a certificate naming another key admits nothing"
+    );
 }

@@ -69,11 +69,7 @@ impl fmt::Display for ConfigError {
                 )
             }
             ConfigError::RoleFile { path, detail } => {
-                write!(
-                    f,
-                    "cannot use the role file {}: {detail}",
-                    path.display()
-                )
+                write!(f, "cannot use the role file {}: {detail}", path.display())
             }
         }
     }

@@ -64,44 +64,6 @@ async fn the_root_is_the_react_workspace_unless_a_login_code_is_riding_on_it() {
 }
 
 #[tokio::test]
-async fn the_served_tool_catalogue_is_the_registry() {
-    // The page fetches /tools instead of carrying a copy; this is the route it fetches. The list must be
-    // the device's own registry — 38 tools, same order, same sentences — or the grant form would offer
-    // a surface the device does not have (or miss one it does).
-    let fixture = Fixture::new("page-tools");
-    let session = fixture.authenticate().await;
-    let (status, tools) = send(fixture.app(), get("/tools", Some(&session))).await;
-    assert_eq!(status, StatusCode::OK);
-    let served: Vec<&str> = tools
-        .as_array()
-        .expect("a list")
-        .iter()
-        .map(|tool| tool["name"].as_str().expect("a name"))
-        .collect();
-    let declared: Vec<&str> = summrise_core::registry::CAPABILITIES
-        .iter()
-        .flat_map(|capability| capability.tools)
-        .map(|tool| tool.name)
-        .collect();
-    assert_eq!(served, declared, "the console serves the device's registry");
-    for tool in tools.as_array().expect("a list") {
-        let name = tool["name"].as_str().expect("a name");
-        let expected = summrise_core::registry::tool(name).expect("the tool is in the registry");
-        assert_eq!(tool["description"], expected.description, "{name}");
-        assert_eq!(tool["destructive"], expected.destructive, "{name}");
-    }
-
-    // The React page fetches this route; there is no second copy of the registry in the console.
-}
-
-#[tokio::test]
-async fn the_tool_catalogue_is_not_served_without_an_operator() {
-    let fixture = Fixture::new("page-tools-gate");
-    let (status, _) = send(fixture.app(), get("/tools", None)).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
 async fn the_react_page_is_served_as_one_embedded_html_file() {
     let fixture = Fixture::new("page-react");
     // `/app` is the React page during the migration; it is one file and carries no data of its own.
@@ -687,135 +649,6 @@ async fn no_console_answer_is_cacheable() {
 }
 
 #[tokio::test]
-async fn the_fleet_namespace_is_the_operators_and_the_device_namespace_is_not() {
-    let fixture = Fixture::new("fleet-split");
-    let key = signing_key(0x11);
-    let (id, _token) = fixture.register(&key).await;
-    let session = fixture.authenticate().await;
-
-    let (status, list) = send(fixture.app(), get("/fleet", Some(&session))).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        list.as_array()
-            .expect("a list")
-            .iter()
-            .any(|device| device["id"] == json!(id)),
-        "the operator's list is under /fleet: {list}"
-    );
-
-    // `/devices` is the device namespace: a registration POST and a channel. An operator GET there
-    // is not a route — and, more to the point, it is inside Cloudflare Access's bypass prefix, so
-    // the page must never call it with an operator identity.
-    let (status, _) = send(fixture.app(), get("/devices", Some(&session))).await;
-    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-
-    let (status, renamed) = send(
-        fixture.app(),
-        post_json_bearer(
-            &format!("/fleet/{id}/name"),
-            &session,
-            json!({ "name": "the renamed canary" }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "rename: {renamed}");
-    assert_eq!(renamed["name"], json!("the renamed canary"));
-
-    let request = Request::builder()
-        .method("DELETE")
-        .uri(format!("/fleet/{id}"))
-        .header(header::AUTHORIZATION, format!("Bearer {session}"))
-        .body(Body::empty())
-        .expect("the request builds");
-    let (status, _) = send(fixture.app(), request).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-
-    let (_, list) = send(fixture.app(), get("/fleet", Some(&session))).await;
-    assert!(
-        list.as_array()
-            .expect("a list")
-            .iter()
-            .all(|device| device["id"] != json!(id)),
-        "the removed device is gone from the fleet list"
-    );
-}
-
-#[tokio::test]
-async fn a_saved_connection_is_per_device_and_carries_no_credential() {
-    let fixture = Fixture::new("saved-connections");
-    let key = signing_key(0x21);
-    let (id, _token) = fixture.register(&key).await;
-    let session = fixture.authenticate().await;
-
-    let (status, saved) = send(
-        fixture.app(),
-        post_json_bearer(
-            &format!("/fleet/{id}/connections"),
-            &session,
-            json!({
-                "name": "the db host",
-                "kind": "ssh",
-                "host": "db.internal",
-                "port": 22,
-                "user": "operator"
-            }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "save: {saved}");
-    let connection_id = saved["id"].as_str().expect("an id").to_owned();
-    assert_eq!(saved["host"], json!("db.internal"));
-
-    // A preset that cannot become a session is refused now, not when the operator is waiting for a
-    // prompt: an ssh preset with no host is the shape the device would reject later.
-    let (status, body) = send(
-        fixture.app(),
-        post_json_bearer(
-            &format!("/fleet/{id}/connections"),
-            &session,
-            json!({ "name": "no host", "kind": "ssh", "port": 22, "user": "operator" }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-
-    // A device that does not exist has no list to read or write.
-    let (status, _) = send(
-        fixture.app(),
-        get("/fleet/not-a-device/connections", Some(&session)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    let (status, list) = send(
-        fixture.app(),
-        get(&format!("/fleet/{id}/connections"), Some(&session)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(list.as_array().expect("a list").len(), 1, "{list}");
-
-    let request = Request::builder()
-        .method("DELETE")
-        .uri(format!("/fleet/{id}/connections/{connection_id}"))
-        .header(header::AUTHORIZATION, format!("Bearer {session}"))
-        .body(Body::empty())
-        .expect("the request builds");
-    let (status, _) = send(fixture.app(), request).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-
-    let (_, list) = send(
-        fixture.app(),
-        get(&format!("/fleet/{id}/connections"), Some(&session)),
-    )
-    .await;
-    assert!(list.as_array().expect("a list").is_empty(), "{list}");
-}
-
-/// The manual UI canary: serves the real page with one registered device and prints the URL and the
-/// operator token for a browser to sign in with. It is `#[ignore]`d because it waits for a process
-/// outside this test; CI skips it.
-#[tokio::test]
 #[ignore = "manual UI canary: waits for a browser"]
 async fn the_console_page_canary() {
     let fixture = Fixture::new("console-page-canary");
@@ -893,7 +726,7 @@ async fn the_api_sign_in_sets_the_session_cookie_and_a_cookie_alone_is_a_session
     let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
     assert_eq!(probe["authenticated"], json!(true), "{body}");
 
-    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/fleet", &pair)).await;
+    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/audit", &pair)).await;
     assert_eq!(
         status,
         StatusCode::OK,
@@ -917,7 +750,7 @@ async fn the_api_sign_in_sets_the_session_cookie_and_a_cookie_alone_is_a_session
         .expect("a cookie is ASCII")
         .to_owned();
     assert!(cleared.contains("Max-Age=0"), "{cleared}");
-    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/fleet", &pair)).await;
+    let (status, _, _) = send_text(fixture.app(), get_with_cookie("/audit", &pair)).await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,
@@ -1247,17 +1080,17 @@ async fn a_trusted_proxy_names_the_operator_and_only_from_its_own_address() {
     assert_eq!(body["email"], json!("operator@example.com"));
 
     // A real route opens on the same word, not only the probe the page asks first.
-    let (status, devices) = send(
+    let (status, answer) = send(
         fixture.app(),
         from_peer(
-            forwarded_user(get("/fleet", None), "operator@example.com"),
+            forwarded_user(get("/audit", None), "operator@example.com"),
             PROXY,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        devices.as_array().map(Vec::is_empty),
+        answer.as_array().map(Vec::is_empty),
         Some(true),
         "the proxy's identity passed the extractor, not just the probe"
     );
@@ -1281,7 +1114,7 @@ async fn a_trusted_proxy_names_the_operator_and_only_from_its_own_address() {
     let (status, _) = send(
         fixture.app(),
         from_peer(
-            forwarded_user(get("/fleet", None), "operator@example.com"),
+            forwarded_user(get("/audit", None), "operator@example.com"),
             ELSEWHERE,
         ),
     )
@@ -1310,7 +1143,7 @@ async fn a_console_without_a_trusted_proxy_does_not_believe_the_header() {
     let (status, _) = send(
         fixture.app(),
         from_peer(
-            forwarded_user(get("/fleet", None), "operator@example.com"),
+            forwarded_user(get("/audit", None), "operator@example.com"),
             PROXY,
         ),
     )

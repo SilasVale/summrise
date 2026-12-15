@@ -1,0 +1,14 @@
+{
+  "role": "hub",
+  "entry": {
+    "bind": "__ENTRY_BIND__",
+    "allowed_hosts": ["__ALLOWED_HOST__"],
+    "trusted_proxy": "__TRUSTED_PROXY__"
+  },
+  "control": {
+    "store_dir": "__STORE_DIR__",
+    "subkey_key_file": "__SUBKEY_KEY_FILE__",
+    "subkey_certificate_file": "__SUBKEY_CERTIFICATE_FILE__",
+    "min_epoch": __MIN_EPOCH__
+  }
+}

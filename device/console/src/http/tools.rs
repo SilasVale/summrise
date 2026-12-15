@@ -1,36 +1,15 @@
-//! The tool catalogue routes (`/tools`, `/fleet/:id/tools`): the registry the grant form reads,
-//! and a device's own live `tools/list` classified for the page.
+//! The live tool catalogue route (`/fleet/:id/tools`): a device's own `tools/list` classified for
+//! the page.
 //!
-//! Split from `http.rs` as the contiguous tools section: the catalogue view, the live read over the
-//! device channel and the classification that turns a device's tool entries into page rows. The
-//! router in `http.rs` still owns the path registration; this module owns the handler bodies and
-//! the shapes on their wire. Its reach into the parent is the shared seams every operator route
-//! uses: `AppState`, the `OperatorSession` gate and the channel/audit vocabulary.
+//! Split from `http.rs` as the contiguous tools section: the live read over the device channel and
+//! the classification that turns a device's tool entries into page rows. The static `/tools`
+//! catalogue moved with the control handlers to `summrise-control` (C3b of C5b M3b); this row is
+//! retired by S5 (Lead D1) and remains until the page's static fallback lands. The router in
+//! `http.rs` still owns the path registration; this module owns the handler body and the shapes on
+//! their wire. Its reach into the parent is the shared seams every operator route uses: `AppState`,
+//! the `OperatorSession` gate and the channel/audit vocabulary.
 
 use super::*;
-
-/// `GET /devices`: the registry, for the operator.
-/// `GET /tools`: the registry, as the grant form reads it.
-pub(super) async fn tool_catalogue(_: OperatorSession) -> Json<Vec<ToolView>> {
-    let tools = summrise_core::registry::CAPABILITIES
-        .iter()
-        .flat_map(|capability| capability.tools)
-        .map(|tool| ToolView {
-            name: tool.name,
-            destructive: tool.destructive,
-            description: tool.description,
-        })
-        .collect();
-    Json(tools)
-}
-
-/// One tool as `/tools` serves it.
-#[derive(serde::Serialize)]
-pub(super) struct ToolView {
-    name: &'static str,
-    destructive: bool,
-    description: &'static str,
-}
 
 /// `GET /fleet/:id/tools`: the selected device's live `tools/list`, classified by the console.
 ///

@@ -26,6 +26,12 @@ set -euo pipefail
 # guaranteed to be, and a publish that fails because PATH was small is a publish that lied.
 command -v cargo >/dev/null 2>&1 || export PATH="$HOME/.cargo/bin:$PATH"
 command -v cargo >/dev/null 2>&1 || { echo "publish-canary: cargo is not on PATH" >&2; exit 1; }
+# P1: the Electron desktop payload is the Run surface, so a P1 canary cannot be published without
+# Node/npm and the Python VERSIONINFO reader that prove the PE face. Fail before any build.
+command -v node >/dev/null 2>&1 || { echo "publish-canary: node is not on PATH (needed to build and face the Electron payload)" >&2; exit 1; }
+command -v npm >/dev/null 2>&1 || { echo "publish-canary: npm is not on PATH (needed to build the Electron payload)" >&2; exit 1; }
+python_exe="$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)"
+[ -n "$python_exe" ] || { echo "publish-canary: python is not on PATH (needed for the PE VERSIONINFO check)" >&2; exit 1; }
 
 version=""
 channel="canary"
@@ -172,10 +178,56 @@ cargo xwin build --release --target "$target" -p summrise-launch -p summrise-dev
 bin="target/$target/release"
 mkdir -p "$out"
 
+echo "== building the Electron desktop payload for $version"
+# **VERSION INJECTION, PE FACE, AND PROOF.** The packaged asar's package.json must make
+# `app.getVersion()` == $version; electron-builder's extraMetadata injects it without touching the
+# committed 0.2.0 placeholder, and the asar check below proves it reached the package. pe-face must
+# run BEFORE Authenticode signing: a signature over an un-faced exe would pin a stale icon/version.
+desktop_dir="$root/device/desktop-electron"
+desktop_source="$desktop_dir/dist/win-unpacked"
+(
+    cd "$desktop_dir"
+    npm ci
+    npm run typecheck
+    npm test
+    npm run build:js
+    npm run dist -- --win dir -c.win.signAndEditExecutable=false -c.extraMetadata.version="$version"
+    node scripts/pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$version"
+    node scripts/probe-pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$version.0"
+    "$python_exe" ../../scripts/check-windows-versioninfo.py --expect "$version.0" dist/win-unpacked/SummriseDesktop.exe
+    node - "dist/win-unpacked/resources/app.asar" "$version" <<'NODE'
+const asar = require("@electron/asar");
+const [archive, version] = process.argv.slice(2);
+const files = asar.listPackage(archive).map((p) => p.replace(/\\/g, "/"));
+const required = [
+  "src/main.js", "src/helper-host.js", "src/fallback-shell.js", "src/hub-entry.js",
+  "src/cli-exit.js", "src/window-state.js", "src/self-check.js", "src/offline.html",
+];
+for (const need of required) {
+  if (!files.some((f) => f === `/${need}` || f.endsWith(`/${need}`))) {
+    console.error(`app.asar is missing ${need}`);
+    process.exit(1);
+  }
+}
+const pkg = JSON.parse(asar.extractFile(archive, "package.json").toString("utf8"));
+if (pkg.version !== version) {
+  console.error(`app.asar package.json version ${pkg.version} != ${version}`);
+  process.exit(1);
+}
+console.log(`app.asar: ${files.length} entries; package.json version ${pkg.version}; required src files present`);
+NODE
+)
+test -f "$desktop_source/SummriseDesktop.exe" || { echo "publish-canary: the Electron payload has no SummriseDesktop.exe" >&2; exit 1; }
+test -f "$desktop_source/resources/app.asar" || { echo "publish-canary: the Electron payload has no resources/app.asar" >&2; exit 1; }
+echo "== desktop payload: $desktop_source"
+sha256sum "$desktop_source/SummriseDesktop.exe" "$desktop_source/resources/app.asar" 2>/dev/null || true
+
 if [[ -n "$authenticode_signer" ]]; then
-    for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-shell.exe; do
+    for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-shell.exe summrise-helper.exe; do
         sign_file "$bin/$file"
     done
+    # P1: the Electron image is signed AFTER pe-face; the icon/VERSIONINFO resources stay intact.
+    sign_file "$desktop_source/SummriseDesktop.exe"
 fi
 
 echo "== signing the release document for $version ($channel)"
@@ -248,23 +300,23 @@ if [ -n "$makensis" ]; then
     fi
     echo "== NSISDIR: $NSISDIR"
     source_dir="$PWD/$bin"
+    if [[ ! -f "$desktop_source/SummriseDesktop.exe" || ! -f "$desktop_source/resources/app.asar" ]]; then
+        echo "publish-canary: refusing to build a Rust-only setup: $desktop_source lacks SummriseDesktop.exe or resources/app.asar" >&2
+        exit 1
+    fi
+    desktop_source_arg="$desktop_source"
+    if command -v cygpath >/dev/null 2>&1; then
+        desktop_source_arg="$(cygpath -w "$desktop_source")"
+    fi
     browser_args=()
     if [ -n "${SUMMRISE_BROWSER_SOURCE:-}" ]; then
         browser_args=(-DBROWSER_SOURCE="$SUMMRISE_BROWSER_SOURCE")
     fi
-    # The WebView2 Evergreen bootstrapper is bundled into the setup so a machine without the
-    # runtime gets one at install time. SUMMRISE_WEBVIEW2_SOURCE may name a local copy; else
-    # the official fwlink is fetched into the publish dir (Microsoft's always-latest payload,
-    # so no digest is pinned here -- the installer CI logs the sha256 of the bytes it ships).
-    webview2_source="${SUMMRISE_WEBVIEW2_SOURCE:-}"
-    if [ -z "$webview2_source" ]; then
-        webview2_source="$out/webview2/MicrosoftEdgeWebview2Setup.exe"
-        mkdir -p "$(dirname "$webview2_source")"
-        curl -fsSL --retry 3 -o "$webview2_source" "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
-    fi
-    webview2_args=(-DWEBVIEW2_SOURCE="$webview2_source")
+    # P1: no WebView2 bootstrapper is fetched or bundled; Electron ships its own Chromium and the
+    # setup only logs the machine's WebView2 state for the Rust fallback.
     (cd installer && "$makensis" -DVERSION="$version" -DPORT="$port" \
-        -DCHANNEL="$channel" -DSOURCE="$source_dir" "${browser_args[@]}" "${webview2_args[@]}" summrise.nsi)
+        -DCHANNEL="$channel" -DSOURCE="$source_dir" \
+        -DDESKTOP_SOURCE="$desktop_source_arg" "${browser_args[@]}" summrise.nsi)
     # The copy is what makes the installer exist; under `set -e` a failed copy exits, so the path is
     # set only after NSIS wrote the file and it reached $out.
     cp "installer/SummriseSetup-$version-$channel.exe" "$out/"

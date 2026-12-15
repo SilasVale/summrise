@@ -150,11 +150,7 @@ pub(super) async fn enroll_with_key(
                         .map_err(|_| EnrollError::Credential(EnrollmentError::BadSignature))?,
                 ),
             };
-            let min_epoch = crate::entry::subkey::min_epoch_from(
-                std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
-                    .ok()
-                    .as_deref(),
-            );
+            let min_epoch = crate::node::process_min_epoch();
             verify_credential_chained(
                 &envelope,
                 certificate.as_ref(),

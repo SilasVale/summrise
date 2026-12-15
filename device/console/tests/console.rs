@@ -18,32 +18,20 @@ mod channel_mcp;
 mod client_tokens;
 #[path = "console/compression.rs"]
 mod compression;
-#[path = "console/enrollment.rs"]
-mod enrollment;
-#[path = "console/fleet_day.rs"]
-mod fleet_day;
-#[path = "console/grants.rs"]
-mod grants;
+#[path = "console/health.rs"]
+mod health;
 #[path = "console/join_route.rs"]
 mod join_route;
 #[path = "console/journal.rs"]
 mod journal;
 #[path = "console/live_catalogue.rs"]
 mod live_catalogue;
-#[path = "console/mesh_broker.rs"]
-mod mesh_broker;
-#[path = "console/presence.rs"]
-mod presence;
 #[path = "console/revocation.rs"]
 mod revocation;
-#[path = "console/router_resolve.rs"]
-mod router_resolve;
 #[path = "console/routes_doc.rs"]
 mod routes_doc;
 #[path = "console/run_audit.rs"]
 mod run_audit;
-#[path = "console/services.rs"]
-mod services;
 #[path = "console/standard_mcp.rs"]
 mod standard_mcp;
 #[path = "console/terminal_stream.rs"]

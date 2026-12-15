@@ -141,9 +141,8 @@ mod window;
 // re-export keeps every `crate::audit::*` path resolving anyway.
 #[allow(unused_imports)]
 pub(crate) use window::{
-    local_day_start_ms, merge_device_gaps, parse_channel_gap_ms, Absence, Boundaries,
-    ChannelActivity, DayBuckets, DayRead, DeviceGapClaim, FleetWindow, RangeRead, WindowFacts,
-    DAY_SCAN_LIMIT, DEVICE_JOINED, DEVICE_LEFT, FLEET_WINDOW, MAX_CHANNEL_GAP_MS,
+    local_day_start_ms, parse_channel_gap_ms, DayBuckets, DayRead, DeviceGapClaim, RangeRead,
+    DAY_SCAN_LIMIT, DEVICE_JOINED, DEVICE_LEFT, MAX_CHANNEL_GAP_MS,
 };
 
 #[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.

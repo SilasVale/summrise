@@ -5126,6 +5126,7 @@ dependencies = [
  "sha2 0.10.9",
  "summrise-bus",
  "summrise-console-page",
+ "summrise-control",
  "summrise-core",
  "summrise-launch",
  "summrise-mesh",

@@ -75,7 +75,7 @@ jobs:
       # this job from drifting apart. `working-directory: device` would make the command correct only
       # in this file, and the same command pasted into a terminal would fail.
       - name: the device workspace (unit tests)
-        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
+        run: cargo test --no-fail-fast --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy
       # THE MONOLITH RATCHET (task-32). Production lines per .rs file may only shrink: the files
       # over the 1500 line-scale carry caps in monolith-ratchet.txt, and any unlisted production
       # file over 1500 fails by name. A split that shrinks a file lowers its cap in the same change.
@@ -224,7 +224,7 @@ jobs:
       - name: the console-logic crate formats
         run: cargo fmt --manifest-path device/console-logic/Cargo.toml -- --check
       - name: the device workspace is clippy-clean
-        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy --all-targets -- -D warnings
+        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-control -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask -p summrise-shell-policy -p summrise-url-policy --all-targets -- -D warnings
 
       # **A FORWARD IS A RULE, AND THE ONLY HONEST PROOF OF A FORWARDED CHANNEL IS A REAL sshd.**
       # `capabilities::forward`'s unit tests drive an IN-PROCESS SSH server, and that fixture cannot
@@ -452,3 +452,41 @@ jobs:
       # scroll sideways, and it must keep one h1.
       - name: the page fits a phone
         run: node scripts/layout-gate.mjs landing/public 390 768 1280
+
+  # THE ELECTRON SHELL'S GATE (G11 in electron-parity-audit.md). `device/desktop-electron` is the
+  # restored legacy Electron local surface the operator asked for in place of the Rust/WebView2 shell;
+  # its test files ran only by hand in a lane until this job existed. The suite runs on Node builtins
+  # alone — the bare `electron` specifier is intercepted in-process — so it needs no window and no
+  # Electron binary. `npm test` is `pretest` (`build:js`, tsc emit into gitignored `src/*.js`) then
+  # `node --test test/*.mjs`, which is why there is no separate `build:js` step.
+  #
+  # `npm ci` stays plain like the console-web job, measured rather than assumed: electron 45.6.1's
+  # package declares no postinstall/install script and its lock entry has no `hasInstallScript` (the
+  # runtime binary is fetched only by the separate `install-electron` bin), so installing the dev
+  # dependencies does not download it; the lock's one `hasInstallScript` package, electron-winstaller,
+  # copies a 7-Zip file that already ships in its tarball. A future electron bump that adds a
+  # postinstall would need an explicit skip here.
+  #
+  # The tree is in-tree; the job is unconditional. The transition guard that named a missing
+  # `device/desktop-electron` and skipped the steps retired once the tree landed: a deleted or
+  # missing tree now fails at `npm ci` instead of passing as a skip.
+  desktop-electron:
+    name: desktop electron (shell typecheck + suite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: device/desktop-electron/package-lock.json
+      - name: install the desktop shell's build dependencies
+        working-directory: device/desktop-electron
+        run: npm ci
+      - name: the shell typechecks
+        working-directory: device/desktop-electron
+        run: npm run typecheck
+      - name: the shell's suite
+        working-directory: device/desktop-electron
+        run: npm test

@@ -242,7 +242,8 @@ mod tests {
             None,
             Some("null"),
             Some("https://evil.example"),
-            Some("http://localhost"),
+            // The allowlist names `localhost`; another loopback spelling is not an allowlisted origin.
+            Some("http://127.0.0.1"),
         ] {
             let answer = test_support::http_answer(
                 door.address,
@@ -266,6 +267,21 @@ mod tests {
         )
         .await;
         assert_eq!(status_line(&answer), "HTTP/1.1 401 Unauthorized");
+
+        // G1: a loopback allowlist also accepts its plaintext loopback origin (`http://localhost`);
+        // the origin gate passes and the next check (the frame door's own state) answers, never
+        // `entry_cross_origin`.
+        let answer = test_support::http_answer(
+            door.address,
+            &upgrade_request(Some("http://localhost"), None, Some(&cookie)),
+        )
+        .await;
+        assert_ne!(status_line(&answer), "HTTP/1.1 403 Forbidden", "{answer}");
+        assert_ne!(
+            json_body(&answer)["error"],
+            "entry_cross_origin",
+            "a loopback http origin is allowed: {answer}"
+        );
     }
 
     /// R2: with a good origin, a missing or forged assertion is the closed 401 - never a 501

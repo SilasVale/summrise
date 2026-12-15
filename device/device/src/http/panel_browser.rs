@@ -9,16 +9,13 @@
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
 use crate::capabilities::browser;
-use crate::http::{
-    error_response, now_ms, panel_call_begin,
-    panel_call_end, AppState,
-};
+use crate::http::{error_response, now_ms, panel_call_begin, panel_call_end, AppState};
 
 use super::{panel_session_known, work_session_id};
 
@@ -206,7 +203,7 @@ fn panel_browser_screenshot_json(
 
 pub(crate) async fn panel_browser(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Query(query): Query<PanelBrowserTarget>,
 ) -> Response {
     let session = match panel_browser_scope(&app, query.session.as_deref()) {
@@ -224,7 +221,7 @@ pub(crate) async fn panel_browser(
 
 pub(crate) async fn panel_browser_open(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     let body: PanelBrowserOpen = match serde_json::from_value(raw_body.clone()) {
@@ -266,7 +263,7 @@ pub(crate) async fn panel_browser_open(
 
 pub(crate) async fn panel_browser_navigate(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     let body: PanelBrowserNavigate = match serde_json::from_value(raw_body.clone()) {
@@ -315,7 +312,7 @@ pub(crate) async fn panel_browser_navigate(
 
 pub(crate) async fn panel_browser_close(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     let body: PanelBrowserTarget = match serde_json::from_value(raw_body.clone()) {
@@ -356,7 +353,7 @@ pub(crate) async fn panel_browser_close(
 
 pub(crate) async fn panel_browser_stop(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
 ) -> Response {
     let call = match panel_call_begin(&app, "browser.shutdown", None).await {
         Ok(call) => call,
@@ -369,7 +366,7 @@ pub(crate) async fn panel_browser_stop(
 
 pub(crate) async fn panel_browser_cast(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Query(query): Query<PanelBrowserTarget>,
 ) -> Response {
     let Some(target) = panel_browser_value(query.target.as_deref()) else {
@@ -390,7 +387,7 @@ pub(crate) async fn panel_browser_cast(
 
 pub(crate) async fn panel_browser_screenshot(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Query(query): Query<PanelBrowserTarget>,
 ) -> Response {
     let Some(target) = panel_browser_value(query.target.as_deref()) else {
@@ -416,7 +413,7 @@ pub(crate) async fn panel_browser_screenshot(
 
 pub(crate) async fn panel_browser_cast_stop(
     State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     let body: PanelBrowserTarget = match serde_json::from_value(raw_body.clone()) {
@@ -666,7 +663,10 @@ mod tests {
                 StatusCode::MISDIRECTED_REQUEST,
                 "{method} {path}: {value}"
             );
-            assert_eq!(value["error"], "host_not_allowed", "{method} {path}: {value}");
+            assert_eq!(
+                value["error"], "host_not_allowed",
+                "{method} {path}: {value}"
+            );
 
             // A state-changing browser call from another origin is refused.
             if method != "GET" {

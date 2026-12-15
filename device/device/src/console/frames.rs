@@ -74,16 +74,15 @@ pub(super) fn status_frame(
     }
 }
 
-/// The deployment subkey floor for control facts: the entry trust's flag, read at the door.
+/// The process subkey floor for control facts: the deployment flag and the persisted floor,
+/// read at the door.
 ///
-/// A malformed value revokes nothing (`min_epoch_from`), exactly as at the entry doors; the
-/// signed chain still gates every fact that carries a certificate.
+/// A malformed deployment value revokes nothing (`min_epoch_from`), exactly as at the entry
+/// doors; the signed chain still gates every fact that carries a certificate. The persisted
+/// floor is this process's atomic, restored at boot, so a restart's learned floor reaches the
+/// control-fact door as well as the entry doors.
 pub(super) fn control_subkey_floor() -> u64 {
-    crate::entry::subkey::min_epoch_from(
-        std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
-            .ok()
-            .as_deref(),
-    )
+    crate::node::process_min_epoch()
 }
 
 /// Apply a signed control-state fact, or say the frame is not a control-only one.
@@ -136,10 +135,11 @@ pub(super) fn handle_control(
             None => return true,
         };
         // The frame's subkey member, when present, is the certificate the snapshot chains to:
-        // it chain-checks against the pinned root at this process's entry floor before the
-        // snapshot's signature is believed. Absent is the root path, unchanged. The certifying
-        // epoch binding is trivial (the snapshot names no grant epoch — C5b D1), so the floor,
-        // the expiry and the monotonic counter carry the security.
+        // it chain-checks against the pinned root at this process's floor (the deployment flag
+        // and the persisted learned floor, whichever is higher; `from_process` reads the one
+        // seam) before the snapshot's signature is believed. Absent is the root path, unchanged.
+        // The certifying epoch binding is trivial (the snapshot names no grant epoch — C5b D1),
+        // so the floor, the expiry and the monotonic counter carry the security.
         let min_epoch = crate::entry::subkey::SubkeyTrust::from_process(*key).min_epoch;
         let now_ms = crate::http::now_ms().max(0) as u64;
         match revocations.apply_signed(
@@ -215,4 +215,19 @@ pub(super) fn handle_control(
     // even at an equal epoch; a higher one raises and confirms together.
     node::confirm_pin(&control.workspace, control.grant_epoch, now_ms);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_control_fact_floor_reads_the_process_floor() {
+        let _guard = crate::node::process_floor_for_test(9);
+        assert_eq!(
+            control_subkey_floor(),
+            9,
+            "the control-fact door reads the process floor, including the persisted one"
+        );
+    }
 }

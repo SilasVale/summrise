@@ -20,16 +20,15 @@ use axum::Router;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use serde_json::Value;
-use tokio::net::TcpListener;
 use summrise_console_page::{static_router, StaticPage};
 use summrise_mesh::Identity;
-use tower::ServiceExt as _;
+use tokio::net::TcpListener;
 
-use crate::config::Role;
 use super::auth::{self, EntryAuth};
 use super::identity;
 use super::routes::{self, RouteClass, RouteError, RouteId};
 use super::EntryError;
+use crate::config::Role;
 
 /// How long a client may take to send its request head: a peer that opens a connection and
 /// says nothing must not hold a task for ever.
@@ -62,6 +61,9 @@ pub struct DoorState {
     pub auth: Option<Arc<EntryAuth>>,
     /// The audit log the C3-4 relay writes its one ingress row per upstream attempt to.
     pub audit: Arc<crate::mcp::Audit>,
+    /// The opened control state when this entry is the hub: the control router and the page's
+    /// `/health` facts (`devices`, `features`) read it. `None` only in a direct test fixture.
+    pub control: Option<summrise_control::serve::ControlState>,
     /// The C3_6 streaming feeds, keyed by route plus instance parameters (N5).
     pub feeds: Arc<StreamRegistry>,
     /// The process-wide viewer cap every feed shares (N3 stream's `ViewerCaps`).
@@ -213,6 +215,19 @@ pub(crate) fn public_router(state: DoorState) -> Router {
     if let Some(auth) = &state.auth {
         router = router.merge(auth::auth_router(Arc::clone(auth)));
     }
+    // The hub entry's in-process control mount: the operator rows behind the assertion/CSRF
+    // gate and the one pre-assertion row (`POST /devices`) outside it. A local/node entry
+    // never has a control state, so no control row is ever mounted there.
+    if let Some(control) = state.control.clone() {
+        if let Some(auth) = state.auth.clone() {
+            let _ = auth;
+            router = router.merge(super::mount::operator_router(
+                state.clone(),
+                control.clone(),
+            ));
+        }
+        router = router.merge(super::mount::preauth_router(state.clone(), control));
+    }
     // C3_6 streaming frame (N5): mounted beside the matrix like the browser door; a row whose
     // handler slice has not landed answers the same closed 501 the fallback answers today.
     router = router.merge(stream_router(state.clone()));
@@ -330,6 +345,10 @@ fn stream_router(state: DoorState) -> Router {
 /// deployment and the page read. Control-fact fields (`devices`, `features`, capacity) join
 /// when the control role is wired; this function never reports a fact the hub does not serve.
 async fn health(axum::extract::State(state): axum::extract::State<DoorState>) -> Response {
+    let facts = match state.control.as_ref() {
+        Some(control) => summrise_control::serve::health_facts(control),
+        None => summrise_control::serve::HealthFacts::absent(),
+    };
     axum::Json(serde_json::json!({
         "status": "ok",
         "entry": true,
@@ -337,6 +356,11 @@ async fn health(axum::extract::State(state): axum::extract::State<DoorState>) ->
         "uptime_s": state.started.elapsed().as_secs(),
         "role": state.role.as_str(),
         "scope": "hub",
+        "devices": facts.devices,
+        "online": facts.online,
+        "control_pending": facts.control_pending,
+        "control_stuck": facts.control_stuck,
+        "features": facts.features,
     }))
     .into_response()
 }
@@ -383,7 +407,7 @@ async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> 
             }
         }
         Ok(classified) => match classified.class {
-            RouteClass::Control | RouteClass::Target => entry_error(
+            RouteClass::Control | RouteClass::Target | RouteClass::Enroll => entry_error(
                 StatusCode::NOT_IMPLEMENTED,
                 "entry_not_routed",
                 Some(classified.id),

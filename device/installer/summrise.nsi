@@ -1,7 +1,8 @@
 ; Summrise Device Runtime — the Windows installer.
 ;
 ; Built by CI on windows-latest (NSIS ships there) and by hand with `makensis` elsewhere:
-;   makensis -DVERSION=0.1.1 -DSOURCE=<dir with the binaries> -DPORT=18080 installer/summrise.nsi
+;   makensis -DVERSION=0.1.1 -DSOURCE=<dir with the binaries> \
+;     -DDESKTOP_SOURCE=<dir with SummriseDesktop.exe and resources\app.asar> installer/summrise.nsi
 ;
 ; The wizard is MUI2, the same page set Tauri's Windows bundles use. The installer does NOT own the
 ; runtime's install logic: it copies the files and calls `summrise-launch --install-service`, which
@@ -39,6 +40,11 @@ ${Using:StrFunc} UnStrRep
 !endif
 !ifndef SOURCE
   !error "SOURCE is required (-DSOURCE=<dir with summrise-launch.exe and the signed sidecar>)"
+!endif
+; The Electron surface is required: a Rust-only setup would install a shell the login Run entry no
+; longer starts, and silently fall back to a surface P2 removes.
+!ifndef DESKTOP_SOURCE
+  !error "DESKTOP_SOURCE is required (-DDESKTOP_SOURCE=<dir with SummriseDesktop.exe>)"
 !endif
 !ifndef PORT
   !define PORT "18080"
@@ -572,6 +578,32 @@ Section "Summrise runtime" SecRuntime
     FileWrite $6 "reconnect task: not registered$\r$\n"
   ${EndIf}
 
+  ; **THE OLD LOGIN TASK IS A SECOND OWNER.** An earlier Electron install registered
+  ; `SummriseDesktop` at login; the login Run entry (`SummriseShell`) is the one automatic surface
+  ; now, and leaving this task would start a second owner at the next sign-in. Query first, delete
+  ; when present, and abort on a failed delete rather than leaving a second starter behind. An
+  ; absent task is the normal first-install path and is logged, not an error. Any legacy Run value
+  ; under the old name is removed too; the value name this setup maintains is `SummriseShell`.
+  nsExec::ExecToStack 'schtasks /query /tn SummriseDesktop'
+  Pop $0
+  Pop $1
+  ${If} $0 == "0"
+    nsExec::ExecToStack 'schtasks /delete /tn SummriseDesktop /f'
+    Pop $0
+    Pop $1
+    ${If} $0 == "0"
+      FileWrite $6 "desktop task: removed$\r$\n"
+    ${Else}
+      FileWrite $6 "desktop task: remove failed; refusing to install a second owner$\r$\n$1$\r$\n"
+      FileClose $6
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+  ${Else}
+    FileWrite $6 "desktop task: not registered$\r$\n"
+  ${EndIf}
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseDesktop"
+
   ; **STAGE AND PROVE BEFORE ANY STOP.** An existing install's new generation goes into its own
   ; `versions\<version>\` directory — a new path, so nothing running is touched — and
   ; `--install-version` starts it on a scratch port with a copy of the data directory, requires two
@@ -678,43 +710,67 @@ Section "Summrise runtime" SecRuntime
     Abort
   ${EndIf}
   FileWrite $6 "shell: summrise-shell.exe present$\r$\n"
-  ; **WEBVIEW2 IS THE SHELL'S RENDERER, AND THE SETUP ENSURES IT.** There is no Electron
-  ; payload shipping its own Chromium any more: the Rust shell's WebView2 window needs the
-  ; Evergreen runtime on the machine. The release bundles Microsoft's Evergreen bootstrapper
-  ; (WEBVIEW2_SOURCE, fetched by installer CI / publish-canary), so a machine without the
-  ; runtime gets one here instead of an error page. A bootstrapper failure is logged and the
-  ; install continues (the device service is unaffected; the shell window names the absence).
-  ; The machine-wide runtime registers under WOW6432Node even on 64-bit Windows (the installer
-  ; itself is 32-bit and the runtime is shared).
+  ; **THE ELECTRON DESKTOP PAYLOAD IS THE SURFACE; THE FLAT SHELL IS THE P1 FALLBACK.** The
+  ; desktop directory is replaced as a whole only after StopRuntime proved both `SummriseDesktop.exe`
+  ; and `summrise-helper.exe` are gone and their images released (runtime-stop.nsh). Removing the old
+  ; directory first prevents old and new DLLs/resources mixing across generations. The payload is
+  ; copied from DESKTOP_SOURCE (the electron-builder `win-unpacked` tree: SummriseDesktop.exe +
+  ; resources\app.asar), and the logged-in user needs RX on it — a payload the user cannot execute is
+  ; a login that shows no tray/window, so an ACL failure aborts before any Run value or shortcut is
+  ; written. The runtime guards below prove the executable and app.asar landed, not merely packaged.
+  ; Guard the removal: a first install has no desktop directory, and RMDir on an absent path sets
+  ; the error flag; only a failed removal of an existing tree is a refusal.
+  IfFileExists "$INSTDIR\desktop\*.*" 0 desktop_old_tree_absent
+    ClearErrors
+    RMDir /r "$INSTDIR\desktop"
+    ${If} ${Errors}
+      FileWrite $6 "desktop payload: could not remove the old desktop directory; refusing to mix generations$\r$\n"
+      FileClose $6
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+  desktop_old_tree_absent:
+  SetOutPath "$INSTDIR\desktop"
+  File /r "${DESKTOP_SOURCE}\*"
+  nsExec::ExecToStack 'icacls.exe "$INSTDIR\desktop" /grant *S-1-5-32-545:(OI)(CI)(RX) /T'
+  Pop $0
+  Pop $1
+  FileWrite $6 "desktop-acl: exit $0$\r$\n$1$\r$\n"
+  ${If} $0 != "0"
+    FileWrite $6 "desktop-acl: granting Users RX on the desktop payload failed; refusing to write Run/shortcuts$\r$\n"
+    FileClose $6
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+  ${IfNot} ${FileExists} "$INSTDIR\desktop\SummriseDesktop.exe"
+    FileWrite $6 "desktop payload: desktop\SummriseDesktop.exe missing after copy; refusing incomplete install$\r$\n"
+    FileClose $6
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  ${IfNot} ${FileExists} "$INSTDIR\desktop\resources\app.asar"
+    FileWrite $6 "desktop payload: desktop\resources\app.asar missing after copy; refusing incomplete install$\r$\n"
+    FileClose $6
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  FileWrite $6 "desktop payload: SummriseDesktop.exe and resources\app.asar present$\r$\n"
+  ; **WEBVIEW2 IS ONLY THE RUST FALLBACK'S RENDERER NOW.** Electron carries its own Chromium; the
+  ; `--panel` fallback shell still opens a WebView2 window. The setup no longer bundles Microsoft's
+  ; Evergreen bootstrapper (the bootstrapper define is gone from CI/publish): it records the runtime state for the
+  ; fallback's operator and leaves installation to Windows Update/the surface's own error page. The
+  ; machine-wide runtime registers under WOW6432Node even on 64-bit Windows.
   ClearErrors
   ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
   ${If} ${Errors}
     StrCpy $0 ""
   ${EndIf}
   ${If} $0 == ""
-    InitPluginsDir
-    SetOutPath "$PLUGINSDIR"
-    File /oname=MicrosoftEdgeWebview2Setup.exe "${WEBVIEW2_SOURCE}"
-    SetOutPath "$INSTDIR"
-    FileWrite $6 "webview2 runtime: not registered; running bundled Evergreen bootstrapper$\r$\n"
-    nsExec::ExecToStack '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install'
-    Pop $0
-    Pop $1
-    FileWrite $6 "webview2 bootstrapper: exit $0$\r$\n$1$\r$\n"
-    ClearErrors
-    ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-    ${If} ${Errors}
-      StrCpy $0 ""
-    ${EndIf}
-  ${EndIf}
-  ${If} $0 == ""
-    FileWrite $6 "webview2 runtime: still not registered after bootstrapper; the shell window will report its absence$\r$\n"
+    FileWrite $6 "webview2 runtime: not registered; the Electron surface carries its own Chromium and the Rust fallback will name its absence$\r$\n"
   ${Else}
     FileWrite $6 "webview2 runtime: '$0'$\r$\n"
   ${EndIf}
-  ; The Rust shell is the only local surface this release carries. A stale desktop\ payload
-  ; from an older install is left on disk here (the uninstaller removes that directory) but is
-  ; never started: --start-shell resolves summrise-shell.exe only.
   File /oname=summrise-device.sidecar.json "${SOURCE}\summrise-device.sidecar.json"
   ; The browser is a product asset, not a machine prerequisite: a clean Windows machine with only
   ; Edge must still get the headless Chromium the browser capability drives. `current` is stable
@@ -726,9 +782,12 @@ Section "Summrise runtime" SecRuntime
   !endif
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  ; The runtime is a headless service; the tray is the visible half. HKLM Run starts it in the
-  ; logged-in user's session at every login, with no elevation and no second credential.
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell" '"$INSTDIR\summrise-shell.exe"'
+  ; The runtime is a headless service; the Electron desktop shell is the visible half. HKLM Run
+  ; starts it in the logged-in user's session at every login, with no elevation and no second
+  ; credential. Zero arguments: the default is to show the window (`SUMMRISE_START_VISIBLE=0` is the
+  ; per-user tray-first switch). The value name stays `SummriseShell` so no old/new pair can both
+  ; start; the target is the Electron surface, never the flat Rust fallback.
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell" '"$INSTDIR\desktop\SummriseDesktop.exe"'
 
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
@@ -985,12 +1044,19 @@ Section "Summrise runtime" SecRuntime
     Pop $1
     FileWrite $6 "shell task run: $0$\r$\n$1$\r$\n"
     Sleep 5000
-    nsExec::Exec 'schtasks /delete /tn SummriseShellStart /f'
   ${Else}
     ; A failed create leaves no task to run; calling `/run` anyway logged a second, misleading
     ; "cannot find the file" instead of surfacing this create line as the cause.
     FileWrite $6 "shell task not created; the tray waits for the login Run entry$\r$\n"
   ${EndIf}
+  ; **THE ONE-SHOT TASK IS REMOVED ON EVERY PATH.** A failed `/run`, a create that registered a
+  ; task but returned non-zero, or a `/run` that raced the 5 s wait must not leave an onstart task
+  ; that starts a second surface at the next boot. The delete result is logged and never fatal:
+  ; the login Run entry is the durable owner. (Uninstall removes it too, for an interrupted setup.)
+  nsExec::ExecToStack 'schtasks /delete /tn SummriseShellStart /f'
+  Pop $0
+  Pop $1
+  FileWrite $6 "shell task delete: $0$\r$\n$1$\r$\n"
 
   ; **THE EXIT CODE IS THE SERVICE'S STATE.** The health check proves the device answered; this
   ; proves the thing the setup stopped, replaced and restarted is still there at the end. Exit 0
@@ -1009,11 +1075,12 @@ Section "Summrise runtime" SecRuntime
   ${EndIf}
   ; These two common links belong to the installer and are repaired on every successful install.
   ; SetOutPath supplies the shortcut's working directory; targets stay under the stable root.
-  ; Shortcut semantics are unified: no arguments, the default open-window path (console
-  ; first, device panel fallback). --panel stays an explicit operator argument only.
-  StrCpy $R0 "$INSTDIR\summrise-shell.exe"
+  ; The target is the Electron desktop app with ZERO arguments (the default is to show the window);
+  ; the working directory is the desktop payload beside it. `--panel` stays an explicit operator
+  ; argument for the P1 Rust fallback only and is never written into a link.
+  StrCpy $R0 "$INSTDIR\desktop\SummriseDesktop.exe"
   StrCpy $R1 ""
-  SetOutPath "$INSTDIR"
+  SetOutPath "$INSTDIR\desktop"
   ${If} ${FileExists} "$R0"
     ClearErrors
     CreateShortCut "$DESKTOP\Summrise.lnk" "$R0" "$R1" "$R0" 0 SW_SHOWNORMAL "" "Summrise"
@@ -1079,9 +1146,9 @@ Section "Uninstall"
   SetShellVarContext all
   SetRegView 64
   FileOpen $9 "$TEMP\summrise-uninstall.log" w
-  Call un.StopNativeHelper
+  Call un.StopDesktopHelper
   ${If} $R5 != "1"
-    FileWrite $9 "helper: cleanup failed; no payload deleted$\r$\n"
+    FileWrite $9 "desktop helper: cleanup failed; no payload deleted$\r$\n"
     FileClose $9
     SetErrorLevel 1
     Abort
@@ -1092,8 +1159,15 @@ Section "Uninstall"
   Pop $1
 
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseShell"
+  ; An old Electron install may have registered the second owner under its own value; remove it
+  ; with the task below so an uninstall never leaves a login surface pointing at a deleted image.
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SummriseDesktop"
   ; The repair task would re-register the service the operator just uninstalled.
   nsExec::Exec 'schtasks /delete /tn SummriseRepair /f'
+  ; The one-shot upgrade starter must not survive an uninstall: its script is deleted below.
+  nsExec::Exec 'schtasks /delete /tn SummriseShellStart /f'
+  ; The legacy login task is a second owner; the Run value above is the only automatic surface.
+  nsExec::Exec 'schtasks /delete /tn SummriseDesktop /f'
   ; A supervised silent install hands itself to this task; an uninstall in the gap between the
   ; hand-off and the task's run must not leave a boot-time install behind.
   nsExec::Exec 'schtasks /delete /tn ${RELAY_TASK} /f'

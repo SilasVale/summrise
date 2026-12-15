@@ -1,0 +1,26 @@
+[Unit]
+Description=Summrise mesh broker (TLS 1.3, pinned Ed25519 identity)
+Documentation=https://github.com/summrise/summrise
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=summrise
+Group=summrise
+# Tailnet-only bind (B4). Never add --allow-public-bind: the broker's pinned TLS identity is the
+# mesh trust anchor, and no public route to this port may exist. The identity file is 0600.
+ExecStart=/opt/summrise-hub/summrise-broker --bind 100.85.163.159:8443 --tls-identity /var/lib/summrise-hub/mesh/broker.key
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=20
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

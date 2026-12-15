@@ -10,6 +10,12 @@
 #       --console http://<canary>:19000 \
 #       --console-version-file /path/to/expected   # optional, defaults to the released version
 #
+# For 2.1.0 the origin is served by the hub, not the console. Pass
+# `--hub https://console.saisi.online` (or `--origin URL`) instead of `--console`: `/health` must be
+# 200 JSON with `status=ok`, `version=<release>`, `role=hub`, `scope=hub`, and the page's
+# `<meta name="console-version" ...>` must equal the release version. `--console` remains for
+# verifying older 2.0.x releases.
+#
 # With `--device PATH` the same mirror is also checked the way a device checks it: the binary is run
 # as `--check-update <mirror>/release-<version>.json --channel <channel> --data DIR --install DIR`,
 # so a document the mirror serves but no device will accept cannot pass. `--device` needs both
@@ -21,10 +27,11 @@ set -euo pipefail
 # --release-tool PATH (defaults to device/target/release/summrise-release). --require-installer makes
 # missing setup/configuration an error. Installer downloads need curl 8.4.0+ to bound unknown-length
 # bodies. This verifies publisher-signed bytes/version/channel only.
-version="${1:?usage: verify-release.sh <version> [--mirror URL] [--console URL] [--channel CHANNEL] [--device PATH --device-data DIR --device-install DIR] [--installer-pubkey HEX] [--release-tool PATH] [--require-installer]}"
+version="${1:?usage: verify-release.sh <version> [--mirror URL] [--hub URL|--console URL] [--channel CHANNEL] [--device PATH --device-data DIR --device-install DIR] [--installer-pubkey HEX] [--release-tool PATH] [--require-installer]}"
 shift
 mirror=""
 console=""
+hub=""
 console_version=""
 channel="canary"
 device=""
@@ -38,6 +45,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --mirror) mirror="$2"; shift 2 ;;
         --console) console="$2"; shift 2 ;;
+        --hub|--origin) hub="$2"; shift 2 ;;
         --console-version) console_version="$2"; shift 2 ;;
         --channel) channel="$2"; shift 2 ;;
         --device) device="$2"; shift 2 ;;
@@ -56,6 +64,15 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 mirror="${mirror%/}"
+
+if [[ -n "$hub" && -n "$console" ]]; then
+    echo "verify-release: --hub/--origin and --console are mutually exclusive" >&2
+    exit 2
+fi
+if [[ -n "$hub" && -n "$console_version" ]]; then
+    echo "verify-release: --console-version only applies to --console (legacy 2.0.x); a hub build reports the release version" >&2
+    exit 2
+fi
 
 if $require_installer; then
     if [[ -z "$installer_pubkey" ]]; then
@@ -284,6 +301,71 @@ if [[ -n "$console" ]]; then
         fi
         devices="$(printf '%s' "$health" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("devices",0))')"
         pass "$devices device(s) registered"
+    fi
+fi
+
+if [[ -n "$hub" ]]; then
+    hub="${hub%/}"
+    echo "hub $hub"
+    health="$(curl -fsS --max-time 20 "$hub/health" || true)"
+    if [[ -z "$health" ]]; then
+        fail "the hub origin does not answer /health"
+    else
+        printf '%s' "$health" > "$tmpdir/hub-health.json"
+        hub_checks="$(python3 - "$tmpdir/hub-health.json" "$version" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        health = json.load(handle)
+except (OSError, ValueError) as error:
+    print(f"FAIL\tthe hub /health is not JSON: {error}")
+    raise SystemExit(0)
+if not isinstance(health, dict):
+    print("FAIL\tthe hub /health is not a JSON object")
+    raise SystemExit(0)
+version = sys.argv[2]
+for name, ok, detail in (
+    ("health version", health.get("version") == version,
+     "version %r (want %r)" % (health.get("version"), version)),
+    ("health role", health.get("role") == "hub",
+     "role %r (want 'hub')" % (health.get("role"),)),
+    ("health scope", health.get("scope") == "hub",
+     "scope %r (want 'hub')" % (health.get("scope"),)),
+    ("health status", health.get("status") == "ok",
+     "status %r (want 'ok')" % (health.get("status"),)),
+):
+    print(("ok" if ok else "FAIL") + "\t" + name + ": " + detail)
+PY
+)" || hub_checks="FAIL	the hub /health could not be checked"
+        while IFS=$'\t' read -r state detail; do
+            [[ -n "$state" ]] || continue
+            if [[ "$state" == ok ]]; then pass "hub $detail"; else fail "hub $detail"; fi
+        done <<< "$hub_checks"
+    fi
+    page_status="$(curl -sS --max-time 20 -o "$tmpdir/hub-page.html" -w '%{http_code}' "$hub/" || true)"
+    if [[ "$page_status" == 200 ]]; then
+        meta="$(python3 - "$tmpdir/hub-page.html" <<'PY'
+import re
+import sys
+
+try:
+    html = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except OSError:
+    print("")
+    raise SystemExit(0)
+found = re.search(r'<meta\s+name=["\']console-version["\']\s+content=["\']([^"\']+)["\']', html, re.I)
+print(found.group(1) if found else "")
+PY
+)"
+        if [[ "$meta" == "$version" ]]; then
+            pass "the hub page meta is $version"
+        else
+            fail "the hub page meta is '$meta', not $version"
+        fi
+    else
+        fail "the hub origin page returned HTTP ${page_status:-none}"
     fi
 fi
 

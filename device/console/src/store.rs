@@ -14,31 +14,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use serde::de::DeserializeOwned;
 use serde::Serialize;
-
-/// Serialize `value` and atomically replace `path` with it, keeping the previous file as `.bak`.
-pub(crate) fn write_json_atomic<T>(path: &Path, value: &T) -> std::io::Result<()>
-where
-    T: Serialize + ?Sized,
-{
-    serialize_and_replace(path, value, true)
-}
-
-/// Serialize `value` and replace both `path` and its `.bak` with it.
-///
-/// A revocation or a spent one-time code must not survive in the recovery copy. The backup is
-/// written **first**: if the primary write then fails, memory keeps the old state while the backup
-/// already holds the new one — a recovery copy that is never older than the state the operator asked
-/// for. (A recovery copy that lags would resurrect exactly what was withdrawn.)
-pub(crate) fn write_json_atomic_mirrored<T>(path: &Path, value: &T) -> std::io::Result<()>
-where
-    T: Serialize + ?Sized,
-{
-    let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
-    write_atomic(&backup_path(path), &bytes)?;
-    write_atomic(path, &bytes)
-}
 
 /// Serialize `value` and atomically replace `path` **without** a `.bak` copy.
 ///
@@ -181,57 +157,6 @@ fn constant_time_eq_str(a: &str, b: &str) -> bool {
     difference == 0
 }
 
-/// Move a file this build cannot read aside, keeping the bytes as evidence.
-///
-/// `None` means the rename failed; the caller still starts with an empty view, because a damaged
-/// file must not be able to stop a process that does not need it.
-pub(crate) fn quarantine(path: &Path) -> Option<std::path::PathBuf> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".bad");
-    let quarantined = std::path::PathBuf::from(name);
-    let _ = fs::remove_file(&quarantined);
-    fs::rename(path, &quarantined).ok().map(|()| quarantined)
-}
-
-/// Read a JSON file, falling back to its `.bak` when the file is missing or unreadable.
-///
-/// `Ok(None)` means neither version exists (a first start). The fallback is not silent: the caller
-/// is told which file answered, so a start that used the backup can say so.
-pub(crate) fn read_json_with_backup<T: DeserializeOwned>(
-    path: &Path,
-) -> Result<Option<(T, bool)>, String> {
-    match fs::read(path) {
-        Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
-            Ok(value) => Ok(Some((value, false))),
-            Err(error) => {
-                let backup = backup_path(path);
-                match fs::read(&backup) {
-                    Ok(bytes) => serde_json::from_slice(&bytes)
-                        .map(|value| Some((value, true)))
-                        .map_err(|error| {
-                            format!(
-                                "{} is unreadable ({error}) and its backup {} is too",
-                                path.display(),
-                                backup.display()
-                            )
-                        }),
-                    Err(_) => Err(format!("{} is unreadable: {error}", path.display())),
-                }
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let backup = backup_path(path);
-            match fs::read(&backup) {
-                Ok(bytes) => serde_json::from_slice(&bytes)
-                    .map(|value| Some((value, true)))
-                    .map_err(|error| format!("{} is unreadable: {error}", backup.display())),
-                Err(_) => Ok(None),
-            }
-        }
-        Err(error) => Err(format!("{} is unreadable: {error}", path.display())),
-    }
-}
-
 /// Create the data directory if it is absent.
 ///
 /// On Unix it is created 0700: it holds the registry, the enrollment codes and the two indexes.
@@ -323,76 +248,5 @@ mod login_code_tests {
             "an expired code is refused"
         );
         std::fs::remove_dir_all(&data).ok();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-    struct Item {
-        name: String,
-    }
-
-    fn tempdir(tag: &str) -> std::path::PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("summrise-store-{}-{}", std::process::id(), tag));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("temp dir");
-        path
-    }
-
-    /// The registry's memory survives a lost file: the previous complete contents are kept beside it
-    /// and a reader that cannot use the file uses the backup, saying that it did.
-    #[test]
-    fn a_lost_registry_is_read_from_its_backup() {
-        let dir = tempdir("backup");
-        let path = dir.join("devices.json");
-        write_json_atomic(
-            &path,
-            &vec![Item {
-                name: "first".to_owned(),
-            }],
-        )
-        .expect("first write");
-        write_json_atomic(
-            &path,
-            &vec![Item {
-                name: "second".to_owned(),
-            }],
-        )
-        .expect("second write");
-        assert_eq!(
-            read_json_with_backup::<Vec<Item>>(&path).expect("read"),
-            Some((
-                vec![Item {
-                    name: "second".to_owned()
-                }],
-                false
-            )),
-            "the file itself answers while it is readable"
-        );
-
-        fs::remove_file(&path).expect("the file is lost");
-        let (list, from_backup) = read_json_with_backup::<Vec<Item>>(&path)
-            .expect("the backup answers")
-            .expect("a backup exists");
-        assert!(from_backup, "the reader says which file answered");
-        assert_eq!(
-            list,
-            vec![Item {
-                name: "first".to_owned()
-            }]
-        );
-    }
-
-    #[test]
-    fn no_file_and_no_backup_is_a_first_start_not_an_error() {
-        let dir = tempdir("absent");
-        assert_eq!(
-            read_json_with_backup::<Vec<Item>>(&dir.join("devices.json")).expect("absent is fine"),
-            None
-        );
     }
 }

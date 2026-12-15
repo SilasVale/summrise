@@ -21,6 +21,15 @@ use crate::config::Config;
 use crate::identity;
 use crate::node::{Node, WorkspacePin};
 
+/// The floor a stored enrollment credential is re-verified under at boot.
+///
+/// The credential was issued at its own epoch N and is this device's proof of what it was
+/// enrolled as. A process floor raised after enrollment (the deployment flag or a persisted
+/// learned floor at N+1) revokes live epoch-N subkey certificates; it must not revoke the stored
+/// credential a restart boots from. Boot verifies the stored credential at the epoch-0 baseline,
+/// while every live door keeps reading [`crate::node::process_min_epoch`].
+const BOOT_CREDENTIAL_FLOOR: u64 = 0;
+
 /// Everything one console connection needs, loaded once at startup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ConsoleEndpoint {
@@ -117,22 +126,20 @@ impl ConsoleEndpoint {
             // A certificate persisted beside it chain-checks against the same pin; the
             // boot clock is the credential's own issue time (see `verify_credential_chained`:
             // this file was admitted at enrolment under the wall clock, and its seven-day
-            // certificate must not expire an identity that has no renewal path).
+            // certificate must not expire an identity that has no renewal path). The floor is
+            // the historical epoch-0 baseline, not the current process floor: a floor raised
+            // after enrolment (env or persisted N+1) revokes live epoch-N credentials, never the
+            // stored enrolment credential this boot is restoring (M5-2a).
             if let Some(envelope) = credential {
                 let key = console_key.ok_or_else(|| ConsoleError::CredentialKey {
                     path: token_file.clone(),
                 })?;
-                let min_epoch = crate::entry::subkey::min_epoch_from(
-                    std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
-                        .ok()
-                        .as_deref(),
-                );
                 crate::enroll::verify_credential_chained(
                     &envelope,
                     subkey_certificate.as_ref(),
                     node.id().as_str(),
                     &key,
-                    min_epoch,
+                    BOOT_CREDENTIAL_FLOOR,
                     envelope.enrollment.issued_at_ms,
                 )
                 .map_err(|reason| match reason {
