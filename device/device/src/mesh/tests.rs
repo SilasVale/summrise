@@ -28,6 +28,7 @@ mod grants;
 mod principal;
 mod revocation;
 mod route_bind;
+mod stream;
 
 /// How long a test waits for something that must happen.
 const PATIENCE: Duration = Duration::from_secs(10);

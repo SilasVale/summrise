@@ -190,6 +190,32 @@ pub(crate) fn admit_with_principal<'a>(
             }
         }
     }
+    admit_grant_with_tool(
+        frame,
+        device_id,
+        key,
+        now_ms,
+        nonces,
+        frame.mcp.as_ref().and_then(requested_tool),
+    )
+}
+
+/// The grant branch of the one admission pass, with the tool it must cover named by
+/// the caller.
+///
+/// Extracted (C5a-S3) so the mesh stream admission (`admit_mesh_stream`) runs the
+/// identical grant checks — signature, device, expiry, epoch, nonce — with the
+/// stream's tool (`terminal.read`) in place of an MCP frame's requested tool. The
+/// principal branch is not shared this way: a stream's holder proof binds the
+/// HTTP-shaped open binding, never a synthesized MCP request.
+pub(crate) fn admit_grant_with_tool<'a>(
+    frame: &'a RemoteFrame,
+    device_id: &str,
+    key: Option<&VerifyingKey>,
+    now_ms: i64,
+    nonces: &NonceLog,
+    tool: Option<&str>,
+) -> Result<Admitted<'a>, GrantRefusal> {
     let envelope = frame.grant.as_ref().ok_or(GrantRefusal::NoGrant)?;
     // The channel itself is authenticated by this device's registration token; the pinned key adds
     // a signature over console frames. A build without a usable key must not lose the channel (that
@@ -238,7 +264,7 @@ pub(crate) fn admit_with_principal<'a>(
     if now_ms.saturating_sub(CLOCK_SKEW_MS) >= expired_at {
         return Err(GrantRefusal::Expired);
     }
-    if let Some(tool) = frame.mcp.as_ref().and_then(requested_tool) {
+    if let Some(tool) = tool {
         // The control plane is admitted before the grant's coverage is asked. Every other tool is
         // still compared exactly: a signed grant's names are a permission, never a glob.
         if !summrise_core::registry::control_plane(tool)

@@ -59,6 +59,8 @@ use crate::identity;
 use crate::mcp::{Arrival, Caller, DeviceServer};
 use crate::remote::{self, RemoteFrame, RouteDoor};
 
+mod stream;
+
 /// How long one authenticated QUIC handshake may take before the connection is closed.
 ///
 /// It covers the whole authentication — the handshake, the challenge this side issues, the hello it
@@ -390,6 +392,21 @@ pub(crate) struct Dialed {
     pub(crate) answer: Value,
 }
 
+/// One opened stream dial (C5a-S3): the split channel to the target that admitted
+/// the open. The entry side reads `Kind::Stream` chunks from `recv`; `send` rides
+/// along so the source can hold it open for the stream's life (dropping it would
+/// half-close the entry→target direction and end the stream at the target). The
+/// terminal route writes nothing upstream: frames relay/upstream is retired with
+/// the Ops surface (final-architecture 2026-12-15 §1.3).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct DialedStream {
+    /// The write half, held open by the source for the stream's life.
+    pub(crate) send: summrise_mesh::ChannelSendHalf,
+    /// The read half: admitted chunks and the terminal frame arrive here. A
+    /// pre-open refusal arrives as a `Kind::Res` error frame instead.
+    pub(crate) recv: summrise_mesh::ChannelRecvHalf,
+}
+
 /// The P5 caller side of the mesh: a second session with the same identity, used only to dial.
 ///
 /// This dialer holds its own session rather than dialing on the serving one (whose
@@ -513,24 +530,132 @@ impl Dialer {
         .await
     }
 
-    /// The one dial: the checks and the frame, with the authority member the caller holds.
+    /// Open one stream with a console grant: the stream twin of [`Dialer::dial`].
     ///
-    /// `ingress` says who writes the caller-side routing row: the dial itself, or a door that
-    /// already did (the entry node). It never changes the frame or the checks.
-    // Each parameter is a distinct per-call input (grant, key, carriage, payload, authority,
-    // call name, ingress owner); a struct would only rename the same list.
-    #[allow(clippy::too_many_arguments)]
-    async fn dial_with(
+    /// Sends the `stream.request` open as a `Kind::Req` frame and returns the split
+    /// channel without waiting for an answer: acceptance is the first `Kind::Stream`
+    /// chunk, a pre-open refusal arrives as a `Kind::Res` error frame on the read
+    /// half (the unary answer's shape), and a quiet-but-admitted stream simply
+    /// sends nothing yet — the same no-ack open the console link's `stream_open`
+    /// has always made.
+    pub(crate) async fn dial_stream(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        entry: summrise_protocol::EntryCall,
+        grant: summrise_core::grant::GrantEnvelope,
+        call: &str,
+    ) -> Result<DialedStream, DialError> {
+        self.open_stream_with(
+            route,
+            key,
+            None,
+            None,
+            entry,
+            Some(CallAuthority::Grant(grant)),
+            call,
+            true,
+        )
+        .await
+    }
+
+    /// Open one stream with a principal credential, the entry-door twin of
+    /// [`Dialer::dial_principal_for_entry`] (`ingress = false`: the door already
+    /// wrote the caller-side row).
+    #[allow(clippy::too_many_arguments)] // the grant certificate and the principal certificate are distinct authorities
+    pub(crate) async fn dial_stream_principal_for_entry(
         &mut self,
         route: &RouteGrantEnvelope,
         key: &VerifyingKey,
         certificate: Option<&summrise_protocol::SubkeyCertificate>,
         principal_certificate: Option<&summrise_protocol::SubkeyCertificate>,
-        mcp: Value,
+        entry: summrise_protocol::EntryCall,
+        principal: summrise_protocol::PrincipalCredential,
+        call: &str,
+    ) -> Result<DialedStream, DialError> {
+        self.open_stream_with(
+            route,
+            key,
+            certificate,
+            principal_certificate,
+            entry,
+            Some(CallAuthority::Principal(Box::new(principal))),
+            call,
+            false,
+        )
+        .await
+    }
+
+    /// The one stream open: the route checks and the connect are
+    /// [`Dialer::open_channel_for_route`]'s, shared with the unary dial; this adds
+    /// only the open frame (`{id, entry, authority, route}`, the unary payload's
+    /// member names) and the split.
+    #[allow(clippy::too_many_arguments)] // one argument per open fact, as dial_with
+    async fn open_stream_with(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        certificate: Option<&summrise_protocol::SubkeyCertificate>,
+        principal_certificate: Option<&summrise_protocol::SubkeyCertificate>,
+        entry: summrise_protocol::EntryCall,
         authority: Option<CallAuthority>,
         call: &str,
         ingress: bool,
-    ) -> Result<Dialed, DialError> {
+    ) -> Result<DialedStream, DialError> {
+        let (mut channel, _target) = self
+            .open_channel_for_route(route, key, call, ingress)
+            .await?;
+        let id = self.next_frame;
+        self.next_frame = self.next_frame.saturating_add(1);
+        let mut payload = serde_json::Map::new();
+        payload.insert("id".to_owned(), Value::from(id));
+        payload.insert(
+            "entry".to_owned(),
+            serde_json::to_value(entry).map_err(|_| DialError::UnexpectedAnswer)?,
+        );
+        if let Some(authority) = authority {
+            let (member, value) = authority.member()?;
+            payload.insert(member.to_owned(), value);
+        }
+        // The certificate that chained the principal assertion's signer rides at the top
+        // level of the payload - the frame's `subkey` member - while the route's sits
+        // inside the route value below: one frame, two slots, no collision. Absent, the
+        // payload is byte-identical to the root path.
+        if let Some(certificate) = principal_certificate {
+            payload.insert("subkey".to_owned(), certificate.to_value());
+        }
+        let mut route_value =
+            serde_json::to_value(route).map_err(|_| DialError::UnexpectedAnswer)?;
+        if let Some(certificate) = certificate {
+            if let Some(member) = route_value.as_object_mut() {
+                member.insert("subkey".to_owned(), certificate.to_value());
+            }
+        }
+        payload.insert("route".to_owned(), route_value);
+        let request = Frame {
+            kind: Kind::Req,
+            id,
+            payload: Value::Object(payload),
+        };
+        channel
+            .send_frame(&request)
+            .await
+            .map_err(DialError::Session)?;
+        let (send, recv) = channel.split();
+        Ok(DialedStream { send, recv })
+    }
+
+    /// The shared dial prelude: every check, the ingress row and the connect both
+    /// the unary dial and the stream open make, in the same order. Returns the
+    /// authenticated channel and the route's target (which the channel's peer was
+    /// checked against). The route is spent (one-shot) once the channel exists.
+    async fn open_channel_for_route(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        call: &str,
+        ingress: bool,
+    ) -> Result<(Channel, String), DialError> {
         // One gate, first: with the flag off nothing is read, opened or written.
         if !self.link.dial {
             return Err(DialError::Disabled);
@@ -587,18 +712,41 @@ impl Dialer {
             self.session = Some(joined);
         }
         let session = self.session.as_mut().expect("the session was just joined");
-        let mut channel = session
+        let channel = session
             .connect(&body.target, now)
             .await
             .map_err(DialError::Session)?;
-        let direct = channel.is_direct();
-        let peer_id = channel.peer_id().to_owned();
-        if peer_id != body.target {
+        if channel.peer_id() != body.target {
             return Err(DialError::TargetMismatch);
         }
         // Spent only once there is an authenticated channel to the grant's target: a connect that
         // failed opened nothing, so a transient failure must not consume the one-shot route.
         self.used.insert(body.id.clone(), body.expires_at_ms);
+        Ok((channel, body.target.clone()))
+    }
+
+    /// The one dial: the checks and the frame, with the authority member the caller holds.
+    ///
+    /// `ingress` says who writes the caller-side routing row: the dial itself, or a door that
+    /// already did (the entry node). It never changes the frame or the checks.
+    // Each parameter is a distinct per-call input (grant, key, carriage, payload, authority,
+    // call name, ingress owner); a struct would only rename the same list.
+    #[allow(clippy::too_many_arguments)]
+    async fn dial_with(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        certificate: Option<&summrise_protocol::SubkeyCertificate>,
+        principal_certificate: Option<&summrise_protocol::SubkeyCertificate>,
+        mcp: Value,
+        authority: Option<CallAuthority>,
+        call: &str,
+        ingress: bool,
+    ) -> Result<Dialed, DialError> {
+        let (mut channel, peer_id) = self
+            .open_channel_for_route(route, key, call, ingress)
+            .await?;
+        let direct = channel.is_direct();
 
         // Today's `{id,mcp,grant}` plus the optional `route` member; an absent grant is omitted,
         // not sent as null, so a legacy frame's bytes do not change.
@@ -785,7 +933,7 @@ async fn handle_channel(
     key: &VerifyingKey,
     device_id: &str,
     peer: String,
-    mut channel: Channel,
+    channel: Channel,
     route_enabled: bool,
 ) {
     // A revoked peer is closed at handler entry, before any frame is read: the channel is
@@ -799,51 +947,114 @@ async fn handle_channel(
         eprintln!("summrise-device: this device's mesh identity is revoked; it stops serving");
         return;
     }
-    while let Ok(frame) = channel.recv_frame().await {
-        // Only a request is answered. A frame that is not one is ignored rather than refused: the
-        // session's own frames (a challenge, a hello, a response) are the transport's business, and
-        // a response is not a question.
-        if frame.kind != Kind::Req {
-            continue;
+    // The channel is split (C5a-S3): the receive loop below and every producer
+    // task write concurrently. Unary answers and stream chunks share the one
+    // send half behind a mutex taken per frame — never across a producer's wait.
+    let (send_half, mut recv_half) = channel.split();
+    let send = Arc::new(tokio::sync::Mutex::new(send_half));
+    // Live producers by frame id, with the cancellation flag the loop sets when
+    // the channel ends (the entry went away mid-stream).
+    let mut producers: HashMap<u64, (JoinHandle<()>, Arc<std::sync::atomic::AtomicBool>)> =
+        HashMap::new();
+    while let Ok(frame) = recv_half.recv_frame().await {
+        producers.retain(|_, (handle, _)| !handle.is_finished());
+        match frame.kind {
+            Kind::Req if stream::is_stream_open(&frame.payload) => {
+                match stream::answer_stream_open(
+                    server,
+                    key,
+                    device_id,
+                    &peer,
+                    &frame,
+                    route_enabled,
+                    producers.contains_key(&frame.id),
+                )
+                .await
+                {
+                    stream::StreamOpen::Opened {
+                        session,
+                        cursor,
+                        audit_id,
+                    } => {
+                        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let handle = tokio::spawn(stream::run_terminal_stream(
+                            server.clone(),
+                            peer.clone(),
+                            device_id.to_owned(),
+                            frame.id,
+                            session,
+                            cursor,
+                            audit_id,
+                            Arc::clone(&send),
+                            Arc::clone(&cancelled),
+                        ));
+                        producers.insert(frame.id, (handle, cancelled));
+                    }
+                    stream::StreamOpen::Refuse(payload) => {
+                        let response = Frame {
+                            kind: Kind::Res,
+                            id: frame.id,
+                            payload,
+                        };
+                        if send.lock().await.send_frame(&response).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            Kind::Req => {
+                // The route is a member of the payload this transport authenticated, so it is read here
+                // with the peer the channel proved. With the flag off no route door is built at all: the
+                // member is ignored, byte-for-byte the pre-P5 serving path.
+                let route = route_enabled
+                    .then(|| frame.payload.get("route"))
+                    .flatten()
+                    .map(|value| RouteDoor {
+                        route: value,
+                        peer: &peer,
+                        pin: crate::node::current_pin(),
+                    });
+                // The principal door is built here, once, from the process facts a test cannot inject
+                // through the frame: the target this device serves, the boot's pin and the replay log.
+                let target = format!("mcp:{device_id}");
+                let principal = server.c1_verify().then(|| {
+                    remote::PrincipalDoor::new(&target, server.principal_replay(), Some(*key))
+                });
+                let Some(reply) = answer(
+                    server,
+                    key,
+                    device_id,
+                    &peer,
+                    &frame.payload,
+                    route.as_ref(),
+                    principal.as_ref(),
+                )
+                .await
+                else {
+                    continue;
+                };
+                let response = Frame {
+                    kind: Kind::Res,
+                    id: frame.id,
+                    payload: reply,
+                };
+                if send.lock().await.send_frame(&response).await.is_err() {
+                    break;
+                }
+            }
+            // Any other frame is ignored rather than refused: the session's own
+            // frames (a challenge, a hello, a response) are the transport's
+            // business, and a response is not a question.
+            _ => {}
         }
-        // The route is a member of the payload this transport authenticated, so it is read here
-        // with the peer the channel proved. With the flag off no route door is built at all: the
-        // member is ignored, byte-for-byte the pre-P5 serving path.
-        let route = route_enabled
-            .then(|| frame.payload.get("route"))
-            .flatten()
-            .map(|value| RouteDoor {
-                route: value,
-                peer: &peer,
-                pin: crate::node::current_pin(),
-            });
-        // The principal door is built here, once, from the process facts a test cannot inject
-        // through the frame: the target this device serves, the boot's pin and the replay log.
-        let target = format!("mcp:{device_id}");
-        let principal = server
-            .c1_verify()
-            .then(|| remote::PrincipalDoor::new(&target, server.principal_replay(), Some(*key)));
-        let Some(reply) = answer(
-            server,
-            key,
-            device_id,
-            &peer,
-            &frame.payload,
-            route.as_ref(),
-            principal.as_ref(),
-        )
-        .await
-        else {
-            continue;
-        };
-        let response = Frame {
-            kind: Kind::Res,
-            id: frame.id,
-            payload: reply,
-        };
-        if channel.send_frame(&response).await.is_err() {
-            return;
-        }
+    }
+    // The channel ended: cancel every producer so each writes its audit end
+    // instead of hanging on a write half nobody reads.
+    for (_, cancelled) in producers.values() {
+        cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    for (_, (handle, _)) in producers {
+        let _ = tokio::time::timeout(Duration::from_secs(3), handle).await;
     }
 }
 

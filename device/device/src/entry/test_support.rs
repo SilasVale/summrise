@@ -159,6 +159,7 @@ pub(crate) async fn start() -> StartedDoor {
         viewer_caps: Arc::new(super::stream::ViewerCaps::new(
             super::stream::MAX_VIEWERS_TOTAL,
         )),
+        terminal_streams: None,
     };
     let door = door::serve(
         "127.0.0.1:0".parse().expect("an address"),
@@ -193,6 +194,7 @@ pub(crate) fn state() -> DoorState {
         viewer_caps: Arc::new(super::stream::ViewerCaps::new(
             super::stream::MAX_VIEWERS_TOTAL,
         )),
+        terminal_streams: None,
     }
 }
 
@@ -259,6 +261,7 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
         viewer_caps: Arc::new(super::stream::ViewerCaps::new(
             super::stream::MAX_VIEWERS_TOTAL,
         )),
+        terminal_streams: None,
     };
     AuthDoor {
         state,

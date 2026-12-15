@@ -57,7 +57,7 @@ pub use hello::{Challenge, Hello, HelloError, PinResolver, PublicKey, CHALLENGE_
 pub use keys::{Identity, KeyError};
 pub use punch::{PunchOutcome, Puncher};
 pub use relay::{RelayClient, RelayError, RelayServer};
-pub use relay_tls::{RelayTlsError, RelayTlsRole, RelayTlsSession};
+pub use relay_tls::{RelayRecvHalf, RelaySendHalf, RelayTlsError, RelayTlsRole, RelayTlsSession};
 pub use rendezvous::{
     broker_health, is_local_or_private, lookup_candidates, parse_broker_list,
     parse_broker_list_trusted, parse_relay_list, validate_broker_url, BrokerEndpoint, BrokerTrust,
@@ -65,10 +65,10 @@ pub use rendezvous::{
     RendezvousError, RequestsResponse, MAX_BROKERS, MAX_RELAYS,
 };
 pub use session::{
-    Channel, DialHandle, MeshConfig, MeshSession, PeerFilter, PeerId, ServeHalf, SessionError, Uri,
-    LOOKUP_TIMEOUT_MS, MAX_CANDIDATES, MAX_SERVED_SESSIONS, MIN_CANDIDATE_SLICE_MS,
-    REGISTRATION_REFRESH_MS, REGISTRATION_TTL_MS, RELAY_PATIENCE, REQUEST_POLL_INTERVAL,
-    REQUEST_TTL_MS, STABLE_WINDOW_MS, STUN_TIMEOUT,
+    Channel, ChannelRecvHalf, ChannelSendHalf, DialHandle, MeshConfig, MeshSession, PeerFilter,
+    PeerId, ServeHalf, SessionError, Uri, LOOKUP_TIMEOUT_MS, MAX_CANDIDATES, MAX_SERVED_SESSIONS,
+    MIN_CANDIDATE_SLICE_MS, REGISTRATION_REFRESH_MS, REGISTRATION_TTL_MS, RELAY_PATIENCE,
+    REQUEST_POLL_INTERVAL, REQUEST_TTL_MS, STABLE_WINDOW_MS, STUN_TIMEOUT,
 };
 pub use stun::{
     binding_request, binding_request_with, parse_binding_response, query, query_blocking,

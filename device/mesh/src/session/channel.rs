@@ -23,7 +23,7 @@ use crate::endpoint::{EndpointError, MeshEndpoint, PeerSession};
 use crate::frame::{self, Frame};
 use crate::hello::{PinResolver, PublicKey};
 use crate::keys::{self, Identity};
-use crate::relay_tls::RelayTlsSession;
+use crate::relay_tls::{RelayRecvHalf, RelaySendHalf, RelayTlsSession};
 use crate::rendezvous::{self, Rendezvous};
 
 /// The serve half of a session, detached from it.
@@ -326,5 +326,156 @@ impl Channel {
                 .map_err(SessionError::from),
             Transport::Relayed(session) => session.recv_frame().await.map_err(SessionError::from),
         }
+    }
+
+    /// Split this channel into independent send and receive halves (C5a-S3).
+    ///
+    /// A [`Channel`] moves both directions through `&mut self`, so one task cannot
+    /// read frames while another writes them — exactly what a bidirectional stream
+    /// needs (downstream chunks read concurrently with upstream frames written).
+    /// Splitting is a true split, not a lock held across a read:
+    ///
+    /// - Direct: the QUIC session already owns separate send/recv streams
+    ///   ([`PeerSession::into_parts`]); each half also keeps a clone of the
+    ///   connection handle so neither half's drop can tear the connection down
+    ///   from under the other.
+    /// - Relayed: [`RelayTlsSession::into_split`] shares the one TLS stream via
+    ///   `tokio::io::split`, whose lock is held only inside a poll, never across
+    ///   either caller's `.await`.
+    ///
+    /// Dropping either half half-closes only its own direction; the sibling keeps
+    /// working until it is dropped too.
+    pub fn split(self) -> (ChannelSendHalf, ChannelRecvHalf) {
+        let peer_id = self.peer_id.clone();
+        match self.transport {
+            Transport::Direct(session) => {
+                let (connection, _peer, _hello, send, recv) = session.into_parts();
+                (
+                    ChannelSendHalf {
+                        peer_id: peer_id.clone(),
+                        transport: SendTransport::Direct {
+                            connection: connection.clone(),
+                            send,
+                        },
+                    },
+                    ChannelRecvHalf {
+                        peer_id,
+                        transport: RecvTransport::Direct { connection, recv },
+                    },
+                )
+            }
+            Transport::Relayed(session) => {
+                let (send, recv) = session.into_split();
+                (
+                    ChannelSendHalf {
+                        peer_id: peer_id.clone(),
+                        transport: SendTransport::Relayed(send),
+                    },
+                    ChannelRecvHalf {
+                        peer_id,
+                        transport: RecvTransport::Relayed(recv),
+                    },
+                )
+            }
+        }
+    }
+}
+
+enum SendTransport {
+    Direct {
+        // Kept alive so dropping the send stream can never close the connection
+        // the receive half still reads from.
+        #[allow(dead_code)]
+        connection: quinn::Connection,
+        send: quinn::SendStream,
+    },
+    Relayed(RelaySendHalf),
+}
+
+enum RecvTransport {
+    Direct {
+        #[allow(dead_code)]
+        connection: quinn::Connection,
+        recv: quinn::RecvStream,
+    },
+    Relayed(RelayRecvHalf),
+}
+
+/// The write half of a split [`Channel`]: send frames concurrently with the
+/// [`ChannelRecvHalf`] sibling's reads.
+pub struct ChannelSendHalf {
+    peer_id: String,
+    transport: SendTransport,
+}
+
+impl ChannelSendHalf {
+    /// The peer's rendezvous name: its public key in hex.
+    pub fn peer_id(&self) -> &str {
+        &self.peer_id
+    }
+
+    /// Whether this half runs peer to peer (not through the relay).
+    pub fn is_direct(&self) -> bool {
+        matches!(self.transport, SendTransport::Direct { .. })
+    }
+
+    /// Send one frame.
+    pub async fn send_frame(&mut self, frame: &Frame) -> Result<(), SessionError> {
+        match &mut self.transport {
+            SendTransport::Direct { send, .. } => {
+                frame::write(send, frame).await.map_err(SessionError::from)
+            }
+            SendTransport::Relayed(session) => {
+                session.send_frame(frame).await.map_err(SessionError::from)
+            }
+        }
+    }
+}
+
+/// The read half of a split [`Channel`].
+pub struct ChannelRecvHalf {
+    peer_id: String,
+    transport: RecvTransport,
+}
+
+impl ChannelRecvHalf {
+    /// The peer's rendezvous name: its public key in hex.
+    pub fn peer_id(&self) -> &str {
+        &self.peer_id
+    }
+
+    /// Whether this half runs peer to peer (not through the relay).
+    pub fn is_direct(&self) -> bool {
+        matches!(self.transport, RecvTransport::Direct { .. })
+    }
+
+    /// Read one frame.
+    pub async fn recv_frame(&mut self) -> Result<Frame, SessionError> {
+        match &mut self.transport {
+            RecvTransport::Direct { recv, .. } => {
+                frame::read(recv).await.map_err(SessionError::from)
+            }
+            RecvTransport::Relayed(session) => {
+                session.recv_frame().await.map_err(SessionError::from)
+            }
+        }
+    }
+}
+
+impl fmt::Debug for ChannelSendHalf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChannelSendHalf")
+            .field("peer_id", &self.peer_id)
+            .field("direct", &self.is_direct())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for ChannelRecvHalf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChannelRecvHalf")
+            .field("peer_id", &self.peer_id)
+            .field("direct", &self.is_direct())
+            .finish_non_exhaustive()
     }
 }
