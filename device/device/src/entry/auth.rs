@@ -272,15 +272,18 @@ pub struct EntryAuth {
     pub(crate) control: Arc<dyn ControlPlane>,
     /// This process's holder key: the private half never leaves the process.
     pub(crate) holder: SigningKey,
-    /// The workspace root key the assertion verifies against (the compile-time pin in production).
+    /// The resolved workspace root anchor the assertion verifies against (the anchor the hub
+    /// boot resolved from `--root-public-key-file` / `control.root_public_key_file` / the build
+    /// pin, carried by `HubAuthFacts`; never a second build-pin derivation here).
     pub(crate) root_key: Option<VerifyingKey>,
-    /// The epoch subkey pinned in the data directory, if any: an assertion the root did not
-    /// sign may be verified under it. `None` is the root path, unchanged.
+    /// The opened epoch subkey, if any: an assertion the root did not sign may be verified under
+    /// it through [`Self::subkey_certificate`]. `None` is the root-only path.
     pub(crate) subkey: Option<VerifyingKey>,
     /// The root-signed certificate naming [`Self::subkey`]; the entry re-checks the chain on
     /// every request at the assertion's own epoch under the floor and not expired.
     pub(crate) subkey_certificate: Option<summrise_protocol::SubkeyCertificate>,
-    /// The revocation floor the certificate is checked under.
+    /// The revocation floor the certificate is checked under (`max(configured floor, process /
+    /// persisted floor)` at hub open, carried by `HubAuthFacts`).
     pub(crate) subkey_min_epoch: u64,
     /// `(workspace hex, epoch floor)`, or `None` on a device that has not enrolled.
     pub(crate) workspace_pin: Option<(String, u64)>,
@@ -403,13 +406,7 @@ impl EntryAuth {
             enforce_confirm: false,
             pin_confirmed: false,
         };
-        let admitted = match crate::principal::verify_with_key_for_request(
-            &credential,
-            context,
-            binding,
-            &self.replay,
-            self.root_key.as_ref(),
-        ) {
+        let admitted = match self.root_acceptance_arm(&credential, context, binding) {
             // The root did not sign it: a pinned epoch subkey may have. Only the signature step
             // failed, and nothing before the replay log has a side effect, so the retry is still
             // one decision - at most one pass can reach the replay insert. The subkey is never
@@ -455,6 +452,28 @@ impl EntryAuth {
             epoch: admitted.grant_epoch,
             expires_at_ms: admitted.expires_at_ms,
         })
+    }
+
+    /// **The root-acceptance arm (M4b retires it).** The assertion is verified against the
+    /// resolved workspace root itself, before any subkey chain is consulted: a pre-M4b
+    /// root-signed assertion (and every deployment with no configured epoch subkey) still
+    /// verifies exactly as before. This is the console Step7 try-both rule - root first, then
+    /// the configured chained subkey - and M4b deletes this one branch so only the subkey
+    /// verification in [`Self::verify_proof`] remains. No other root-accept path may be added
+    /// to this door.
+    fn root_acceptance_arm(
+        &self,
+        credential: &PrincipalCredential,
+        context: AssertionContext<'_>,
+        binding: &RequestBinding<'_>,
+    ) -> Result<crate::principal::AdmittedPrincipal, crate::principal::PrincipalRefusal> {
+        crate::principal::verify_with_key_for_request(
+            credential,
+            context,
+            binding,
+            &self.replay,
+            self.root_key.as_ref(),
+        )
     }
 }
 

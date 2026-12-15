@@ -961,6 +961,117 @@ mod tests {
     }
 
     #[test]
+    fn the_hub_entry_auth_verifies_assertions_through_the_opened_chain_and_keeps_the_root_arm() {
+        use ed25519_dalek::Signer as _;
+        use summrise_protocol::principal::{
+            Audience, Policy, PrincipalAssertion, Role as ClaimRole, ASSERTION_VERSION,
+        };
+
+        let (_dir, config) = fixture("hub-auth-facts");
+        let root_key = root().verifying_key();
+        let runtime = open_with_root(&config, root_key, NOW).expect("the hub opens");
+        let identity = crate::identity::load_or_mint(&config.data).expect("identity");
+        let page_id: String = identity.public_hex().chars().take(32).collect();
+        let target = format!("page:{page_id}");
+        let (workspace, epoch) = runtime
+            .auth
+            .workspace_pin
+            .clone()
+            .expect("the hub entries carry the workspace pin");
+        assert_eq!(epoch, 1);
+        assert_eq!(runtime.auth.subkey, Some(subkey().verifying_key()));
+        assert_eq!(
+            runtime.auth.subkey_certificate.as_ref().map(|c| c.epoch),
+            Some(1)
+        );
+        assert_eq!(
+            runtime.auth.subkey_min_epoch, 1,
+            "HubAuthFacts carries min_epoch = the opened floor"
+        );
+
+        let sessions =
+            crate::entry::sessions::EntrySessions::open(&config.data).expect("entry sessions");
+        let control = Arc::new(crate::entry::upstream::fake::FakeControlPlane::new());
+        let mut auth = crate::entry::auth::EntryAuth::new(
+            sessions,
+            control as Arc<dyn crate::entry::upstream::ControlPlane>,
+            runtime.auth.root_key,
+            runtime.auth.subkey,
+            runtime.auth.subkey_certificate.clone(),
+            runtime.auth.subkey_min_epoch,
+            runtime.auth.workspace_pin.clone(),
+            target,
+            Arc::new(vec!["localhost".to_owned()]),
+            Arc::new(|| NOW),
+        );
+        let holder = auth.holder_hex();
+        let mint = |signing: &SigningKey,
+                    claim_epoch: u64,
+                    nonce_byte: u8|
+         -> summrise_protocol::AssertionEnvelope {
+            let claims = PrincipalAssertion {
+                v: ASSERTION_VERSION,
+                workspace: workspace.clone(),
+                principal: "00".repeat(16),
+                role: ClaimRole::Operator,
+                services: None,
+                grant_epoch: claim_epoch,
+                issued_at_ms: NOW - 1_000,
+                expires_at_ms: NOW + 300_000,
+                audience: Audience::Workspace,
+                policy: Policy::Open,
+                holder: holder.clone(),
+                allow_destructive: false,
+                nonce: format!("{nonce_byte:02x}").repeat(16),
+            };
+            let signature = signing.sign(claims.canonical_message().as_bytes());
+            summrise_protocol::AssertionEnvelope {
+                assertion: claims,
+                signature: hex(&signature.to_bytes()),
+            }
+        };
+
+        // A subkey-signed assertion at the opened epoch verifies through the chain derived from
+        // the resolved root anchor, the carried certificate and the floor.
+        let cookie = crate::entry::auth::encode_assertion(&mint(&subkey(), epoch, 1));
+        let verified = auth
+            .verify(&cookie, "GET", "/session", None)
+            .expect("the hub subkey's assertion verifies at the entry");
+        assert_eq!(verified.epoch, epoch);
+        assert_eq!(verified.workspace, workspace);
+
+        // The root arm stays intact until M4b: a root-signed assertion still verifies.
+        let root_cookie = crate::entry::auth::encode_assertion(&mint(&root(), epoch, 2));
+        assert!(
+            auth.verify(&root_cookie, "GET", "/session", None).is_ok(),
+            "the root-acceptance arm remains until M4b"
+        );
+
+        // A foreign signer is refused: neither arm falls back to an arbitrary key.
+        let foreign = SigningKey::from_bytes(&[0x77; 32]);
+        let foreign_cookie = crate::entry::auth::encode_assertion(&mint(&foreign, epoch, 3));
+        assert!(auth
+            .verify(&foreign_cookie, "GET", "/session", None)
+            .is_err());
+
+        // Raising the carried floor above the certificate epoch refuses the subkey assertion.
+        auth.subkey_min_epoch = epoch + 1;
+        let below_floor = crate::entry::auth::encode_assertion(&mint(&subkey(), epoch, 4));
+        assert!(
+            auth.verify(&below_floor, "GET", "/session", None).is_err(),
+            "a certificate below the carried floor admits nothing"
+        );
+
+        // The certificate names epoch 1; an assertion claiming epoch 2 is refused by the chain.
+        auth.subkey_min_epoch = epoch;
+        let wrong_epoch = crate::entry::auth::encode_assertion(&mint(&subkey(), epoch + 1, 5));
+        assert!(
+            auth.verify(&wrong_epoch, "GET", "/session", None).is_err(),
+            "a certificate for another epoch admits nothing"
+        );
+    }
+
+    #[test]
     fn the_hub_boot_refusal_codes_are_closed_and_printed_once() {
         let assert_code = |error: HubError, code: &str| {
             assert_eq!(error.code(), Some(code), "code: {error}");

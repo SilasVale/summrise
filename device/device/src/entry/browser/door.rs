@@ -10,6 +10,7 @@ use std::sync::Arc;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::post;
 use axum::Router;
+use ed25519_dalek::VerifyingKey;
 
 use super::call;
 use super::dial::{CallForwarder, MeshCall};
@@ -75,17 +76,26 @@ pub(crate) fn router(entry: Arc<BrowserEntry>) -> Router {
 ///
 /// Every missing fact is one log line and no door: a half-armed public call door is worse than
 /// none, and the flag-off process stays byte-for-byte what it was.
+///
+/// `root_anchor` is the **resolved** workspace root anchor the hub boot opened the control role
+/// with (`hub::open` resolved it from `--root-public-key-file` / `control.root_public_key_file` /
+/// the build pin). The browser door pins that same anchor, never a second derivation of the
+/// build pin: a placeholder build with a configured anchor would otherwise turn the door off or
+/// verify against the wrong root.
 pub(crate) fn from_config(
     config: &crate::config::Config,
     control: Option<summrise_control::serve::ControlState>,
+    root_anchor: Option<VerifyingKey>,
 ) -> Option<Arc<BrowserEntry>> {
     if !enabled() {
         return None;
     }
-    let root_key = match crate::console::pinned_console_key() {
-        Ok(key) => key,
-        Err(error) => {
-            eprintln!("summrise-device: the browser entry is off: {error}");
+    let root_key = match root_anchor {
+        Some(key) => key,
+        None => {
+            eprintln!(
+                "summrise-device: the browser entry is off: no resolved workspace root anchor"
+            );
             return None;
         }
     };
