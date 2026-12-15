@@ -155,7 +155,7 @@ cmd_begin() {
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || refuse "begin: sha must be a full 40-hex commit sha (got '$sha')"
   version=${version#v}
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] ||
-    refuse "begin: version must look like 2.0.50 (got '$version')"
+    refuse "begin: version must look like 2.1.0 (got '$version')"
 
   [[ -L $LOCK ]] && refuse "begin: $LOCK is a symlink; refusing to freeze through it"
   if [[ -e $LOCK ]]; then
