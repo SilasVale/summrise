@@ -240,24 +240,26 @@ mod tests {
     use crate::http::PANEL_TOKEN_HEADER;
 
     #[tokio::test]
-    async fn panel_files_api_requires_panel_token_and_loopback_peer() {
+    async fn panel_files_api_refuses_remote_peers_foreign_hosts_and_serves_loopback() {
         let fixture = FilesApiFixture::new("panel-files-auth").await;
-        let wrong = "0".repeat(64);
 
-        for token in [None, Some(wrong.as_str())] {
-            let (status, value) =
-                send(fixture.app.clone(), fixture.request("", token, false)).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-            assert_eq!(value, json!({ "error": "unauthorized" }));
-        }
+        // The local entry's loopback peer and loopback Host are the proof; there is no token.
+        let (status, value) = send(fixture.app.clone(), fixture.request("", None, false)).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert!(value["entries"].is_array(), "{value}");
 
-        let (status, value) = send(
-            fixture.app.clone(),
-            fixture.request("", Some(&fixture.token), true),
-        )
-        .await;
+        let (status, value) = send(fixture.app.clone(), fixture.request("", None, true)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
         assert_eq!(value, json!({ "error": "loopback_only" }));
+
+        let mut request = fixture.request("", None, false);
+        request.headers_mut().insert(
+            axum::http::header::HOST,
+            "console.example".parse().expect("a host value"),
+        );
+        let (status, value) = send(fixture.app.clone(), request).await;
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{value}");
+        assert_eq!(value, json!({ "error": "host_not_allowed" }));
     }
 
     #[tokio::test]

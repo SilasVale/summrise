@@ -310,3 +310,46 @@ pub(super) fn router_with_browser(
 
     (app, browser, txns, runs)
 }
+
+/// Test-only compatibility layer for route and handler suites: insert the local gate's loopback
+/// peer, loopback `Host` and same-origin fetch metadata when the request omitted them, so a
+/// handler test keeps exercising its subject. Explicit values (a remote peer, a foreign `Host`,
+/// a cross-site `Origin`/`Sec-Fetch-Site`) are preserved untouched, so the local-gate tests
+/// still prove every refusal through the unwrapped router.
+#[cfg(test)]
+pub(crate) fn test_gate_compat(app: Router) -> Router {
+    use axum::http::{header, HeaderValue, Method};
+    use axum::middleware;
+
+    app.layer(middleware::from_fn(
+        |mut request: axum::extract::Request, next: middleware::Next| async move {
+            if request
+                .extensions()
+                .get::<axum::extract::ConnectInfo<SocketAddr>>()
+                .is_none()
+            {
+                request
+                    .extensions_mut()
+                    .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                        [127, 0, 0, 1],
+                        12345,
+                    ))));
+            }
+            let state_changing = matches!(
+                *request.method(),
+                Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+            );
+            let headers = request.headers_mut();
+            if !headers.contains_key(header::HOST) {
+                headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7737"));
+            }
+            if state_changing
+                && !headers.contains_key(header::ORIGIN)
+                && !headers.contains_key("sec-fetch-site")
+            {
+                headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+            }
+            next.run(request).await
+        },
+    ))
+}

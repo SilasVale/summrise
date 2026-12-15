@@ -244,7 +244,7 @@ mod tests {
             Some("https://evil.example"),
             Some("http://localhost"),
         ] {
-            let answer = test_support::https_answer(
+            let answer = test_support::http_answer(
                 door.address,
                 &upgrade_request(origin, None, Some(&cookie)),
             )
@@ -260,7 +260,7 @@ mod tests {
         }
         // No Origin but a same-origin Fetch claim is the one accepted substitute: it passes
         // the origin gate and is then refused by the missing cookie, not the origin.
-        let answer = test_support::https_answer(
+        let answer = test_support::http_answer(
             door.address,
             &upgrade_request(None, Some("same-origin"), None),
         )
@@ -274,7 +274,7 @@ mod tests {
     async fn upgrade_without_valid_cookie_is_refused() {
         let door = test_support::served_auth_door().await;
         for cookie in [None, Some("not-an-assertion")] {
-            let answer = test_support::https_answer(
+            let answer = test_support::http_answer(
                 door.address,
                 &upgrade_request(Some("https://localhost"), None, cookie),
             )
@@ -309,7 +309,7 @@ mod tests {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
         use tokio_tungstenite::tungstenite::http::HeaderValue as WsHeaderValue;
 
-        let tls = test_support::tls_connect(door.address).await;
+        let tls = test_support::tcp_connect(door.address).await;
         let mut request = format!("wss://localhost:{}/ops/frames", door.address.port())
             .into_client_request()
             .expect("a client request");
@@ -661,7 +661,7 @@ mod tests {
                     .expect("within the per-feed cap"),
             );
         }
-        let answer = test_support::https_answer(
+        let answer = test_support::http_answer(
             door.address,
             &upgrade_request(Some("https://localhost"), None, Some(&cookie)),
         )
@@ -695,7 +695,7 @@ mod tests {
         }
         // A fresh assertion: the verifier's replay log refuses a reused one.
         let cookie = door.auth_door.live_cookie();
-        let answer = test_support::https_answer(
+        let answer = test_support::http_answer(
             door.address,
             &upgrade_request(Some("https://localhost"), None, Some(&cookie)),
         )

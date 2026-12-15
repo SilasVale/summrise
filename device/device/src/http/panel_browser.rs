@@ -615,7 +615,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn panel_browser_api_requires_panel_token_and_loopback_peer() {
+    async fn panel_browser_api_refuses_remote_peers_foreign_hosts_and_cross_origin() {
         let fixture = BrowserApiFixture::new("panel-browser-api-auth").await;
         let routes = [
             ("GET", "/api/panel/browser", None),
@@ -645,21 +645,43 @@ mod tests {
         ];
 
         for (method, path, body) in routes {
+            // A remote peer is refused before any handler (even with a loopback Host).
             let (status, value) = send(
                 fixture.app.clone(),
-                fixture.request(method, path, body.clone(), None, false),
+                fixture.request(method, path, body.clone(), Some(&fixture.token), true),
             )
             .await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
-            assert_eq!(value["error"], "panel_only", "{method} {path}: {value}");
+            assert_eq!(value["error"], "loopback_only", "{method} {path}: {value}");
 
-            let (status, value) = send(
-                fixture.app.clone(),
-                fixture.request(method, path, body, Some(&fixture.token), true),
-            )
-            .await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
-            assert_eq!(value["error"], "panel_only", "{method} {path}: {value}");
+            // A public Host forwarding to the local port is refused (421).
+            let mut request = fixture.request(method, path, body.clone(), None, false);
+            request.headers_mut().insert(
+                header::HOST,
+                "console.example".parse().expect("a foreign host"),
+            );
+            let (status, value) = send(fixture.app.clone(), request).await;
+            assert_eq!(
+                status,
+                StatusCode::MISDIRECTED_REQUEST,
+                "{method} {path}: {value}"
+            );
+            assert_eq!(value["error"], "host_not_allowed", "{method} {path}: {value}");
+
+            // A state-changing browser call from another origin is refused.
+            if method != "GET" {
+                let mut request = fixture.request(method, path, body, None, false);
+                request.headers_mut().insert(
+                    header::ORIGIN,
+                    "http://evil.example".parse().expect("a foreign origin"),
+                );
+                let (status, value) = send(fixture.app.clone(), request).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
+                assert_eq!(
+                    value["error"], "origin_not_allowed",
+                    "{method} {path}: {value}"
+                );
+            }
         }
     }
 

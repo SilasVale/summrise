@@ -283,9 +283,9 @@ mod tests {
                 "test",
                 None,
                 Some(Arc::clone(&baselines)),
-                None,
             )
             .0;
+            let app = crate::http::router::test_gate_compat(app);
             let token = boot_token(app.clone()).await;
             Self {
                 app,
@@ -513,26 +513,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_diff_route_requires_loopback_and_the_panel_token() {
+    async fn the_diff_route_refuses_remote_peers_and_foreign_hosts() {
         let fixture = DiffApiFixture::new("panel-diff-auth").await;
+        fixture.capture("w-a", "hello.txt", "old line\n", false);
+
+        // The local entry's loopback peer and loopback Host are the proof; there is no token.
         let (status, body) = send_raw(
             fixture.app.clone(),
             fixture.request("?path=hello.txt&session=w-a", None, false),
         )
         .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
-        assert_eq!(value["error"], "unauthorized");
-        assert_no_diff_bytes(&body, "old line", &fixture.root);
+        assert_eq!(status, StatusCode::OK, "{body}");
 
         let (status, body) = send_raw(
             fixture.app.clone(),
-            fixture.request("?path=hello.txt&session=w-a", Some(&fixture.token), true),
+            fixture.request("?path=hello.txt&session=w-a", None, true),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
         assert_eq!(value["error"], "loopback_only");
+        assert_no_diff_bytes(&body, "old line", &fixture.root);
+
+        let mut request = fixture.request("?path=hello.txt&session=w-a", None, false);
+        request.headers_mut().insert(
+            axum::http::header::HOST,
+            "console.example".parse().expect("a host value"),
+        );
+        let (status, body) = send_raw(fixture.app.clone(), request).await;
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{body}");
+        let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+        assert_eq!(value["error"], "host_not_allowed");
         assert_no_diff_bytes(&body, "old line", &fixture.root);
     }
 

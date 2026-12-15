@@ -25,6 +25,7 @@ mod config;
 mod console;
 mod console_entry;
 mod control;
+mod hub;
 mod enroll;
 mod entry;
 mod event_log;
@@ -88,7 +89,7 @@ async fn main() -> ExitCode {
         .iter()
         .any(|argument| argument.to_str() == Some(config::DESIGNATE_HUB_FLAG))
     {
-        return match control::designate_from_args(&args).await {
+        return match hub::designate_from_args(&args).await {
             Ok(inventory) => {
                 println!("{inventory}");
                 ExitCode::SUCCESS

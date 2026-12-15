@@ -29,9 +29,8 @@ pub use dial::p5_dial_enabled;
 pub use error::ConfigError;
 pub(crate) use mesh_delivery::{merge_mesh_delivery, MeshDelivery};
 pub use release::Release;
-pub use role_file::Role;
-#[cfg(test)]
-pub use role_file::RoleConfig;
+#[allow(unused_imports)]
+pub use role_file::{ControlDeployment, HubEntryConfig, Role, RoleConfig};
 pub use types::Config;
 
 #[cfg(test)]

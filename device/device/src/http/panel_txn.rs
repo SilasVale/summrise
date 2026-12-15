@@ -31,8 +31,8 @@ fn abort_error_page(status: StatusCode, heading: &str, message: &str, next: &str
                 &[],
                 None,
                 &[
-                    ("/console-app#activity", "Back to Activity"),
-                    ("/console-app", "Open the device page"),
+                    ("/#activity", "Back to Activity"),
+                    ("/", "Open the device page"),
                 ],
             )
             .into_string(),

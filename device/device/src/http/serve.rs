@@ -31,7 +31,7 @@ pub async fn serve(
     store: Store,
     console: Option<crate::console::ConsoleEndpoint>,
     mesh: Option<crate::mesh::MeshLink>,
-    hub: Option<crate::control::HubRuntime>,
+    hub: Option<crate::hub::HubRuntime>,
     helper: Option<Arc<helper::Helper>>,
     plugins: Arc<PluginHost>,
     update_check: Option<Arc<crate::update_check::UpdateChecker>>,

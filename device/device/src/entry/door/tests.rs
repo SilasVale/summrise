@@ -1,11 +1,11 @@
 use std::net::IpAddr;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use serde_json::Value;
 
 use super::*;
-use crate::config::{HubEntryConfig, Role, RoleConfig};
+use crate::config::{HubEntryConfig, RoleConfig};
 use crate::entry::stream::{RelayLimits, StreamEnd, ViewerCaps};
 use crate::entry::upstream::fake::FakeControlPlane;
 use crate::entry::{headers as header_rules, identity, serve_entry, test_support, EntryError};
@@ -259,6 +259,8 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         "/app",
         "/favicon.ico",
         "/assets/icon.png",
+        "/health",
+        "/session",
         "/entry/identity",
     ];
     let shared: Vec<&str> = crate::http::LOOPBACK_ROUTES
@@ -268,12 +270,14 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
         .collect();
     assert_eq!(
         shared,
-        vec!["/", "/health", "/session"],
+        vec!["/", "/session", "/health"],
         "only the page and the two scope probes share a name; each listener answers its own scope"
     );
-    // No local runtime route is served at the hub entry: every local `/api/*`, `/journal/*`,
-    // `/mcp` (local door) and `/helper` path is unknown here and answers the closed 404.
-    for path in ["/api/panel", "/journal/read", "/helper"] {
+    // No local runtime route is served at the hub entry: every local `/api/*`, `/helper` path
+    // and the local `/mcp` door is unknown here and answers the closed 404. `/journal/read` is a
+    // matrix Control row whose S4b handler is not mounted yet: the entry answers the closed 501
+    // `entry_not_routed`, never the local device journal.
+    for path in ["/api/panel", "/helper"] {
         let answer = test_support::http(door.address, &test_support::get("localhost", path)).await;
         assert_eq!(
             test_support::status(&answer),
@@ -281,6 +285,16 @@ async fn the_public_door_never_reaches_a_loopback_handler() {
             "{path}"
         );
     }
+    let answer = test_support::http(
+        door.address,
+        &test_support::get("localhost", "/journal/read"),
+    )
+    .await;
+    assert_eq!(test_support::status(&answer), "HTTP/1.1 501 Not Implemented");
+    assert_eq!(
+        json_body(&answer)["error"], "entry_not_routed",
+        "the S4b journal row is closed at the hub entry: {answer}"
+    );
 }
 
 /// The probe answers one line per header, so a test can see exactly what the inner service saw.
@@ -863,12 +877,13 @@ fn registry_open_once_is_atomic() {
 async fn no_store_stays_on_every_answer() {
     let door = test_support::auth_door();
     for path in ["/health", "/assets/icon.png", "/nope"] {
-        let mut request = Request::builder()
+        let request = Request::builder()
             .method("GET")
             .uri(path)
             .header("host", "localhost")
-            .header("connection", "close");
-        request = request.body(Body::empty()).expect("a request");
+            .header("connection", "close")
+            .body(Body::empty())
+            .expect("a request");
         let response = door
             .router()
             .layer(Extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234)))))
@@ -894,7 +909,7 @@ async fn the_hub_entry_control_rows_are_closed_until_mounted() {
     let answer = ask(&door, "POST", "/devices", "").await;
     assert_eq!(status_code(&answer), 501, "{answer}");
     assert_eq!(json_body(&answer)["route"], "devices.register");
-    let answer = ask(&door, "POST", "/devices/abc/channel", "").await;
+    let answer = ask(&door, "GET", "/devices/abc/channel", "").await;
     assert_eq!(status_code(&answer), 403, "{answer}");
     let answer = ask(&door, "GET", "/api/panel", "").await;
     assert_eq!(status_code(&answer), 404, "{answer}");

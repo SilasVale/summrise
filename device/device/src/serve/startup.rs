@@ -85,7 +85,7 @@ pub(crate) async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>
     // The hub role opens its control role before anything binds: a node returns `None` without
     // touching the control store or the entry port, and a hub whose control role cannot open
     // refuses startup (no partial hub, no fallback to a console link).
-    let hub = crate::control::open(&config)?;
+    let hub = crate::hub::open(&config)?;
     // I1: a swap can finish while this app keeps serving (a failed candidate rolls back to this
     // build, or an applied build is this one after a restart). The start reads both swap files once;
     // this thread reads them every second so neither a pending stage nor a finished swap stays

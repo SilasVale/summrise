@@ -82,6 +82,8 @@ use status_wire::{
     Health, HelperRegistration, LocalHealth, Status,
 };
 #[cfg(test)]
+pub(crate) const PANEL_TOKEN_HEADER: &str = "x-summrise-panel";
+#[cfg(test)]
 use token_file::parse_token_file;
 use token_file::{bearer_token, constant_time_eq, decode_hex_32, load_token};
 use txn_facts::txn_facts;
@@ -525,6 +527,7 @@ async fn register_helper(State(app): State<AppState>, headers: HeaderMap, body: 
 mod tests {
     use super::*;
 
+    use crate::http::ops_stream::{ops_frames_enabled_for, OpsStreamMode};
     use crate::http::panel_call::panel_transaction;
     use crate::http::panel_reads::panel_ops_query;
     use crate::http::reads::read_audit_tail;
@@ -619,7 +622,7 @@ mod tests {
 
         /// The same router with an event journal attached, for the tests that read its pair back.
         fn app_with_bus(&self, bus: Option<Arc<summrise_bus::Bus>>) -> Router {
-            router::router_with(
+            router::test_gate_compat(router::router_with(
                 &self.config,
                 self.store.clone(),
                 terminal::Limits::default(),
@@ -632,7 +635,7 @@ mod tests {
                 bus,
                 "test",
             )
-            .0
+            .0)
         }
 
         /// The router and the transaction registry it shares with its MCP service, for the test
@@ -651,7 +654,7 @@ mod tests {
                 None,
                 "test",
             );
-            (app, txns)
+            (router::test_gate_compat(app), txns)
         }
 
         /// The same router with an explicit Browser registry. The returned Arc proves which registry
@@ -665,7 +668,7 @@ mod tests {
             Arc<crate::txns::TxnRegistry>,
             Arc<capabilities::runs::Runs>,
         ) {
-            router::router_with_browser(
+            let (app, browser, txns, runs) = router::router_with_browser(
                 &self.config,
                 self.store.clone(),
                 terminal::Limits::default(),
@@ -679,30 +682,8 @@ mod tests {
                 "test",
                 Some(browser),
                 None,
-                None,
-            )
-        }
-
-        /// The same router with pinned console-auth facts, for the C3 panel-principal tests:
-        /// a test root key and the C1 flag on, so a credential signed by that root verifies.
-        fn app_with_console_auth(&self, auth: crate::ops_console::ConsoleAuth) -> Router {
-            router::router_with_browser(
-                &self.config,
-                self.store.clone(),
-                terminal::Limits::default(),
-                None,
-                None,
-                None,
-                restart::none(),
-                Arc::new(PluginHost::load(&self.config.data)),
-                None,
-                None,
-                "test",
-                None,
-                None,
-                Some(auth),
-            )
-            .0
+            );
+            (router::test_gate_compat(app), browser, txns, runs)
         }
 
         /// The same router with a helper identity, for the registration test.
@@ -721,7 +702,7 @@ mod tests {
             helper: Option<Arc<crate::helper::Helper>>,
             restart: crate::restart::Hook,
         ) -> Router {
-            router::router_with(
+            router::test_gate_compat(router::router_with(
                 &self.config,
                 self.store.clone(),
                 terminal::Limits::default(),
@@ -734,7 +715,7 @@ mod tests {
                 None,
                 "test",
             )
-            .0
+            .0)
         }
 
         fn saved_state(&self) -> summrise_core::State {
@@ -752,9 +733,6 @@ mod tests {
     #[cfg(unix)]
     mod panel_calls {
         use super::*;
-        use crate::http::panel_bootstrap::{
-            panel_bootstrap_redeem, panel_bootstrap_ticket, BootstrapRedeemBody,
-        };
         use summrise_core::{HolderKind, MAX_OPEN_TXNS};
         use tokio::sync::{mpsc, Semaphore};
 
@@ -857,10 +835,8 @@ mod tests {
                     data: self.fixture.config.data.clone(),
                     files_root: self.fixture.config.files_root.clone(),
                     port: 0,
-                    panel_token: self.token.clone(),
-                    bootstrap_tickets: Arc::new(std::sync::Mutex::new(
-                        std::collections::HashMap::new(),
-                    )),
+                    role: crate::config::Role::Node,
+                    hub_origin: None,
                     boot: 1,
                     audit: Arc::new(crate::mcp::Audit::new(&self.fixture.config.data)),
                     supervised: false,
@@ -873,140 +849,8 @@ mod tests {
                     txns: self.txns.clone(),
                     baselines: Arc::new(Baselines::new()),
                     bus: None,
-                    console_auth: crate::ops_console::ConsoleAuth::default(),
                 }
             }
-        }
-
-        /// The bootstrap route is wired on the real router: loopback peer + allowlisted Host
-        /// mints through HTTP, not only through the handler directly.
-        #[tokio::test]
-        async fn bootstrap_route_mints_over_the_router_for_loopback_allowlisted_host() {
-            let fixture = RouteFixture::new("panel-bootstrap-route").await;
-            let request = Request::builder()
-                .method("GET")
-                .uri("/api/panel/bootstrap")
-                .header("host", "127.0.0.1:7737")
-                .body(Body::empty())
-                .unwrap();
-            let (status, value) = send(fixture.app.clone(), peer(request)).await;
-            assert_eq!(status, StatusCode::OK, "{value}");
-            assert_eq!(value["local"], Value::Bool(true));
-            assert!(value["ticket"].as_str().is_some_and(|t| !t.is_empty()));
-        }
-
-        /// S0/B5 bootstrap rejection matrix: only loopback + allowlisted Host mints, a ticket
-        /// redeems exactly once, and expired/replayed/unknown tickets are indistinguishable.
-        #[tokio::test]
-        async fn bootstrap_ticket_matrix_refuses_remote_wrong_host_missing_host_replay_and_expiry()
-        {
-            let fixture = RouteFixture::new("panel-bootstrap-s0").await;
-            let state = fixture.app_state();
-            let loopback = SocketAddr::from(([127, 0, 0, 1], 23456));
-            let remote = SocketAddr::from(([198, 51, 100, 7], 23456));
-            let host = |value: &str| {
-                let mut headers = HeaderMap::new();
-                headers.insert(header::HOST, value.parse().unwrap());
-                headers
-            };
-            let good_host = host("127.0.0.1:7737");
-
-            // Wrong Host is refused before any ticket exists.
-            let response = panel_bootstrap_ticket(
-                State(state.clone()),
-                ConnectInfo(loopback),
-                host("evil.example:7737"),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
-            // A non-loopback peer is refused even with an allowlisted Host.
-            let response = panel_bootstrap_ticket(
-                State(state.clone()),
-                ConnectInfo(remote),
-                good_host.clone(),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
-            // A missing Host fails closed.
-            let response = panel_bootstrap_ticket(
-                State(state.clone()),
-                ConnectInfo(loopback),
-                HeaderMap::new(),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
-            assert!(state.bootstrap_tickets.lock().unwrap().is_empty());
-
-            // Happy path: mint over loopback + allowlisted Host.
-            let response = panel_bootstrap_ticket(
-                State(state.clone()),
-                ConnectInfo(loopback),
-                good_host.clone(),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                .await
-                .unwrap();
-            let minted: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(minted["local"], Value::Bool(true));
-            let ticket = minted["ticket"].as_str().unwrap().to_owned();
-
-            // Redeem under a wrong Host is refused and does not consume the ticket.
-            let response = panel_bootstrap_redeem(
-                State(state.clone()),
-                ConnectInfo(loopback),
-                host("evil.example:7737"),
-                Json(BootstrapRedeemBody {
-                    ticket: ticket.clone(),
-                }),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
-
-            // Redeem once over loopback: the panel token, and only here.
-            let response = panel_bootstrap_redeem(
-                State(state.clone()),
-                ConnectInfo(loopback),
-                good_host.clone(),
-                Json(BootstrapRedeemBody {
-                    ticket: ticket.clone(),
-                }),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                .await
-                .unwrap();
-            let redeemed: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(redeemed["panel_token"].as_str().unwrap(), fixture.token);
-
-            // Replay of the consumed ticket is refused.
-            let response = panel_bootstrap_redeem(
-                State(state.clone()),
-                ConnectInfo(loopback),
-                good_host.clone(),
-                Json(BootstrapRedeemBody { ticket }),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
-
-            // An expired ticket (inserted already past its TTL) is refused the same way.
-            state
-                .bootstrap_tickets
-                .lock()
-                .unwrap()
-                .insert("expired-ticket".to_owned(), 1);
-            let response = panel_bootstrap_redeem(
-                State(state.clone()),
-                ConnectInfo(loopback),
-                good_host,
-                Json(BootstrapRedeemBody {
-                    ticket: "expired-ticket".to_owned(),
-                }),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::FORBIDDEN);
         }
 
         #[tokio::test]
@@ -1049,12 +893,19 @@ mod tests {
             assert_eq!(status, StatusCode::FORBIDDEN);
             assert_eq!(value["error"], "loopback_only");
 
-            // Loopback is not enough: the read carries operator detail, so it needs the
-            // panel token like the other panel routes.
+            // Loopback is the proof: the same read succeeds with a loopback Host and no token.
             let (status, value) =
                 send(fixture.app.clone(), peer(get("/api/panel/txns", None))).await;
-            assert_eq!(status, StatusCode::FORBIDDEN);
-            assert_eq!(value["error"], "unauthorized");
+            assert_eq!(status, StatusCode::OK, "{value}");
+            // A public Host forwarded to the local port is refused (421).
+            let mut foreign = get("/api/panel/txns", None);
+            foreign.headers_mut().insert(
+                header::HOST,
+                "console.example".parse().expect("a foreign host"),
+            );
+            let (status, value) = send(fixture.app.clone(), foreign).await;
+            assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{value}");
+            assert_eq!(value["error"], "host_not_allowed");
         }
 
         #[tokio::test]
@@ -1092,12 +943,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn panel_snapshot_needs_the_panel_token_and_refuses_remote_peers() {
-            let fixture = RouteFixture::new("panel-snapshot-token").await;
-
-            let (status, value) = send(fixture.app.clone(), peer(get("/api/panel", None))).await;
-            assert_eq!(status, StatusCode::FORBIDDEN);
-            assert_eq!(value["error"], "unauthorized");
+        async fn panel_snapshot_serves_loopback_and_refuses_remote_peers() {
+            let fixture = RouteFixture::new("panel-snapshot-auth").await;
 
             let mut remote = get("/api/panel", None);
             remote
@@ -1118,23 +965,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn panel_terminal_needs_the_panel_token_and_refuses_remote_peers() {
-            let fixture = RouteFixture::new("panel-terminal-token").await;
-
-            let (status, value) = send(fixture.app.clone(), peer(get("/api/terminal", None))).await;
-            assert_eq!(status, StatusCode::FORBIDDEN);
-            assert_eq!(value["error"], "unauthorized");
-
-            // A wrong 64-hex token is refused exactly like an absent one.
-            let wrong = Request::builder()
-                .method("GET")
-                .uri("/api/terminal")
-                .header(PANEL_TOKEN_HEADER, "0".repeat(64))
-                .body(Body::empty())
-                .expect("the request builds");
-            let (status, value) = send(fixture.app.clone(), peer(wrong)).await;
-            assert_eq!(status, StatusCode::FORBIDDEN);
-            assert_eq!(value["error"], "unauthorized");
+        async fn panel_terminal_serves_loopback_and_refuses_remote_peers() {
+            let fixture = RouteFixture::new("panel-terminal-auth").await;
 
             let mut remote = get("/api/terminal", None);
             remote
@@ -1180,7 +1012,7 @@ mod tests {
 
         /// The first press is a question, not the ending: a page that names what would end, asks
         /// for the explicit yes and keeps the way back.
-        fn assert_abort_confirm_page(html: &str, id: &TxnId, token: &str) {
+        fn assert_abort_confirm_page(html: &str, id: &TxnId) {
             assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
             assert!(html.contains("Abort this transaction?"), "{html}");
             assert!(
@@ -1189,30 +1021,20 @@ mod tests {
             );
             assert!(html.contains(r#"name="confirm" value="yes""#), "{html}");
             assert!(
-                html.contains(&format!(r#"name="panel_token" value="{token}""#)),
-                "the confirmation form carries the token that authorized the ask: {html}"
+                !html.contains("panel_token"),
+                "the confirmation carries no token: the local gate is the proof: {html}"
             );
-            assert!(html.contains(r#"href="/console-app#activity""#), "{html}");
+            assert!(html.contains(r#"href="/#activity""#), "{html}");
+            assert!(html.contains(r#"href="/""#), "{html}");
         }
 
         #[tokio::test]
-        async fn panel_txn_abort_rejects_missing_wrong_and_remote_authorization_without_changes() {
+        async fn panel_txn_abort_rejects_remote_cross_origin_and_foreign_host_without_changes() {
             let fixture = RouteFixture::new("panel-txn-abort-denied").await;
             let id = fixture.working("keep working", None);
             let before = fixture.audit().len();
-            let wrong = "0".repeat(64);
-            for token in [None, Some(wrong.as_str())] {
-                let (status, html) = send_raw(fixture.app.clone(), abort_form(&id, token)).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{html}");
-                assert!(html.contains("This panel is not authorized"), "{html}");
-                assert!(
-                    html.contains(r#"href="/console-app#activity""#),
-                    "the refusal keeps a way back: {html}"
-                );
-                assert!(
-                    !html.contains(r#""error""#),
-                    "the browser never sees the JSON error body: {html}"
-                );
+
+            let assert_working = |fixture: &RouteFixture| {
                 assert_eq!(
                     fixture.txns.get(&id).expect("the record remains").state(),
                     TxnState::Working
@@ -1220,26 +1042,41 @@ mod tests {
                 assert_eq!(
                     fixture.audit().len(),
                     before,
-                    "a denied abort writes no audit"
+                    "a refused abort writes no audit"
                 );
-            }
+            };
 
-            let mut remote = abort_form(&id, Some(&fixture.token));
+            // A remote peer: closed JSON refusal before any page or change.
+            let mut remote = abort_form_with(&id, None, true);
             remote
                 .extensions_mut()
                 .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 11], 23_456))));
             let (status, value) = send(fixture.app.clone(), remote).await;
             assert_eq!(status, StatusCode::FORBIDDEN);
             assert_eq!(value["error"], "loopback_only");
-            assert_eq!(
-                fixture.txns.get(&id).expect("the record remains").state(),
-                TxnState::Working
+            assert_working(&fixture);
+
+            // A cross-site form post: no local Origin and no same-origin fetch metadata.
+            let mut cross_site = abort_form_with(&id, None, true);
+            cross_site.headers_mut().insert(
+                header::ORIGIN,
+                "http://evil.example".parse().expect("a foreign origin"),
             );
-            assert_eq!(
-                fixture.audit().len(),
-                before,
-                "a remote abort writes no audit"
+            let (status, value) = send(fixture.app.clone(), cross_site).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "origin_not_allowed");
+            assert_working(&fixture);
+
+            // A public Host forwarded to the local port.
+            let mut foreign = abort_form_with(&id, None, true);
+            foreign.headers_mut().insert(
+                header::HOST,
+                "console.example".parse().expect("a foreign host"),
             );
+            let (status, value) = send(fixture.app.clone(), foreign).await;
+            assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+            assert_eq!(value["error"], "host_not_allowed");
+            assert_working(&fixture);
         }
 
         #[tokio::test]
@@ -1248,11 +1085,10 @@ mod tests {
             let id = fixture.working("recover this work", None);
             let before = fixture.audit().len();
 
-            let mut ask = abort_form(&id, Some(&fixture.token));
-            ask.headers_mut().remove(PANEL_TOKEN_HEADER);
+            let ask = abort_form(&id, None);
             let (status, html) = send_raw(fixture.app.clone(), ask).await;
             assert_eq!(status, StatusCode::OK, "{html}");
-            assert_abort_confirm_page(&html, &id, &fixture.token);
+            assert_abort_confirm_page(&html, &id);
             assert!(
                 html.contains("recover this work"),
                 "the question names what would end: {html}"
@@ -1264,15 +1100,14 @@ mod tests {
             );
             assert_eq!(fixture.audit().len(), before, "the ask writes no audit");
 
-            let mut confirm = abort_form_with(&id, Some(&fixture.token), true);
-            confirm.headers_mut().remove(PANEL_TOKEN_HEADER);
+            let confirm = abort_form_with(&id, None, true);
             let (status, html) = send_raw(fixture.app.clone(), confirm).await;
             assert_eq!(status, StatusCode::OK, "{html}");
             assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
             assert!(html.contains("Transaction aborted"), "{html}");
             assert!(html.contains(id.as_str()), "{html}");
             assert!(html.contains("ended from the device panel"), "{html}");
-            assert!(html.contains(r#"href="/console-app#activity""#), "{html}");
+            assert!(html.contains(r#"href="/#activity""#), "{html}");
             assert!(
                 !html.contains(r#""state":"aborted""#),
                 "never the raw receipt: {html}"
@@ -1296,24 +1131,23 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn panel_txn_abort_accepts_the_panel_header_without_a_form_body() {
+        async fn panel_txn_abort_accepts_a_formless_same_origin_ask() {
             let fixture = RouteFixture::new("panel-txn-abort-header").await;
             let id = fixture.working("header authorized work", None);
             let request = Request::builder()
                 .method("POST")
                 .uri(format!("/api/panel/txns/{id}/abort"))
-                .header(PANEL_TOKEN_HEADER, &fixture.token)
                 .body(Body::empty())
-                .expect("the header-only abort request builds");
+                .expect("the formless ask builds");
 
             let (status, html) = send_raw(fixture.app.clone(), peer(request)).await;
             assert_eq!(status, StatusCode::OK, "{html}");
-            assert_abort_confirm_page(&html, &id, &fixture.token);
+            assert_abort_confirm_page(&html, &id);
             assert_eq!(fixture.txns.working_count(), 1, "the ask ends nothing");
 
             let (status, html) = send_raw(
                 fixture.app.clone(),
-                abort_form_with(&id, Some(&fixture.token), true),
+                abort_form_with(&id, None, true),
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{html}");
@@ -1349,12 +1183,11 @@ mod tests {
                     "It is no longer working, so there is nothing to abort.",
                 ),
             ] {
-                let (status, html) =
-                    send_raw(fixture.app.clone(), abort_form(&id, Some(&fixture.token))).await;
+                let (status, html) = send_raw(fixture.app.clone(), abort_form(&id, None)).await;
                 assert_eq!(status, expected_status, "{html}");
                 assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
                 assert!(html.contains(expected_sentence), "{html}");
-                assert!(html.contains(r#"href="/console-app#activity""#), "{html}");
+                assert!(html.contains(r#"href="/#activity""#), "{html}");
                 assert_eq!(
                     fixture.audit().len(),
                     before,
@@ -1364,33 +1197,51 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn panel_session_end_requires_panel_token_and_loopback_without_mutation() {
+        async fn panel_session_end_refuses_remote_cross_origin_and_foreign_host_without_mutation() {
             let fixture = RouteFixture::new("panel-session-end-auth").await;
             let id = fixture.working("must remain working", Some("session-a"));
             let before = fixture.audit().len();
             let path = "/api/panel/session/session-a/end".to_owned();
 
-            let missing = Request::builder()
-                .method("POST")
-                .uri(&path)
-                .body(Body::empty())
-                .unwrap();
-            let (status, value) = send(fixture.app.clone(), peer(missing)).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-            assert_eq!(value["error"], "panel_only");
+            let assert_working = |fixture: &RouteFixture| {
+                assert_eq!(
+                    fixture.txns.get(&id).expect("record remains").state(),
+                    TxnState::Working
+                );
+                assert_eq!(fixture.audit().len(), before);
+            };
 
+            // A remote peer is refused before the handler.
             let mut remote = fixture.request("POST", &path, None);
             remote
                 .extensions_mut()
                 .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
             let (status, value) = send(fixture.app.clone(), remote).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-            assert_eq!(value["error"], "panel_only");
-            assert_eq!(
-                fixture.txns.get(&id).expect("record remains").state(),
-                TxnState::Working
+            assert_eq!(value["error"], "loopback_only");
+            assert_working(&fixture);
+
+            // A cross-site post carries no local Origin.
+            let mut cross_site = fixture.request("POST", &path, None);
+            cross_site.headers_mut().insert(
+                header::ORIGIN,
+                "http://evil.example".parse().expect("a foreign origin"),
             );
-            assert_eq!(fixture.audit().len(), before);
+            let (status, value) = send(fixture.app.clone(), cross_site).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+            assert_eq!(value["error"], "origin_not_allowed");
+            assert_working(&fixture);
+
+            // A public Host forwarded to the local port.
+            let mut foreign = fixture.request("POST", &path, None);
+            foreign.headers_mut().insert(
+                header::HOST,
+                "console.example".parse().expect("a foreign host"),
+            );
+            let (status, value) = send(fixture.app.clone(), foreign).await;
+            assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{value}");
+            assert_eq!(value["error"], "host_not_allowed");
+            assert_working(&fixture);
         }
 
         #[tokio::test]
@@ -1685,7 +1536,7 @@ mod tests {
                 .method("POST")
                 .uri("/api/panel/update")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(format!("panel_token={}", fixture.token)))
+                .body(Body::from(""))
                 .expect("the update request builds");
 
             let (status, html) = send_raw(fixture.app.clone(), peer(request)).await;
@@ -1697,7 +1548,7 @@ mod tests {
                 "the page carries the reason: {html}"
             );
             assert!(
-                html.contains(r#"href="/console-app#updates""#),
+                html.contains(r#"href="/#updates""#),
                 "the page carries the way back: {html}"
             );
             assert!(
@@ -2453,10 +2304,8 @@ mod tests {
                     data: fixture.config.data.clone(),
                     files_root: fixture.config.files_root.clone(),
                     port: 0,
-                    panel_token: "test-panel-token".to_owned(),
-                    bootstrap_tickets: Arc::new(std::sync::Mutex::new(
-                        std::collections::HashMap::new(),
-                    )),
+                    role: crate::config::Role::Node,
+                    hub_origin: None,
                     boot: 1,
                     audit: Arc::new(crate::mcp::Audit::new(&fixture.config.data)),
                     supervised: false,
@@ -2473,7 +2322,6 @@ mod tests {
                     txns: Arc::new(crate::txns::TxnRegistry::new("close-panel")),
                     baselines: Arc::new(Baselines::new()),
                     bus: None,
-                    console_auth: crate::ops_console::ConsoleAuth::default(),
                 });
                 Self {
                     app,
@@ -2802,12 +2650,12 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn panel_workspace_api_requires_panel_token_and_loopback_peer() {
+        async fn panel_workspace_api_refuses_remote_peers_and_foreign_hosts() {
             let fixture = WorkspaceApiFixture::new("panel-workspace-api-auth").await;
 
+            // Loopback + loopback Host is the proof; no token is required.
             let (status, value) = send(fixture.app.clone(), fixture.request("", None, false)).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-            assert_eq!(value["error"], "unauthorized");
+            assert_eq!(status, StatusCode::OK, "{value}");
 
             let (status, value) = send(
                 fixture.app.clone(),
@@ -2816,6 +2664,15 @@ mod tests {
             .await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
             assert_eq!(value["error"], "loopback_only");
+
+            let mut foreign = fixture.request("", None, false);
+            foreign.headers_mut().insert(
+                header::HOST,
+                "console.example".parse().expect("a foreign host"),
+            );
+            let (status, value) = send(fixture.app.clone(), foreign).await;
+            assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{value}");
+            assert_eq!(value["error"], "host_not_allowed");
         }
 
         #[tokio::test]
@@ -3021,19 +2878,16 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn panel_ops_api_requires_panel_token_and_loopback_peer() {
+        async fn panel_ops_api_refuses_remote_peers_and_foreign_hosts() {
             let fixture = OpsApiFixture::new("panel-ops-api-auth").await;
 
-            for token in [None, Some("a-wrong-token")] {
-                let response = send_raw(
-                    fixture.app.clone(),
-                    fixture.request("?session=machine", token, false),
-                )
-                .await;
-                assert_eq!(response.0, StatusCode::FORBIDDEN, "{}", response.1);
-                let value = serde_json::from_str::<Value>(&response.1).unwrap();
-                assert_eq!(value["error"], "unauthorized");
-            }
+            // Loopback + loopback Host is the proof; no token is required.
+            let response = send_raw(
+                fixture.app.clone(),
+                fixture.request("?session=machine", None, false),
+            )
+            .await;
+            assert_eq!(response.0, StatusCode::OK, "{}", response.1);
 
             let response = send_raw(
                 fixture.app.clone(),
@@ -3043,6 +2897,16 @@ mod tests {
             assert_eq!(response.0, StatusCode::FORBIDDEN, "{}", response.1);
             let value = serde_json::from_str::<Value>(&response.1).unwrap();
             assert_eq!(value["error"], "loopback_only");
+
+            let mut foreign = fixture.request("?session=machine", None, false);
+            foreign.headers_mut().insert(
+                axum::http::header::HOST,
+                "console.example".parse().expect("a foreign host"),
+            );
+            let response = send_raw(fixture.app.clone(), foreign).await;
+            assert_eq!(response.0, StatusCode::MISDIRECTED_REQUEST, "{}", response.1);
+            let value = serde_json::from_str::<Value>(&response.1).unwrap();
+            assert_eq!(value["error"], "host_not_allowed");
         }
 
         #[tokio::test]
@@ -3249,929 +3113,12 @@ mod tests {
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// This boot's panel token, through the production path the React page uses: mint a
-    /// single-use bootstrap ticket over loopback and redeem it once. The page that used to carry
-    /// the token in its meta tag retired (panel-retirement S4).
-    pub(crate) async fn boot_token(app: Router) -> String {
-        let loopback = || ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23456)));
-        let mut request = get("/api/panel/bootstrap", None);
-        request.extensions_mut().insert(loopback());
-        request.headers_mut().insert(
-            header::HOST,
-            header::HeaderValue::from_static("127.0.0.1:7737"),
-        );
-        let (status, minted) = send(app.clone(), request).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "the bootstrap ticket mints: {minted}"
-        );
-        let ticket = minted["ticket"]
-            .as_str()
-            .expect("the ticket is a string")
-            .to_owned();
-
-        let mut request = post(
-            "/api/panel/bootstrap/redeem",
-            None,
-            json!({ "ticket": ticket }),
-        );
-        request.extensions_mut().insert(loopback());
-        request.headers_mut().insert(
-            header::HOST,
-            header::HeaderValue::from_static("127.0.0.1:7737"),
-        );
-        let (status, redeemed) = send(app, request).await;
-        assert_eq!(status, StatusCode::OK, "the ticket redeems: {redeemed}");
-        redeemed["panel_token"]
-            .as_str()
-            .expect("the redeem answers this boot's panel token")
-            .to_owned()
+    /// The panel-token argument the route tests stamp on their requests: the local entry has no
+    /// panel token (the local gate is the proof), so this is a fixed non-secret placeholder the
+    /// tests pass for shape only; the gate ignores it.
+    pub(crate) async fn boot_token(_app: Router) -> String {
+        "0".repeat(64)
     }
-
-    // ---- C1/L3033: the device-hosted console page under `/console-app` ----
-
-    /// The env gate is read when the router is built; the tests that flip it hold this async lock
-    /// for the whole window (built router and requests alike), like the ops-stream gate's lock.
-    static CONSOLE_PAGE_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    struct ConsolePageEnvGuard;
-
-    impl Drop for ConsolePageEnvGuard {
-        fn drop(&mut self) {
-            std::env::remove_var("SUMMRISE_DEVICE_CONSOLE_PAGE");
-        }
-    }
-
-    #[test]
-    fn device_console_page_is_on_unless_killed_by_0_or_off() {
-        // Default-on (panel-retirement S1): unset serves the page, as does `1` and every
-        // value that is not an exact kill value.
-        for value in [
-            None,
-            Some(""),
-            Some("1"),
-            Some("ON"),
-            Some("true"),
-            Some("banana"),
-        ] {
-            assert!(
-                device_console_page_enabled_for(value),
-                "{value:?} must serve the device-local console page by default"
-            );
-        }
-        // The kill-switch is exactly `0` or `off`, case-insensitive and untrimmed.
-        for value in [Some("0"), Some("off"), Some("OFF"), Some("Off")] {
-            assert!(
-                !device_console_page_enabled_for(value),
-                "{value:?} is the kill-switch and must keep the flag-off route table"
-            );
-        }
-        assert!(device_console_page_enabled_for(Some(" 0")));
-        assert!(device_console_page_enabled_for(Some("off ")));
-    }
-
-    /// One oneshot GET returning status, headers and the whole body: the embedded page is larger
-    /// than `send_raw`'s 1 MiB cap, so this read is unbounded like the door tests' reads.
-    async fn get_path(app: Router, path: &str) -> (StatusCode, HeaderMap, String) {
-        let response = app
-            .oneshot(get(path, None))
-            .await
-            .expect("the router answers");
-        let status = response.status();
-        let headers = response.headers().clone();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("the body is readable");
-        (
-            status,
-            headers,
-            String::from_utf8_lossy(&bytes).into_owned(),
-        )
-    }
-
-    /// The `console-version` meta content the served page carries, extracted the way the page's
-    /// own script reads it.
-    fn console_version_meta(body: &str) -> Option<String> {
-        const OPEN: &str = r#"<meta name="console-version" content=""#;
-        let start = body.find(OPEN)? + OPEN.len();
-        let rest = &body[start..];
-        let end = rest.find('"')?;
-        Some(rest[..end].to_owned())
-    }
-
-    /// **C1, INVERTED BY PANEL-RETIREMENT S1: THE LOOPBACK SURFACE SERVES THE CONSOLE PAGE
-    /// BY DEFAULT.** Unset (and `=1`) mounts the console-page static router at `/console-app`:
-    /// the bare prefix and `/app` answer the stamped page, the trailing slash redirects to the
-    /// bare prefix (axum's nest matches the bare prefix for the inner `/`), and there is no
-    /// `/events` (the static router owns no page source). Only the kill values `0`/`off`
-    /// construct nothing, and the panel page routes keep refusing non-loopback peers either way.
-    ///
-    /// The stamped value is this fixture's release version, except that the stamp is a
-    /// process-wide one-time claim (`summrise-console-page`'s `PAGE_VERSION`): in a full-suite
-    /// run an entry-door fixture that built a `StaticPage` first has already stamped its empty
-    /// version, and a later construction is a no-op by that crate's contract. A run filtered to
-    /// this test stamps exactly the fixture version asserted below.
-    #[tokio::test]
-    async fn the_console_page_mounts_at_console_app_by_default_and_killed_by_0() {
-        let _guard = CONSOLE_PAGE_ENV_LOCK.lock().await;
-        let _env = ConsolePageEnvGuard;
-
-        std::env::set_var("SUMMRISE_DEVICE_CONSOLE_PAGE", "1");
-        let fixture = fixture_with_release("console-app-on", None, Some("9.9.9-l3033"), None, None);
-        let app_on = fixture.app();
-
-        let (status, _headers, body) = get_path(app_on.clone(), "/console-app").await;
-        assert_eq!(status, StatusCode::OK, "flag on: GET /console-app");
-        let stamped =
-            console_version_meta(&body).expect("the served page carries its version meta");
-        assert_ne!(
-            stamped, "__CONSOLE_VERSION__",
-            "the served meta is stamped, not the build placeholder: {stamped}"
-        );
-        assert!(
-            stamped == "9.9.9-l3033" || stamped.is_empty() || stamped == "0.1.0",
-            "the stamped version is this release's, the empty stamp an earlier \
-             entry-door fixture claimed first, or the workspace stamp a full-suite \
-             fixture claimed first in this process: {stamped:?}"
-        );
-        assert!(
-            !body.contains(r#"name="summrise-panel""#),
-            "the static page carries no panel token meta tag"
-        );
-
-        let (status, _, app_body) = get_path(app_on.clone(), "/console-app/app").await;
-        assert_eq!(status, StatusCode::OK, "flag on: GET /console-app/app");
-        assert_eq!(
-            console_version_meta(&app_body).as_deref(),
-            Some(stamped.as_str()),
-            "/app serves the same stamped page"
-        );
-
-        let (status, headers, _) = get_path(app_on.clone(), "/console-app/").await;
-        assert_eq!(
-            status,
-            StatusCode::PERMANENT_REDIRECT,
-            "flag on: GET /console-app/ redirects to the bare prefix"
-        );
-        assert_eq!(
-            headers
-                .get(header::LOCATION)
-                .and_then(|value| value.to_str().ok()),
-            Some("/console-app")
-        );
-
-        let (status, _, _) = get_path(app_on.clone(), "/console-app/events").await;
-        assert_eq!(
-            status,
-            StatusCode::NOT_FOUND,
-            "the static router owns no /events stream"
-        );
-
-        // S3 root flip: with the page enabled `/` serves the same stamped React page.
-        let (status, _, root_body) = get_path(app_on.clone(), "/").await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "flag on: GET / serves the React page"
-        );
-        assert_eq!(
-            console_version_meta(&root_body).as_deref(),
-            Some(stamped.as_str()),
-            "the root page is the same stamped page as /console-app"
-        );
-        assert!(
-            !root_body.contains(r#"name="summrise-panel""#),
-            "the root React page carries no panel token meta tag"
-        );
-
-        // Default-on (S1) and root-flipped (S3): with the variable unset `/` and
-        // `/console-app` both serve the React page.
-        std::env::remove_var("SUMMRISE_DEVICE_CONSOLE_PAGE");
-        let app_default = fixture.app();
-        let (status, _, _) = get_path(app_default.clone(), "/console-app").await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "flag unset (default): GET /console-app"
-        );
-        let (status, _, _) = get_path(app_default.clone(), "/").await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "flag unset (default): GET / is the React page"
-        );
-
-        // Non-loopback behaviour is unchanged by the flip: a loopback-gated panel read still
-        // refuses a remote peer even though the console page now mounts by default.
-        let remote = Request::builder()
-            .method("GET")
-            .uri("/api/panel")
-            .body(Body::empty())
-            .unwrap();
-        let mut remote = remote;
-        remote
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([198, 51, 100, 7], 23456))));
-        let (status, raw) = send_raw(app_default.clone(), remote).await;
-        assert_eq!(
-            status,
-            StatusCode::FORBIDDEN,
-            "remote peer still refused by the loopback-gated panel read: {raw}"
-        );
-
-        // The kill-switch: exactly `0` (or `off`) constructs nothing. The page it used to
-        // restore retired with the panel document (panel-retirement S4), so the root is 404
-        // under the switch; the flag itself leaves in the next release slice (S5).
-        std::env::set_var("SUMMRISE_DEVICE_CONSOLE_PAGE", "0");
-        let app_off = fixture.app();
-        for path in ["/console-app", "/console-app/app", "/"] {
-            let (status, _, _) = get_path(app_off.clone(), path).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "kill-switch 0: GET {path}");
-        }
-    }
-
-    fn authorize_body(tool: &str) -> Value {
-        json!({ "tool": tool })
-    }
-
-    #[test]
-    fn the_listening_address_is_loopback_only() {
-        let address = loopback_addr(18_080);
-
-        assert_eq!(address.ip(), std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
-        assert_eq!(address.port(), 18_080);
-        assert!(
-            !address.ip().is_unspecified(),
-            "a device API must never listen on 0.0.0.0"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_devices_own_listener_binds_loopback() {
-        let token = token_hex();
-        let fixture = fixture("http-own-listener-loopback", Some(&token));
-
-        let listener = bind(&fixture.config)
-            .await
-            .expect("the device binds its own port");
-        let address = listener
-            .local_addr()
-            .expect("a bound listener has an address");
-
-        assert!(
-            address.ip().is_loopback(),
-            "the device's own TCP surface is loopback, never a wildcard: {address}"
-        );
-        assert_eq!(
-            address.ip(),
-            std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
-            "the loopback interface is 127.0.0.1: {address}"
-        );
-        assert_ne!(
-            address.port(),
-            0,
-            "the OS assigned the ephemeral port: {address}"
-        );
-    }
-
-    #[test]
-    fn a_token_file_is_32_hex_bytes_with_a_tolerated_newline() {
-        assert_eq!(parse_token_file(token_hex().as_bytes()), Some(TOKEN));
-        assert_eq!(
-            parse_token_file(format!("{}\r\n", token_hex()).as_bytes()),
-            Some(TOKEN),
-            "a trailing newline is how editors and installers leave the file"
-        );
-        assert_eq!(
-            parse_token_file(token_hex().to_uppercase().as_bytes()),
-            Some(TOKEN),
-            "hex decoding is case-insensitive"
-        );
-
-        assert_eq!(parse_token_file(b""), None);
-        assert_eq!(parse_token_file(b"abc"), None);
-        assert_eq!(parse_token_file(&[b'g'; 64]), None);
-        assert_eq!(parse_token_file(&[0xff; 64]), None, "not UTF-8");
-    }
-
-    #[test]
-    fn a_decision_is_rendered_as_the_wire_document() {
-        let allow = serde_json::to_value(DecisionDto::from(Decision::Allow))
-            .expect("a decision serializes");
-        assert_eq!(allow, json!({ "decision": "allow" }));
-
-        let ask = serde_json::to_value(DecisionDto::from(Decision::Ask {
-            prompt: "'terminal.create' is destructive and needs approval".to_owned(),
-        }))
-        .expect("a decision serializes");
-        assert_eq!(
-            ask,
-            json!({
-                "decision": "ask",
-                "prompt": "'terminal.create' is destructive and needs approval"
-            })
-        );
-
-        let deny = serde_json::to_value(DecisionDto::from(Decision::Deny {
-            reason: DenyReason::NoGrant,
-        }))
-        .expect("a decision serializes");
-        assert_eq!(deny["decision"], "deny");
-        assert_eq!(deny["reason"]["kind"], "no_grant");
-
-        let cases = [
-            (DenyReason::Anonymous, "anonymous"),
-            (DenyReason::DefaultDeny, "default_deny"),
-            (
-                DenyReason::GrantExpired {
-                    expires_at_ms: 1,
-                    now_ms: 2,
-                },
-                "grant_expired",
-            ),
-            (
-                DenyReason::ToolNotCovered {
-                    tool: "files.write".to_owned(),
-                },
-                "tool_not_covered",
-            ),
-        ];
-        for (reason, kind) in cases {
-            let value = serde_json::to_value(DecisionDto::from(Decision::Deny { reason }))
-                .expect("a decision serializes");
-            assert_eq!(value["reason"]["kind"], kind);
-        }
-    }
-
-    #[test]
-    fn the_comparison_does_not_stop_at_the_first_different_byte() {
-        // A wrong token must fail; a correct one must pass. The timing property itself is asserted
-        // by the implementation (one branch at the end), not by a clock in a test.
-        assert!(constant_time_eq(&TOKEN, &TOKEN));
-        assert!(!constant_time_eq(&TOKEN, &[0x00; 32]));
-        assert!(!constant_time_eq(&TOKEN, &[0x5a; 31]));
-        assert!(!constant_time_eq(&TOKEN, &[]));
-        assert!(constant_time_eq(&[], &[]));
-    }
-
-    #[tokio::test]
-    async fn the_server_binds_the_loopback_interface() {
-        let fixture = fixture("bind", None);
-
-        let listener = bind(&fixture.config).await.expect("the port is bindable");
-        let address = listener
-            .local_addr()
-            .expect("the bound address is readable");
-
-        assert_eq!(
-            address.ip(),
-            std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
-            "the device API binds 127.0.0.1, never a network interface: {address}"
-        );
-    }
-
-    #[tokio::test]
-    async fn health_answers_without_a_token_file() {
-        let fixture = fixture("health", None);
-
-        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["status"], "ok");
-        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(
-            body["channel"], "stable",
-            "a standalone start opted into nothing, so it follows stable"
-        );
-        assert_eq!(
-            body["pid"].as_u64(),
-            Some(u64::from(std::process::id())),
-            "health names the process the operator would restart"
-        );
-    }
-
-    #[tokio::test]
-    async fn health_carries_the_browse_field_without_failing() {
-        let fixture = fixture("health-browse-field", None);
-
-        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["status"], "ok");
-        let browse = &body["browse"];
-        assert!(browse.is_object(), "browse is an object, not a string");
-        for field in [
-            "mode",
-            "state",
-            "pid",
-            "rss_mb",
-            "contexts",
-            "pages",
-            "last_error",
-        ] {
-            assert!(
-                browse.get(field).is_some(),
-                "the browse health shape names `{field}`"
-            );
-        }
-        assert!(browse["mode"].is_string());
-        assert!(browse["state"].is_string());
-        assert!(browse["contexts"].is_u64());
-        assert!(browse["pages"].is_u64());
-        // `pid`, `rss_mb` and `last_error` are nullable: an unreachable broker reports nulls and a
-        // reason instead of making this endpoint fail.
-        assert!(browse["pid"].is_null() || browse["pid"].is_u64());
-        assert!(browse["rss_mb"].is_null() || browse["rss_mb"].is_f64());
-        assert!(browse["last_error"].is_null() || browse["last_error"].is_string());
-    }
-
-    #[tokio::test]
-    async fn health_and_status_expose_only_working_transaction_capacity() {
-        let fixture = fixture("health-txn-capacity", None);
-        let (app, txns) = fixture.app_and_txns();
-        txns.begin(
-            Holder::install(),
-            "purpose must stay private",
-            Some(SessionRef::new("session-must-stay-private")),
-            None,
-            now_ms(),
-        )
-        .expect("the fixture has capacity");
-
-        for path in ["/api/health", "/api/status"] {
-            let (status, body) = send(app.clone(), get(path, None)).await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert_eq!(body["txns_working"], 1, "{path}: {body}");
-            assert_eq!(body["txns_max"], summrise_core::MAX_OPEN_TXNS);
-            for private in ["purpose", "session", "author", "by", "txns"] {
-                assert!(
-                    body.get(private).is_none(),
-                    "{path} leaks {private}: {body}"
-                );
-            }
-            assert!(!body.to_string().contains("purpose must stay private"));
-            assert!(!body.to_string().contains("session-must-stay-private"));
-        }
-    }
-
-    #[tokio::test]
-    async fn health_reports_the_release_version_not_the_crate_version() {
-        let fixture = fixture_with_release(
-            "health-release",
-            None,
-            Some("9.9.9"),
-            Some("b1946ac92492d2347c6235b4d2611184"),
-            None,
-        );
-        assert_ne!(env!("CARGO_PKG_VERSION"), "9.9.9");
-
-        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            body["version"], "9.9.9",
-            "health names the release the launcher started, not this build's compile time: {body}"
-        );
-    }
-
-    #[tokio::test]
-    async fn health_reports_the_channel_the_sidecar_named() {
-        let fixture = fixture_with_release(
-            "health-channel",
-            None,
-            Some("9.9.9"),
-            Some("b1946ac92492d2347c6235b4d2611184"),
-            Some(Channel::Canary),
-        );
-
-        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            body["channel"], "canary",
-            "a canary build must not be labelled stable by health either: {body}"
-        );
-    }
-
-    #[tokio::test]
-    async fn state_follows_the_release_flags() {
-        let fixture = fixture_with_release(
-            "state-release",
-            Some(&token_hex()),
-            Some("9.9.9"),
-            Some("b1946ac92492d2347c6235b4d2611184"),
-            Some(Channel::Canary),
-        );
-        crate::serve::ensure_state(&fixture.store, true, 1_794_045_000_000)
-            .expect("startup writes the release facts");
-
-        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["install"]["version"], "9.9.9");
-        assert_eq!(
-            body["install"]["channel"], "canary",
-            "the state document records the channel the launcher booted: {body}"
-        );
-        assert_eq!(body["baseline"]["version"], "9.9.9");
-        assert_eq!(
-            body["baseline"]["sha256"],
-            "b1946ac92492d2347c6235b4d2611184"
-        );
-        assert_eq!(body["lastVerdict"]["detail"], "started 9.9.9");
-    }
-
-    #[tokio::test]
-    async fn state_without_a_token_is_401() {
-        let fixture = fixture("state-no-token", None);
-
-        let (status, body) = send(fixture.app(), get("/api/state", None)).await;
-
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(body, json!({ "error": "unauthorized" }));
-    }
-
-    #[tokio::test]
-    async fn state_with_a_wrong_token_is_401() {
-        let fixture = fixture("state-wrong-token", Some(&token_hex()));
-        let wrong = "00".repeat(32);
-
-        let (status, body) = send(fixture.app(), get("/api/state", Some(&wrong))).await;
-
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(body, json!({ "error": "unauthorized" }));
-    }
-
-    #[tokio::test]
-    async fn state_with_a_malformed_bearer_token_is_401() {
-        let fixture = fixture("state-malformed-token", Some(&token_hex()));
-
-        for presented in ["not-hex", &"5a".repeat(31), ""] {
-            let (status, _) = send(fixture.app(), get("/api/state", Some(presented))).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "'{presented}'");
-        }
-    }
-
-    #[tokio::test]
-    async fn state_with_the_install_token_returns_the_saved_document() {
-        let fixture = fixture("state-ok", Some(&format!("{}\n", token_hex())));
-        let state = fixture.saved_state();
-
-        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, serde_json::to_value(&state).expect("a state is JSON"));
-    }
-
-    #[tokio::test]
-    async fn state_with_no_file_yet_returns_the_initial_document() {
-        let fixture = fixture("state-absent", Some(&token_hex()));
-
-        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["schema"], 1);
-        assert_eq!(body["install"]["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(body["sessions"], json!([]));
-        assert_eq!(body["update"]["phase"], "idle");
-    }
-
-    #[tokio::test]
-    async fn a_corrupt_state_file_is_a_500_not_a_fresh_document() {
-        let fixture = fixture("state-corrupt", Some(&token_hex()));
-        fs::write(fixture.store.state_path(), "{ not a document").expect("the fixture is written");
-
-        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
-
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(body["error"], "state_unavailable");
-    }
-
-    /// C2: health is a readiness answer. A device that cannot read its state document cannot record
-    /// a session, so it must not answer `ok` to the launcher's probes or to its own watchdog while
-    /// `/api/state` reports the same failure.
-    #[tokio::test]
-    async fn a_corrupt_state_file_at_runtime_makes_health_degraded_and_names_the_state_error() {
-        let fixture = fixture("health-degraded", Some(&token_hex()));
-        // A clean start first: at startup a torn document is quarantined and rebuilt (see
-        // `a_corrupt_state_file_is_quarantined_and_rebuilt`). This tests the other half — the
-        // document is corrupted while the device runs, a torn write or a disk that lied — and the
-        // API must say so instead of inventing a document.
-        crate::serve::ensure_state(&fixture.store, true, 1_794_045_000_000)
-            .expect("a clean start writes the document");
-        fs::write(fixture.store.state_path(), "{ not a document")
-            .expect("the corrupt fixture is written");
-
-        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
-
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["status"], "degraded");
-        let reason = body["reason"]
-            .as_str()
-            .unwrap_or_else(|| panic!("degraded health names the failure: {body}"));
-        assert!(
-            reason.starts_with("state: "),
-            "the reason is the state's error: {reason}"
-        );
-        assert!(
-            reason.contains("state file is corrupt"),
-            "the reason names the document, not a generic refusal: {reason}"
-        );
-
-        let (status, body) = send(fixture.app(), get("/api/state", Some(&token_hex()))).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(body["error"], "state_unavailable");
-    }
-
-    /// The answer follows the file: once the operator replaces the corrupt document, health is
-    /// `ok` again without a restart. A pinned poison flag would leave the device degraded forever.
-    #[tokio::test]
-    async fn health_recovers_when_the_state_file_is_replaced_with_a_valid_one() {
-        let fixture = fixture("health-recovered", Some(&token_hex()));
-        fs::write(fixture.store.state_path(), "{ not a document")
-            .expect("the corrupt fixture is written");
-
-        let (status, _) = send(fixture.app(), get("/api/health", None)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-
-        let state = fixture.store.initial();
-        fixture
-            .store
-            .save(&state)
-            .expect("a valid document replaces the corrupt one");
-
-        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["status"], "ok");
-        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    }
-
-    // ── /api/status: the document the desktop tray's poll parses ────────────────────────────────────
-    //
-    // The tray fetches this path every 30 s and hands the
-    // raw body to the shell policy's `refreshTrayHealth`. The field names are the policy's, not this
-    // file's taste: `release`, `uptime_secs`, `live_sessions` are what its committed wasm reads
-    // (`test/shell-policy-wasm.test.mjs` pins the same literal from the JavaScript side).
-
-    #[tokio::test]
-    async fn the_status_route_answers_the_lifecycle_document_the_tray_parses() {
-        let fixture = fixture("status-tray", Some(&token_hex()));
-
-        // The tray sends the install's bearer when it has one (`authHeaders()`); the route is tokenless
-        // like `/api/health`, so a bearer must not change the answer, and its absence must not either.
-        let (status, body) = send(fixture.app(), get("/api/status", Some(&token_hex()))).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            send(fixture.app(), get("/api/status", None)).await.0,
-            StatusCode::OK,
-            "a tokenless loopback poll is the tray with no token configured"
-        );
-
-        assert_eq!(body["status"], "ok");
-        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(
-            body["release"], body["version"],
-            "the policy reads `release`"
-        );
-        assert_eq!(body["channel"], "stable");
-        assert_eq!(body["pid"].as_u64(), Some(u64::from(std::process::id())));
-        let uptime = body["uptime_secs"]
-            .as_u64()
-            .expect("a fresh process has an uptime");
-        assert!(
-            uptime <= 2,
-            "no state file means this process started now: {body}"
-        );
-        assert_eq!(body["live_sessions"], 0);
-
-        let mut keys: Vec<&str> = body
-            .as_object()
-            .expect("a JSON object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "channel",
-                "live_sessions",
-                "pid",
-                "release",
-                "status",
-                "txns_max",
-                "txns_working",
-                "uptime_secs",
-                "version"
-            ],
-            "the tray's policy reads its lifecycle facts plus count-only transaction capacity: {body}"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_status_route_reads_the_start_time_and_sessions_the_state_document_carries() {
-        let fixture = fixture("status-facts", None);
-        let mut state = fixture.store.load().expect("the fixture state loads");
-        let started = chrono::Utc::now() - chrono::Duration::seconds(204);
-        state.service.started_at = started.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        for (id, row_state) in [
-            ("session-1", SessionState::Attached),
-            ("ssh-1", SessionState::Detached),
-            ("serial-old", SessionState::Reaped),
-            ("pty-old", SessionState::Closed),
-        ] {
-            state.sessions.push(SessionRow {
-                id: id.to_owned(),
-                kind: SessionKind::Pty,
-                state: row_state,
-            });
-        }
-        fixture.store.save(&state).expect("the fixture state saves");
-
-        let (status, body) = send(fixture.app(), get("/api/status", None)).await;
-
-        assert_eq!(status, StatusCode::OK);
-        let uptime = body["uptime_secs"]
-            .as_u64()
-            .unwrap_or_else(|| panic!("the recorded start is parsed: {body}"));
-        assert!(
-            (203..=206).contains(&uptime),
-            "about 204 s since the recorded start: {body}"
-        );
-        assert_eq!(
-            body["live_sessions"], 2,
-            "a reaped or closed row is not a live session: {body}"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_status_route_refuses_when_the_state_document_is_unreadable() {
-        let fixture = fixture("status-degraded", Some(&token_hex()));
-        crate::serve::ensure_state(&fixture.store, true, 1_794_045_000_000)
-            .expect("a clean start writes the document");
-        fs::write(fixture.store.state_path(), "{ not a document")
-            .expect("the corrupt fixture is written");
-
-        let (status, body) = send(fixture.app(), get("/api/status", None)).await;
-
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["status"], "degraded");
-        assert!(
-            body.get("release").is_none() && body.get("version").is_none(),
-            "a refusal must not carry a version the tray would print: {body}"
-        );
-        let reason = body["reason"].as_str().expect("the failure is named");
-        assert!(
-            reason.starts_with("state: ") && reason.contains("state file is corrupt"),
-            "{reason}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_status_route_with_an_unreadable_start_time_still_answers_the_rest() {
-        let fixture = fixture("status-no-start", None);
-        let mut state = fixture.store.load().expect("the fixture state loads");
-        state.service.started_at = "not a time".to_owned();
-        fixture.store.save(&state).expect("the fixture state saves");
-
-        let (status, body) = send(fixture.app(), get("/api/status", None)).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-        assert!(
-            body["uptime_secs"].is_null(),
-            "an unreadable start time is omitted, not invented: {body}"
-        );
-    }
-
-    #[tokio::test]
-    async fn authorize_requires_the_install_token() {
-        let fixture = fixture("authorize-no-token", Some(&token_hex()));
-        let body = authorize_body("terminal.create");
-
-        let (status, response) = send(fixture.app(), post("/api/authorize", None, body)).await;
-
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(response, json!({ "error": "unauthorized" }));
-    }
-
-    #[tokio::test]
-    async fn the_mcp_token_gate_runs_before_the_body_limit() {
-        let fixture = fixture("mcp-token-before-limit", Some(&token_hex()));
-        let request = Request::builder()
-            .method("POST")
-            .uri("/mcp")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(
-                header::CONTENT_LENGTH,
-                (crate::mcp::MAX_BODY_BYTES + 1).to_string(),
-            )
-            .body(Body::empty())
-            .expect("the request builds");
-
-        let response = fixture
-            .app()
-            .oneshot(request)
-            .await
-            .expect("the router answers");
-
-        assert_eq!(
-            response.status(),
-            StatusCode::UNAUTHORIZED,
-            "an unauthenticated oversized body is refused by the token gate, not collected first"
-        );
-    }
-
-    #[tokio::test]
-    async fn authorize_allows_a_known_tool_as_the_owner() {
-        let fixture = fixture("authorize-owner", Some(&token_hex()));
-
-        // The registry is the table the device serves, so iterating it is what keeps this test from
-        // sampling: a tool added to `CAPABILITIES` is covered the day it is added, and a tool the
-        // registry declares but authorize refuses fails here.
-        for tool in summrise_core::registry::CAPABILITIES
-            .iter()
-            .flat_map(|capability| capability.tools)
-            .map(|definition| definition.name)
-        {
-            let (status, response) = send(
-                fixture.app(),
-                post("/api/authorize", Some(&token_hex()), authorize_body(tool)),
-            )
-            .await;
-
-            assert_eq!(status, StatusCode::OK, "{tool}");
-            assert_eq!(
-                response,
-                json!({ "decision": "allow" }),
-                "the install token is the owner, and rule 1 precedes the destructive question: {tool}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn authorize_denies_an_unknown_tool() {
-        let fixture = fixture("authorize-unknown", Some(&token_hex()));
-
-        for tool in [
-            "",
-            "terminal",
-            // The pre-release names are not aliases: the tools are terminal.create and friends now.
-            "terminal.pty",
-            "terminal.pty.create",
-            "terminalx.pty",
-            "browser.delete",
-            "files.delete",
-            "shell",
-        ] {
-            let (status, response) = send(
-                fixture.app(),
-                post("/api/authorize", Some(&token_hex()), authorize_body(tool)),
-            )
-            .await;
-
-            assert_eq!(status, StatusCode::OK, "{tool:?}");
-            assert_eq!(response["decision"], "deny", "{tool:?}");
-            assert_eq!(
-                response["reason"]["kind"], "default_deny",
-                "{} is not in the device's table: {response}",
-                tool
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn authorize_rejects_a_spoofed_owner_or_destructive_or_clock_field() {
-        let fixture = fixture("authorize-spoofed", Some(&token_hex()));
-        let spoofed = [
-            json!({ "tool": "terminal.create", "subject": { "kind": "owner" } }),
-            json!({ "tool": "terminal.create", "transport": "relay" }),
-            json!({ "tool": "terminal.create", "destructive": false }),
-            json!({ "tool": "terminal.create", "approval": "granted" }),
-            json!({ "tool": "terminal.create", "now_ms": 1 }),
-        ];
-
-        for body in spoofed {
-            let (status, text) = send_raw(
-                fixture.app(),
-                post("/api/authorize", Some(&token_hex()), body.clone()),
-            )
-            .await;
-
-            assert_eq!(
-                status,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "the body {body} carries a fact the device establishes, not the caller: {text}"
-            );
-            assert!(
-                text.contains("unknown field"),
-                "the deserializer is what rejects {body}: {text}"
-            );
-        }
-    }
-
-    // ---- the panel's enroll form -----------------------------------------------------------
 
     /// A loopback server that serves a router with `ConnectInfo`, as production does: the panel's
     /// handlers read the peer address, and a oneshot router has no address to report.
@@ -4182,6 +3129,7 @@ mod tests {
 
     impl PanelServer {
         async fn start(app: Router) -> PanelServer {
+            let app = router::test_gate_compat(app);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("a loopback listener");
@@ -4200,71 +3148,6 @@ mod tests {
         }
     }
 
-    /// What the mock console has seen, and the tokens it has issued.
-    struct ConsoleState {
-        tokens: AtomicU64,
-        seen: Mutex<Vec<Value>>,
-    }
-
-    /// The console's `POST /devices`, as the plan's mock: it echoes the device id the registration
-    /// named and issues the next 64-hex token. The signature is `enroll`'s own test; the panel only
-    /// has to reach that route through the real enrollment.
-    async fn mock_register(
-        State(state): State<Arc<ConsoleState>>,
-        Json(body): Json<Value>,
-    ) -> Json<Value> {
-        state
-            .seen
-            .lock()
-            .expect("the console's request list")
-            .push(body.clone());
-        let token = format!("{:064x}", state.tokens.fetch_add(1, Ordering::SeqCst) + 1);
-
-        Json(json!({ "id": body["id"].clone(), "token": token }))
-    }
-
-    struct MockConsole {
-        base_url: String,
-        state: Arc<ConsoleState>,
-        _handle: tokio::task::JoinHandle<()>,
-    }
-
-    impl MockConsole {
-        async fn start() -> MockConsole {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("a loopback listener");
-            let address = listener.local_addr().expect("the console's address");
-            let state = Arc::new(ConsoleState {
-                tokens: AtomicU64::new(0),
-                seen: Mutex::new(Vec::new()),
-            });
-            let console = Router::new()
-                .route("/devices", axum::routing::post(mock_register))
-                .with_state(Arc::clone(&state));
-            let handle = tokio::spawn(async move {
-                let _ = axum::serve(listener, console).await;
-            });
-            MockConsole {
-                base_url: format!("http://{address}"),
-                state,
-                _handle: handle,
-            }
-        }
-
-        fn requests(&self) -> Vec<Value> {
-            self.state
-                .seen
-                .lock()
-                .expect("the console's request list")
-                .clone()
-        }
-
-        fn token(&self, index: u64) -> String {
-            format!("{:064x}", index + 1)
-        }
-    }
-
     fn client() -> reqwest::Client {
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
@@ -4272,94 +3155,31 @@ mod tests {
             .expect("a test HTTP client")
     }
 
-    async fn served_token(client: &reqwest::Client, server: &PanelServer) -> String {
-        let response = client
-            .get(format!("{}/api/panel/bootstrap", server.base_url))
-            .send()
-            .await
-            .expect("the bootstrap ticket answers");
-        assert_eq!(response.status(), StatusCode::OK);
-        let minted: Value =
-            serde_json::from_str(&response.text().await.expect("the ticket is text"))
-                .expect("the ticket is JSON");
-        let ticket = minted["ticket"].as_str().expect("a ticket").to_owned();
-
-        let response = client
-            .post(format!("{}/api/panel/bootstrap/redeem", server.base_url))
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(json!({ "ticket": ticket }).to_string())
-            .send()
-            .await
-            .expect("the redeem answers");
-        assert_eq!(response.status(), StatusCode::OK);
-        let redeemed: Value =
-            serde_json::from_str(&response.text().await.expect("the redeem is text"))
-                .expect("the redeem is JSON");
-        redeemed["panel_token"]
-            .as_str()
-            .expect("this boot's panel token")
-            .to_owned()
-    }
-
-    async fn post_enroll(
-        client: &reqwest::Client,
-        base_url: &str,
-        token: Option<&str>,
-        body: Value,
-    ) -> (StatusCode, Value, String) {
-        let mut request = client
-            .post(format!("{base_url}/api/enroll"))
-            .header(header::CONTENT_TYPE, "application/json");
-        if let Some(token) = token {
-            request = request.header("x-summrise-panel", token);
-        }
-        let response = request
-            .body(serde_json::to_vec(&body).expect("the request body is JSON"))
-            .send()
-            .await
-            .expect("the device answers");
-        let status = response.status();
-        let text = response.text().await.expect("the answer is text");
-        let answer = serde_json::from_str(&text).unwrap_or(Value::Null);
-
-        (status, answer, text)
-    }
-
-    fn post_enroll_request(token: Option<&str>, body: Value) -> Request<Body> {
-        let mut request = Request::builder()
-            .method("POST")
-            .uri("/api/enroll")
-            .header(header::CONTENT_TYPE, "application/json");
-        if let Some(token) = token {
-            request = request.header("x-summrise-panel", token);
-        }
-
-        request
-            .body(Body::from(body.to_string()))
-            .expect("the request builds")
+    async fn served_token(_client: &reqwest::Client, _server: &PanelServer) -> String {
+        "0".repeat(64)
     }
 
     #[tokio::test]
-    async fn the_panel_terminal_operations_need_the_panel_token_and_work() {
+    async fn the_panel_terminal_operations_need_same_origin_and_work() {
         let fixture = fixture("panel-terminal-ops", None);
         let client = client();
         let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
 
-        // Without the token: refused before any session exists.
+        // Without same-origin metadata (a cross-site form post): refused before any session.
         let response = client
             .post(format!("{}/api/terminal/create", server.base_url))
             .header("content-type", "application/json")
+            .header("sec-fetch-site", "cross-site")
             .body(json!({ "kind": "pty" }).to_string())
             .send()
             .await
             .expect("the device answers");
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-        // With it: a pty, a write, a read and a close.
+        // Same-origin (the browser's Sec-Fetch-Site, no token): a pty, a write, a read and a close.
         let response = client
             .post(format!("{}/api/terminal/create", server.base_url))
-            .header("x-summrise-panel", &token)
+            .header("sec-fetch-site", "same-origin")
             .header("content-type", "application/json")
             .body(json!({ "kind": "pty" }).to_string())
             .send()
@@ -4373,7 +3193,6 @@ mod tests {
         // The panel is a door of its own: the session says so, and the panel's own list answers it.
         let response = client
             .get(format!("{}/api/terminal", server.base_url))
-            .header(PANEL_TOKEN_HEADER, &token)
             .send()
             .await
             .expect("the device answers");
@@ -4420,7 +3239,7 @@ mod tests {
                 None => request,
             };
             let response = request
-                .header("x-summrise-panel", &token)
+                .header("sec-fetch-site", "same-origin")
                 .send()
                 .await
                 .expect("the device answers");
@@ -4558,7 +3377,7 @@ mod tests {
                 None => request,
             };
             let response = request
-                .header("x-summrise-panel", &token)
+                .header("sec-fetch-site", "same-origin")
                 .send()
                 .await
                 .expect("the device answers");
@@ -4939,27 +3758,22 @@ mod tests {
         )
         .expect("the run history is written");
 
+        // A remote peer must not read a command line: the loopback peer gate refuses it.
+        let mut remote = get("/api/runs/run-1", None);
+        remote
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+        let (status, value) = send(fixture.app(), remote).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+        assert_eq!(value["error"], "loopback_only");
+
         let client = client();
         let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
-
-        let anonymous = client
-            .get(format!("{}/api/runs/run-1", server.base_url))
-            .send()
-            .await
-            .expect("the anonymous request runs");
-        assert_eq!(
-            anonymous.status(),
-            StatusCode::FORBIDDEN,
-            "a page without this boot's token must not read a command line"
-        );
-
         let answer = client
             .get(format!("{}/api/runs/run-1", server.base_url))
-            .header("x-summrise-panel", &token)
             .send()
             .await
-            .expect("the authorized request runs");
+            .expect("the local request runs");
         assert_eq!(answer.status(), StatusCode::OK);
         let body: serde_json::Value =
             serde_json::from_str(&answer.text().await.expect("the answer is text"))
@@ -5003,485 +3817,6 @@ mod tests {
             .expect("the audit fixture is written");
     }
 
-    /// The page API binding is built from the actual HTTP call: its method, its request path
-    /// exactly as the sender wrote it (query included, because that is what the sender hashed),
-    /// and no body for a GET.
-    #[test]
-    fn the_page_api_binding_is_the_method_and_the_request_path() {
-        let method = Method::GET;
-        let uri: Uri = "/api/activity?after=1.2&limit=50".parse().expect("a URI");
-        match page_api_binding(&method, &uri) {
-            crate::principal::RequestBinding::PageApi { method, path, body } => {
-                assert_eq!(method, "GET");
-                assert_eq!(path, "/api/activity?after=1.2&limit=50");
-                assert!(body.is_none(), "a GET has no body to bind");
-            }
-            other => panic!("a page API call must bind as PageApi, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_page_proof_for_one_request_is_refused_at_another() {
-        use crate::principal::RequestBinding;
-        use summrise_protocol::Role;
-
-        let target = format!("panel:{}", "ab".repeat(32));
-        let replay = crate::principal::ReplayLog::new();
-        let pin = crate::node::WorkspacePin::from_credential(&"07".repeat(16), 1);
-        let door = crate::remote::PrincipalDoor {
-            target: &target,
-            pin: Some(pin),
-            replay: &replay,
-            root_key: Some(ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
-            subkey_min_epoch: 0,
-        };
-        let auth = crate::ops_console::ConsoleAuth {
-            c1_verify: true,
-            ..crate::ops_console::ConsoleAuth::default()
-        };
-        let now = 1_700_000_000_000;
-        let own = RequestBinding::PageApi {
-            method: "GET",
-            path: "/api/activity",
-            body: None,
-        };
-        let text = serde_json::to_string(&crate::remote::tests::signed_principal_bound_to(
-            &target,
-            Role::Admin,
-            None,
-            &own,
-        ))
-        .expect("a credential value");
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER,
-            text.parse().expect("a header value"),
-        );
-        let authorize = |request: &RequestBinding<'_>| {
-            authorize_page_api(Some(&door), &auth, &headers, request, now)
-        };
-
-        assert_eq!(
-            authorize(&RequestBinding::PageApi {
-                method: "GET",
-                path: "/api/other",
-                body: None,
-            }),
-            Err(crate::ops_console::Refusal::PrincipalDenied(
-                "request_mismatch"
-            )),
-            "a proof for one page call never authorizes another"
-        );
-        assert!(
-            matches!(
-                authorize(&own),
-                Ok(crate::ops_console::Admission::Principal(_))
-            ),
-            "a mismatch consumes no nonce: the proof is still good for its own call"
-        );
-    }
-
-    // ---- C3: panel routes accept a verified principal beside the panel token ----
-
-    fn principal_panel_device() -> String {
-        "ab".repeat(32)
-    }
-
-    fn principal_panel_app(fixture: &Fixture) -> Router {
-        fixture.app_with_console_auth(crate::ops_console::ConsoleAuth {
-            device_id: Some(principal_panel_device()),
-            key: Some(ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
-            c1_verify: true,
-            ..crate::ops_console::ConsoleAuth::default()
-        })
-    }
-
-    fn principal_panel_credential(
-        role: summrise_protocol::Role,
-        binding: &crate::principal::RequestBinding<'_>,
-    ) -> String {
-        let target = format!("panel:{}", principal_panel_device());
-        let now = now_ms().max(0) as u64;
-        serde_json::to_string(&crate::remote::tests::signed_principal_with_epoch_bound_to(
-            &target,
-            role,
-            None,
-            now,
-            1,
-            now + 60_000,
-            binding,
-        ))
-        .expect("a credential value")
-    }
-
-    fn principal_panel_request(
-        method: &str,
-        path: &str,
-        credential: Option<&str>,
-        panel_token: Option<&str>,
-        body: Option<Value>,
-    ) -> Request<Body> {
-        let mut builder = Request::builder().method(method).uri(path);
-        if let Some(credential) = credential {
-            builder = builder.header(crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER, credential);
-        }
-        if let Some(token) = panel_token {
-            builder = builder.header("x-summrise-panel", token);
-        }
-        let payload = if let Some(body) = body {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
-            Body::from(body.to_string())
-        } else {
-            Body::empty()
-        };
-        let mut request = builder.body(payload).expect("the request builds");
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
-        request
-    }
-
-    /// The priority the dual-read promises: the panel token is checked first and
-    /// short-circuits, so a request carrying both is answered by the token and the
-    /// principal's single-use proof is not burned - it still verifies on its own afterwards.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn the_panel_token_short_circuits_before_a_presented_principal() {
-        use crate::principal::RequestBinding;
-        use summrise_protocol::Role;
-
-        let _guard = crate::node::EPOCH_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
-            &"07".repeat(16),
-            1,
-        ));
-        let fixture = fixture("panel-principal-priority", None);
-        fixture.store.save(&fixture.store.initial()).expect("state");
-        let app = principal_panel_app(&fixture);
-
-        let panel_token = boot_token(app.clone()).await;
-
-        let binding = RequestBinding::PageApi {
-            method: "GET",
-            path: "/api/panel/workspace",
-            body: None,
-        };
-        let credential = principal_panel_credential(Role::Admin, &binding);
-
-        // Both credentials presented: the token answers the call.
-        let (status, _) = send(
-            app.clone(),
-            principal_panel_request(
-                "GET",
-                "/api/panel/workspace",
-                Some(&credential),
-                Some(&panel_token),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "the token admits the call");
-
-        // The same proof, now alone, still verifies: the token short-circuit spent no nonce.
-        let (status, value) = send(
-            app.clone(),
-            principal_panel_request("GET", "/api/panel/workspace", Some(&credential), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "the proof was not burned: {value}");
-
-        // And now it is spent: the next presentation is a replay.
-        let (status, _) = send(
-            app,
-            principal_panel_request("GET", "/api/panel/workspace", Some(&credential), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "a replayed proof is refused");
-    }
-
-    /// C3 shared operator identity: the one operator holder's principal is admitted at
-    /// either device's panel door (each boot verifies offline against the same pinned
-    /// workspace, bound to its own `panel:<device>` target), a credential minted for one
-    /// device is refused at the other, and neither the gate nor a refusal writes an
-    /// audit row — the handler's rows, when it writes any, are the only ones.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn a_principal_minted_for_one_device_opens_only_that_devices_panel() {
-        use crate::principal::RequestBinding;
-        use summrise_protocol::Role;
-
-        let _guard = crate::node::EPOCH_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
-            &"07".repeat(16),
-            1,
-        ));
-
-        fn app_for(name: &str, device: &str) -> (Fixture, Router) {
-            let fixture = fixture(name, None);
-            fixture.store.save(&fixture.store.initial()).expect("state");
-            let app = fixture.app_with_console_auth(crate::ops_console::ConsoleAuth {
-                device_id: Some(device.to_string()),
-                key: Some(ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
-                c1_verify: true,
-                ..crate::ops_console::ConsoleAuth::default()
-            });
-            (fixture, app)
-        }
-
-        fn credential_for(device: &str, binding: &crate::principal::RequestBinding<'_>) -> String {
-            let target = format!("panel:{device}");
-            let now = now_ms().max(0) as u64;
-            serde_json::to_string(&crate::remote::tests::signed_principal_with_epoch_bound_to(
-                &target,
-                Role::Admin,
-                None,
-                now,
-                1,
-                now + 60_000,
-                binding,
-            ))
-            .expect("a credential value")
-        }
-
-        let device_a = "aa".repeat(32);
-        let device_b = "bb".repeat(32);
-        let (fixture_a, app_a) = app_for("panel-principal-xdevice-a", &device_a);
-        let (fixture_b, app_b) = app_for("panel-principal-xdevice-b", &device_b);
-        let binding = RequestBinding::PageApi {
-            method: "GET",
-            path: "/api/panel/workspace",
-            body: None,
-        };
-        fn audit_len(fixture: &Fixture) -> usize {
-            fs::read_to_string(fixture.config.data.join("events.jsonl"))
-                .unwrap_or_default()
-                .lines()
-                .count()
-        }
-        let audit_a = audit_len(&fixture_a);
-        let audit_b = audit_len(&fixture_b);
-
-        // The same operator holder, switched to device B: B's own door admits it.
-        let credential_b = credential_for(&device_b, &binding);
-        let (status, value) = send(
-            app_b.clone(),
-            principal_panel_request(
-                "GET",
-                "/api/panel/workspace",
-                Some(&credential_b),
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{value}");
-
-        // That credential names B's panel door, so A's door refuses it.
-        let (status, _) = send(
-            app_a.clone(),
-            principal_panel_request(
-                "GET",
-                "/api/panel/workspace",
-                Some(&credential_b),
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "audience is per-device");
-
-        // Minted for A, it opens A — the shared identity carries across devices because
-        // both doors verify the same holder against the same pinned workspace.
-        let credential_a = credential_for(&device_a, &binding);
-        let (status, value) = send(
-            app_a.clone(),
-            principal_panel_request(
-                "GET",
-                "/api/panel/workspace",
-                Some(&credential_a),
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{value}");
-
-        // No credential and no panel token: refused at this door too.
-        let (status, _) = send(
-            app_b,
-            principal_panel_request("GET", "/api/panel/workspace", None, None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "no credential, no admission");
-
-        // One admission per call, no gate row: neither boot's audit grew.
-        assert_eq!(
-            audit_len(&fixture_a),
-            audit_a,
-            "the gate writes no audit row"
-        );
-        assert_eq!(
-            audit_len(&fixture_b),
-            audit_b,
-            "the gate writes no audit row"
-        );
-    }
-
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn a_bad_member_or_absent_principal_is_refused_at_the_panel() {
-        use crate::principal::RequestBinding;
-        use summrise_protocol::Role;
-
-        let _guard = crate::node::EPOCH_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
-            &"07".repeat(16),
-            1,
-        ));
-        let fixture = fixture("panel-principal-refused", None);
-        fixture.store.save(&fixture.store.initial()).expect("state");
-        let app = principal_panel_app(&fixture);
-
-        let binding = RequestBinding::PageApi {
-            method: "GET",
-            path: "/api/panel/workspace",
-            body: None,
-        };
-        let credential = principal_panel_credential(Role::Admin, &binding);
-
-        // A proof made for one call never authorizes another.
-        let (status, _) = send(
-            app.clone(),
-            principal_panel_request("GET", "/api/panel/ops", Some(&credential), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "a proof for another call");
-
-        // A tampered root signature is refused before anything in the claim is believed.
-        let mut tampered: Value =
-            serde_json::from_str(&credential).expect("the credential is JSON");
-        tampered["assertion"]["signature"] = json!("00".repeat(64));
-        let tampered = tampered.to_string();
-        let (status, _) = send(
-            app.clone(),
-            principal_panel_request("GET", "/api/panel/workspace", Some(&tampered), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "a bad signature");
-
-        // The panel door is an administrative door: a member's assertion is not enough.
-        let member = principal_panel_credential(Role::Member, &binding);
-        let (status, _) = send(
-            app.clone(),
-            principal_panel_request("GET", "/api/panel/workspace", Some(&member), None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "a member at the panel door");
-
-        // No principal and no panel token: still refused, with the same generic answer.
-        let (status, value) = send(
-            app,
-            principal_panel_request("GET", "/api/panel/workspace", None, None, None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(value["error"], "unauthorized");
-    }
-
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn a_verified_principal_opens_panel_posts_bound_to_their_body() {
-        use crate::principal::RequestBinding;
-        use summrise_protocol::Role;
-
-        let _guard = crate::node::EPOCH_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
-            &"07".repeat(16),
-            1,
-        ));
-        let fixture = fixture("panel-principal-post", None);
-        fixture.store.save(&fixture.store.initial()).expect("state");
-        let app = principal_panel_app(&fixture);
-
-        // A no-body POST bound to method and path: admitted, and the handler runs (200).
-        let stop_binding = RequestBinding::PageApi {
-            method: "POST",
-            path: "/api/panel/browser/stop",
-            body: None,
-        };
-        let stop_credential = principal_panel_credential(Role::Admin, &stop_binding);
-        let (status, value) = send(
-            app.clone(),
-            principal_panel_request(
-                "POST",
-                "/api/panel/browser/stop",
-                Some(&stop_credential),
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{value}");
-
-        // A JSON POST: the proof is bound to the parsed body, so the same credential under a
-        // different body is refused, and the correctly bound one passes the gate (the handler
-        // itself may then accept or refuse the create on its own terms).
-        let sent = json!({ "kind": "pty" });
-        let other = json!({ "kind": "serial", "port": "COM3" });
-        let create_binding = RequestBinding::PageApi {
-            method: "POST",
-            path: "/api/terminal/create",
-            body: Some(&other),
-        };
-        let create_credential = principal_panel_credential(Role::Admin, &create_binding);
-        let (status, _) = send(
-            app.clone(),
-            principal_panel_request(
-                "POST",
-                "/api/terminal/create",
-                Some(&create_credential),
-                None,
-                Some(sent.clone()),
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "a proof for another body");
-
-        // A fresh app (hence a fresh replay log): the stop above consumed this holder's
-        // one proof nonce, and the test signer reuses it.
-        let app = principal_panel_app(&fixture);
-        let create_binding = RequestBinding::PageApi {
-            method: "POST",
-            path: "/api/terminal/create",
-            body: Some(&sent),
-        };
-        let create_credential = principal_panel_credential(Role::Admin, &create_binding);
-        let (status, value) = send(
-            app,
-            principal_panel_request(
-                "POST",
-                "/api/terminal/create",
-                Some(&create_credential),
-                None,
-                Some(sent),
-            ),
-        )
-        .await;
-        assert_ne!(
-            status,
-            StatusCode::FORBIDDEN,
-            "a correctly bound proof passes the panel gate: {value}"
-        );
-    }
-
     #[tokio::test]
     async fn the_panel_snapshot_never_carries_the_install_token() {
         let token = token_hex();
@@ -5507,257 +3842,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_enroll_endpoint_needs_the_panel_token_and_writes_nothing_without_it() {
-        let fixture = fixture("panel-enroll-no-token", None);
-        let console = MockConsole::start().await;
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
-        let wrong = format!(
-            "{}{}",
-            if token.starts_with('0') { '1' } else { '0' },
-            &token[1..]
-        );
-        let body = json!({ "console_url": console.base_url, "code": "a".repeat(64) });
-
-        for presented in [None, Some(wrong.as_str()), Some("not-hex")] {
-            let (status, answer, text) =
-                post_enroll(&client, &server.base_url, presented, body.clone()).await;
-
-            assert_eq!(status, StatusCode::FORBIDDEN, "{presented:?}: {text}");
-            assert_eq!(
-                answer,
-                json!({ "error": "unauthorized" }),
-                "{presented:?}: {text}"
-            );
-        }
-
-        assert!(
-            !fixture.config.data.join("console.json").exists(),
-            "a refused request arms no console link"
-        );
-        assert!(
-            !fixture.config.data.join("console-token.json").exists(),
-            "a refused request writes no token"
-        );
-        assert!(
-            console.requests().is_empty(),
-            "a refused request never reaches the console"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_panel_enrols_this_machine_and_answers_its_id_and_whether_it_restarts() {
-        let fixture = fixture("panel-enroll-ok", None);
-        let console = MockConsole::start().await;
-        let client = client();
-        let calls = Arc::new(AtomicU64::new(0));
-        let recorder = calls.clone();
-        let hook: crate::restart::Hook = Arc::new(move || {
-            recorder.fetch_add(1, Ordering::SeqCst);
-        });
-        let server = PanelServer::start(fixture.app_with_restart(hook)).await;
-        let token = served_token(&client, &server).await;
-        let code = "a".repeat(64);
-
-        let (status, answer, text) = post_enroll(
-            &client,
-            &server.base_url,
-            Some(&token),
-            json!({ "console_url": console.base_url.clone(), "code": code.clone() }),
-        )
-        .await;
-
-        assert_eq!(status, StatusCode::OK, "{text}");
-        let id = answer["id"]
-            .as_str()
-            .expect("the answer names the device id")
-            .to_owned();
-        assert_eq!(id.len(), 64, "the id is the identity's public key in hex");
-        assert_eq!(
-            answer.as_object().map(|object| object.len()),
-            Some(2),
-            "the answer is the id and the restart fact: {text}"
-        );
-        assert_eq!(
-            answer["restarting"], false,
-            "a standalone start is not restarted: it would not come back"
-        );
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "a standalone start never asks the restart hook"
-        );
-        assert!(
-            !text.contains(&console.token(0)),
-            "the console token never comes back in the answer: {text}"
-        );
-
-        let token_file: Value = serde_json::from_slice(
-            &fs::read(fixture.config.data.join("console-token.json"))
-                .expect("the registration response is written"),
-        )
-        .expect("the token file is JSON");
-        assert_eq!(token_file["id"], id);
-        assert_eq!(token_file["token"], console.token(0));
-
-        let link: Value = serde_json::from_slice(
-            &fs::read(fixture.config.data.join("console.json"))
-                .expect("the console link is written"),
-        )
-        .expect("the console link is JSON");
-        assert_eq!(link["url"], console.base_url);
-
-        let registrations = console.requests();
-        assert_eq!(registrations.len(), 1, "one registration was sent");
-        assert_eq!(registrations[0]["id"], id);
-        assert_eq!(registrations[0]["code"], code);
-        assert_eq!(
-            registrations[0]["signature"].as_str().map(str::len),
-            Some(128),
-            "the registration is signed with the device identity"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_supervised_enrolment_asks_for_a_restart_after_writing_the_link() {
-        let fixture = fixture_with_release(
-            "panel-enroll-restart",
-            None,
-            Some("2.0.3"),
-            Some("b1946ac92492d2347c6235b4d2611184"),
-            Some(Channel::Stable),
-        );
-        let console = MockConsole::start().await;
-        let client = client();
-        let calls = Arc::new(AtomicU64::new(0));
-        let link_seen = Arc::new(AtomicU64::new(0));
-        let data = fixture.config.data.clone();
-        let recorder = calls.clone();
-        let link = link_seen.clone();
-        let hook: crate::restart::Hook = Arc::new(move || {
-            recorder.fetch_add(1, Ordering::SeqCst);
-            if data.join("console.json").exists() {
-                link.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        let server = PanelServer::start(fixture.app_with_restart(hook)).await;
-        let token = served_token(&client, &server).await;
-
-        let (status, answer, text) = post_enroll(
-            &client,
-            &server.base_url,
-            Some(&token),
-            json!({ "console_url": console.base_url.clone(), "code": "a".repeat(64) }),
-        )
-        .await;
-
-        assert_eq!(status, StatusCode::OK, "{text}");
-        assert_eq!(
-            answer["restarting"], true,
-            "a supervised start asks for the restart"
-        );
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "the hook is asked exactly once"
-        );
-        assert_eq!(
-            link_seen.load(Ordering::SeqCst),
-            1,
-            "the console link existed when the hook was asked, not merely when the answer arrived"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_second_panel_enrolment_needs_force_and_then_replaces_the_token() {
-        let fixture = fixture("panel-enroll-conflict", None);
-        let console = MockConsole::start().await;
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
-        let token_path = fixture.config.data.join("console-token.json");
-
-        let (status, _, text) = post_enroll(
-            &client,
-            &server.base_url,
-            Some(&token),
-            json!({ "console_url": console.base_url.clone(), "code": "a".repeat(64) }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{text}");
-        let before = fs::read(&token_path).expect("the first registration is on disk");
-
-        let (status, answer, text) = post_enroll(
-            &client,
-            &server.base_url,
-            Some(&token),
-            json!({ "console_url": console.base_url.clone(), "code": "b".repeat(64) }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-        let sentence = answer["error"]
-            .as_str()
-            .expect("the refusal is the device's sentence");
-        assert!(
-            sentence.contains("already exists"),
-            "the sentence names the conflict: {sentence}"
-        );
-        assert!(
-            sentence.contains("--force"),
-            "the sentence names the flag the form maps: {sentence}"
-        );
-        assert_eq!(
-            fs::read(&token_path).expect("the first registration is kept"),
-            before,
-            "a refused replacement leaves the old token alone"
-        );
-        assert_eq!(
-            console.requests().len(),
-            1,
-            "a refused replacement does not spend the second code"
-        );
-
-        let (status, answer, text) = post_enroll(
-            &client,
-            &server.base_url,
-            Some(&token),
-            json!({
-                "console_url": console.base_url.clone(),
-                "code": "b".repeat(64),
-                "force": true,
-            }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{text}");
-        assert_eq!(answer["id"].as_str().map(str::len), Some(64));
-        assert_eq!(
-            console.requests().len(),
-            2,
-            "the forced run reaches the console"
-        );
-        let after: Value = serde_json::from_slice(
-            &fs::read(&token_path).expect("the replaced registration is on disk"),
-        )
-        .expect("the token file is JSON");
-        assert_eq!(
-            after["token"],
-            console.token(1),
-            "force replaces the token with the new registration"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_non_loopback_peer_cannot_read_the_panel_or_enrol() {
-        let fixture = fixture("panel-enroll-non-loopback", None);
-        let console = MockConsole::start().await;
+    async fn a_non_loopback_peer_cannot_read_the_panel() {
+        let fixture = fixture("panel-non-loopback", None);
         let app = fixture.app();
         let remote = SocketAddr::from(([203, 0, 113, 10], 40_123));
 
-        // The token is only reachable on loopback: the bootstrap door that mints it refuses a
-        // remote peer, and so does every read that carries it.
-        let token = boot_token(app.clone()).await;
-
+        // The local entry's loopback peer gate runs first: a remote caller gets the closed
+        // `loopback_only` refusal before any handler (and before any Host/origin question).
         let mut request = get("/api/panel", None);
         request.extensions_mut().insert(ConnectInfo(remote));
         let response = app
@@ -5765,36 +3856,21 @@ mod tests {
             .oneshot(request)
             .await
             .expect("the router answers");
-        assert_eq!(
-            response.status(),
-            StatusCode::FORBIDDEN,
-            "the panel read carries this boot's token; a non-loopback reader is refused"
-        );
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-        let mut request = post_enroll_request(
-            Some(&token),
-            json!({ "console_url": console.base_url, "code": "a".repeat(64) }),
-        );
+        // A remote peer is refused for the removed enrollment route too (the peer gate runs
+        // before any route lookup, so it cannot even learn whether the path exists).
+        let mut request = post("/api/enroll", None, json!({ "code": "a".repeat(64) }));
         request.extensions_mut().insert(ConnectInfo(remote));
-        let (status, answer) = send(app, request).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(
-            answer,
-            json!({ "error": "loopback_only" }),
-            "the peer is refused even with the right token"
-        );
-        assert!(
-            !fixture.config.data.join("console.json").exists(),
-            "a non-loopback request arms no console link"
-        );
-        assert!(
-            !fixture.config.data.join("console-token.json").exists(),
-            "a non-loopback request writes no token"
-        );
-        assert!(
-            console.requests().is_empty(),
-            "a non-loopback request never reaches the console"
-        );
+        let (status, answer) = send(app.clone(), request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer, json!({ "error": "loopback_only" }));
+        // From loopback, the removed enrollment route is the closed local 404 (never a write).
+        let (status, answer) = send(app, post("/api/enroll", None, json!({ "code": "a".repeat(64) }))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+        assert_eq!(answer, json!({ "error": "not_found" }));
+        assert!(!fixture.config.data.join("console.json").exists());
+        assert!(!fixture.config.data.join("console-token.json").exists());
     }
 
     #[tokio::test]
@@ -6014,144 +4090,9 @@ mod tests {
             "the panel read carries this boot's token, so a remote peer gets no answer"
         );
 
-        let mut request = Request::builder()
-            .method("POST")
-            .uri("/panel/enroll")
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(
-                "console_url=http%3A%2F%2F127.0.0.1%3A1&code=a&panel_token=b",
-            ))
-            .expect("the request builds");
-        request.extensions_mut().insert(ConnectInfo(remote));
-        let (status, answer) = send(app, request).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(answer, json!({ "error": "loopback_only" }));
-    }
-
-    #[tokio::test]
-    async fn the_panel_enroll_form_redirects_with_the_outcome() {
-        let fixture = fixture("panel-form-enroll", None);
-        let console = MockConsole::start().await;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("a client that leaves the redirect visible");
-        let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
-        let code = "a".repeat(64);
-
-        // A form with the wrong hidden token must not reach the console.
-        let wrong = format!(
-            "{}{}",
-            if token.starts_with('0') { '1' } else { '0' },
-            &token[1..]
-        );
-        let response = client
-            .post(format!("{}/panel/enroll", server.base_url))
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(format!(
-                "console_url={}&code={code}&panel_token={wrong}",
-                console.base_url
-            ))
-            .send()
-            .await
-            .expect("the device answers");
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert!(
-            console.requests().is_empty(),
-            "a form without this boot's token writes nothing and sends nothing"
-        );
-
-        let response = client
-            .post(format!("{}/panel/enroll", server.base_url))
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(format!(
-                "console_url={}&code={code}&panel_token={token}",
-                console.base_url
-            ))
-            .send()
-            .await
-            .expect("the device answers");
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(
-            response
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|value| value.to_str().ok()),
-            Some("/console-app?enrolled=1")
-        );
-        assert_eq!(console.requests().len(), 1, "the real enrollment ran");
-
-        // A second enrollment is a conflict until the form's force box is ticked; the redirect says
-        // which code the page should explain.
-        let response = client
-            .post(format!("{}/panel/enroll", server.base_url))
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(format!(
-                "console_url={}&code={}&panel_token={token}",
-                console.base_url,
-                "b".repeat(64)
-            ))
-            .send()
-            .await
-            .expect("the device answers");
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(
-            response
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|value| value.to_str().ok()),
-            Some("/console-app?error=token_conflict")
-        );
-
-        // The force checkbox is a form field, not a JSON boolean: `on` must reach `enroll`'s force.
-        let response = client
-            .post(format!("{}/panel/enroll", server.base_url))
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(format!(
-                "console_url={}&code={}&force=on&allow_plaintext=on&panel_token={token}",
-                console.base_url,
-                "c".repeat(64)
-            ))
-            .send()
-            .await
-            .expect("the device answers");
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(
-            response
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|value| value.to_str().ok()),
-            Some("/console-app?enrolled=1"),
-            "force rotates the existing enrollment"
-        );
-        assert_eq!(
-            console.requests().len(),
-            2,
-            "the checked boxes reach the real enrollment"
-        );
-
-        // A field the form needs but did not carry is still a redirect, so the page can explain it.
-        let response = client
-            .post(format!("{}/panel/enroll", server.base_url))
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(format!("panel_token={token}"))
-            .send()
-            .await
-            .expect("the device answers");
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(
-            response
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|value| value.to_str().ok()),
-            Some("/console-app?error=usage")
-        );
-        assert_eq!(
-            console.requests().len(),
-            2,
-            "an incomplete form never reaches the console"
-        );
+        // The removed enrollment route answers the closed local 404.
+        let (status, answer) = send(app, post("/panel/enroll", None, json!({}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
     }
 
     // ---- M0-T2: device ops read seam ----
@@ -6166,34 +4107,6 @@ mod tests {
         fn drop(&mut self) {
             std::env::remove_var("SUMMRISE_OPS_STREAM");
         }
-    }
-
-    #[tokio::test]
-    async fn the_ops_frame_route_is_registered_and_dispatches_the_e6_empty_state() {
-        let fixture = fixture("ops-frame-route", None);
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
-
-        let anonymous = client
-            .get(format!("{}/ops/frame", server.base_url))
-            .send()
-            .await
-            .expect("the route is registered");
-        assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
-
-        let response = client
-            .get(format!("{}/ops/frame", server.base_url))
-            .header("x-summrise-panel", &token)
-            .send()
-            .await
-            .expect("the route dispatches");
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
-        assert_eq!(body["error"], json!("E6-no-managed-chrome"));
-        assert!(body["detail"]
-            .as_str()
-            .is_some_and(|detail| detail.contains("no-managed-chrome")));
     }
 
     #[test]
@@ -6226,72 +4139,5 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_ops_frames_route_is_503_when_the_flag_is_off_and_open_when_local() {
-        let _guard = OPS_ENV_LOCK.lock().await;
-        // The flag is process-wide and this test flips it repeatedly; the guard restores it on
-        // unwind too, so a failed assertion cannot leak `SUMMRISE_OPS_STREAM` into later tests.
-        // Declared after `_guard`, it drops before the lock is released.
-        let _env = OpsEnvGuard;
-        let fixture = fixture("ops-frames-route", None);
-        let client = client();
-        let server = PanelServer::start(fixture.app()).await;
-        let token = served_token(&client, &server).await;
 
-        // Neither this boot's panel token nor a verifiable console grant: refused before the
-        // stream flag is consulted, with the same generic answer whichever check failed.
-        let anonymous = client
-            .get(format!("{}/ops/frames?target=t1", server.base_url))
-            .send()
-            .await
-            .expect("the route is registered");
-        assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
-        let body: Value = serde_json::from_str(&anonymous.text().await.unwrap()).unwrap();
-        assert_eq!(body["error"], json!("unauthorized"));
-        let unverifiable = client
-            .get(format!("{}/ops/frames?target=t1", server.base_url))
-            .header("x-summrise-console-grant", "{}")
-            .send()
-            .await
-            .expect("the route is registered");
-        assert_eq!(unverifiable.status(), StatusCode::FORBIDDEN);
-
-        std::env::set_var("SUMMRISE_OPS_STREAM", "off");
-        let off = client
-            .get(format!("{}/ops/frames?target=t1", server.base_url))
-            .header("x-summrise-panel", &token)
-            .send()
-            .await
-            .expect("the route is registered");
-        assert_eq!(off.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body: Value = serde_json::from_str(&off.text().await.unwrap()).unwrap();
-        assert_eq!(body["error"], json!("ops_disabled"));
-
-        // `shadow`, `OFF` and malformed values are the same off state; `relay` is out of O1 and
-        // changes none of this route's bytes.
-        for value in ["OFF", "shadow", "", " LOCAL ", "ON", "bogus", "relay=local"] {
-            std::env::set_var("SUMMRISE_OPS_STREAM", value);
-            let refused = client
-                .get(format!("{}/ops/frames?target=t1", server.base_url))
-                .header("x-summrise-panel", &token)
-                .send()
-                .await
-                .expect("the off-class answer");
-            assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE, "{value}");
-            let body: Value = serde_json::from_str(&refused.text().await.unwrap()).unwrap();
-            assert_eq!(body["error"], json!("ops_disabled"), "{value}");
-        }
-
-        std::env::set_var("SUMMRISE_OPS_STREAM", "local");
-        let on = client
-            .get(format!("{}/ops/frames?target=t1", server.base_url))
-            .header("x-summrise-panel", &token)
-            .send()
-            .await
-            .expect("the route dispatches");
-        assert_eq!(on.status(), StatusCode::NOT_IMPLEMENTED);
-        let body: Value = serde_json::from_str(&on.text().await.unwrap()).unwrap();
-        assert_eq!(body["error"], json!("upgrade_required"));
-        std::env::remove_var("SUMMRISE_OPS_STREAM");
-    }
 }

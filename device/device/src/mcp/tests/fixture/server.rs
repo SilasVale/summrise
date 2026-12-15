@@ -71,7 +71,13 @@ pub(crate) async fn start_with_limits_and_shared(
         .expect("a loopback listener");
     let address = listener.local_addr().expect("the bound address");
     let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        // Production serves the local router with `ConnectInfo`: the local entry's loopback
+        // gate reads the TCP peer, so the fixture must supply it too.
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
 
     Device {
