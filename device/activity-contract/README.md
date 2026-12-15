@@ -1,9 +1,9 @@
 # Activity Contract V1
 
 This directory is **versioned data, not a Cargo crate**. It contains the
-language-neutral schemas and sanitized fixtures shared by the Rust contract,
-the Node checker, and the TypeScript guard. It has no package or Cargo
-dependencies and generates no runtime artifacts.
+language-neutral schemas and sanitized fixtures shared by the Rust contract
+and the Node checker. It has no package or Cargo dependencies and generates no
+runtime artifacts.
 
 ## Identity and compatibility
 

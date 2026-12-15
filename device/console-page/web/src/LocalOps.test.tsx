@@ -86,6 +86,46 @@ describe("LocalOps device-local projection (G6)", () => {
     expect(screen.queryByText("`cargo test` finished")).toBeNull();
   });
 
+  it("a mistyped row is a readable error, and no row is rendered", async () => {
+    const { fetchFn } = fakeFetch([
+      { ok: true, status: 200, body: { ...view, operations: [{ ...view.operations[0], status: 42 }] } },
+    ]);
+    render(<LocalOps enabled fetchFn={fetchFn} getToken={token} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/operations answer was not understood/);
+    expect(alert).toHaveTextContent(/\$\.operations\[0\]\.status: expected a string/);
+    expect(screen.queryByText("`cargo test` finished")).toBeNull();
+  });
+
+  it("an answer missing a required field names the field", async () => {
+    const { fetchFn } = fakeFetch([
+      {
+        ok: true,
+        status: 200,
+        body: { session: null, machine_work: true, missing_session: false, operations: [], truncated: false },
+      },
+    ]);
+    render(<LocalOps enabled fetchFn={fetchFn} getToken={token} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /\$\.schema_version: expected the field to be present/
+    );
+  });
+
+  it("an unreadable JSON body is a readable error, not a crash", async () => {
+    const fetchFn = vi.fn(
+      async (): Promise<Response> =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new SyntaxError("bad json");
+          },
+        }) as unknown as Response
+    );
+    render(<LocalOps enabled fetchFn={fetchFn} getToken={token} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/not valid JSON/);
+  });
+
   it("the session filter re-reads with the session named once, encoded", async () => {
     const { fetchFn, calls } = fakeFetch([
       { ok: true, status: 200, body: view },

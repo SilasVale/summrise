@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { deviceLocalPanelToken, fetchBootstrapPanelToken, isDeviceLocalPath } from "./deviceLocal";
 import { ErrorLine } from "./ui/ErrorLine";
+import { parseOperationsView, type OperationsView } from "./localOpsView";
 
 /**
  * G6 (panel-retirement design §2): the Operations surface on the device-local page only.
@@ -17,22 +18,6 @@ import { ErrorLine } from "./ui/ErrorLine";
  */
 
 export const PANEL_TOKEN_HEADER = "x-summrise-panel";
-
-interface OperationRow {
-  time: string;
-  tool: string;
-  summary: string;
-  status: string;
-  outcome: string;
-}
-
-interface OperationsView {
-  session: string | null;
-  machine_work: boolean;
-  missing_session: boolean;
-  truncated: boolean;
-  operations: OperationRow[];
-}
 
 export interface LocalOpsProps {
   /** Defaults to the device-local path check; false renders nothing. */
@@ -79,8 +64,21 @@ export function LocalOps({ enabled, fetchFn = fetch, getToken = deviceLocalPanel
           setView(null);
           return;
         }
-        const body = (await response.json()) as OperationsView;
-        setView(body);
+        let body: unknown;
+        try {
+          body = await response.json();
+        } catch {
+          setError("The device's operations answer was not valid JSON. No operations are shown.");
+          setView(null);
+          return;
+        }
+        const read = parseOperationsView(body);
+        if (!read.ok) {
+          setError(`The device's operations answer was not understood (${read.error}). No operations are shown.`);
+          setView(null);
+          return;
+        }
+        setView(read.view);
       } catch {
         setError("The operations read did not reach the device. No operations are shown.");
         setView(null);
