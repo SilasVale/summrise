@@ -223,6 +223,22 @@ describe("DevicePageShell's Connect door", () => {
   });
 });
 
+describe("DevicePageShell machine reachability", () => {
+  it("draws an offline machine with the shared verdict, in words and not colour alone", () => {
+    const { container } = renderShell("files", { ...MACHINE, online: false });
+    const chip = container.querySelector(".connection-state.is-compact");
+    expect(chip).toHaveAttribute("data-connection-level", "bad");
+    expect(chip).toHaveTextContent("Offline");
+  });
+
+  it("draws an online machine as reachable, not as a warning", () => {
+    const { container } = renderShell("files", { ...MACHINE, online: true });
+    const chip = container.querySelector(".connection-state.is-compact");
+    expect(chip).toHaveAttribute("data-connection-level", "ok");
+    expect(chip).toHaveTextContent("Online");
+  });
+});
+
 describe("DevicePageShell offline notice", () => {
   it("says the machine is down on the tabs that ask it for something", () => {
     renderShell("files");
