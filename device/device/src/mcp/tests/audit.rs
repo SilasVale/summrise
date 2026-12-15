@@ -31,7 +31,7 @@ fn the_pty_registry_writes_its_state_rows_under_the_audits_lock() {
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
 
     let server = DeviceServer::new(&config, terminal::Limits::default());

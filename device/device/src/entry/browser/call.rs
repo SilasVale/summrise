@@ -77,6 +77,10 @@ pub(crate) async fn relay(
             credential: &credential,
             service: &service,
             workspace: &claims.workspace,
+            // The ask names the same device the caller named, so the issuer answers for that
+            // device; the comparison against the signed route below stays as defence in depth
+            // behind it (an issuer that signed for another device is still refused, un-dialed).
+            device: expected_device,
         })
         .await
     {

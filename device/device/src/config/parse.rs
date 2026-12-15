@@ -2,7 +2,7 @@
 //! behind it.
 //!
 //! Flags win over the environment, one spelling for each fact; the persisted files are the
-//! last source consulted (see the `console_file` and `entry_file` submodules). A missing
+//! last source consulted (see the `console_file` and `role_file` submodules). A missing
 //! install or data directory is a typed error rather than a panic.
 
 use std::ffi::OsString;
@@ -10,17 +10,16 @@ use std::path::PathBuf;
 
 use summrise_release::Channel;
 
-use crate::entry::EntryConfig;
-
 use super::flags::{
     parse_channel, parse_ip_addr, parse_port, parse_socket_addr, reconcile_endpoints, text_value,
     Flag,
 };
+use super::role_file::{Role, RoleConfig, RoleOverrides};
 
 use super::{
     Config, ConfigError, Release, CONSOLE_TOKEN_FLAG, CONSOLE_URL_FLAG, DEFAULT_PORT,
     ENTRY_BIND_FLAG, ENTRY_TRUSTED_PROXY_FLAG, MESH_BROKERS_FLAG, MESH_BROKER_FLAG,
-    MESH_RELAYS_FLAG,
+    MESH_RELAYS_FLAG, ROLE_FLAG, SUBKEY_MIN_EPOCH_FLAG,
 };
 
 impl Config {
@@ -32,7 +31,6 @@ impl Config {
     pub fn from_args() -> Result<Config, ConfigError> {
         let mut config = Config::parse(std::env::args_os().skip(1), |name| std::env::var_os(name))?;
         config.resolve_console_file()?;
-        config.resolve_entry_file()?;
         Ok(config)
     }
 
@@ -63,7 +61,13 @@ impl Config {
         let mut mesh_broker_pin: Option<String> = None;
         let mut mesh_broker_pin_next: Option<String> = None;
         let mut mesh_broker_allow_insecure = false;
-        let mut entry = EntryConfig::default();
+        let mut role_flag: Option<Role> = None;
+        let mut entry_bind = None;
+        let mut entry_hosts: Vec<String> = Vec::new();
+        let mut entry_trusted_proxy = None;
+        let mut subkey_key_file: Option<PathBuf> = None;
+        let mut subkey_certificate_file: Option<PathBuf> = None;
+        let mut subkey_min_epoch: Option<u64> = None;
 
         // The launcher's own mark, not an inference from the argv: a hand-started process given the
         // launcher's release flags is still not supervised, and must not exit after an enrollment.
@@ -107,18 +111,29 @@ impl Config {
                 Flag::MeshBrokerPinNext => {
                     mesh_broker_pin_next = Some(text_value(&value, flag.name())?)
                 }
-                Flag::EntryBind => {
-                    entry.public_bind = Some(parse_socket_addr(&value, ENTRY_BIND_FLAG)?)
-                }
-                Flag::EntryCert => entry.tls_cert_file = Some(PathBuf::from(value)),
-                Flag::EntryKey => entry.tls_key_file = Some(PathBuf::from(value)),
-                Flag::EntryHost => entry.allowed_hosts.push(text_value(&value, flag.name())?),
+                Flag::EntryBind => entry_bind = Some(parse_socket_addr(&value, ENTRY_BIND_FLAG)?),
+                Flag::EntryHost => entry_hosts.push(text_value(&value, flag.name())?),
                 Flag::EntryTrustedProxy => {
-                    entry.trusted_proxy = Some(parse_ip_addr(&value, ENTRY_TRUSTED_PROXY_FLAG)?)
+                    entry_trusted_proxy = Some(parse_ip_addr(&value, ENTRY_TRUSTED_PROXY_FLAG)?)
                 }
-                Flag::EntryPageDir => entry.page_dir = Some(PathBuf::from(value)),
-                Flag::EntryControlPlane => {
-                    entry.control_plane = Some(text_value(&value, flag.name())?)
+                Flag::Role => {
+                    let text = text_value(&value, flag.name())?;
+                    role_flag = Some(Role::parse(&text).ok_or(ConfigError::Invalid {
+                        option: ROLE_FLAG,
+                        value: text,
+                        expected: "hub or node",
+                    })?);
+                }
+                Flag::SubkeyKeyFile => subkey_key_file = Some(PathBuf::from(value)),
+                Flag::SubkeyCertificateFile => subkey_certificate_file = Some(PathBuf::from(value)),
+                Flag::SubkeyMinEpoch => {
+                    let text = text_value(&value, flag.name())?;
+                    subkey_min_epoch =
+                        Some(text.parse::<u64>().map_err(|_| ConfigError::Invalid {
+                            option: SUBKEY_MIN_EPOCH_FLAG,
+                            value: text.clone(),
+                            expected: "a non-negative integer epoch",
+                        })?);
                 }
                 Flag::MeshBrokerAllowInsecure => unreachable!("handled before the value is read"),
             }
@@ -205,15 +220,21 @@ impl Config {
         }
 
         let console_allow_plaintext = console_url.is_some();
-        // A Host header is case-insensitive and every browser lowercases it: normalize the
-        // allowlist here, whether a value came from `--entry-host` or the file, so a mixed-case
-        // flag still matches the header it is compared with.
-        entry.allowed_hosts = entry
-            .allowed_hosts
-            .iter()
-            .map(|host| host.trim().to_ascii_lowercase())
-            .filter(|host| !host.is_empty())
-            .collect();
+        // The role is resolved last: it reads `<data>/role.json` and lets the role/entry/subkey
+        // flags win fact-by-fact over the file. A half hub or a misplaced fact is refused here,
+        // before anything binds.
+        let role = RoleConfig::resolve(
+            &data,
+            RoleOverrides {
+                role: role_flag,
+                entry_bind,
+                entry_hosts,
+                entry_trusted_proxy,
+                subkey_key_file,
+                subkey_certificate_file,
+                subkey_min_epoch,
+            },
+        )?;
         Ok(Config {
             install,
             data,
@@ -234,7 +255,7 @@ impl Config {
             mesh_broker_pin,
             mesh_broker_pin_next,
             mesh_broker_allow_insecure,
-            entry,
+            role,
         })
     }
 
@@ -259,12 +280,13 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    use super::super::role_file::{ControlDeployment, HubEntryConfig};
     use super::super::tests::parse;
     use super::super::*;
     use super::*;
 
     #[test]
-    fn all_nineteen_flags_are_parsed() {
+    fn all_flags_are_parsed() {
         let pin = "ab".repeat(32);
         let pin_next = "cd".repeat(32);
         let config = parse(
@@ -302,6 +324,20 @@ mod tests {
                 MESH_BROKER_PIN_NEXT_FLAG,
                 pin_next.as_str(),
                 MESH_BROKER_ALLOW_INSECURE_FLAG,
+                ROLE_FLAG,
+                "hub",
+                ENTRY_BIND_FLAG,
+                "127.0.0.1:7738",
+                ENTRY_HOST_FLAG,
+                "console.example",
+                ENTRY_TRUSTED_PROXY_FLAG,
+                "127.0.0.1",
+                "--subkey-key-file",
+                "/etc/summrise/subkey.seed",
+                "--subkey-certificate-file",
+                "/etc/summrise/subkey.cert.json",
+                SUBKEY_MIN_EPOCH_FLAG,
+                "3",
             ],
             &[],
         )
@@ -329,7 +365,20 @@ mod tests {
                 mesh_broker_pin: Some(pin),
                 mesh_broker_pin_next: Some(pin_next),
                 mesh_broker_allow_insecure: true,
-                entry: crate::entry::EntryConfig::default(),
+                role: RoleConfig {
+                    role: Role::Hub,
+                    hub_entry: HubEntryConfig {
+                        bind: "127.0.0.1:7738".parse().expect("an address"),
+                        allowed_hosts: vec!["console.example".to_owned()],
+                        trusted_proxy: Some("127.0.0.1".parse().expect("an address")),
+                    },
+                    control: ControlDeployment {
+                        store_dir: PathBuf::from("control"),
+                        subkey_key_file: PathBuf::from("/etc/summrise/subkey.seed"),
+                        subkey_certificate_file: PathBuf::from("/etc/summrise/subkey.cert.json"),
+                        min_epoch: 3,
+                    },
+                },
             }
         );
         assert_eq!(
@@ -350,6 +399,8 @@ mod tests {
                 "/opt/summrise",
                 "--data",
                 "/var/lib/summrise",
+                "--role",
+                "hub",
                 "--entry-host",
                 " Entry.Test ",
                 "--entry-host",
@@ -359,7 +410,7 @@ mod tests {
         )
         .expect("the entry hosts parse");
         assert_eq!(
-            config.entry.allowed_hosts,
+            config.role.hub_entry.allowed_hosts,
             vec!["entry.test".to_owned(), "second.test".to_owned()],
             "a Host header is lowercase, so the allowlist is too"
         );
@@ -635,7 +686,7 @@ mod tests {
                 mesh_broker_pin: None,
                 mesh_broker_pin_next: None,
                 mesh_broker_allow_insecure: false,
-                entry: crate::entry::EntryConfig::default(),
+                role: RoleConfig::default(),
             }
         );
     }
@@ -847,57 +898,45 @@ mod tests {
         assert_eq!(error, ConfigError::MissingValue("--install"));
     }
 
-    /// The entry door's flags parse into the entry facts, one flag per fact.
+    /// The hub entry's flags parse into the role facts, one flag per fact (dev/test override).
     #[test]
-    fn the_entry_flags_parse_into_the_entry_config() {
+    fn the_role_flags_parse_into_the_role_config() {
         let config = parse(
             &[
                 "--install",
                 "/opt/summrise",
                 "--data",
                 "/var/lib/summrise",
+                ROLE_FLAG,
+                "hub",
                 ENTRY_BIND_FLAG,
                 "127.0.0.1:7738",
-                ENTRY_CERT_FLAG,
-                "/etc/summrise/leaf.pem",
-                ENTRY_KEY_FLAG,
-                "/etc/summrise/leaf-key.pem",
                 ENTRY_HOST_FLAG,
                 "9vh.summrise.internal",
                 ENTRY_HOST_FLAG,
                 "summrise.internal",
                 ENTRY_TRUSTED_PROXY_FLAG,
                 "100.85.163.159",
-                ENTRY_PAGE_DIR_FLAG,
-                "/srv/page",
             ],
             &[],
         )
         .expect("the flags parse");
+        assert_eq!(config.role.role, Role::Hub);
         assert_eq!(
-            config.entry.public_bind,
-            Some("127.0.0.1:7738".parse().expect("an address"))
+            config.role.hub_entry.bind,
+            "127.0.0.1:7738".parse().expect("an address")
         );
         assert_eq!(
-            config.entry.tls_cert_file,
-            Some(PathBuf::from("/etc/summrise/leaf.pem"))
-        );
-        assert_eq!(
-            config.entry.tls_key_file,
-            Some(PathBuf::from("/etc/summrise/leaf-key.pem"))
-        );
-        assert_eq!(
-            config.entry.allowed_hosts,
+            config.role.hub_entry.allowed_hosts,
             vec![
                 "9vh.summrise.internal".to_owned(),
                 "summrise.internal".to_owned()
             ]
         );
         assert_eq!(
-            config.entry.trusted_proxy,
+            config.role.hub_entry.trusted_proxy,
             Some("100.85.163.159".parse().expect("an address"))
         );
-        assert_eq!(config.entry.page_dir, Some(PathBuf::from("/srv/page")));
     }
 
     /// A bad entry address is refused by name, like every other typed flag value.

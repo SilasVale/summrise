@@ -111,13 +111,15 @@ permanent rail seat, and a sixth destination needs a deletion in the same change
 - **Not a plugin marketplace.** v1 installs an MCP server from a directory the operator trusts. There
   is no registry, signature or sandbox, and installing is trusting; the product says so plainly.
 - **Not an orchestrator.** Tasks, plans, teams and conversation threads belong to the agent client.
-- **Not an Electron/npm runtime.** One launcher, one app, one console, one shell. The console
-  page is React 19 built at build time into one HTML file and embedded in the Rust binary; there
-  is no Node at runtime and no cloud IDE. The desktop shell is `device/shell` (Rust): a tray and
-  window over the console and, when the console is unreachable, the device's local page at `/`.
-  The legacy Electron host was retired (CDP panes, preload bridges); the 9444 control-door policy
-  is Rust now (`device/summrise-shell-policy`), and `device/shell` is a client of the loopback
-  route the host used to bind, not its listener. Nothing in the shipped product is Electron.
+- **No runtime Node in the console; one desktop host.** One launcher, one app, one console, one
+  style of shell. The console page is React 19 built at build time into one HTML file and embedded
+  in the Rust binary; the console has no Node at runtime and there is no cloud IDE. In the P1
+  canary the desktop host is the Electron app (`device/desktop-electron`, shipping its own
+  Chromium): a tray and window over the hub page, with the local device page at `/` when the hub
+  is unreachable. The Rust `device/shell` remains only the window-only `--panel` fallback in P1
+  and is removed in P2. The legacy Electron CDP panes and preload bridges are not restored: the
+  9444 control-door policy stays Rust (`device/summrise-shell-policy`), and the host is a client of
+  the loopback route the old host used to bind, not its listener.
 
 ## The design rules
 

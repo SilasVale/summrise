@@ -331,7 +331,7 @@ pub(super) fn parse_start_shell_args(args: &[String]) -> Result<PathBuf, String>
         .ok_or("--start-shell: cannot find the install directory")?;
     if summrise_launch::shell_executable(&install).is_none() {
         return Err(format!(
-            "--start-shell: no summrise-shell.exe in {}",
+            "--start-shell: no installed shell in {} (expected desktop\\SummriseDesktop.exe or summrise-shell.exe)",
             install.display()
         ));
     }
@@ -411,19 +411,33 @@ unsafe fn start_shell_with_token(
     user_token: HANDLE,
 ) -> Result<(), String> {
     let exe = shell_exe(install)?;
-    create_process_in_session(user_token, &exe, install)?;
-    // The per-user helper, in the same session and under the same token: the device's screen and
-    // visible-browser capabilities register through it, and on a machine where the Electron shell
-    // is not the surface being started nothing else starts it. A missing payload, an already-
-    // running helper (the snapshot check), or a failed spawn is logged and never fails the shell
-    // start: there is no admission gate here (the Electron host's quit-on-unavailable door is the
-    // desktop's business, not the launcher's), and the helper's own named lease refuses a second
-    // live owner even if the snapshot raced. The helper lives in the session exactly like the
-    // shell: its parent and stdin watchers end it when its owner goes away, and session teardown
-    // ends what remains; the launcher keeps no handle to reclaim.
+    // The Electron desktop surface owns its helper: `helper-host` is the sole starter/owner when
+    // `desktop\SummriseDesktop.exe` is present. The launcher only creates the desktop process and
+    // does NOT spawn a helper or probe for a running one — a second starter in login/upgrade would
+    // race the host's admission. The desktop app itself refuses a second owner and quits cleanly.
+    let desktop_surface = exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("SummriseDesktop.exe"));
+    if desktop_surface {
+        let pid = create_process_in_session(user_token, &exe, install)?;
+        println!(
+            "start-shell: started desktop shell pid={pid} in session {session_id}; helper is owned by the Electron host"
+        );
+        return Ok(());
+    }
+    let _pid = create_process_in_session(user_token, &exe, install)?;
+    // The Rust fallback carries its own helper start: the per-user helper, in the same session and
+    // under the same token, is how the device's screen and visible-browser capabilities register
+    // when the Electron host is not the surface. A missing payload, an already-running helper (the
+    // snapshot check), or a failed spawn is logged and never fails the shell start: there is no
+    // admission gate here (the Electron host's quit-on-unavailable door is the desktop's business,
+    // not the launcher's), and the helper's own named lease refuses a second live owner even if the
+    // snapshot raced. The helper lives in the session exactly like the shell: its parent and stdin
+    // watchers end it when its owner goes away, and session teardown ends what remains; the launcher
+    // keeps no handle to reclaim.
     if let Some(helper) = summrise_launch::helper_executable(install) {
         let already_running = helper_running_in_session(session_id);
-        if summrise_launch::helper_should_start(true, already_running) {
+        if summrise_launch::launcher_starts_helper(false, true, already_running) {
             match create_process_in_session(user_token, &helper, install) {
                 Ok(pid) => {
                     println!("start-shell: started summrise-helper.exe pid={pid} in session {session_id}")
@@ -439,7 +453,12 @@ unsafe fn start_shell_with_token(
 
 fn shell_exe(install: &Path) -> Result<PathBuf, String> {
     summrise_launch::shell_executable(install)
-        .ok_or_else(|| format!("no summrise-shell.exe in {}", install.display()))
+        .ok_or_else(|| {
+            format!(
+                "no installed shell in {} (expected desktop\\SummriseDesktop.exe or summrise-shell.exe)",
+                install.display()
+            )
+        })
 }
 
 /// Whether a `summrise-helper.exe` already runs in `session_id`. A snapshot that cannot be taken

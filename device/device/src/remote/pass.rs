@@ -190,6 +190,32 @@ pub(crate) fn admit_with_principal<'a>(
             }
         }
     }
+    admit_grant_with_tool(
+        frame,
+        device_id,
+        key,
+        now_ms,
+        nonces,
+        frame.mcp.as_ref().and_then(requested_tool),
+    )
+}
+
+/// The grant branch of the one admission pass, with the tool it must cover named by
+/// the caller.
+///
+/// Extracted (C5a-S3) so the mesh stream admission (`admit_mesh_stream`) runs the
+/// identical grant checks — signature, device, expiry, epoch, nonce — with the
+/// stream's tool (`terminal.read`) in place of an MCP frame's requested tool. The
+/// principal branch is not shared this way: a stream's holder proof binds the
+/// HTTP-shaped open binding, never a synthesized MCP request.
+pub(crate) fn admit_grant_with_tool<'a>(
+    frame: &'a RemoteFrame,
+    device_id: &str,
+    key: Option<&VerifyingKey>,
+    now_ms: i64,
+    nonces: &NonceLog,
+    tool: Option<&str>,
+) -> Result<Admitted<'a>, GrantRefusal> {
     let envelope = frame.grant.as_ref().ok_or(GrantRefusal::NoGrant)?;
     // The channel itself is authenticated by this device's registration token; the pinned key adds
     // a signature over console frames. A build without a usable key must not lose the channel (that
@@ -238,7 +264,7 @@ pub(crate) fn admit_with_principal<'a>(
     if now_ms.saturating_sub(CLOCK_SKEW_MS) >= expired_at {
         return Err(GrantRefusal::Expired);
     }
-    if let Some(tool) = frame.mcp.as_ref().and_then(requested_tool) {
+    if let Some(tool) = tool {
         // The control plane is admitted before the grant's coverage is asked. Every other tool is
         // still compared exactly: a signed grant's names are a permission, never a glob.
         if !summrise_core::registry::control_plane(tool)
@@ -1112,7 +1138,7 @@ mod tests {
     // -------------------------------------------------------------------------------------------
     // The certificate beside the grant (C5b M1 Step 2, verify side). The certificate rides on the
     // frame: the door chain-checks it against the same pinned root at the grant's own epoch under
-    // the deployment floor, then checks the grant's signature with the key the chain names. No
+    // the process floor, then checks the grant's signature with the key the chain names. No
     // certificate is the root path, exactly as before; a present-but-broken certificate is the one
     // closed signature refusal, never a silent fallback to the root.
     // -------------------------------------------------------------------------------------------
@@ -1497,6 +1523,119 @@ mod tests {
             admit_principal_frame(&frame, &door),
             Err(GrantRefusal::PrincipalDenied("bad_signature")),
             "chain, signature and assertion are true; the floor revokes the epoch"
+        );
+    }
+
+    #[test]
+    fn the_principal_door_floor_is_the_process_floor() {
+        let _guard = crate::node::process_floor_for_test(9);
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = PrincipalDoor::new(&target, &replay, Some(principal_root().verifying_key()));
+        assert_eq!(
+            door.subkey_min_epoch, 9,
+            "the door reads the process floor, not only the deployment env"
+        );
+    }
+
+    #[test]
+    fn the_principal_door_floor_is_the_higher_of_env_and_persisted() {
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        {
+            let _guard = crate::node::process_floor_with_env_for_test(9, Some("4"));
+            let door = PrincipalDoor::new(&target, &replay, None);
+            assert_eq!(
+                door.subkey_min_epoch, 9,
+                "a persisted learned floor of 9 wins over an env floor of 4"
+            );
+        }
+        {
+            let _guard = crate::node::process_floor_with_env_for_test(4, Some("9"));
+            let door = PrincipalDoor::new(&target, &replay, None);
+            assert_eq!(
+                door.subkey_min_epoch, 9,
+                "an env floor of 9 wins over a persisted floor of 4"
+            );
+        }
+        {
+            let _guard = crate::node::process_floor_with_env_for_test(9, Some("not-an-epoch"));
+            let door = PrincipalDoor::new(&target, &replay, None);
+            assert_eq!(
+                door.subkey_min_epoch, 9,
+                "a malformed env still revokes nothing and never lowers the persisted floor"
+            );
+        }
+    }
+
+    #[test]
+    fn a_persisted_floor_refuses_a_stale_principal_after_a_restart() {
+        let dir = crate::test_support::TempDir::new("m5-p6-persisted-floor");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+        let identity = summrise_mesh::Identity::generate();
+        let credential = crate::node::WorkspacePin::from_credential(&workspace(), 5);
+        let seeded = crate::node::load_or_seed(&data, &identity, Some(&credential), 1_000)
+            .expect("the pin file seeds from the credential");
+        assert_eq!(seeded.floor, 5);
+        let store = crate::node::PinStore::new(&data, identity.clone());
+        let mut raised = seeded.pin.clone();
+        assert!(
+            crate::node::raise_pin_with(&mut raised, &store, &workspace(), 9, 2_000)
+                .expect("the raised pin persists"),
+            "a signed higher epoch moves and persists the pin"
+        );
+        let restarted = crate::node::load_or_seed(&data, &identity, Some(&credential), 3_000)
+            .expect("the persisted pin file reloads on the next start");
+        assert_eq!(
+            restarted.floor, 9,
+            "the learned floor survives the restart in the pin file"
+        );
+
+        let _guard = crate::node::process_floor_for_test(restarted.floor);
+        crate::node::seed_pin(restarted.pin.expect("the restart restores the pin"));
+        let target = format!("mcp:{}", device_id());
+
+        {
+            let replay = crate::principal::ReplayLog::new();
+            let door = PrincipalDoor::new(&target, &replay, Some(principal_root().verifying_key()));
+            assert_eq!(
+                door.subkey_min_epoch, 9,
+                "the reopened door reads the floor the restart restored"
+            );
+            let mut frame = door_frame(
+                call("state.get"),
+                Some(subkey_signed_credential(&target, Role::Operator, 8)),
+            );
+            frame.subkey = Some(assertion_certificate(
+                &principal_root(),
+                8,
+                DOOR_NOW - 1_000,
+            ));
+            assert_eq!(
+                admit_principal_frame(&frame, &door),
+                Err(GrantRefusal::PrincipalDenied("bad_signature")),
+                "an epoch-8 certificate is revoked by the persisted floor of 9"
+            );
+        }
+
+        let replay = crate::principal::ReplayLog::new();
+        let door = PrincipalDoor::new(&target, &replay, Some(principal_root().verifying_key()));
+        let mut frame = door_frame(
+            call("state.get"),
+            Some(subkey_signed_credential(&target, Role::Operator, 9)),
+        );
+        frame.subkey = Some(assertion_certificate(
+            &principal_root(),
+            9,
+            DOOR_NOW - 1_000,
+        ));
+        assert!(
+            matches!(
+                admit_principal_frame(&frame, &door),
+                Ok(Admitted::Principal(_))
+            ),
+            "the epoch at the persisted floor is admitted"
         );
     }
 
@@ -1897,14 +2036,16 @@ mod tests {
             certificate,
             min_epoch: 2,
         };
-        let text = crate::control::revocations::signed_control_frame(
+        let fact = summrise_control::mint::control_fact::sign_control_fact(
             &root.verifying_key(),
             &role_subkey,
             &workspace(),
             2,
             DOOR_NOW,
         )
-        .expect("the control role signs the frame");
+        .expect("the control role signs the fact");
+        let text = summrise_control::mint::control_fact::control_frame(&fact)
+            .expect("the control frame serializes");
         let frame: RemoteFrame = serde_json::from_str(&text).expect("the wire frame parses");
         assert!(frame.mcp.is_none(), "a control frame carries no call");
         assert_eq!(

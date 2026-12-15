@@ -19,8 +19,9 @@ const fn perm_kinds(name: &'static str, kinds: &'static [&'static str]) -> Permi
     }
 }
 
-/// RULES, row for row as in the source (`:45-152`), including the
-/// `summrise-xtask` row that anticipated this port ("the row moves with it").
+/// RULES, row for row as in the source (`scripts/check-architecture.mjs`), including the
+/// `summrise-xtask` row that anticipated this port ("the row moves with it") and the
+/// `summrise-control` row the C5b M3b crate added.
 pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
     ("summrise-core", &[]),
     ("summrise-protocol", &[perm("summrise-core")]),
@@ -64,6 +65,7 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
         &[
             perm("summrise-bus"),
             perm("summrise-console-page"),
+            perm("summrise-control"),
             perm("summrise-core"),
             perm("summrise-mesh"),
             perm("summrise-plugin-host"),
@@ -76,11 +78,22 @@ pub(crate) const RULES: &[(&str, &[PermissionSpec])] = &[
             perm_kinds("summrise-launch", &["dev"]),
         ],
     ),
+    // The control role: the hosted control stores, subkey-only minting and the in-process
+    // router the hub entry mounts. A library over the core, protocol and mesh crates; it names
+    // neither the device app nor the console.
+    (
+        "summrise-control",
+        &[
+            perm("summrise-core"),
+            perm("summrise-mesh"),
+            perm("summrise-protocol"),
+        ],
+    ),
     (
         "summrise-console",
         &[
             perm("summrise-bus"),
-            perm("summrise-console-page"),
+            perm("summrise-control"),
             perm("summrise-core"),
             perm("summrise-mesh"),
             perm("summrise-protocol"),

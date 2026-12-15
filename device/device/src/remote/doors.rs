@@ -64,11 +64,11 @@ pub(crate) struct PrincipalDoor<'a> {
     pub(crate) replay: &'a crate::principal::ReplayLog,
     /// The workspace root key; without it no assertion can be believed.
     pub(crate) root_key: Option<VerifyingKey>,
-    /// The lowest epoch subkey this door still believes: the deployment floor the certificate
-    /// chain is checked against. Injected as a field (not read from the process at the door)
-    /// so a test can name its own floor and a later persistent floor has one place to land;
-    /// `new()` fills it from the same env the entry trust reads, malformed value included
-    /// (a malformed env revokes nothing, exactly as it does at the entry).
+    /// The lowest epoch subkey this door still believes: the process floor (the deployment flag
+    /// and the persisted learned floor, whichever is higher; a malformed flag revokes nothing,
+    /// exactly as it does at the entry). Injected as a field (not read at the door) so a test
+    /// can name its own floor; `new()` fills it from [`crate::node::process_min_epoch`], the same
+    /// seam the entry trust and admission paths read.
     pub(crate) subkey_min_epoch: u64,
 }
 
@@ -86,11 +86,7 @@ impl<'a> PrincipalDoor<'a> {
             pin: crate::node::current_pin(),
             replay,
             root_key,
-            subkey_min_epoch: crate::entry::subkey::min_epoch_from(
-                std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
-                    .ok()
-                    .as_deref(),
-            ),
+            subkey_min_epoch: crate::node::process_min_epoch(),
         }
     }
 }

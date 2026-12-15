@@ -19,9 +19,10 @@ pub(crate) use headers::{
     PRINCIPAL_CREDENTIAL_HEADER,
 };
 
+// The legacy authorization helpers remain for their unit contracts and the future ops door;
+// no current production door calls them. TODO(S4b/S5): wire or remove.
+#[allow(dead_code)]
 mod admission;
-
-pub(crate) use admission::{authorize_with_principal, Admission, ConsoleAuth, Refusal};
 
 mod ingress;
 

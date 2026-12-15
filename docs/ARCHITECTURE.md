@@ -20,8 +20,11 @@ The hub is the device runtime:
   session, proxies MCP to each device, reads each device's live tool list for the page, and reads
   the operation's audit and journal rows. It does not serve the page, execute tools or own plugin
   state.
-- **`summrise-shell`** is the tray process in the user's session: the icon, the console window, and
-  the helper the device calls to launch Chrome or capture that session's screen.
+- **`summrise-shell`** is the P1 fallback window process in the user's session (`--panel`). The
+  visible P1 host is the Electron app **`device/desktop-electron`** (`SummriseDesktop.exe`): its
+  tray and main window over the hub entry/local page, plus the helper the device calls to launch
+  Chrome or capture that session's screen (`summrise-helper.exe`, owned by the Electron host). P2
+  removes the Rust fallback UI and `--panel`.
 
 ## The console
 
@@ -189,7 +192,8 @@ device/
   plugin-host/       one MCP child per plugin, one lifecycle and one log
   plugin-sdk/        Rust client for the per-plugin capability broker
   kiln/              Summrise-owned remote compile orchestration
-  shell/             the tray icon and window: one process, the system's WebView2, the console page
+  shell/             P1 fallback window (`--panel`, WebView2) and helper; removed P2
+  desktop-electron/  the P1 Electron desktop host: tray, hub/local main window, helper owner
   ui/                the design tokens both surfaces render through
   winsec/            the DACL the device's files live under on Windows
   winsys/            the Windows calls safe crates cannot make

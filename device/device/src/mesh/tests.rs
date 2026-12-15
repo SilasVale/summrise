@@ -28,6 +28,7 @@ mod grants;
 mod principal;
 mod revocation;
 mod route_bind;
+mod stream;
 
 /// How long a test waits for something that must happen.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -115,7 +116,7 @@ fn device_config(label: &str, broker: Option<&str>, relay: Option<&str>) -> (Tem
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
     (dir, config)
 }

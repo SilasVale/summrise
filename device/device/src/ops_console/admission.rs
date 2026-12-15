@@ -180,11 +180,11 @@ fn error_code(error: summrise_protocol::PrincipalWireError) -> &'static str {
 ///
 /// No sibling certificate is today's path: the pinned root itself, exactly as before. A
 /// sibling is believed only after its chain verifies against that pin for the grant's own
-/// epoch (root signature, deployment floor, epoch equality, expiry - the protocol's order,
-/// supplied the entry trust's floor), and then it is its subkey - never both. A sibling that
-/// is present but malformed or unchained is a bad signature, never a silent root fallback:
-/// the console chose subkey minting for this grant, so the root signature alone proves
-/// nothing about it.
+/// epoch (root signature, process floor, epoch equality, expiry - the protocol's order,
+/// supplied the entry trust's process floor), and then it is its subkey - never both. A
+/// sibling that is present but malformed or unchained is a bad signature, never a silent root
+/// fallback: the console chose subkey minting for this grant, so the root signature alone
+/// proves nothing about it.
 fn document_key(
     root: &VerifyingKey,
     sibling: Option<&Value>,

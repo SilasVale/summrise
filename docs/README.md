@@ -19,6 +19,7 @@ written and are not updated.
 |---|---|
 | [OPERATIONS.md](OPERATIONS.md) | Build, test, install, update, onboard and cut a release. |
 | [RELEASE.md](RELEASE.md) | How a release is published, deployed and verified against the world; the release ledger. |
+| [release-notes-p1-electron-canary.md](release-notes-p1-electron-canary.md) | Draft release notes for the next internal canary (the P1 Electron desktop surface). |
 | [console-deploy.md](console-deploy.md) | Deploying the console and rolling it back. |
 | [operations/device-browser.md](operations/device-browser.md) | The device browser: pack, discovery and diagnostics. |
 | [operations/gate-memory.md](operations/gate-memory.md) | Gate memory and process hygiene on the build host. |

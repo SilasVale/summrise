@@ -54,6 +54,90 @@ It refuses a translation that exists on only one side, a broken anchor, a missin
 pair under WCAG AA, and a social card that is not 1200×630. CI's `landing` job runs the same check
 and `scripts/layout-gate.mjs` on the page.
 
+## The Electron desktop host (P1)
+
+The visible surface is the Electron desktop app in `device/desktop-electron` (P1; `device/shell` is
+the window-only `--panel` fallback and is removed in P2). Its unit suite runs on Node builtins and
+needs no Electron binary:
+
+```bash
+cd device/desktop-electron
+npm ci && npm run typecheck && npm test   # npm test runs build:js first (pretest)
+```
+
+CI's `desktop-electron` job runs the same steps. `npm run build:js` emits `src/*.js` beside the
+hand-written JS; those generated files are gitignored and never committed.
+
+**Payload build and version injection.** The installer and canary publisher build, face and prove
+the payload before `makensis`; the committed `package.json` keeps its `0.2.0` placeholder and the
+release version is injected without editing it:
+
+```bash
+cd device/desktop-electron
+npm ci
+npm run typecheck
+npm test
+npm run build:js
+npm run dist -- --win dir -c.win.signAndEditExecutable=false -c.extraMetadata.version="$VERSION"
+node scripts/pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$VERSION"
+node scripts/probe-pe-face.mjs --exe dist/win-unpacked/SummriseDesktop.exe --icon icon.ico --version "$VERSION.0"
+python scripts/check-windows-versioninfo.py --expect "$VERSION.0" dist/win-unpacked/SummriseDesktop.exe
+```
+
+`extraMetadata` is deep-merged into the packaged `package.json`, so the asar's version (and
+`app.getVersion()`) is `$VERSION`; `pe-face` writes the PE `FileVersion`/`ProductVersion`
+`$VERSION.0` and the brand icon. Both CI and `publish-canary.bash` verify the asar carries
+`package.json` at `$VERSION` and the required `src/*.js` files before use. Signing is **after**
+pe-face only: never sign an unfaced `SummriseDesktop.exe`. `installer.yml` does all of this in its
+`build the Electron payload` and `sign the payload exes` steps, then passes
+`-DDESKTOP_SOURCE=<dist/win-unpacked>` to `makensis`; it also proves the three negative cases
+(missing helper, missing `-DDESKTOP_SOURCE`, missing payload directory). `publish-canary.bash`
+requires Node, npm and Python and builds the same payload for a canary.
+
+**Install, autostart, uninstall.** The installer's durable autostart is
+`HKLM\Software\Microsoft\Windows\CurrentVersion\Run\SummriseShell` =
+`"<install>\desktop\SummriseDesktop.exe"` (zero arguments; the window shows at launch unless
+`SUMMRISE_START_VISIBLE=0`). The shortcut targets are the same executable, zero arguments, with the
+desktop directory as working directory. A same-root install replaces `desktop\` as a whole after
+stopping `SummriseDesktop.exe` and `summrise-helper.exe` and proving both images are released; it
+grants `BUILTIN\Users` RX on the tree before writing Run/shortcuts. `SummriseShellStart` is a
+one-shot task that is deleted on every path; the old `SummriseDesktop` task and Run value are
+removed at install (a failed task delete aborts as a refusal to create a second owner). The launcher
+`--start-shell` starts the desktop app and does **not** start the helper; the Electron host owns it
+(`summrise-helper.exe`, parent-pinned, `Local\SummriseShell` lease). The P1 Rust fallback still
+ships and the launcher starts its helper only for that fallback. Uninstall stops desktop/helper,
+deletes the flat binaries and `desktop\`, removes all four tasks plus the relay task and the Run
+values, and (silent uninstall) keeps the data directory.
+
+**Hub origin and local entry.** Precedence, highest first: `--hub-origin` argv (acceptance/debug
+only; Run/shortcuts pass none) > `SUMMRISE_HUB_ORIGIN` env (an empty value means explicitly no hub)
+> the local entry's `GET /session` `hub_origin` (authoritative once the local answer arrives; an
+invalid value fails closed to local) > `<install>\etc\hub-origin.txt` (one origin, operator-written;
+no installer writes it) > the product default `https://console.saisi.online/`. The main window
+loads the hub origin when `GET <hub>/health` answers HTTP 2xx with a JSON object (2.5 s bound, no
+credentials), else the local entry `http://127.0.0.1:<port>/` (port: `SUMMRISE_PORT` >
+`<data>\device.port` > `etc\config.yaml server.port` > 7737), else the offline page. Navigation
+outside the admitted entry pages (hub `/`, `/app`, `/next`; local `/`, `/app`) is snapped back and a
+failed hub load falls back to local; see `device/desktop-electron/README.md`.
+
+**Window state and start mode.** The Electron host persists window position/size, maximized and
+per-origin zoom in `%LOCALAPPDATA%\Summrise\desktop-window.json` (not the Rust shell's
+`window.json`). A missing, unreadable or wrong-version file falls back to a centred 1200×800 window;
+`SUMMRISE_WINDOW_STATE=0` disables persistence. Closing the window hides to the tray in either
+mode. `SUMMRISE_START_VISIBLE=0` restores tray-first start; the default shows the window.
+
+**CLI checks and diagnostics.** `SummriseDesktop.exe --self-check` prints one JSON document on
+stdout and exits with its verdict; it needs no window and works in session 0. Its items include
+`install-root`, `app-payload`, `executable`, `hub-origin`, `local-entry`, `entry-target`, the hub
+tripwire items (required only when a hub origin is configured), `helper-payload`, `shell-payload`
+and `session`. `SummriseDesktop.exe --check-window` is the installer smoke: session 0 refuses with
+exit 2 and a named session line; an interactive session builds a visible window on the local entry
+(never the hub, never the window state) and logs `window and view built`, exit 0. **Never judge the
+Electron host by `shell.log`** — it writes none; `%LOCALAPPDATA%\Summrise\shell.log` is the Rust
+fallback's log. Tray "Diagnostics" shows the hub origin, local entry and log folder (no
+credentials). The Rust fallback's `--check-window`/`--panel` remain the fallback smoke; `--panel`
+needs WebView2, which is no longer bundled (the setup only logs the runtime state).
+
 ## Install (from a release)
 
 A release carries the installer, the app binary and the signed release document:
@@ -76,7 +160,14 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 :: verify — <port> is the value in <data>\device.port (18090 on published canary builds)
 curl http://127.0.0.1:<port>/api/health
 summrise-launch.exe --self-check C:\SummriseInstall --data C:\ProgramData\Summrise
+"C:\SummriseInstall\desktop\SummriseDesktop.exe" --self-check
 ```
+
+P1 installs the Electron desktop payload at `<install>\desktop\SummriseDesktop.exe` (+
+`resources\app.asar`); `SummriseShell` in `HKLM\...\Run` and both common shortcuts start it with
+zero arguments. `summrise-shell.exe` remains the window-only P1 fallback (`--panel`), not the
+default surface. The Electron `--self-check` outputs one JSON document; see "The Electron desktop
+host (P1)" above for its items and for the session rules of `--check-window`.
 
 Defaults: install `%ProgramFiles%\Summrise`, data `%ProgramData%\Summrise`, service
 `SummriseLaunch`. **Port:** published canary devices listen on `127.0.0.1:18090` — read the live
@@ -395,12 +486,18 @@ is gone and the loopback surface never changed. The certificate and key files ma
 ## Cutting a release
 
 1. **Build and sign**: `scripts/publish-canary.bash --version <v> --channel canary --mirror <url>
-   --launcher-key <seed> --release-key <seed> --out <dir>` builds the launcher and the app, signs both
-   sidecars and the release document, and builds the installer. It fails closed when a public key is
-   missing — an installer built without its keys cannot verify its own seed.
+   --launcher-key <seed> --release-key <seed> --out <dir>` builds the Rust runtime and the Electron
+   desktop payload, injects the version (`extraMetadata`; packaged asar `$VERSION`, PE face
+   `$VERSION.0`), faces and proves `SummriseDesktop.exe`, signs the payload exes and the setup,
+   signs both sidecars and the release document, and builds the installer with
+   `-DDESKTOP_SOURCE`. It requires Node, npm and Python, and fails closed when a public key is
+   missing — an installer built without its keys cannot verify its own seed. Signing runs after
+   pe-face; never sign an unfaced `SummriseDesktop.exe`.
 2. **Prove the installer, not just the build**: run it on a canary machine (`/S /D=<dir>`), then
-   `summrise-launch --self-check <dir> --data <data>` and `curl http://127.0.0.1:<port>/api/health`.
-   Both must pass before the version is called released.
+   `summrise-launch --self-check <dir> --data <data>`, `<dir>\desktop\SummriseDesktop.exe
+   --self-check` and `curl http://127.0.0.1:<port>/api/health`. All must pass (with the
+   `electron-windows-acceptance.md` §B real-machine checklist during P1) before the version is
+   called released.
 3. **Tag and publish**: `git tag -a v<v> -m "..." && git push origin v<v>`. `installer.yml` builds the
    assets, installs its own installer on the runner, and attaches them to the release when Actions can
    start a job; when it cannot, assemble the release from the local build and say so in the notes.

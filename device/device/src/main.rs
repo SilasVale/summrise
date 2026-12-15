@@ -24,7 +24,6 @@ mod check_record;
 mod config;
 mod console;
 mod console_entry;
-mod control;
 mod enroll;
 mod entry;
 mod event_log;
@@ -33,6 +32,7 @@ mod fsutil;
 mod helper;
 mod host;
 mod http;
+mod hub;
 mod identity;
 mod live_resource;
 mod lock;
@@ -82,6 +82,10 @@ use serve::{
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // The hub-move designation is a one-shot; `hub` owns the flag, inventory and exit code.
+    if hub::is_designate(&args) {
+        return hub::designate_main(&args).await;
+    }
     if args.first().and_then(|argument| argument.to_str()) == Some("--stage") {
         return match stage_from_args(&args[1..]) {
             Ok(result) => {

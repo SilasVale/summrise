@@ -150,6 +150,13 @@ impl Audit {
         self.append_line(row).await
     }
 
+    /// Append one control-role action row (`enroll`, `token`, `register`, `auth`, ...) to the
+    /// same `events.jsonl`. The row is the control crate's `Entry` shape; the control audit
+    /// bridge in `hub.rs` owns the call until S4b's audit index reads the hub log.
+    pub(crate) async fn record_control(&self, row: &summrise_control::audit::Entry<'_>) -> bool {
+        self.append_line(row).await
+    }
+
     /// Legacy spelling. Callers outside the MCP dispatch keep this signature and their
     /// byte-identical begin line: no `call` key is written when none was minted.
     #[allow(clippy::too_many_arguments)]
@@ -426,6 +433,51 @@ impl DeviceServer {
 
     pub(super) fn next_call_id(&self) -> u64 {
         self.audit.next_id()
+    }
+
+    /// Open the one audit pair a mesh stream runs under (C5a-S3): the `begin` half at
+    /// open, the `end` half in [`Self::audit_stream_close`] at terminal frame or
+    /// disconnect — one pair per stream, exactly the unary call's shape, never one
+    /// pair per chunk. Returns the pair's id, or `None` when the log refused the
+    /// `begin` (the caller refuses the open, as the unary audit gate does).
+    pub(crate) async fn audit_stream_open(
+        &self,
+        tool: &str,
+        arrival: Arrival,
+        peer: Option<&str>,
+        args: Option<&str>,
+    ) -> Option<u64> {
+        let id = self.next_call_id();
+        let allowed = self
+            .audit_begin(
+                id,
+                crate::http::now_ms(),
+                tool,
+                "allow",
+                arrival,
+                peer,
+                None,
+                args,
+                None,
+                None,
+                false,
+            )
+            .await;
+        allowed.then_some(id)
+    }
+
+    /// Close the pair [`Self::audit_stream_open`] opened: `ok` with no kind for a
+    /// clean end, or the closed failure kind for fault/revoked/disconnect.
+    pub(crate) async fn audit_stream_close(
+        &self,
+        id: u64,
+        ok: bool,
+        error_kind: Option<&'static str>,
+        arrival: Arrival,
+        peer: Option<&str>,
+    ) {
+        self.audit_end(id, ok, error_kind, arrival, peer, None, None, None, None)
+            .await;
     }
 
     pub(crate) async fn audit_refused(

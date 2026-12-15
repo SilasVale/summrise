@@ -27,6 +27,7 @@ pub(crate) const ENTRY_SUBKEY_MIN_EPOCH_FLAG: &str = "SUMMRISE_ENTRY_SUBKEY_MIN_
 /// fact shape follow the B5 page-subkey precedent (`page-subkey.json` beside the page it
 /// vouches for); here the directory is the entry's data directory and the certificate vouches
 /// for the assertions the page's sign-in cookie carries.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const ENTRY_SUBKEY_FILE: &str = "entry-subkey.json";
 
 /// The revocation floor as one pure decision: a decimal epoch, else 0 (nothing revoked).
@@ -50,6 +51,7 @@ pub(crate) fn min_epoch_from(value: Option<&str>) -> u64 {
 /// checked. The epoch match is trivial at this point by construction - the certificate is
 /// verified against its own epoch - because the assertion's workspace epoch is the verifier's
 /// pin check, not the subkey rotation counter.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn load_pinned(
     data: &std::path::Path,
     root: Option<VerifyingKey>,
@@ -88,11 +90,12 @@ pub(crate) struct SubkeyTrust {
 }
 
 impl SubkeyTrust {
-    /// The trust this process pins: the compiled root and the deployment floor.
+    /// The trust this process pins: the compiled root and the process floor (the deployment flag
+    /// and the persisted learned floor, whichever is higher).
     pub(crate) fn from_process(root_key: VerifyingKey) -> SubkeyTrust {
         SubkeyTrust {
             root_key,
-            min_epoch: min_epoch_from(std::env::var(ENTRY_SUBKEY_MIN_EPOCH_FLAG).ok().as_deref()),
+            min_epoch: crate::node::process_min_epoch(),
         }
     }
 
@@ -192,6 +195,24 @@ mod tests {
                 epoch: 3,
                 min_epoch: 4
             })
+        );
+    }
+
+    #[test]
+    fn the_entry_subkey_trust_reads_the_process_floor() {
+        let _guard = crate::node::process_floor_for_test(9);
+        let trust = SubkeyTrust::from_process(SigningKey::from_bytes(&ROOT_SEED).verifying_key());
+        assert_eq!(
+            trust.min_epoch, 9,
+            "the entry trust reads the process floor, not only the deployment env"
+        );
+        assert_eq!(
+            trust.verify(&certificate(8, NOW), 8, NOW),
+            Err(SubkeyError::RevokedEpoch {
+                epoch: 8,
+                min_epoch: 9
+            }),
+            "an epoch below the process floor is revoked"
         );
     }
 

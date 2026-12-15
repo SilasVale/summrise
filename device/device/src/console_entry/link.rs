@@ -4,6 +4,10 @@
 //! over both kinds under one lock (the shared-cap ruling). The process link is installed by the
 //! serve loop as its socket opens and replaced when it reconnects.
 
+// The unary entry relay was retired with C5b M3b (the hub entry serves control in-process);
+// the stream correlation helpers stay for the C5a stream lanes. TODO(S5/C5d): remove the unary
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -13,7 +17,7 @@ use summrise_protocol::{EntryCall, EntryReply, EntryStreamFrame};
 
 use super::stream::{StreamFail, STREAM_CHANNEL_SLOTS};
 use crate::console::Outbound;
-use crate::entry::upstream::{ControlPlane, UpstreamError, UpstreamFuture};
+use crate::entry::upstream::UpstreamError;
 
 /// The most entry calls in flight at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 16;
@@ -213,16 +217,4 @@ pub(crate) fn install(link: EntryLink) {
 pub(crate) async fn entry_call(call: EntryCall) -> Result<EntryReply, UpstreamError> {
     let link = cell().clone().ok_or(UpstreamError::Unavailable)?;
     link.call(call).await
-}
-
-/// The production control plane: the device's one console link.
-pub(crate) struct LinkedControlPlane;
-
-impl ControlPlane for LinkedControlPlane {
-    fn call<'a>(
-        &'a self,
-        call: EntryCall,
-    ) -> UpstreamFuture<'a, Result<EntryReply, UpstreamError>> {
-        Box::pin(async move { entry_call(call).await })
-    }
 }

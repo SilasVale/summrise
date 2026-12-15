@@ -22,12 +22,12 @@ mod link;
 mod reply;
 mod stream;
 
-pub(crate) use link::{install, EntryLink, LinkedControlPlane};
+pub(crate) use link::{install, EntryLink};
 pub(crate) use reply::deliver_reply;
 pub(crate) use stream::{deliver_stream, stream_open, StreamFail, StreamUp};
-// The channel capacity is read by the upstream tests; no production caller outside this module
-// names it, so the re-export is test-only and the constant stays stream's own.
-#[cfg(test)]
+// The channel capacity is read by the upstream tests and, since C5a-S3, by the mesh stream
+// source in production (`entry::upstream::MeshStreamSource` bounds its delivery channel by the
+// same slots rule), so the re-export is unconditional and the constant stays stream's own.
 pub(crate) use stream::STREAM_CHANNEL_SLOTS;
 
 #[cfg(test)]

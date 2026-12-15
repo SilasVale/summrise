@@ -1,0 +1,26 @@
+[Unit]
+Description=Summrise mesh relay (opaque TCP splice, tailnet only)
+Documentation=https://github.com/summrise/summrise
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=summrise
+Group=summrise
+# The relay splices opaque bytes and holds no identity; pinned TLS runs through the splice.
+# Tailnet-only bind (B4): no public route, no TLS at the relay.
+ExecStart=/opt/summrise-hub/summrise-relay --bind 100.85.163.159:8444
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=20
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

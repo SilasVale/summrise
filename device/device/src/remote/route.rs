@@ -12,8 +12,8 @@ use summrise_protocol::SubkeyCertificate;
 use summrise_mesh::keys::hex_decode;
 
 use super::{
-    admit_with_principal, Admitted, GrantRefusal, NonceLog, PeerDoor, PrincipalDoor, RemoteFrame,
-    Transport,
+    admit_grant_with_tool, admit_principal, admit_with_principal, Admitted, GrantRefusal, NonceLog,
+    PeerDoor, PrincipalDoor, RemoteFrame, Transport,
 };
 
 /// The route a mesh frame arrived under, and the facts the binding is checked against.
@@ -65,6 +65,68 @@ pub(crate) fn admit_mesh<'a>(
         nonces,
         principal,
     )
+}
+
+/// What a stream open was admitted as: the one admission returned a principal identity
+/// or a grant, and the producer needs no more than that it was admitted once.
+pub(crate) enum StreamAdmitted {
+    /// A console grant covering the stream's tool.
+    Grant,
+    /// A verified portable principal; the id is for the audit line's subject.
+    #[allow(dead_code)] // carried for the audit subject the stream door wiring will name
+    Principal(crate::principal::AdmittedPrincipal),
+}
+
+/// The mesh transport's one stream admission (C5a-S3): the same doors, in the same
+/// order, as [`admit_mesh`], for a `Kind::Req` frame carrying an `entry`
+/// (`stream.request`) open instead of an MCP request.
+///
+/// The differences from the unary pass are exactly the design's three:
+///
+/// 1. The principal door's target is the caller's (`mcp:<device>` in this lane —
+///    the temporary Q2 default; a dedicated stream door is the operator's call and
+///    would change what assertions are minted for).
+/// 2. A holder proof binds the HTTP-shaped open (`RequestBinding::PageApi` over the
+///    open body's method+path+cursor), never an MCP request: the entry that will
+///    mint such a proof knows those three facts, and no target-invented request.
+/// 3. A grant must cover `tool` (this lane: `terminal.read`, the read the stream
+///    performs), checked by the shared grant branch.
+///
+/// A token scope is never admitted here: over the mesh it has no signature and the
+/// unary pass refuses it the same way (`NoGrant`). One stream, one admission: the
+/// caller runs this once at open and produces the whole stream under it.
+#[allow(clippy::too_many_arguments)] // one argument per admission fact, as admit_mesh
+pub(crate) fn admit_mesh_stream(
+    frame: &RemoteFrame,
+    device_id: &str,
+    key: Option<&VerifyingKey>,
+    now_ms: i64,
+    nonces: &NonceLog,
+    principal: Option<&PrincipalDoor<'_>>,
+    route: Option<&RouteDoor<'_>>,
+    peer: Option<&PeerDoor<'_>>,
+    binding: &crate::principal::RequestBinding<'_>,
+    tool: &str,
+) -> Result<StreamAdmitted, GrantRefusal> {
+    if let Some(door) = peer {
+        if door.revocations.is_revoked(door.peer) {
+            return Err(GrantRefusal::PeerRevoked);
+        }
+    }
+    if let Some(door) = route {
+        admit_route(door, device_id, key, now_ms)?;
+    }
+    if let (Some(credential), Some(door)) = (frame.principal.as_ref(), principal) {
+        if frame.grant.is_some() || frame.token.is_some() {
+            return Err(GrantRefusal::PrincipalDenied("malformed"));
+        }
+        let admitted = admit_principal(credential, frame.subkey.as_ref(), door, binding, now_ms)?;
+        return Ok(StreamAdmitted::Principal(admitted));
+    }
+    // A token scope over the mesh is `NoGrant`, exactly as the unary pass decides:
+    // fall through to the grant branch, which refuses a grantless frame that way.
+    admit_grant_with_tool(frame, device_id, key, now_ms, nonces, Some(tool))?;
+    Ok(StreamAdmitted::Grant)
 }
 
 /// Check one route binding: signature first, then the peer ids, expiry and epoch floor.
@@ -225,10 +287,12 @@ mod tests {
     // The epoch subkey at the target: the certificate rides as a sibling member of the route
     // value, and the target chain-checks it against its pinned root before believing the
     // route's signature - never a root fallback once a certificate is present.
-    // (The epoch *floor* case is not exercised here: `admit_route` reads the floor from the
-    // process deployment flag, so a floor test would need environment manipulation. The floor
-    // is covered at the entry level (`tests/route.rs` revoked-epoch case, `entry/subkey.rs`
-    // unit tests) and at the protocol level (`protocol/subkey.rs` tests).)
+    // (The epoch *floor* case is not exercised here: `admit_route` reads the process floor
+    // (`SubkeyTrust::from_process`: the deployment flag and the persisted learned floor), so a
+    // floor test here would need a process-floor override. The floor is covered at the entry
+    // level (`tests/route.rs` revoked-epoch case, `entry/subkey.rs` unit tests), at the
+    // principal/revocation doors (`remote/pass.rs`, `console/tests/control.rs`) and at the
+    // protocol level (`protocol/subkey.rs` tests).)
     // ---------------------------------------------------------------------------------------
 
     fn subkey_signing() -> SigningKey {

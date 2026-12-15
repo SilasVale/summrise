@@ -213,7 +213,7 @@ fn the_endpoint_loads_the_registration_file_and_builds_the_channel_url() {
         mesh_broker_pin: None,
         mesh_broker_pin_next: None,
         mesh_broker_allow_insecure: false,
-        entry: crate::entry::EntryConfig::default(),
+        role: crate::config::RoleConfig::default(),
     };
 
     let loaded = ConsoleEndpoint::from_config(&config)
@@ -403,6 +403,88 @@ fn boot_refuses_a_broken_or_missing_persisted_subkey_chain() {
             "{label}: the refusal is typed: {error}"
         );
     }
+}
+
+// ---- C5b M5-2a: the stored enrollment credential keeps booting after a floor raise ----
+
+#[test]
+fn a_restart_after_a_rotation_with_an_epoch_n_credential_still_boots() {
+    let _env = node_env(Some("1"));
+    let _floor = crate::node::process_floor_for_test(3);
+    assert_eq!(
+        crate::node::persisted_floor(),
+        3,
+        "the guard installed the persisted learned floor at N+1"
+    );
+    let root = SigningKey::from_bytes(&[0x57; 32]);
+    let subkey = SigningKey::from_bytes(&[0x58; 32]);
+    let (dir, config, node_id) = node_link("m5-2a-boot-persisted-floor", true);
+    let node_id = node_id.expect("the fixture minted an identity");
+    // `signed_credential` issues at epoch 2: the stored credential is epoch N, and the learned
+    // floor is N+1.
+    let envelope = signed_credential(&subkey, &"ab".repeat(16), &node_id, &node_id);
+    let certificate =
+        summrise_protocol::sign_subkey(&root, 2, &subkey.verifying_key(), 1_700_000_000_000);
+    write_subkey_credential_file(&dir, &node_id, envelope, Some(certificate.to_value()));
+
+    let endpoint = ConsoleEndpoint::from_config_with_key(&config, Some(root.verifying_key()))
+        .expect("the stored epoch-N credential still boots under a persisted floor of N+1")
+        .expect("the console link is configured");
+    assert_eq!(
+        endpoint.pin(),
+        Some(&WorkspacePin::from_credential(&"ab".repeat(16), 2)),
+        "the boot pin is the credential's own N, not the raised floor"
+    );
+}
+
+#[test]
+fn an_env_floor_raised_above_the_stored_credential_still_boots() {
+    let _env = node_env(Some("1"));
+    // The guard sets the deployment floor at N+1 for its window; boot must ignore it for the
+    // stored credential.
+    let _floor = crate::node::process_floor_with_env_for_test(0, Some("3"));
+    let root = SigningKey::from_bytes(&[0x57; 32]);
+    let subkey = SigningKey::from_bytes(&[0x58; 32]);
+    let (dir, config, node_id) = node_link("m5-2a-boot-env-floor", true);
+    let node_id = node_id.expect("the fixture minted an identity");
+    let envelope = signed_credential(&subkey, &"ab".repeat(16), &node_id, &node_id);
+    let certificate =
+        summrise_protocol::sign_subkey(&root, 2, &subkey.verifying_key(), 1_700_000_000_000);
+    write_subkey_credential_file(&dir, &node_id, envelope, Some(certificate.to_value()));
+
+    let endpoint = ConsoleEndpoint::from_config_with_key(&config, Some(root.verifying_key()))
+        .expect("the stored epoch-N credential still boots under an env floor of N+1")
+        .expect("the console link is configured");
+    assert_eq!(
+        endpoint.pin(),
+        Some(&WorkspacePin::from_credential(&"ab".repeat(16), 2)),
+        "the boot pin is the credential's own N, not the env floor"
+    );
+}
+
+#[test]
+fn a_genuinely_invalid_credential_still_fails_under_a_raised_floor() {
+    let _env = node_env(Some("1"));
+    let _floor = crate::node::process_floor_for_test(3);
+    let root = SigningKey::from_bytes(&[0x57; 32]);
+    let forged = SigningKey::from_bytes(&[0x59; 32]);
+    let (dir, config, node_id) = node_link("m5-2a-boot-invalid-under-floor", true);
+    let node_id = node_id.expect("the fixture minted an identity");
+    let envelope = signed_credential(&forged, &"ab".repeat(16), &node_id, &node_id);
+    write_subkey_credential_file(&dir, &node_id, envelope, None);
+
+    let error = ConsoleEndpoint::from_config_with_key(&config, Some(root.verifying_key()))
+        .expect_err("a credential signed by another key still fails under the raised floor");
+    assert!(
+        matches!(
+            error,
+            ConsoleError::Credential {
+                reason: summrise_protocol::enrollment::EnrollmentError::BadSignature,
+                ..
+            }
+        ),
+        "the historical baseline does not make a forged credential verify: {error}"
+    );
 }
 
 // The process-wide pin is shared with the assertion tests in `remote`, so both modules take

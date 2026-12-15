@@ -13,6 +13,10 @@ pub(super) struct Health {
     pub(super) version: String,
     pub(super) channel: String,
     pub(super) pid: u32,
+    /// This process's resolved role (`node` or `hub`): the deployment and the page read it.
+    pub(super) role: &'static str,
+    /// The listener's scope: always `local` on the local entry.
+    pub(super) scope: &'static str,
     /// Count-only capacity: purposes, sessions and authors are not public health data.
     pub(super) txns_working: usize,
     pub(super) txns_max: usize,
@@ -28,6 +32,10 @@ pub(super) struct Status {
     pub(super) version: String,
     pub(super) channel: String,
     pub(super) pid: u32,
+    /// This process's resolved role (`node` or `hub`).
+    pub(super) role: &'static str,
+    /// The listener's scope: always `local` on the local entry.
+    pub(super) scope: &'static str,
     /// The same release under the name the tray's policy reads (`release`, the legacy body's key).
     pub(super) release: String,
     /// Seconds since the start recorded in `state.json`, or `null` when that stamp is not a time.
@@ -37,6 +45,21 @@ pub(super) struct Status {
     /// Count-only capacity, with no transaction declaration or attribution.
     pub(super) txns_working: usize,
     pub(super) txns_max: usize,
+}
+
+/// `GET /health` on the local entry: the page-compatible health shape with the local scope.
+///
+/// The hub entry has its own `/health` (the hub role's entry door); the local entry answers the
+/// same page shape with `role`/`scope: "local"` so the page reads one document on either origin.
+#[derive(Serialize)]
+pub(super) struct LocalHealth {
+    pub(super) status: &'static str,
+    pub(super) version: String,
+    pub(super) role: &'static str,
+    pub(super) scope: &'static str,
+    pub(super) uptime_s: u64,
+    /// No fleet exists on a local entry; the page draws no machine from this document.
+    pub(super) devices: usize,
 }
 
 /// The degraded health answer: the process serves, but it is not ready to do its job.
@@ -84,6 +107,7 @@ pub(super) fn error_response(
 
 /// An error body whose sentence is owned: enrollment refusals are `EnrollError`'s Display, and the
 /// panel shows that sentence rather than a second text.
+#[allow(dead_code)]
 pub(super) fn sentence_response(status: StatusCode, sentence: &str) -> Response {
     (status, Json(serde_json::json!({ "error": sentence }))).into_response()
 }

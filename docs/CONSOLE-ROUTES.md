@@ -20,7 +20,8 @@ C3b of C5b M3b removed 34 control pairs over 30 paths from this surface: enrollm
 grants, tokens, fleet, connections, static tools, workspace, members, peer resolution, mesh and the
 principal-assertion mint now live in the control role (`summrise-control`,
 `device/control/src/serve/`). This document covers only what the console still mounts; the control
-role's routes are its own contract. The hub entry will mount both roles.
+role's routes are its own contract. The hub entry mounts the control role's rows in-process
+behind its assertion/CSRF gate (see "Hub entry control mount" below).
 
 Scope: the **console** HTTP surface only. The device's own local server (MCP and the local page),
 the enrollment and browse brokers and the mesh broker build their own axum routers and are covered
@@ -189,3 +190,27 @@ the rest of the silent Access auto-operator.
   [Public and unauthenticated routes](#public-and-unauthenticated-routes).
 - The router's fallback (`.fallback(not_found)`) is not a route: every unknown path — page-shaped,
   API-shaped, or under `/entry/*` — is a plain empty 404, with no redirect into any page.
+
+## Hub entry control mount (C5b M3b)
+
+The hub entry (`device/device/src/entry/`) mounts the control role's rows directly:
+
+- `summrise_control::serve::router(state)` — the **32 control rows over 28 paths** in
+  `device/control/src/serve/routes.rs` (`CONTROL_ROUTES`), behind the entry's assertion gate
+  (root or chained epoch subkey), its existing origin/CSRF rule on state-changing methods, and
+  one `entry_route` ingress row per dispatched control request (`target: "console"` until C5d).
+  The entry verifies the cookie assertion once and inserts the control crate's
+  `VerifiedPrincipal` extension; handlers never re-verify it.
+- `summrise_control::preauth::router(state)` — the one pre-assertion row **`POST /devices`**
+  (`PREAUTH_ROUTES`), mounted outside the assertion gate and still behind the door's host,
+  hygiene and security layers. It also writes its one `entry_route` ingress row when dispatched.
+
+The entry's route matrix (`device/device/src/entry/routes/matrix.rs`) gains the **13 control
+rows** the M3b move added (`enroll.status`, `workspace.services{,.revoke}`,
+`workspace.shares{,.revoke}`, `workspace.mesh` GET/POST/DELETE, `members.list`,
+`members.join-codes` wire path `/members/join-codes` id `members.join_codes`, `members.role`,
+`members.remove`, `principal/assertion` id `assertion.mint`) and classifies **`devices.register`
+(`POST /devices`) as `Enroll`** — the pre-assertion class, distinct from `Control`. A local/node
+entry has no control state and mounts none of these rows: they keep the closed 501/`Refused`
+answers of the matrix, and no control store is ever opened. S4's `/mcp*` doors, S5's retired
+rows, and S4b's `/audit*`/`/journal/*`/`/denials` are not mounted here.

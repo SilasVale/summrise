@@ -10,11 +10,11 @@ use std::net::{IpAddr, SocketAddr};
 use summrise_release::Channel;
 
 use super::{
-    ConfigError, CONSOLE_TOKEN_FLAG, CONSOLE_URL_FLAG, ENTRY_BIND_FLAG, ENTRY_CERT_FLAG,
-    ENTRY_CONTROL_PLANE_FLAG, ENTRY_HOST_FLAG, ENTRY_KEY_FLAG, ENTRY_PAGE_DIR_FLAG,
+    ConfigError, CONSOLE_TOKEN_FLAG, CONSOLE_URL_FLAG, ENTRY_BIND_FLAG, ENTRY_HOST_FLAG,
     ENTRY_TRUSTED_PROXY_FLAG, MESH_BROKERS_FLAG, MESH_BROKER_ALLOW_INSECURE_FLAG, MESH_BROKER_FLAG,
     MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG, MESH_RELAYS_FLAG, MESH_RELAY_FLAG,
-    MESH_STUN_FLAG,
+    MESH_STUN_FLAG, ROLE_FLAG, SUBKEY_CERTIFICATE_FILE_FLAG, SUBKEY_KEY_FILE_FLAG,
+    SUBKEY_MIN_EPOCH_FLAG,
 };
 
 /// The flags the app accepts, so an unknown argument can be refused by name.
@@ -40,12 +40,12 @@ pub(super) enum Flag {
     MeshBrokerPinNext,
     MeshBrokerAllowInsecure,
     EntryBind,
-    EntryCert,
-    EntryKey,
     EntryHost,
     EntryTrustedProxy,
-    EntryPageDir,
-    EntryControlPlane,
+    Role,
+    SubkeyKeyFile,
+    SubkeyCertificateFile,
+    SubkeyMinEpoch,
 }
 
 impl Flag {
@@ -71,12 +71,12 @@ impl Flag {
             MESH_BROKER_PIN_NEXT_FLAG => Some(Flag::MeshBrokerPinNext),
             MESH_BROKER_ALLOW_INSECURE_FLAG => Some(Flag::MeshBrokerAllowInsecure),
             ENTRY_BIND_FLAG => Some(Flag::EntryBind),
-            ENTRY_CERT_FLAG => Some(Flag::EntryCert),
-            ENTRY_KEY_FLAG => Some(Flag::EntryKey),
             ENTRY_HOST_FLAG => Some(Flag::EntryHost),
             ENTRY_TRUSTED_PROXY_FLAG => Some(Flag::EntryTrustedProxy),
-            ENTRY_PAGE_DIR_FLAG => Some(Flag::EntryPageDir),
-            ENTRY_CONTROL_PLANE_FLAG => Some(Flag::EntryControlPlane),
+            ROLE_FLAG => Some(Flag::Role),
+            SUBKEY_KEY_FILE_FLAG => Some(Flag::SubkeyKeyFile),
+            SUBKEY_CERTIFICATE_FILE_FLAG => Some(Flag::SubkeyCertificateFile),
+            SUBKEY_MIN_EPOCH_FLAG => Some(Flag::SubkeyMinEpoch),
             _ => None,
         }
     }
@@ -103,12 +103,12 @@ impl Flag {
             Flag::MeshBrokerPinNext => MESH_BROKER_PIN_NEXT_FLAG,
             Flag::MeshBrokerAllowInsecure => MESH_BROKER_ALLOW_INSECURE_FLAG,
             Flag::EntryBind => ENTRY_BIND_FLAG,
-            Flag::EntryCert => ENTRY_CERT_FLAG,
-            Flag::EntryKey => ENTRY_KEY_FLAG,
             Flag::EntryHost => ENTRY_HOST_FLAG,
             Flag::EntryTrustedProxy => ENTRY_TRUSTED_PROXY_FLAG,
-            Flag::EntryPageDir => ENTRY_PAGE_DIR_FLAG,
-            Flag::EntryControlPlane => ENTRY_CONTROL_PLANE_FLAG,
+            Flag::Role => ROLE_FLAG,
+            Flag::SubkeyKeyFile => SUBKEY_KEY_FILE_FLAG,
+            Flag::SubkeyCertificateFile => SUBKEY_CERTIFICATE_FILE_FLAG,
+            Flag::SubkeyMinEpoch => SUBKEY_MIN_EPOCH_FLAG,
         }
     }
 }

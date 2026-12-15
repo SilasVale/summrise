@@ -115,49 +115,12 @@ impl Running {
     }
 
     /// The real panel snapshot, over loopback HTTP, with no production hook in the fixture.
-    /// The read needs this boot's panel token, which the S0/B5 bootstrap serves now that the
-    /// server-rendered panel page retired (S4): ticket first, then a single-use redeem.
+    /// The local entry is trusted by loopback + loopback Host; there is no panel token or
+    /// bootstrap ticket to redeem (the local gate replaced the panel token).
     async fn panel_snapshot(&self) -> Value {
         let http = reqwest::Client::new();
-        let ticket: Value = http
-            .get(format!(
-                "http://127.0.0.1:{}/api/panel/bootstrap",
-                self.port
-            ))
-            .send()
-            .await
-            .unwrap_or_else(|error| panic!("GET /api/panel/bootstrap is answered: {error}"))
-            .text()
-            .await
-            .map(|body| serde_json::from_str::<Value>(&body).expect("the bootstrap ticket is JSON"))
-            .unwrap_or_else(|error| panic!("the bootstrap answer is readable: {error}"));
-        let ticket = ticket
-            .get("ticket")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("the bootstrap answer carries a ticket: {ticket}"))
-            .to_owned();
-        let redeemed: Value = http
-            .post(format!(
-                "http://127.0.0.1:{}/api/panel/bootstrap/redeem",
-                self.port
-            ))
-            .body(serde_json::json!({ "ticket": ticket }).to_string())
-            .header("content-type", "application/json")
-            .send()
-            .await
-            .unwrap_or_else(|error| panic!("POST bootstrap redeem is answered: {error}"))
-            .text()
-            .await
-            .map(|body| serde_json::from_str::<Value>(&body).expect("the redeem answer is JSON"))
-            .unwrap_or_else(|error| panic!("the redeem answer is readable: {error}"));
-        let token = redeemed
-            .get("panel_token")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("the redeem answer carries the panel token: {redeemed}"))
-            .to_owned();
         let response = http
             .get(format!("http://127.0.0.1:{}/api/panel", self.port))
-            .header("x-summrise-panel", token)
             .send()
             .await
             .unwrap_or_else(|error| panic!("GET /api/panel is answered: {error}"));

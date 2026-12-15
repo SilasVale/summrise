@@ -12,6 +12,12 @@ before copying a command. The finalizer's source is short enough to read: the au
 `precheck_authority` (L106-116) and `validate_authority` (L118-125), and the executed sequence is
 `run` (L341-399).
 
+The 2.1.0 lane adds **candidate-before-pointer** (D10): the candidate phase verifies the draft, writes
+the exact verified bytes to a local candidate directory, and proves the public channel pointer is
+still the previous release — without staging, publishing or moving anything. Acceptance and the
+rollback drills run on that candidate; S4 then runs once after acceptance. The legacy 2.0.x sequence
+(S3 → S4) remains below; 2.1.0 inserts S3c between them and adds the hub verifier mode in S6.
+
 ## Notation
 
 ```bash
@@ -143,6 +149,7 @@ for `end`.
 | S1 | authority receipts | `AUTHORITY: … agree for $MAIN` |
 | S2 | config + HOLD | config pinned, HOLD prints `executed:false` |
 | S3 | draft phase | `DRAFT_VERIFIED`, `published:false` |
+| S3c | candidate phase (2.1.0, D10) | `CANDIDATE_VERIFIED`, candidate files written, `pointer_unchanged:true`; acceptance/drills use the candidate; **no stage/publish/promote** |
 | S4 | finalize phase | `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last:true` |
 | S5 | negative probe | second finalize refused, pointer unchanged |
 | S6 | public verifier | 41 PASS / 0 FAIL, wrapper ok |
@@ -349,6 +356,79 @@ jq -r '.inventory.sha256' "$RECEIPT_DIR/draft-verified.json"   # == config inven
 **Rollback** none needed: the phase is read-only against GitHub; the receipt directory is new. A
 refusal is a STOP - read `failure.json`, fix the cause, and ask the Lead for a new GO.
 
+## S3c · Candidate phase (2.1.0 default, before the pointer; D10)
+
+The pointer CAS is irreversible and devices are forward-only, so acceptance, Drill A and Drill B run
+**before** any mirror stage or pointer move. `--phase candidate` downloads and verifies the draft
+exactly as the draft phase does, requires a complete `pointer_previous` `{sha256,bytes}` pin in the
+config, and proves the live public pointer still hashes to it. It then copies the verified draft
+bytes to a fresh `--candidate-out` directory (0600 files, 0700 directory) and records the rollback
+evidence. It never acquires the publication lock, never calls the mirror adapter, never publishes,
+never stages and never writes the pointer; the mirror's `atomic_new` stage target is untouched, so
+S4 can still stage exactly once after acceptance.
+
+```bash
+CANDIDATE="$EV/candidate-$VERSION"
+# Optional but recommended: the previous release's recorded SHA256SUMS (2.0.50 = 16 leaves) for
+# the rollback evidence; it is pinned in the receipt and never fetched or edited here.
+PREV_SUMS="$E/previous-2.0.50-SHA256SUMS"
+python3 -B "$FIN" --config "$CFG" --config-sha256 "$CONFIG_SHA256" --evidence "$EV" \
+  --execute --phase candidate --candidate-out "$CANDIDATE" \
+  --rollback-manifest "$PREV_SUMS" \
+  | tee "$EV/receipts/execute-candidate-$VERSION.log"
+```
+
+**Expected** one JSON line:
+
+```json
+{"assets": 16, "candidate_dir": ".../candidate-2.1.0", "evidence": ".../release-final-...",
+ "pointer_unchanged": true, "published": false, "state": "CANDIDATE_VERIFIED"}
+```
+
+(`assets` is the release's role/asset count: 16 for legacy 2.0.x, 22 for the 8-role 2.1.0 set.)
+
+The evidence directory holds `candidate-verified.json` (`state`, `published:false`, `assets`,
+`candidate_dir`, `inventory`, `pointer_previous`, `pointer_unchanged:true`, `pointer` proof,
+`files` pins, and `rollback` when requested), `pointer-unchanged.json`, and
+`rollback-manifest.json` when `--rollback-manifest` is given. The candidate directory's file set and
+byte pins equal the verified draft; the pointer bytes are unchanged.
+
+**Verify**
+
+```bash
+RECEIPT_DIR=$(ls -dt "$EV"/release-final-* | head -1); echo "$RECEIPT_DIR"
+jq . "$RECEIPT_DIR/candidate-verified.json"
+jq -r '.state, .published, .pointer_unchanged, .assets' "$RECEIPT_DIR/candidate-verified.json"
+test "$(find "$CANDIDATE" -maxdepth 1 -type f | wc -l)" = "$(jq -r '.assets' "$RECEIPT_DIR/candidate-verified.json")"
+curl -fsS "$POINTER" | sha256sum          # still equals POINTER_PREV
+```
+
+**Properties and refusals** (all fixture-tested): a second candidate run with a new directory is
+read-only and returns the same state; an existing non-empty `--candidate-out` is refused without
+deleting anything; a candidate directory inside the mirror artifact root or containing the pointer
+path is refused; a pointer that moved since S0 refuses with `candidate-before-pointer violated` and
+writes no candidate bytes; an absent/incomplete `pointer_previous` pin or a malformed rollback
+SHA256SUMS is refused; a `go:false`/non-`--execute` invocation is HOLD and downloads nothing;
+`--candidate-out`/`--rollback-manifest` are refused on other phases. A candidate run never leaves a
+mirror/version directory, a publication lock, a `publish.json` or a moved pointer.
+
+**Acceptance**: Phase C/E/G/H/I and Drill A/B install the candidate artifacts (hub binary + sidecar,
+Setup, etc.) from the candidate directory (or the CI draft bytes it was verified from). The pointer
+stays at the previous release; no public mirror version directory exists yet.
+
+**Rollback evidence**: `--rollback-manifest` pins the previous version's `SHA256SUMS` (sha256,
+bytes, file list) in `candidate-verified.json` without fetching it; the operator keeps that version's
+directory and `SummriseSetup-<previous>-canary.exe` on the mirror until the rollback window closes
+(D11/D20). `verify-release.py --previous-version 2.0.50 --previous-sha256sums FILE
+--previous-base-url URL` (S6) re-proves the old directory still serves its exact manifest, every
+listed leaf, and `READY`. Rollback execution/kit verification remains deploy-lane
+(`verify-rollback-kit.py`, `backup-console-host.ps1`, `restore-console-host.ps1`,
+`deploy-hub.sh --rollback`); the release lane never edits the pointer to roll back.
+
+**Rollback of the step itself** none needed: no mirror/GitHub/pointer state is written. On a
+refusal, read `failure.json`; fix the pointer drift or inputs and get a fresh Lead GO. Do **not**
+run S4 until acceptance is green; do not reuse a candidate directory across runs.
+
 ## S4 · Finalize phase: publish and the pointer CAS, exactly once
 
 Re-anchor the pointer immediately before, and confirm no lock:
@@ -415,7 +495,8 @@ pointer sha unchanged from S4. **Never a third invocation.**
 ## S6 · Public verifier
 
 The manifest is per release (`version`, `tag`, `channel`, `source_sha`, `pointer_sha256`,
-`pointer_bytes`, 16 asset rows); the release lane derives it from the draft. With the manifest ready:
+`pointer_bytes`, asset rows — 16 for legacy 2.0.x, 22 for the 8-role 2.1.0 set, optionally `roles`);
+the release lane derives it from the draft. With the manifest ready:
 
 ```bash
 mkdir -p "$EV/verify"
@@ -430,15 +511,44 @@ bash "$WT/scripts/verify-release.sh" "$VERSION" \
   --mirror "$ARTIFACT_BASE" --console https://console.saisi.online --console-version "$VERSION"
 ```
 
+For the **2.1.0 hub origin** (R0 keeps the legacy 2.0.x default count of 16; the 2.1.0 manifest
+carries `roles` or `--expected-count 22`; R1 flips the default and the docs to 22):
+
+```bash
+python3 "$WT/scripts/verify-release.py" --version "$VERSION" \
+  --manifest "$E/verify-manifest-$VERSION.json" \
+  --hub-url https://console.saisi.online --forbid-retired-roles \
+  --pointer-previous "$POINTER_PREV" --timeout 300 --retries 3 \
+  --previous-version 2.0.50 --previous-sha256sums "$NOW_PREV_SUMS" \
+  --out "$EV/verify/verify-release-$VERSION-evidence.json" \
+  | tee "$EV/verify/verify-release-$VERSION-run.log"
+
+bash "$WT/scripts/verify-release.sh" "$VERSION" \
+  --mirror "$ARTIFACT_BASE" --hub https://console.saisi.online
+```
+
+`--hub-url`/`--origin-url` asserts the hub's `/health` is 200 JSON with `status=ok`,
+`version=$VERSION`, `role=hub`, `scope=hub`, and the page meta is `$VERSION`; the actual health JSON
+is recorded in the evidence `inputs`. `--forbid-retired-roles` fails if any `summrise-console*` or
+`summrise-shell*` asset is listed. `--expected-count` (or a manifest `expected_count`/`roles`) sets
+the required asset count; `--console-url` remains the legacy 2.0.x mode (health `/health` + page meta
+only) and is mutually exclusive with `--hub-url`. `--previous-version` + `--previous-sha256sums`
+(+ optional `--previous-base-url`) proves the previous versioned directory is still intact for
+rollback. `verify-release.sh --hub` performs the same hub health/page checks; `--console` remains
+legacy (`--console-version` is legacy-only).
+
 `$RELAY` is the tailnet SOCKS relay described in `RELEASE.md` §"When GitHub's TLS endpoint drops";
 public HTTP stays direct.
 
-**Expected** `TOTAL 41 PASS / 0 FAIL   VERDICT=PASS` plus `EVIDENCE_JSON <path>`; the wrapper prints
-`verify-release: ok`.
+**Expected** `TOTAL <N> PASS / 0 FAIL   VERDICT=PASS` plus `EVIDENCE_JSON <path>` (41 for the legacy
+2.0.x set; the 2.1.0 count includes the hub checks, each of the 22 assets, and the rollback rows);
+the wrapper prints `verify-release: ok`.
 
-**Verify** the pointer names this version, the 16 leaves hash to their published digests,
+**Verify** the pointer names this version, every leaf hashes to its published digest,
 `SHA256SUMS`/`READY` agree, the tag object differs from its peeled commit and the peeled commit is
-`source_sha`, and the console `/health` and page meta are `$VERSION` (after S7).
+`source_sha`, and the hub `/health` (`status=ok`, `role=hub`, `scope=hub`) and page meta are
+`$VERSION` (after S7); with `--previous-version`, the old directory's SHA256SUMS/leaves/READY are
+intact.
 
 **Rollback** none: read-only. A FAIL is a STOP; do not weaken a check.
 
@@ -577,6 +687,7 @@ notes page.
 | S0/S1 red, dirty tree, main moved | fix, re-read `MAIN`, back to S0 | tag/push/finalize |
 | S2 config or HOLD red | fix inputs, rebuild config | edit a pin by hand |
 | S3 draft refusal | read `failure.json`, STOP | retry, resume |
+| S3c candidate refusal / pointer moved / bad candidate dir | read `failure.json`, fix drift or inputs, Lead re-authorizes | resume the step, hand-edit the pointer |
 | S4 finalize refusal / CAS / lock | read `result.json`/`failure.json`; re-GET pointer, rebuild config, Lead re-authorizes | rerun, resume, hand-edit pointer, delete lock |
 | S4 published but promote failed | record the published-but-unpromoted split; Lead decides fix-forward | a second promote |
 | S8 soak red | record the matrix; Lead decides fix-forward or revocations | edit the pointer |

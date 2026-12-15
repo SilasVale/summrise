@@ -59,36 +59,44 @@ pub const MESH_BROKER_PIN_NEXT_FLAG: &str = "--mesh-broker-pin-next";
 /// trusted and plaintext.
 pub const MESH_BROKER_ALLOW_INSECURE_FLAG: &str = "--mesh-broker-allow-insecure";
 
-/// The flag naming the entry door's public bind address (for example `0.0.0.0:7738`).
+/// The flag naming the hub entry's loopback bind address (for example `127.0.0.1:7738`).
 ///
-/// Absent means the door is off: no certificate is read, no identity is loaded and no listener is
-/// created. It is a flag and a file fact, never an environment variable, because a public listener
-/// should be a deliberate operator instruction.
+/// Only a hub binds it; a node has no hub-entry listener at all. A non-loopback value is refused:
+/// the entry is loopback HTTP behind the deployment's TLS reverse proxy and never terminates TLS
+/// itself.
 pub const ENTRY_BIND_FLAG: &str = "--entry-bind";
 
-/// The flag naming the entry door's PEM certificate chain (leaf first).
-pub const ENTRY_CERT_FLAG: &str = "--entry-cert";
-
-/// The flag naming the entry door's PEM private key.
-pub const ENTRY_KEY_FLAG: &str = "--entry-key";
-
-/// The flag naming one allowed `Host` value for the entry door; it may repeat.
+/// The flag naming one allowed `Host` value for the hub entry; it may repeat.
 pub const ENTRY_HOST_FLAG: &str = "--entry-host";
 
-/// The flag naming the one proxy address whose forwarded identity headers the door believes.
+/// The flag naming the one proxy address whose forwarded headers the hub entry believes.
 pub const ENTRY_TRUSTED_PROXY_FLAG: &str = "--entry-trusted-proxy";
 
-/// The flag naming an operator-supplied page directory for the entry door.
-pub const ENTRY_PAGE_DIR_FLAG: &str = "--entry-page-dir";
-
-/// The flag naming the control-plane peer the entry asks for its bootstrap calls (C3-3).
-pub const ENTRY_CONTROL_PLANE_FLAG: &str = "--entry-control-plane";
-
-/// The file the entry door's facts are persisted in, under `<data>`.
+/// The dev/test override of the role `<data>/role.json` names (`hub` or `node`).
 ///
-/// The launcher and the operator write it; the app refuses a file that is not private to its
-/// owner, because it names the certificate and key of a public listener.
-pub const ENTRY_FILE: &str = "entry.json";
+/// Not a deployment fact: the role is a deliberate operator instruction persisted in the private
+/// role file. There is no environment variable that designates a role.
+pub const ROLE_FLAG: &str = "--role";
+
+/// The file the hub role and its deployment facts are persisted in, under `<data>`.
+///
+/// The operator writes it; the app refuses a file that is not private to its owner, because it
+/// names the hub entry and the control deployment facts. Absent means this device is a node.
+pub const ROLE_FILE: &str = "role.json";
+
+/// The flag naming the epoch subkey seed file (dev/test override of `control.subkey_key_file`).
+pub const SUBKEY_KEY_FILE_FLAG: &str = "--subkey-key-file";
+
+/// The flag naming the epoch subkey certificate file (dev/test override).
+pub const SUBKEY_CERTIFICATE_FILE_FLAG: &str = "--subkey-certificate-file";
+
+/// The flag naming the accepted revocation floor (dev/test override of `control.min_epoch`).
+pub const SUBKEY_MIN_EPOCH_FLAG: &str = "--subkey-min-epoch";
+
+/// The one-shot flag that binds an existing control store to this hub's node id and exits.
+///
+/// A hub move step, never a serving flag: `summrise-device --designate-hub --data <data>`.
+pub const DESIGNATE_HUB_FLAG: &str = "--designate-hub";
 
 /// The environment flag that lets this device dial a peer over the mesh (P5-2). Off unless `1`.
 ///

@@ -26,11 +26,7 @@ pub(crate) fn origin_allowed(
     allowed_hosts: &[String],
 ) -> bool {
     match origin {
-        Some(origin) => allowed_hosts.iter().any(|host| {
-            origin
-                .strip_prefix("https://")
-                .is_some_and(|named| named.eq_ignore_ascii_case(host))
-        }),
+        Some(origin) => super::origin::origin_allowed_for(origin, allowed_hosts),
         None => sec_fetch_site.is_some_and(|site| site.eq_ignore_ascii_case("same-origin")),
     }
 }
