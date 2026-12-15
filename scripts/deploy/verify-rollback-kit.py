@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Verify a seed-free 9VH console rollback kit or state-only snapshot kit (D0/Drill A/F3).
+r"""Verify a seed-free 9VH console rollback kit or state-only snapshot kit (D0/Drill A/F3).
 
 Real 9VH layout (survey 2026-12-16): the console store root is `C:/SummriseConsole` itself (the
-`run-console.cmd --data` value), **not** `C:/SummriseConsole/data`; state files sit beside the exe.
+`run-console.cmd --data` value; the live file sets `DIR=C:\SummriseConsole` and passes `--data %DIR%`,
+`%DIR%\grant.seed`, `%DIR%\operator.token`), **not** `C:/SummriseConsole/data`; state files sit beside
+the exe. `parse_cmd` expands `%VAR%` from the file's own `set` lines, so the real `%DIR%` file resolves
+and an unknown `%VAR%` fails clearly.
 `backup-console-host.ps1` produces one of two seed-free kit shapes:
 
   full kit (default):
@@ -15,7 +18,9 @@ Real 9VH layout (survey 2026-12-16): the console store root is `C:/SummriseConso
                                            sessions.json/operator.token/audit.db*/console-token.json
     <kit>/snapshot.sha256                  manifest over snapshot/data (kit-relative paths)
     <kit>/audit/audit-export.jsonl         audit export (optional here; required with --require-audit)
-    <kit>/backup.json                      receipt (mode=full, hashes, data_dir, excluded seeds, ...)
+    <kit>/audit/audit-export.meta.json     export route/bounds/bytes/sha256/lines/headers + ACL facts
+    <kit>/backup.json                      receipt (mode=full, hashes, data_dir, excluded seeds,
+                                           audit route/bounds/sha/lines, ACL facts, ...)
 
   state-only kit (`-StateOnly`, migration snapshot; NOT restorable):
     <kit>/snapshot/data/                   as above
@@ -26,9 +31,12 @@ Real 9VH layout (survey 2026-12-16): the console store root is `C:/SummriseConso
 
 Checks: mode + layout, console exe sha (or recorded live sha for state-only), manifest(s) and every
 hash, no seed/custody file anywhere (including the seed basename named by run-console.cmd), cmd flags
-(data/seed/token), operator token present non-empty, state-only snapshot allowlist + JSON decode +
-legacy workspace defaults (absent grant_epoch = 1; absent fields defaulted), audit export non-empty
-when present, receipt consistency.
+expanded and absolute (data/seed/token; an unresolved `%VAR%` fails), operator token present non-empty,
+state-only snapshot allowlist + JSON decode + legacy workspace defaults (absent grant_epoch = 1;
+absent fields defaulted), audit export non-empty with route `from`/`to` bounds matching receipt + meta
+(bare `/audit/export` is HTTP 400 invalid_range), receipt `acl_secured` + SYSTEM/Administrators SIDs
+(Windows ACLs themselves are checked natively by `-VerifyOnly` on 9VH; this verifier runs on vm2),
+receipt consistency.
 
 Usage:
   verify-rollback-kit.py --kit DIR --expected-console-sha HEX [--out FILE] [--require-audit]
@@ -114,12 +122,47 @@ def verify_manifest(manifest_path: Path, kit: Path, root: Path, must_cover=()):
     return rows, bad, listed
 
 
+def expand_cmd_vars(text: str) -> str:
+    """Expand %VAR% from the file's own `set VAR=value` / `set "VAR=value"` lines.
+
+    The real 9VH run-console.cmd sets DIR=C:\\SummriseConsole and passes --data %DIR% (plus
+    %DIR%\\grant.seed, %DIR%\\operator.token). Nested set values are expanded iteratively; unknown
+    %VAR% is left literal so cmd_detail fails clearly. Only the cmd file is consulted (no host env).
+    """
+    vars_ = {}
+    for line in re.split(r"\r?\n", text):
+        m = re.match(r'^\s*@?set\s+(?:"([^=]+)=(.*)"|([^=\s/][^=\s]*)=(.*))\s*$', line, re.IGNORECASE)
+        if not m:
+            continue
+        name = m.group(1) if m.group(1) is not None else m.group(3)
+        value = m.group(2) if m.group(1) is not None else m.group(4)
+        if name and name.strip():
+            vars_[name.strip().lower()] = value.strip()
+    out = text
+    for _ in range(8):
+        changed = False
+
+        def repl(m):
+            nonlocal changed
+            key = m.group(1).lower()
+            if key in vars_:
+                changed = True
+                return vars_[key]
+            return m.group(0)
+
+        out = re.sub(r"%([A-Za-z_][A-Za-z0-9_]*)%", repl, out)
+        if not changed:
+            break
+    return out
+
+
 def parse_cmd(text: str):
+    text = expand_cmd_vars(text)
     flags = {}
     for flag in ("--data", "--grant-key-file", "--grant-seed-file", "--operator-token-file", "--bind", "--port"):
-        m = re.search(rf"{re.escape(flag)}\s+\"?([^\"\r\n]+?)\"?(?:\s|$)", text, re.IGNORECASE)
+        m = re.search(rf"{re.escape(flag)}\s+(?:\"([^\"\r\n]+)\"|([^\s\"\r\n]+))", text, re.IGNORECASE)
         if m:
-            flags[flag] = m.group(1).strip()
+            flags[flag] = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
     return flags
 
 
@@ -148,16 +191,33 @@ def receipt_cmd_flags(rc):
     return out or None
 
 
+UNRESOLVED_VAR = re.compile(r"%[A-Za-z_][A-Za-z0-9_]*%")
+
+
+def _abs_path(value: str) -> bool:
+    return bool(re.match(r"^(?:[A-Za-z]:[\\/]|/)", value))
+
+
 def cmd_detail(flags):
     seed_flag = "--grant-key-file" if "--grant-key-file" in flags else ("--grant-seed-file" if "--grant-seed-file" in flags else None)
     seed_path = flags.get(seed_flag, "") if seed_flag else ""
     detail = []
     ok = True
+    data_path = flags.get("--data", "")
+    for label, path in (("--data", data_path),
+                        (seed_flag or "--grant-key-file", seed_path),
+                        ("--operator-token-file", flags.get("--operator-token-file", ""))):
+        if path and UNRESOLVED_VAR.search(path):
+            ok = False
+            detail.append(f"unresolved cmd variable in {label}={path} (add set lines or expand run-console.cmd)")
+        elif path and not _abs_path(path):
+            ok = False
+            detail.append(f"{label}={path} is not an absolute path")
     if not flags.get("--data"):
         ok = False
         detail.append("no --data flag")
     else:
-        detail.append(f"--data={flags['--data']}")
+        detail.append(f"--data={data_path}")
     if not seed_flag:
         ok = False
         detail.append("no --grant-key-file/--grant-seed-file flag (holder seed injection path unknown)")
@@ -173,6 +233,15 @@ def cmd_detail(flags):
     if flags.get("--bind"):
         detail.append(f"--bind={flags['--bind']}")
     return ok, detail, seed_flag, seed_path
+
+
+def parse_audit_bounds(route: str):
+    """Return (from_ms, to_ms) from an audit export route, or None when either bound is absent."""
+    mf = re.search(r"[?&]from=(\d+)", route or "")
+    mt = re.search(r"[?&]to=(\d+)", route or "")
+    if not mf or not mt:
+        return None
+    return int(mf.group(1)), int(mt.group(1))
 
 
 def load_receipt(path: Path):
@@ -421,20 +490,103 @@ def main(argv):
         data_detail = ["snapshot/data/ missing"]
     add("data_json", data_ok, "; ".join(data_detail))
 
-    # --- audit export ---------------------------------------------------------
+    # --- audit export + route/bounds/meta -------------------------------------
+    audit_meta = kit / "audit" / "audit-export.meta.json"
     audit_ok = True
     if audit.is_file():
         size = audit.stat().st_size
         audit_ok = size > 0
-        add("audit_export", audit_ok, f"audit/audit-export.jsonl present ({size} bytes)" if audit_ok else "audit export is empty")
+        bits = []
+        if not audit_ok:
+            bits.append("audit export is empty")
+        else:
+            a_sha = sha256_file(audit)
+            with open(audit, "rb") as fh:
+                a_lines = sum(1 for _ in fh)
+            bits.append(f"audit/audit-export.jsonl present ({size} bytes, {a_lines} lines, sha256 {a_sha})")
+            if isinstance(backup, dict):
+                src = str(backup.get("audit_export_source") or "")
+                route = str(backup.get("audit_export_route") or "")
+                r_sha = str(backup.get("audit_export_sha256") or "").lower()
+                r_lines = backup.get("audit_export_lines")
+                if src in ("live", "pre-exported", "provided-file") and not r_sha:
+                    audit_ok = False
+                    bits.append("receipt has no audit_export_sha256 for the audit export")
+                if r_sha and r_sha != a_sha:
+                    audit_ok = False
+                    bits.append(f"audit sha256 mismatch: receipt {r_sha} != file {a_sha}")
+                if r_lines is not None and int(r_lines) != a_lines:
+                    audit_ok = False
+                    bits.append(f"audit line count mismatch: receipt {r_lines} != file {a_lines}")
+                bounds = parse_audit_bounds(route) if route else None
+                if route and bounds is None:
+                    audit_ok = False
+                    bits.append(f"receipt audit_export_route has no from/to epoch-ms bounds: {route}")
+                if src and src != "provided-file" and bounds is None:
+                    audit_ok = False
+                    bits.append("receipt audit_export_route missing from/to bounds for a fetched audit (bare /audit/export is HTTP 400 invalid_range; re-run -ExportAuditOnly)")
+                if src == "skipped":
+                    audit_ok = False
+                    bits.append("audit_export_source=skipped but audit/audit-export.jsonl exists")
+                if bounds:
+                    bf = backup.get("audit_from_ms")
+                    bt = backup.get("audit_to_ms")
+                    if bf is not None and int(bf) != bounds[0]:
+                        audit_ok = False
+                        bits.append(f"receipt audit_from_ms {bf} != route from={bounds[0]}")
+                    if bt is not None and int(bt) != bounds[1]:
+                        audit_ok = False
+                        bits.append(f"receipt audit_to_ms {bt} != route to={bounds[1]}")
+                if audit_meta.is_file():
+                    try:
+                        am = json.loads(audit_meta.read_text(encoding="utf-8"))
+                    except Exception as exc:  # noqa: BLE001
+                        am = None
+                        audit_ok = False
+                        bits.append(f"audit-export.meta.json is not valid JSON ({exc})")
+                    if isinstance(am, dict):
+                        m_sha = str(am.get("sha256") or "").lower()
+                        m_bytes = am.get("bytes")
+                        m_lines = am.get("lines")
+                        m_route = str(am.get("route") or "")
+                        m_bounds = parse_audit_bounds(m_route) if m_route else None
+                        if m_sha and m_sha != a_sha:
+                            audit_ok = False
+                            bits.append("audit-export.meta.json sha256 does not match audit-export.jsonl")
+                        if m_bytes is not None and int(m_bytes) != size:
+                            audit_ok = False
+                            bits.append("audit-export.meta.json bytes does not match audit-export.jsonl")
+                        if m_lines is not None and int(m_lines) != a_lines:
+                            audit_ok = False
+                            bits.append("audit-export.meta.json lines does not match audit-export.jsonl")
+                        if m_route and m_bounds is None:
+                            audit_ok = False
+                            bits.append("audit-export.meta.json route lacks from/to epoch-ms bounds")
+                        if route and m_route and m_route != route:
+                            audit_ok = False
+                            bits.append("audit-export.meta.json route does not match backup.json audit_export_route")
+                        if src and src != "provided-file" and (not m_route or m_bounds is None):
+                            audit_ok = False
+                            bits.append("audit-export.meta.json has no route/bounds for the fetched audit")
+                    elif am is not None:
+                        audit_ok = False
+                        bits.append("audit-export.meta.json is not a JSON object")
+                elif src and src not in ("provided-file", "skipped"):
+                    audit_ok = False
+                    bits.append("audit/audit-export.meta.json missing (needed to prove route/bounds; re-run -ExportAuditOnly)")
+        add("audit_export", audit_ok, "; ".join(bits))
     else:
         msg = "audit/audit-export.jsonl absent"
+        if audit_meta.is_file():
+            audit_ok = False
+            msg += " but audit-export.meta.json exists"
         if args.require_audit:
             audit_ok = False
             add("audit_export", False, msg + " (--require-audit)")
         else:
             add("audit_export", True, msg + " (warning only; pass --require-audit for the acceptance gate)")
     summary["audit_export_bytes"] = audit.stat().st_size if audit.is_file() else None
+    summary["audit_export_meta_present"] = audit_meta.is_file()
 
     # --- backup.json receipt --------------------------------------------------
     backup_ok = False
@@ -460,8 +612,18 @@ def main(argv):
             for key in ("snapshot_files", "state_files_present", "state_files_absent", "excluded_seed_files"):
                 if key not in backup:
                     probs.append(f"receipt missing {key}")
+            if backup.get("acl_secured") is not True:
+                probs.append("receipt acl_secured is not true (kit dir ACL not verified; re-run the backup with the current script or secure the kit dir)")
+            else:
+                if backup.get("acl_inheritance_protected") is False:
+                    probs.append("receipt acl_inheritance_protected is false")
+                sids = backup.get("acl_allowed_sids")
+                if not isinstance(sids, list) or "S-1-5-18" not in sids or "S-1-5-32-544" not in sids:
+                    probs.append("receipt acl_allowed_sids does not name SYSTEM + BUILTIN\\Administrators")
+                if not backup.get("acl_icacls_command"):
+                    probs.append("receipt has no acl_icacls_command")
             backup_ok = not probs
-            add("backup_json", backup_ok, "receipt valid (sha, seed exclusion, manifest hashes, snapshot + state file lists)" if backup_ok else "; ".join(probs[:6]))
+            add("backup_json", backup_ok, "receipt valid (sha, seed exclusion, manifest hashes, snapshot + state file lists, ACL secured)" if backup_ok else "; ".join(probs[:6]))
     else:
         add("backup_json", False, "backup.json missing")
 

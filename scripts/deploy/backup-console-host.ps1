@@ -12,8 +12,10 @@ records the audit gap explicitly (acceptance requires the audit).
 
 The real 9VH store root (survey 2026-12-16) is C:\SummriseConsole itself: run-console.cmd passes
 `--data C:\SummriseConsole`, so the state files sit beside the exe (there is no C:\SummriseConsole\data).
-The data root is read from run-console.cmd's --data (resolved under -ConsoleDir) or overridden with
--DataDir; it must be the console dir or a subdir of it. A state-only snapshot copies only the present
+The live file writes `set DIR=C:\SummriseConsole` and passes `--data %DIR%` (and `%DIR%\grant.seed`,
+`%DIR%\operator.token`); Parse-RunConsoleCmd expands `%VAR%` from the file's `set` lines before
+resolving flags. The data root is read from run-console.cmd's expanded --data (resolved under
+-ConsoleDir) or overridden with -DataDir; it must be the console dir or a subdir of it. A state-only snapshot copies only the present
 allowlist state files (workspace.json, tokens.json, devices.json, codes.json, join-codes.json,
 connections.json, peer-revocations.json) plus sessions.json, operator.token, console-token.json and
 audit.db*; absent join-codes.json/peer-revocations.json is normal (5/7 state files on 9VH).
@@ -24,8 +26,18 @@ Creates C:\SummriseRollback\2.0.50-<TS>\ (the "rollback kit" for Drill A / D0):
   snapshot\data\          state-only snapshot: present state files + sessions/operator token/audit db/console-token (NO page/, NO exe, NO seed)
   snapshot.sha256         "<sha256>  snapshot/data/<path>" over every file in snapshot\data\
   audit\audit-export.jsonl audit export fetched from the running console (operator token in memory only)
+  audit\audit-export.meta.json  export route/bounds/bytes/sha256/lines/headers + ACL facts (no secrets)
   backup.json             receipt (mode, data_dir, hashes, parsed flags, excluded seed names, counts; no secrets)
   console-console.log     optional copy of C:\SummriseConsole\console.log (outside console\, not manifest)
+
+The audit export route is bounded: GET <origin>/audit/export?from=<ms>&to=<ms> (range [from,to) epoch ms;
+bare /audit/export is HTTP 400 invalid_range). Defaults: from=0, to=4102444800000 (2100-01-01), verified
+against the real 9VH console (27,518 rows at rehearsal); the response's x-audit-range/x-audit-since are
+recorded in audit-export.meta.json. If the range hits the 50,000-line scan bound the console returns
+HTTP 413 range_too_large: split into consecutive from/to ranges, export each, concatenate chronologically.
+The kit directory is hardened to owner-only ACL (SYSTEM + BUILTIN\Administrators, inheritance removed),
+verified recursively, and its icacls facts recorded in the receipt; the parent C:\SummriseRollback should
+also be tightened by the operator before the window (see rollback.md).
 
   -StateOnly  write only snapshot\, snapshot.sha256, audit\ and backup.json (mode=state-only; no console\
               tree). For a migration snapshot this is smaller and avoids copying exe/page/baks, but it is
@@ -40,6 +52,8 @@ The console task is NOT stopped by this script; stop it only in the cutover wind
 -DataDir     override the data root parsed from run-console.cmd --data (must equal or be under -ConsoleDir)
 -StateOnly   state-only snapshot kit (no console\ tree; not restorable); cannot combine with -ExportAuditOnly
 -ExportAuditOnly  audit export step only (console must be running): writes <kit>\audit\audit-export.jsonl
+-AuditFromMs / -AuditToMs  epoch-ms bounds for the audit export route (default 0 .. 4102444800000)
+-AuditExportRoute  explicit route; must include from= and to= query bounds (default built from -AuditFromMs/-AuditToMs)
 -AuditExportFile  copy a pre-exported audit file into the kit instead of calling /auth + /audit/export
 -SkipAuditExport  record the audit gap explicitly (receipt warns; acceptance requires an audit export)
 
@@ -56,7 +70,9 @@ param(
   [string]$ExpectedConsoleSha256 = 'bf55e3a46b720dd9623aa854e5acf8e658a560d6e5b4af2a7575d69638775303',
   [string]$AuditOrigin = 'http://127.0.0.1:7736',
   [string]$AuthRoute = '/auth',
-  [string]$AuditExportRoute = '/audit/export',
+  [string]$AuditExportRoute = '/audit/export?from=0&to=4102444800000',
+  [long]$AuditFromMs = 0,
+  [long]$AuditToMs = 4102444800000,
   [string[]]$ExcludedSeedNames = @('grant.seed', 'grant.key', 'subkey.seed', 'subkey.cert.json'),
   [string]$AuditExportFile = '',
   [switch]$ExportAuditOnly,
@@ -108,14 +124,55 @@ function Test-SeedName([string]$Name, [string[]]$Extra) {
   return $false
 }
 
+function Expand-CmdText([string]$Text) {
+  # Expand %VAR% from the file's own `set VAR=value` / `set "VAR=value"` lines, as cmd.exe does
+  # before the console is launched. Real 9VH run-console.cmd: set DIR=C:\SummriseConsole, then
+  # --data %DIR% (and %DIR%\grant.seed, %DIR%\operator.token). Iterate for nested set values; leave
+  # unknown %VAR% literal so the caller fails clearly instead of resolving to a host env value.
+  $vars = @{}
+  foreach ($line in ($Text -split "`r?`n")) {
+    $m = [regex]::Match($line, '^\s*@?set\s+(?:"([^=]+)=(.*)"|([^=\s/][^=\s]*)=(.*))\s*$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $m.Success) { continue }
+    $name = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[3].Value }
+    $value = if ($m.Groups[1].Success) { $m.Groups[2].Value } else { $m.Groups[4].Value }
+    if ([string]::IsNullOrWhiteSpace($name)) { continue }
+    $vars[$name.Trim().ToLowerInvariant()] = $value.Trim()
+  }
+  $out = $Text
+  for ($pass = 0; $pass -lt 8; $pass++) {
+    $changed = $false
+    $sb = New-Object System.Text.StringBuilder
+    $pos = 0
+    foreach ($m in [regex]::Matches($out, '%([A-Za-z_][A-Za-z0-9_]*)%')) {
+      [void]$sb.Append($out.Substring($pos, $m.Index - $pos))
+      $key = $m.Groups[1].Value.ToLowerInvariant()
+      if ($vars.ContainsKey($key)) { [void]$sb.Append($vars[$key]); $changed = $true }
+      else { [void]$sb.Append($m.Value) }
+      $pos = $m.Index + $m.Length
+    }
+    [void]$sb.Append($out.Substring($pos))
+    $out = $sb.ToString()
+    if (-not $changed) { break }
+  }
+  return $out
+}
+
 function Parse-RunConsoleCmd([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Fail "run-console.cmd not found: $Path" }
   $text = Get-Content -LiteralPath $Path -Raw
+  $text = Expand-CmdText -Text $text
   $flags = @{}
   foreach ($flag in @('--data', '--grant-key-file', '--grant-seed-file', '--operator-token-file', '--bind', '--port')) {
-    $pattern = [regex]::Escape($flag) + '\s+"?([^"\r\n]+?)"?(?=\s|$)'
+    $pattern = [regex]::Escape($flag) + '\s+(?:"([^"\r\n]+)"|([^\s"\r\n]+))'
     $m = [regex]::Match($text, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-    if ($m.Success) { $flags[$flag] = $m.Groups[1].Value.Trim() }
+    if ($m.Success) {
+      $flags[$flag] = if ($m.Groups[1].Success) { $m.Groups[1].Value.Trim() } else { $m.Groups[2].Value.Trim() }
+    }
+  }
+  foreach ($flag in @('--data', '--grant-key-file', '--grant-seed-file', '--operator-token-file')) {
+    if ($flags.ContainsKey($flag) -and ([string]$flags[$flag] -match '%[A-Za-z_][A-Za-z0-9_]*%')) {
+      Fail "run-console.cmd $flag value '$($flags[$flag])' still contains an unexpanded %VAR% after expanding set lines; fix run-console.cmd (or pass -DataDir for the data root)"
+    }
   }
   $seedFlag = $null
   if ($flags.ContainsKey('--grant-key-file')) { $seedFlag = '--grant-key-file' }
@@ -284,6 +341,88 @@ function Test-KitManifest([string]$ManifestPath, [string]$KitRoot, [string]$Base
   return [pscustomobject]@{ Ok = ($problems.Count -eq 0); Problems = @($problems); Rows = @($rows) }
 }
 
+function Get-KitAclCommand([string]$Dir) {
+  return "icacls.exe `"$Dir`" /inheritance:r /grant:r `"SYSTEM:(OI)(CI)F`" `"BUILTIN\Administrators:(OI)(CI)F`""
+}
+
+function Set-KitAcl([string]$Dir) {
+  $cmd = Get-KitAclCommand -Dir $Dir
+  $out = @(& icacls.exe $Dir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' 2>&1 | ForEach-Object { [string]$_ })
+  if ($LASTEXITCODE -ne 0) { Fail ("icacls failed for kit dir '$Dir' (exit $LASTEXITCODE): " + ($out -join ' ')) }
+  return [pscustomobject]@{ Command = $cmd; Output = @($out) }
+}
+
+function Test-PathAclOwnerOnly([string]$Path) {
+  $allowed = @('S-1-5-18', 'S-1-5-32-544')  # NT AUTHORITY\SYSTEM, BUILTIN\Administrators
+  try { $acl = Get-Acl -LiteralPath $Path } catch { return [pscustomobject]@{ Ok = $false; Detail = "Get-Acl failed: $($_.Exception.Message)" } }
+  if (-not $acl.AreAccessRulesProtected) { return [pscustomobject]@{ Ok = $false; Detail = 'inherited ACEs present (not protected)' } }
+  $bad = @()
+  foreach ($r in @($acl.Access)) {
+    $sid = ''
+    try { $sid = $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $sid = [string]$r.IdentityReference }
+    if ($allowed -notcontains $sid) { $bad += $sid }
+  }
+  if ($bad.Count -gt 0) { return [pscustomobject]@{ Ok = $false; Detail = ('extra principals: ' + ((@($bad) | Sort-Object -Unique) -join ', ')) } }
+  return [pscustomobject]@{ Ok = $true; Detail = 'protected; only SYSTEM/Administrators' }
+}
+
+function Get-KitAclState([string]$Dir) {
+  $allowed = @('S-1-5-18', 'S-1-5-32-544')
+  $bad = @()
+  $unprotected = @()
+  $checked = 0
+  $rootProtected = $false
+  $targets = @($Dir)
+  if (Test-Path -LiteralPath $Dir -PathType Container) {
+    $targets += @(Get-ChildItem -LiteralPath $Dir -Recurse -Force | ForEach-Object { $_.FullName })
+  }
+  foreach ($p in $targets) {
+    try { $acl = Get-Acl -LiteralPath $p } catch { $bad += "Get-Acl failed: $p"; continue }
+    $checked++
+    # Only the kit root must block inheritance. Children are expected to inherit the root's
+    # protected ACEs, so their own AreAccessRulesProtected is false; what matters is that their
+    # effective rules are still SYSTEM/Administrators only and grant one of them access.
+    if ($p -eq $Dir) {
+      $rootProtected = [bool]$acl.AreAccessRulesProtected
+      if (-not $rootProtected) { $unprotected += $p; $bad += "kit root inherits ACEs (not protected): $p" }
+    }
+    $hasAllowed = $false
+    foreach ($r in @($acl.Access)) {
+      $sid = ''
+      try { $sid = $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $sid = [string]$r.IdentityReference }
+      if ($allowed -contains $sid) { $hasAllowed = $true }
+      else { $bad += "$p : $sid ($($r.AccessControlType))" }
+    }
+    if (-not $hasAllowed) { $bad += "no SYSTEM/Administrators ACE: $p" }
+  }
+  $icaclsOut = @()
+  try { $icaclsOut = @(& icacls.exe $Dir 2>&1 | ForEach-Object { [string]$_ }) } catch { $bad += "icacls read failed: $($_.Exception.Message)" }
+  if ($LASTEXITCODE -ne 0) { $bad += "icacls read exit $LASTEXITCODE for $Dir" }
+  return [pscustomobject]@{
+    Ok = ($rootProtected -and $bad.Count -eq 0)
+    Checked = $checked
+    Unprotected = @($unprotected)
+    Bad = @($bad | Sort-Object -Unique)
+    Command = (Get-KitAclCommand -Dir $Dir)
+    Icacls = @($icaclsOut)
+    AllProtected = $rootProtected
+    RootProtected = $rootProtected
+  }
+}
+
+function Write-DryRunAclPlan([string]$KitDir) {
+  Write-Host "DRY-RUN ACL: $((Get-KitAclCommand -Dir $KitDir)) (kit dir protected before secrets are written; receipt records icacls; verification is recursive)"
+  $parent = Split-Path -Parent $KitDir
+  if ($parent -and (Test-Path -LiteralPath $parent -PathType Container)) {
+    $pa = Test-PathAclOwnerOnly -Path $parent
+    if (-not $pa.Ok) {
+      Write-Host "DRY-RUN WARN parent ACL '$parent' is not owner-only ($($pa.Detail)); operator should tighten it before the window: icacls `"$parent`" /inheritance:r /grant:r `"SYSTEM:(OI)(CI)F`" `"BUILTIN\Administrators:(OI)(CI)F`""
+    } else {
+      Write-Host "DRY-RUN parent ACL: '$parent' is owner-only"
+    }
+  }
+}
+
 function Test-Kit([string]$Dir, [switch]$RequireAudit, [string]$ConsoleDir = 'C:\SummriseConsole') {
   if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { Fail "kit dir does not exist: $Dir" }
   $console = Join-Path $Dir 'console'
@@ -422,10 +561,55 @@ function Test-Kit([string]$Dir, [switch]$RequireAudit, [string]$ConsoleDir = 'C:
   }
   if ($seedHits.Count -gt 0) { $problems += ('SEED FILE(S) IN KIT (remove before use): ' + ($seedHits -join ', ')) }
 
-  # Audit export.
+  # Audit export + metadata (route/bounds/sha/lines are recorded in backup.json and audit meta).
+  $auditDetail = ''
   if (-not (Test-Path -LiteralPath $audit -PathType Leaf)) {
     if ($RequireAudit) { $problems += 'audit\audit-export.jsonl absent (required)' } else { Write-Host 'WARN audit\audit-export.jsonl absent (verify again with -RequireAudit for the acceptance gate)' }
-  } elseif ((Get-Item -LiteralPath $audit).Length -le 0) { $problems += 'audit\audit-export.jsonl is empty' }
+  } elseif ((Get-Item -LiteralPath $audit).Length -le 0) {
+    $problems += 'audit\audit-export.jsonl is empty'
+  } else {
+    $aStats = Get-AuditFileStats -Path $audit
+    $auditDetail = "$($aStats.Bytes) bytes, $($aStats.Lines) lines"
+    if ($receipt) {
+      $rSha = [string](Get-ObjProp $receipt 'audit_export_sha256')
+      if ($rSha -and ($rSha.ToLowerInvariant() -ne $aStats.Sha256)) { $problems += 'audit\audit-export.jsonl sha256 does not match backup.json audit_export_sha256' }
+      $rLines = Get-ObjProp $receipt 'audit_export_lines'
+      if ($null -ne $rLines -and ([int64]$rLines -ne $aStats.Lines)) { $problems += "backup.json audit_export_lines $rLines != actual $($aStats.Lines)" }
+      $src = [string](Get-ObjProp $receipt 'audit_export_source')
+      $route = [string](Get-ObjProp $receipt 'audit_export_route')
+      $routeOk = (($route -match '[?&]from=\d+') -and ($route -match '[?&]to=\d+'))
+      if ($src -and ($src -ne 'provided-file') -and (-not $routeOk)) {
+        $problems += 'backup.json has no audit_export_route with from/to epoch-ms bounds (re-run -ExportAuditOnly with the bounded route)'
+      }
+      if ($route -and (-not $routeOk)) { $problems += 'backup.json audit_export_route lacks from/to epoch-ms bounds (bare /audit/export returns invalid_range)' }
+      if ($routeOk) {
+        $rf = [int64]([regex]::Match($route, '[?&]from=(\d+)')).Groups[1].Value
+        $rt = [int64]([regex]::Match($route, '[?&]to=(\d+)')).Groups[1].Value
+        $bf = Get-ObjProp $receipt 'audit_from_ms'
+        $bt = Get-ObjProp $receipt 'audit_to_ms'
+        if ($null -ne $bf -and ([int64]$bf -ne $rf)) { $problems += 'backup.json audit_from_ms does not match audit_export_route from=' }
+        if ($null -ne $bt -and ([int64]$bt -ne $rt)) { $problems += 'backup.json audit_to_ms does not match audit_export_route to=' }
+      }
+      $metaPath = Join-Path (Split-Path -Parent $audit) 'audit-export.meta.json'
+      if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
+        $am = $null
+        try { $am = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json } catch { $problems += 'audit-export.meta.json is not valid JSON' }
+        if ($am) {
+          $mSha = [string](Get-ObjProp $am 'sha256')
+          if ($mSha -and ($mSha.ToLowerInvariant() -ne $aStats.Sha256)) { $problems += 'audit-export.meta.json sha256 does not match audit-export.jsonl' }
+          $mBytes = Get-ObjProp $am 'bytes'
+          if ($null -ne $mBytes -and ([int64]$mBytes -ne $aStats.Bytes)) { $problems += 'audit-export.meta.json bytes does not match audit-export.jsonl' }
+          $mLines = Get-ObjProp $am 'lines'
+          if ($null -ne $mLines -and ([int64]$mLines -ne $aStats.Lines)) { $problems += 'audit-export.meta.json lines does not match audit-export.jsonl' }
+          $mRoute = [string](Get-ObjProp $am 'route')
+          if ($mRoute -and (-not (($mRoute -match '[?&]from=\d+') -and ($mRoute -match '[?&]to=\d+')))) { $problems += 'audit-export.meta.json route lacks from/to epoch-ms bounds' }
+          if ($route -and $mRoute -and ($mRoute -ne $route)) { $problems += 'audit-export.meta.json route does not match backup.json audit_export_route' }
+        }
+      } elseif ($src -and ($src -ne 'provided-file') -and ($src -ne 'skipped')) {
+        $problems += 'audit\audit-export.meta.json is missing (needed to prove the audit export route/bounds; re-run -ExportAuditOnly)'
+      }
+    }
+  }
 
   # Receipt.
   if ($receipt) {
@@ -438,12 +622,34 @@ function Test-Kit([string]$Dir, [switch]$RequireAudit, [string]$ConsoleDir = 'C:
     if ($receipt.PSObject.Properties.Name -notcontains 'snapshot_files') { $problems += 'backup.json has no snapshot_files' }
   }
 
+  # Kit dir ACL: receipt says secured and the live tree is owner-only (no inherited ACEs, only
+  # SYSTEM + BUILTIN\Administrators) on every kit path.
+  $aclDetail = ''
+  if ($receipt) {
+    if ((Get-ObjProp $receipt 'acl_secured') -ne $true) {
+      $problems += 'backup.json does not record acl_secured=true (kit dir ACL was not verified; re-run the backup with this script or secure the kit dir)'
+    } else {
+      try {
+        $aclState = Get-KitAclState -Dir $Dir
+        if (-not $aclState.Ok) {
+          $aclBad = @($aclState.Unprotected) + @($aclState.Bad)
+          $problems += ('kit dir ACL is not owner-only: ' + (($aclBad | Select-Object -First 5) -join '; '))
+        } else {
+          $aclDetail = "owner-only ACL verified on $($aclState.Checked) path(s)"
+        }
+      } catch {
+        $problems += ("kit ACL verification failed: " + $_.Exception.Message)
+      }
+    }
+  }
+
   if ($problems.Count -gt 0) { Fail ("kit verification failed: " + ($problems -join '; ')) }
   $snapCount = @(Get-FilesUnder -Root $snapshot).Count
   return [pscustomobject]@{
     Sha256 = $state.Sha256; Size = $state.Size; Parsed = $state.Parsed; Mode = $mode
     ManifestEntries = $manifestEntries; DataJson = $jsonNames.Count; SnapshotFiles = $snapCount
     AuditBytes = $(if (Test-Path -LiteralPath $audit -PathType Leaf) { (Get-Item -LiteralPath $audit).Length } else { 0 })
+    AuditDetail = $auditDetail; Acl = $aclDetail
     ExcludedSeeds = @($receipt.excluded_seed_files)
   }
 }
@@ -461,10 +667,52 @@ function Assert-ConsoleStopped {
   if ($reason) { Fail "console is not quiesced ($reason); stop the SummriseConsole task and record the stop time before copying the tree (export the audit first with -ExportAuditOnly while it is running)" }
 }
 
-function Invoke-AuditExport([string]$ConsoleTree, [string]$OutFile) {
+function Resolve-AuditRoute([string]$Route, [long]$FromMs, [long]$ToMs, [bool]$RouteSpecified) {
+  if ((-not $RouteSpecified) -or [string]::IsNullOrWhiteSpace($Route)) {
+    $Route = "/audit/export?from=$FromMs&to=$ToMs"
+  }
+  $mf = [regex]::Match($Route, '[?&]from=(\d+)')
+  $mt = [regex]::Match($Route, '[?&]to=(\d+)')
+  if (-not $mf.Success -or -not $mt.Success) {
+    Fail "-AuditExportRoute '$Route' must carry both from= and to= epoch-ms query bounds (e.g. '/audit/export?from=0&to=4102444800000'); bare /audit/export returns HTTP 400 invalid_range"
+  }
+  $f = [int64]$mf.Groups[1].Value
+  $t = [int64]$mt.Groups[1].Value
+  if ($f -lt 0 -or $t -le $f) {
+    Fail "audit export bounds must satisfy 0 <= from < to (got from=$f to=$t); the route range is [from,to) epoch ms"
+  }
+  return [pscustomobject]@{ Route = $Route; FromMs = $f; ToMs = $t }
+}
+
+function Get-AuditFileStats([string]$Path) {
+  $bytes = (Get-Item -LiteralPath $Path).Length
+  $sha = Get-Sha256Hex -Path $Path
+  $lines = 0
+  if ($bytes -gt 0) { $lines = [System.IO.File]::ReadAllLines($Path).Length }
+  return [pscustomobject]@{ Bytes = $bytes; Sha256 = $sha; Lines = $lines }
+}
+
+function Write-AuditMeta([string]$Path, [hashtable]$Fields) {
+  $doc = [ordered]@{
+    schema = 1
+    tool   = 'backup-console-host.ps1'
+    kind   = 'audit-export'
+    at     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  }
+  foreach ($k in @($Fields.Keys | Sort-Object)) { $doc[$k] = $Fields[$k] }
+  Write-Utf8NoBom -Path $Path -Text (($doc | ConvertTo-Json -Depth 6) + "`n")
+}
+
+function Read-AuditMeta([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  try { return (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json) } catch { Fail "audit-export.meta.json is not valid JSON: $Path" }
+}
+
+function Invoke-AuditExport([string]$ConsoleTree, [string]$OutFile, $RouteInfo) {
   $tokenPath = Join-Path $ConsoleTree 'operator.token'
   if (-not (Test-Path -LiteralPath $tokenPath -PathType Leaf)) { Fail "operator.token not found: $tokenPath" }
   $opToken = $null; $sessionToken = $null; $authBody = $null; $auth = $null
+  $status = 0; $headers = @{}
   try {
     $opToken = ([System.IO.File]::ReadAllText($tokenPath)).Trim()
     if ([string]::IsNullOrWhiteSpace($opToken)) { Fail 'operator.token is empty; cannot export audit' }
@@ -479,22 +727,49 @@ function Invoke-AuditExport([string]$ConsoleTree, [string]$OutFile) {
     }
     $sessionToken = [string]$auth.token
     if ([string]::IsNullOrWhiteSpace($sessionToken)) { Fail 'audit auth returned no session token' }
-    $exportUri = $AuditOrigin.TrimEnd('/') + $AuditExportRoute
+    $exportUri = $AuditOrigin.TrimEnd('/') + $RouteInfo.Route
+    $req = [System.Net.HttpWebRequest]::Create($exportUri)
+    $req.Method = 'GET'
+    $req.Headers.Add('Authorization', "Bearer $sessionToken")
+    $req.Timeout = 120000
+    $req.ReadWriteTimeout = 120000
+    $req.AllowAutoRedirect = $false
+    $resp = $null
     try {
-      Invoke-WebRequest -UseBasicParsing -Method Get -Uri $exportUri -Headers @{ authorization = "Bearer $sessionToken" } -OutFile $OutFile -TimeoutSec 120 | Out-Null
+      $resp = $req.GetResponse()
+    } catch [System.Net.WebException] {
+      $code = 0
+      try { if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode } } catch { $code = 0 }
+      if ($code -eq 413) {
+        Fail ("audit export range too large (HTTP 413 range_too_large; 50,000-line scan bound): split into narrower consecutive ranges with -AuditFromMs/-AuditToMs (or -AuditExportRoute), export each to a separate file, and concatenate in chronological order; route=$($RouteInfo.Route)")
+      }
+      if ($code -eq 400) {
+        Fail ("audit export range rejected (HTTP 400 invalid_range): /audit/export requires 0 <= from < to epoch-ms bounds; route=$($RouteInfo.Route)")
+      }
+      Fail ("audit export failed (HTTP $code); inspect the console audit route and retry before decommission; route=$($RouteInfo.Route)")
     } catch {
-      $code = ''
-      try { if ($_.Exception.Response) { $code = [string][int]$_.Exception.Response.StatusCode } } catch { $code = '' }
-      Fail ("audit export failed (HTTP $code); inspect the console audit route and retry before decommission")
+      Fail ("audit export request failed: $($_.Exception.Message); route=$($RouteInfo.Route)")
+    }
+    try {
+      $status = [int]$resp.StatusCode
+      foreach ($h in @('x-audit-range', 'x-audit-since', 'x-audit-bounded', 'Content-Type')) {
+        $v = $resp.Headers[$h]
+        if ($null -ne $v) { $headers[$h] = [string]$v }
+      }
+      $in = $resp.GetResponseStream()
+      $out = [System.IO.File]::Open($OutFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+      try { $in.CopyTo($out) } finally { $out.Dispose(); $in.Dispose() }
+    } finally {
+      if ($resp) { $resp.Close() }
     }
   } finally {
     Remove-Variable -Name opToken, sessionToken, authBody, auth -ErrorAction SilentlyContinue
     $opToken = $null; $sessionToken = $null; $authBody = $null; $auth = $null
   }
   if (-not (Test-Path -LiteralPath $OutFile -PathType Leaf)) { Fail 'audit export produced no file' }
-  $bytes = (Get-Item -LiteralPath $OutFile).Length
-  if ($bytes -le 0) { Fail 'audit export is empty' }
-  return $bytes
+  $stats = Get-AuditFileStats -Path $OutFile
+  if ($stats.Bytes -le 0) { Fail 'audit export is empty' }
+  return [pscustomobject]@{ Bytes = $stats.Bytes; Sha256 = $stats.Sha256; Lines = $stats.Lines; Headers = $headers; Status = $status }
 }
 
 # ----------------------------------------------------------------------------- main
@@ -502,7 +777,7 @@ if ($VerifyOnly) {
   if ([string]::IsNullOrWhiteSpace($KitDir)) { Write-Host 'backup-console-host: -VerifyOnly requires -KitDir'; exit 2 }
   try {
     $v = Test-Kit -Dir $KitDir -RequireAudit:$false
-    Write-Host ("PASS kit $KitDir (mode=$($v.Mode)): console manifest $($v.ManifestEntries) entries, $($v.DataJson) state JSON files, $($v.SnapshotFiles) snapshot files, audit $($v.AuditBytes) bytes; live console sha $($v.Sha256)")
+    Write-Host ("PASS kit $KitDir (mode=$($v.Mode)): console manifest $($v.ManifestEntries) entries, $($v.DataJson) state JSON files, $($v.SnapshotFiles) snapshot files, audit $($v.AuditBytes) bytes$(if ($v.AuditDetail) { ' (' + $v.AuditDetail + ')' } else { '' }); live console sha $($v.Sha256); ACL $($v.Acl)")
     Write-Host ("PASS seed-free: excluded seeds recorded by name only: " + (($v.ExcludedSeeds | ForEach-Object { [string]$_ }) -join ', '))
     exit 0
   } catch {
@@ -525,13 +800,15 @@ try {
     Fail "console dir '$consoleFull' must not be inside the kit dir '$kitFull'"
   }
   if ($StateOnly -and $ExportAuditOnly) { Fail '-StateOnly cannot be combined with -ExportAuditOnly' }
+  $auditRouteInfo = Resolve-AuditRoute -Route $AuditExportRoute -FromMs $AuditFromMs -ToMs $AuditToMs -RouteSpecified ($PSBoundParameters.ContainsKey('AuditExportRoute'))
   $existing = Test-Path -LiteralPath $kitFull
+  $auditOut = Join-Path $kitFull 'audit'
   $preAudit = Join-Path $kitFull 'audit\audit-export.jsonl'
   if ($existing) {
     foreach ($c in @(Get-ChildItem -LiteralPath $kitFull -Force)) {
       if ($c.PSIsContainer -and $c.Name -eq 'audit') {
         foreach ($ac in @(Get-ChildItem -LiteralPath $c.FullName -Force)) {
-          if ($ac.Name -ne 'audit-export.jsonl') { Fail "kit dir '$kitFull' already exists with unexpected contents (audit\$($ac.Name)); choose a new timestamped -KitDir" }
+          if (($ac.Name -ne 'audit-export.jsonl') -and ($ac.Name -ne 'audit-export.meta.json')) { Fail "kit dir '$kitFull' already exists with unexpected contents (audit\$($ac.Name)); choose a new timestamped -KitDir" }
         }
       } else {
         Fail "kit dir '$kitFull' already exists and is not empty; choose a new timestamped -KitDir (never overwrite a rollback kit)"
@@ -542,15 +819,29 @@ try {
   if ($ExportAuditOnly) {
     if ($SkipAuditExport) { Fail '-ExportAuditOnly cannot be combined with -SkipAuditExport' }
     if ($DryRun) {
-      Write-Host "DRY-RUN audit export only: console=$consoleFull -> $preAudit via $($AuditOrigin.TrimEnd('/'))$AuthRoute + $AuditExportRoute (operator token read in memory; never printed)"
+      Write-Host "DRY-RUN audit export only: console=$consoleFull -> $preAudit via $($AuditOrigin.TrimEnd('/'))$($auditRouteInfo.Route) (bounds from=$($auditRouteInfo.FromMs) to=$($auditRouteInfo.ToMs), [from,to) epoch ms; bare /audit/export would be HTTP 400 invalid_range; operator token read in memory, never printed)"
+      Write-DryRunAclPlan -KitDir $kitFull
       Write-Host 'DRY-RUN: no request sent, no files written, console untouched'
       exit 0
     }
     $runningReason = Get-ConsoleRunningReason
     if (-not $runningReason) { Fail 'audit export needs the console running; start SummriseConsole and run -ExportAuditOnly before stopping it (or use -AuditExportFile after stopping)' }
-    New-Item -ItemType Directory -Force -Path (Join-Path $kitFull 'audit') | Out-Null
-    $bytes = Invoke-AuditExport -ConsoleTree $consoleFull -OutFile $preAudit
-    Write-Host "PASS audit export: $bytes bytes -> $preAudit (token/session never printed)"
+    New-Item -ItemType Directory -Force -Path $kitFull | Out-Null
+    New-Item -ItemType Directory -Force -Path $auditOut | Out-Null
+    Set-KitAcl -Dir $kitFull | Out-Null
+    $exportRes = Invoke-AuditExport -ConsoleTree $consoleFull -OutFile $preAudit -RouteInfo $auditRouteInfo
+    $aclState = Get-KitAclState -Dir $kitFull
+    if (-not $aclState.Ok) { Fail ('kit dir ACL is not owner-only after export: ' + ((@($aclState.Unprotected) + @($aclState.Bad)) -join '; ')) }
+    Write-AuditMeta -Path (Join-Path $auditOut 'audit-export.meta.json') -Fields @{
+      source = 'live'; status = 'live'; route = $auditRouteInfo.Route
+      from_ms = $auditRouteInfo.FromMs; to_ms = $auditRouteInfo.ToMs
+      bytes = $exportRes.Bytes; sha256 = $exportRes.Sha256; lines = $exportRes.Lines; headers = $exportRes.Headers
+      acl_secured = $true; acl_icacls_command = $aclState.Command; acl_icacls = @($aclState.Icacls)
+      acl_checked_paths = $aclState.Checked; acl_allowed_sids = @('S-1-5-18', 'S-1-5-32-544')
+    }
+    Write-Host "PASS audit export: $($exportRes.Bytes) bytes, $($exportRes.Lines) lines, sha256 $($exportRes.Sha256) -> $preAudit (token/session never printed)"
+    Write-Host "PASS audit route: $($auditRouteInfo.Route) (range [$($auditRouteInfo.FromMs), $($auditRouteInfo.ToMs)) epoch ms; x-audit-range $($exportRes.Headers['x-audit-range']))"
+    Write-Host "PASS kit ACL: $($aclState.Command); owner-only verified on $($aclState.Checked) path(s); meta=audit\audit-export.meta.json"
     Write-Host "NEXT: stop the SummriseConsole task and run the full backup against the same -KitDir '$kitFull'"
     exit 0
   }
@@ -563,7 +854,8 @@ try {
   if ($DryRun) {
     $runningReason = Get-ConsoleRunningReason
     $quiesced = if ($runningReason) { 'NO: ' + $runningReason } else { 'yes' }
-    $auditPlan = if (-not [string]::IsNullOrWhiteSpace($AuditExportFile)) { "-AuditExportFile $AuditExportFile" } elseif (Test-Path -LiteralPath $preAudit -PathType Leaf) { 'pre-exported kit\audit\audit-export.jsonl' } elseif ($SkipAuditExport) { 'SKIPPED by -SkipAuditExport' } else { 'MISSING: run -ExportAuditOnly while the console is up, or pass -AuditExportFile' }
+    $preAuditMeta = Join-Path $auditOut 'audit-export.meta.json'
+    $auditPlan = if (-not [string]::IsNullOrWhiteSpace($AuditExportFile)) { "-AuditExportFile $AuditExportFile" } elseif (Test-Path -LiteralPath $preAudit -PathType Leaf) { "pre-exported kit\audit\audit-export.jsonl (meta=$(if (Test-Path -LiteralPath $preAuditMeta -PathType Leaf) { 'yes' } else { 'MISSING; re-run -ExportAuditOnly' }))" } elseif ($SkipAuditExport) { 'SKIPPED by -SkipAuditExport' } else { "MISSING: run -ExportAuditOnly while the console is up (GET $($AuditOrigin.TrimEnd('/'))$($auditRouteInfo.Route)), or pass -AuditExportFile" }
     Write-Host "DRY-RUN backup-console-host: mode=$(if ($StateOnly) { 'state-only snapshot (no console tree; not restorable)' } else { 'full' }); console=$consoleFull (exe sha $($state.Sha256), $($state.Size) bytes)"
     Write-Host "DRY-RUN kit=$kitFull (existing=$(if ($existing) { 'yes' } else { 'no' }); pre-exported-audit=$(if (Test-Path -LiteralPath $preAudit -PathType Leaf) { 'yes' } else { 'no' }))"
     Write-Host "DRY-RUN console-quiesced=$quiesced (the state snapshot and full backup refuse while the console is running; tokens.json drifts while it runs)"
@@ -571,6 +863,8 @@ try {
     Write-Host "DRY-RUN data root=$dataRoot (real 9VH root is C:\SummriseConsole, from run-console.cmd --data; -DataDir overrides); state plan=$(@($statePlanPreview).Count) file(s): $((@($statePlanPreview | ForEach-Object { $_.Name })) -join ', ')"
     Write-Host "DRY-RUN excluded seeds (names only): $(if ($excludedSeedList.Count) { $excludedSeedList -join ', ' } else { 'none detected' })"
     Write-Host "DRY-RUN excluded dirs: $($script:ExcludedDirNames -join ', '); console.log copied outside console\"
+    Write-Host "DRY-RUN audit route: GET $($AuditOrigin.TrimEnd('/'))$($auditRouteInfo.Route) (bounds [$($auditRouteInfo.FromMs), $($auditRouteInfo.ToMs)) epoch ms; bare /audit/export is HTTP 400 invalid_range; HTTP 413 range_too_large means split into consecutive ranges and concatenate)"
+    Write-DryRunAclPlan -KitDir $kitFull
     if ($StateOnly) {
       Write-Host "DRY-RUN plan: state-only snapshot -> kit\snapshot\data\; snapshot.sha256; audit <- $auditPlan; backup.json (mode=state-only; no console\; not restorable)"
     } else {
@@ -585,13 +879,15 @@ try {
   if (-not $existing) { New-Item -ItemType Directory -Force -Path $kitFull | Out-Null }
   $consoleOut = Join-Path $kitFull 'console'
   $snapshotOut = Join-Path $kitFull 'snapshot\data'
-  $auditOut = Join-Path $kitFull 'audit'
   $mode = if ($StateOnly) { 'state-only' } else { 'full' }
   if (-not $StateOnly) {
     New-Item -ItemType Directory -Force -Path $consoleOut, $snapshotOut, $auditOut | Out-Null
-    Copy-TreeFiltered -Source $consoleFull -Dest $consoleOut -SeedExtras @($state.Parsed.seed_basename)
   } else {
     New-Item -ItemType Directory -Force -Path $snapshotOut, $auditOut | Out-Null
+  }
+  Set-KitAcl -Dir $kitFull | Out-Null
+  if (-not $StateOnly) {
+    Copy-TreeFiltered -Source $consoleFull -Dest $consoleOut -SeedExtras @($state.Parsed.seed_basename)
   }
   $statePlan = @(Copy-StateSnapshot -ConsoleRoot $consoleFull -DataRoot $dataRoot -Dest $snapshotOut)
   $stateFilePresent = @($statePlan | Where-Object { $script:StateFileNames -contains $_.Name } | ForEach-Object { $_.Name } | Sort-Object)
@@ -599,10 +895,20 @@ try {
   $logSrc = Join-Path $consoleFull 'console.log'
   if ((-not $StateOnly) -and (Test-Path -LiteralPath $logSrc -PathType Leaf)) { Copy-Item -LiteralPath $logSrc -Destination (Join-Path $kitFull 'console-console.log') -Force }
 
-  # audit export: pre-exported (while the console was running), a supplied file, or explicitly skipped
+  # Audit export: pre-exported (while the console was running), a supplied file, or explicitly skipped.
+  # A pre-exported file must have audit-export.meta.json with route/bounds written by -ExportAuditOnly.
   $auditPath = Join-Path $auditOut 'audit-export.jsonl'
+  $auditMetaPath = Join-Path $auditOut 'audit-export.meta.json'
   $auditStatus = 'skipped'
+  $auditSource = 'skipped'
   $auditBytes = 0
+  $auditWriteMeta = $false
+  $auditRouteRec = $null
+  $auditFromRec = $null
+  $auditToRec = $null
+  $auditShaRec = $null
+  $auditLinesRec = $null
+  $auditHeadersRec = @{}
   $warnings = @()
   if (-not [string]::IsNullOrWhiteSpace($AuditExportFile)) {
     $auditSrc = Get-FullPath $AuditExportFile
@@ -610,16 +916,50 @@ try {
     if ((Get-Item -LiteralPath $auditSrc).Length -le 0) { Fail "audit export file is empty: $auditSrc" }
     if ($auditSrc -eq $kitFull -or $auditSrc.StartsWith($kitFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) { Fail "-AuditExportFile must not be inside the kit dir '$kitFull'" }
     Copy-Item -LiteralPath $auditSrc -Destination $auditPath -Force
-    $auditBytes = (Get-Item -LiteralPath $auditPath).Length
+    $aStats = Get-AuditFileStats -Path $auditPath
+    $auditBytes = $aStats.Bytes
+    $auditShaRec = $aStats.Sha256
+    $auditLinesRec = $aStats.Lines
     $auditStatus = 'provided-file'
-    Write-Host "audit export: $auditBytes bytes copied from -AuditExportFile -> audit\audit-export.jsonl (contents not printed)"
+    $auditSource = 'provided-file'
+    $auditWriteMeta = $true
+    Write-Host "audit export: $auditBytes bytes, $($aStats.Lines) lines copied from -AuditExportFile -> audit\audit-export.jsonl (contents not printed; route not applicable)"
   } elseif (Test-Path -LiteralPath $auditPath -PathType Leaf) {
-    $auditBytes = (Get-Item -LiteralPath $auditPath).Length
+    $aStats = Get-AuditFileStats -Path $auditPath
+    $auditBytes = $aStats.Bytes
     if ($auditBytes -le 0) { Fail 'pre-exported audit\audit-export.jsonl is empty' }
+    $am = Read-AuditMeta -Path $auditMetaPath
+    if ($null -eq $am) {
+      Fail "pre-exported audit has no audit\audit-export.meta.json route/bounds; re-run -ExportAuditOnly with the current script while the console is running before stopping it, or pass -AuditExportFile"
+    }
+    $mRoute = [string](Get-ObjProp $am 'route')
+    $mFrom = Get-ObjProp $am 'from_ms'
+    $mTo = Get-ObjProp $am 'to_ms'
+    $mSha = [string](Get-ObjProp $am 'sha256')
+    $mBytes = Get-ObjProp $am 'bytes'
+    $mLines = Get-ObjProp $am 'lines'
+    if ((-not $mRoute) -or ($null -eq $mFrom) -or ($null -eq $mTo)) {
+      Fail "pre-exported audit\audit-export.meta.json has no recorded route/from_ms/to_ms; re-run -ExportAuditOnly (console running) so the bounded route is recorded"
+    }
+    if (-not (($mRoute -match '[?&]from=\d+') -and ($mRoute -match '[?&]to=\d+'))) {
+      Fail "pre-exported audit\audit-export.meta.json route '$mRoute' lacks from/to epoch-ms bounds; re-run -ExportAuditOnly"
+    }
+    if ($mSha -and ($mSha.ToLowerInvariant() -ne $aStats.Sha256)) { Fail "pre-exported audit-export.jsonl sha256 $($aStats.Sha256) != audit-export.meta.json sha256 $mSha; re-export at the window" }
+    if (($null -ne $mBytes) -and ([int64]$mBytes -ne $aStats.Bytes)) { Fail "pre-exported audit-export.jsonl bytes $($aStats.Bytes) != audit-export.meta.json bytes $mBytes; re-export" }
+    if (($null -ne $mLines) -and ([int64]$mLines -ne $aStats.Lines)) { Fail "pre-exported audit-export.jsonl lines $($aStats.Lines) != audit-export.meta.json lines $mLines; re-export" }
     $auditStatus = 'pre-exported'
-    Write-Host "audit export: $auditBytes bytes already exported -> audit\audit-export.jsonl"
+    $auditSource = 'pre-exported'
+    $auditRouteRec = $mRoute
+    $auditFromRec = [int64]$mFrom
+    $auditToRec = [int64]$mTo
+    $auditShaRec = $aStats.Sha256
+    $auditLinesRec = $aStats.Lines
+    $mHeaders = Get-ObjProp $am 'headers'
+    if ($mHeaders) { foreach ($p in $mHeaders.PSObject.Properties) { $auditHeadersRec[$p.Name] = [string]$p.Value } }
+    Write-Host "audit export: $auditBytes bytes, $($aStats.Lines) lines already exported -> audit\audit-export.jsonl (route=$mRoute; meta verified)"
   } elseif ($SkipAuditExport) {
     $auditStatus = 'skipped'
+    $auditSource = 'skipped'
     $warnings += 'audit export skipped by -SkipAuditExport; acceptance requires an audit export (run -ExportAuditOnly with the console up, or pass -AuditExportFile)'
     Write-Host 'WARN audit export skipped by -SkipAuditExport'
   } else {
@@ -637,6 +977,17 @@ try {
   }
   $snapshotManifestLines = @(Write-ManifestFile -Root $snapshotOut -KitRoot $kitFull -OutPath $snapshotManifestOut)
   $snapshotManifestSha = Get-Sha256Hex -Path $snapshotManifestOut
+
+  $aclState = Get-KitAclState -Dir $kitFull
+  if (-not $aclState.Ok) { Fail ('kit dir ACL is not owner-only: ' + ((@($aclState.Unprotected) + @($aclState.Bad)) -join '; ')) }
+  if ($auditWriteMeta) {
+    Write-AuditMeta -Path $auditMetaPath -Fields @{
+      source = 'provided-file'; status = 'provided-file'; route = $null; from_ms = $null; to_ms = $null
+      bytes = $auditBytes; sha256 = $auditShaRec; lines = $auditLinesRec; headers = @{}
+      acl_secured = $true; acl_icacls_command = $aclState.Command; acl_icacls = @($aclState.Icacls)
+      acl_checked_paths = $aclState.Checked; acl_allowed_sids = @('S-1-5-18', 'S-1-5-32-544')
+    }
+  }
 
   $snapshotCount = @(Get-FilesUnder -Root $snapshotOut).Count
   $dataJsonCount = @(Get-ChildItem -LiteralPath $snapshotOut -Filter '*.json' -File | Where-Object { $_.Name -ne 'console-token.json' }).Count
@@ -676,8 +1027,23 @@ try {
     state_files_absent         = @($stateFileAbsent)
     data_json_files            = $dataJsonCount
     audit_export_status        = $auditStatus
+    audit_export_source        = $auditSource
     audit_export_path          = 'audit\audit-export.jsonl'
     audit_export_bytes         = $auditBytes
+    audit_export_route         = $auditRouteRec
+    audit_from_ms              = $auditFromRec
+    audit_to_ms                = $auditToRec
+    audit_export_sha256        = $auditShaRec
+    audit_export_lines         = $auditLinesRec
+    audit_export_headers       = $auditHeadersRec
+    audit_export_meta_path     = 'audit\audit-export.meta.json'
+    acl_secured                = $true
+    acl_principals             = @('SYSTEM', 'BUILTIN\Administrators')
+    acl_allowed_sids           = @('S-1-5-18', 'S-1-5-32-544')
+    acl_icacls_command         = $aclState.Command
+    acl_icacls                 = @($aclState.Icacls)
+    acl_checked_paths          = $aclState.Checked
+    acl_inheritance_protected  = $aclState.AllProtected
     console_log_copy           = $(if (Test-Path -LiteralPath (Join-Path $kitFull 'console-console.log') -PathType Leaf) { 'console-console.log' } else { $null })
     warnings                   = @($warnings)
     seed_in_kit                = $false
@@ -688,7 +1054,9 @@ try {
   $v = Test-Kit -Dir $kitFull -RequireAudit:($auditStatus -ne 'skipped')
   Write-Host ("PASS backup kit: $kitFull (mode=$mode)")
   Write-Host ("PASS live console exe sha256 $($v.Sha256) ($($v.Size) bytes) matches expected")
-  Write-Host ("PASS manifests: console $($v.ManifestEntries) entries, snapshot $($v.SnapshotFiles) files; state JSON $($v.DataJson); state files present $($stateFilePresent.Count)/7 (absent: $(if ($stateFileAbsent.Count) { $stateFileAbsent -join ', ' } else { 'none' })); audit $($v.AuditBytes) bytes")
+  Write-Host ("PASS manifests: console $($v.ManifestEntries) entries, snapshot $($v.SnapshotFiles) files; state JSON $($v.DataJson); state files present $($stateFilePresent.Count)/7 (absent: $(if ($stateFileAbsent.Count) { $stateFileAbsent -join ', ' } else { 'none' })); audit $($v.AuditBytes) bytes$(if ($v.AuditDetail) { ' (' + $v.AuditDetail + ')' } else { '' })")
+  Write-Host ("PASS audit export: source=$auditSource route=$(if ($auditRouteRec) { $auditRouteRec } else { 'n/a' }) bounds=$(if ($null -ne $auditFromRec) { '[' + $auditFromRec + ', ' + $auditToRec + ')' } else { 'n/a' }); meta=$(if (Test-Path -LiteralPath $auditMetaPath -PathType Leaf) { 'audit\audit-export.meta.json' } else { 'absent' })")
+  Write-Host ("PASS kit ACL: $($aclState.Command); owner-only verified on $($aclState.Checked) path(s)")
   Write-Host ("PASS seed-free kit: excluded by name only: " + $(if ($excludedSeedList.Count) { $excludedSeedList -join ', ' } else { 'none detected' }))
   if ($StateOnly) {
     Write-Host 'NEXT: copy snapshot\data (state only, secret) to vm2 for migration; this is a state-only snapshot kit, NOT a restorable console kit; keep the holder seed offline'
