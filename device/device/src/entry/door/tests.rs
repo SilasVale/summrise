@@ -155,7 +155,8 @@ async fn the_page_and_its_assets_are_served_at_the_entry_origin() {
         assert!(
             head.lines().any(|line| {
                 line.split_once(':').is_some_and(|(key, value)| {
-                    key.eq_ignore_ascii_case("content-type") && value.trim().starts_with("image/png")
+                    key.eq_ignore_ascii_case("content-type")
+                        && value.trim().starts_with("image/png")
                 })
             }),
             "{path}: image/png in {head}"
