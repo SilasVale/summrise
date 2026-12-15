@@ -14,6 +14,28 @@ const require = createRequire(import.meta.url);
 const HTML_PATH = new URL("../dist/index.html", import.meta.url);
 const HTML = readFileSync(HTML_PATH);
 const FAVICON_PNG = readFileSync(new URL("../../assets/icon.png", import.meta.url));
+// THE DESTINATION CONTRACT IS THE ONE INVENTORY. The rail labels, the page/tool headings and the
+// surfaces the gate must reach are read from docs/superpowers/specs/layout-contract.json instead
+// of a second hand-written map. The fifth destination is labelled by the contract (Device; the
+// stage1 base still carries Machine until the rail-naming unification lands), while "Machine"
+// stays the tab's own name either way. Read once at startup so drift fails before a browser starts.
+const CONTRACT_PATH = new URL("../../../../docs/superpowers/specs/layout-contract.json", import.meta.url);
+const LAYOUT_CONTRACT = JSON.parse(readFileSync(CONTRACT_PATH, "utf8"));
+const CONTRACT_DESTINATIONS = LAYOUT_CONTRACT.navigation.destinations;
+const DESTINATION_LABELS = Object.fromEntries(CONTRACT_DESTINATIONS.map((entry) => [entry.id, entry.label]));
+const GLOBAL_DESTINATIONS = CONTRACT_DESTINATIONS.filter((entry) => entry.kind === "page");
+const DEVICE_DESTINATIONS = CONTRACT_DESTINATIONS.filter((entry) => entry.nav.deviceTab);
+const DEVICE_LABEL = DESTINATION_LABELS.device;
+const contractSha256 = createHash("sha256").update(readFileSync(CONTRACT_PATH)).digest("hex");
+// Sign-in has no destination and keeps its title; every other page h1 is its destination's label,
+// and a Device tab's h1 is its parent destination's label. The Device tabs that draw a tool h2
+// name it in the contract; Terminal's workspace draws no page-head h2, so it has no entry and its
+// surface is asserted by data-ui-surface and the h1.
+const PAGE_TITLES = { signin: "Sign in to the console", ...Object.fromEntries(GLOBAL_DESTINATIONS.map((entry) => [entry.surface, entry.label])) };
+const TOOL_TITLES = Object.fromEntries(DEVICE_DESTINATIONS.filter((entry) => entry.heading?.h2).map((entry) => [entry.surface, entry.heading.h2]));
+// Every contract destination must be reached by a measured scene: the four global pages and the
+// six Device tabs, plus sign-in. Overview and Memory retired from the six-tab contract.
+const EXPECTED_SURFACES = ["signin", ...GLOBAL_DESTINATIONS.map((entry) => entry.surface), ...DEVICE_DESTINATIONS.map((entry) => entry.surface)];
 const EXECUTABLE = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || chromium.executablePath();
 if (!existsSync(EXECUTABLE)) throw new Error("motion-gate: no installed Chromium; set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH to an existing owned browser");
 const htmlSha256 = createHash("sha256").update(HTML).digest("hex");
@@ -22,6 +44,7 @@ const OUT = path.resolve(process.env.CONSOLE_GATE_ROOT || path.join(tmpdir(), `c
 await mkdir(OUT); // A supplied artifact directory must be fresh.
 const inputs = { fixture: "HTTP/MCP UI fixture, no native execution", html: HTML_PATH.pathname, htmlSha256,
   gateSha256: createHash("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex"),
+  layoutContract: CONTRACT_PATH.pathname, layoutContractSha256: contractSha256,
   node: process.version, playwright: require.resolve("playwright"), playwrightVersion: require("playwright/package.json").version,
   executable: EXECUTABLE, pid: process.pid, reducedMotion: "reduce" };
 await writeFile(path.join(OUT, "inputs.json"), JSON.stringify(inputs, null, 2) + "\n");
@@ -183,11 +206,15 @@ try {
         dialog: dialog?.getAttribute("aria-label") || dialog?.querySelector("h2")?.textContent || null, hash: location.hash };
     }, { surface, overlay });
     if (!facts.reducedMotion) throw new Error(`${name}: context is not reduced motion`);
-    const globalTitles = { signin: 'Sign in to the console', home: 'Overview', machines: 'Machines', activity: 'Activity', access: 'Access' };
-    const toolTitles = { overview: 'At a glance', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
-    const expectedHeading = name === 'picker' ? 'Choose a machine' : globalTitles[surface] ?? DEVICE.name;
+    // The contract's destination label is the page h1; Device's h1 is its destination's label
+    // (Machine on the stage1 base, Device once the rail-naming unification lands), not the
+    // machine's name. The picker is the one Device state that names its own choice.
+    const expectedHeading = name === 'picker' ? 'Choose a machine' : PAGE_TITLES[surface] ?? DEVICE_LABEL;
     if (facts.headings.length !== 1 || facts.headings[0] !== expectedHeading) throw new Error(`${name}: wrong A3 page/machine heading ${JSON.stringify(facts.headings)}`);
-    if (name !== 'picker' && toolTitles[surface] && (facts.tools.length !== 1 || facts.tools[0] !== toolTitles[surface])) throw new Error(`${name}: wrong A3 active tool h2 ${JSON.stringify(facts.tools)}`);
+    // Screen's Browser view is the one second view with its own tool heading; the contract names
+    // the desktop view (`Screen`) and BrowserPane draws `Browser` in its place.
+    const expectedTool = surface === 'screen' && facts.browserMode ? 'Browser' : TOOL_TITLES[surface];
+    if (name !== 'picker' && expectedTool && (facts.tools.length !== 1 || facts.tools[0] !== expectedTool)) throw new Error(`${name}: wrong A3 active tool h2 ${JSON.stringify(facts.tools)}`);
     const slow = await page.evaluate(moving);
     if (slow.length) throw new Error(`${name}: ${slow.length} element(s) still move under prefers-reduced-motion — ${slow.slice(0, 4).join(", ")}`);
     measured.push({ name, ...facts, moving: slow });
@@ -199,11 +226,17 @@ try {
   await page.getByLabel("Operator token").fill("motion-fixture-token");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await measure("home", ".machine-work-card", "home");
-  await page.waitForFunction(() => document.querySelectorAll(".metric-value").length === 4 && [...document.querySelectorAll(".metric-value")].every((node) => /^\d+$/.test(node.textContent.trim())), null, { timeout: 10000 });
-  // The rail's machine destination is labelled `Machine` (Rail.tsx PAGE_LABELS.device); its
-  // title also carries the selected machine's name once one is chosen, so the role name - the
-  // visible label - is the stable handle, not the title.
-  await page.locator('nav.rail').getByRole('button', { name: 'Machine', exact: true }).click();
+  // Home's first screen states the fleet facts in one verdict line, not the four retired
+  // `.metric-value` cards: wait for all four spans to carry numbers before leaving Home.
+  await page.waitForFunction(() => {
+    const line = document.querySelector(".home-verdict-line");
+    return [".home-verdict-online", ".home-verdict-offline", ".home-verdict-attention", ".home-verdict-total"]
+      .every((selector) => /^\d+/.test(line?.querySelector(selector)?.textContent.trim() ?? ""));
+  }, null, { timeout: 10000 });
+  // The rail names the fifth destination with the contract's label; its title also carries the
+  // selected machine's name once one is chosen, so the role name - the visible label - is the
+  // stable handle, not the title.
+  await page.locator('nav.rail').getByRole('button', { name: DEVICE_LABEL, exact: true }).click();
   await measure("picker", ".picker li", "terminal");
   await page.getByRole("button", { name: "Open DESKTOP-MOTION", exact: true }).click();
   const go = async (hash) => page.evaluate((value) => { location.hash = value; }, hash);
@@ -232,9 +265,11 @@ try {
   }
   await page.getByRole("dialog", { name: "New terminal session" }).getByRole("button", { name: "Open", exact: true }).click();
   await measure("terminal", ".term-host:not([hidden]) .xterm", "terminal");
+  // Access is one page of sections now, not endpoint/credential tabs: its scene waits for both
+  // the Workspace access facts and the Clients and tokens registry row to be drawn.
   for (const [name, hash, ready, surface] of [
     ["machines", "#machines", ".fleet-inventory .fleet-row", "machines"],
-    ["access", "#access", ".access-page .connect", "access"],
+    ["access", "#access", ".access-page:has(.workspace-facts):has(.token-row)", "access"],
     ["activity", "#activity", ".timeline-row", "activity"],
     ["files", "#device/files", ".files-list", "files"],
     ["runs", "#device/runs", ".runs-row", "runs"],
@@ -250,20 +285,13 @@ try {
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Connect a client", exact: true }).click();
   const connect = page.getByRole("dialog", { name: "Connect a client" });
-  // The sheet has two sections now: the endpoint and the one credentials section that holds both
-  // the client configuration and the token list (ConnectSheet TAB_LABEL).
+  // The sheet has two sections now: the endpoint and the one credentials section that holds the
+  // client configuration and the mint form (ConnectSheet TAB_LABEL); the token registry is
+  // Access's, so the revoke overlay is measured there.
   for (const tab of ["Endpoint", "Clients and tokens"]) {
     const selectedPanel = await selectSection(connect, tab);
     await measure(`connect-${tab.toLowerCase()}`, `[role="dialog"] ${selectedPanel}`, "machine", true);
   }
-  await connect.locator(".token-row").getByRole("button", { name: "Revoke", exact: true }).click();
-  await measure("token-revoke", '[role="dialog"] .modal-actions', "machine", true);
-  await page.getByRole("dialog", { name: 'Revoke "Motion token"?' }).getByRole("button", { name: "Cancel", exact: true }).click();
-  // The child Modal is gone before the parent's top-dialog registration necessarily commits.
-  await page.waitForFunction(() => {
-    const parent = document.querySelector('.connect-sheet')?.closest('.sheet[role="dialog"]');
-    return !document.querySelector('.modal[role="dialog"]') && parent?.getAttribute('aria-modal') === 'true' && !parent.closest('[inert], [aria-hidden="true"]') && parent.contains(document.activeElement);
-  }, null, { timeout: 10000 });
   await page.keyboard.press("Escape");
   await page.getByRole("dialog").waitFor({ state: "detached" });
   await go("#device/files");
@@ -311,10 +339,21 @@ try {
   await evidence.getByRole("button", { name: "Close evidence", exact: true }).click();
   if (!await record.evaluate((node) => node === document.activeElement)) throw new Error("Closing evidence lost its record trigger");
   await go("#access");
-  for (const [label, slug] of [["Endpoint", "endpoint"], ["Clients and tokens", "clients-and-tokens"]]) {
-    const selectedPanel = await selectSection(page.locator(".access-page"), label);
-    await measure(`access-${slug}`, `.access-page ${selectedPanel}`, "access");
-  }
+  const access = page.locator(".access-page");
+  // Access's sections are one page now. Its credentials half is the registry row itself: open the
+  // row's record for the endpoint/tools/id facts (the old Endpoint tab) before measuring the
+  // revoke overlay that the destination owns.
+  const tokenRow = access.locator(".token-row").first();
+  await tokenRow.waitFor({ state: "visible", timeout: 10000 });
+  await tokenRow.locator(".token-disclosure").click();
+  const tokenRecord = access.locator(".token-record").first();
+  await tokenRecord.waitFor({ state: "visible", timeout: 10000 });
+  if (!(await tokenRecord.textContent()).includes("Endpoint")) throw new Error("Selected Access token record has no endpoint facts");
+  await measure("access-token-record", ".access-page .token-record", "access");
+  await tokenRow.getByRole("button", { name: "Revoke", exact: true }).click();
+  await measure("token-revoke", '[role="dialog"] .modal-actions', "access", true);
+  await page.getByRole("dialog", { name: 'Revoke "Motion token"?' }).getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
   await page.setViewportSize({ width: 390, height: 844 });
   await go("#home");
   await measure("home-phone", ".machine-work-card", "home");
@@ -329,14 +368,14 @@ try {
     if (close === "button") await page.locator(".workspace-nav-close").click();
     else if (close === "escape") await page.keyboard.press("Escape");
     else if (close === "backdrop") await page.locator(".workspace-nav-backdrop").click({ position: { x: 380, y: 300 } });
-    else await page.getByRole("navigation", { name: "Destinations", exact: true }).getByRole("button", { name: "Overview", exact: true }).click();
+    else await page.getByRole("navigation", { name: "Destinations", exact: true }).getByRole("button", { name: PAGE_TITLES.home, exact: true }).click();
     await page.waitForFunction(() => document.querySelector(".workspace-nav-toggle") === document.activeElement && document.querySelector(".workspace-nav-toggle").getAttribute("aria-expanded") === "false", null, { timeout: 10000 });
   }
   await go("#activity");
   await page.locator(".timeline-row button.timeline-line").first().click();
   await measure("activity-evidence-phone", '.activity-inspector.is-sheet [aria-label="Selected evidence details"]', "activity", true);
   await page.keyboard.press("Escape");
-  const expected = ["signin", "home", "machines", "activity", "access", "overview", "terminal", "screen", "files", "runs", "tools", "memory", "machine"];
+  const expected = EXPECTED_SURFACES;
   const covered = new Set(measured.map((scene) => scene.surface));
   if (expected.some((surface) => !covered.has(surface))) throw new Error(`Missing A3 reduced-motion surfaces: ${expected.filter((surface) => !covered.has(surface)).join(", ")}`);
   if (errors.length) throw new Error(`Fixture/page errors: ${errors.join(" ;; ")}`);
