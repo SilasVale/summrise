@@ -618,8 +618,9 @@ jobs:
             $item = Get-CheckItem $name
             if (-not $item.ok) { throw "--self-check $name item failed: $($item | ConvertTo-Json -Compress)" }
           }
-          $shellItems = @($doc.checks | Where-Object { $_.name -like 'shell-*' })
-          if ($shellItems.Count -ne 0) { throw "--self-check still reports a retired shell-* item: $($shellItems.name -join ',')" }
+          # `shell-policy` is the live policy-constants item; only the retired payload item is gone.
+          $shellItems = @($doc.checks | Where-Object { $_.name -eq 'shell-payload' })
+          if ($shellItems.Count -ne 0) { throw "--self-check still reports the retired shell-payload item: $($shellItems.name -join ',')" }
           Get-CheckItem 'hub-origin' | Out-Null
           Write-Host "--self-check: ok=true, failed=0; executable/install-root/helper-payload/local-entry/hub-origin reported; no retired shell item"
 
