@@ -3197,22 +3197,21 @@ export function terminal_rename_decision_json(tabs_json, key) {
 }
 
 /**
- * Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
- * when it would halve a surrogate pair. A non-positive size hands the text back whole, as
- * before. Sizes are the write-slice budget (or tests' small integers): the old loop could
- * not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
- * would-be slice advances one unit instead of hanging — unreachable under that contract.
+ * The UTF-16 end offsets cutting `text` into slices of at most `size` units, moving a boundary
+ * back one unit when it would halve a surrogate pair. The pump slices the caller's own text at
+ * these offsets, so the answer is O(slices) numbers instead of a JSON-escaped copy of the text.
+ * A non-positive size hands the text back whole: one bound, its UTF-16 length.
  * @param {string} text
  * @param {number} size
  * @returns {string}
  */
-export function terminal_split_slices_json(text, size) {
+export function terminal_split_bounds_json(text, size) {
     let deferred2_0;
     let deferred2_1;
     try {
         const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.terminal_split_slices_json(ptr0, len0, size);
+        const ret = wasm.terminal_split_bounds_json(ptr0, len0, size);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);

@@ -864,13 +864,12 @@ export function terminal_not_json(text: string, status: number): string;
 export function terminal_rename_decision_json(tabs_json: string, key: string): string;
 
 /**
- * Cut `text` into slices of at most `size` UTF-16 units, moving a boundary back one unit
- * when it would halve a surrogate pair. A non-positive size hands the text back whole, as
- * before. Sizes are the write-slice budget (or tests' small integers): the old loop could
- * not progress on a fractional size below 1 with a pair straddling the cut, so here an empty
- * would-be slice advances one unit instead of hanging — unreachable under that contract.
+ * The UTF-16 end offsets cutting `text` into slices of at most `size` units, moving a boundary
+ * back one unit when it would halve a surrogate pair. The pump slices the caller's own text at
+ * these offsets, so the answer is O(slices) numbers instead of a JSON-escaped copy of the text.
+ * A non-positive size hands the text back whole: one bound, its UTF-16 length.
  */
-export function terminal_split_slices_json(text: string, size: number): string;
+export function terminal_split_bounds_json(text: string, size: number): string;
 
 /**
  * The route the console serves, with the session encoded into its two path segments and the
@@ -1140,7 +1139,7 @@ export interface InitOutput {
     readonly terminal_end_cursor_json: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_rename_decision_json: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly terminal_split_slices_json: (a: number, b: number, c: number) => [number, number];
+    readonly terminal_split_bounds_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_stream_path_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly terminal_tab_label_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly terminal_title_from_input_json: (a: number, b: number) => [number, number];
