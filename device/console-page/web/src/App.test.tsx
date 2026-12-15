@@ -722,7 +722,7 @@ describe("A3 global navigation", () => {
     // The header's one primary action opens the grant form; the empty granted region below has
     // its own call to action, so the query is scoped to the header.
     fireEvent.click(within(header).getByRole("button", { name: "Allow a machine" }));
-    expect(await within(main).findByLabelText("Grant a device")).toBeInTheDocument();
+    expect(await within(main).findByLabelText("Allow a machine")).toBeInTheDocument();
   });
 
   it("opens the phone navigation drawer and returns focus on Escape", async () => {
