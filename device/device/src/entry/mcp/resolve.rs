@@ -229,7 +229,24 @@ pub(crate) fn service_uri_refusal(
     }
 }
 
+/// The control denial detail for one failed resolution (Q6: one denied row through control).
+pub(crate) fn control_denial_detail(resolution: &Resolution) -> &'static str {
+    match resolution {
+        Resolution::Resolved(_) => "resolved",
+        Resolution::Unknown => "unknown_device",
+        Resolution::OutOfScope => "device_not_permitted",
+        Resolution::Ambiguous(_) | Resolution::AmbiguousService(_) => "device_not_permitted",
+        Resolution::PolicyDenied { workspace_mismatch: true } => "workspace_mismatch",
+        Resolution::PolicyDenied { workspace_mismatch: false } => "workspace_policy_denied",
+        Resolution::Revoked => "revoked_peer",
+    }
+}
+
 /// Map a control resolution to either the resolved target or its closed wire refusal.
+///
+/// The anti-oracle rule (rev 1 §4): unknown, out-of-scope and revoked produce **byte-identical**
+/// `404 -32602` bodies and data; only control's denial detail tells them apart. Ambiguous and
+/// ambiguous-service are `403 -32001`; policy is `403 -32001` with the workspace-policy sentence.
 pub(crate) fn resolve_for_wire(
     requested: &str,
     uri: Option<&ServiceUri>,
@@ -237,9 +254,8 @@ pub(crate) fn resolve_for_wire(
 ) -> Result<super::control::DeviceRef, JsonRpcRefusal> {
     match resolution {
         Resolution::Resolved(device) => Ok(device),
-        Resolution::Unknown => Err(unknown_device_refusal(requested, uri)),
-        Resolution::OutOfScope | Resolution::Revoked => {
-            Err(device_resolution_refusal(requested, uri, &resolution))
+        Resolution::Unknown | Resolution::OutOfScope | Resolution::Revoked => {
+            Err(unknown_device_refusal(requested, uri))
         }
         Resolution::Ambiguous(_) | Resolution::AmbiguousService(_) => {
             Err(device_resolution_refusal(requested, uri, &resolution))
@@ -433,26 +449,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn out_of_scope_and_revoked_are_byte_identical_403_minus_32001() {
-        let out = device_resolution_refusal("abc", None, &Resolution::OutOfScope);
-        let revoked = device_resolution_refusal("abc", None, &Resolution::Revoked);
-        assert_eq!(out.status, StatusCode::FORBIDDEN);
-        assert_eq!(out.code, -32001);
-        assert_eq!(out, revoked);
+    async fn unknown_out_of_scope_and_revoked_are_byte_identical_404s() {
+        let unknown = resolve_for_wire("abc", None, Resolution::Unknown).unwrap_err();
+        let out = resolve_for_wire("abc", None, Resolution::OutOfScope).unwrap_err();
+        let revoked = resolve_for_wire("abc", None, Resolution::Revoked).unwrap_err();
+        assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+        assert_eq!(unknown.code, -32602);
+        assert_eq!(unknown, out, "out-of-scope must be byte-identical to unknown");
+        assert_eq!(unknown, revoked, "revoked must be byte-identical to unknown");
         assert_eq!(
-            out.message,
-            "device abc is not permitted by this token; it is not in the token's fleet. Mint a token that includes it, or call a machine the token lists"
+            unknown.message,
+            "unknown device: abc is not in this console's fleet; check the id on the Machines page"
         );
-        assert_eq!(out.data.unwrap(), json!({"device":"abc"}));
+        assert_eq!(unknown.data.unwrap(), json!({"device":"abc"}));
     }
 
-    #[tokio::test]
-    async fn unknown_is_404_and_out_of_scope_is_403_so_enumeration_is_closed_by_code() {
-        let unknown = unknown_device_refusal("abc", None);
-        let out = device_resolution_refusal("abc", None, &Resolution::OutOfScope);
-        assert_ne!(unknown.status, out.status);
-        assert_ne!(unknown.code, out.code);
-        assert_ne!(unknown.message, out.message);
+    #[test]
+    fn control_denial_details_distinguish_what_the_wire_collapses() {
+        assert_eq!(control_denial_detail(&Resolution::Unknown), "unknown_device");
+        assert_eq!(control_denial_detail(&Resolution::OutOfScope), "device_not_permitted");
+        assert_eq!(control_denial_detail(&Resolution::Revoked), "revoked_peer");
+        assert_eq!(
+            control_denial_detail(&Resolution::Ambiguous(vec![])),
+            "device_not_permitted"
+        );
+        assert_eq!(
+            control_denial_detail(&Resolution::PolicyDenied { workspace_mismatch: false }),
+            "workspace_policy_denied"
+        );
+        assert_eq!(
+            control_denial_detail(&Resolution::PolicyDenied { workspace_mismatch: true }),
+            "workspace_mismatch"
+        );
     }
 
     #[tokio::test]

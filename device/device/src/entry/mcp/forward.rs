@@ -9,6 +9,8 @@
 
 use std::time::Instant;
 
+use axum::response::{IntoResponse, Response};
+use axum::Json;
 use serde_json::{Map, Value};
 
 use summrise_protocol::{
@@ -16,7 +18,8 @@ use summrise_protocol::{
 };
 
 use super::audit::{Caller, McpAuditRow, McpAuditSink};
-use super::control::{DeviceRef, IssuedRoute};
+use super::control::{DeviceRef, IssuedRoute, McpControl, PrepareRefusal, Prepared, TokenFacts};
+use super::state::McpState;
 use super::wire::unpack_mesh_answer;
 
 /// The mesh frame bound: one request frame may not exceed 1 MiB.
@@ -140,7 +143,8 @@ pub(crate) struct Dialed {
     pub payload: Value,
 }
 
-/// The mesh dial seam: open one unary channel, send one grant-authority frame, return the answer.
+/// The mesh dial seam: open one unary channel, send one grant- or principal-authority frame, and
+/// return the answer.
 ///
 /// The production adapter wraps `mesh::Dialer` (which writes no ingress row: the caller owns it).
 #[axum::async_trait]
@@ -151,6 +155,17 @@ pub(crate) trait GrantDialer: Send + Sync {
         route: &RouteGrantEnvelope,
         grant: &GrantEnvelope,
         grant_subkey: Option<&SubkeyCertificate>,
+        route_subkey: Option<&SubkeyCertificate>,
+        mcp: Value,
+        trace: &str,
+    ) -> Result<Dialed, ()>;
+
+    /// Dial one target with the portable principal credential and the one-shot route.
+    async fn dial_principal(
+        &self,
+        route: &RouteGrantEnvelope,
+        principal: &PrincipalCredential,
+        principal_subkey: Option<&SubkeyCertificate>,
         route_subkey: Option<&SubkeyCertificate>,
         mcp: Value,
         trace: &str,
@@ -289,6 +304,390 @@ pub(crate) async fn dial_and_unwrap(
         .await
         .map_err(|_| ForwardError::Unreachable)?;
     unwrap_answer(dialed.payload)
+}
+
+/// Check one issued route as a fact before forwarding: signature/epoch/expiry against the pinned
+/// trust, caller = this hub peer, and target = the peer the call resolved. No row on failure.
+pub(crate) fn check_issued_route(
+    state: &McpState,
+    target: &DeviceRef,
+    route: &IssuedRoute,
+    now_ms: u64,
+) -> Result<(), ForwardError> {
+    let trust = state.route_trust.as_ref().ok_or(ForwardError::BadAnswer)?;
+    let envelope = &route.envelope;
+    if !envelope.understood() {
+        return Err(ForwardError::BadAnswer);
+    }
+    let signature_bytes =
+        summrise_mesh::keys::hex_decode(&envelope.signature).map_err(|_| ForwardError::BadAnswer)?;
+    let signature = ed25519_dalek::Signature::from_slice(&signature_bytes)
+        .map_err(|_| ForwardError::BadAnswer)?;
+    let body = &envelope.route_grant;
+    let key = trust
+        .document_key(route.subkey.as_ref(), body.grant_epoch, now_ms)
+        .map_err(|_| ForwardError::BadAnswer)?;
+    key.verify_strict(envelope.canonical_message().as_bytes(), &signature)
+        .map_err(|_| ForwardError::BadAnswer)?;
+    if body.caller != state.own_peer.as_ref() || body.target == state.own_peer.as_ref() {
+        return Err(ForwardError::BadAnswer);
+    }
+    if now_ms >= body.expires_at_ms {
+        return Err(ForwardError::BadAnswer);
+    }
+    if body.target != target.peer_id {
+        return Err(ForwardError::BadAnswer);
+    }
+    Ok(())
+}
+
+/// Record a verified route as a directory holder fact, as the S1 entry did.
+pub(crate) fn record_directory(state: &McpState, route: &IssuedRoute) {
+    let Some(directory) = &state.directory else {
+        return;
+    };
+    let grant = &route.envelope.route_grant;
+    if let Ok(registration) = summrise_protocol::directory::DirectoryRegistration::new(
+        &grant.workspace,
+        &grant.target,
+        grant.service.name.clone(),
+        &grant.target,
+        grant.grant_epoch,
+    ) {
+        directory.insert(registration);
+    }
+}
+
+/// Map a prepare refusal to its closed wire answer.
+pub(crate) fn prepare_refusal_response(refusal: PrepareRefusal) -> Response {
+    match refusal {
+        PrepareRefusal::Unavailable => {
+            super::wire::WireError::unavailable("unavailable").into_response()
+        }
+        PrepareRefusal::BadFacts => super::wire::WireError::bad_gateway().into_response(),
+    }
+}
+
+/// Prepare the child grant and route for one token-door call, check the route as a fact, and
+/// record its directory fact. A refusal writes no ingress row and dials nothing.
+pub(crate) fn prepare_target(
+    state: &McpState,
+    control: &dyn McpControl,
+    facts: &TokenFacts,
+    target: &DeviceRef,
+    now_ms: u64,
+) -> Result<Prepared, Response> {
+    let prepared = control
+        .prepare(facts, target, now_ms)
+        .map_err(prepare_refusal_response)?;
+    if let Some(route) = prepared.route.as_ref() {
+        check_issued_route(state, &prepared.target, route, now_ms)
+            .map_err(|_| super::wire::WireError::bad_gateway().into_response())?;
+        record_directory(state, route);
+    }
+    Ok(prepared)
+}
+
+/// Issue the one route for a grant-bearing or principal call (no second grant). `Ok(None)` is the
+/// hub's own device, which needs no route.
+pub(crate) fn issue_route_for_target(
+    state: &McpState,
+    control: &dyn McpControl,
+    target: &DeviceRef,
+    now_ms: u64,
+) -> Result<Option<IssuedRoute>, Response> {
+    if target.peer_id == state.own_peer.as_ref() {
+        return Ok(None);
+    }
+    let route = control
+        .issue_route_for_browser(target, now_ms)
+        .map_err(prepare_refusal_response)?;
+    check_issued_route(state, target, &route, now_ms)
+        .map_err(|_| super::wire::WireError::bad_gateway().into_response())?;
+    record_directory(state, &route);
+    Ok(Some(route))
+}
+
+/// One grant-authority forward attempt, as a handler hands it to the shared path.
+pub(crate) struct GrantCall<'a> {
+    /// The resolved target.
+    pub target: &'a DeviceRef,
+    /// The matrix id (`mcp.aggregate` / `mcp.device` / `mcp.proxy`).
+    pub route_id: crate::entry::routes::RouteId,
+    /// The authority grant (child grant for token doors, presented grant for the grant-bearer path).
+    pub grant: &'a GrantEnvelope,
+    /// The grant's epoch-subkey certificate, when a subkey signed it.
+    pub grant_subkey: Option<&'a SubkeyCertificate>,
+    /// The one-shot route, or `None` for the hub's own device.
+    pub route: Option<&'a IssuedRoute>,
+    /// The request to forward unchanged.
+    pub mcp: Value,
+    /// The audit caller.
+    pub caller: Caller,
+    /// The token record id, when a token authorized the call.
+    pub token_id: Option<&'a str>,
+    /// The `tools/call` tool name, when the request names one.
+    pub tool: Option<&'a str>,
+}
+
+/// One principal-authority forward attempt (`/mcp` proxy).
+pub(crate) struct PrincipalCall<'a> {
+    /// The resolved target.
+    pub target: &'a DeviceRef,
+    /// The matrix id (`mcp.proxy`).
+    pub route_id: crate::entry::routes::RouteId,
+    /// The page's portable principal credential.
+    pub principal: &'a PrincipalCredential,
+    /// The credential's epoch-subkey certificate, when one rode beside it.
+    pub principal_subkey: Option<&'a SubkeyCertificate>,
+    /// The one-shot route, or `None` for the hub's own device.
+    pub route: Option<&'a IssuedRoute>,
+    /// The request to forward.
+    pub mcp: Value,
+    /// The audit caller (`Console` for `/mcp`).
+    pub caller: Caller,
+    /// The token record id, when one authorized the call.
+    pub token_id: Option<&'a str>,
+    /// The `tools/call` tool name, when the request names one.
+    pub tool: Option<&'a str>,
+}
+
+/// The closed wire answer for a forward failure.
+fn failure_response(error: ForwardError) -> Response {
+    match error {
+        ForwardError::Unavailable => {
+            super::wire::WireError::unavailable("unavailable").into_response()
+        }
+        ForwardError::TooLarge => super::wire::WireError::payload_too_large().into_response(),
+        ForwardError::Unreachable => super::wire::WireError::unreachable().into_response(),
+        ForwardError::BadAnswer => super::wire::WireError::bad_gateway().into_response(),
+    }
+}
+
+/// The byte length of a JSON body the caller receives (for the ingress `bytes` field).
+fn json_len(body: &Value) -> u64 {
+    serde_json::to_vec(body)
+        .map(|bytes| u64::try_from(bytes.len()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
+/// Forward one grant-admitted call through the one shared path: self execution or route + budget +
+/// dial, one ingress row, one `mcp` row, one unwrap, closed refusals.
+///
+/// `shape` runs on the unwrapped target body before the one audit pair is written, so a
+/// `tools/list` shaping failure (unknown capability group, >1024 tools) is recorded with the
+/// final response status/length. `Err((status, body))` is the closed non-2xx JSON answer.
+pub(crate) async fn forward_grant_with<F>(
+    state: &McpState,
+    call: GrantCall<'_>,
+    shape: F,
+) -> Response
+where
+    F: FnOnce(Value) -> Result<Value, (axum::http::StatusCode, Value)>,
+{
+    let is_self = call.target.peer_id == state.own_peer.as_ref();
+    if is_self {
+        let Some(executor) = state.self_device.as_ref() else {
+            return failure_response(ForwardError::Unavailable);
+        };
+        let attempt = Attempt::begin(
+            call.target,
+            call.route_id,
+            &state.ingress,
+            state.sink.as_ref(),
+            Some(call.caller),
+            call.token_id,
+            call.tool,
+        );
+        let trace = attempt.trace.clone();
+        match executor
+            .execute_grant(call.mcp, call.grant, call.grant_subkey, &trace)
+            .await
+        {
+            Ok(body) => match shape(body) {
+                Ok(body) => {
+                    let bytes = json_len(&body);
+                    attempt.finish(200, bytes, None).await;
+                    (axum::http::StatusCode::OK, Json(body)).into_response()
+                }
+                Err((status, body)) => {
+                    let bytes = json_len(&body);
+                    attempt.finish(status.as_u16(), bytes, None).await;
+                    (status, Json(body)).into_response()
+                }
+            },
+            Err(error) => {
+                attempt.finish(502, 0, None).await;
+                failure_response(error)
+            }
+        }
+    } else {
+        let Some(route) = call.route else {
+            return failure_response(ForwardError::Unavailable);
+        };
+        let Some(dialer) = state.dialer.as_deref() else {
+            return failure_response(ForwardError::Unavailable);
+        };
+        let attempt = Attempt::begin(
+            call.target,
+            call.route_id,
+            &state.ingress,
+            state.sink.as_ref(),
+            Some(call.caller),
+            call.token_id,
+            call.tool,
+        );
+        let trace = attempt.trace.clone();
+        let frame_id = grant_frame_id(&call.mcp, 0);
+        let payload = match grant_frame_payload(
+            &call.mcp,
+            call.grant,
+            call.grant_subkey,
+            route,
+            &trace,
+            frame_id,
+        ) {
+            Ok(payload) => payload,
+            Err(_) => {
+                attempt.finish(502, 0, None).await;
+                return failure_response(ForwardError::BadAnswer);
+            }
+        };
+        if check_frame_budget(&payload, frame_id).is_err() {
+            // No ingress row, no dial: the frame was refused before the attempt started.
+            drop(attempt);
+            return failure_response(ForwardError::TooLarge);
+        }
+        match dial_and_unwrap(
+            dialer,
+            route,
+            call.grant,
+            call.grant_subkey,
+            call.mcp,
+            &trace,
+        )
+        .await
+        {
+            Ok(body) => match shape(body) {
+                Ok(body) => {
+                    let bytes = json_len(&body);
+                    attempt.finish(200, bytes, None).await;
+                    (axum::http::StatusCode::OK, Json(body)).into_response()
+                }
+                Err((status, body)) => {
+                    let bytes = json_len(&body);
+                    attempt.finish(status.as_u16(), bytes, None).await;
+                    (status, Json(body)).into_response()
+                }
+            },
+            Err(error) => {
+                attempt.finish(502, 0, None).await;
+                failure_response(error)
+            }
+        }
+    }
+}
+
+/// The unshaped forward: the response body is the unwrapped target answer unchanged.
+pub(crate) async fn forward_grant(state: &McpState, call: GrantCall<'_>) -> Response {
+    forward_grant_with(state, call, Ok).await
+}
+
+/// Forward one principal-admitted call (`/mcp`): the same shared path with a principal authority.
+pub(crate) async fn forward_principal(state: &McpState, call: PrincipalCall<'_>) -> Response {
+    let is_self = call.target.peer_id == state.own_peer.as_ref();
+    if is_self {
+        let Some(executor) = state.self_device.as_ref() else {
+            return failure_response(ForwardError::Unavailable);
+        };
+        let attempt = Attempt::begin(
+            call.target,
+            call.route_id,
+            &state.ingress,
+            state.sink.as_ref(),
+            Some(call.caller),
+            call.token_id,
+            call.tool,
+        );
+        let trace = attempt.trace.clone();
+        match executor
+            .execute_principal(call.mcp, call.principal, call.principal_subkey, &trace)
+            .await
+        {
+            Ok(body) => {
+                let bytes = json_len(&body);
+                attempt.finish(200, bytes, None).await;
+                (axum::http::StatusCode::OK, Json(body)).into_response()
+            }
+            Err(error) => {
+                attempt.finish(502, 0, None).await;
+                failure_response(error)
+            }
+        }
+    } else {
+        let Some(route) = call.route else {
+            return failure_response(ForwardError::Unavailable);
+        };
+        let Some(dialer) = state.dialer.as_deref() else {
+            return failure_response(ForwardError::Unavailable);
+        };
+        let attempt = Attempt::begin(
+            call.target,
+            call.route_id,
+            &state.ingress,
+            state.sink.as_ref(),
+            Some(call.caller),
+            call.token_id,
+            call.tool,
+        );
+        let trace = attempt.trace.clone();
+        let frame_id = grant_frame_id(&call.mcp, 0);
+        let payload = match principal_frame_payload(
+            &call.mcp,
+            call.principal,
+            call.principal_subkey,
+            route,
+            &trace,
+            frame_id,
+        ) {
+            Ok(payload) => payload,
+            Err(_) => {
+                attempt.finish(502, 0, None).await;
+                return failure_response(ForwardError::BadAnswer);
+            }
+        };
+        if check_frame_budget(&payload, frame_id).is_err() {
+            drop(attempt);
+            return failure_response(ForwardError::TooLarge);
+        }
+        let dialed = dialer
+            .dial_principal(
+                &route.envelope,
+                call.principal,
+                call.principal_subkey,
+                route.subkey.as_ref(),
+                call.mcp,
+                &trace,
+            )
+            .await;
+        match dialed {
+            Ok(dialed) => match unwrap_answer(dialed.payload) {
+                Ok(body) => {
+                    let bytes = json_len(&body);
+                    attempt.finish(200, bytes, None).await;
+                    (axum::http::StatusCode::OK, Json(body)).into_response()
+                }
+                Err(error) => {
+                    attempt.finish(502, 0, None).await;
+                    failure_response(error)
+                }
+            },
+            Err(()) => {
+                attempt.finish(502, 0, None).await;
+                failure_response(ForwardError::Unreachable)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -11,10 +11,17 @@
 
 #![allow(dead_code)] // C1–C2 land modules before the handlers that call every helper
 
+pub(crate) mod aggregate;
 pub(crate) mod audit;
 pub(crate) mod control;
 pub(crate) mod credentials;
 pub(crate) mod forward;
 pub(crate) mod present;
+pub(crate) mod principal_gate;
 pub(crate) mod resolve;
+pub(crate) mod self_device;
+pub(crate) mod standard;
+pub(crate) mod state;
+#[cfg(test)]
+pub(crate) mod tests;
 pub(crate) mod wire;
