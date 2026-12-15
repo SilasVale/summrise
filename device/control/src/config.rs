@@ -868,7 +868,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mut loose = base.clone();
+            let loose = base.clone();
             std::fs::set_permissions(
                 &loose.subkey.key_file,
                 std::fs::Permissions::from_mode(0o644),
