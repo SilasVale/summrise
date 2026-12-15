@@ -15,7 +15,7 @@ use crate::audit::ControlAudit;
 use crate::codes::EnrollmentCodes;
 use crate::config::{ControlConfig, ControlConfigError, StartupError};
 use crate::devices::DeviceRegistry as Devices;
-use crate::grants::{GrantError, SignedGrant};
+use crate::grants::{GrantEnvelope, GrantError, SignedGrant, VerifyAuthority, VerifyError};
 use crate::joins::JoinCodes;
 use crate::router::{issue_route_for_subkey, GrantRefusal, TargetGrantInput};
 use crate::store;
@@ -582,13 +582,43 @@ impl ControlRole {
     }
 
     /// Sign one route grant under the current epoch subkey. `input.grant_epoch` must be the
-    /// current workspace epoch; the chain check at that epoch refuses a stale one.
+    /// current workspace epoch; the chain check at that epoch refuses a stale one. The subkey
+    /// is reloaded when the workspace epoch has moved past the installed certificate's, exactly
+    /// as the other mint wrappers do; a failed reload leaves the old leaf, whose chain check
+    /// refuses closed (`SubkeyInvalid`) - never a root fallback.
     pub fn mint_route(
         &self,
         input: TargetGrantInput<'_>,
     ) -> Result<crate::router::IssuedRoute, GrantRefusal> {
-        let subkey = self.subkey();
+        let subkey = self.subkey_for_epoch(input.now_ms);
         issue_route_for_subkey(input, &self.root_anchor, &subkey)
+    }
+
+    /// Verify a presented grant against this role's root anchor and configured subkey chain.
+    /// A root-signed legacy grant verifies against the pinned root (no root seed is held); a
+    /// subkey-signed grant is chain-checked at the grant's own epoch under the floor. Returns
+    /// which authority verified and, when a subkey did, the certificate the caller carries
+    /// beside the forwarded grant. No refusal ever falls back or names key material.
+    pub fn verify_grant(
+        &self,
+        envelope: &GrantEnvelope,
+        device_id: &str,
+        now_ms: u64,
+    ) -> Result<(VerifyAuthority, Option<SubkeyCertificate>), VerifyError> {
+        let subkey = self.subkey_for_epoch(now_ms);
+        let authority = crate::grants::verify_anchored(
+            &self.root_anchor,
+            Some(&subkey),
+            envelope,
+            device_id,
+            now_ms,
+            self.grant_epoch(),
+        )?;
+        let certificate = match authority {
+            VerifyAuthority::Root => None,
+            VerifyAuthority::Subkey => Some(subkey.certificate.clone()),
+        };
+        Ok((authority, certificate))
     }
 
     /// Append one peer to the signed revocation snapshot at `signed_epoch` under the current
@@ -639,7 +669,7 @@ impl ControlRole {
             return Err(RemoveError::NotFound);
         }
         audit.fleet_changed();
-        let revoked_tokens = match self
+        let revoked_tokens: Vec<String> = match self
             .tokens
             .lock()
             .expect("tokens lock")
@@ -648,6 +678,26 @@ impl ControlRole {
             Ok(revoked) => revoked.into_iter().map(|token| token.id).collect(),
             Err(_) => Vec::new(),
         };
+        // Console order: one `token_revoke` row per token the removed device held, before the
+        // epoch-bump row and the invalidation fact.
+        for _ in &revoked_tokens {
+            audit
+                .append(&crate::audit::Entry {
+                    ts_ms: now_ms,
+                    kind: "token_revoke",
+                    device_id: Some(device_id),
+                    status: 204,
+                    detail: Some("device_removed"),
+                    tool: None,
+                    token_id: None,
+                    caller: None,
+                    trace: None,
+                    txn: None,
+                    machine_seq: None,
+                    actor: None,
+                })
+                .await;
+        }
         audit.tokens_changed();
 
         let _write = self.workspace_write.lock().await;

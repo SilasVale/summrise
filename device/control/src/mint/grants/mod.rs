@@ -26,7 +26,7 @@ pub const MAX_GRANT_LIFETIME_S: u64 = 7 * 24 * 60 * 60;
 
 mod verify;
 
-pub use verify::{verify_configured, VerifyAuthority, VerifyError};
+pub use verify::{verify_anchored, verify_configured, VerifyAuthority, VerifyError};
 
 /// Why a grant was refused.
 #[derive(Debug, PartialEq, Eq)]

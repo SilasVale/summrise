@@ -56,7 +56,6 @@ mod tests {
 
     #[cfg(test)]
     use crate::audit::Audit;
-    use crate::audit::ControlAudit;
 
     use std::fs;
     use std::path::PathBuf;

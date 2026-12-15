@@ -348,6 +348,11 @@ impl DeviceRegistry {
             .count()
     }
 
+    /// Whether the local workspace holds no registered device.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Whether a device is registered in the local workspace under this id.
     #[allow(dead_code)] // legacy local-workspace wrapper
     pub fn contains(&self, id: &str) -> bool {
