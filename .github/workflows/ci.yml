@@ -452,3 +452,41 @@ jobs:
       # scroll sideways, and it must keep one h1.
       - name: the page fits a phone
         run: node scripts/layout-gate.mjs landing/public 390 768 1280
+
+  # THE ELECTRON SHELL'S GATE (G11 in electron-parity-audit.md). `device/desktop-electron` is the
+  # restored legacy Electron local surface the operator asked for in place of the Rust/WebView2 shell;
+  # its test files ran only by hand in a lane until this job existed. The suite runs on Node builtins
+  # alone — the bare `electron` specifier is intercepted in-process — so it needs no window and no
+  # Electron binary. `npm test` is `pretest` (`build:js`, tsc emit into gitignored `src/*.js`) then
+  # `node --test test/*.mjs`, which is why there is no separate `build:js` step.
+  #
+  # `npm ci` stays plain like the console-web job, measured rather than assumed: electron 45.6.1's
+  # package declares no postinstall/install script and its lock entry has no `hasInstallScript` (the
+  # runtime binary is fetched only by the separate `install-electron` bin), so installing the dev
+  # dependencies does not download it; the lock's one `hasInstallScript` package, electron-winstaller,
+  # copies a 7-Zip file that already ships in its tarball. A future electron bump that adds a
+  # postinstall would need an explicit skip here.
+  #
+  # The tree is in-tree; the job is unconditional. The transition guard that named a missing
+  # `device/desktop-electron` and skipped the steps retired once the tree landed: a deleted or
+  # missing tree now fails at `npm ci` instead of passing as a skip.
+  desktop-electron:
+    name: desktop electron (shell typecheck + suite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: device/desktop-electron/package-lock.json
+      - name: install the desktop shell's build dependencies
+        working-directory: device/desktop-electron
+        run: npm ci
+      - name: the shell typechecks
+        working-directory: device/desktop-electron
+        run: npm run typecheck
+      - name: the shell's suite
+        working-directory: device/desktop-electron
+        run: npm test

@@ -10,6 +10,8 @@
 # local line cannot drift apart. See .superpowers/sdd/round36-release/pre-push-gates.md.
 # The landing gates mirror the CI landing job (check + phone layout) and add a
 # fingerprint idempotence guard: a landing-only change must never PASS with zero gates.
+# The Electron shell's optional `electron-npm` gate mirrors ci.yml's `desktop-electron` job;
+# it is dropped with a named SKIP when the tree's node_modules are not installed.
 #
 # Exit status is 0 only when every gate that actually ran passed. A gate that was
 # skipped by --fast/--changed/optionality is reported as SKIP, never as a pass.
@@ -33,7 +35,7 @@ CRATES=(
   summrise-console-page summrise-device summrise-launch summrise-mesh summrise-release
   summrise-console summrise-ui summrise-winsec summrise-winsys summrise-shell summrise-xtask
 )
-GATE_IDS=(js-syntax js-behavior fmt clippy http-tests console-npm landing-check landing-layout landing-fingerprint)
+GATE_IDS=(js-syntax js-behavior fmt clippy http-tests console-npm electron-npm landing-check landing-layout landing-fingerprint)
 
 FAST=0
 CHANGED=0
@@ -57,8 +59,9 @@ Options:
               fingerprint idempotence guard; scripts/**, device/device/**, the device
               crate dirs and Cargo files select their matching CI gates; Rust changes
               select fmt/clippy/both cargo filters; device/console-page/web also selects the
-              optional npm test gate. A changed path in a gated area with no selected
-              gate is a FAIL, never a silent PASS. docs/** has no CI gate and is noted.
+              optional npm test gate, and device/desktop-electron/** its typecheck + suite
+              gate. A changed path in a gated area with no selected gate is a FAIL, never a
+              silent PASS. docs/** has no CI gate and is noted.
   --console   Include the optional console suite: npm test -- --maxWorkers=1.
   --list      Print the gates and their exact commands; run nothing.
   --help      Print this help.
@@ -123,6 +126,9 @@ cmd_for() {
     console-npm)
       printf 'cd device/console-page/web && npm test -- --maxWorkers=1'
       ;;
+    electron-npm)
+      printf 'cd device/desktop-electron && npm run typecheck && npm test'
+      ;;
     landing-check)
       printf 'node landing/check.mjs'
       ;;
@@ -145,6 +151,7 @@ desc_for() {
     clippy) printf 'CI step: 15-crate clippy -D warnings (offline)' ;;
     http-tests) printf 'cargo test filter: %s' "$HTTP_TESTS_FILTER" ;;
     console-npm) printf 'optional console suite (npm test, single worker)' ;;
+    electron-npm) printf 'CI desktop-electron job: shell typecheck + suite' ;;
     landing-check) printf 'CI landing job: page, i18n, contrast, social card' ;;
     landing-layout) printf 'CI landing job: no sideways scroll at 390/768/1280' ;;
     landing-fingerprint) printf 'local guard: fingerprint idempotent, 0 renamed twice' ;;
@@ -203,6 +210,12 @@ if [ "$CHANGED" -eq 1 ]; then
     if printf '%s\n' "$changed" | grep -qE '^device/console-page/web/'; then
       add console-npm   # optional: dropped below when vitest is absent
     fi
+    # The Electron shell's tree maps to its CI job: typecheck + suite (`npm test`'s
+    # pretest builds the JS twins). Optional like console-npm: dropped below when its
+    # node_modules are absent, so a clean checkout reports a named SKIP, not a red.
+    if printf '%s\n' "$changed" | grep -qE '^device/desktop-electron/'; then
+      add electron-npm
+    fi
 
     # FAIL CLOSED: a changed path in a gated area with NO selected gate is the
     # landing-only false green this script exists to prevent. This runs before
@@ -217,6 +230,8 @@ if [ "$CHANGED" -eq 1 ]; then
           is_selected js-syntax || is_selected js-behavior || is_selected console-npm || ungated+=("$f") ;;
         device/bus/*|device/record/*|device/launch/*|device/shell/*|device/installer/*)
           is_selected fmt || is_selected clippy || is_selected http-tests || is_selected js-syntax || is_selected js-behavior || ungated+=("$f") ;;
+        device/desktop-electron/*)
+          is_selected electron-npm || ungated+=("$f") ;;
         Cargo.toml|Cargo.lock|rust-toolchain.toml)
           is_selected fmt || is_selected clippy || is_selected http-tests || ungated+=("$f") ;;
         docs/*)
@@ -233,6 +248,7 @@ if [ "$CHANGED" -eq 1 ]; then
 else
   SELECTED=("${GATE_IDS[@]}")
   drop console-npm
+  drop electron-npm
 fi
 
 if [ "$FAST" -eq 1 ]; then
@@ -243,13 +259,14 @@ if [ "$CONSOLE" -eq 1 ]; then
   is_selected console-npm || add console-npm
 fi
 if [ ! -x device/console-page/web/node_modules/.bin/vitest ]; then drop console-npm; fi
+if [ ! -x device/desktop-electron/node_modules/.bin/tsc ]; then drop electron-npm; fi
 
 if [ "$LIST" -eq 1 ]; then
   printf '%-14s %-22s %s\n' 'GATE' 'MODE' 'COMMAND'
   printf '%-14s %-22s %s\n' '----' '----' '-------'
   for id in "${GATE_IDS[@]}"; do
     if is_selected "$id"; then mode=selected; else mode=not-selected; fi
-    [ "$id" = console-npm ] && mode="${mode},optional"
+    case "$id" in console-npm|electron-npm) mode="${mode},optional" ;; esac
     printf '%-14s %-22s %s\n' "$id" "$mode" "$(cmd_for "$id")"
     printf '%-14s %-22s %s\n' '' '' "  # $(desc_for "$id")"
   done
@@ -268,10 +285,14 @@ run_gate() {
   if ! is_selected "$id"; then
     if [ "$id" = console-npm ] && [ ! -x device/console-page/web/node_modules/.bin/vitest ]; then
       detail='skipped (no vitest; npm install in device/console-page/web)'
+    elif [ "$id" = electron-npm ] && [ ! -x device/desktop-electron/node_modules/.bin/tsc ]; then
+      detail='skipped (no node_modules; npm ci in device/desktop-electron)'
     elif [ "$FAST" -eq 1 ] && { [ "$id" = clippy ] || [ "$id" = http-tests ]; }; then
       detail='skipped (--fast)'
     elif [ "$id" = console-npm ]; then
       detail='optional (use --console, or change device/console-page/web with --changed)'
+    elif [ "$id" = electron-npm ]; then
+      detail='optional (use --changed device/desktop-electron/..., or npm ci in device/desktop-electron)'
     else
       detail='not selected (--changed)'
     fi
