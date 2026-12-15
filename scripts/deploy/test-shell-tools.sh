@@ -867,6 +867,71 @@ test_hub_acceptance() {
   ok "hub-acceptance fails wrong hub scope, wrong local device id, a 200 /next and a local entry that ignores the Host gate"
 }
 
+test_windows_scripts() {
+  # Static guards only: this host has no PowerShell, so the .ps1 files are NOT executed here.
+  # Their -DryRun/-VerifyOnly runs are Phase 1 on DESKTOP-9VH92BJ (acceptance D0/F3); never claim them as run.
+  local ps="$DEPLOY"
+  local backup="$ps/backup-console-host.ps1" restore="$ps/restore-console-host.ps1" retire="$ps/console-retire.ps1"
+  local f
+  for f in "$backup" "$restore" "$retire"; do
+    [[ -s "$f" ]] || fail "missing PowerShell script: $f"
+    contains "$f" '#requires -Version 5.1'
+    contains "$f" '[CmdletBinding()]'
+    contains "$f" 'param('
+    contains "$f" 'Set-StrictMode -Version Latest'
+    contains "$f" "ErrorActionPreference = 'Stop'"
+    contains "$f" 'bf55e3a46b720dd9623aa854e5acf8e658a560d6e5b4af2a7575d69638775303'
+    contains "$f" 'seed-free'
+    if grep -Eqi 'Write-(Host|Output|Verbose|Debug|Information).*\$(opToken|sessionToken|authBody|sess|op|token|seedContent)\b' "$f"; then
+      fail "PowerShell script $f prints a secret variable"
+    fi
+    if grep -Eqi 'Write-(Host|Output|Verbose|Debug|Information).*\$\((opToken|sessionToken|authBody|seedContent)' "$f"; then
+      fail "PowerShell script $f prints a secret subexpression"
+    fi
+  done
+
+  # backup: seed-free kit, audit export in memory only, no-BOM JSON/manifest, receipt schema matching verify-rollback-kit.py
+  for pat in '-DryRun' '-VerifyOnly' '-SkipAuditExport' 'ExpectedConsoleSha256' 'grant.seed' 'grant.key' 'subkey.seed' \
+             "ExcludedDirNames = @('page')" 'console.sha256' 'backup.json' 'audit-export.jsonl' 'Get-FileHash' \
+             'UTF8Encoding($false)' 'Remove-Variable -Name opToken, sessionToken, authBody, auth' \
+             'live_console_sha256' 'excluded_seed_files' 'SEED FILE(S) IN KIT' 'Invoke-AuditExport' 'console-console.log'; do
+    contains "$backup" "$pat"
+  done
+  if ! grep -Eq 'ReadAllText\(\$tokenPath\)' "$backup"; then fail "backup should read operator.token in memory via \$tokenPath for the audit auth"; fi
+  if grep -Eq 'Get-Content.*(\$tokenPath|operator\.token)' "$backup"; then fail "backup should not read operator.token through pipeline output"; fi
+
+  # restore: verifies via backup -VerifyOnly, injects holder seed from outside the kit, archives target, no seed content read
+  for pat in '-KitDir' '-SeedSource' '-DryRun' '-VerifyOnly' '-Start' '-Force' 'backup-console-host.ps1' '-VerifyOnly -KitDir' \
+             'seed source must not be inside the kit' 'icacls.exe' 'schtasks.exe /run /tn SummriseConsole' \
+             'pre-restore-' 'restored console exe sha' 'C:\ProgramData\Summrise' 'SummriseLaunch'; do
+    contains "$restore" "$pat"
+  done
+  if grep -Eqi 'Get-Content.*(\$SeedSource|\$seedSrcFull|\$seedFile)' "$restore"; then fail "restore reads the seed file contents (must copy it only)"; fi
+  if grep -Eqi 'Write-(Host|Output|Verbose|Debug|Information).*\$(seedContent|seedText|seedData)' "$restore"; then fail "restore prints seed content"; fi
+
+  # retire: origin hub gate, kit verify, explicit confirmation, task delete, archive outside the live path, preserve device/Electron
+  for pat in '-ConfirmRetire' '-DryRun' '-VerifyOnly' '-ArchiveDir' 'ExpectedVersion' "role -ne 'hub'" "scope -ne 'hub'" \
+             'backup-console-host.ps1' '-VerifyOnly -KitDir' 'schtasks.exe /query /tn SummriseConsole' \
+             'schtasks.exe /delete /tn SummriseConsole /f' 'retire.json' 'SummriseLaunch' 'C:\ProgramData\Summrise' \
+             'untouched_note' 'live_path_absent'; do
+    contains "$retire" "$pat"
+  done
+  if grep -Eqi 'Remove-Item.*(SummriseLaunch|ProgramData\\\\?Summrise|SummriseConsole)' "$retire"; then fail "retire deletes preserved device/Electron paths"; fi
+  if grep -Eqi 'Stop-Process|taskkill' "$retire"; then fail "retire kills processes (must wait for quiescence)"; fi
+  if grep -Eqi 'Remove-Item.*(SummriseLaunch|ProgramData\\\\?Summrise|SummriseConsole)' "$restore"; then fail "restore deletes device/Electron or console paths"; fi
+
+  # optional real parser check if PowerShell happens to exist
+  if command -v pwsh >/dev/null 2>&1; then
+    for f in "$backup" "$restore" "$retire"; do
+      PS_FILE="$f" pwsh -NoProfile -NonInteractive -Command '$e=$null; [System.Management.Automation.Language.Parser]::ParseFile($env:PS_FILE,[ref]$null,[ref]$e)|Out-Null; if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}' >/dev/null 2>&1 \
+        || fail "pwsh parser rejected $f"
+    done
+    ok "PowerShell scripts parse cleanly with pwsh (execution of -DryRun/-VerifyOnly still belongs to 9VH)"
+  else
+    ok "PowerShell scripts: static guards only (pwsh/powershell unavailable on this host; -DryRun/-VerifyOnly are Phase 1 on DESKTOP-9VH92BJ and are NOT claimed executed here)"
+  fi
+}
+
 test_units
 test_templates
 test_install_hub
@@ -875,5 +940,6 @@ test_mesh_infra
 test_nginx_switch
 test_exposure_audit
 test_hub_acceptance
+test_windows_scripts
 
 printf 'SHELL_TOOLS_OK\n'
