@@ -2,7 +2,7 @@
 // Exact selector/condition reads do not simulate browser specificity, layout or paint.
 // Rendered geometry, actual painted AA and platform behavior have separate gates.
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createElement, Fragment, type ReactNode } from "react";
@@ -803,5 +803,34 @@ describe("M0 Ops workspace layout additions", () => {
     expect(valueFor(opsCss, ".ops-playhead-line", "flex")).toBe("1 1 calc(2 * var(--sp-1))");
     expect(valueFor(opsCss, ".ops-playhead-line", "min-width")).toBe("calc(2 * var(--sp-1))");
     expect(valueFor(opsCss, ".ops-frame-link", "min-height")).toBe("calc(2 * var(--sp-1))");
+  });
+});
+
+describe("the page draws through tokens", () => {
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+      entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
+  const withoutComments = (source: string, ext: string) =>
+    ext === ".css"
+      ? source.replace(/\/\*[\s\S]*?\*\//g, "")
+      : source.split("\n").filter(line => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
+
+  it("has no literal color outside the generated sheet", () => {
+    // app.css is composition only: a color is a token or a mix of tokens. The one allowed copy is
+    // the terminal's jsdom fallback, and terminalWorkspaceHelpers.test.ts holds it equal to
+    // tokens.css. Test files are fixtures, and tokens.css is the palette itself (generated).
+    const allowed = new Set(["terminalWorkspaceHelpers.ts"]);
+    const offenders: string[] = [];
+    for (const file of walk(here)) {
+      const ext = path.extname(file);
+      if (![".css", ".ts", ".tsx"].includes(ext)) continue;
+      const base = path.basename(file);
+      if (base === "tokens.css" || base.includes(".test.") || allowed.has(base)) continue;
+      withoutComments(readFileSync(file, "utf8"), ext).split("\n").forEach((line, index) => {
+        if (/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i.test(line))
+          offenders.push(`${path.relative(here, file)}:${index + 1}: ${line.trim()}`);
+      });
+    }
+    expect(offenders).toEqual([]);
   });
 });

@@ -145,27 +145,27 @@ function token(name: string, fallback: string): string {
  */
 export function terminalTheme() {
   const canvas = token("--term-canvas", "#ffffff");
-  const ink = token("--ink", "#1d1c1a");
+  const ink = token("--ink", "#1d1d1f");
   return {
     background: canvas,
     foreground: ink,
-    cursor: token("--accent", "#b4451f"),
+    cursor: token("--accent", "#1d1d1f"),
     cursorAccent: canvas,
-    selectionBackground: token("--term-selection", "rgba(180,69,31,.18)"),
+    selectionBackground: token("--term-selection", "rgba(11,98,196,.14)"),
     black: token("--term-black", "#1d1d1f"),
-    red: token("--term-red", "#b3261e"),
-    green: token("--term-green", "#1d7a3c"),
-    yellow: token("--term-yellow", "#a8620a"),
-    blue: token("--term-blue", "#1f5fbf"),
-    magenta: token("--term-magenta", "#8a3ffc"),
+    red: token("--term-red", "#c0392b"),
+    green: token("--term-green", "#1a7f37"),
+    yellow: token("--term-yellow", "#8a5a00"),
+    blue: token("--term-blue", "#0b62c4"),
+    magenta: token("--term-magenta", "#8331a0"),
     cyan: token("--term-cyan", "#0e7490"),
     white: token("--term-white", "#44403c"),
-    brightBlack: token("--ink-muted", "#6f6a61"),
-    brightRed: token("--term-red", "#b3261e"),
-    brightGreen: token("--term-green", "#1d7a3c"),
-    brightYellow: token("--term-yellow", "#a8620a"),
-    brightBlue: token("--term-blue", "#1f5fbf"),
-    brightMagenta: token("--term-magenta", "#8a3ffc"),
+    brightBlack: token("--ink-muted", "#69696e"),
+    brightRed: token("--term-red", "#c0392b"),
+    brightGreen: token("--term-green", "#1a7f37"),
+    brightYellow: token("--term-yellow", "#8a5a00"),
+    brightBlue: token("--term-blue", "#0b62c4"),
+    brightMagenta: token("--term-magenta", "#8331a0"),
     brightCyan: token("--term-cyan", "#0e7490"),
     brightWhite: ink
   };
@@ -178,12 +178,12 @@ export function terminalTheme() {
  */
 export function searchDecorations() {
   return {
-    matchBackground: token("--term-selection", "rgba(180,69,31,.18)"),
-    matchBorder: token("--accent", "#b4451f"),
-    matchOverviewRuler: token("--accent", "#b4451f"),
-    activeMatchBackground: token("--accent-soft", "#f6e5d8"),
-    activeMatchBorder: token("--accent", "#b4451f"),
-    activeMatchColorOverviewRuler: token("--accent", "#b4451f")
+    matchBackground: token("--term-selection", "rgba(11,98,196,.14)"),
+    matchBorder: token("--accent", "#1d1d1f"),
+    matchOverviewRuler: token("--accent", "#1d1d1f"),
+    activeMatchBackground: token("--accent-soft", "#f2f2f5"),
+    activeMatchBorder: token("--accent", "#1d1d1f"),
+    activeMatchColorOverviewRuler: token("--accent", "#1d1d1f")
   };
 }
 
