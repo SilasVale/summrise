@@ -38,8 +38,9 @@
 #       (the `summrise-device` release facts behind /health.version) with no template placeholders;
 #       hub data dir separate from the static mirror root
 #   B1 compare inventory report vs import report with migrate-control-state.py compare
-#   B2 control dir: exactly the 7 state files, 0600/0640 files, 0700 dir, owner --expected-owner,
-#      sha256/bytes equal to the import report's after manifest; role.json valid, store_dir ==
+#   B2 control dir: matches the import report's after manifest (sha256/bytes; all present allowlist
+#      files — 5 on the real 9VH store, absent join-codes.json/peer-revocations.json = empty/0, not
+#      fabricated), 0600/0640 files, 0700 dir, owner --expected-owner; role.json valid, store_dir ==
 #      control dir, min_epoch <= workspace grant_epoch, subkey files exist under hub data (outside
 #      the control store) owner-only
 #   B3 token call: hub-token-proof.py with --token-file (token never printed)

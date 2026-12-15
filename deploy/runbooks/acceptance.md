@@ -74,7 +74,10 @@ ERROR counts, redacted), unit scan (no secret/root-seed/page-dir/public-bind/STU
 ExecStart carries the expected `--release-version/--release-sha/--release-channel` with no template
 placeholders; ExecStart recorded), data dir separate from `/var/lib/summrise`; B1 migrate compare
 inventory==import; B2
-control hashes vs import after-manifest, 7 files/0600/0700/owner, role/custody store_dir/min_epoch/
+control hashes vs import after-manifest (every present allowlist file: 5 on the real 9VH store —
+`workspace.json`, `tokens.json`, `devices.json`, `codes.json`, `connections.json`; absent
+`join-codes.json`/`peer-revocations.json` are empty/0 and not created), 0600/0700/owner, role/custody
+store_dir/min_epoch/
 subkey owner-only; B3 token call; B6 no root seed under hub data; B8 no sessions store; C1 broker
 print-pin ∈ workspace.mesh.pins + `mesh.broker`; C2 mesh units active+enabled, tailnet-only binds,
 broker TLS `/health`; C5 no `mesh-stun`/`MESH_STUN` in units/hub data (2.1.0 known limit recorded).
@@ -108,7 +111,7 @@ connection to 7736/7737 refused; A8 unauth `POST /mcp/<id>` 401/403; A9 cert exp
 | B2 | `hub-acceptance` (`B2-control-hashes`, `B2-control-perms`, `B2-role-custody`) | `control-files-<TS>.txt` (mode owner bytes sha256 name); source snapshot unchanged (hash manifest on vm2 after transfer); record `migration-files.txt` |
 | B3 | `hub-acceptance` (`B3-token-call`) + `hub-token-proof.py` | `token-call.txt`: HTTP 200 JSON-RPC result, token minted before cutover, target + device id, `last_used`/audit evidence; token never printed |
 | B4 | — | `audit-pair.txt`: same call to a **node** target; exactly one authorization+audit begin/end at target, one ingress row at hub entry, **no** authorization row at hub; target admission; real device facts |
-| B5 | — | `enroll-grant-revoke.txt`: unspent pre-cutover code or fresh code; enroll spare node; mint at epoch `N`; call; revoke → refused; re-mint; exact API/page path |
+| B5 | — | `enroll-grant-revoke.txt`: unspent pre-cutover code or fresh code (**9VH survey: 0 unspent codes → mint a fresh enrollment code before B5**); enroll spare node; mint at epoch `N`; call; revoke → refused; re-mint; exact API/page path |
 | B6 | `hub-acceptance` (`B6-no-root-seed`, `A11-unit-scan`, `A11-journal`) | `custody.txt`: scans on hub/9VH for seed names/content (no printing), holder custody, subkey-only start, missing/bad cert refuses start on a throwaway data dir (C5b-M4/M5 runbook) |
 | B7 | — (C5b-M4/M5 runbook) | `epoch-rotation.txt`: install N+1, bump, restart/reload, mint N+1, call; old N refused at entry/target/panel/local; N+1 works; floor persists; T0 + age-out plan. Do not invent a flag here (B-9) |
 | B8 | `hub-acceptance` (`B8-no-sessions`) | browser fresh sign-in; old console cookie does not authenticate (`sessions.txt`) |

@@ -5,8 +5,14 @@ This is the deployment transform owned by the M4/M6 cutover (taskbook §4.2-§4.
 `c5b-m3b-design` §5, §8). It does **not** transform the console's store shapes: M3b reads the
 console files/shapes directly under `<data>/control/`. What this tool does:
 
-  inventory  read-only counts/fields/manifest of a console state directory; report has NO secrets
-  import     copy the 7 allowlisted state files into `<hub-data>/<store_dir>/` (default `control`),
+  inventory  read-only counts/fields/manifest of a console state directory; report has NO secrets.
+             The source may be the real console root (`C:\\SummriseConsole`, where state files sit
+             beside the exe/page/backups) or a state-only snapshot; non-allowlist entries are
+             ignored/recorded, never copied. The allowlist is the 7 console-shape files, but a
+             legacy store may legitimately have only 5 (join-codes/peer-revocations absent = empty).
+             A legacy workspace row (e.g. `{"id","name"}` only) reads with defaults: grant_epoch 1,
+             policy open for 1 principal, principals 1, no granted/members/service_grants/shares/mesh.
+  import     copy the allowlisted state files present into `<hub-data>/<store_dir>/` (default `control`),
              then (production) run `summrise-device --designate-hub --data <hub-data>` OR leave
              `workspace.hub` unset for the runbook's designate step. `--hub-node-id` (set `hub` in
              `workspace.json`) exists only as a fixture/recovery option; production does not use it.
@@ -20,14 +26,15 @@ only when `--operator-token-dest` names an explicit destination outside the stor
 Report contents are counts, field names, hashed workspace id, public device ids and file hashes;
 token hashes, token names, operator token and seed bytes never appear. The source is read-only;
 the destination is written atomically (temp+rename, 0600) into a 0700 directory. Refuses a
-non-empty destination without `--force`; refuses a malformed/unknown file (STOP, no silent
-quarantine); refuses `grant_epoch == 0` unless explicitly overridden (epoch-0 needs the M4 ceremony).
+non-empty destination without `--force`; refuses a malformed allowlisted state file (STOP, no silent
+quarantine); ignores non-state files in the console root (recorded under `excluded.unknown`, never
+copied); refuses `grant_epoch == 0` unless explicitly overridden (epoch-0 needs the M4 ceremony).
 
 Usage:
-  migrate-control-state.py inventory --source DIR [--report FILE] [--allow-unknown] [--now-ms N]
+  migrate-control-state.py inventory --source DIR [--report FILE] [--now-ms N]
   migrate-control-state.py import --source DIR --hub-data DIR [--store-dir control] [--report FILE]
         [--dry-run] [--force] [--role-json PATH] [--designate-hub] [--device-binary PATH]
-        [--hub-node-id HEX] [--operator-token-dest PATH] [--allow-unknown] [--allow-epoch-0]
+        [--hub-node-id HEX] [--operator-token-dest PATH] [--allow-epoch-0]
   migrate-control-state.py compare --before REPORT --after REPORT
 
 Exit codes: 0 ok, 1 refused/failed or comparison differs, 2 usage error.
@@ -80,6 +87,8 @@ SKIP_DIRS = {
     "backups": "console backup copies",
 }
 CUSTODY_NAMES = {"grant.seed", "grant.key", "subkey.seed", "subkey.cert.json"}
+WORKSPACE_DEFAULT_FIELDS = ("grant_epoch", "policy", "principals", "granted", "members",
+                            "service_grants", "shares", "mesh")
 
 
 class MigrationError(Exception):
@@ -104,7 +113,8 @@ def sha256_file(path: Path) -> str:
 
 def is_custody_name(name: str) -> bool:
     low = name.lower()
-    return low in CUSTODY_NAMES or low.endswith(".seed") or low.startswith("grant.") and low.endswith(".key")
+    return (low in CUSTODY_NAMES or low.endswith(".seed") or low.startswith("grant.seed")
+            or low.startswith("grant.key") or low.startswith("subkey.") or low.startswith("root.seed"))
 
 
 def rows_of(obj, what: str):
@@ -184,12 +194,23 @@ def _is_spent(row):
 def inventory_workspace(obj, now_ms):
     if not isinstance(obj, dict):
         raise MigrationError("workspace.json: expected a JSON object")
-    if "grant_epoch" not in obj:
-        raise MigrationError("workspace.json: missing grant_epoch")
-    epoch = as_int(obj.get("grant_epoch"), "workspace.json grant_epoch")
+    epoch_present = "grant_epoch" in obj
+    epoch = as_int(obj.get("grant_epoch"), "workspace.json grant_epoch") if epoch_present else 1
     wid = obj.get("id")
     if not isinstance(wid, str) or not wid:
         raise MigrationError("workspace.json: missing id")
+    principals_present = "principals" in obj
+    principals_raw = obj.get("principals")
+    if isinstance(principals_raw, int) and not isinstance(principals_raw, bool):
+        principals_effective = max(1, principals_raw)
+    else:
+        principals_effective = 1
+    policy_present = "policy" in obj
+    policy_raw = obj.get("policy")
+    # Console read defaults: absent policy is computed from the persisted principal count
+    # (`WorkspacePolicy::default_for`: one principal = open, more = strict); absent principals = 1.
+    policy_effective = policy_raw if policy_present else ("open" if principals_effective <= 1 else "strict")
+    defaults_applied = [k for k in WORKSPACE_DEFAULT_FIELDS if k not in obj]
     fields = {}
     for key in ("id", "name", "policy", "principals", "granted", "grant_epoch", "members",
                 "service_grants", "shares", "mesh", "hub"):
@@ -209,12 +230,18 @@ def inventory_workspace(obj, now_ms):
     return {
         "id_sha256": sha256_bytes(wid.encode("utf-8")),
         "grant_epoch": epoch,
-        "policy": obj.get("policy"),
+        "grant_epoch_present": epoch_present,
+        "policy": policy_raw,
+        "policy_present": policy_present,
+        "policy_effective": policy_effective,
+        "principals": principals_raw,
+        "principals_present": principals_present,
+        "principals_effective": principals_effective,
+        "defaults_applied": defaults_applied,
         "fields": fields,
         "members_count": count_items(obj.get("members")),
         "service_grants_count": count_items(obj.get("service_grants")),
         "shares_count": count_items(obj.get("shares")),
-        "principals": obj.get("principals"),
         "mesh_present": obj.get("mesh") is not None,
         "hub_present": "hub" in obj and obj.get("hub") not in (None, ""),
         "hub": obj.get("hub") if isinstance(obj.get("hub"), str) else None,
@@ -382,9 +409,6 @@ def inventory_dir(directory: Path, allow_unknown=False, now_ms=None, include_man
             custody.append({"name": path.name, "reason": reason})
         else:
             unknown.append(path.name)
-    if unknown and not allow_unknown:
-        raise MigrationError("unrecognized file(s) in the source data dir (STOP; resolve or review with --allow-unknown): "
-                             + ", ".join(unknown))
     for name in CONTROL_FILES:
         if name not in control_present:
             absent.append(name)
@@ -423,6 +447,11 @@ def inventory_dir(directory: Path, allow_unknown=False, now_ms=None, include_man
     }
     if "workspace.json" in parsed:
         inv["workspace"] = inventory_workspace(parsed["workspace.json"][0], now_ms)
+        defaulted = inv["workspace"].get("defaults_applied") or []
+        if defaulted:
+            inv["warnings"].append(
+                "workspace.json: legacy/minimal row; console-read defaults applied for absent field(s): "
+                + ", ".join(defaulted))
     if "tokens.json" in parsed:
         inv["tokens"] = {**inventory_tokens(parsed["tokens.json"][0], now_ms), "absent": False}
     if "devices.json" in parsed:
@@ -447,6 +476,9 @@ def inventory_dir(directory: Path, allow_unknown=False, now_ms=None, include_man
     if custody:
         inv["warnings"].append("custody-shaped file(s) present in the data dir and NOT copied: "
                                + ", ".join(c["name"] for c in custody))
+    if unknown:
+        inv["warnings"].append(
+            f"{len(unknown)} non-state file(s)/dir(s) in the source ignored (recorded in excluded.unknown; never copied)")
     raw_bytes = {name: parsed[name][1] for name in parsed}
     return inv, {name: parsed[name][0] for name in parsed}, raw_bytes
 
@@ -459,8 +491,10 @@ def _compare_inventories(before, after, allow_hub_added=True):
             diffs.append({"path": path, "before": a, "after": b})
 
     bw, aw = before.get("workspace") or {}, after.get("workspace") or {}
-    for key in ("id_sha256", "grant_epoch", "policy", "members_count", "service_grants_count",
-                "shares_count", "principals", "mesh_present"):
+    for key in ("id_sha256", "grant_epoch", "grant_epoch_present", "policy", "policy_present",
+                "policy_effective", "principals", "principals_present", "principals_effective",
+                "defaults_applied", "members_count", "service_grants_count", "shares_count",
+                "mesh_present"):
         cmp(f"workspace.{key}", bw.get(key), aw.get(key))
     # field presence/types for the required console fields
     bf = bw.get("fields", {})
@@ -582,7 +616,9 @@ def cmd_inventory(args):
           f"epoch={w['grant_epoch']} members={w['members_count']} service_grants={w['service_grants_count']} "
           f"shares={w['shares_count']} tokens={inv['tokens']['total']} devices={inv['devices']['count']} "
           f"codes={inv['codes']['total']} joins={inv['joins']['total']} revocations={inv['revocations']['count']} "
-          f"excluded={len(inv['excluded']['skipped'])} custody={len(inv['excluded']['custody'])}")
+          f"connections={inv['connections'].get('count', 0)} "
+          f"excluded={len(inv['excluded']['skipped'])} ignored={len(inv['excluded']['unknown'])} "
+          f"custody={len(inv['excluded']['custody'])}")
     if w["hub_present"]:
         print(f"migrate-control-state: workspace.hub is already set ({w['hub']})")
     else:
@@ -811,14 +847,15 @@ def build_parser():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
 
-    pi = sub.add_parser("inventory", help="read-only inventory report of a console data dir")
+    pi = sub.add_parser("inventory", help="read-only inventory report of a console root or state-only snapshot")
     pi.add_argument("--source", required=True)
     pi.add_argument("--report", default=None)
-    pi.add_argument("--allow-unknown", action="store_true", help="list unknown entries instead of stopping (review only)")
+    pi.add_argument("--allow-unknown", action="store_true",
+                    help="retained for compatibility; non-state entries are always ignored/recorded, never copied")
     pi.add_argument("--now-ms", type=int, default=None, help="reference clock for expiry counts (tests)")
     pi.set_defaults(func=cmd_inventory)
 
-    pimp = sub.add_parser("import", help="copy the 7 state files into <hub-data>/<store-dir> and verify")
+    pimp = sub.add_parser("import", help="copy the allowlisted state files present into <hub-data>/<store-dir> and verify")
     pimp.add_argument("--source", required=True)
     pimp.add_argument("--hub-data", required=True)
     pimp.add_argument("--store-dir", default="control")
@@ -833,7 +870,8 @@ def build_parser():
                       help="fixture/recovery ONLY: set workspace.hub to this 64-hex id instead of designate")
     pimp.add_argument("--operator-token-dest", default=None,
                       help="copy operator.token to this explicit path (0600, outside control/); never printed")
-    pimp.add_argument("--allow-unknown", action="store_true")
+    pimp.add_argument("--allow-unknown", action="store_true",
+                      help="retained for compatibility; non-state entries are always ignored/recorded, never copied")
     pimp.add_argument("--allow-epoch-0", action="store_true", help="review/recovery only; epoch 0 cannot open on the hub")
     pimp.add_argument("--now-ms", type=int, default=None)
     pimp.set_defaults(func=cmd_import)

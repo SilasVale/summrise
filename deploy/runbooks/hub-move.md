@@ -23,7 +23,8 @@ IP/DNS/TLS moves, the maintenance window, and the rollback owner. Freeze control
    summrise-hub`; confirm no `:7736`/`:7737` listener; record UTC time. Never run two hubs against the
    same workspace.
 2. Copy to a restricted backup directory (0700, owner `summrise`, outside any live path; treat as secret):
-   - `/var/lib/summrise-hub/control/` (the 7 state files + `control.lock` ignored),
+   - `/var/lib/summrise-hub/control/` (the present state files from the 7-name allowlist; absent
+     `join-codes.json`/`peer-revocations.json` are empty/0; `control.lock` ignored),
    - `/var/lib/summrise-hub/role.json`,
    - `/var/lib/summrise-hub/secrets/` (epoch subkey seed + cert for the current epoch; `epoch-<N+1>`
      if pre-provisioned; `operator.token`), **never** a root seed (there is none on the hub; if one is

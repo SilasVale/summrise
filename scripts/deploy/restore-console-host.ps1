@@ -5,11 +5,13 @@ Restore the 2.0.50 console rollback kit to C:\SummriseConsole and inject the hol
 
 .DESCRIPTION
 Restores a seed-free rollback kit made by backup-console-host.ps1:
-  1. verifies the kit through backup-console-host.ps1 -VerifyOnly (exe sha, manifest, cmd flags, seed-free,
-     data JSON, audit export, receipt);
+  1. verifies the kit through backup-console-host.ps1 -VerifyOnly (exe sha, console + snapshot manifests,
+     cmd flags, seed-free, state-only snapshot allowlist/JSON, audit export, receipt); a state-only snapshot
+     kit (no console\ tree) is refused — it is not restorable;
   2. refuses while a summrise-console process or a :7736 listener is present;
   3. archives an existing non-empty C:\SummriseConsole as C:\SummriseConsole.pre-restore-<TS> unless -Force
-     (never deletes the old tree), copies the kit console\ tree back;
+     (never deletes the old tree), copies the kit console\ tree back; the real 9VH layout has the state files
+     at the console root (run-console.cmd --data C:\SummriseConsole), so --data equal to -ConsoleDir is valid;
   4. injects the holder-provided seed (-SeedSource, never inside the kit; contents never read or printed) to
      the seed path named by run-console.cmd, and restricts its ACL; the seed is NOT part of the kit;
   5. -Start runs `schtasks /run /tn SummriseConsole` and polls loopback /health + page meta for 2.0.50.
@@ -130,6 +132,9 @@ try {
   if ($LASTEXITCODE -ne 0) { Fail "kit verification failed (backup-console-host.ps1 -VerifyOnly exit $LASTEXITCODE); do not restore from this kit" }
 
   $kitConsole = Join-Path $kitFull 'console'
+  if (-not (Test-Path -LiteralPath $kitConsole -PathType Container)) {
+    Fail "kit '$kitFull' has no console\ tree (a state-only snapshot kit is not restorable); use a full rollback kit with console\run-console.cmd"
+  }
   $kitCmd = Join-Path $kitConsole 'run-console.cmd'
   $parsed = Parse-RunConsoleCmd -Path $kitCmd
   if (-not $parsed.seed_flag -or -not $parsed.seed_path) { Fail 'kit run-console.cmd has no --grant-key-file/--grant-seed-file; cannot inject the holder seed' }
@@ -138,7 +143,10 @@ try {
   $seedDest = Get-FullPath $parsed.seed_path
   if (-not (Test-Under -Root $consoleFull -Path $seedDest)) { Fail "run-console.cmd seed path '$seedDest' is outside the console dir '$consoleFull'; refusing to inject a seed elsewhere" }
   $dataDest = Get-FullPath $parsed.data_dir
-  if (-not (Test-Under -Root $consoleFull -Path $dataDest)) { Fail "run-console.cmd --data '$dataDest' is outside the console dir '$consoleFull'" }
+  # Real 9VH layout: --data C:\SummriseConsole is the console dir itself, not a data\ subdir.
+  if (-not ($dataDest.Equals($consoleFull, [System.StringComparison]::OrdinalIgnoreCase) -or (Test-Under -Root $consoleFull -Path $dataDest))) {
+    Fail "run-console.cmd --data '$dataDest' is outside the console dir '$consoleFull' (allowed: the console dir itself, as on 9VH, or a subdir)"
+  }
 
   if ([string]::IsNullOrWhiteSpace($SeedSource)) { Fail '-SeedSource is required (path to the holder/re-sealed seed file; the kit is seed-free by design)' }
   $seedSrcFull = Get-FullPath $SeedSource

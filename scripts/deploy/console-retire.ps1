@@ -6,8 +6,9 @@ Retire the old 2.0.50 console on DESKTOP-9VH92BJ after hub acceptance / S6 PASS 
 .DESCRIPTION
 Guards and actions (read-only until -ConfirmRetire):
   - origin /health must be the 2.1.0 hub: status ok, version 2.1.0, role hub, scope hub;
-  - the rollback kit must still verify (backup-console-host.ps1 -VerifyOnly: exe hash, manifest,
-    seed-free, cmd flags, data JSON, audit export, receipt);
+  - the rollback kit must still verify (backup-console-host.ps1 -VerifyOnly: exe hash, manifests,
+    seed-free, cmd flags, state-only snapshot JSON, audit export, receipt) and must be a full kit with
+    a console\ tree (a state-only snapshot kit is not restorable → refused);
   - a summrise-console process and a :7736 listener must be gone (refuse otherwise);
   - -DryRun / -VerifyOnly stop after the checks and print the plan (no mutation, exit 0/1);
   - actual retirement requires -ConfirmRetire: end the SummriseConsole task if present, verify it is
@@ -121,6 +122,9 @@ try {
   if (-not (Test-Path -LiteralPath $verifyScript -PathType Leaf)) { Fail "backup-console-host.ps1 must sit beside console-retire.ps1 in $PSScriptRoot (needed to verify the kit)" }
   & $verifyScript -VerifyOnly -KitDir $kitFull -ExpectedConsoleSha256 $ExpectedConsoleSha256
   if ($LASTEXITCODE -ne 0) { Fail "rollback kit verification failed (exit $LASTEXITCODE); keep the console until a verified kit exists" }
+  if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $kitFull 'console') 'run-console.cmd') -PathType Leaf)) {
+    Fail "rollback kit '$kitFull' has no console\run-console.cmd tree (a state-only snapshot kit is not restorable); retirement requires a full rollback kit"
+  }
   $auditFile = Join-Path $kitFull 'audit\audit-export.jsonl'
   if (-not (Test-Path -LiteralPath $auditFile -PathType Leaf) -or (Get-Item -LiteralPath $auditFile).Length -le 0) {
     Fail "rollback kit '$kitFull' has no non-empty audit\audit-export.jsonl; restore/keep the console until the audit export is secured"
