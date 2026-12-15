@@ -125,12 +125,12 @@ impl RevocationPin {
     /// [`RevocationPin::load_with`] with the subkey trust facts injected.
     ///
     /// `key` is the pinned root. When the stored wrapper carries a certificate, it
-    /// chain-checks against `key` at the `min_epoch` floor (the entry's
-    /// `SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH` deployment floor in production) and the snapshot's
-    /// signature is checked with the chained subkey; `now_ms` is the verifier's clock for
-    /// certificate expiry. A stored wrapper without a certificate is the root path,
-    /// byte-identical to before. Everything else — corrupt is a refusal, never an empty
-    /// set; rollback reaches only the unreadable mark — is [`RevocationPin::load_with`]'s.
+    /// chain-checks against `key` at the `min_epoch` floor (the process floor:
+    /// `SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH` and the persisted learned floor in production) and
+    /// the snapshot's signature is checked with the chained subkey; `now_ms` is the verifier's
+    /// clock for certificate expiry. A stored wrapper without a certificate is the root path,
+    /// byte-identical to before. Everything else — corrupt is a refusal, never an empty set;
+    /// rollback reaches only the unreadable mark — is [`RevocationPin::load_with`]'s.
     pub(crate) fn load_signed(
         &self,
         key: &VerifyingKey,

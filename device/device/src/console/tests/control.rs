@@ -398,6 +398,55 @@ fn a_subkey_signed_revocation_frame_chains_to_the_pinned_root() {
         "present-but-broken is refused, never the root path"
     );
 }
+
+#[test]
+fn the_revocation_frame_floor_reads_the_process_floor() {
+    // The revocation branch ignores the passed control-fact floor and reads the process floor;
+    // hold it at 9 for one test's window, the way a restart with a learned floor does.
+    let _floor = crate::node::process_floor_for_test(9);
+    let root = signing();
+    let subkey = ed25519_dalek::SigningKey::from_bytes(&[0x52; 32]);
+    // handle_control verifies against the wall clock, so the certificates are issued now.
+    let now_ms = crate::http::now_ms().max(0) as u64;
+    node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 5));
+    let dir = TempDir::new("revocations-subkey-floor");
+    let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
+
+    let mut stale = revocation_frame(&"07".repeat(16), 2, &[&"11".repeat(32)], &subkey);
+    stale.subkey = Some(summrise_protocol::sign_subkey(
+        &root,
+        8,
+        &subkey.verifying_key(),
+        now_ms,
+    ));
+    assert!(handle_control(&stale, Some(&root.verifying_key()), 0, &pin));
+    assert_eq!(
+        pin.epoch(),
+        None,
+        "an epoch-8 certificate is revoked by the process floor of 9"
+    );
+
+    let mut current = revocation_frame(&"07".repeat(16), 2, &[&"11".repeat(32)], &subkey);
+    current.subkey = Some(summrise_protocol::sign_subkey(
+        &root,
+        9,
+        &subkey.verifying_key(),
+        now_ms,
+    ));
+    assert!(handle_control(
+        &current,
+        Some(&root.verifying_key()),
+        0,
+        &pin
+    ));
+    assert_eq!(
+        pin.epoch(),
+        Some(2),
+        "the certificate at the process floor applies"
+    );
+    assert!(pin.is_revoked(&"11".repeat(32)));
+}
+
 #[test]
 fn drop_frame_without_key_does_not_clear_unreadable() {
     let dir = TempDir::new("drop-frame-unreadable");
