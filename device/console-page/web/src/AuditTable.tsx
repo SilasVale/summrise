@@ -6,6 +6,7 @@ import {
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, HttpError, type AuditLine, type AuditSource, type Device, type TokenMeta } from "./api";
 import { auditFailed, filterAudit, type AuditFilter } from "./auditFilter";
+import { Skeleton } from "./ui/Skeleton";
 import {
   dayCut,
   dayIndex,
@@ -835,7 +836,11 @@ export function AuditTable({
       )}
       {range !== null && rangeError ? null : loading ? (
         loadingFailed ? null : (
-          <p className="hint audit-loading">{windowLoadingSentence(loadingMachine)}</p>
+          <Skeleton className="audit-loading" label={windowLoadingSentence(loadingMachine)}>
+            {[0, 1, 2].map((row) => (
+              <Skeleton.Row key={row} />
+            ))}
+          </Skeleton>
         )
       ) : shown.length === 0 ? (
         unread && range === null ? null : (

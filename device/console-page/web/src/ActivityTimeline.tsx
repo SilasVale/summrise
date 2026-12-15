@@ -13,6 +13,7 @@ import { useLiveTools } from "./useLiveTools";
 import { spanText } from "./age";
 import { Clock, clock } from "./Clock";
 import { ageAt, clockTime, shortId } from "./format";
+import { Skeleton } from "./ui/Skeleton";
 import { auditWindowSpan } from "./auditSource";
 import { AuditSourceLine } from "./AuditSourceLine";
 import { ConsoleCaller } from "./CallerMark";
@@ -1330,18 +1331,14 @@ export function ActivityTimeline(props: {
         // own reason says why the sentence is the wrong shape: "It is NOT a word in a result line: a
         // loading state is not a result, and the count line is drawn only when it has a count." This line
         // sits where the day labels go, which is a result line.
-        <div
-          className="skeleton-list timeline-skeleton"
-          aria-label={windowLoadingSentence(props.loadingMachine ?? null)}
-          role="status"
+        <Skeleton
+          className="timeline-skeleton"
+          label={windowLoadingSentence(props.loadingMachine ?? null)}
         >
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       )}
       {!props.loading && (days.length === 0 ? (
         props.unread ? null : filtering ? (

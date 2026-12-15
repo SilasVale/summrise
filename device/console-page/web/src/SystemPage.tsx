@@ -19,6 +19,7 @@ import { DeviceEnrollForm } from "./DeviceEnrollForm";
 import { hostFactsFailure, readHostFacts } from "./hostFactsApi";
 import { Modal } from "./Modal";
 import { useRequestGate } from "./requests";
+import { Skeleton } from "./ui/Skeleton";
 import { callTool, ToolError, type Grant } from "./terminal";
 import { RecoveryLine } from "./RecoveryLine";
 import { RowMenu } from "./RowMenu";
@@ -1043,7 +1044,15 @@ export function SystemPage({
             {loading ? "Reading…" : "Refresh list"}
           </button>
         </form>
-        <p className="hint">{note}</p>
+        {note === READING_PROCESSES && processes.length === 0 ? (
+          <Skeleton label={READING_PROCESSES}>
+            {[0, 1, 2].map((row) => (
+              <Skeleton.Row key={row} />
+            ))}
+          </Skeleton>
+        ) : (
+          <p className="hint">{note}</p>
+        )}
         {filterPending && (
           <p className="hint">
             The machine applies the filter, so the table still shows the previous read. Press Refresh list

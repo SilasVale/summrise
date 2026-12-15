@@ -6,6 +6,7 @@ import { clockTime, exactMoment, isoDate, message } from "./format";
 import { useRequestGate } from "./requests";
 import { age } from "./age";
 import { callTool, type Grant } from "./terminal";
+import { Skeleton } from "./ui/Skeleton";
 import "./styles/records.css";
 import {
   HISTORY_LIMIT,
@@ -29,6 +30,9 @@ import { ErrorLine } from "./ui/ErrorLine";
  */
 type Failure = { text: string; detail: string };
 
+/** The history read's own words, kept in one place: the skeleton stands while they are the note. */
+const HISTORY_READING = "Reading the machine's run history…";
+
 /**
  * Runs, as a page: the history of the last runs and the record one kept.
  *
@@ -41,6 +45,7 @@ type Failure = { text: string; detail: string };
  * browser, memory and monitors. The history keeps no output bodies, so this page never grows an
  * output box for a past run: it says why there is nothing to show instead.
  */
+
 export function RunsPage({
   grant,
   focusRunId = null,
@@ -56,7 +61,7 @@ export function RunsPage({
 }) {
   const offline = deviceOnline === false;
   const [history, setHistory] = useState<RunRecord[]>([]);
-  const [historyNote, setHistoryNote] = useState("Reading the machine's run history…");
+  const [historyNote, setHistoryNote] = useState(HISTORY_READING);
   const [historyError, setHistoryError] = useState<Failure | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
@@ -146,7 +151,7 @@ export function RunsPage({
     listed.current = false;
     focused.current = null;
     setHistory([]);
-    setHistoryNote("Reading the machine's run history…");
+    setHistoryNote(HISTORY_READING);
     setHistoryError(null);
     setDetail(null);
     setDetailId(null);
@@ -327,6 +332,13 @@ export function RunsPage({
       <div className="runs-workarea">
         <section className="runs-history-pane" aria-label="Recent runs">
           <h3>Recent runs</h3>
+          {history.length === 0 && (loadingHistory || historyNote === HISTORY_READING) && (
+            <Skeleton label="Reading the machine's run history">
+              {[0, 1, 2].map((row) => (
+                <Skeleton.Row key={row} />
+              ))}
+            </Skeleton>
+          )}
           {history.length > 0 && (
             <div className="scroll runs-history" role="region" aria-label="Run history table" tabIndex={0} aria-busy={loadingHistory}>
               <table>

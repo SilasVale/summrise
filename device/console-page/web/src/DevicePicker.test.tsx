@@ -47,7 +47,7 @@ describe("DevicePicker", () => {
     // `p.hint` — the same sentence, in a 52 px card where three 60 px rows were about to arrive.
     const status = screen.getByRole("status");
     expect(status).toHaveClass("skeleton-list");
-    expect(status).toHaveAttribute("aria-label", "Reading the machine list");
+    expect(status).toHaveAccessibleName("Reading the machine list");
     expect(status.querySelectorAll(".skeleton-row")).toHaveLength(3);
     expect(screen.queryByText(/No machines are enrolled yet/)).toBeNull();
   });

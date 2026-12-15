@@ -14,6 +14,7 @@ import type { Grant } from "./terminal";
 import { EmptyState } from "./ui/EmptyState";
 import { ErrorLine } from "./ui/ErrorLine";
 import { Notice } from "./ui/Notice";
+import { Skeleton } from "./ui/Skeleton";
 import {
   forwardCarriedSentence as carriedSentence,
   forwardListenSentence as listenSentence,
@@ -165,14 +166,11 @@ export function ForwardRules({
           {reading ? "Reading…" : "Retry"}
         </button>}>{readError}</Notice>
       ) : rows === null ? (
-        <div className="skeleton-list" aria-label="Reading the forward rules" role="status">
-          {[0, 1].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+        <Skeleton label="Reading the forward rules">
+          {[0, 1, 2].map((row) => (
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       ) : rows.length === 0 ? (
         <EmptyState action={
           <button type="button" disabled={reading} onClick={() => void read()}>

@@ -5,6 +5,7 @@ import { toolsReadState } from "./toolsRead";
 import { EmptyState } from "./ui/EmptyState";
 import { Notice } from "./ui/Notice";
 import type { LiveToolsState } from "./useLiveTools";
+import { Skeleton } from "./ui/Skeleton";
 
 /**
  * Every tool the selected machine advertises, grouped by capability, with the live `tools/list` as
@@ -77,14 +78,11 @@ export function ToolCatalogue({
       </div>
 
       {read === "reading" ? (
-        <div className="skeleton-list" aria-label="Reading this machine's tool list" role="status">
+        <Skeleton label="Reading this machine's tool list">
           {[0, 1, 2].map((row) => (
-            <div className="skeleton-row" key={row}>
-              <span className="skeleton skeleton-name" />
-              <span className="skeleton skeleton-line" />
-            </div>
+            <Skeleton.Row key={row} />
           ))}
-        </div>
+        </Skeleton>
       ) : offline && live.tools.length === 0 ? (
         // **NO RETRY AN OFFLINE MACHINE CANNOT USE (audit-43 F9).** The shell above already says
         // the machine is away and dates it; a press here could not read anything until it returns,

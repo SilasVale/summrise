@@ -1936,6 +1936,18 @@ span.files-name { color: var(--ink-muted); }
    track instead of forcing it. */
 .skeleton-name { width: 60%; max-width: 11rem; height: 0.9rem; }
 .skeleton-line { width: 90%; max-width: 22rem; }
+/* The atom's other shapes (src/ui/Skeleton.tsx): a text stack whose line widths vary by position so
+   it reads as a paragraph, and a fixed-height block for a viewer or record card. */
+.skeleton-text { display: grid; gap: var(--sp-2); min-width: 0; }
+.skeleton-text .skeleton-line:nth-child(2n) { width: 78%; }
+.skeleton-text .skeleton-line:nth-child(3n) { width: 64%; }
+.skeleton-block { width: 100%; border-radius: var(--radius-sm); }
+/* A light pulse, and only when the reader has not asked for reduced motion: the atom carries no
+   shimmer under `reduce`, so a loading state is never the thing that moves on that page. */
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton { animation: skeleton-pulse 1.8s ease-in-out infinite; }
+  @keyframes skeleton-pulse { 50% { opacity: 0.55; } }
+}
 .tool-detail { display: grid; gap: var(--sp-3); min-width: 0; }
 .tool-meta { margin: 0; color: var(--ink-muted); font-size: var(--fs-sm); }
 .chips { display: flex; gap: var(--sp-1); flex-wrap: wrap; }

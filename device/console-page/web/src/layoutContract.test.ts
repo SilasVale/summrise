@@ -815,7 +815,9 @@ describe("S5 light layout contract", () => {
   it("announces loading, preserves failed-read recovery and does not call an unread fleet empty", () => {
     const reading = dom(createElement(DevicePicker, { devices: [], onChoose: () => {}, fleetRead: { state: "reading" } }));
     const status = within(reading).getByRole(contract.loading.role);
-    expect(status.getAttribute("aria-label")?.trim().length).toBeGreaterThan(0);
+    // The loading atom's label is visually hidden text that NAMES the region (aria-labelledby), so
+    // the contract's labelRequired reads through the label's presence, not one attribute spelling.
+    expect((status.getAttribute("aria-label") ?? status.textContent ?? "").trim().length).toBeGreaterThan(0);
     expect(status.querySelectorAll(".skeleton-row")).toHaveLength(contract.loading.rows);
     expect(within(reading).queryByRole("heading")).toBeNull();
     const failed = dom(createElement(DevicePicker, { devices: [], onChoose: () => {}, fleetRead: { state: "failed", reason: "Fixture unavailable" }, onRetry: () => {} }));
