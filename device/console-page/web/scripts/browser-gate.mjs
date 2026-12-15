@@ -5515,8 +5515,36 @@ try {
 
   // The phone keeps the record: no sideways scroll, the age still on the second line, the verb at
   // the same scale token (14 px).
+  //
+  // **THE PHONE'S FIRST SCREEN IS THE RECORD, NOT THE FILTERS (the hundred-and-thirty-fourth
+  // list).** At phone width the filter fields fold behind the `Filters` button; a real phone mounts
+  // folded. This page mounted at 1280, where the disclosure starts open, so merely resizing to 390
+  // left that React state open and the filter panel (search, machines, callers) spent the phone's
+  // first screen — the measured first row sat at y=1003 below the rail at y=783. Fold it through
+  // the real button (the one disclosure both widths share) rather than reloading: the live rows
+  // this run pushed over `/events` are page state, and a reload would drop them before the
+  // rendered-acceptance leg clicks the client's row. Then assert the phone state — `Filters`
+  // reports aria-expanded=false, the panel is absent, no retired-id chip is drawn — and measure
+  // the record first.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(waitBudget(300));
+  const filtersToggle390 = page.locator('.activity-filters-toggle');
+  await filtersToggle390.waitFor({ state: 'visible', timeout: waitBudget(10_000) });
+  if ((await filtersToggle390.getAttribute('aria-expanded')) === 'true') {
+    await filtersToggle390.click();
+  }
+  if ((await filtersToggle390.getAttribute('aria-expanded')) !== 'false') {
+    throw new Error('the 390 Filters button does not fold the filter fields');
+  }
+  await page
+    .locator('.timeline-filters')
+    .first()
+    .waitFor({ state: 'detached', timeout: waitBudget(10_000) })
+    .catch(() => {});
+  if ((await page.locator('.timeline-filters').count()) !== 0) {
+    throw new Error('the 390 Filters button reports collapsed but the filter panel is still drawn');
+  }
+  await waitForAnimationsSettled();
   const activity390 = await page.evaluate(() => {
     const recordViewport = document.querySelector('main#main')?.getBoundingClientRect() ?? null;
     const firstRow = document.querySelector('.timeline-row')?.getBoundingClientRect() ?? null;
@@ -5545,7 +5573,8 @@ try {
   }
   // **THE RETIRED IDS DO NOT SPEND THE PHONE'S FIRST SCREEN (audit-40 F5).** The two dated
   // `old id` chips are already options in the Table's Device filter; at 390 they took two full rows
-  // above the record. The first record must start above the bottom rail.
+  // above the record. With the filter fields folded they are not drawn at all, and the first record
+  // must start above the bottom rail.
   if (activity390.oldChips !== 0) {
     throw new Error(`Activity kept ${activity390.oldChips} retired-id chip(s) at 390`);
   }
@@ -5585,10 +5614,19 @@ try {
   await page.waitForTimeout(waitBudget(300));
   step(
     `Activity at 390 has no sideways scroll (${activity390.viewport}/${activity390.scrollWidth}), ` +
-      `keeps the 14px verb and the age, draws ${activity390.machineChips} live machine chips and no ` +
-      `retired id, and its first record starts at y=${activity390.firstRowTop} above the visible record viewport bottom at ` +
-      `y=${activity390.visibleBottom}`
+      `keeps the 14px verb and the age, folds the filter fields behind the Filters button ` +
+      `(${activity390.machineChips} machine chips drawn, ${activity390.oldChips} retired id), and ` +
+      `its first record starts at y=${activity390.firstRowTop} above the visible record viewport ` +
+      `bottom at y=${activity390.visibleBottom}`
   );
+  // The page mounted at phone width keeps the disclosure folded when it widens; a desktop reader
+  // reopens the same button (the one disclosure both widths share) before the search leg below.
+  const filtersToggle1440 = page.locator('.activity-filters-toggle');
+  if ((await filtersToggle1440.getAttribute('aria-expanded')) !== 'true') {
+    await filtersToggle1440.click();
+  }
+  await page.locator('.timeline-search input').waitFor({ state: 'visible', timeout: waitBudget(10_000) });
+  await waitForAnimationsSettled();
 
   // **A COUNT'S QUALIFIER MUST BE ITS OWN SET (the thirty-seventh list).** Measured on the live page
   // after typing a search that matched nothing: `0 client calls in this window · spanning 10 h 50 m`
