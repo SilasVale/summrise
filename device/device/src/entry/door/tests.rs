@@ -23,7 +23,11 @@ async fn a_node_never_binds_the_hub_entry() {
     let dir = test_support::temp_dir("off");
     let mut config = test_support::config(&dir);
     config.role = RoleConfig::default();
-    let door = serve_entry(&config, test_support::test_facts(Arc::new(FakeControlPlane::new())))
+    let door = serve_entry(
+        &config,
+        test_support::test_facts(Arc::new(FakeControlPlane::new())),
+        None,
+    )
         .await
         .expect("a node is not an error");
     assert!(door.is_none(), "a node starts no hub entry");
@@ -40,7 +44,11 @@ async fn the_entry_does_not_start_without_allowed_hosts() {
         bind: "127.0.0.1:0".parse().expect("an address"),
         ..HubEntryConfig::default()
     };
-    let error = serve_entry(&config, test_support::test_facts(Arc::new(FakeControlPlane::new())))
+    let error = serve_entry(
+        &config,
+        test_support::test_facts(Arc::new(FakeControlPlane::new())),
+        None,
+    )
         .await
         .expect_err("a hub entry with no Host allowlist is refused");
     assert!(matches!(error, EntryError::MissingHosts), "{error:?}");
@@ -54,7 +62,11 @@ async fn the_entry_does_not_start_on_a_non_loopback_bind() {
     let dir = test_support::temp_dir("non-loopback");
     let mut config = test_support::config(&dir);
     config.role.hub_entry.bind = "0.0.0.0:0".parse().expect("an address");
-    let error = serve_entry(&config, test_support::test_facts(Arc::new(FakeControlPlane::new())))
+    let error = serve_entry(
+        &config,
+        test_support::test_facts(Arc::new(FakeControlPlane::new())),
+        None,
+    )
         .await
         .expect_err("a non-loopback entry is refused");
     assert!(matches!(error, EntryError::NonLoopback(_)), "{error:?}");

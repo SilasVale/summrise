@@ -1923,14 +1923,16 @@ mod tests {
             certificate,
             min_epoch: 2,
         };
-        let text = crate::control::revocations::signed_control_frame(
+        let fact = summrise_control::mint::control_fact::sign_control_fact(
             &root.verifying_key(),
             &role_subkey,
             &workspace(),
             2,
             DOOR_NOW,
         )
-        .expect("the control role signs the frame");
+        .expect("the control role signs the fact");
+        let text = summrise_control::mint::control_fact::control_frame(&fact)
+            .expect("the control frame serializes");
         let frame: RemoteFrame = serde_json::from_str(&text).expect("the wire frame parses");
         assert!(frame.mcp.is_none(), "a control frame carries no call");
         assert_eq!(

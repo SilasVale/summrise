@@ -27,6 +27,7 @@ pub(crate) mod events;
 pub(crate) mod frames;
 pub(crate) mod headers;
 pub(crate) mod identity;
+pub(crate) mod origin;
 pub(crate) mod routes;
 pub(crate) mod sessions;
 pub(crate) mod stream;
@@ -137,6 +138,7 @@ impl From<crate::identity::IdentityError> for EntryError {
 pub(crate) async fn serve_entry(
     config: &Config,
     facts: HubAuthFacts,
+    control: Option<Arc<summrise_control::role::ControlRole>>,
 ) -> Result<Option<door::EntryDoor>, EntryError> {
     if config.role.role != Role::Hub {
         return Ok(None);
@@ -189,6 +191,9 @@ pub(crate) async fn serve_entry(
         // The control router's one ingress row goes to the same audit log as every other door
         // row (the data directory `browser.rs`'s ingress row is built from).
         audit: Arc::new(crate::mcp::Audit::new(&config.data)),
+        // The opened control role, when this entry is the hub (the hub boot opened it before
+        // binding). A direct test fixture may serve the page/probes without one.
+        control,
         // The C3_6 streaming state (N5): one process-wide registry and viewer cap, empty at boot.
         feeds: Arc::new(door::StreamRegistry::default()),
         viewer_caps: Arc::new(stream::ViewerCaps::new(stream::MAX_VIEWERS_TOTAL)),

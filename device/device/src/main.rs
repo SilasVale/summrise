@@ -24,7 +24,6 @@ mod check_record;
 mod config;
 mod console;
 mod console_entry;
-mod control;
 mod hub;
 mod enroll;
 mod entry;

@@ -72,9 +72,12 @@ pub async fn serve(
     // override). A node reads nothing and binds nothing here: the loopback surface below is the
     // whole process. A hub whose entry cannot bind is a startup error, never a silent downgrade.
     let _entry = match hub {
-        Some(hub) => entry::serve_entry(&config, hub.auth)
-            .await
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
+        Some(hub) => {
+            let crate::hub::HubRuntime { auth, control, .. } = hub;
+            entry::serve_entry(&config, auth, Some(control))
+                .await
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+        }
         None => None,
     };
     let listener = bind(&config).await?;

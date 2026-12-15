@@ -149,6 +149,7 @@ pub(crate) fn state() -> DoorState {
         browser: None,
         auth: None,
         audit: Arc::new(crate::mcp::Audit::new(&dir)),
+        control: None,
         feeds: Arc::new(door::StreamRegistry::default()),
         viewer_caps: Arc::new(super::stream::ViewerCaps::new(
             super::stream::MAX_VIEWERS_TOTAL,
@@ -211,6 +212,7 @@ pub(crate) fn auth_door_with(control: FakeControlPlane) -> AuthDoor {
         browser: None,
         auth: Some(Arc::clone(&auth)),
         audit: Arc::new(crate::mcp::Audit::new(&dir)),
+        control: None,
         feeds: Arc::new(door::StreamRegistry::default()),
         viewer_caps: Arc::new(super::stream::ViewerCaps::new(
             super::stream::MAX_VIEWERS_TOTAL,

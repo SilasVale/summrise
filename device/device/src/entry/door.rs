@@ -62,6 +62,9 @@ pub struct DoorState {
     pub auth: Option<Arc<EntryAuth>>,
     /// The audit log the C3-4 relay writes its one ingress row per upstream attempt to.
     pub audit: Arc<crate::mcp::Audit>,
+    /// The opened control role when this entry is the hub: the control router and the page's
+    /// `/health` facts (`devices`, `features`) read it. `None` only in a direct test fixture.
+    pub control: Option<Arc<summrise_control::role::ControlRole>>,
     /// The C3_6 streaming feeds, keyed by route plus instance parameters (N5).
     pub feeds: Arc<StreamRegistry>,
     /// The process-wide viewer cap every feed shares (N3 stream's `ViewerCaps`).
@@ -330,6 +333,14 @@ fn stream_router(state: DoorState) -> Router {
 /// deployment and the page read. Control-fact fields (`devices`, `features`, capacity) join
 /// when the control role is wired; this function never reports a fact the hub does not serve.
 async fn health(axum::extract::State(state): axum::extract::State<DoorState>) -> Response {
+    let devices = state.control.as_ref().map_or(0, |control| {
+        let workspace = control.workspace_id();
+        control
+            .devices
+            .lock()
+            .map(|devices| devices.list_for(&workspace).len())
+            .unwrap_or(0)
+    });
     axum::Json(serde_json::json!({
         "status": "ok",
         "entry": true,
@@ -337,6 +348,7 @@ async fn health(axum::extract::State(state): axum::extract::State<DoorState>) ->
         "uptime_s": state.started.elapsed().as_secs(),
         "role": state.role.as_str(),
         "scope": "hub",
+        "devices": devices,
     }))
     .into_response()
 }

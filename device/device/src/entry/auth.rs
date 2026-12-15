@@ -213,16 +213,7 @@ pub(crate) fn check_origin(
 
 /// Whether one Origin value is exactly this door's HTTPS origin.
 fn check_origin_value(origin: &str, allowed_hosts: &[String]) -> Result<(), AuthError> {
-    let origin = origin.trim_end_matches('/');
-    let allowed = allowed_hosts.iter().any(|host| {
-        let host = host.trim_end_matches('/');
-        origin.eq_ignore_ascii_case(&format!("https://{host}"))
-    });
-    if allowed {
-        Ok(())
-    } else {
-        Err(AuthError::CrossOrigin)
-    }
+    super::origin::check_origin(origin, allowed_hosts)
 }
 
 /// The origin policy for a request that MINTS cookies (sign-in).
