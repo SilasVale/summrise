@@ -2,7 +2,7 @@
 // Copy expectation updated per ux-copy-audit.md #3, #9, #18; ux-audit-console.md P2.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, FLEET_FALLBACK_MS } from "./App";
 import { HttpError } from "./api";
 import { auditFailed } from "./auditFilter";
 import { rangeText } from "./auditTime";
@@ -1080,6 +1080,62 @@ describe("App", () => {
     expect(screen.getByText("3 records were dropped while this tab was behind; rereading")).toBeInTheDocument();
   });
 
+  it("moves the day from a stream event without rereading the thousand-line window", async () => {
+    // The window holds one row and the day counts it.
+    mocks.audit.mockResolvedValue([
+      { ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "The window's row" }
+    ]);
+    mocks.auditDay.mockResolvedValue({
+      day_start_ms: todayStart(), client_calls: 1, failed: 0, console: 0, console_failed: 0,
+      poll: 0, poll_failed: 0, unattributed: 0, unattributed_failed: 0
+    });
+    await bootAndSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    expect(await screen.findByText("The window's row")).toBeInTheDocument();
+    expect(document.querySelector(".activity-today")).toHaveTextContent("1 client call.");
+    const windowReads = mocks.audit.mock.calls.length;
+    const dayReads = mocks.auditDay.mock.calls.length;
+
+    // One pushed line: the day's count moves, and the stream - not a timer - is what asked for it.
+    mocks.auditDay.mockResolvedValue({
+      day_start_ms: todayStart(), client_calls: 2, failed: 0, console: 0, console_failed: 0,
+      poll: 0, poll_failed: 0, unattributed: 0, unattributed_failed: 0
+    });
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "Pushed live"
+    }));
+    expect(await screen.findByText("Pushed live")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.auditDay.mock.calls.length).toBe(dayReads + 1), { timeout: 3000 });
+    // The window was not read again: a poll disguised as an event would show up here.
+    expect(mocks.audit.mock.calls.length).toBe(windowReads);
+    await waitFor(() =>
+      expect(document.querySelector(".activity-today")).toHaveTextContent("2 client calls.")
+    );
+  });
+
+  it("catches up once after a reconnect, and a later snapshot is not a recovery", async () => {
+    mocks.audit.mockResolvedValue([
+      { ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "Before the drop" }
+    ]);
+    await bootAndSignIn();
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    const windowReads = mocks.audit.mock.calls.length;
+
+    // The connection drops; the next snapshot is a re-description of history, so the lines
+    // written while it was down are a hole the page rereads once.
+    act(() => {
+      source.onerror?.(new Event("error"));
+      source.emit("snapshot", { lines: [] });
+    });
+    await waitFor(() => expect(mocks.audit.mock.calls.length).toBe(windowReads + 1));
+
+    // An ordinary snapshot on the open stream is not a recovery and asks for nothing.
+    act(() => source.emit("snapshot", { lines: [] }));
+    await act(async () => {});
+    expect(mocks.audit.mock.calls.length).toBe(windowReads + 1);
+  });
+
   it("forgets the paused window and day when another session signs in to the same App", async () => {
     mocks.audit.mockResolvedValue([
       { ...tokenCall, ts_ms: Date.now(), caller: "client", sentence: "Read the previous session's notes" }
@@ -1303,7 +1359,7 @@ describe("App", () => {
       expect(await screen.findByText("Same-session frozen row")).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Pause" }));
       const source = TestEventSource.instances[TestEventSource.instances.length - 1];
-      const poll = intervals.mock.calls.find(([, delay]) => delay === 5000)?.[0];
+      const poll = intervals.mock.calls.find(([, delay]) => delay === FLEET_FALLBACK_MS)?.[0];
       expect(typeof poll).toBe("function");
       await act(async () => (poll as () => void)());
       expect(screen.getByRole("button", { name: /^Resume/ })).toBeInTheDocument();
@@ -3135,9 +3191,9 @@ describe("App", () => {
     const clearInterval = vi.spyOn(window, "clearInterval");
     const { unmount } = await bootAndSignIn();
 
-    // Testing Library's `waitFor` polls on a short interval too; only the page's own 5-second timer is
-    // the poll this test is about.
-    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
+    // Testing Library's `waitFor` polls on a short interval too; only the page's own fallback
+    // sampler is the timer this test is about.
+    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeGreaterThanOrEqual(0);
     const timer = startPoll.mock.results[poll].value;
 
@@ -3303,9 +3359,14 @@ describe("App", () => {
     expect(stored[1].ts_ms).toBeGreaterThan(prior[0].ts_ms);
     expect(localStorage.getItem(VITALS_KEY_PREFIX + attic.id)).toBeNull();
 
-    // A second poll inside the 30 s window moves the fleet, not the history: the stored timestamp
-    // is the only cadence. The five-second poll is the page's only read now (C10) — Activity has
-    // no manual control that repeats it — so this waits for the page's own clock.
+    // A second fleet read inside the 30 s window moves the fleet, not the history: the stored
+    // timestamp is the only cadence. The stream's channel boundary asks for the read now (the
+    // fallback sampler is a minute away), so it arrives without waiting on a clock.
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: Date.now(), caller: "console", tool: "device.left",
+      sentence: "A machine left its channel"
+    }));
     await waitFor(() => expect(mocks.devices).toHaveBeenCalledTimes(2), { timeout: 6_000 });
     expect(JSON.parse(localStorage.getItem(VITALS_KEY_PREFIX + workshop.id) ?? "[]")).toHaveLength(2);
   }, 10_000);
@@ -3460,31 +3521,30 @@ describe("App", () => {
     expect(mocks.audit).toHaveBeenCalledTimes(reads);
   });
 
-  it("counts a line the fetched window slid in, not the list's length", async () => {
-    // The window that fills the list is `/audit`, and it slides: one old line leaves while one new
-    // line arrives, so the list's length does not move even though a call is new.
+  it("counts a paused page's new lines by their time, not by the list's length", async () => {
+    // A paused page counts what arrived after the pause from the stream, not by comparing list
+    // lengths: an older line can arrive late (a reconnect's snapshot, a device catching up) and is
+    // not "new", while a newer one is counted even though the list's length barely moves.
     mocks.audit.mockResolvedValue([{ ...tokenCall, ts_ms: 1 }]);
     await bootAndSignIn();
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
     await screen.findByRole("heading", { name: "Activity", level: 1 });
 
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-    mocks.audit.mockResolvedValue([
-      {
-        ...tokenCall,
-        ts_ms: Date.now() + 5_000,
-        tool: "files.read",
-        detail: null,
-        status: 200
-      }
-    ]);
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: 1, tool: "files.read", detail: null, status: 200,
+      sentence: "An older line arrives late"
+    }));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
 
-    // The five-second poll is the page's only read now (C10): while paused it keeps fetching, and
-    // Resume is how the operator sees what arrived.
-    expect(
-      await screen.findByRole("button", { name: "Resume (1 new)" }, { timeout: 6_000 })
-    ).toBeInTheDocument();
-  }, 10_000);
+    act(() => source.emit("activity", {
+      ...tokenCall, ts_ms: Date.now() + 5_000, tool: "files.read", detail: null, status: 200,
+      sentence: "A newer line"
+    }));
+    expect(await screen.findByRole("button", { name: "Resume (1 new)" })).toBeInTheDocument();
+  });
 
   it("says the audit read failed, with its reason and a retry, instead of following it", async () => {
     // audit-38 F6: the audit was unread, but Activity still said it was following the record; the
@@ -3906,7 +3966,7 @@ describe("App", () => {
     ).toBeInTheDocument();
 
     // A failed poll repeats the read's failure. The page keeps one statement, not a second copy.
-    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
+    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeGreaterThanOrEqual(0);
     window.clearInterval(startPoll.mock.results[poll].value as number);
     await act(async () => {
@@ -3983,7 +4043,7 @@ describe("App", () => {
     ).toBeInTheDocument();
 
     // Two more failed polls of the same read: a repeat is the same failure, not a second statement.
-    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === 5000);
+    const poll = startPoll.mock.calls.findIndex(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeGreaterThanOrEqual(0);
     window.clearInterval(startPoll.mock.results[poll].value as number);
     await act(async () => {

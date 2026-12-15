@@ -139,6 +139,7 @@ export function ConnectSheet({
   initialSection = "endpoint",
   focusTokenId = null,
   presentation = "sheet",
+  onTokensChanged,
   onClose
 }: {
   device: Device | null;
@@ -151,6 +152,12 @@ export function ConnectSheet({
    * endpoint entry point pass none, and the list opens as it always did.
    */
   focusTokenId?: string | null;
+  /**
+   * Called after this sheet changes the token registry (mint, rotate, revoke). The page keeps its
+   * own token list for the activity's token names, and the write is the event that invalidates it:
+   * without this it would wait for the slow fleet fallback to notice its own change.
+   */
+  onTokensChanged?: () => void;
   onClose: () => void;
 }) {
   const Heading = presentation === "page" ? "h2" : "h3";
@@ -323,6 +330,7 @@ export function ConnectSheet({
               offline={offline}
               headingLevel={presentation === "page" ? 2 : 3}
               focusTokenId={focusTokenId}
+              onTokensChanged={onTokensChanged}
             />
             </div>
           </div>
@@ -347,7 +355,8 @@ function TokensSection({
   endpoint,
   offline,
   headingLevel = 3,
-  focusTokenId
+  focusTokenId,
+  onTokensChanged
 }: {
   device: Device | null;
   devices: Device[];
@@ -362,6 +371,8 @@ function TokensSection({
   offline: boolean;
   headingLevel?: 2 | 3;
   focusTokenId: string | null;
+  /** Called after a mint, rotate or revoke: the page's own token copy is now stale. */
+  onTokensChanged?: () => void;
 }) {
   const panelId = useId();
   const createHeadingId = `${panelId}-create-token`;
@@ -572,6 +583,7 @@ function TokensSection({
       setCreated(answer);
       setName("");
       await refresh(answer);
+      onTokensChanged?.();
     } catch (cause) {
       // The console's additive sentence is the recovery copy; its code is the fallback.
       setCreateError(message(cause));
@@ -590,6 +602,7 @@ function TokensSection({
       setCopied(false);
       setCopiedConfig(false);
       await refresh();
+      onTokensChanged?.();
     } catch (cause) {
       setRotateError(message(cause));
     } finally {
@@ -608,6 +621,7 @@ function TokensSection({
       await api.revokeToken(revoking.id);
       setRevoking(null);
       await refresh();
+      onTokensChanged?.();
     } catch (cause) {
       setRevokeError(message(cause));
     } finally {

@@ -83,6 +83,14 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "308a5331fccd6ce182e9f7ef1efc1cf9e061bddd7a149c55e37827f06c3a7c17",
     why: "home-first-screen on the integration after device-shell and page-slots: the installer card moved to Access, Home's selected-machine summary is deleted, and the summary's Open door is gone - integration/stage1",
   },
+  {
+    sha: "3f221f53c2cac32ce408cd375b7adf4c49d7c7a23b51643d3b8922af4238894d",
+    why: "the realtime push lane (refactor/realtime-push): the audit window is owned by /events, the fleet and token reads follow events with one documented fallback, and the token sheet tells the page its copy changed",
+  },
+  {
+    sha: "f2489e0341ac4040a6a5ad5c27239ab3b55dda677259ad4a94b3ce1c19a405c9",
+    why: "integration/stage3: realtime-push merged over the Stage 2 page (the 5 s sampler replaced by the event-driven fleet/token reads; the retired Overview render is gone)",
+  },
 ];
 
 describe("flag-off legacy page", () => {

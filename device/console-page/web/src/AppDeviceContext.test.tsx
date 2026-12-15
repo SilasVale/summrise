@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, FLEET_FALLBACK_MS } from "./App";
 import type { Device } from "./api";
 import { resetFleetRecord } from "./useFleetRecord";
 import { resetJoinMarks } from "./useJoinMarks";
@@ -101,7 +101,7 @@ describe("App machine credentials at the Screen Browser boundary", () => {
     await stopWorkshopBrowser();
     const cut = calls.length;
     const readCount = fleetReads;
-    const poll = intervals.mock.calls.find(([, delay]) => delay === 5000);
+    const poll = intervals.mock.calls.find(([, delay]) => delay === FLEET_FALLBACK_MS);
     expect(poll).toBeDefined();
     await act(async () => { (poll![0] as () => void)(); });
     expect(fleetReads).toBeGreaterThan(readCount);

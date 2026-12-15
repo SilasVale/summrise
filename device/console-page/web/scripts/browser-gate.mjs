@@ -702,9 +702,18 @@ const workspaceFixture = () => ({
   principals: 2,
   granted: [...state.workspaceGrants]
 });
+/**
+ * GET counts by pathname, for the realtime leg near the end of this file: a pushed event must
+ * update the page without a poll in disguise, so that leg compares these before and after a wait
+ * that is longer than the five-second sampler this page used to run.
+ */
+const requestCounts = new Map();
+const countOf = (pathname) => requestCounts.get(pathname) ?? 0;
+
 function apiReply(request, url) {
   const method = request.method();
   const pathname = url.pathname;
+  if (method === 'GET') requestCounts.set(pathname, countOf(pathname) + 1);
 
   if (method === 'POST' && pathname === '/auth') {
     if (bodyOf(request).token !== TOKEN) return json({ error: 'invalid_token' }, 401);
@@ -1370,6 +1379,25 @@ function step(name) {
   steps.push(name);
   console.log(`browser-gate: ${name}`);
 }
+
+/**
+ * Make the page look at the fleet again after this script changed the fixture, and wait until it
+ * actually did: the fleet read is event-driven (a channel boundary, or the tab coming back), with
+ * one minute-long fallback, so a leg that needs the new answer without a reload asks for it the
+ * way the operator does - the window's focus event - instead of waiting out the fallback.
+ */
+const rereadFleet = async () => {
+  const before = countOf('/fleet');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (countOf('/fleet') > before) {
+      await page.waitForTimeout(150);
+      return;
+    }
+    await page.waitForTimeout(50);
+  }
+  throw new Error('the page did not reread /fleet after the focus event');
+};
 
 // These measurements come from active production-built DOM. They do not inspect CSS source or
 // silently count an empty/failed page as coverage. Every caller first waits for its own ready content.
@@ -6494,11 +6522,13 @@ try {
 
   // **A HELPER THE FLEET SAYS IS NOT REGISTERED IS NOT AN INVITATION.** The session fact above
   // disables the press because the helper is registered in a dead session; this leg removes the
-  // registration itself and proves the button is off for that stronger fact too. The fleet polls
-  // every five seconds, so the page reaches the new answer without a reload.
+  // registration itself and proves the button is off for that stronger fact too. The fleet read is
+  // event-driven now and its fallback is a minute, so the page is asked to look again the way the
+  // operator does: the window's own focus event, which the page reads as "the tab is back".
   const registeredHelper = DEVICE.host.helper;
   DEVICE.host.helper = { registered: false, pid: null, session: null };
   try {
+    await rereadFleet();
     await page.waitForFunction(
       () => {
         const button = document.querySelector('.screen-capture');
@@ -7958,6 +7988,7 @@ try {
   await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 5_000 });
   const originalSessions = DEVICE.host.sessions;
   DEVICE.host.sessions = originalSessions.map((entry) => entry.id === 2 ? { ...entry, state: 'active' } : entry);
+  await rereadFleet();
   // r48 AX3 (flag-gated, helper-present/enabled direction; same leg/file, no extra step).
   if (ax) {
     await page.evaluate(() => { location.hash = '#device/screen'; });
@@ -8969,6 +9000,73 @@ try {
   step(
     `the action failure banner sits below the topbar (row y ${Math.round(stack.y)}, ` +
       `banner y ${Math.round(bannerBox.y)} > ${Math.round(headerBottom)}), bounded by its work plane`
+  );
+
+  // **A PUSH UPDATES THE PAGE, AND NOTHING POLLS IN THE MEANTIME (C13/C14).** The five-second
+  // sampler this page used to run read `/fleet`, `/audit`, `/audit/day`, `/audit/source` and
+  // `/tokens`; this leg measures the same paths over a window longer than that period. The audit
+  // family has no fallback left at all - it is stream-owned - so its counts must not move; the fleet
+  // and the token names keep one documented minute-long fallback, so at most one read of each is
+  // allowed in eleven seconds. Then one activity frame is pushed: the page must draw it, reread no
+  // window, and refresh the day exactly once (its debounced companion read).
+  await clickWorkspace('Activity');
+  await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor({ timeout: 10_000 });
+  // The fleet scope is the page's, and a previous leg may have narrowed it to one machine. Measure
+  // the unwidened page, and let the scope's own read settle before counting anything.
+  const allMachinesForRealtime = page.getByRole('button', { name: 'All machines', exact: true });
+  if ((await allMachinesForRealtime.count()) > 0) {
+    await allMachinesForRealtime.first().click();
+    await page.waitForTimeout(1_500);
+  }
+  const watched = ['/fleet', '/audit', '/audit/day', '/audit/source', '/tokens'];
+  const before = Object.fromEntries(watched.map((path) => [path, countOf(path)]));
+  // A reload would replace the document (and silently make every count below meaningless), so the
+  // document's own time origin is read before and after the wait. `navigation` timing entries are
+  // not used: this browser context reports none.
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+  await page.waitForTimeout(11_000);
+  const after = Object.fromEntries(watched.map((path) => [path, countOf(path)]));
+  const grew = watched.filter((path) =>
+    path.startsWith('/audit') ? after[path] !== before[path] : after[path] - before[path] > 1
+  );
+  if (grew.length > 0) {
+    throw new Error(
+      'periodic requests are back: ' +
+        grew.map((path) => `${path} ${before[path]}→${after[path]}`).join(', ')
+    );
+  }
+  const timeOriginAfter = await page.evaluate(() => performance.timeOrigin);
+  if (timeOriginAfter !== timeOrigin) throw new Error('the page reloaded itself during the wait');
+  const auditBefore = countOf('/audit');
+  const dayBefore = countOf('/audit/day');
+  const sourceBefore = countOf('/audit/source');
+  const marker = `realtime-push-${Date.now()}`;
+  pushEvent('activity', {
+    ...AUDIT_LINE,
+    ts_ms: NOW,
+    sentence: marker,
+    tool: 'files.read',
+    caller: 'client'
+  });
+  await page.getByText(marker).first().waitFor({ timeout: 10_000 });
+  // The day is the one companion read a pushed line owes; it is debounced, not immediate.
+  await page.waitForTimeout(1_500);
+  if (countOf('/audit') !== auditBefore) {
+    throw new Error(`a pushed line reread the window (${auditBefore}→${countOf('/audit')})`);
+  }
+  if (countOf('/audit/day') !== dayBefore + 1) {
+    throw new Error(
+      `the pushed line refreshed the day ${countOf('/audit/day') - dayBefore} times, not once`
+    );
+  }
+  if (countOf('/audit/source') !== sourceBefore + 1) {
+    throw new Error(
+      `the pushed line refreshed the source ${countOf('/audit/source') - sourceBefore} times, not once`
+    );
+  }
+  step(
+    `a pushed activity line drew "${marker}" with no window reread and exactly one day read; ` +
+      `${watched.join(', ')} stayed still (the fleet family at most once) for 11 s`
   );
 
   // **A FAILURE PLANTED BY THIS SCRIPT IS NOT A CONSOLE ERROR.** The installer leg above answers
