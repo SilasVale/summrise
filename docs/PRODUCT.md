@@ -87,8 +87,10 @@ The console is one hub per machine, not a control panel of features:
   evidence behind the row.
 - **Access** is **Endpoint**, **Clients and tokens**, and the workspace access policy: how a client
   connects, what its credentials may do, and who in this workspace may reach which machines.
-- **Device** is the operator's hands, and the machine's own answer: six tabs, **Terminal · Screen ·
-  Files · Runs · Tools · Machine**, landing on Terminal. **Tools** is every tool the device
+- **Device** is the operator's hands, and the machine's own answer: eight tabs today, **Overview ·
+  Terminal · Screen · Files · Runs · Tools · Memory · Machine**, landing on Terminal (the
+  integration branch in flight reduces this to six — Terminal · Screen · Files · Runs · Tools ·
+  Machine — once it lands). **Tools** is every tool the device
   advertises — built-in and plugin, grouped by capability — with the plugin list as a section of the
   same answer.
 
@@ -144,28 +146,28 @@ is a constraint on a change, not a mood.
 10. **Deletion is part of the design.** Every addition names what it replaces. The default answer to
     "and also" is no.
 11. **Measured, not argued.** Contrast and type are a Rust test; landing is
-    `scripts/layout-gate.mjs`; the console page is compared at 360/390/800/1280 in its one light
-    palette by `device/console-page/web/scripts/screenshot.mjs`; the common tasks are counted by
-    `flow-gate.mjs`; and the destinations are pinned by `layoutContract.test.ts`. A change that
-    moves a page nobody meant to touch is a finding.
+    `scripts/layout-gate.mjs`; the console page is compared at 360/390/800/1280 in light and dark
+    by `device/console-page/web/scripts/screenshot.mjs`; and the destinations are pinned by
+    `device/console-page/web/src/layoutContract.test.ts`. A change that moves a page nobody
+    meant to touch is a finding.
 12. **One destination, one question.** A destination answers exactly one question its operator
     arrived with, and its name is that question: Overview asks what the hub is doing, Machines
     which machine this is, Activity what happened, Access who may connect, Device what to do on
     the selected machine. A destination that needs two sentences is two destinations, the count
-    does not grow without a deletion (rule 10), and the Device workspace holds at most six tabs
-    including its landing tab. The list, the questions and the tab count are pinned in
-    `docs/superpowers/specs/layout-contract.json` and checked by `layoutContract.test.ts`.
+    does not grow without a deletion (rule 10), and the Device workspace holds eight tabs today,
+    from Overview through Machine (the integration branch in flight reduces this to six once it
+    lands). The list, the questions and the tab count are pinned in
+    `docs/superpowers/specs/layout-contract.json` and checked by
+    `device/console-page/web/src/layoutContract.test.ts`.
 13. **A common task is three steps.** From the destination where a common task starts to the
     result the operator wanted, the count is at most three actions: one to open, one to choose,
     one to confirm. Typing is not a step but submitting is, a sheet is the step that opened it,
-    and a jump to another destination is a step. `flow-gate.mjs` walks the tasks marked common in
-    the layout contract in the built page and fails a task over its budget.
+    and a jump to another destination is a step.
 14. **One intention, one path.** A task has exactly one way in, and the path is one of three
     shapes: finish in place, expand in place (sheet, drawer, inline), or jump to a destination
     that offers a one-click return. A second path to the same task is deleted, not documented; a
     legacy address may resolve to the canonical one, but it is never a second control on screen.
-    `flow-gate.mjs` fails when two entries reach one task, and `surfaceLinkWasm.test.ts` holds the
-    canonical address round-trip.
+    `device/console-page/web/src/surfaceLinkWasm.test.ts` holds the canonical address round-trip.
 
 ## How we know it works
 
@@ -188,7 +190,7 @@ The free path stays free, and no process listens on a non-loopback socket on a d
   plugin contract and the acceptance lines.
 - `docs/superpowers/plans/2026-11-02-capability-hub-v1.md` — the task map that implements it.
 - `landing/` — the public page; English in `landing/public/index.html`, Chinese in the hashed
-  `landing/public/assets/lang-zh.<hash>.js`, both checked by `landing/check.mjs`.
+  `assets/lang-zh.js` under `landing/public/assets/`, both checked by `landing/check.mjs`.
 - `README.md`, `docs/QUICKSTART.md`, `docs/CONNECT-MCP.md`, `docs/PLUGINS.md` — how to install,
   connect and write a plugin.
 - `device/console-page/web/` — the React page; `device/console/` — the Rust console that embeds it.

@@ -62,18 +62,17 @@ workspace, are separate from the console page.
   installs no browser: install the locked tooling and a Chromium first, as CI does
   (`cd tools/playwright && npm ci && npx playwright install --with-deps chromium`).
 - `node device/console-page/web/scripts/screenshot.mjs <tag>` — the rendered gallery in
-  `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in the page's one light
-  palette (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). The script's dark pass
-  captures the same page twice; it is removed with the page refactor. Look at it; a change that
-  moves a page nobody meant to touch is the finding.
+  `/tmp/console-react-shot/<tag>/`, every destination at 360/390/800/1280 in light and dark
+  (`docs/PRODUCT.md` design rule 11; also the `ci.yml` header). The script captures each page
+  twice, once in each theme. Look at it; a change that moves a page nobody meant to touch is
+  the finding.
 - `scripts/build-web.sh --check` — the committed page is the source; the binary cannot ship
   yesterday's UI silently. It *verifies* the committed wasm through the Rust xtask first (a stale
   `LOGIC_SOURCE.sha256` fails the check); rebuilding it is `./device/console-logic/build.sh`.
 - `cargo test -p summrise-console-page` — the token contract
   (`device/console-page/tests/tokens.rs`): the generated sheet must match `device/ui`, and the type
   sizes, spacing rhythm, radii, palette and every text pair the page draws are measured against WCAG
-  AA in the page's one light palette. The test is the source of truth for the counts — do not restate
-  them here.
+  AA in both themes. The test is the source of truth for the counts — do not restate them here.
   `cargo test -p summrise-console` is the console suite proper (the one token test that needs console
   internals lives in `device/console/tests/api_tokens.rs`).
 - `cargo test --manifest-path device/console-logic/Cargo.toml` and
@@ -89,15 +88,18 @@ workspace, are separate from the console page.
 (`docs/PRODUCT.md`, "The five surfaces"; labels in `device/console-page/web/src/Rail.tsx`). There is no
 status strip on the hub shell and no sixth destination without a deletion in the same change. The
 rail is a labelled sidebar at wide widths, an icon rail in the mid band, and a bottom tab bar below
-640 px carrying all five destinations (Home · Machines · Activity · Access · Device), so Device is one
-step away on a phone; the drawer is the machine picker only. The exact widths and breakpoints live in
+640 px carrying the four global pages (Home · Machines · Activity · Access; Device stays reachable
+through the sidebar/drawer on a phone). The exact widths and breakpoints live in
 `device/console-page/web/src/app.css` (see also the layout notes in `Rail.tsx`) — do not restate the
-numbers here. Device holds six tabs as one tab bar: Terminal, Screen, Files, Runs, Tools and Machine;
-the rail door lands on Terminal and a fleet row opens the Machine tab. The selected machine is its
+numbers here. Device holds eight tabs as one tab bar: Overview, Terminal, Screen, Files, Runs, Tools,
+Memory and Machine (eight in the current tree; the integration branch in flight reduces this to six
+once it lands, and this count must be updated then); the rail door lands on Terminal and a fleet row
+opens the Machine tab. The selected machine is its
 own rail group beside the workspace destinations, so a destination click never loses the machine,
 and exactly one destination/tab carries `aria-current` at a time — there is no second navigation
 rail inside the page. Connect is a sheet, not a destination (`docs/PRODUCT.md`). The rail still
 labels the fifth destination **Machine**; the product statement calls it **Device**, and the label
 should read Device (code change pending). The gated Ops workspace (`opsStreamEnabled` in
-`device/console-page/web/src/opsFlag.ts`, used by `App.tsx`) is an alternate tree with its own status
-bar; do not generalise it into the hub shell.
+`device/console-page/web/src/opsFlag.ts`, used by
+`device/console-page/web/src/App.tsx`) is an alternate tree with its own status bar; do not
+generalise it into the hub shell.
