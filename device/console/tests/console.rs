@@ -18,14 +18,14 @@ mod channel_mcp;
 mod client_tokens;
 #[path = "console/compression.rs"]
 mod compression;
+#[path = "console/health.rs"]
+mod health;
 #[path = "console/join_route.rs"]
 mod join_route;
 #[path = "console/journal.rs"]
 mod journal;
 #[path = "console/live_catalogue.rs"]
 mod live_catalogue;
-#[path = "console/health.rs"]
-mod health;
 #[path = "console/revocation.rs"]
 mod revocation;
 #[path = "console/routes_doc.rs"]

@@ -305,7 +305,10 @@ async fn csrf_gate_refuses_missing_origin_on_cookie_writes() {
         );
         assert!(!cors, "the gate never writes a CORS grant");
     }
-    assert_eq!(checked, 7, "every cookie-cred row of the remaining enumeration was exercised");
+    assert_eq!(
+        checked, 7,
+        "every cookie-cred row of the remaining enumeration was exercised"
+    );
 }
 
 /// The four side-effect proofs: a refused write executes no handler.

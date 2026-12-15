@@ -2,8 +2,7 @@
 
 use crate::common::{
     answer, answer_error, audit_lines, connected_device, denial_lines, hex_encode, next_json,
-    ping_request, pinned_device, post_standard, send, signing_key, standard_request, Fixture,
-    TestServer,
+    ping_request, post_standard, send, signing_key, standard_request, Fixture, TestServer,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -754,11 +753,20 @@ fn unauthenticated_doors(id: &str) -> Vec<(&'static str, Request<Body>)> {
     };
     let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
     vec![
-        ("standard mcp", json_post(format!("/mcp/{id}"), ping.clone())),
-        ("aggregate mcp", json_post("/mcp/all".to_owned(), ping.clone())),
+        (
+            "standard mcp",
+            json_post(format!("/mcp/{id}"), ping.clone()),
+        ),
+        (
+            "aggregate mcp",
+            json_post("/mcp/all".to_owned(), ping.clone()),
+        ),
         (
             "custom mcp",
-            json_post("/mcp".to_owned(), json!({ "device_id": id, "request": ping })),
+            json_post(
+                "/mcp".to_owned(),
+                json!({ "device_id": id, "request": ping }),
+            ),
         ),
         (
             "fleet tools",
@@ -835,10 +843,7 @@ async fn an_unauthenticated_caller_cannot_tell_devices_apart() {
     let audit_before = audit_lines(&fixture);
 
     /// A door's answer as raw text: the channel's upgrade refusal is not JSON.
-    async fn send_any(
-        app: axum::Router,
-        request: Request<Body>,
-    ) -> (StatusCode, String) {
+    async fn send_any(app: axum::Router, request: Request<Body>) -> (StatusCode, String) {
         let response = app.oneshot(request).await.expect("the router answers");
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
@@ -870,7 +875,10 @@ async fn an_unauthenticated_caller_cannot_tell_devices_apart() {
                 "{door}: the answer depends on which id was guessed: {text}"
             );
             assert!(!text.contains("B desk"), "{door}: no device name: {text}");
-            assert!(!text.contains(&workspace), "{door}: no workspace id: {text}");
+            assert!(
+                !text.contains(&workspace),
+                "{door}: no workspace id: {text}"
+            );
         }
         if first_status != StatusCode::UNAUTHORIZED {
             not_unauthorized.push((door, first_status));

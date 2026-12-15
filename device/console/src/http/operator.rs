@@ -107,11 +107,39 @@ mod tests {
     use axum::http::header;
     use axum::http::{HeaderMap, HeaderValue};
 
-    use super::*;
     use crate::auth::Session;
-    use crate::http::session::hash_of;
     use crate::http::lock;
+    use crate::http::session::hash_of;
     use crate::workspace::{PrincipalId, Role};
+
+    /// The entry extension is believed after Access and before a session; a bare header never is.
+    /// (Moved from `entry.rs` when C4 deleted the unary entry arms; the identity read is the same.)
+    #[tokio::test]
+    async fn the_entry_extension_is_believed_after_access_and_before_a_session() {
+        let console = crate::http::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let entry = crate::entry::EntryPrincipal {
+            email: None,
+            role: Role::Operator,
+            principal: PrincipalId::OWNER,
+        };
+        let headers = HeaderMap::new();
+        let (operator, _) = app.identity_from(&headers, None, Some(&entry));
+        assert_eq!(operator.expect("the entry is an identity").via, "entry");
+        // A header alone is not: the trusted-proxy list is empty, so x-forwarded-user means nothing.
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-user", "someone".parse().unwrap());
+        let (operator, _) = app.identity_from(&headers, None, None);
+        assert!(operator.is_none(), "a header never makes an operator");
+        // An entry identity outranks a session cookie (the brief's order: Access, entry, session).
+        assert_eq!(
+            app.identity_from(&headers, None, Some(&entry))
+                .0
+                .expect("the entry still wins")
+                .via,
+            "entry"
+        );
+    }
 
     /// A session's stored role is what its verified principal carries: no route can widen it.
     #[tokio::test]

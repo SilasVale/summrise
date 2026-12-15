@@ -1,130 +1,56 @@
-//! The control plane's half of the entry door's calls (C3-3 bootstrap, C3-4 http).
+//! The control plane's half of the entry door's stream calls.
 //!
-//! The entry device cannot mint an assertion - only this console holds the workspace root key -
-//! so the two bootstrap moments arrive here as `EntryCall` frames on the device's own channel:
-//! `auth.exchange` (a typed token or login code becomes an assertion and a refresh token) and
-//! `auth.refresh` (a refresh token becomes a fresh assertion, or is revoked). The exchange and
-//! revoke are answered by running the console's *existing* `/auth` and `/logout` handlers through
-//! the router with [`tower::ServiceExt::oneshot`], so the entry meets exactly the handlers,
-//! extractors and layers a direct request would - never a parallel copy of them.
+//! C4 of C5b M3b removed the unary entry arms (`auth.exchange`, `auth.refresh`, `route.grant`,
+//! `http.request`) from the console: they now belong to `summrise-control` and the device entry.
+//! What the console keeps is the stream carrier the device's entry door opens on its channel:
+//! one `stream.request` opens an inner page stream (the `/ops/frames` feed) and relays its frames
+//! down the channel, and the upstream receive arm feeds that stream. The assertion is still
+//! verified against the console's own root key; the claimed route is checked against its own
+//! forwardable enumeration (the claim is never believed on its own).
 //!
-//! `http.request` (C3-4) carries one inner page request. This console re-verifies the
-//! assertion against its own root key, checks the claimed route against its own forwardable
-//! enumeration (the claim is never believed on its own), runs the request through the same
-//! router under the verified entry identity, and answers one bounded `entry.reply.v1`.
-//! Exactly one `entry_route` audit row is written per http dispatch, joined to the entry
-//! device's ingress row by the shared request id.
-//!
-//! **The assertion is the only thing that leaves.** The reply carries the signed assertion and a
-//! refresh token; the console session token is the refresh token, so revoking it on sign-out is
-//! the same `end_session` a browser logout runs. A refusal is one closed code and nothing else.
+//! **The assertion is the only thing that left.** The reply carries no session and no secret;
+//! a refusal is one closed code and nothing else.
 
 #[cfg(test)]
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
-use axum::Router;
-use ed25519_dalek::{Signature, VerifyingKey};
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use summrise_protocol::principal::{AssertionEnvelope, Audience, Policy, ProofEnvelope, Role};
 #[cfg(test)]
-use summrise_protocol::{
-    EntryCall, EntryStreamFrame, EntryStreamUp, ENTRY_OP_EXCHANGE, ENTRY_OP_ROUTE_GRANT,
-};
-use summrise_protocol::{
-    EntryReply, ResolveRequest, ResolveRequestV1, ServiceName, ServiceRef, UriScheme,
-};
-use tower::ServiceExt as _;
-
-use crate::http::AppState;
-use crate::router::{
-    issue_route_for_configured, route, GrantRefusal, ResolveDevice, ResolveScope, RouteDecision,
-    RouteInput, TargetGrantInput, PEER_ROUTE_TTL_MS,
-};
-use crate::workspace::{PrincipalId, Role as ConsoleRole};
-use crate::{auth, hex};
+use axum::Router;
+#[cfg(test)]
+use serde_json::{json, Value};
+#[cfg(test)]
+use summrise_protocol::{EntryCall, EntryReply, EntryStreamFrame, EntryStreamUp};
 
 mod audit;
-
-mod bootstrap;
-
-use bootstrap::{exchange, refresh};
 
 mod dispatch;
 
 mod frames;
-
-mod route_grant;
-
-use route_grant::route_grant;
 
 mod stream;
 
 mod verify;
 
 pub(crate) use dispatch::{
-    install, EntryHandler, EntryPrincipal, EntryStreamHandler, EntryStreamSink,
-    EntryStreamUpHandler, FeedKey,
+    install, EntryPrincipal, EntryStreamHandler, EntryStreamSink, EntryStreamUpHandler, FeedKey,
 };
 
 #[cfg(test)]
-pub(crate) use dispatch::{
-    build_handlers, handler, handler_with_route_flag, MAX_ENTRY_STREAM_IN_FLIGHT,
-};
+pub(crate) use dispatch::{build_handlers, MAX_ENTRY_STREAM_IN_FLIGHT};
 
 pub(crate) use stream::{stream_cursor, stream_up_receive};
-pub(crate) use verify::{verify_assertion, verify_credential};
+pub(crate) use verify::verify_assertion;
 
 #[cfg(test)]
 mod tests_stream;
-
-/// What one oneshot request answered.
-struct Answer {
-    status: StatusCode,
-    body: String,
-}
-
-/// Run one request through the real router with an entry identity in its extensions.
-async fn run(
-    router: &Router,
-    method: Method,
-    path: &str,
-    entry: Option<EntryPrincipal>,
-    bearer: Option<&str>,
-    body: Option<Value>,
-) -> Answer {
-    let mut builder = Request::builder().method(method).uri(path);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(bearer) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
-    }
-    let text = body.map(|body| body.to_string()).unwrap_or_default();
-    let mut request = builder.body(Body::from(text)).expect("a request");
-    if let Some(entry) = entry {
-        request.extensions_mut().insert(entry);
-    }
-    let response = match router.clone().oneshot(request).await {
-        Ok(response) => response,
-        Err(infallible) => match infallible {},
-    };
-    let status = response.status();
-    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
-    Answer { status, body }
-}
 
 #[cfg(test)]
 mod tests {
     use super::frames::frames_stream;
     use super::*;
     use crate::config::{Config, OpsPolicy};
-    use crate::http::Console;
+    use crate::http::{AppState, Console};
+    use crate::workspace::PrincipalId;
     use summrise_protocol::StreamKind;
 
     pub(crate) const NOW: u64 = 1_700_000_000_000;
@@ -159,23 +85,19 @@ mod tests {
 
     /// A real console over a fresh data directory, with the entry listener on.
     pub(crate) fn console() -> (Console, TempDir) {
-        console_inner(None, false)
+        console_inner(false)
     }
 
-    /// [`console`] with a mesh broker configured, for the route arm's candidate lookup.
-    pub(crate) fn console_with_broker(broker: &str) -> (Console, TempDir) {
-        console_inner(Some(broker.to_owned()), false)
+    /// [`console`] with an epoch subkey configured: the verify tests prove the subkey half of
+    /// the entry assertion check.
+    pub(crate) fn console_with_subkey_and_broker(_broker: &str) -> (Console, TempDir) {
+        console_inner(true)
     }
 
-    /// [`console_with_broker`] with an epoch subkey configured: the route arm mints with it.
-    pub(crate) fn console_with_subkey_and_broker(broker: &str) -> (Console, TempDir) {
-        console_inner(Some(broker.to_owned()), true)
-    }
-
-    /// The epoch subkey `console_with_subkey` configures: its private seed.
+    /// The epoch subkey `console_with_subkey_and_broker` configures: its private seed.
     pub(crate) const SUBKEY_SEED: [u8; 32] = [0x45; 32];
 
-    fn console_inner(mesh_broker: Option<String>, with_subkey: bool) -> (Console, TempDir) {
+    fn console_inner(with_subkey: bool) -> (Console, TempDir) {
         let dir = TempDir::new("entry");
         let token = dir.path().join("operator.token");
         let key = dir.path().join("grant.key");
@@ -229,7 +151,7 @@ mod tests {
             access: None,
             trusted_proxy: None,
             ops_policy: OpsPolicy::default(),
-            mesh_broker,
+            mesh_broker: None,
             mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
             ops_frame_upstream: None,
             ops_device_token_file: None,
@@ -259,61 +181,6 @@ mod tests {
         "55".repeat(32)
     }
 
-    pub(crate) fn exchange_body(holder: &str, token: &str) -> Value {
-        json!({ "holder": holder, "credential": { "token": token } })
-    }
-
-    #[tokio::test]
-    async fn an_entry_call_is_refused_when_the_listener_is_off() {
-        let (console, _dir) = console();
-        let handler = handler(console.router(), console.app(), false);
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(ENTRY_OP_EXCHANGE, exchange_body(&holder(), "x")),
-        )
-        .await;
-        assert_eq!(reply, EntryReply::refused("entry_not_enabled"));
-    }
-
-    #[tokio::test]
-    async fn an_unknown_entry_op_is_refused_before_its_body_is_read() {
-        let (console, _dir) = console();
-        let handler = handler(console.router(), console.app(), true);
-        let mut call = EntryCall::new(ENTRY_OP_EXCHANGE, json!({}));
-        call.op = "auth.logout".to_owned();
-        assert_eq!(
-            handler(caller_id(), call).await,
-            EntryReply::refused("unknown_op")
-        );
-    }
-
-    #[tokio::test]
-    async fn the_entry_extension_is_believed_after_access_and_before_a_session() {
-        let (console, _dir) = console();
-        let app = console.app();
-        let entry = EntryPrincipal {
-            email: None,
-            role: ConsoleRole::Operator,
-            principal: PrincipalId::OWNER,
-        };
-        let headers = axum::http::HeaderMap::new();
-        let (operator, _) = app.identity_from(&headers, None, Some(&entry));
-        assert_eq!(operator.expect("the entry is an identity").via, "entry");
-        // A header alone is not: the trusted-proxy list is empty, so x-forwarded-user means nothing.
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert("x-forwarded-user", "someone".parse().unwrap());
-        let (operator, _) = app.identity_from(&headers, None, None);
-        assert!(operator.is_none(), "a header never makes an operator");
-        // An entry identity outranks a session cookie (the brief's order: Access, entry, session).
-        assert_eq!(
-            app.identity_from(&headers, None, Some(&entry))
-                .0
-                .expect("the entry still wins")
-                .via,
-            "entry"
-        );
-    }
-
     /// One inner `entry.request.v1` body with the request line spelled out.
     pub(crate) fn http_call(
         assertion: &str,
@@ -337,21 +204,38 @@ mod tests {
         })
     }
 
-    /// A real assertion minted the way the entry mints one: by exchange.
-    pub(crate) async fn minted_assertion(handler: &EntryHandler) -> String {
-        let reply = handler(
-            caller_id(),
-            EntryCall::new(
-                ENTRY_OP_EXCHANGE,
-                exchange_body(&holder(), &"11".repeat(32)),
-            ),
+    /// A real assertion minted directly by the console's root key, the way an operator's
+    /// session identity is minted at the hub entry now that `auth.exchange` is the control role's
+    /// arm. The stream half verifies it against the same key, so the assertion is the real shape.
+    pub(crate) fn minted_assertion(console: &Console) -> String {
+        let app = console.app();
+        let workspace = crate::http::lock(&app.workspace).clone();
+        let caller = crate::assertion::Caller {
+            principal: crate::workspace::Principal {
+                workspace: workspace.id,
+                role: crate::workspace::Role::Admin,
+                principal: PrincipalId::OWNER,
+            },
+            services: None,
+            allow_destructive: false,
+            device_scope: None,
+            credential_expires_at_ms: None,
+        };
+        let request = crate::assertion::MintRequest {
+            holder: holder(),
+            audience: "workspace".to_owned(),
+            ttl_ms: None,
+        };
+        let minted = crate::assertion::mint_configured(
+            &app.grant_key,
+            app.subkey.as_ref(),
+            &caller,
+            &request,
+            &workspace,
+            (app.now)(),
         )
-        .await;
-        assert!(reply.ok, "the exchange mints: {reply:?}");
-        reply.body["assertion"]
-            .as_str()
-            .expect("an assertion")
-            .to_owned()
+        .expect("the root key mints an assertion for the holder");
+        serde_json::to_string(&minted.envelope.to_value()).expect("the assertion serializes")
     }
 
     pub(crate) fn stream_body(assertion: &str, route: &str, path: &str, request_id: &str) -> Value {
@@ -380,7 +264,7 @@ mod tests {
         router: Router,
         app: &AppState,
     ) -> (EntryStreamHandler, EntryStreamUpHandler) {
-        let built = build_handlers(router, Arc::clone(app), true, false);
+        let built = build_handlers(router, Arc::clone(app), true);
         (built.stream, built.stream_up)
     }
 
@@ -445,8 +329,7 @@ mod tests {
     async fn frames_stream_relays_hub_messages_and_ends_after_e6() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let registry = app.ops_frames_registry().clone();
         registry.install_test_feed("t1");
         let (stream_handler, _up) = stream_handlers(console.router(), &app);
@@ -514,8 +397,7 @@ mod tests {
     async fn frames_stream_refuses_when_the_hub_is_full() {
         let (console, _dir) = console();
         let app = console.app();
-        let minted = handler(console.router(), Arc::clone(&app), true);
-        let assertion = minted_assertion(&minted).await;
+        let assertion = minted_assertion(&console);
         let registry = app.ops_frames_registry().clone();
         registry.install_test_feed("t1");
         let held = registry.fill_test_viewers(&app, "t1");

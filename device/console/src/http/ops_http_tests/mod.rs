@@ -77,20 +77,6 @@ async fn session_bearer(console: &Console) -> HeaderValue {
     HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&token))).unwrap()
 }
 
-/// The same bearer for a chosen role and workspace: the admin guard is a role AND a
-/// workspace check, so a test must be able to present each half.
-async fn session_bearer_as(console: &Console, role: Role, workspace: WorkspaceId) -> HeaderValue {
-    let (_session, token) = new_session(
-        &console.inner,
-        "token",
-        &workspace,
-        role,
-        PrincipalId::OWNER,
-    )
-    .await;
-    HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&token))).unwrap()
-}
-
 /// One of the console's records, oldest first: the read the integration tests make of
 /// `audit.db`, available here because the record crate is a regular dependency.
 fn record_lines(console: &Console, stem: &str) -> Vec<Value> {

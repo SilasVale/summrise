@@ -1,19 +1,15 @@
 //! aggregate tokens and the aggregate MCP door.
 
 use crate::common::{
-    aggregate_request, aggregate_token_for, answer, audit_lines, audit_text, connected_device,
-    connected_device_named, next_json, open_channel, ping_request, post_json_bearer, post_token,
-    present_device, send, send_with_headers, signing_key, tool_result, Fixture, TestServer,
+    aggregate_request, aggregate_token_for, answer, audit_lines, connected_device,
+    connected_device_named, next_json, open_channel, ping_request, post_token, present_device,
+    send, send_with_headers, signing_key, tool_result, Fixture, TestServer,
 };
-use axum::body::Body;
 use axum::http::header;
-use axum::http::Request;
 use axum::http::StatusCode;
 use futures_util::StreamExt;
 use serde_json::json;
 use serde_json::Value;
-use sha2::Digest;
-use sha2::Sha256;
 use std::fs;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -555,7 +551,7 @@ async fn an_out_of_scope_name_is_audited_as_requested() {
     let fixture = Fixture::new("aggregate-name-scope");
     let server = TestServer::start(&fixture.console).await;
     let (a, _ta, _da) = connected_device(&fixture, &server, &signing_key(0xb0)).await;
-    let (c, _tc, _dc) =
+    let (_c, _tc, _dc) =
         connected_device_named(&fixture, &server, &signing_key(0xb1), "attic").await;
     let session = fixture.authenticate().await;
     let (token_id, token) = aggregate_token_for(&fixture, &session, &[a], &["files.read"]).await;
@@ -808,4 +804,3 @@ async fn an_aggregate_token_initializes_without_a_device() {
         .unwrap()
         .contains(&device_id));
 }
-

@@ -2,12 +2,11 @@
 
 use crate::common::{
     aggregate_request, aggregate_token_for, answer, answer_already_open, answer_begin,
-    answer_refused, answer_tool, audit_lines, audit_text, authenticate_on, connected_device,
-    delete, denial_lines, drop_token_record, expect_begin, expect_call, frame_arguments, frame_tool,
-    frame_txn, from_peer, get, next_json, next_json_raw, open_events, ping_request, post_json,
-    post_json_bearer, post_standard, post_token, read_until, send, send_with_headers, signing_key,
-    standard_request, stored_token, tool_result, tools_call_answer, DeviceSocket, Fixture,
-    TestServer, START_MS,
+    answer_refused, answer_tool, audit_lines, audit_text, connected_device, denial_lines,
+    drop_token_record, expect_begin, expect_call, frame_arguments, frame_tool, frame_txn,
+    from_peer, next_json, next_json_raw, open_events, ping_request, post_json_bearer,
+    post_standard, post_token, read_until, send, send_with_headers, signing_key, standard_request,
+    stored_token, tool_result, tools_call_answer, DeviceSocket, Fixture, TestServer, START_MS,
 };
 use axum::body::Body;
 use axum::http::header;
@@ -1058,7 +1057,6 @@ async fn an_unknown_revoked_or_mismatched_token_is_unauthorized() {
             && line.get("token_id").is_none()),
         "the foreign-device attempt is in the operator's audit and names no token: {audit:?}"
     );
-
 }
 
 /// **A 401 TELLS THE CLIENT WHICH DOOR AND WHY.** Missing, non-bearer and unreadable credentials all
@@ -1414,7 +1412,7 @@ async fn an_expired_token_is_refused_as_expired_without_a_grant_or_an_audit() {
         "neither attempt touches the operator's audit"
     );
 
-    let stored = stored_token(&fixture, &created["id"].as_str().expect("an id"));
+    let stored = stored_token(&fixture, created["id"].as_str().expect("an id"));
     assert!(
         stored.get("last_used_ms").is_none(),
         "an expired token is not marked used: {stored}"
@@ -1488,7 +1486,6 @@ async fn a_token_works_one_millisecond_before_it_expires() {
     assert_eq!(body["result"]["tools"], json!([]));
 }
 
-
 /// **A TOKEN THAT DOES NOT NAME A MACHINE LEARNS NOTHING FROM THE REGISTRY.** A live device token
 /// for A (and a fleet token) at another machine's standard MCP door gets one answer whether that
 /// machine is registered here or exists nowhere: the same 401 naming only the token's own door.
@@ -1531,7 +1528,11 @@ async fn a_token_that_does_not_name_a_machine_learns_nothing_from_the_registry()
             format!("/mcp/{}…", &a_id[..12]),
             device_token_id.as_str(),
         ),
-        (fleet_token.as_str(), "/mcp/all".to_owned(), fleet_token_id.as_str()),
+        (
+            fleet_token.as_str(),
+            "/mcp/all".to_owned(),
+            fleet_token_id.as_str(),
+        ),
     ] {
         let ids = [b_local.as_str(), b_unregistered.as_str(), missing.as_str()];
         let mut answers = Vec::new();

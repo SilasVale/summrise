@@ -137,8 +137,6 @@ impl Console {
                 revocations,
                 trusted_proxy: config.trusted_proxy,
                 ops_policy: config.ops_policy.clone(),
-                mesh_broker: config.mesh_broker.clone(),
-                mesh_broker_trust: config.mesh_broker_trust.clone(),
                 txns: TxnBook::default(),
                 ops: ops::OpsHub::new(ops_mode),
                 ops_frames: ops::frames::FeedRegistry::new(ops::frames::FrameFeedSettings::new(

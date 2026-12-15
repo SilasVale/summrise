@@ -130,22 +130,20 @@ async fn an_adopted_token_still_opens_the_kept_mcp_door_without_naming_a_workspa
         ops_frame_device: None,
     };
     let console = Console::load(&config).expect("a legacy token file starts the console");
-    let device_id = summrise_console::testing::seed_device(
-        &console,
-        &public,
-        None,
-        &[0x44; 32],
-        1_000_000,
-    )
-    .await
-    .expect("the device the legacy token names exists");
+    let device_id =
+        summrise_console::testing::seed_device(&console, &public, None, &[0x44; 32], 1_000_000)
+            .await
+            .expect("the device the legacy token names exists");
     assert_eq!(device_id, public);
 
     let stored: Value = serde_json::from_slice(
         &fs::read(data.join("workspace.json")).expect("the workspace id is persisted"),
     )
     .expect("the workspace file is JSON");
-    let id = stored["id"].as_str().expect("a persisted workspace id").to_owned();
+    let id = stored["id"]
+        .as_str()
+        .expect("a persisted workspace id")
+        .to_owned();
 
     let (status, body) = send(
         console.router(),

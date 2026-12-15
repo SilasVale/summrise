@@ -7,7 +7,6 @@ use axum::http::header;
 use axum::http::Request;
 use axum::http::StatusCode;
 use axum::Router;
-use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use futures_util::SinkExt;
 use futures_util::StreamExt;
@@ -23,12 +22,11 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use summrise_console::testing;
 use summrise_console::AccessConfig;
 use summrise_console::Config;
 use summrise_console::Console;
 use summrise_console::OpsPolicy;
-use summrise_console::SubkeyConfig;
-use summrise_console::testing;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -37,9 +35,6 @@ use tower::ServiceExt;
 pub(crate) const OPERATOR_TOKEN: [u8; 32] = [0x11; 32];
 
 pub(crate) const GRANT_SEED: [u8; 32] = [0x22; 32];
-
-/// The epoch subkey the [`Fixture::with_subkey`] deployment mints with.
-pub(crate) const SUBKEY_SEED: [u8; 32] = [0x23; 32];
 
 /// The throwaway Access team the unit tests under `src/access.rs` already use: this file signs its
 /// own assertions with the same fixture key, so a page test meets the verifier the deployment runs.
@@ -166,58 +161,6 @@ impl Fixture {
         }
     }
 
-    /// A console with a mesh broker configured: the readiness route's live case.
-    pub(crate) fn with_mesh_broker(label: &str, broker: &str) -> Self {
-        let mut fixture = Self::new(label);
-        let mut config = fixture.config.clone();
-        config.mesh_broker = Some(broker.to_owned());
-        let reader = fixture.clock.clone();
-        fixture.console = Console::load_with_clock(&config, move || reader.load(Ordering::Relaxed))
-            .expect("the console reloads with the broker");
-        fixture.config = config;
-        fixture
-    }
-
-    /// A console whose deployment has an epoch subkey: the root signs the certificate for the
-    /// workspace epoch in force, and the console loads the subkey's key and certificate files.
-    ///
-    /// Epoch-bearing grants it mints are signed by the subkey and carry its certificate; the root
-    /// stays the chain anchor and still signs the legacy epoch-0 grants.
-    pub(crate) fn with_subkey(label: &str) -> Self {
-        let mut fixture = Self::new(label);
-        let stored: Value = serde_json::from_str(
-            &fs::read_to_string(fixture._dir.join("data").join("workspace.json"))
-                .expect("the workspace is persisted"),
-        )
-        .expect("valid workspace JSON");
-        let epoch = stored["grant_epoch"].as_u64().expect("an epoch");
-        let certificate = summrise_protocol::sign_subkey(
-            &SigningKey::from_bytes(&GRANT_SEED),
-            epoch,
-            &SigningKey::from_bytes(&SUBKEY_SEED).verifying_key(),
-            START_MS,
-        );
-        let key_file = fixture._dir.join("subkey.key");
-        write_key(&key_file, &SUBKEY_SEED);
-        let certificate_file = fixture._dir.join("subkey.json");
-        fs::write(
-            &certificate_file,
-            serde_json::to_vec(&certificate).expect("a certificate"),
-        )
-        .expect("the certificate is written");
-        let mut config = fixture.config.clone();
-        config.subkey = Some(SubkeyConfig {
-            key_file,
-            certificate_file,
-            min_epoch: 0,
-        });
-        let clock = fixture.clock.clone();
-        fixture.console = Console::load_with_clock(&config, move || clock.load(Ordering::Relaxed))
-            .expect("the console reloads with the subkey");
-        fixture.config = config;
-        fixture
-    }
-
     /// A console with Cloudflare Access configured the way the deployment has it: three facts and a
     /// pinned JWKS on disk. The key that signs the tests' assertions is the one the JWKS names.
     pub(crate) fn with_access(label: &str) -> Self {
@@ -276,10 +219,13 @@ impl Fixture {
     /// kept `/join` route. `/members/join-codes` moved to the control role (C3), so the code is
     /// seeded through the test-only `testing` seam instead of the removed HTTP route.
     pub(crate) async fn member_session(&self) -> String {
-        let (code, _expires) =
-            testing::seed_join_code(&self.console, summrise_console::workspace::Role::Member, self.now_ms())
-                .await
-                .expect("a join code is seeded");
+        let (code, _expires) = testing::seed_join_code(
+            &self.console,
+            summrise_console::workspace::Role::Member,
+            self.now_ms(),
+        )
+        .await
+        .expect("a join code is seeded");
         let (status, body) = send(self.app(), post_json("/join", json!({ "code": code }))).await;
         assert_eq!(status, StatusCode::OK, "join: {body}");
         body["token"]
@@ -302,15 +248,9 @@ impl Fixture {
         let session = self.authenticate().await;
         let _ = session;
         let token = registration_token();
-        let id = testing::seed_device(
-            &self.console,
-            &public_hex(key),
-            None,
-            &token,
-            self.now_ms(),
-        )
-        .await
-        .expect("the test device registers");
+        let id = testing::seed_device(&self.console, &public_hex(key), None, &token, self.now_ms())
+            .await
+            .expect("the test device registers");
         (id, hex(&token))
     }
 
@@ -454,15 +394,6 @@ impl Fixture {
             ),
         }
     }
-
-    /// `POST /tokens/:id/rotate`: replace one token's secret, keeping its scope.
-    pub(crate) async fn rotate_token(&self, session: &str, id: &str) -> (StatusCode, Value) {
-        send(
-            self.app(),
-            post_json_bearer(&format!("/tokens/{id}/rotate"), session, json!({})),
-        )
-        .await
-    }
 }
 
 /// The connection's peer address, exactly as axum's connect-info service inserts it before routing.
@@ -476,14 +407,6 @@ pub(crate) fn from_peer(request: Request<Body>, peer: Ipv4Addr) -> Request<Body>
 
 pub(crate) fn get(uri: &str, session: Option<&str>) -> Request<Body> {
     let mut request = Request::builder().method("GET").uri(uri);
-    if let Some(session) = session {
-        request = request.header(header::AUTHORIZATION, format!("Bearer {session}"));
-    }
-    request.body(Body::empty()).expect("the request builds")
-}
-
-pub(crate) fn delete(uri: &str, session: Option<&str>) -> Request<Body> {
-    let mut request = Request::builder().method("DELETE").uri(uri);
     if let Some(session) = session {
         request = request.header(header::AUTHORIZATION, format!("Bearer {session}"));
     }
@@ -602,29 +525,6 @@ pub(crate) fn registration_token() -> [u8; 32] {
     token
 }
 
-/// The exact body a device sends to register: a code, its clock, and a signature over
-/// `register\n{id}\n{code}\n{ts_ms}`.
-pub(crate) fn registration_body(key: &SigningKey, code: &str, ts_ms: u64) -> Value {
-    let id = public_hex(key);
-    registration_body_signed_by(key, &id, code, ts_ms)
-}
-
-pub(crate) fn registration_body_signed_by(
-    signer: &SigningKey,
-    id: &str,
-    code: &str,
-    ts_ms: u64,
-) -> Value {
-    let message = format!("register\n{id}\n{code}\n{ts_ms}");
-    json!({
-        "id": id,
-        "public_key": public_hex(signer),
-        "code": code,
-        "ts_ms": ts_ms,
-        "signature": hex(&signer.sign(message.as_bytes()).to_bytes()),
-    })
-}
-
 pub(crate) fn decode_signature(hex_signature: &str) -> ed25519_dalek::Signature {
     let bytes: Vec<u8> = (0..hex_signature.len())
         .step_by(2)
@@ -643,11 +543,7 @@ pub(crate) async fn register_fixture_device(fixture: &Fixture, key: &SigningKey)
 /// The `/fleet` row that used to be the presence barrier moved to the control role (C3), so the
 /// kept console tests observe the same channel-presence decision through `/health`'s `online`
 /// count instead. A single-device test sees `online` go from 0 to 1 when its channel is counted.
-pub(crate) async fn wait_until_online(
-    app: Router,
-    _session: &str,
-    _device_id: &str,
-) -> Value {
+pub(crate) async fn wait_until_online(app: Router, _session: &str, _device_id: &str) -> Value {
     for _ in 0..100 {
         let (status, health) = send(app.clone(), get("/health", None)).await;
         if status == StatusCode::OK && health["online"].as_u64().unwrap_or(0) >= 1 {
@@ -659,11 +555,7 @@ pub(crate) async fn wait_until_online(
 }
 
 /// Wait until the console has processed the dropped socket and `/health` counts no online device.
-pub(crate) async fn wait_until_offline(
-    app: Router,
-    _session: &str,
-    _device_id: &str,
-) -> Value {
+pub(crate) async fn wait_until_offline(app: Router, _session: &str, _device_id: &str) -> Value {
     for _ in 0..100 {
         let (status, health) = send(app.clone(), get("/health", None)).await;
         if status == StatusCode::OK && health["online"] == json!(0) {
@@ -1140,16 +1032,6 @@ pub(crate) async fn pinned_device(
     let session = fixture.authenticate().await;
     wait_until_online(fixture.app(), &session, &device_id).await;
     (device_id, token, device)
-}
-
-/// Register `names` on a device's channel, as a real device does.
-pub(crate) async fn register_services(device: &mut DeviceSocket, names: &[&str]) {
-    device
-        .send(WsMessage::Text(
-            json!({ "services": { "v": 1, "names": names } }).to_string(),
-        ))
-        .await
-        .expect("the registration is sent");
 }
 
 // ---- the standard MCP endpoint -------------------------------------------------------------------

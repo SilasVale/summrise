@@ -21,7 +21,4 @@ pub(super) use self::origin::parse_allowed_origins;
 // The tests reach the ops router through `super::super`, which is this module now that they live
 // in a subdirectory.
 #[cfg(test)]
-use crate::http::ops_http_tests;
-
-#[cfg(test)]
 mod tests;

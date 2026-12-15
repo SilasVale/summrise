@@ -1,8 +1,6 @@
 //! the documented-routes matrix against docs/CONSOLE-ROUTES.md.
 
-use crate::common::{
-    http_status, matrix_request, probe, signing_key, BodyRead, Fixture, TestServer,
-};
+use crate::common::{http_status, matrix_request, probe, BodyRead, Fixture, TestServer};
 use axum::http::header;
 use axum::http::StatusCode;
 use serde_json::json;

@@ -7,7 +7,6 @@ use crate::common::{
 use axum::http::header;
 use axum::http::StatusCode;
 use serde_json::json;
-use serde_json::Value;
 use std::time::Duration;
 
 // ---- the live catalogue and plugin-tool token scopes (capability hub B1/B2) --------------------
@@ -341,4 +340,3 @@ async fn the_live_catalogue_is_500_when_the_device_answers_malformed() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(body["error"], json!("malformed_tools"));
 }
-

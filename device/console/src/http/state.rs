@@ -86,14 +86,6 @@ pub(crate) struct Inner {
     /// What an authenticated operator may do in `/ops`. Derived at startup; a request header never
     /// widens it (the legacy headers are believed only from the trusted proxy above).
     pub(crate) ops_policy: OpsPolicy,
-    /// The mesh broker this console asks about a device, as a canonical `http://host:port`.
-    ///
-    /// `None` means the console has no mesh view. Kept until C4 deletes the entry route-grant arm
-    /// (`entry/route_grant.rs`), its last reader; the `/mesh`/readiness rows moved to control.
-    pub(crate) mesh_broker: Option<String>,
-    /// What this console trusts about the broker when it asks about a device: the pinned keys
-    /// (current and rotation) and whether public plaintext was explicitly allowed.
-    pub(crate) mesh_broker_trust: summrise_mesh::BrokerTrust,
     /// The console's own transactions: one device-scope per machine and one per session a person is
     /// using, begun lazily and cached here. Memory only, like the sessions and the device's own book:
     /// a restart forgets them, and a device says `txn_unknown` if the record died with it.

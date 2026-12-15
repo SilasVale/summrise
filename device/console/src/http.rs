@@ -26,42 +26,35 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-#[cfg(test)]
-use ed25519_dalek::Signer;
-use ed25519_dalek::{Signature, SigningKey};
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
 use tower_http::compression::CompressionLayer;
 
-use crate::audit::{Absence, Audit, Caller};
+use crate::audit::{Audit, Caller};
 use crate::auth::{
     bearer_secret, constant_time_eq, new_session_token, random_32, Session, SESSION_LIFETIME_MS,
 };
-use crate::channels::{
-    ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied, MAX_PRESENCE_ROWS,
-};
-#[cfg(test)]
-use crate::config::AccessConfig;
+use crate::channels::{ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied};
 use crate::config::{
     load_grant_key, load_operator_token, load_ops_device_token, load_subkey, Config, OpsPolicy,
     StartupError,
 };
 use crate::denials::Denials;
-use crate::devices::{self, Device, DeviceRegistry, RegisterError};
-use crate::grants::{self, GrantEnvelope, GrantError, VerifyError};
+use crate::devices::{Device, DeviceRegistry};
+use crate::grants::{self, GrantEnvelope, VerifyError};
 use crate::hex;
 use crate::joins::JoinCodes;
 use crate::mcp::{DeviceRef, McpWorkspaceDenied};
-use crate::tokens::{Token, TokenError, TokenKind, TokenMeta, Tokens};
+use crate::tokens::{Token, TokenKind, Tokens};
 use crate::workspace::{
-    owns, MeshTrust, Principal, PrincipalId, Role, StoredMesh, Workspace, WorkspaceId,
-    WS_DEVICE_DENIED, WS_STREAM_DENIED,
+    owns, Principal, PrincipalId, Role, Workspace, WorkspaceId, WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
 use summrise_console_page::Page;
 use summrise_core::session_arg;
-use summrise_protocol::{AssertionEnvelope, ServiceUri, UriScheme};
+use summrise_protocol::{ServiceUri, UriScheme};
 
 pub(crate) use calls::{consent_detail, AuditFacts, CallIdentity, LiveCall, RunningCall};
 use capture::remember_capture;
@@ -75,16 +68,13 @@ use registration::device_channel;
 use reply::{error_code, error_message, reply_detail, tool_failure, TOOL_REFUSED_STATUS};
 use runs::{merge_run_evidence, run_detail, run_verdict, NO_ERROR_KIND};
 use session::{authenticate, logout, session_probe};
-pub(crate) use session::{
-    cookie_session, end_session, hash_of, local_workspace, new_session, SESSION_COOKIE,
-};
+pub(crate) use session::{cookie_session, local_workspace, new_session, SESSION_COOKIE};
 use support::{
     Now, ALLOWED_ORIGINS_ENV, BUSY_RETRY_AFTER_MS, MAX_SESSIONS, MAX_STANDARD_MCP_BODY_BYTES,
-    PROXY_IDENTITY_HEADER, REGISTRATION_SKEW_MS, RETRY_AFTER_MS, SECURE_COOKIE_ENV,
+    PROXY_IDENTITY_HEADER, RETRY_AFTER_MS, SECURE_COOKIE_ENV,
 };
 use tools::live_tool_catalogue;
 
-pub(crate) use summrise_control::ApiError;
 use self::forwarded::{
     clear_session_cookie, csrf_origin_ok, login_link_cross_site, parse_allowed_origins,
     parse_secure_cookie, secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
@@ -99,6 +89,7 @@ use self::mcp_wire::{
 use self::operator::{Operator, OperatorSession};
 use self::proxy::{access_sign_in, origin_gate, proxy_reply};
 use self::transport::{failure_for, LinkRefusal};
+pub(crate) use summrise_control::ApiError;
 
 /// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
 mod aggregate_resolution;

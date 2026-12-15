@@ -1,10 +1,10 @@
 //! the device channel and MCP round trips over it.
 
 use crate::common::{
-    answer, answer_error, audit_lines, audit_text, connected_device, decode_signature, delete,
-    denial_lines, frame_arguments, frame_tool, get, http_status, next_json, next_message,
-    open_channel, pinned_device, post_json, post_json_bearer, post_token, send, send_with_headers,
-    signing_key, Fixture, TestServer, GRANT_SEED, START_MS,
+    answer, answer_error, audit_lines, audit_text, connected_device, decode_signature,
+    denial_lines, get, http_status, next_json, next_message, open_channel, pinned_device,
+    post_json, post_json_bearer, post_token, send, send_with_headers, signing_key, Fixture,
+    TestServer, GRANT_SEED, START_MS,
 };
 use axum::http::header;
 use axum::http::StatusCode;

@@ -30,6 +30,11 @@
 //! refused at once. The proxy turns that timeout into a retryable 503, so an operator's client can
 //! retry rather than lose the call.
 
+// S5 owns the channels module and deletes it with the channel rows. C4 removed the console's last
+// readers of several accessors here (the fleet rows, route grants and epoch broadcasts moved to
+// the control role). Keep the module intact until S5 rather than churn its API in this commit.
+#![allow(dead_code)]
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -142,7 +147,7 @@ pub(crate) use summrise_protocol::TokenScope;
 
 mod presence;
 
-pub(crate) use presence::{PresenceRow, MAX_PRESENCE_ROWS, PRESENCE_WINDOW};
+pub(crate) use presence::PRESENCE_WINDOW;
 // Kept at this path for the presence tests and the `presence_view_capped` doc, which are its
 // only readers in this module; nothing in the lib build reads it directly.
 #[allow(unused_imports)]
@@ -195,11 +200,10 @@ pub(crate) struct ChannelRegistry {
     /// `workspace.json` identity. The legacy wrapper uses it on open and subscribe so its path is
     /// unchanged until Task 8 threads the verified principal through `subscribe_for`.
     local: WorkspaceId,
-    /// The entry door's dispatch, installed by the router that serves it. `None` means this
-    /// console has no entry: an entry frame is refused like any unknown frame.
-    entry: Mutex<Option<crate::entry::EntryHandler>>,
     /// The entry door's stream dispatch: its frames ride the pump channel rather than a unary
-    /// reply. Installed with the entry handler; `None` keeps stream calls on the unary arm.
+    /// reply. Installed by the router; `None` leaves a stream request unanswered. The unary
+    /// entry arms moved to `summrise-control` (C4), so the console refuses them as
+    /// `entry_not_enabled` below.
     entry_stream: Mutex<Option<crate::entry::EntryStreamHandler>>,
     /// The entry door's upstream receive arm, installed with the stream dispatch.
     entry_stream_up: Mutex<Option<crate::entry::EntryStreamUpHandler>>,
@@ -210,11 +214,6 @@ pub(crate) struct ChannelRegistry {
 }
 
 impl ChannelRegistry {
-    /// Install the entry dispatch (the router owns it; a later install replaces an earlier one).
-    pub(crate) fn set_entry(&self, handler: crate::entry::EntryHandler) {
-        *lock(&self.entry) = Some(handler);
-    }
-
     /// Install the stream dispatch and its upstream receive arm (a later install replaces them).
     pub(crate) fn install_entry_stream(
         &self,
@@ -225,26 +224,20 @@ impl ChannelRegistry {
         *lock(&self.entry_stream_up) = Some(up);
     }
 
-    /// Answer one inbound entry call, or `None` when the text is not one.
+    /// Answer one inbound unary entry call, or `None` when the text is not one.
     ///
-    /// The handler is cloned out of the lock before it is awaited: a slow exchange must not hold
-    /// the registry's lock, and a later install must still be visible to the next frame.
-    /// `device_id` is this channel's authenticated peer: it rides along as the call's caller
-    /// candidate, because it is the one caller fact the body itself can never claim.
-    async fn entry_answer(&self, device_id: &str, text: &str) -> Option<String> {
+    /// C4 removed the unary entry arms (`auth.exchange`, `auth.refresh`, `route.grant`,
+    /// `http.request`) from the console: they are the control role's now. A unary entry frame
+    /// still gets a closed refusal rather than silence, so an older device entry fails explicitly;
+    /// the stream half below is the one entry dispatch this role still carries.
+    async fn entry_answer(&self, _device_id: &str, text: &str) -> Option<String> {
         let value: Value = serde_json::from_str(text).ok()?;
         let id = value.get("id").and_then(Value::as_u64)?;
-        let call = value.get("entry")?.clone();
-        let handler = lock(&self.entry).clone();
-        let reply = match (
-            handler,
-            serde_json::from_value::<summrise_protocol::EntryCall>(call),
-        ) {
-            (Some(handler), Ok(call)) => handler(device_id.to_owned(), call).await,
-            (Some(_), Err(_)) => summrise_protocol::EntryReply::refused("malformed"),
-            (None, _) => summrise_protocol::EntryReply::refused("entry_not_enabled"),
-        };
-        Some(json!({ "id": id, "entry_reply": reply }).to_string())
+        value.get("entry")?;
+        Some(
+            json!({ "id": id, "entry_reply": summrise_protocol::EntryReply::refused("entry_not_enabled") })
+                .to_string(),
+        )
     }
 
     /// Route one inbound text frame through the entry door's stream half, if it is one.

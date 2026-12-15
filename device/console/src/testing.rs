@@ -60,7 +60,13 @@ pub async fn seed_device(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         registry
-            .register(public_key, public_key, name.map(str::to_owned), token, now_ms)
+            .register(
+                public_key,
+                public_key,
+                name.map(str::to_owned),
+                token,
+                now_ms,
+            )
             .map_err(refusal)?
     };
     console
@@ -79,8 +85,7 @@ pub async fn seed_device(
 /// that needs pending enrollment state; nothing in the console reads it back.
 pub async fn seed_enrollment_code(console: &Console, now_ms: u64) -> Result<(String, u64), String> {
     let workspace = console.inner.workspace_id();
-    let mut codes =
-        crate::codes::EnrollmentCodes::load(&console.inner.data).map_err(refusal)?;
+    let mut codes = crate::codes::EnrollmentCodes::load(&console.inner.data).map_err(refusal)?;
     let issued = codes.issue_for(now_ms, &workspace).map_err(refusal)?;
     console
         .inner

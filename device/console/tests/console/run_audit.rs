@@ -2,9 +2,8 @@
 
 use crate::common::{
     answer, audit_lines, audit_text, connected_device, denial_lines, get, hex, http_status,
-    next_json, open_channel, open_events, post_json, post_json_bearer, public_hex, read_until,
-    seed_audit_file, send, signing_key, tools_call_answer, Fixture, TestServer, OPERATOR_TOKEN,
-    START_MS,
+    next_json, open_channel, open_events, post_json, post_json_bearer, read_until, seed_audit_file,
+    send, signing_key, tools_call_answer, Fixture, TestServer, OPERATOR_TOKEN, START_MS,
 };
 use axum::http::StatusCode;
 use futures_util::SinkExt;
@@ -699,7 +698,6 @@ async fn a_channel_with_a_bad_device_token_is_a_denial_line() {
 async fn the_audit_cap_prunes_the_oldest_lines_and_keeps_the_newest() {
     const CAP: u64 = 200;
     let fixture = Fixture::with_audit_cap("audit-retention", CAP);
-    let session = fixture.authenticate().await;
     for _ in 0..40 {
         let (status, _) = send(
             fixture.app(),
@@ -794,7 +792,6 @@ async fn the_audit_source_reports_the_record_and_omits_a_rotation() {
 async fn the_audit_source_size_is_within_its_cap() {
     const CAP: u64 = 2_048;
     let fixture = Fixture::with_audit_cap("audit-source-cap", CAP);
-    let session = fixture.authenticate().await;
     for _ in 0..40 {
         let (status, _) = send(
             fixture.app(),
@@ -878,9 +875,9 @@ async fn the_audit_source_reports_the_records_span() {
 #[tokio::test]
 async fn the_audit_source_reports_the_record_it_reads() {
     let fixture = Fixture::new("audit-source-fresh");
-    let session = fixture.authenticate().await;
+    let _session = fixture.authenticate().await;
 
-    let (status, body) = send(fixture.app(), get("/audit/source", Some(&session))).await;
+    let (status, body) = send(fixture.app(), get("/audit/source", Some(&_session))).await;
     assert_eq!(status, StatusCode::OK, "the source read: {body}");
     assert_eq!(body["file"], json!("audit.db"));
     assert_eq!(

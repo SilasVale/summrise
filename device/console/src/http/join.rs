@@ -110,7 +110,11 @@ mod tests {
     use tower::ServiceExt;
 
     /// Seed one join code in the console's own store and return it.
-    fn issue_code(console: &crate::http::Console, workspace: &crate::workspace::WorkspaceId, role: Role) -> String {
+    fn issue_code(
+        console: &crate::http::Console,
+        workspace: &crate::workspace::WorkspaceId,
+        role: Role,
+    ) -> String {
         let mut codes = lock(&console.inner.joins);
         let (code, _expires) = codes
             .issue(1_000, workspace, role)
@@ -118,7 +122,11 @@ mod tests {
         code
     }
 
-    async fn join(console: &crate::http::Console, body: Value, origin: Option<&str>) -> (StatusCode, Option<String>, Value) {
+    async fn join(
+        console: &crate::http::Console,
+        body: Value,
+        origin: Option<&str>,
+    ) -> (StatusCode, Option<String>, Value) {
         let mut request = Request::builder()
             .method("POST")
             .uri("/join")
@@ -129,7 +137,11 @@ mod tests {
         let request = request
             .body(Body::from(body.to_string()))
             .expect("a request");
-        let response = console.router().oneshot(request).await.expect("the router answers");
+        let response = console
+            .router()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
         let status = response.status();
         let cookie = response
             .headers()
@@ -165,7 +177,11 @@ mod tests {
         );
 
         let workspace = console.inner.workspace();
-        assert_eq!(workspace.principal_count(), 2, "the owner and the joined operator");
+        assert_eq!(
+            workspace.principal_count(),
+            2,
+            "the owner and the joined operator"
+        );
         let joined = workspace
             .effective_members()
             .into_iter()
@@ -215,7 +231,12 @@ mod tests {
         let workspace = console.inner.workspace_id();
         let code = issue_code(&console, &workspace, Role::Member);
 
-        let (status, cookie, body) = join(&console, json!({ "code": code }), Some("https://evil.example")).await;
+        let (status, cookie, body) = join(
+            &console,
+            json!({ "code": code }),
+            Some("https://evil.example"),
+        )
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "cross-origin: {body}");
         assert_eq!(body["error"], json!("csrf_origin_refused"));
         assert!(cookie.is_none(), "a refused join sets no cookie");
@@ -226,7 +247,11 @@ mod tests {
         );
 
         let (status, _cookie, body) = join(&console, json!({ "code": code }), None).await;
-        assert_eq!(status, StatusCode::OK, "the code survived the refusal: {body}");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the code survived the refusal: {body}"
+        );
     }
 
     /// A missing or unknown code mints no session; the wire refusal is a bare code.
