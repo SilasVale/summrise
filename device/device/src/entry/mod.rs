@@ -258,11 +258,7 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
             let subkey = subkey::load_pinned(
                 &config.data,
                 root_key,
-                subkey::min_epoch_from(
-                    std::env::var(subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
-                        .ok()
-                        .as_deref(),
-                ),
+                crate::node::process_min_epoch(),
                 now(),
             )
             .map_err(EntryError::Auth)?;

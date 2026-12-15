@@ -122,11 +122,12 @@ pub(crate) fn grant_verifying_key(
     }
 }
 
-/// [`grant_verifying_key`] under this process's deployment floor.
+/// [`grant_verifying_key`] under this process's floor.
 ///
-/// The floor is the entry trust's flag ([`crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG`]),
-/// read per admission the same way the control-fact door reads it; a malformed value revokes
-/// nothing and the signed chain still gates every certificate.
+/// The floor is the process floor ([`crate::node::process_min_epoch`]): the deployment flag and
+/// the persisted floor, whichever is higher, read per admission the same way the control-fact
+/// door reads it; a malformed deployment value revokes nothing and the signed chain still gates
+/// every certificate.
 pub(crate) fn grant_key_from_process(
     root: &VerifyingKey,
     certificate: Option<&SubkeyCertificate>,
@@ -137,11 +138,7 @@ pub(crate) fn grant_key_from_process(
         root,
         certificate,
         grant_epoch,
-        crate::entry::subkey::min_epoch_from(
-            std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
-                .ok()
-                .as_deref(),
-        ),
+        crate::node::process_min_epoch(),
         now_ms,
     )
 }
@@ -357,5 +354,23 @@ mod tests {
         assert!(!c1_verify_from(Some("0")), "the explicit kill switch");
         assert!(c1_verify_from(Some("true")));
         assert!(c1_verify_from(Some("")));
+    }
+
+    #[test]
+    fn the_grant_admission_reads_the_process_floor() {
+        let _guard = crate::node::process_floor_for_test(9);
+        let root = grant_root();
+        let below = grant_certificate(&root, 8, 1_000);
+        assert_eq!(
+            grant_key_from_process(&root.verifying_key(), Some(&below), 8, 2_000),
+            Err(GrantRefusal::BadSignature),
+            "the real grant admission path refuses an epoch-8 certificate under the persisted floor"
+        );
+        let at = grant_certificate(&root, 9, 1_000);
+        assert_eq!(
+            grant_key_from_process(&root.verifying_key(), Some(&at), 9, 2_000),
+            Ok(grant_subkey().verifying_key()),
+            "a certificate at the floor is still admitted"
+        );
     }
 }

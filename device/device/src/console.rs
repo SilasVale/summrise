@@ -362,9 +362,11 @@ pub(crate) fn spawn_with_key(
 
 /// Connect forever: one socket at a time, with a 1 s → 60 s backoff between attempts.
 async fn run(endpoint: ConsoleEndpoint, server: DeviceServer, key: Option<VerifyingKey>) {
-    // P3-2's verified credential pin is the floor every remote door reads from here on.
+    // P3-2's verified credential pin is merged monotonically into the boot's pin: the boot seeded
+    // it from the same credential before serving, and a reconnect must never overwrite a
+    // confirmation or lower the floor.
     if let Some(pin) = endpoint.pin() {
-        node::seed_pin(pin.clone());
+        node::merge_pin(pin.clone());
     }
     let mut attempt: u8 = 1;
     let mut note: Option<RetryNote> = None;

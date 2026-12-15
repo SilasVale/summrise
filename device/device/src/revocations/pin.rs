@@ -314,20 +314,32 @@ impl RevocationPin {
     }
 }
 
-/// This process's revocation subkey floor: the entry door's deployment flag, read fresh.
+/// This process's revocation subkey floor: the process floor, read fresh.
 ///
-/// The same lever every other duty reads (`SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH`): raising it is
-/// how a compromised subkey epoch is retired on this device without a re-pin. A malformed
-/// value revokes nothing, exactly as at the entry door.
+/// The same lever every other duty reads ([`crate::node::process_min_epoch`]): the deployment
+/// flag and the persisted floor, whichever is higher. Raising it is how a compromised subkey
+/// epoch is retired on this device without a re-pin; a malformed deployment value revokes
+/// nothing, exactly as at the entry door.
 fn process_floor() -> u64 {
-    crate::entry::subkey::min_epoch_from(
-        std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
-            .ok()
-            .as_deref(),
-    )
+    crate::node::process_min_epoch()
 }
 
 /// This process's clock for a stored certificate's expiry check.
 fn process_now() -> u64 {
     crate::http::now_ms().max(0) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_revocation_pin_reads_the_process_floor() {
+        let _guard = crate::node::process_floor_for_test(9);
+        assert_eq!(
+            process_floor(),
+            9,
+            "the revocation pin reads the process floor, including the persisted one"
+        );
+    }
 }
