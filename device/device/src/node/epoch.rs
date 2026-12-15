@@ -207,6 +207,11 @@ fn floor_read_gate() -> Option<std::sync::RwLockReadGuard<'static, ()>> {
     )
 }
 
+/// The deployment floor flag as read at the call: the one env reader, malformed included.
+fn deployment_floor_env() -> Option<String> {
+    std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG).ok()
+}
+
 /// The floor every duty reads: the deployment flag and the persisted floor, whichever is higher.
 ///
 /// The deployment flag is read at the call, as before; the persisted floor is this process's
@@ -215,7 +220,7 @@ fn floor_read_gate() -> Option<std::sync::RwLockReadGuard<'static, ()>> {
 pub(crate) fn process_min_epoch() -> u64 {
     #[cfg(test)]
     let _gate = floor_read_gate();
-    let env = std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG).ok();
+    let env = deployment_floor_env();
     process_floor_from(env.as_deref(), persisted_floor())
 }
 
@@ -270,7 +275,7 @@ fn floor_override_for_test(epoch: u64, env: Option<Option<&str>>) -> ProcessFloo
         .unwrap_or_else(|poison| poison.into_inner());
     let previous = PERSISTED_FLOOR.swap(epoch, Ordering::SeqCst);
     let previous_env = env.map(|value| {
-        let previous = std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG).ok();
+        let previous = deployment_floor_env();
         match value {
             Some(value) => {
                 std::env::set_var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG, value)
