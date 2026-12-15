@@ -18,6 +18,12 @@ mod facts;
 mod route;
 mod target;
 
+// Temporary C1 compile hook: the S4 MCP door module lives at `entry/mcp/` and is declared in
+// `entry/mod.rs` at C6. Until the hub-owned `entry/mod.rs` is free to edit, it is mounted here so
+// C1/C2 can compile and test in place. Delete this declaration when `entry/mod.rs` gains it.
+#[path = "mcp/mod.rs"]
+pub(crate) mod mcp;
+
 #[cfg(test)]
 mod tests;
 
