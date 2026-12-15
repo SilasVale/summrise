@@ -12,7 +12,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEPLOY="$ROOT/scripts/deploy"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+FIXTURE_PIDS=()
+cleanup() {
+  local p
+  for p in "${FIXTURE_PIDS[@]:-}"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 FAILED=0
 
 fail() { printf 'test-shell-tools: FAIL %s\n' "$*" >&2; exit 1; }
@@ -38,6 +45,44 @@ expect_rc() { # expect_rc <expected> <desc> <cmd...>; leaves stdout/stderr in $W
 }
 need_ok() { # need_ok <desc> <cmd...>: must exit 0 and echo is discarded into out/err
   expect_rc 0 "$1" "${@:2}"
+}
+
+# Start a loopback fixture HTTP server; echoes the port. Pass mode as first fixture arg.
+start_fixture() { # start_fixture <name> <fixture_http args...>
+  local name="$1"; shift
+  local pf="$WORK/$name.port"
+  rm -f "$pf"
+  python3 "$DEPLOY/tests/fixture_http.py" --port-file "$pf" "$@" >"$WORK/$name.log" 2>&1 &
+  FIXTURE_PIDS+=("$!")
+  local i
+  for i in $(seq 1 100); do [[ -f "$pf" ]] && break; sleep 0.05; done
+  [[ -f "$pf" ]] || fail "fixture $name did not start: $(cat "$WORK/$name.log" 2>/dev/null || true)"
+  cat "$pf"
+}
+
+make_fake_systemctl() {
+  mkdir -p "$WORK/bin"
+  cat >"$WORK/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"${FAKE_SYSTEMCTL_LOG:?}"
+case "${1:-}" in
+  daemon-reload|enable) exit 0 ;;
+  restart)
+    if [[ -n "${FAKE_FAIL_SHA:-}" && -f "${FAKE_SYSTEMCTL_INSTALL_DIR:?}/summrise-device" ]]; then
+      cur="$(sha256sum "$FAKE_SYSTEMCTL_INSTALL_DIR/summrise-device" | awk '{print $1}')"
+      if [[ "$cur" == "$FAKE_FAIL_SHA" ]]; then exit 1; fi
+    fi
+    if [[ -f "${FAKE_SYSTEMCTL_INSTALL_DIR:-}/summrise-device" && -n "${FAKE_SYSTEMCTL_VERSION_MAP:-}" ]]; then
+      cur="$(sha256sum "$FAKE_SYSTEMCTL_INSTALL_DIR/summrise-device" | awk '{print $1}')"
+      version="$(awk -v s="$cur" '$1==s {print $2}' "$FAKE_SYSTEMCTL_VERSION_MAP" || true)"
+      if [[ -n "$version" ]]; then printf '%s|hub|hub|ok\n' "$version" >"${FAKE_SYSTEMCTL_HEALTH_STATE:?}"; else printf 'unknown|hub|hub|bad\n' >"${FAKE_SYSTEMCTL_HEALTH_STATE:?}"; fi
+    fi
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$WORK/bin/systemctl"
 }
 
 # --- syntax ------------------------------------------------------------------
@@ -172,7 +217,452 @@ PY
   ok "templates contain no secret-looking literals"
 }
 
+# --- install-hub.sh ----------------------------------------------------------
+test_install_hub() {
+  local t="$WORK/install-hub"
+  mkdir -p "$t"
+  make_fake_systemctl
+  export FAKE_SYSTEMCTL_LOG="$WORK/systemctl.log"
+  local bin="$t/hub-device" sha
+  printf '#!/bin/sh\necho hub 2.1.0\n' >"$bin"; chmod +x "$bin"
+  sha="$(sha256sum "$bin" | awk '{print $1}')"
+  local opt="$t/opt" data="$t/data" unitdir="$t/systemd" mirror="$t/mirror"
+  local user group
+  user="$(id -un)"; group="$(id -gn)"
+  local common=(--binary "$bin" --sha256 "$sha" --version 2.1.0 --min-epoch 1
+    --install-dir "$opt" --data-dir "$data" --mirror-root "$mirror" --systemd-dir "$unitdir"
+    --user "$user" --group "$group")
+
+  # render-role-json: valid JSON with only the approved fields.
+  need_ok "install-hub --render-role-json" "$DEPLOY/install-hub.sh" --render-role-json --role-json-out "$t/role.json" "${common[@]}"
+  python3 - "$t/role.json" <<'PY' || fail "rendered role.json shape"
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["role"] == "hub", d
+assert d["entry"] == {"bind": "127.0.0.1:7736", "allowed_hosts": ["console.saisi.online"], "trusted_proxy": "127.0.0.1"}, d["entry"]
+assert d["control"] == {"store_dir": "control", "subkey_key_file": "secrets/epoch-1.seed",
+                        "subkey_certificate_file": "secrets/epoch-1.cert.json", "min_epoch": 1}, d["control"]
+PY
+  ok "install-hub renders the approved role.json (secrets outside control/)"
+
+  # refusals: non-loopback bind, mirror collision, wrong sha, sidecar without key, root required.
+  expect_rc 1 "non-loopback entry bind" "$DEPLOY/install-hub.sh" --render-role-json --min-epoch 1 --entry-bind 0.0.0.0:7736
+  contains "$WORK/err" 'loopback'
+  expect_rc 1 "data dir inside mirror" "$DEPLOY/install-hub.sh" --check-only "${common[@]}" --data-dir "$mirror/hub"
+  contains "$WORK/err" 'inside the static mirror root'
+  expect_rc 1 "sha256 mismatch" "$DEPLOY/install-hub.sh" --check-only "${common[@]}" --sha256 "$(printf '0%.0s' {1..64})"
+  contains "$WORK/err" 'sha256 mismatch'
+  printf '{"x":1}\n' >"$t/dummy.sidecar.json"
+  expect_rc 1 "sidecar without release key" "$DEPLOY/install-hub.sh" --check-only "${common[@]}" --sidecar "$t/dummy.sidecar.json"
+  contains "$WORK/err" '--sidecar requires --release-public-key'
+  [[ ! -e "$opt" && ! -e "$data" && ! -e "$unitdir" ]] || fail "refused install-hub invocations created state"
+  if [[ "$(id -u)" -ne 0 ]]; then
+    expect_rc 1 "apply refuses non-root without --allow-unprivileged" "$DEPLOY/install-hub.sh" "${common[@]}"
+    contains "$WORK/err" 'run as root'
+    [[ ! -e "$opt" ]] || fail "root refusal created install dir"
+  fi
+  ok "install-hub refuses unsafe arguments before changing anything"
+
+  # check-only / dry-run write nothing.
+  need_ok "install-hub --check-only" "$DEPLOY/install-hub.sh" --check-only "${common[@]}"
+  contains "$WORK/out" 'CHECK_OK'
+  need_ok "install-hub --dry-run" "$DEPLOY/install-hub.sh" --dry-run "${common[@]}"
+  contains "$WORK/out" 'DRY-RUN_OK'
+  [[ ! -e "$opt" && ! -e "$data" ]] || fail "check-only/dry-run created state"
+  ok "install-hub check-only and dry-run write nothing"
+
+  # apply (unprivileged fixture: temp dirs, fake systemctl).
+  : >"$WORK/systemctl.log"
+  need_ok "install-hub apply" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-hub.sh" "${common[@]}" --allow-unprivileged
+  [[ "$(sha256sum "$opt/summrise-device" | awk '{print $1}')" == "$sha" ]] || fail "hub binary not installed with the verified sha"
+  [[ "$(stat -c '%a' "$data/role.json")" == "600" ]] || fail "role.json mode is not 0600"
+  [[ "$(stat -c '%a' "$data/control")" == "700" ]] || fail "control dir mode is not 0700"
+  [[ "$(stat -c '%a' "$data/secrets")" == "700" ]] || fail "secrets dir mode is not 0700"
+  contains "$data/role.json" '"min_epoch": 1'
+  contains_data="$(cat "$data/role.json")"
+  [[ "$contains_data" == *'"store_dir": "control"'* && "$contains_data" == *'"subkey_key_file": "secrets/epoch-1.seed"'* ]] || fail "role.json controls unexpected"
+  local unit="$unitdir/summrise-hub.service"
+  contains "$unit" "ExecStart=$opt/summrise-device --install $opt --data $data --port 7737"
+  contains "$unit" "User=$user"
+  contains "$unit" 'Environment=SUMMRISE_MESH_RELAY=100.85.163.159:8444'
+  not_contains "$unit" 'grant.seed'
+  not_contains "$unit" 'operator.token'
+  not_contains "$unit" '--role'
+  contains "$WORK/systemctl.log" 'daemon-reload'
+  contains "$WORK/systemctl.log" 'enable summrise-hub.service'
+  not_contains "$WORK/systemctl.log" 'start'
+  compgen -G "$data/evidence/install-*.json" >/dev/null || fail "install evidence not written"
+  ok "install-hub installs binary/unit/role.json, enables but does not start the service"
+
+  # a differing existing binary is refused (upgrade goes through deploy-hub.sh).
+  local bin2="$t/hub-device-211" sha2
+  printf '#!/bin/sh\necho hub 2.1.1\n' >"$bin2"; chmod +x "$bin2"
+  sha2="$(sha256sum "$bin2" | awk '{print $1}')"
+  expect_rc 1 "differing existing binary" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-hub.sh" \
+    "${common[@]}" --binary "$bin2" --sha256 "$sha2" --version 2.1.1 --allow-unprivileged
+  contains "$WORK/err" 'deploy-hub.sh'
+  [[ "$(sha256sum "$opt/summrise-device" | awk '{print $1}')" == "$sha" ]] || fail "refused install changed the binary"
+
+  # a differing existing role.json is refused unless --force-role-json.
+  expect_rc 1 "differing existing role.json" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-hub.sh" \
+    "${common[@]}" --min-epoch 2 --allow-unprivileged
+  contains "$WORK/err" 'refusing to overwrite'
+  [[ "$(cat "$data/role.json")" == *'"min_epoch": 1'* ]] || fail "refused role overwrite changed role.json"
+  need_ok "install-hub --force-role-json" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-hub.sh" \
+    "${common[@]}" --min-epoch 2 --force-role-json --allow-unprivileged
+  contains "$data/role.json" '"min_epoch": 2'
+  contains "$data/role.json" '"subkey_key_file": "secrets/epoch-2.seed"'
+  ok "install-hub refuses silent binary/role overwrites; --force-role-json replaces role.json only"
+  unset FAKE_SYSTEMCTL_LOG || true
+}
+
+# --- deploy-hub.sh -----------------------------------------------------------
+test_deploy_hub() {
+  local t="$WORK/deploy-hub"
+  mkdir -p "$t/install" "$t/data/evidence"
+  make_fake_systemctl
+  local old="$t/old.bin" new="$t/new.bin" old_sha new_sha
+  printf '#!/bin/sh\necho hub 2.1.0\n' >"$old"; chmod +x "$old"
+  printf '#!/bin/sh\necho hub 2.1.1\n' >"$new"; chmod +x "$new"
+  old_sha="$(sha256sum "$old" | awk '{print $1}')"
+  new_sha="$(sha256sum "$new" | awk '{print $1}')"
+  local health_state="$t/health.state"
+  export FAKE_SYSTEMCTL_LOG="$t/systemctl.log"
+  export FAKE_SYSTEMCTL_INSTALL_DIR="$t/install"
+  export FAKE_SYSTEMCTL_VERSION_MAP="$t/version-map"
+  export FAKE_SYSTEMCTL_HEALTH_STATE="$health_state"
+  local hport health
+  hport="$(start_fixture deploy-hub-health --mode health --state-file "$health_state")"
+  health="http://127.0.0.1:$hport/health"
+  local base=(--install-dir "$t/install" --data-dir "$t/data" --service summrise-hub
+    --health-url "$health" --host-header console.saisi.online --systemctl-cmd "$WORK/bin/systemctl"
+    --evidence-dir "$t/data/evidence" --state-file "$t/install/.deploy-state.json"
+    --poll-seconds 5 --poll-interval 1 --allow-unprivileged)
+
+  reset_deploy() {
+    install -m 0755 "$old" "$t/install/summrise-device"
+    rm -f "$t/install"/summrise-device.bak-* "$t/install"/summrise-device.rollback-* "$t/install/.deploy-state.json"
+    rm -f "$t/data/evidence"/*
+    printf '2.1.0|hub|hub|ok\n' >"$health_state"
+    printf '%s 2.1.0\n%s 2.1.1\n' "$old_sha" "$new_sha" >"$t/version-map"
+    : >"$FAKE_SYSTEMCTL_LOG"
+    unset FAKE_FAIL_SHA || true
+  }
+  reset_deploy
+
+  need_ok "deploy-hub --check-only healthy" "$DEPLOY/deploy-hub.sh" --check-only "${base[@]}"
+  contains "$WORK/out" 'CHECK_OK'
+  ok "deploy-hub check-only reports a healthy hub"
+
+  # success: backup, swap, restart, health, state, evidence
+  need_ok "deploy-hub --deploy" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}"
+  [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$new_sha" ]] || fail "candidate not installed"
+  [[ "$(sha256sum "$t/install/summrise-device.bak-2.1.0" | awk '{print $1}')" == "$old_sha" ]] || fail "backup .bak-2.1.0 missing or wrong"
+  grep -Fq '2.1.1|hub|hub|ok' "$health_state" || fail "fake health state did not move to 2.1.1"
+  python3 - "$t/install/.deploy-state.json" "$new_sha" <<'PY' || fail "deploy state shape"
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["version"] == "2.1.1" and d["sha256"] == sys.argv[2], d
+assert d["previous"]["version"] == "2.1.0" and d["previous"]["path"].endswith(".bak-2.1.0"), d
+PY
+  contains "$FAKE_SYSTEMCTL_LOG" 'restart summrise-hub'
+  compgen -G "$t/data/evidence/deploy-*-deploy.json" >/dev/null || fail "deploy evidence missing"
+  need_ok "deploy-hub --check-only after deploy" "$DEPLOY/deploy-hub.sh" --check-only "${base[@]}"
+  ok "deploy-hub verifies sha, backs up, swaps, restarts, polls health and records state/evidence"
+
+  # rollback --previous
+  need_ok "deploy-hub --rollback --previous" "$DEPLOY/deploy-hub.sh" --rollback --previous --version 2.1.0 "${base[@]}"
+  [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$old_sha" ]] || fail "rollback did not restore the old binary"
+  grep -Fq '2.1.0|hub|hub|ok' "$health_state" || fail "health did not return to 2.1.0"
+  python3 - "$t/install/.deploy-state.json" <<'PY' || fail "rollback state"
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["version"] == "2.1.0", d
+PY
+  compgen -G "$t/install/summrise-device.rollback-2.1.1" >/dev/null || fail "rollback did not keep the previous current binary"
+  ok "deploy-hub --rollback --previous restores .bak and health"
+
+  # wrong sha: refused before any change
+  reset_deploy
+  expect_rc 1 "deploy-hub wrong sha" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$(printf 'f%.0s' {1..64})" --version 2.1.1 "${base[@]}"
+  contains "$WORK/err" 'sha256 mismatch'
+  [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$old_sha" ]] || fail "wrong-sha deploy changed the binary"
+  [[ ! -s "$FAKE_SYSTEMCTL_LOG" ]] || fail "wrong-sha deploy called systemctl"
+  ok "deploy-hub refuses a wrong sha before touching the service"
+
+  # failed health -> auto-rollback: map candidate sha to a version != 2.1.1 so health never matches.
+  reset_deploy
+  printf '%s 2.1.0\n%s 2.1.0\n' "$old_sha" "$new_sha" >"$t/version-map"
+  expect_rc 1 "deploy-hub health mismatch auto-rollback" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}"
+  [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$old_sha" ]] || fail "auto-rollback did not restore the old binary"
+  grep -Fq '2.1.0|hub|hub|ok' "$health_state" || fail "auto-rollback did not restore healthy 2.1.0"
+  grep -Fq 'ROLLED_BACK' "$WORK/err" || fail "auto-rollback did not report ROLLED_BACK"
+  compgen -G "$t/data/evidence/deploy-*-deploy-failed-rolled-back.json" >/dev/null || fail "rolled-back evidence missing"
+  ok "deploy-hub auto-rolls back on a failed health poll and records it"
+
+  # restart failure -> auto-rollback (fake systemctl fails while the candidate sha is installed)
+  reset_deploy
+  export FAKE_FAIL_SHA="$new_sha"
+  expect_rc 1 "deploy-hub restart failure auto-rollback" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}"
+  unset FAKE_FAIL_SHA
+  [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$old_sha" ]] || fail "restart-failure rollback did not restore the old binary"
+  ok "deploy-hub rolls back when systemctl restart fails"
+
+  # --no-auto-rollback leaves the candidate in place
+  reset_deploy
+  printf '%s 2.1.0\n%s 2.1.0\n' "$old_sha" "$new_sha" >"$t/version-map"
+  expect_rc 1 "deploy-hub --no-auto-rollback" "$DEPLOY/deploy-hub.sh" --deploy --binary "$new" --sha256 "$new_sha" --version 2.1.1 "${base[@]}" --no-auto-rollback
+  [[ "$(sha256sum "$t/install/summrise-device" | awk '{print $1}')" == "$new_sha" ]] || fail "--no-auto-rollback did not leave the candidate installed"
+  contains "$WORK/err" '--no-auto-rollback'
+  ok "deploy-hub --no-auto-rollback leaves the candidate installed and prints recovery"
+
+  # check-only unhealthy
+  reset_deploy
+  printf '2.1.0|hub|hub|bad\n' >"$health_state"
+  expect_rc 1 "deploy-hub --check-only unhealthy" "$DEPLOY/deploy-hub.sh" --check-only "${base[@]}"
+  contains "$WORK/out" 'CHECK_FAIL'
+  ok "deploy-hub check-only fails on an unhealthy hub"
+
+  # rollback refusals
+  reset_deploy
+  expect_rc 1 "rollback --previous without state" "$DEPLOY/deploy-hub.sh" --rollback --previous --version 2.1.0 "${base[@]}"
+  expect_rc 1 "rollback to missing file" "$DEPLOY/deploy-hub.sh" --rollback --to "$t/nope.bak" --version 2.1.0 "${base[@]}"
+  ok "deploy-hub rollback refuses missing targets/state"
+  unset FAKE_SYSTEMCTL_LOG FAKE_SYSTEMCTL_INSTALL_DIR FAKE_SYSTEMCTL_VERSION_MAP FAKE_SYSTEMCTL_HEALTH_STATE || true
+}
+
+# --- install-mesh-infra.sh ---------------------------------------------------
+test_mesh_infra() {
+  local t="$WORK/mesh"
+  mkdir -p "$t"
+  make_fake_systemctl
+  export FAKE_SYSTEMCTL_LOG="$t/systemctl.log"
+  local pin
+  pin="$(printf 'c%.0s' {1..64})"
+  export FAKE_BROKER_LOG="$t/broker.log"
+  export FAKE_BROKER_PIN="$pin"
+  cat >"$WORK/bin/fake-broker" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"${FAKE_BROKER_LOG:?}"
+pin="${FAKE_BROKER_PIN:?}"
+case "${1:-}" in
+  --init-identity)
+    path="$2"
+    if [[ -e "$path" ]]; then echo "identity exists" >&2; exit 1; fi
+    printf 'FAKE-IDENTITY-SECRET-DO-NOT-PRINT\n' >"$path"
+    echo "pin $pin"
+    ;;
+  --print-pin)
+    [[ -f "${3:-}" ]] || { echo "missing identity" >&2; exit 1; }
+    echo "pin $pin"
+    ;;
+  *) echo "unexpected args: $*" >&2; exit 2 ;;
+esac
+SH
+  cat >"$WORK/bin/fake-relay" <<'SH'
+#!/bin/sh
+exit 0
+SH
+  chmod +x "$WORK/bin/fake-broker" "$WORK/bin/fake-relay"
+  local bsha rsha
+  bsha="$(sha256sum "$WORK/bin/fake-broker" | awk '{print $1}')"
+  rsha="$(sha256sum "$WORK/bin/fake-relay" | awk '{print $1}')"
+  local opt="$t/opt" data="$t/data" unitdir="$t/systemd" ident="$t/data/mesh/broker.key" pinout="$t/data/evidence/mesh-broker-pin.txt"
+  local user group
+  user="$(id -un)"; group="$(id -gn)"
+  local common=(--broker-binary "$WORK/bin/fake-broker" --broker-sha256 "$bsha"
+    --relay-binary "$WORK/bin/fake-relay" --relay-sha256 "$rsha" --version 2.1.0
+    --install-dir "$opt" --data-dir "$data" --broker-bind 100.85.163.159:8443 --relay-bind 100.85.163.159:8444
+    --user "$user" --group "$group" --unit-dir "$unitdir" --systemctl-cmd "$WORK/bin/systemctl"
+    --expect-pin "$pin" --pin-out "$pinout" --allow-unprivileged)
+
+  : >"$FAKE_SYSTEMCTL_LOG"
+  expect_rc 1 "mesh wildcard broker bind" "$DEPLOY/install-mesh-infra.sh" --check-only "${common[@]}" --broker-bind 0.0.0.0:8443
+  contains "$WORK/err" 'wildcard'
+  expect_rc 1 "mesh loopback relay bind" "$DEPLOY/install-mesh-infra.sh" --check-only "${common[@]}" --relay-bind 127.0.0.1:8444
+  contains "$WORK/err" 'loopback'
+  expect_rc 1 "mesh wrong broker sha" "$DEPLOY/install-mesh-infra.sh" --check-only "${common[@]}" --broker-sha256 "$(printf 'd%.0s' {1..64})"
+  contains "$WORK/err" 'broker binary sha mismatch'
+  ok "install-mesh-infra refuses wildcard/loopback binds and wrong hashes"
+
+  need_ok "mesh --check-only" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-mesh-infra.sh" --check-only "${common[@]}"
+  contains "$WORK/out" 'CHECK_OK'
+  [[ ! -e "$opt" ]] || fail "mesh check-only created state"
+  need_ok "mesh --dry-run" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-mesh-infra.sh" --dry-run "${common[@]}"
+  contains "$WORK/out" 'DRY-RUN_OK'
+  [[ ! -e "$opt" && ! -e "$data" ]] || fail "mesh dry-run created state"
+  ok "install-mesh-infra check-only and dry-run write nothing"
+
+  : >"$FAKE_SYSTEMCTL_LOG"
+  need_ok "mesh apply" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-mesh-infra.sh" "${common[@]}"
+  [[ -f "$ident" && "$(stat -c '%a' "$ident")" == "600" ]] || fail "broker identity missing or mode != 0600"
+  [[ "$(cat "$pinout" 2>/dev/null)" == "$pin" ]] || fail "pin file missing/wrong at $pinout"
+  not_contains "$WORK/out" 'FAKE-IDENTITY-SECRET'
+  not_contains "$WORK/err" 'FAKE-IDENTITY-SECRET'
+  local bunit="$unitdir/summrise-broker.service" runit="$unitdir/summrise-relay.service"
+  contains "$bunit" "ExecStart=$opt/summrise-broker --bind 100.85.163.159:8443 --tls-identity $ident"
+  contains "$runit" "ExecStart=$opt/summrise-relay --bind 100.85.163.159:8444"
+  not_contains_active "$bunit" '--allow-public-bind'
+  contains "$FAKE_SYSTEMCTL_LOG" 'enable --now summrise-broker.service summrise-relay.service'
+  [[ "$(grep -c -- '--init-identity' "$FAKE_BROKER_LOG")" == "1" ]] || fail "identity init did not run exactly once"
+  ok "install-mesh-infra installs units, mints identity once, records the public pin and never prints identity bytes"
+
+  # a second run must not mint again; it reads the pin.
+  : >"$FAKE_SYSTEMCTL_LOG"
+  need_ok "mesh re-run" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-mesh-infra.sh" "${common[@]}"
+  [[ "$(grep -c -- '--init-identity' "$FAKE_BROKER_LOG")" == "1" ]] || fail "identity was re-minted"
+  [[ "$(grep -c -- '--print-pin' "$FAKE_BROKER_LOG")" == "1" ]] || fail "existing identity pin was not read"
+  ok "install-mesh-infra never overwrites an existing broker identity"
+
+  # pin mismatch refuses before touching units/start
+  local before
+  before="$(wc -l <"$FAKE_SYSTEMCTL_LOG")"
+  expect_rc 1 "mesh pin mismatch" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-mesh-infra.sh" "${common[@]}" --expect-pin "$(printf 'e%.0s' {1..64})"
+  contains "$WORK/err" 'pin mismatch'
+  [[ "$(wc -l <"$FAKE_SYSTEMCTL_LOG")" == "$before" ]] || fail "pin-mismatch run still called systemctl"
+  ok "install-mesh-infra refuses a pin mismatch before enabling units"
+
+  # a differing existing binary is refused unless --force.
+  cp "$WORK/bin/fake-relay" "$WORK/bin/fake-broker-alt"
+  local alt_sha
+  alt_sha="$(sha256sum "$WORK/bin/fake-broker-alt" | awk '{print $1}')"
+  expect_rc 1 "mesh differing existing binary" env SYSTEMCTL_CMD="$WORK/bin/systemctl" "$DEPLOY/install-mesh-infra.sh" "${common[@]}" --broker-binary "$WORK/bin/fake-broker-alt" --broker-sha256 "$alt_sha"
+  contains "$WORK/err" 'different broker binary already exists'
+  ok "install-mesh-infra refuses to silently replace a differing binary"
+  unset FAKE_BROKER_LOG FAKE_BROKER_PIN || true
+}
+
+# --- hub-nginx-switch.sh -----------------------------------------------------
+test_nginx_switch() {
+  local t="$WORK/nginx"
+  mkdir -p "$t/backups" "$t/evidence"
+  local orig="$t/original.conf"
+  sed 's#proxy_pass http://127.0.0.1:7736;#proxy_pass http://100.74.250.98:7736;#' \
+    "$ROOT/deploy/nginx/console-saisi.conf.template" >"$orig"
+  local cfg="$t/console-saisi.conf"
+  cp "$orig" "$cfg"
+  export FAKE_NGINX_LOG="$t/nginx.log"
+  export FAKE_RELOAD_LOG="$t/reload.log"
+  export FAKE_NGINX_CONFIG="$cfg"
+  cat >"$WORK/bin/nginx" <<'SH'
+#!/usr/bin/env bash
+printf 'nginx %s\n' "$*" >>"${FAKE_NGINX_LOG:?}"
+exit "${FAKE_NGINX_T_RC:-0}"
+SH
+  cat >"$WORK/bin/reload" <<'SH'
+#!/usr/bin/env bash
+printf 'reload\n' >>"${FAKE_RELOAD_LOG:?}"
+if [[ -n "${FAKE_RELOAD_ALWAYS_FAIL:-}" ]]; then exit 1; fi
+if [[ -n "${FAKE_RELOAD_FAIL_ON_HUB:-}" ]] && grep -q 'proxy_pass http://127.0.0.1:7736;' "${FAKE_NGINX_CONFIG:?}" 2>/dev/null; then exit 1; fi
+exit 0
+SH
+  chmod +x "$WORK/bin/nginx" "$WORK/bin/reload"
+  local base=(--config "$cfg" --backup-dir "$t/backups" --nginx-cmd "$WORK/bin/nginx" --reload-cmd "$WORK/bin/reload" --evidence-dir "$t/evidence")
+  : >"$FAKE_NGINX_LOG"; : >"$FAKE_RELOAD_LOG"
+  unset FAKE_NGINX_T_RC FAKE_RELOAD_ALWAYS_FAIL FAKE_RELOAD_FAIL_ON_HUB || true
+
+  # --check: plan only
+  need_ok "nginx --check --to hub" "$DEPLOY/hub-nginx-switch.sh" --to hub --check "${base[@]}"
+  contains "$WORK/out" 'CHECK_OK would change proxy_pass'
+  cmp -s "$cfg" "$orig" || fail "nginx --check changed the config"
+  ok "hub-nginx-switch --check plans the one-line upstream change without writing"
+
+  # switch to hub + probe
+  local hport
+  hport="$(start_fixture nginx-origin --mode hub --allowed-hosts 'console.saisi.online,127.0.0.1' --version 2.1.0)"
+  need_ok "nginx switch to hub" "$DEPLOY/hub-nginx-switch.sh" --to hub --probe-origin "http://127.0.0.1:$hport" \
+    --expect-version 2.1.0 --expect-role hub --expect-scope hub "${base[@]}"
+  grep -v '^[[:space:]]*#' "$cfg" | grep -Fq 'proxy_pass http://127.0.0.1:7736;' || fail "active proxy_pass not switched to hub"
+  if grep -v '^[[:space:]]*#' "$cfg" | grep -Fq 'proxy_pass http://100.74.250.98:7736;'; then fail "old console upstream still active"; fi
+  local backup
+  backup="$(ls "$t/backups"/console-saisi.conf.*.bak | head -n 1)"
+  cmp -s "$backup" "$orig" || fail "backup is not the exact original bytes"
+  local diffcount
+  diffcount="$(diff "$orig" "$cfg" | grep -c '^[<>]' || true)"
+  [[ "$diffcount" == "2" ]] || fail "switch changed more than one line (diff lines: $diffcount)"
+  contains "$FAKE_NGINX_LOG" 'nginx -t'
+  [[ "$(grep -c '^reload$' "$FAKE_RELOAD_LOG")" == "1" ]] || fail "reload not called exactly once"
+  contains "$WORK/out" 'origin probe OK'
+  ok "hub-nginx-switch switches only the upstream line, backs up exact bytes, tests, reloads and probes"
+
+  # idempotent re-run: already at target, no new backup.
+  local backups_before
+  backups_before="$(ls "$t/backups" | wc -l)"
+  need_ok "nginx switch idempotent" "$DEPLOY/hub-nginx-switch.sh" --to hub "${base[@]}"
+  contains "$WORK/out" 'already points at'
+  [[ "$(ls "$t/backups" | wc -l)" == "$backups_before" ]] || fail "idempotent switch created another backup"
+  ok "hub-nginx-switch is idempotent when already at the target"
+
+  # switch back to console
+  need_ok "nginx switch to console" "$DEPLOY/hub-nginx-switch.sh" --to console "${base[@]}"
+  grep -v '^[[:space:]]*#' "$cfg" | grep -Fq 'proxy_pass http://100.74.250.98:7736;' || fail "did not switch back to console upstream"
+  ok "hub-nginx-switch switches back to the console upstream (rollback path)"
+
+  # restore from an exact backup (the newest backup holds the hub config; restoring it returns to hub)
+  local backup_hub=""
+  local f
+  for f in "$t/backups"/console-saisi.conf.*.bak*; do
+    [[ -f "$f" ]] || continue
+    if grep -v '^[[:space:]]*#' "$f" | grep -Fq 'proxy_pass http://127.0.0.1:7736;'; then backup_hub="$f"; fi
+  done
+  [[ -n "$backup_hub" ]] || fail "no hub-upstream backup found to restore"
+  need_ok "nginx restore backup" "$DEPLOY/hub-nginx-switch.sh" --restore "$backup_hub" "${base[@]}"
+  grep -v '^[[:space:]]*#' "$cfg" | grep -Fq 'proxy_pass http://127.0.0.1:7736;' || fail "restore did not restore the hub upstream backup"
+  ok "hub-nginx-switch --restore replays an exact saved config"
+
+  # ambiguous config: two proxy_pass lines
+  cp "$orig" "$cfg"; printf '        proxy_pass http://127.0.0.1:7736;\n' >>"$cfg"
+  local ambiguous="$t/ambiguous.conf"; cp "$cfg" "$ambiguous"
+  expect_rc 1 "nginx ambiguous proxy_pass" "$DEPLOY/hub-nginx-switch.sh" --to hub "${base[@]}"
+  cmp -s "$cfg" "$ambiguous" || fail "ambiguous-config refusal changed the config"
+  ok "hub-nginx-switch refuses a config with more than one proxy_pass"
+
+  # unknown current upstream
+  sed 's#proxy_pass http://100.74.250.98:7736;#proxy_pass http://192.0.2.10:9999;#' "$orig" >"$cfg"
+  local unknown; unknown="$(cat "$cfg")"
+  expect_rc 1 "nginx unknown upstream" "$DEPLOY/hub-nginx-switch.sh" --to hub "${base[@]}"
+  contains "$WORK/err" 'neither the known hub'
+  [[ "$(cat "$cfg")" == "$unknown" ]] || fail "unknown-upstream refusal changed the config"
+  ok "hub-nginx-switch refuses an unknown current upstream"
+
+  # nginx -t failure restores original bytes and does not reload
+  cp "$orig" "$cfg"; : >"$FAKE_RELOAD_LOG"
+  expect_rc 1 "nginx -t failure" env FAKE_NGINX_T_RC=1 "$DEPLOY/hub-nginx-switch.sh" --to hub "${base[@]}"
+  cmp -s "$cfg" "$orig" || fail "nginx -t failure did not restore the original bytes"
+  [[ ! -s "$FAKE_RELOAD_LOG" ]] || fail "nginx -t failure still reloaded nginx"
+  contains "$WORK/err" 'nginx -t failed'
+  ok "hub-nginx-switch restores the original bytes and skips reload on nginx -t failure"
+
+  # reload failure: new config fails, original is restored and reloaded -> exit 1
+  cp "$orig" "$cfg"; : >"$FAKE_RELOAD_LOG"
+  expect_rc 1 "nginx reload failure with restore" env FAKE_RELOAD_FAIL_ON_HUB=1 "$DEPLOY/hub-nginx-switch.sh" --to hub "${base[@]}"
+  cmp -s "$cfg" "$orig" || fail "reload failure did not restore the original bytes"
+  [[ "$(grep -c '^reload$' "$FAKE_RELOAD_LOG")" == "2" ]] || fail "reload failure did not attempt reloading the restored config"
+  ok "hub-nginx-switch restores and reloads the original on a failed reload"
+
+  # both reloads fail -> exit 2 with the limitation named
+  cp "$orig" "$cfg"
+  expect_rc 2 "nginx reload fails for both" env FAKE_RELOAD_ALWAYS_FAIL=1 "$DEPLOY/hub-nginx-switch.sh" --to hub "${base[@]}"
+  cmp -s "$cfg" "$orig" || fail "double reload failure did not restore the original bytes"
+  contains "$WORK/err" 'RESTORE_AND_RELOAD_FAILED'
+  ok "hub-nginx-switch exits 2 when neither the new nor the restored config can be reloaded"
+
+  # probe mismatch: exits 1 and does NOT auto-revert
+  cp "$orig" "$cfg"
+  expect_rc 1 "nginx probe mismatch" "$DEPLOY/hub-nginx-switch.sh" --to hub --probe-origin "http://127.0.0.1:$hport" \
+    --expect-version 9.9.9 --probe-seconds 1 "${base[@]}"
+  grep -v '^[[:space:]]*#' "$cfg" | grep -Fq 'proxy_pass http://127.0.0.1:7736;' || fail "probe mismatch auto-reverted the config"
+  contains "$WORK/err" 'NOT reverting automatically'
+  ok "hub-nginx-switch leaves the switch in place and names the revert on a probe mismatch"
+  unset FAKE_NGINX_LOG FAKE_RELOAD_LOG FAKE_NGINX_CONFIG FAKE_NGINX_T_RC FAKE_RELOAD_ALWAYS_FAIL FAKE_RELOAD_FAIL_ON_HUB || true
+}
+
 test_units
 test_templates
+test_install_hub
+test_deploy_hub
+test_mesh_infra
+test_nginx_switch
 
 printf 'SHELL_TOOLS_OK\n'
