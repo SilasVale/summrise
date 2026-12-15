@@ -530,6 +530,104 @@ impl Dialer {
         .await
     }
 
+    /// Dial one target with a grant authority from a hub entry door (S4): the caller wrote its one
+    /// `entry_route` row, so no ingress row is written here (`ingress = false`), and the frame
+    /// carries the shared 32-hex `trace` plus the exact payload the entry budgeted.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn dial_grant_for_entry(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        route_subkey: Option<&summrise_protocol::SubkeyCertificate>,
+        grant: &summrise_protocol::GrantEnvelope,
+        grant_subkey: Option<&summrise_protocol::SubkeyCertificate>,
+        mcp: Value,
+        trace: &str,
+    ) -> Result<Dialed, DialError> {
+        let frame_id = crate::entry::mcp::forward::grant_frame_id(&mcp, self.next_frame);
+        let issued = crate::entry::mcp::control::IssuedRoute {
+            envelope: route.clone(),
+            subkey: route_subkey.cloned(),
+        };
+        let payload = crate::entry::mcp::forward::grant_frame_payload(
+            &mcp,
+            grant,
+            grant_subkey,
+            &issued,
+            trace,
+            frame_id,
+        )
+        .map_err(|_| DialError::UnexpectedAnswer)?;
+        self.dial_entry_payload(route, key, frame_id, payload).await
+    }
+
+    /// Dial one target with a principal credential from the hub entry's `/mcp` proxy (S4): the
+    /// grant/principal dual of [`Dialer::dial_grant_for_entry`], carrying the shared `trace` and
+    /// the entry-budgeted payload, with the caller's one ingress row already written.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn dial_principal_for_entry_with_trace(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        route_subkey: Option<&summrise_protocol::SubkeyCertificate>,
+        principal: &summrise_protocol::PrincipalCredential,
+        principal_subkey: Option<&summrise_protocol::SubkeyCertificate>,
+        mcp: Value,
+        trace: &str,
+    ) -> Result<Dialed, DialError> {
+        let frame_id = crate::entry::mcp::forward::grant_frame_id(&mcp, self.next_frame);
+        let issued = crate::entry::mcp::control::IssuedRoute {
+            envelope: route.clone(),
+            subkey: route_subkey.cloned(),
+        };
+        let payload = crate::entry::mcp::forward::principal_frame_payload(
+            &mcp,
+            principal,
+            principal_subkey,
+            &issued,
+            trace,
+            frame_id,
+        )
+        .map_err(|_| DialError::UnexpectedAnswer)?;
+        self.dial_entry_payload(route, key, frame_id, payload).await
+    }
+
+    /// Send one already-built entry payload on a freshly checked route and wait for its answer.
+    async fn dial_entry_payload(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        frame_id: u64,
+        payload: Value,
+    ) -> Result<Dialed, DialError> {
+        let (mut channel, peer_id) = self
+            .open_channel_for_route(route, key, "mcp", false)
+            .await?;
+        self.next_frame = self.next_frame.saturating_add(1);
+        let direct = channel.is_direct();
+        let request = Frame {
+            kind: Kind::Req,
+            id: frame_id,
+            payload,
+        };
+        channel
+            .send_frame(&request)
+            .await
+            .map_err(DialError::Session)?;
+        let answer = tokio::time::timeout(DIAL_ANSWER_TIMEOUT, channel.recv_frame())
+            .await
+            .map_err(|_| DialError::Timeout)?
+            .map_err(DialError::Session)?;
+        if answer.kind != Kind::Res {
+            return Err(DialError::UnexpectedAnswer);
+        }
+        Ok(Dialed {
+            peer_id,
+            direct,
+            answer: answer.payload,
+        })
+    }
+
     /// Open one stream with a console grant: the stream twin of [`Dialer::dial`].
     ///
     /// Sends the `stream.request` open as a `Kind::Req` frame and returns the split

@@ -24,7 +24,7 @@ import {
   apiEncodeComponent,
   apiQuery
 } from "./logic";
-import { fetchWithTimeout, requestKind } from "./net/timeouts";
+import { fetchWithTimeout, requestKind, type RequestKind } from "./net/timeouts";
 import {
   ExportCancelled,
   readExport,
@@ -715,23 +715,27 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await callResponse<T>(path, init)).value;
 }
 
-/// [`call`], with the response headers: the mint's epoch subkey certificate rides one.
-async function callResponse<T>(
+/// One request with the page's optional principal credential attached, and its 401 handling.
+///
+/// This is the single transport every page call goes through, including `callTool`'s `/mcp`
+/// proxy (O18): the console's `/mcp` door takes the principal only in the
+/// `x-summrise-principal-credential` header, so a tool call without it is a bearer-less 401.
+/// No holder started is today's cookie path; a stale assertion is re-minted first; a ready one is
+/// proven for exactly this method, path and body. The mint itself carries no credential: it is
+/// asked with the session being upgraded, never with the old assertion.
+///
+/// A 401 ends the page's principal with the session: the key and assertion are wiped, not kept
+/// for a retry the server already refused.
+export async function principalFetch(
   path: string,
-  init: RequestInit = {}
-): Promise<{ value: T; headers: Headers }> {
+  init: RequestInit = {},
+  kind: RequestKind = requestKind(init)
+): Promise<Response> {
   // NO AUTHORIZATION HEADER. The session is the console's HttpOnly cookie, which the browser
   // attaches on its own; a bearer held in a JavaScript variable was lost on every reload and cost
   // the operator the 64-character token again.
   const headers: Record<string, string> = {};
   if (init.body !== undefined) headers["content-type"] = "application/json";
-  // The principal credential is the page's second, optional authority: no holder started is
-  // today's cookie path, a stale assertion is re-minted first, and a ready one is proven for
-  // exactly this method, path and body.
-  //
-  // The mint itself carries no credential: it is asked with the session that is being upgraded,
-  // and presenting a near-expiry assertion to it would prove the old holder instead of asking
-  // for a new one.
   if (path !== MINT_PATH) {
     await refreshIfStale();
     const credential = await credentialFor({
@@ -743,10 +747,17 @@ async function callResponse<T>(
       headers[PRINCIPAL_CREDENTIAL_HEADER] = JSON.stringify(credential.credential);
     }
   }
-  const response = await fetchWithTimeout(path, { ...init, headers }, requestKind(init));
-  // A 401 ends the page's principal with the session: the key and assertion are wiped, not kept
-  // for a retry the server already refused.
+  const response = await fetchWithTimeout(path, { ...init, headers }, kind);
   if (response.status === 401) forgetPrincipal();
+  return response;
+}
+
+/// [`call`], with the response headers: the mint's epoch subkey certificate rides one.
+async function callResponse<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<{ value: T; headers: Headers }> {
+  const response = await principalFetch(path, init, requestKind(init));
   const text = await response.text();
   // What the answer MEANS is the wasm's decision; the shell keeps the generic body parse below.
   const decision = apiCallDecision(response.status, response.ok, response.statusText, text);

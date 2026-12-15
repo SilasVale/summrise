@@ -16,6 +16,7 @@ mod dial;
 mod door;
 mod facts;
 mod route;
+#[cfg_attr(not(test), allow(dead_code))] // S1 target relay retired by S4; tests keep the seam
 mod target;
 
 #[cfg(test)]
@@ -27,4 +28,5 @@ pub(crate) use dial::*;
 pub(crate) use door::*;
 pub(crate) use facts::*;
 pub(crate) use route::*;
+#[cfg(test)]
 pub(crate) use target::handle as target_handle;
