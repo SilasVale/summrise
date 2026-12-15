@@ -17,7 +17,6 @@ The workspace has twenty-one members (`device/Cargo.toml`), six of which own dec
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
-The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
 and its change feed), `control` (the hub role's hosted control stores and in-process control
 router), `console-page` (the page role), `plugin-host` and `plugin-sdk` (the plugin
 subsystem), `kiln` (remote compile), `helper` (`summrise-helper.exe`, the Electron-owned native
