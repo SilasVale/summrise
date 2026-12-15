@@ -36,6 +36,7 @@ use wasm_bindgen::prelude::*;
 
 mod fleet_record;
 mod ops_time;
+mod payload;
 mod run_link;
 mod terminal_tabs;
 mod token_fact;
@@ -2648,6 +2649,11 @@ fn num_value(value: f64) -> Value {
     Number::from_f64(value).map_or(Value::Null, Value::Number)
 }
 
+/// A JSON number for a computed `f64`; a non-finite value (unreachable from JSON text) is 0.
+fn number_value(value: f64) -> Number {
+    Number::from_f64(value).unwrap_or_else(|| Number::from(0))
+}
+
 /// Parse JSON text the shell stringified; a failure answers `null` (fail-soft, never a panic).
 fn parse_json_or_null(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or(Value::Null)
@@ -4858,33 +4864,59 @@ fn version_text(running: &str, release: Option<&Value>) -> String {
     }
 }
 
+/// A text row of the update card.
+fn update_text_row(key: &str, label: &str, text: impl Into<String>) -> payload::UpdateRow {
+    payload::UpdateRow {
+        key: key.to_string(),
+        label: label.to_string(),
+        text: Some(text.into()),
+        exact: None,
+        absent: None,
+        at_ms: None,
+    }
+}
+
+/// A row that states the page's own absent words, not a device fact.
+fn update_absent_row(key: &str, label: &str, text: impl Into<String>) -> payload::UpdateRow {
+    payload::UpdateRow {
+        key: key.to_string(),
+        label: label.to_string(),
+        text: Some(text.into()),
+        exact: None,
+        absent: Some(true),
+        at_ms: None,
+    }
+}
+
 /// A row for a moment, left for the shell to spell in the operator's timezone (`momentRow`).
-fn moment_row(key: &str, label: &str, at_ms: Option<&Value>) -> Value {
+fn moment_row(key: &str, label: &str, at_ms: Option<&Value>) -> payload::UpdateRow {
     if let Some(at) = at_ms
         .and_then(Value::as_f64)
         .filter(|at| at.is_finite() && *at > 0.0)
     {
-        return json!({ "key": key, "label": label, "atMs": num_value(at) });
+        return payload::UpdateRow {
+            key: key.to_string(),
+            label: label.to_string(),
+            text: None,
+            exact: None,
+            absent: None,
+            at_ms: Some(at),
+        };
     }
-    json!({ "key": key, "label": label, "text": "not recorded", "absent": true })
+    update_absent_row(key, label, "not recorded")
 }
 
 /// The check row, with the one qualification a missing record needs (`checkRow`).
-fn check_row(check_at: Option<&Value>, result_at: Option<&Value>) -> Value {
+fn check_row(check_at: Option<&Value>, result_at: Option<&Value>) -> payload::UpdateRow {
     let row = moment_row("check", "Last check", check_at);
-    if row.get("absent") != Some(&Value::Bool(true)) {
+    if row.absent != Some(true) {
         return row;
     }
     if result_at
         .and_then(Value::as_f64)
         .is_some_and(|at| at.is_finite() && at > 0.0)
     {
-        return json!({
-            "key": "check",
-            "label": "Last check",
-            "text": "not recorded before this update",
-            "absent": true,
-        });
+        return update_absent_row("check", "Last check", "not recorded before this update");
     }
     row
 }
@@ -4933,7 +4965,7 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
             .is_some_and(|at| at.is_finite() && at < start),
         _ => false,
     };
-    let mut rows: Vec<Value> = Vec::new();
+    let mut rows: Vec<payload::UpdateRow> = Vec::new();
 
     if let Some(last) = last {
         let applied_row = match (&applied, &running) {
@@ -4942,26 +4974,26 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
         };
         if applied_row {
             // The applied version is the one running: the answer leads, and nothing repeats it.
-            rows.push(json!({
-                "key": "applied",
-                "label": "Applied",
-                "text": version_text(running.as_deref().unwrap_or(""), release),
-            }));
+            rows.push(update_text_row(
+                "applied",
+                "Applied",
+                version_text(running.as_deref().unwrap_or(""), release),
+            ));
         } else {
             if let Some(running) = &running {
                 let rollback_is_running = rolled_back
                     .as_ref()
                     .is_some_and(|back| version_equal_text(Some(running), Some(back)));
                 if !rollback_is_running {
-                    rows.push(json!({
-                        "key": "running",
-                        "label": "Running",
-                        "text": version_text(running, release),
-                    }));
+                    rows.push(update_text_row(
+                        "running",
+                        "Running",
+                        version_text(running, release),
+                    ));
                 }
             }
             if let Some(target) = &target {
-                rows.push(json!({ "key": "target", "label": "Last target", "text": target }));
+                rows.push(update_text_row("target", "Last target", target.clone()));
             }
         }
         // An applied row that leads already says the outcome.
@@ -4970,7 +5002,7 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
             if before_start {
                 text.push_str(" · before this start");
             }
-            rows.push(json!({ "key": "outcome", "label": "Last outcome", "text": text }));
+            rows.push(update_text_row("outcome", "Last outcome", text));
         }
         if let Some(rolled_back) = &rolled_back {
             let rollback_is_running = running
@@ -4981,18 +5013,18 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
             } else {
                 rolled_back.clone()
             };
-            rows.push(json!({ "key": "rolled_back_to", "label": "Rolled back to", "text": text }));
+            rows.push(update_text_row("rolled_back_to", "Rolled back to", text));
         }
         rows.push(moment_row("result", "Last result", last.get("at_ms")));
     } else if verdict.is_some() && !detail.is_empty() {
         // The verdict is the result when no swap answer was folded in.
         let verdict = verdict.expect("checked above");
         if let Some(running) = &running {
-            rows.push(json!({
-                "key": "running",
-                "label": "Running",
-                "text": version_text(running, release),
-            }));
+            rows.push(update_text_row(
+                "running",
+                "Running",
+                version_text(running, release),
+            ));
         }
         let mut context = Map::new();
         context.insert(
@@ -5009,23 +5041,23 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| detail.to_string());
-        rows.push(json!({
-            "key": "verdict",
-            "label": "Result",
-            "text": format!("{} · {}", js_value_string(verdict.get("outcome")), line),
-        }));
+        rows.push(update_text_row(
+            "verdict",
+            "Result",
+            format!("{} · {}", js_value_string(verdict.get("outcome")), line),
+        ));
     } else {
         // A story with no record: the panel's rows still say what is absent.
         if let Some(running) = &running {
-            rows.push(json!({
-                "key": "running",
-                "label": "Running",
-                "text": version_text(running, release),
-            }));
+            rows.push(update_text_row(
+                "running",
+                "Running",
+                version_text(running, release),
+            ));
         }
-        rows.push(json!({ "key": "target", "label": "Last target", "text": "not recorded", "absent": true }));
-        rows.push(json!({ "key": "outcome", "label": "Last outcome", "text": "not recorded", "absent": true }));
-        rows.push(json!({ "key": "result", "label": "Last result", "text": "not recorded", "absent": true }));
+        rows.push(update_absent_row("target", "Last target", "not recorded"));
+        rows.push(update_absent_row("outcome", "Last outcome", "not recorded"));
+        rows.push(update_absent_row("result", "Last result", "not recorded"));
     }
 
     rows.push(check_row(
@@ -5035,13 +5067,23 @@ fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Valu
         last.and_then(|last| last.get("at_ms")),
     ));
     let channel = update_channel_value(device);
-    rows.push(json!({
-        "key": "channel",
-        "label": "Channel",
-        "text": channel.clone().unwrap_or_else(|| "not reported".to_string()),
-        "absent": channel.is_none(),
-    }));
-    rows
+    rows.push(payload::UpdateRow {
+        key: "channel".to_string(),
+        label: "Channel".to_string(),
+        text: Some(
+            channel
+                .clone()
+                .unwrap_or_else(|| "not reported".to_string()),
+        ),
+        exact: None,
+        absent: Some(channel.is_none()),
+        at_ms: None,
+    });
+    // The rows are built as the contract type and cross the export boundary as JSON values,
+    // which is what the callers and the tests read.
+    rows.into_iter()
+        .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
+        .collect()
 }
 
 /// The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
@@ -5359,31 +5401,27 @@ fn machine_counts(read: &Value, contributed: f64) -> Value {
         && !answer.is_null()
         && js_truthy(answer.get("journal"))
         && !js_truthy(answer.get("unknown"));
-    let mut counts = Map::new();
-    counts.insert("contributed".to_string(), num_value(contributed));
-    if let Some(state) = read.get("state") {
-        counts.insert("state".to_string(), state.clone());
-    }
-    counts.insert("unknown".to_string(), Value::Bool(unknown));
-    counts.insert("journal".to_string(), Value::Bool(journal));
-    if let Some(error) = read.get("error") {
-        counts.insert("error".to_string(), error.clone());
-    }
-    for (key, field) in [
-        ("more", "more"),
-        ("paged", "paged"),
-        ("readingOlder", "readingOlder"),
-    ] {
-        counts.insert(
-            key.to_string(),
-            Value::Bool(matches!(read.get(field), Some(Value::Bool(true)))),
-        );
-    }
-    counts.insert(
-        "olderError".to_string(),
-        read.get("olderError").cloned().unwrap_or(Value::Null),
-    );
-    Value::Object(counts)
+    let counts = payload::MachineCounts {
+        contributed,
+        state: read
+            .get("state")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        unknown,
+        journal,
+        // The inner Option keeps "the key was absent" apart from "the key was null".
+        error: read
+            .get("error")
+            .map(|error| error.as_str().map(str::to_string)),
+        more: matches!(read.get("more"), Some(Value::Bool(true))),
+        paged: matches!(read.get("paged"), Some(Value::Bool(true))),
+        reading_older: matches!(read.get("readingOlder"), Some(Value::Bool(true))),
+        older_error: read
+            .get("olderError")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    };
+    serde_json::to_value(counts).unwrap_or(Value::Null)
 }
 
 /// The line under the timeline, or `null` when there is nothing to say (`machineSentence`).
@@ -5714,7 +5752,7 @@ fn terminal_delivery_json(
     kind: &str,
     message: Option<String>,
     code: Option<Value>,
-    delivery: &str,
+    delivery: payload::TerminalDelivery,
     text: Option<String>,
 ) -> String {
     to_json_string(&json!({
@@ -5750,7 +5788,7 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
             "device_error",
             Some(first.unwrap_or_else(|| "the machine refused".to_string())),
             None,
-            "answered",
+            payload::TerminalDelivery::Answered,
             None,
         );
     }
@@ -5763,11 +5801,11 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
                     && matches!(body.get("delivery"), Some(Value::String(d)) if d == "not_sent")
                     && PRE_SEND_CODES.contains(&code.as_str());
                 let delivery = if proven_not_sent {
-                    "not_sent"
+                    payload::TerminalDelivery::NotSent
                 } else if (400.0..500.0).contains(&status) {
-                    "answered"
+                    payload::TerminalDelivery::Answered
                 } else {
-                    "outcome_unknown"
+                    payload::TerminalDelivery::OutcomeUnknown
                 };
                 return terminal_delivery_json(
                     "string_error",
@@ -5788,9 +5826,9 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
                 _ => None,
             };
             let delivery = if status < 500.0 {
-                "answered"
+                payload::TerminalDelivery::Answered
             } else {
-                "outcome_unknown"
+                payload::TerminalDelivery::OutcomeUnknown
             };
             return terminal_delivery_json("object_error", message, code, delivery, None);
         }
@@ -5799,9 +5837,9 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
         // The shell raises this through ToolError's default delivery (from_device=false),
         // which is the same derivation spelled here so the decision reads whole.
         let delivery = if (400.0..500.0).contains(&status) {
-            "answered"
+            payload::TerminalDelivery::Answered
         } else {
-            "outcome_unknown"
+            payload::TerminalDelivery::OutcomeUnknown
         };
         return terminal_delivery_json(
             "http_error",
@@ -5811,7 +5849,13 @@ pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &s
             None,
         );
     }
-    terminal_delivery_json("result", None, None, "answered", first)
+    terminal_delivery_json(
+        "result",
+        None,
+        None,
+        payload::TerminalDelivery::Answered,
+        first,
+    )
 }
 
 /// The sentence for a non-JSON answer: a web page names who answered and the status (the

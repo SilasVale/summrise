@@ -7,8 +7,12 @@ import {
   machineRecordSentenceDecision,
   machineRowLinesDecision,
   machineSentenceDecision,
+  type MachineCounts,
   type MachineRowPairData
 } from "./logic";
+
+// The footer's shape is declared in Rust and generated; re-export it for this module's consumers.
+export type { MachineCounts };
 
 /**
  * **THE MACHINE'S OWN RECORD ON THE PAGE (round 8).**
@@ -58,33 +62,6 @@ export const MACHINE_ROWS = 200;
  * that failed is not `idle` — its rows are empty for the same reason a `503` is not an empty audit.
  */
 export type MachineReadState = "idle" | "reading" | "read" | "failed";
-
-/** The facts the footer's one line is made of. */
-export type MachineCounts = {
-  /** How many rows on the page came from the machine's journal alone. */
-  contributed: number;
-  /** The read's own state: silence for `idle`, a reason for `failed`. */
-  state: MachineReadState;
-  /** True when the machine answered that it does not offer `journal.read` (or the answer was unusable). */
-  unknown: boolean;
-  /** A retained row older than the oldest fetched exists. */
-  more: boolean;
-  /** An older page was asked for: the session is deeper than the newest page. */
-  paged: boolean;
-  /** One older page is on the wire. */
-  readingOlder: boolean;
-  /** The console's sentence for a failed older page, or null. */
-  olderError: string | null;
-  /**
-   * True when the machine keeps a journal and answered for it.
-   *
-   * A `journal: false` machine is a fact, not a failure, but it is also not a record the page read:
-   * the empty state must not say a direct call "is read from that machine's journal" there.
-   */
-  journal: boolean;
-  /** The console's sentence for a failed read, already in the page's voice. */
-  error: string | null;
-};
 
 /** The counts of a window nothing was asked about. */
 export const EMPTY_MACHINE: MachineCounts = {

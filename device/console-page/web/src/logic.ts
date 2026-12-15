@@ -181,6 +181,27 @@ import init, {
   fleet_sentence_json,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
+import { decodeMany } from "./contract/decode";
+import {
+  decodeMachineCounts,
+  isTerminalDelivery,
+  UpdateRowShape,
+  type MachineCounts,
+  type TerminalDelivery,
+  type UpdateRow,
+} from "./contract/payload.gen";
+
+// The payload shapes are declared in Rust and generated; every module imports them from here.
+export type {
+  FrameStreamError,
+  FrameTarget,
+  FrameTargetControl,
+  FrameTargets,
+  MachineCounts,
+  OpsVirtualWindow,
+  TerminalDelivery,
+  UpdateRow,
+} from "./contract/payload.gen";
 
 /** Decode the build-time base64 into the bytes wasm-bindgen instantiates from. */
 function bytes(base64: string): Uint8Array {
@@ -1535,9 +1556,6 @@ export function canonicalJson(value: unknown): string {
 // message with `JSON.stringify`), and `ToolError` identity. The shapes below are structural copies
 // of terminal.ts's types on purpose: logic.ts must not import from a module that imports it.
 
-/** Same three certainties terminal.ts's `ToolDelivery` names. */
-export type TerminalDelivery = "not_sent" | "outcome_unknown" | "answered";
-
 /** One classified `/mcp` answer: which kind, its sentence/code, and the delivery certainty. */
 export interface TerminalDecision {
   kind: "result" | "device_error" | "string_error" | "object_error" | "http_error";
@@ -1556,7 +1574,14 @@ export function terminalClassifyBody(
   statusText: string,
   bodyJson: string,
 ): TerminalDecision {
-  return json(terminal_classify_body_json(status, statusText, bodyJson));
+  const decision = json<TerminalDecision>(
+    terminal_classify_body_json(status, statusText, bodyJson),
+  );
+  // The delivery certainty is a contract enum: an unknown word falls back to the safe
+  // "not sent" rather than reaching a caller that switches on it.
+  return isTerminalDelivery(decision.delivery)
+    ? decision
+    : { ...decision, delivery: "not_sent" };
 }
 
 /** The bounded sentence for an answer that was not JSON at all. */
@@ -1566,7 +1591,8 @@ export function terminalNotJson(text: string, status: number): string {
 
 /** `ToolError`'s default delivery: a device refusal or a 4xx answer is definitive. */
 export function terminalDefaultDelivery(fromDevice: boolean, status: number): TerminalDelivery {
-  return terminal_default_delivery(fromDevice, status) as TerminalDelivery;
+  const delivery = terminal_default_delivery(fromDevice, status);
+  return isTerminalDelivery(delivery) ? delivery : "not_sent";
 }
 
 /** The operator sentence for a failed call: pre-send and unknown-outcome get their prefixes. */
@@ -2134,17 +2160,6 @@ export function sessionActivityDerive(
   );
 }
 
-/** One update-card row as the wasm reports it (structural copy of updateCard's `UpdateRow`). */
-export interface UpdateRowData {
-  key: string;
-  label: string;
-  text?: string;
-  exact?: string;
-  absent?: boolean;
-  /** A moment row: the shell spells its date, clock and exact instant from this. */
-  atMs?: number;
-}
-
 /**
  * The Machine tab's update card rows, in reading order. `releaseRead` separates the release
  * "not read yet" (`undefined`) from a console that knows it has none (`null`).
@@ -2154,10 +2169,15 @@ export function updateCardRows(
   nowMs: number,
   release: unknown,
   releaseRead: boolean,
-): UpdateRowData[] {
-  return json<UpdateRowData[]>(
-    update_card_rows_json(frameJson(device), nowMs, frameJson(release), releaseRead),
-  );}
+): UpdateRow[] {
+  return (
+    decodeMany<UpdateRow>(
+      UpdateRowShape,
+      update_card_rows_json(frameJson(device), nowMs, frameJson(release), releaseRead),
+      "UpdateRow",
+    ) ?? []
+  );
+}
 
 // ── Epoch facts ─────────────────────────────────────────────────────────────────────────────
 //
@@ -2258,19 +2278,6 @@ export interface MachineRowPairData {
   tsMs: number | null;
 }
 
-/** The footer's counts (structural copy of machineRows' `MachineCounts`). */
-export interface MachineCountsData {
-  contributed: number;
-  state: "idle" | "reading" | "read" | "failed";
-  unknown: boolean;
-  more: boolean;
-  paged: boolean;
-  readingOlder: boolean;
-  olderError: string | null;
-  journal: boolean;
-  error: string | null;
-}
-
 /** The machine's window as timeline rows, when the answer offers a journal. */
 export function machineCallRowsDecision<T>(
   answer: unknown,
@@ -2313,8 +2320,20 @@ export function machineMergeRowsDecision<T>(
 }
 
 /** The footer's counts from the read and the merged contribution. */
-export function machineCountsDecision(read: unknown, contributed: number): MachineCountsData {
-  return json<MachineCountsData>(machine_counts_json(frameJson(read), contributed));
+export function machineCountsDecision(read: unknown, contributed: number): MachineCounts {
+  return (
+    decodeMachineCounts(machine_counts_json(frameJson(read), contributed)) ?? {
+      contributed,
+      state: "failed",
+      unknown: true,
+      journal: false,
+      error: null,
+      more: false,
+      paged: false,
+      readingOlder: false,
+      olderError: null,
+    }
+  );
 }
 
 /** The line under the timeline, or null when there is nothing to say. */

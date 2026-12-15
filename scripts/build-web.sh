@@ -12,6 +12,11 @@ cd "$REPO_ROOT/device/console-page/web"
 # without cargo falls back to the frozen node original, loudly, until it is deleted.
 if command -v cargo >/dev/null 2>&1; then
     cargo run --quiet --manifest-path "$REPO_ROOT/device/Cargo.toml" -p summrise-xtask -- console-logic
+    # The page's payload types are generated from Rust too: a declaration edited without
+    # regenerating leaves a TS type that lies, so --check is part of this gate.
+    if [[ "${1:-}" == "--check" ]]; then
+        cargo run --quiet --manifest-path "$REPO_ROOT/device/Cargo.toml" -p summrise-xtask -- payload-contract --check
+    fi
 else
     echo "build-web: cargo not found; falling back to node scripts/check-console-logic.mjs (transition)" >&2
     node ../../../scripts/check-console-logic.mjs

@@ -132,7 +132,7 @@ function machineCountsO(
 
 function machineSentenceO(counts: MachineCounts): string | null {
   if (counts.state === "failed") {
-    const reason = counts.error === null ? "the console could not read it" : counts.error;
+    const reason = counts.error == null ? "the console could not read it" : counts.error;
     return `The machine's own journal was not read: ${reason.replace(/\.$/, "")}.`;
   }
   if (counts.unknown) {
