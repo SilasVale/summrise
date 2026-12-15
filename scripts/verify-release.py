@@ -13,7 +13,7 @@ WHAT IT CHECKS
                      verify byte count and sha256; cross-check SHA256SUMS and READY.
                      R0 default = 16 leaves for legacy 2.0.x manifests (--expected-count,
                      or a manifest `expected_count` / `roles` count, overrides it; 2.1.0
-                     uses 22). --forbid-retired-roles rejects summrise-console*/shell*.
+                     uses 22). --forbid-retired-roles rejects summrise-shell* (console joins when C5e retires it).
   C  git              ls-remote tag object + peeled v<version>^{} sha, annotated-tag
                      discrimination, peeled sha == expected source_sha, local
                      `git cat-file -t` for both objects.
@@ -32,7 +32,8 @@ INPUTS
   --tag TAG               default v<version>.
   --manifest PATH         JSON for any other version (see MANIFEST below).
   --expected-count N      expected asset count; default 16 in R0 (legacy 2.0.x).
-  --forbid-retired-roles  fail if summrise-console*/summrise-shell* appear in assets.
+  --forbid-retired-roles  fail if summrise-shell* appears in assets (console* joins when
+                          C5e retires the console role).
   --source-sha SHA        override expected peeled commit sha.
   --pointer-sha SHA       override expected raw pointer sha256.
   --pointer-bytes N       override expected pointer size (default 605).
@@ -44,7 +45,8 @@ INPUTS
   --retries N             bounded retries per HTTP request / ls-remote (default 3).
   --timeout N             per-request curl --max-time seconds (default 120).
 
-MANIFEST (all expected values for one release; 16 assets for 2.0.x, 22 for 2.1.0)
+MANIFEST (all expected values for one release; 14 for the post-P2 4-role set, 16 for the
+legacy 2.0.x set, 22 for the 8-role 2.1.0 set)
   {"version":"2.0.43","tag":"v2.0.43","channel":"canary",
    "source_sha":"<40-hex>","pointer_sha256":"<64-hex>","pointer_bytes":605,
    "device_asset":"summrise-device-2.0.43-canary.exe",
@@ -75,8 +77,10 @@ from urllib.parse import quote
 DEFAULT_POINTER_URL = "https://console.saisi.online/installers/release-canary.json"
 DEFAULT_CONSOLE_URL = "https://console.saisi.online"
 DEFAULT_ORIGIN_BASE = "https://console.saisi.online/installers/releases"
-# R0 keeps the legacy 2.0.x default; R1 (8 roles / 22 assets) flips this to 22.
-DEFAULT_EXPECTED_COUNT = 16
+# P2 retires the shell role while the console role remains (C5e removes it): the current
+# 4-role/14-asset set (launch, device, console, setup). Release-tooling's 2.1.0 8-role/22-asset
+# set flips this to 22; C5e alone would make it the 3-role/12-asset fallback.
+DEFAULT_EXPECTED_COUNT = 14
 
 # Built-in expected values for the live 2.0.42 release, used only by the self-test
 # (--version 2.0.42 with no --manifest). Sources: draft-2.0.42-inventory.json,
@@ -90,6 +94,9 @@ BUILTIN_2042 = {
     "pointer_sha256": "4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a",
     "pointer_bytes": 605,
     "device_asset": "summrise-device-2.0.42-canary.exe",
+    # The historical 2.0.42 release really shipped 16 assets (console + shell); pin its count so
+    # the self-test manifest is not judged against the current 14-asset default.
+    "expected_count": 16,
     "assets": [
         {"name": "SummriseSetup-2.0.42-canary.exe", "bytes": 187174165,
          "sha256": "b3f89023caf669ebc65325f512e3785fe32010be25b949d8f4daf170344f93d0"},
@@ -396,11 +403,12 @@ def main(argv: list[str]) -> int:
             return rec
 
         if args.forbid_retired_roles:
+            # Shell is retired in P2. Console is still a shipped role on this base (C5e retires
+            # it); it joins this list only when the console asset leaves the release.
             retired = [a["name"] for a in m["assets"]
-                       if a["name"].startswith("summrise-console")
-                       or a["name"].startswith("summrise-shell")]
+                       if a["name"].startswith("summrise-shell")]
             report.check("assets.retired_roles_absent", "B-roles", not retired,
-                         "no summrise-console*/summrise-shell*", retired)
+                         "no summrise-shell*", retired)
 
         # ---- A) public pointer -------------------------------------------------
         p = fetch(args.pointer_url, "GET", "public-pointer")

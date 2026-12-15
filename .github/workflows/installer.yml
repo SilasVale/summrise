@@ -801,7 +801,9 @@ jobs:
           python -c 'import pathlib,sys; sys.stdout.buffer.write(("\n".join(sorted(p.name for p in pathlib.Path(sys.argv[1]).iterdir())) + "\n").encode("utf-8"))' \
             "$fresh" > "$guard/draft-names.txt"
           names="$(tr -d '\r' < "$guard/draft-names.txt" | grep -c .)"
-          test "$names" = 16 || { echo "::error::the draft holds $names files, not the 16 of a complete bundle"; exit 1; }
+          # P2 asset set: 4 roles / 14 assets (launch, device, console, setup + 6 fixed); the
+          # shell role is retired and the console asset remains until C5e.
+          test "$names" = 14 || { echo "::error::the draft holds $names files, not the 14 of a complete P2 bundle"; exit 1; }
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             cmp "$bundle/$name" "$fresh/$name" || { echo "::error::$name differs between the built bundle and the draft"; exit 1; }
