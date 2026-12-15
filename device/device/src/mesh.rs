@@ -453,7 +453,7 @@ impl Dialer {
         call: &str,
     ) -> Result<Dialed, DialError> {
         let authority = grant.map(CallAuthority::Grant);
-        self.dial_with(route, key, None, mcp, authority, call, true)
+        self.dial_with(route, key, None, None, mcp, authority, call, true)
             .await
     }
 
@@ -474,6 +474,7 @@ impl Dialer {
             route,
             key,
             None,
+            None,
             mcp,
             Some(CallAuthority::Principal(Box::new(principal))),
             call,
@@ -493,6 +494,7 @@ impl Dialer {
         route: &RouteGrantEnvelope,
         key: &VerifyingKey,
         certificate: Option<&summrise_protocol::SubkeyCertificate>,
+        principal_certificate: Option<&summrise_protocol::SubkeyCertificate>,
         mcp: Value,
         principal: summrise_protocol::PrincipalCredential,
         call: &str,
@@ -501,6 +503,7 @@ impl Dialer {
             route,
             key,
             certificate,
+            principal_certificate,
             mcp,
             Some(CallAuthority::Principal(Box::new(principal))),
             call,
@@ -521,6 +524,7 @@ impl Dialer {
         route: &RouteGrantEnvelope,
         key: &VerifyingKey,
         certificate: Option<&summrise_protocol::SubkeyCertificate>,
+        principal_certificate: Option<&summrise_protocol::SubkeyCertificate>,
         mcp: Value,
         authority: Option<CallAuthority>,
         call: &str,
@@ -614,6 +618,13 @@ impl Dialer {
         if let Some(authority) = authority {
             let (member, value) = authority.member()?;
             payload.insert(member.to_owned(), value);
+        }
+        // The certificate that chained the principal assertion's signer rides at the top
+        // level of the payload - the frame's `subkey` member - while the route's sits
+        // inside the route value below: one frame, two slots, no collision. Absent, the
+        // payload is byte-identical to the root path.
+        if let Some(certificate) = principal_certificate {
+            payload.insert("subkey".to_owned(), certificate.to_value());
         }
         let mut route = serde_json::to_value(route).map_err(|_| DialError::UnexpectedAnswer)?;
         // The certificate that chained this route's signer rides as a sibling member of the

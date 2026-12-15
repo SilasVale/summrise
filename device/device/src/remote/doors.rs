@@ -64,6 +64,12 @@ pub(crate) struct PrincipalDoor<'a> {
     pub(crate) replay: &'a crate::principal::ReplayLog,
     /// The workspace root key; without it no assertion can be believed.
     pub(crate) root_key: Option<VerifyingKey>,
+    /// The lowest epoch subkey this door still believes: the deployment floor the certificate
+    /// chain is checked against. Injected as a field (not read from the process at the door)
+    /// so a test can name its own floor and a later persistent floor has one place to land;
+    /// `new()` fills it from the same env the entry trust reads, malformed value included
+    /// (a malformed env revokes nothing, exactly as it does at the entry).
+    pub(crate) subkey_min_epoch: u64,
 }
 
 impl<'a> PrincipalDoor<'a> {
@@ -80,6 +86,11 @@ impl<'a> PrincipalDoor<'a> {
             pin: crate::node::current_pin(),
             replay,
             root_key,
+            subkey_min_epoch: crate::entry::subkey::min_epoch_from(
+                std::env::var(crate::entry::subkey::ENTRY_SUBKEY_MIN_EPOCH_FLAG)
+                    .ok()
+                    .as_deref(),
+            ),
         }
     }
 }
@@ -104,6 +115,7 @@ pub(crate) fn role_permitted(role: &summrise_protocol::Role, target: &str) -> bo
 /// forwarded with a different call. A door never passes a hash it computed itself.
 pub(crate) fn admit_principal(
     credential: &PrincipalCredential,
+    certificate: Option<&summrise_protocol::SubkeyCertificate>,
     door: &PrincipalDoor<'_>,
     request: &crate::principal::RequestBinding<'_>,
     now_ms: i64,
@@ -119,6 +131,35 @@ pub(crate) fn admit_principal(
         .pin
         .as_ref()
         .ok_or(GrantRefusal::PrincipalDenied("unpinned"))?;
+    // The key this assertion's signature is checked with, chosen exclusively: no certificate
+    // is the pinned root exactly as before; a certificate is believed only after its chain
+    // verifies against that root at the assertion's own grant epoch under this door's floor,
+    // and then it is its subkey - never both. A frame that claims a chain is bound by it, so
+    // a present-but-broken certificate (bad root signature, revoked or mismatched epoch,
+    // expired) is the one closed signature refusal, never a silent fallback to the root.
+    // The derivation runs before the verifier, so a chain refusal consumes no replay nonce:
+    // the same proof presented again with a good certificate can still be admitted. With no
+    // pinned root there is no anchor to chain to, so a certificate is refused the same way;
+    // without one the `None` reaches the verifier and refuses as it always did. The epoch
+    // read here is untrusted until the signature verifies under the derived key - the same
+    // reason the route door reads its grant's epoch before believing it.
+    let derived_key = match door.root_key {
+        Some(root) => {
+            let trust = crate::entry::subkey::SubkeyTrust {
+                root_key: root,
+                min_epoch: door.subkey_min_epoch,
+            };
+            Some(
+                trust
+                    .document_key(certificate, credential.assertion.assertion.grant_epoch, now)
+                    .map_err(|_| GrantRefusal::PrincipalDenied("bad_signature"))?,
+            )
+        }
+        None if certificate.is_some() => {
+            return Err(GrantRefusal::PrincipalDenied("bad_signature"));
+        }
+        None => None,
+    };
     let admitted = crate::principal::verify_with_key_for_request(
         credential,
         crate::principal::AssertionContext {
@@ -131,7 +172,7 @@ pub(crate) fn admit_principal(
         },
         request,
         door.replay,
-        door.root_key.as_ref(),
+        derived_key.as_ref(),
     )
     .map_err(|refusal| GrantRefusal::PrincipalDenied(refusal.code()))?;
     if !role_permitted(&admitted.role, door.target) {

@@ -142,6 +142,7 @@ async fn an_assertion_frame_is_one_policy_pass_and_one_call_record() {
         pin: Some(pin),
         replay: server.principal_replay(),
         root_key: Some(ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
+        subkey_min_epoch: 0,
     };
     let now = crate::http::now_ms().max(0) as u64;
     let credential = crate::remote::tests::signed_principal_at(
@@ -153,6 +154,7 @@ async fn an_assertion_frame_is_one_policy_pass_and_one_call_record() {
     let request = crate::remote::tests::served_request();
     let admitted = crate::remote::admit_principal(
         &credential,
+        None,
         &door,
         &crate::principal::RequestBinding::Mcp(&request),
         now as i64,

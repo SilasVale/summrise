@@ -229,6 +229,7 @@ async fn a_route_and_a_principal_yield_exactly_one_authorize_and_one_audit_pair(
         pin: Some(pin),
         replay: &replay,
         root_key: Some(signing().verifying_key()),
+        subkey_min_epoch: 0,
     };
     let payload = json!({
         "id": 7,
@@ -445,6 +446,7 @@ async fn a_subkey_signed_route_dials_and_is_admitted_at_the_target() {
             &route,
             &derived,
             Some(&certificate),
+            None,
             request,
             principal,
             "call-405",
@@ -463,6 +465,10 @@ async fn a_subkey_signed_route_dials_and_is_admitted_at_the_target() {
             frames[0]["route"]["subkey"],
             certificate.to_value(),
             "the dial re-attaches the certificate beside the envelope"
+        );
+        assert!(
+            frames[0].get("subkey").is_none(),
+            "no principal certificate was handed to this dial: {frames:?}",
         );
         assert_eq!(frames[0]["route"]["signature"], route.signature);
         frames[0].clone()
@@ -486,6 +492,7 @@ async fn a_subkey_signed_route_dials_and_is_admitted_at_the_target() {
         pin: Some(pin),
         replay: &replay,
         root_key: Some(signing().verifying_key()),
+        subkey_min_epoch: 0,
     };
 
     crate::mcp::reset_authorize_calls();
@@ -505,6 +512,67 @@ async fn a_subkey_signed_route_dials_and_is_admitted_at_the_target() {
         crate::mcp::authorize_calls(),
         1,
         "one authorize: the chained route bound, then the one pass decided"
+    );
+    serving.abort();
+}
+
+/// One entry dial, two certificates: the route's certificate rides inside the route value
+/// (the Step 3 carriage) and the principal assertion's certificate rides at the payload top
+/// level (the frame's `subkey` member). The slots are distinct members of distinct objects,
+/// so a frame can carry both chains at once.
+#[tokio::test]
+async fn a_principal_dial_attaches_both_the_route_and_principal_certificates() {
+    let (dialer_device, target, mut dialer, _route, serving, seen) =
+        principal_dial_setup("mesh-principal-both-certs").await;
+
+    let route_subkey = SigningKey::from_bytes(&[0x77; 32]);
+    let root_route = route_with_epoch(&dialer_device.peer_id(), &target.peer_id(), 1);
+    let signature = hex(&route_subkey
+        .sign(root_route.canonical_message().as_bytes())
+        .to_bytes());
+    let route = RouteGrantEnvelope {
+        signature,
+        ..root_route
+    };
+    let route_certificate =
+        summrise_protocol::sign_subkey(&signing(), 1, &route_subkey.verifying_key(), now_ms());
+
+    // A different key, a different certificate: the assertion's own chain.
+    let assertion_subkey = SigningKey::from_bytes(&[0x78; 32]);
+    let principal_certificate =
+        summrise_protocol::sign_subkey(&signing(), 1, &assertion_subkey.verifying_key(), now_ms());
+    assert_ne!(principal_certificate, route_certificate);
+
+    let request = state_call(406);
+    let principal = principal_for(&target.peer_id(), &request);
+    let dialed = timeout(
+        PATIENCE,
+        dialer.dial_principal_for_entry(
+            &route,
+            &route_subkey.verifying_key(),
+            Some(&route_certificate),
+            Some(&principal_certificate),
+            request,
+            principal,
+            "call-406",
+        ),
+    )
+    .await
+    .expect("the dial timed out")
+    .expect("both certificates ride one dial");
+    assert_eq!(dialed.answer["result"]["ok"], true, "{}", dialed.answer);
+
+    let frames = seen.lock().expect("the frame record");
+    assert_eq!(frames.len(), 1, "one frame: {frames:?}");
+    assert_eq!(
+        frames[0]["subkey"],
+        principal_certificate.to_value(),
+        "the assertion certificate at the payload top level"
+    );
+    assert_eq!(
+        frames[0]["route"]["subkey"],
+        route_certificate.to_value(),
+        "the route certificate inside the route value"
     );
     serving.abort();
 }

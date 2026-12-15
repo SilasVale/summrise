@@ -89,10 +89,15 @@ pub(crate) async fn standard_mcp(
         /// deployment's subkey signed it (`None` is the root path and no sibling).
         Grant(GrantEnvelope, Option<summrise_protocol::SubkeyCertificate>),
         Token(crate::channels::TokenScope),
-        Principal(summrise_protocol::PrincipalCredential),
+        Principal(
+            summrise_protocol::PrincipalCredential,
+            Option<summrise_protocol::SubkeyCertificate>,
+        ),
     }
     let (bearer_auth, token_id) = match bearer {
-        crate::mcp::BearerKind::Principal(credential) => (BearerAuth::Principal(*credential), None),
+        crate::mcp::BearerKind::Principal(credential, certificate) => {
+            (BearerAuth::Principal(*credential, certificate), None)
+        }
         crate::mcp::BearerKind::Grant(grant) => {
             let authority = match verify_presented(&app, &device_id, &grant) {
                 Ok(authority) => authority,
@@ -248,7 +253,9 @@ pub(crate) async fn standard_mcp(
     let auth = match &bearer_auth {
         BearerAuth::Grant(grant, subkey) => RequestAuth::Grant(grant, subkey.as_ref()),
         BearerAuth::Token(scope) => RequestAuth::Token(scope),
-        BearerAuth::Principal(credential) => RequestAuth::Principal(credential),
+        BearerAuth::Principal(credential, certificate) => {
+            RequestAuth::Principal(credential, certificate.as_ref())
+        }
     };
     if let Err(error) = ensure_registered(&app, &device_id) {
         return app
