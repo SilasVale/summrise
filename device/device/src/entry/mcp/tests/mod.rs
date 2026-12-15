@@ -35,6 +35,7 @@ use crate::entry::subkey::SubkeyTrust;
 use crate::test_support::TempDir;
 
 pub(crate) mod aggregate;
+pub(crate) mod proxy;
 pub(crate) mod standard;
 
 /// The test root key seed (the S1/remote tests' seed).

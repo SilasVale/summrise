@@ -18,6 +18,7 @@ pub(crate) mod credentials;
 pub(crate) mod forward;
 pub(crate) mod present;
 pub(crate) mod principal_gate;
+pub(crate) mod proxy;
 pub(crate) mod resolve;
 pub(crate) mod self_device;
 pub(crate) mod standard;
