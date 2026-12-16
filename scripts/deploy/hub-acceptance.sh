@@ -40,9 +40,11 @@
 #   B1 compare inventory report vs import report with migrate-control-state.py compare
 #   B2 control dir: matches the import report's after manifest (sha256/bytes; all present allowlist
 #      files — 5 on the real 9VH store, absent join-codes.json/peer-revocations.json = empty/0, not
-#      fabricated), 0600/0640 files, 0700 dir, owner --expected-owner; role.json valid, store_dir ==
-#      control dir, min_epoch <= workspace grant_epoch, subkey files exist under hub data (outside
-#      the control store) owner-only
+#      fabricated), 0600/0640 files, 0700 dir, owner --expected-owner; role.json valid (M4a:
+#      control.root_public_key_file anchor file when named, 64-lowercase-hex), store_dir ==
+#      control dir, min_epoch <= workspace grant_epoch, subkey seed/cert exist under hub data
+#      (outside the control store) owner-only; the epoch certificate is well-formed, names the
+#      workspace grant_epoch and is within its 7-day MAX_SUBKEY_CERT_AGE_MS lifetime
 #   B3 token call: hub-token-proof.py with --token-file (token never printed)
 #   B6 no root seed material anywhere under hub data (subkey epoch seeds and operator token are
 #      allowed only in their documented paths)
@@ -191,7 +193,7 @@ run_assert() { # run_assert <row-id> <assert.py args...>
 }
 
 cat >"$TMP/assert.py" <<'PY'
-import json, os, re, stat, sys, pwd
+import json, os, re, stat, sys, pwd, time
 from pathlib import Path
 
 
@@ -479,17 +481,41 @@ def role_custody(hub_data, control_dir, role_json):
     if min_epoch is not None and isinstance(grant_epoch, int) and min_epoch > grant_epoch:
         probs.append(f"min_epoch {min_epoch} > workspace grant_epoch {grant_epoch}")
     files = []
+    def outside_control(p, label):
+        try:
+            rel_to_control = p.relative_to(control)
+            probs.append(f"{label} is inside the control store ({rel_to_control})")
+        except ValueError:
+            pass
+    # M4a root anchor: public 64-lowercase-hex key file, named by the role file or left to the
+    # compiled build pin. Never a seed; refuse anything that is not the public key shape.
+    root_rel = ctl.get("root_public_key_file")
+    if root_rel is not None:
+        if not isinstance(root_rel, str) or not root_rel.strip():
+            probs.append("root_public_key_file must be a non-empty path")
+        else:
+            rp = (hub / root_rel).resolve() if not os.path.isabs(root_rel) else Path(root_rel).resolve()
+            outside_control(rp, f"root_public_key_file {root_rel!r}")
+            if not rp.is_file():
+                probs.append(f"root_public_key_file {root_rel!r} does not exist")
+            else:
+                try:
+                    rtext = rp.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    probs.append(f"root_public_key_file {root_rel!r} unreadable: {exc}")
+                else:
+                    if not re.fullmatch(r"[0-9a-f]{64}\n?", rtext):
+                        probs.append(f"root_public_key_file {root_rel!r} is not one 64-lowercase-hex Ed25519 public key")
+                    else:
+                        files.append(f"root_anchor:{root_rel}")
+    cert_epoch = None
     for key in ("subkey_key_file", "subkey_certificate_file"):
         rel = ctl.get(key)
         if not rel:
             probs.append(f"{key} missing")
             continue
         p = (hub / rel).resolve() if not os.path.isabs(rel) else Path(rel).resolve()
-        try:
-            rel_to_control = p.relative_to(control)
-            probs.append(f"{key} {rel!r} is inside the control store ({rel_to_control})")
-        except ValueError:
-            pass
+        outside_control(p, f"{key} {rel!r}")
         if not p.is_file():
             probs.append(f"{key} {rel!r} does not exist")
             continue
@@ -497,6 +523,42 @@ def role_custody(hub_data, control_dir, role_json):
         if m not in (0o600, 0o400):
             probs.append(f"{key} {rel!r} mode {m:04o} (owner-only required)")
         files.append(f"{rel}:{m:04o}")
+        if key != "subkey_certificate_file":
+            continue
+        # M4a epoch certificate: {"epoch","public_key","issued_at_ms","signature"}; the
+        # certificate must name the opened workspace epoch and live at most 7 days.
+        try:
+            cert = load_json(p)
+        except Exception as exc:
+            probs.append(f"subkey certificate unreadable: {exc}")
+            continue
+        if not isinstance(cert, dict):
+            probs.append("subkey certificate is not a JSON object")
+            continue
+        c_epoch, c_pub, c_issued, c_sig = (cert.get(k) for k in ("epoch", "public_key", "issued_at_ms", "signature"))
+        if isinstance(c_epoch, bool) or not isinstance(c_epoch, int):
+            probs.append(f"certificate epoch={c_epoch!r}")
+        else:
+            cert_epoch = c_epoch
+            if isinstance(grant_epoch, int) and c_epoch != grant_epoch:
+                probs.append(f"certificate epoch {c_epoch} != workspace grant_epoch {grant_epoch}")
+        if not isinstance(c_pub, str) or not re.fullmatch(r"[0-9a-f]{64}", c_pub):
+            probs.append("certificate public_key is not 64 lowercase hex")
+        if not isinstance(c_sig, str) or not re.fullmatch(r"[0-9a-f]{128}", c_sig):
+            probs.append("certificate signature is not 128 lowercase hex")
+        if isinstance(c_issued, bool) or not isinstance(c_issued, int):
+            probs.append(f"certificate issued_at_ms={c_issued!r}")
+        else:
+            now_ms = int(time.time() * 1000)
+            age_ms = now_ms - c_issued
+            max_age_ms = 7 * 24 * 60 * 60 * 1000
+            days_left = (max_age_ms - age_ms) / 86400000.0
+            if age_ms < -5 * 60 * 1000:
+                probs.append(f"certificate issued_at_ms is in the future (age {age_ms} ms)")
+            elif age_ms > max_age_ms:
+                probs.append(f"certificate age {age_ms} ms exceeds MAX_SUBKEY_CERT_AGE_MS {max_age_ms} (7 days); renew before start")
+            else:
+                files.append(f"cert_epoch:{cert_epoch}:age_h:{age_ms/3600000.0:.1f}:left_h:{max(days_left,0)*24:.1f}")
     if probs:
         finish(False, "; ".join(probs[:8]))
     finish(True, f"role=hub; store_dir={store}; min_epoch={min_epoch} <= grant_epoch={grant_epoch}; custody {', '.join(files)}")
@@ -521,7 +583,7 @@ def root_seed_scan(hub_data):
                 bad.append(rel + " (unexpected seed path)")
             continue
         if base.endswith(".key"):
-            if rel == "mesh/broker.key":
+            if rel in ("identity.key", "mesh/broker.key"):
                 pass
             else:
                 bad.append(rel + " (unexpected key path)")
@@ -541,7 +603,7 @@ def session_store_scan(hub_data):
             hits.append(str(p.relative_to(root)))
     if hits:
         finish(False, "console sessions store present: " + "; ".join(hits))
-    finish(True, "no sessions.json / sessions.db* under hub data (sessions not migrated)")
+    finish(True, "no sessions.json / sessions.db* under hub data (console sessions not migrated; hub entry-sessions.json is the refresh store)")
 
 
 def unit_scan(systemd_dir, expected_version, expected_release_sha, expected_release_channel):

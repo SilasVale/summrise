@@ -1,10 +1,16 @@
 # Deployment tooling and cutover runbooks (final architecture / M6)
 
-This tree owns the **deployment tooling for the spec-M4 + M6 cutover** (hub on `vm2`, console store
-migration, rollback kit/drills, nginx switch, exposure audit, acceptance checks). It is deliberately
-separate from the C5e console-deploy scripts, the release lane (`device/release/**`,
-`scripts/finalize-release.py`, `scripts/verify-release.py`, ...), and Electron P1 (`device/installer`,
-`device/desktop-electron`).
+This tree owns the **deployment tooling for the spec-M4 + M6 cutover** (console-free hub on `vm2`,
+M4a custody ceremony, console store migration, hub-state backup/restore, rollback kit/drills, nginx
+switch, mirror pointer checks, exposure audit, acceptance checks). It is deliberately separate from
+the C5e console-deploy scripts, the release lane (`device/release/**`, `scripts/finalize-release.py`,
+`scripts/verify-release.py`, ...), and Electron (`device/installer`, `device/desktop-electron`).
+
+Status at **main `0a6c1ac9`**: M4a custody/ceremony/P7, M3b control store, priority-order and
+P1/P2/C5c-3/C5c-4/O18/S4/S5 have landed (the console crate still exists pending C5e; release R1's
+8-role/22-asset map is pending — current `device/release` is the 4-role P2 interim). The deploy tools
+already target the final shape and parameterize the C5e/R1 handoff (`candidate-check.py` stays
+8/22 + 6/18; `mirror-pointer.py --roles/--expect-assets` takes the C5e 3/12 interim).
 
 **Nothing here is executed by CI or by a merge.** Every host change is an operator action in the
 runbooks; the scripts are read-only unless a runbook says otherwise, and every mutating script has a
@@ -18,6 +24,9 @@ runbooks; the scripts are read-only unless a runbook says otherwise, and every m
 | Role/config | `deploy/hub/role.json.template`, `deploy/hub/README.md` |
 | nginx | `deploy/nginx/console-saisi.conf.template`, `summrise-static-artifacts.conf.template`, `README.md`; `scripts/deploy/hub-nginx-switch.sh` |
 | Hub install/update | `scripts/deploy/install-hub.sh`, `scripts/deploy/deploy-hub.sh`, `scripts/deploy/lib/hub-unit.sh` |
+| Custody/ceremony | `scripts/deploy/hub-ceremony.sh` (M4a `--subkey-init`/`--sign-subkey`/`--control-bump-epoch` wrapper, cert install/renewal, `--check`); `docs/OPERATIONS.md` M4a section |
+| Hub state | `scripts/deploy/hub-state.py` (`backup`/`verify`/`restore`: control store, workspace, role, refresh store, custody certs) |
+| Mirror/pointer | `scripts/deploy/mirror-pointer.py` (read-only local mirror + origin: pointer, 8/22 leaves, `READY`/`SHA256SUMS`, retained 2.0.50, console 404) |
 | Mesh infra | `scripts/deploy/install-mesh-infra.sh` |
 | Migration | `scripts/deploy/migrate-control-state.py`, `scripts/deploy/hub-token-proof.py`; `deploy/runbooks/control-store-migration.md` |
 | Acceptance/exposure | `scripts/deploy/hub-acceptance.sh`, `scripts/deploy/exposure-audit.sh`, `scripts/deploy/candidate-check.py`; `deploy/runbooks/acceptance.md`, `exposure-audit.md` |
@@ -31,7 +40,8 @@ runbooks; the scripts are read-only unless a runbook says otherwise, and every m
 
 - `deploy/runbooks/m6-cutover.md` — the executable Phase A–L checklist (the taskbook
   `/mnt/build/lanes24/final-deploy-taskbook.md` remains the design reference; this runbook records
-  the repo-tooling deltas).
+  the repo-tooling deltas, including the landed M4a ceremony CLI, root anchor in `role.json`,
+  hub-state backup/restore and `mirror-pointer.py`).
 - `deploy/runbooks/control-store-migration.md` — copy-based console→hub migration and verification.
 - `deploy/runbooks/rollback.md` — first-release rollback to live 2.0.50 bytes/setup, Drills A/B,
   later 2.1.x rollback, never-do.
@@ -52,9 +62,9 @@ runbooks; the scripts are read-only unless a runbook says otherwise, and every m
   `scripts/deploy/test-python-tools.py` use `mktemp` fixture directories, loopback HTTP servers and
   fake `systemctl`/`nginx`/broker shims only. `--fixture` mode is for tests; deployment mode runs
   real commands and fails closed on missing inputs.
-- **Re-verify before cutover**: `deploy/interfaces-pending.md` lists every assumption that waits on
-  landed hub-role / M3b / M4 / M5 / C5c / Electron / release code or the Phase 0 survey. Clear or
-  update it on the landed trees before Phase C.
+- **Re-verify before cutover**: `deploy/interfaces-pending.md` lists each interface with its
+  `0a6c1ac9` status. Remaining opens: B-7 workspace `mesh` record admin path, B-8 H4/C5e TLS-assumption
+  scripts, B-11 R1 release role map (C5e interim 3/12). Clear or record them before Phase C/D.
 - **Hub release facts**: `install-hub.sh` renders the hub unit from the packaging template with
   `--release-version <v> --release-sha <hub sha> --release-channel <ch>`; `deploy-hub.sh` updates the
   installed unit in place and backs it up (`.bak-<prev>`) alongside the binary, restoring both on
@@ -66,7 +76,23 @@ runbooks; the scripts are read-only unless a runbook says otherwise, and every m
   artifacts and the release document/inventory with the release public key. `candidate-check.py`
   takes `--launcher-public-key`, `--release-public-key`, `--release-cmd`; `--skip-signature-check`
   is offline-review only (recorded SKIPPED). Default 8 roles/22 assets; D3 fallback 6 roles/18 assets.
+- **M4a custody**: `role.json` names `control.root_public_key_file` (`secrets/root.pub`; public
+  64-lowercase-hex anchor; `--no-root-anchor` for a build-pin-only deployment). Subkey epoch seeds
+  and certificates live under `secrets/` (0600); the certificate JSON is
+  `{"epoch","public_key","issued_at_ms","signature"}` and lives at most **7 days**
+  (`MAX_SUBKEY_CERT_AGE_MS`); there is no `signed_epoch` JSON field. Renewal = holder `--sign-subkey`
+  with `--from-cert <old cert>` + `hub-ceremony.sh --install-cert`; rotation = install pre-signed
+  N+1 files, `hub-ceremony.sh --bump --expect-epoch N --apply` (stopped hub, holds `control.lock`),
+  restart. `hub-state.py` backs up and restores the hub state including custody/refresh certs.
+- **Rollback/retire**: `hub-nginx-switch.sh --to console` returns the origin to the 2.0.50 9VH
+  upstream; `deploy-hub.sh --rollback` rolls a 2.1.x binary/unit back; `hub-state.py restore --apply
+  --force` restores the hub state (archiving the replaced state to a sibling dir); the 9VH kit and
+  console retire remain in `runbooks/rollback.md`.
+- **Final-shape handoff (R1/C5e)**: `candidate-check.py` stays 8 roles/22 assets default + 6/18 D3
+  fallback; `mirror-pointer.py` defaults to 8/22 and accepts `--roles`/`--expect-assets` for the C5e
+  3/12 interim; fixtures cover the current 4/14 release tests unchanged. R1 lands `ROLES`/assets;
+  C5e removes `device/console`, the console assets and scripts. Do not edit release assets here.
 - **Handoffs**: live docs (`docs/OPERATIONS.md`, `RELEASE*`, `ENVIRONMENT.md`, `MAINTENANCE.md`,
   `docs/console-deploy.md`) are owned by the docs lane/C5e; CI (`ci.yml`) is owned by its lane; the
-  release lane owns asset lists, finalizer/verifier and candidate mode. This lane supplies handoff
-  deltas in `/mnt/build/lanes24/deploy-tooling.md`, not edits to those files.
+  release lane owns asset lists, finalizer/verifier and candidate mode. This lane's handoff/report is
+  `/mnt/build/lanes24/c5d-deploy.md` (with an `m6-runbook` deltas section).

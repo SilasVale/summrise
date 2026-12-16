@@ -1,6 +1,10 @@
 # Exposure audit (A6–A9, B2 static) — after the origin switch, before publishing
 
-`scripts/deploy/exposure-audit.sh` is the read-only exposure/ingress audit for the hub cutover. It
+`scripts/deploy/exposure-audit.sh` is the read-only exposure/ingress audit for the hub cutover.
+(For the static mirror pointer and leaf set use `scripts/deploy/mirror-pointer.py`; for the hub's
+M4a custody/root-anchor/certificate lifetime use `scripts/deploy/hub-ceremony.sh --check` and
+`hub-acceptance.sh` B2. `exposure-audit.sh` owns listeners, nginx vhost/snippet, cert expiry, host
+gate and forged-header/unauth probes.) It
 runs in **deployment mode** on `vm2` (real `ss`, `ps`, `systemctl`, nginx files, origin/loopback probes
 and `openssl`); there is no dry-run. It fails closed: missing inputs, unreadable nginx files, a missing
 cert file, a failed probe or a fixture flag without `--fixture` is an error, never a silent skip.

@@ -18,9 +18,33 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 1. **Migration** is copy-based with `workspace.hub` unset, then a separate
    `summrise-device --designate-hub --data /var/lib/summrise-hub` (service stopped). `migrate-control-state.py
    import --designate-hub` does both in one command; `--hub-node-id` is fixture/recovery only (B-1).
-2. **Custody paths**: `role.json` (at `/var/lib/summrise-hub/role.json`, 0600) uses `store_dir: "control"`,
-   `subkey_key_file: "secrets/epoch-<N>.seed"`, `subkey_certificate_file: "secrets/epoch-<N>.cert.json"`,
-   `operator.token` in `secrets/operator.token` — not the taskbook's example `control/subkey.*` (B-2).
+2. **Custody (M4a landed `0a6c1ac9`)** — `role.json` (at `/var/lib/summrise-hub/role.json`, 0600) uses
+   `store_dir: "control"`, `subkey_key_file: "secrets/epoch-<N>.seed"`,
+   `subkey_certificate_file: "secrets/epoch-<N>.cert.json"`,
+   `root_public_key_file: "secrets/root.pub"`, `min_epoch: <N>`; `operator.token` stays in
+   `secrets/operator.token` (B-2). The root anchor is public; the root seed never leaves the holder.
+   `scripts/deploy/hub-ceremony.sh` wraps the M4a one-shot CLI (`--subkey-init`, `--sign-subkey`,
+   `--control-bump-epoch`, `--designate-hub`):
+   ```bash
+   C="scripts/deploy/hub-ceremony.sh --hub-data /var/lib/summrise-hub --role-json /var/lib/summrise-hub/role.json"
+   # C3 root anchor (public key; --root-public-key-file on install-hub copies it to secrets/root.pub):
+   sudo -u summrise $C --check                       # flags/role/anchor/custody/cert lifetime
+   sudo -u summrise $C --init --epoch $N --pub-out /tmp/epoch-$N.pub     # subkey seed 0600; pub only leaves
+   # holder offline (root seed never on the hub):
+   summrise-device --sign-subkey --root-key-file <holder-seed> --epoch $N \
+     --subkey-public-key "$(cat epoch-$N.pub)" --out epoch-$N.cert.json
+   sudo -u summrise $C --install-cert --epoch $N --cert epoch-$N.cert.json   # 0600, backs up a renewal
+   # optional pre-generated epoch N+1 (same init/sign/install-cert --epoch N+1); do not bump yet
+   ```
+   The certificate JSON is `{"epoch","public_key","issued_at_ms","signature"}` and lives at most
+   **7 days** (`MAX_SUBKEY_CERT_AGE_MS`) — there is no `signed_epoch` field in the JSON. Renew with the
+   holder before expiry: `--sign --epoch $N --from-cert <current cert> --root-key-file <holder-seed>
+   --out renew.json` then `--install-cert --epoch $N --cert renew.json`. Rotation is **offline**:
+   stop the hub, `$C --bump --expect-epoch $N` (dry-run) then `--apply` (backs up `role.json`, points it
+   at N+1 with `min_epoch: N+1`, runs `--control-bump-epoch --expect-epoch $N` under `control.lock`,
+   restores `role.json` on refusal), restart. `--check` fails a stale cert or a missing anchor.
+   Canonical token bytes and holder handoff remain the offline ceremony; `hub-ceremony.sh` never
+   prints a seed or the operator token.
 3. **Acceptance `--token-file`** is an existing pre-cutover **device bearer token** (`srm_...`) for
    `POST /mcp/<id>` (B3) — never `secrets/operator.token` (the sign-in credential).
 4. **Origin switch** uses `hub-nginx-switch.sh` (one active `proxy_pass` line only, exact backup,
@@ -128,14 +152,23 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       `--release-version 2.1.0 --release-sha <hub sha> --release-channel canary`; installs
       `/opt/summrise-hub/summrise-device`, unit, `/var/lib/summrise-hub/{control,secrets,mesh,import,evidence}`,
       `role.json` (0600), enables (does **not** start) `summrise-hub.service`.
-- [ ] Custody ceremony (C5b-M4/M5 runbook; not invented here): epoch-`N` subkey
-      `secrets/epoch-N.seed` + signed `secrets/epoch-N.cert.json` (0600, owner `summrise`); optional
-      `N+1`; root seed stays with the holder — **never** on the hub. `role.json` `min_epoch` matches.
+- [ ] Custody ceremony (M4a; exact commands in the deltas above and `docs/OPERATIONS.md`): install
+      the holder's public root anchor as `secrets/root.pub` (or pass `--root-public-key-file` to
+      `install-hub.sh`), generate the epoch-`N` subkey seed on the hub (`hub-ceremony.sh --init
+      --epoch $N`), sign the certificate on the holder's offline medium (`--sign-subkey`), install it
+      (`hub-ceremony.sh --install-cert --epoch $N`), and pre-generate `N+1` seed + signed cert for the
+      rotation step. Root seed stays with the holder — **never** on the hub. `role.json` `min_epoch`
+      matches `N`; `hub-ceremony.sh --check` prints `CHECK_OK` and the certificate expiry. Note the
+      certificate's 7-day lifetime — sign it on ceremony day, not days before the window; schedule
+      renewal before expiry (holder `--sign --from-cert` + `--install-cert`).
 - [ ] Review `systemctl cat summrise-hub` / `show -p ExecStart`: it must include
       `--release-version 2.1.0 --release-sha <hub sha> --release-channel canary` and no
-      `__RELEASE_*__` placeholders (no secret/root-seed/page-dir flags; no `--allow-public-bind`),
-      modes/ownership, `nginx -t`; nothing listens on 7736/7737 yet.
-- [ ] Evidence: install output, role/secret modes, redacted unit, `ss` before start, custody statement.
+      `__RELEASE_*__` placeholders (no secret/root-seed/page-dir flags; no `--allow-public-bind`; no
+      `--role`; the root anchor comes from `role.json`, not ExecStart), modes/ownership, `nginx -t`;
+      nothing listens on 7736/7737 yet. B7 `migrate-control-state.py --role-json` validates anchor +
+      custody + `min_epoch <= workspace.grant_epoch`.
+- [ ] Evidence: install output, role/secret modes, `hub-ceremony.sh --check`, redacted unit, `ss`
+      before start, custody statement.
 
 ## Phase D — Mesh infrastructure (vm2; no origin impact)
 
@@ -185,19 +218,25 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
        `--operator-token-dest /var/lib/summrise-hub/secrets/operator.token`, `--role-json
        /var/lib/summrise-hub/role.json` → `compare` OK. (Details: `control-store-migration.md`.)
        On any diff/refusal: STOP, do not start the hub.
-6. [ ] Start hub: `sudo systemctl enable --now summrise-hub`; wait; loopback
+6. [ ] **Hub-state kit before start** (rollback/hub-move source; service still stopped):
+       `sudo python3 scripts/deploy/hub-state.py backup --hub-data /var/lib/summrise-hub --kit
+       /var/backups/summrise-hub-$TS --out $EV/hub-state-backup-$TS.json` → `BACKUP_OK`;
+       `verify --kit ...` → `VERIFY_OK`. It includes control/workspace, role, refresh store
+       (`entry-sessions.json`), custody certs/seeds/anchor/operator token and `identity.key`, refuses a
+       live `control.lock` and any root seed. Keep the 0700/0600 kit with custody material.
+7. [ ] Start hub: `sudo systemctl enable --now summrise-hub`; wait; loopback
        `curl -sS -H 'Host: console.saisi.online' http://127.0.0.1:7736/health` → 200
        `status=ok, version=2.1.0, role=hub, scope=hub` (the version comes from the unit's
        `--release-version` fact); `ss -ltnp` shows 7736/7737 on 127.0.0.1 only;
        wrong Host → 421; journal has no root-seed load. If it fails → recovery/rollback; do not switch
        origin.
-7. [ ] Switch origin: `hub-nginx-switch.sh --to hub --check`; then apply with
+8. [ ] Switch origin: `hub-nginx-switch.sh --to hub --check`; then apply with
        `--backup-dir /var/backups/summrise-2.0.50-$TS --probe-origin https://console.saisi.online
        --expect-version 2.1.0 --expect-role hub --expect-scope hub`; verify origin `/health` = 2.1.0
        hub, page meta 2.1.0, existing token call 200. Record `T_cutover`. On switch failure, restore
        the backup / `--to console` and stop (no pointer).
-8. [ ] Record evidence: migration reports/compare, loopback health, `ss`, nginx switch evidence,
-       origin checks, kit verification, audit export, timestamps.
+9. [ ] Record evidence: migration reports/compare, loopback health, `ss`, nginx switch evidence,
+       origin checks, kit verification, audit export, timestamps, hub-state backup/verify.
 
 ## Phase F — Legacy session/route checks (read-only)
 
@@ -221,8 +260,11 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       unit release facts); verify 2.0.50 origin
       health/page meta/token/`/installer`; record timings.
 - [ ] Re-cutover: stop console; remove and re-seal the seed; fresh control-store import/designate/
-      compare (or recorded pre-drill restore); start hub; `hub-nginx-switch.sh --to hub`; verify
-      2.1.0 origin health/page/token; `T_cutover` final; write `rollback-drill-A.md` (F1).
+      compare — or, when the hub state was not modified during the drill, restore the pre-drill
+      `hub-state.py` kit (`restore --kit ... --apply --force`; dry-run first; it archives the replaced
+      state to a sibling `*.pre-restore-<TS>/` and refuses a held `control.lock`); start hub;
+      `hub-nginx-switch.sh --to hub`; verify 2.1.0 origin health/page/token; `T_cutover` final; write
+      `rollback-drill-A.md` (F1).
 - [ ] Drill A red → STOP; fix; repeat. No pointer advance before it is green.
 
 ## Phase H — Upgrade operator devices and Electron (canary first)
@@ -240,9 +282,11 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
 - [ ] Re-run `exposure-audit.sh` and `hub-acceptance.sh` in deployment mode after re-cutover/devices;
       all rows PASS (37 acceptance + exposure rows), evidence `mode: deployment`.
 - [ ] Manual rows in `acceptance.md`: B4 audit pair (one auth+audit pair at target, one ingress at hub,
-      no hub auth row), B5 enroll/mint/call/revoke, B6 custody scans, B7 epoch rotation (C5b-M4/M5),
-      B9 audit continuity, B10 revocations, C3 mesh path, C4 node delivery, D rows, E2/E3 release checks,
-      F1–F4.
+      no hub auth row), B5 enroll/mint/call/revoke, B6 custody scans (`hub-ceremony.sh --check` +
+      `hub-state.py verify` + no root seed under hub data), B7 epoch rotation (M4a: `--control-bump-epoch`
+      through `hub-ceremony.sh --bump --expect-epoch N --apply`; prove a stale-epoch token refused after
+      N+1; rollback boundary), B9 audit continuity, B10 revocations, C3 mesh path, C4 node delivery,
+      D rows, E2/E3 release checks, F1–F4.
 - [ ] Any FAIL/STOP → do not publish; follow the decision tree in `rollback.md` §1.
 
 ## Phase J — Publish, verify, soak, record (release lane; pointer CAS)
@@ -251,8 +295,15 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       `artifactUrl` v2.1.0/canary device exe, previous 2.0.50 raw sha); E2 `verify-release.py` all PASS
       (22 assets, or the approved 18-asset D3 fallback, hub checks, no console/shell, tag/source);
       E3 mirror 22/22 (or 18/18 fallback) + console URL 404 + v2.0.50 16/16 intact.
+- [ ] **Deploy read-only pointer check** after S6: `python3 scripts/deploy/mirror-pointer.py
+      --mirror-root /var/lib/summrise --version 2.1.0 --channel canary --origin
+      https://console.saisi.online --out $EV/mirror-pointer-2.1.0.json` → `MIRROR_POINTER_OK` (pointer,
+      8-role/22-asset leaves, `READY`/`SHA256SUMS`, inventory roles, no console leaf, retained 2.0.50
+      16/16, origin `no-store` pointer / `immutable` leaves / console 404 / unknown 404). Replace
+      `--roles`/`--expect-assets` only for the approved C5e 3/12 interim or D3 6/18 fallback.
 - [ ] `candidate-check.py` now fails (`candidate-before-pointer violated`) — expected; do not use as a
-      post-advance gate.
+      post-advance gate. `mirror-pointer.py` is the post-advance mirror/pointer check. Take a fresh
+      `hub-state.py backup` kit after acceptance for the rollback window.
 - [ ] Soak ≥ 60 min: pointer stable, 2 devices 2.1.0 online, one update each, no restart loop, page
       meta 2.1.0, hub uptime increasing, `.bak` exists, no console (`soak/`).
 - [ ] E5 `RELEASE.md`: 22 pins (or 18 for the approved fallback), tag/source, topology, migration,
@@ -269,7 +320,8 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       paths; no process/listener.
 - [ ] vm2: no `summrise-console-staging` unit/paths; `nginx -T` no console upstream; mirror regex pruned
       of `console|shell` **only after** the rollback window closes (and v2.0.50/v2.0.49 dirs only if the
-      kit is fully held offline); record `decommission-vm2.txt`.
+      kit is fully held offline); after pruning re-run `mirror-pointer.py --previous-version ""`
+      (or the pruned previous) → `MIRROR_POINTER_OK`; record `decommission-vm2.txt`.
 - [ ] Do **not** edit `cloudflared`/DNS during the cutover; `mcp.saisi.online` retirement is a separate
       approved follow-up (D9).
 - [ ] E7 evidence; git grep for console scripts/docs (other lanes/C5e).
@@ -280,9 +332,11 @@ Record commands, outputs (redacted), timestamps and who for every step. No secre
       owner/date and destruction plan; holder custody statement.
 - [ ] Fold corrections found by drills/acceptance back into the taskbook/runbooks (F4) — record deltas,
       including any surveyed values that differed from `deploy/site-values.md`.
-- [ ] Known limits recorded honestly: no STUN (D8); pending B-4 wire shapes and B-1/B-2/B-7/B-9/B-10/B-11
-      statuses; PS scripts dry-run/verified on 9VH (not on CI/dev); test evidence is fixture-only;
-      fixture-mode output never cited as acceptance.
+- [ ] Known limits recorded honestly: no STUN (D8); open items from `deploy/interfaces-pending.md`
+      at the window (B-7 workspace mesh record path, B-8 H4/C5e scripts, B-11 R1 asset map where the
+      landed release shape differs); PS scripts dry-run/verified on 9VH (not on CI/dev); test evidence
+      is fixture-only; fixture-mode output never cited as acceptance; certificate 7-day renewal
+      cadence and holder availability recorded; hub-state kit location/retention recorded.
 - [ ] Sign-off: Lead/operator/witness; stop conditions closed; next steps (mirror prune after window,
       follow-ups).
 

@@ -603,6 +603,26 @@ def validate_role(role_path: Path, hub_data: Path, store_dir: str):
         if field == "subkey_key_file" and mode & 0o077:
             raise MigrationError(f"subkey key file {p} is mode {oct(mode)}; expected owner-only (e.g. 0600)")
         custody[field] = {"exists": True, "mode": oct(mode)}
+    # M4a: root anchor is public (64 lowercase hex) and named by control.root_public_key_file.
+    # It is optional when the compiled build pin is the anchor, but when named the hub (and
+    # --designate-hub) resolve it at open time, so a missing/malformed file is a STOP before the
+    # copy. Never a root seed; a seed in this path is refused by shape.
+    root_anchor = control.get("root_public_key_file")
+    if root_anchor is not None:
+        if not isinstance(root_anchor, str) or not root_anchor.strip():
+            raise MigrationError("role.json: control.root_public_key_file must be a non-empty path")
+        p = Path(root_anchor) if os.path.isabs(root_anchor) else hub_data / root_anchor
+        if not p.exists():
+            raise MigrationError(f"root anchor file for control.root_public_key_file does not exist: {p}")
+        if not p.is_file():
+            raise MigrationError(f"root anchor path for control.root_public_key_file is not a file: {p}")
+        try:
+            text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise MigrationError(f"root anchor file {p} is unreadable: {exc}")
+        if not re.fullmatch(r"[0-9a-f]{64}\n?", text):
+            raise MigrationError(f"root anchor file {p} must hold one 64-lowercase-hex Ed25519 public key (optional trailing newline)")
+        custody["root_public_key_file"] = {"exists": True, "path": root_anchor}
     return {"role_json": str(role_path), "store_dir": r_store, "min_epoch": epoch, "custody": custody}
 
 
