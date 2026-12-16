@@ -703,3 +703,233 @@ fn a_legacy_root_file_has_no_certificate_and_loads_as_root() {
         "and a pre-subkey file still loads through the signed entry point"
     );
 }
+
+// ---- C5b M5 drill: R1 — the pinned revocation state across a rotation ----
+
+/// The epoch-2 subkey used for the post-rotation snapshot.
+fn rotation_signing() -> SigningKey {
+    SigningKey::from_bytes(&[0x54; 32])
+}
+
+fn rotation_certificate(epoch: u64, issued_at_ms: u64) -> summrise_protocol::SubkeyCertificate {
+    summrise_protocol::sign_subkey(
+        &signing(),
+        epoch,
+        &rotation_signing().verifying_key(),
+        issued_at_ms,
+    )
+}
+
+/// R1: revocations stay on the existing snapshot channel (never over P7). A snapshot pinned under
+/// the epoch-1 subkey is untouched when the process floor rotates to 2; an epoch-1-signed
+/// snapshot at a higher epoch can no longer move it; a forged or foreign snapshot is refused and
+/// writes nothing; a re-signed epoch-2 snapshot pins, persists and reloads at the raised floor;
+/// lower/equal revocation epochs never lower or merge the pin.
+#[test]
+fn the_revocation_state_stays_pinned_and_unspoofable_across_a_rotation() {
+    let (_dir, pin) = pin("rotation");
+    let root = signing();
+    let cert_one = subkey_certificate(1, CERT_NOW - 1_000);
+    let cert_two = rotation_certificate(2, CERT_NOW - 1_000);
+
+    // Before the rotation (floor 1): the epoch-1 subkey signs the snapshot. State: revocation
+    // epoch 2, peer 0x11 revoked, persisted with its epoch-1 certificate.
+    let before = signed(2, &[&peer(0x11)], WORKSPACE, &subkey_signing());
+    assert_eq!(
+        pin.apply_signed(
+            &before,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&cert_one),
+            1
+        ),
+        Ok(Applied::Replaced)
+    );
+    assert_eq!(pin.snapshot().expect("the snapshot is pinned"), before);
+    assert_eq!(pin.epoch(), Some(2));
+    assert!(pin.is_revoked(&peer(0x11)));
+    let pinned_bytes = std::fs::read(pin.path()).expect("the pin file reads");
+    let stored: serde_json::Value =
+        serde_json::from_slice(&pinned_bytes).expect("the stored pin is JSON");
+    assert_eq!(
+        stored["subkey"]["epoch"], 1,
+        "the snapshot was signed under the epoch-1 subkey before the rotation"
+    );
+
+    // The rotation raises the process floor to 2. The pinned state itself is untouched until a
+    // valid epoch-2-signed snapshot replaces it on the existing channel.
+    let floor = 2;
+    assert_eq!(pin.epoch(), Some(2));
+    assert_eq!(pin.snapshot().expect("still pinned"), before);
+    assert!(pin.is_revoked(&peer(0x11)));
+
+    // An epoch-1-subkey snapshot at a higher revocation epoch is refused by the raised floor: it
+    // cannot move the pin after the rotation.
+    let stale_subkey = signed(3, &[&peer(0x11), &peer(0x22)], WORKSPACE, &subkey_signing());
+    assert_eq!(
+        pin.apply_signed(
+            &stale_subkey,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&cert_one),
+            floor
+        ),
+        Err(StoreError::BadSignature),
+        "an epoch-1 snapshot is below the post-rotation floor"
+    );
+    assert_eq!(pin.epoch(), Some(2), "a refused snapshot moves nothing");
+    assert!(!pin.is_revoked(&peer(0x22)));
+    assert_eq!(
+        std::fs::read(pin.path()).expect("the pin file reads"),
+        pinned_bytes,
+        "a refused snapshot writes nothing"
+    );
+
+    // A forged snapshot with a valid epoch-2 certificate (signed by a foreign key) is refused.
+    let foreign = SigningKey::from_bytes(&[0x55; 32]);
+    let forged = signed(3, &[&peer(0x22)], WORKSPACE, &foreign);
+    assert_eq!(
+        pin.apply_signed(
+            &forged,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&cert_two),
+            floor
+        ),
+        Err(StoreError::BadSignature),
+        "the certificate names the epoch-2 subkey; the foreign signature fails"
+    );
+    assert_eq!(pin.snapshot().expect("still pinned"), before);
+    assert_eq!(
+        std::fs::read(pin.path()).expect("the pin file reads"),
+        pinned_bytes
+    );
+
+    // A foreign-workspace snapshot signed by the real epoch-2 subkey is refused whole.
+    let other_workspace = signed(
+        3,
+        &[&peer(0x22)],
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        &rotation_signing(),
+    );
+    assert_eq!(
+        pin.apply_signed(
+            &other_workspace,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&cert_two),
+            floor
+        ),
+        Err(StoreError::WorkspaceMismatch)
+    );
+    assert_eq!(pin.snapshot().expect("still pinned"), before);
+    assert_eq!(
+        std::fs::read(pin.path()).expect("the pin file reads"),
+        pinned_bytes
+    );
+
+    // Monotonicity still holds under the new subkey: a lower revocation epoch is stale and an
+    // equal epoch with a different set is ignored — never un-revoking 0x11 or revoking 0x44.
+    let lower = signed(1, &[&peer(0x33)], WORKSPACE, &rotation_signing());
+    assert_eq!(
+        pin.apply_signed(
+            &lower,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&cert_two),
+            floor
+        ),
+        Ok(Applied::Stale)
+    );
+    let same_epoch = signed(2, &[&peer(0x44)], WORKSPACE, &rotation_signing());
+    assert_eq!(
+        pin.apply_signed(
+            &same_epoch,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&cert_two),
+            floor
+        ),
+        Ok(Applied::EqualEpochIgnored)
+    );
+    assert!(pin.is_revoked(&peer(0x11)));
+    assert!(!pin.is_revoked(&peer(0x33)));
+    assert!(!pin.is_revoked(&peer(0x44)));
+    assert_eq!(
+        std::fs::read(pin.path()).expect("the pin file reads"),
+        pinned_bytes
+    );
+
+    // The re-signed epoch-2 snapshot (the existing revocation channel, not P7) replaces the pin
+    // and persists with its epoch-2 certificate; it keeps the earlier revocation.
+    let after = signed(3, &[&peer(0x11), &peer(0x22)], WORKSPACE, &rotation_signing());
+    assert_eq!(
+        pin.apply_signed(
+            &after,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&cert_two),
+            floor
+        ),
+        Ok(Applied::Replaced)
+    );
+    assert_eq!(pin.epoch(), Some(3));
+    assert!(pin.is_revoked(&peer(0x11)), "an earlier revocation stays revoked");
+    assert!(pin.is_revoked(&peer(0x22)));
+    let rotated_bytes = std::fs::read(pin.path()).expect("the pin file reads");
+    let stored: serde_json::Value =
+        serde_json::from_slice(&rotated_bytes).expect("the stored pin is JSON");
+    assert_eq!(
+        stored["subkey"]["epoch"], 2,
+        "the replacement snapshot was signed under the epoch-2 subkey"
+    );
+
+    // A later forged snapshot cannot replace the pinned epoch-2 state.
+    let forged_later = signed(9, &[&peer(0x11)], WORKSPACE, &foreign);
+    assert_eq!(
+        pin.apply_signed(
+            &forged_later,
+            &root.verifying_key(),
+            WORKSPACE,
+            CERT_NOW,
+            true,
+            Some(&cert_two),
+            floor
+        ),
+        Err(StoreError::BadSignature)
+    );
+    assert_eq!(pin.epoch(), Some(3));
+    assert_eq!(
+        std::fs::read(pin.path()).expect("the pin file reads"),
+        rotated_bytes,
+        "a refused snapshot writes nothing"
+    );
+
+    // A restart re-verifies the chained snapshot from the file at the raised floor and keeps the
+    // revoked set.
+    drop(pin);
+    let restarted = RevocationPin::new(&_dir.join("data"));
+    assert_eq!(
+        restarted.load_signed(&root.verifying_key(), WORKSPACE, true, floor, CERT_NOW),
+        Ok(Some(3)),
+        "the epoch-2 chained snapshot reloads at floor 2"
+    );
+    assert_eq!(restarted.epoch(), Some(3));
+    assert!(restarted.is_revoked(&peer(0x11)));
+    assert!(restarted.is_revoked(&peer(0x22)));
+    assert!(!restarted.is_revoked(&peer(0x33)));
+}
