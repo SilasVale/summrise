@@ -154,7 +154,7 @@ binary's identity.
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_BROWSER_SOURCE` | `scripts/publish-canary.bash:393` | unset: no browser pack source | directory | The browser pack source for a publish. | operator | unset |
+| `SUMMRISE_BROWSER_SOURCE` | `scripts/publish-canary.bash:398` | unset: no browser pack source | directory | The browser pack source for a publish. | operator | unset |
 | `SUMMRISE_SIGN_PFX` | `scripts/publish-canary.bash:130` | empty: unsigned | path | The signing certificate for the publish. | operator | unset |
 | `SUMMRISE_SIGN_PASSWORD` | `scripts/publish-canary.bash:131` | empty | password | The signing certificate's password. Secret. | operator | unset |
 | `SUMMRISE_SIGN_TIMESTAMP` | `scripts/publish-canary.bash:132` | `http://timestamp.digicert.com` | URL | The timestamp authority for signing. | operator | unset |
@@ -175,7 +175,7 @@ binary's identity.
 | `SUMMRISE_LAUNCH_SOURCE` / `SUMMRISE_DEVICE_SOURCE` | `scripts/publish-canary.bash:261-262` | unset: cargo-xwin build | executable path | Prebuilt Windows launcher/device override (rehearsal keeps the real xwin build) | operator/test | unset |
 | `SUMMRISE_HUB_SOURCE` / `SUMMRISE_BROKER_SOURCE` / `SUMMRISE_RELAY_SOURCE` | `scripts/publish-canary.bash:291-293` | unset: native build on Linux; fail by name elsewhere | executable path | Prebuilt Linux hub/broker/relay artifacts; non-Linux hosts must supply them | operator/test | unset |
 | `SUMMRISE_SETUP_SOURCE` | `scripts/publish-canary.bash:356` | unset: local NSIS build | executable path | Prebuilt setup override (the rehearsal builds NSIS from fake payloads) | operator/test | unset |
-| `SUMMRISE_SOURCE_SHA` | `scripts/publish-canary.bash:95`; `scripts/rehearse-release.sh:134` | unset: `git rev-parse HEAD` | 40-hex commit | The source SHA recorded in the staged inventory; the rehearsal uses its fixture tag's peeled commit | operator/test | unset |
+| `SUMMRISE_SOURCE_SHA` | `scripts/publish-canary.bash:100`; `scripts/rehearse-release.sh:134` | unset: `git rev-parse HEAD` | 40-hex commit | The source SHA recorded in the staged inventory; the rehearsal uses its fixture tag's peeled commit | operator/test | unset |
 | `SUMMRISE_LAUNCHER_SEED` | `.github/workflows/installer.yml:168` | unset: the CI build fails | hex seed | The launcher signing seed the release CI derives the public key from. Secret. | operator | unset |
 | `SUMMRISE_RELEASE_SEED` | `.github/workflows/installer.yml:169` | unset: the CI build fails | hex seed | The release signing seed. Secret. | operator | unset |
 
