@@ -360,7 +360,7 @@ fn the_mcp_adapter_maps_the_door_row_and_uses_the_hub_clock() {
         "the stored row has no sentence; the read path adds it"
     );
     assert_eq!(
-        super::sentence::line_sentence(&console),
+        super::sentence::line_sentence(console),
         "Read the machine's facts",
         "the generic stored-row sentence names the tool, never its raw name"
     );
@@ -904,13 +904,9 @@ fn a_fresh_index_reads_empty_and_states_the_whole_day() {
 }
 
 fn futures_lite_block<F: std::future::Future>(future: F) -> F::Output {
-    use std::task::{Context, Poll, Wake, Waker};
-    struct Noop;
-    impl Wake for Noop {
-        fn wake(self: Arc<Self>) {}
-    }
-    let waker = Waker::from(Arc::new(Noop));
-    let mut context = Context::from_waker(&waker);
+    use std::task::{Context, Poll, Waker};
+    let waker = Waker::noop();
+    let mut context = Context::from_waker(waker);
     let mut future = std::pin::pin!(future);
     loop {
         match future.as_mut().poll(&mut context) {

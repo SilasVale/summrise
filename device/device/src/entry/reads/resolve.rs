@@ -35,6 +35,7 @@ pub(crate) fn resolve(reads: &ReadState, presented: &str) -> Result<DeviceRef, A
 
 /// Parse the required `?device=` of the three target reads: absent is the 400 `device_required`;
 /// anything else resolves or gets the identical 404.
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 pub(crate) fn required_device(
     reads: &ReadState,
     presented: Option<&str>,

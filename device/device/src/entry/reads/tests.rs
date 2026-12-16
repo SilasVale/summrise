@@ -1316,8 +1316,8 @@ async fn target_refusals_and_malformed_documents_map_to_200_unknown() {
         ),
     ];
     let path = format!("/journal/read?device={b}");
-    let mut rows_before = ingress_rows(&door).len();
     for (index, (answer, reason)) in cases.into_iter().enumerate() {
+        let rows_before = ingress_rows(&door).len();
         forwarder.set_ok(answer);
         let (status, body, _) = get(&door, Some(&cookie), &path).await;
         assert_eq!(
@@ -1337,7 +1337,6 @@ async fn target_refusals_and_malformed_documents_map_to_200_unknown() {
             "case {index}: the attempt still writes one ingress row"
         );
         assert_eq!(rows.last().unwrap()["status"], 200);
-        rows_before += 1;
     }
     assert!(door.index_rows().is_empty());
 }

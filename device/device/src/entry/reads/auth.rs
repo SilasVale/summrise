@@ -15,6 +15,7 @@ use crate::entry::door::{entry_error, DoorState};
 
 /// Verify one J-row request against the entry's assertion gate. Returns the verified principal, or
 /// the closed auth response (`entry_auth_required` family, 401/403, `no-store`).
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 pub(crate) fn verify_operator(
     state: &DoorState,
     method: &Method,

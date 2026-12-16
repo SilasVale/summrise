@@ -98,6 +98,7 @@ struct DaySummary {
 }
 
 /// The opened hub audit index, or the closed 503 when this door has none (direct fixtures only).
+#[allow(clippy::result_large_err)] // the closed error answer is the wire Response every door returns
 fn index(state: &DoorState) -> Result<&AuditLog, Response> {
     state.audit_index.as_deref().ok_or_else(super::unavailable)
 }
