@@ -2,6 +2,7 @@
 
 mod feed;
 mod handler;
+mod opener;
 mod refusal;
 mod relay;
 mod request;

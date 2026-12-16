@@ -87,47 +87,30 @@ pub(crate) async fn terminal_stream_handler(
     };
 
     if is_opener {
-        // The mesh opener, when one is wired, replaces the console link for this
-        // route only (C5a-S3); without one the console `stream_open` remains the
-        // transition fallback, byte-for-byte the pre-S3 path. Feed, viewer and
-        // gate semantics above are identical on both legs.
-        if let Some(opener) = state.terminal_streams.as_ref() {
-            match opener.open_terminal(call, &expected_device).await {
-                Ok(mut source) => {
-                    let relay_feed = Arc::clone(&feed);
-                    let relay_key = key.clone();
-                    let registry = Arc::clone(&state.feeds);
-                    tokio::spawn(async move {
-                        fanout(&relay_feed, &mut source).await;
-                        registry.evict_if_same(&relay_key, &relay_feed);
-                    });
-                    state.feeds.finish_open(&key);
-                }
-                Err(error) => {
-                    state.feeds.finish_open(&key);
-                    state.feeds.evict_if_same(&key, &feed);
-                    return upstream_refusal(&error, route);
-                }
+        // S2: the production opener is the only upstream path. There is no console fallback: a
+        // door without an opener answers the closed 503 before any upstream work.
+        let Some(opener) = state.terminal_streams.as_ref() else {
+            state.feeds.finish_open(&key);
+            state.feeds.evict_if_same(&key, &feed);
+            return upstream_refusal(&UpstreamError::Unavailable, route);
+        };
+        match opener.open_terminal(call, &expected_device).await {
+            Ok(mut source) => {
+                let relay_feed = Arc::clone(&feed);
+                let relay_key = key.clone();
+                let registry = Arc::clone(&state.feeds);
+                tokio::spawn(async move {
+                    fanout(&relay_feed, &mut source).await;
+                    // The opener owns the registry row's cleanup, and only after its relay
+                    // returns: the ptr-eq guard never removes a feed replaced under the lock.
+                    registry.evict_if_same(&relay_key, &relay_feed);
+                });
+                state.feeds.finish_open(&key);
             }
-        } else {
-            match stream_open(call).await {
-                Ok(mut source) => {
-                    let relay_feed = Arc::clone(&feed);
-                    let relay_key = key.clone();
-                    let registry = Arc::clone(&state.feeds);
-                    tokio::spawn(async move {
-                        fanout(&relay_feed, &mut source).await;
-                        // The opener owns the registry row's cleanup, and only after its relay
-                        // returns: the ptr-eq guard never removes a feed replaced under the lock.
-                        registry.evict_if_same(&relay_key, &relay_feed);
-                    });
-                    state.feeds.finish_open(&key);
-                }
-                Err(error) => {
-                    state.feeds.finish_open(&key);
-                    state.feeds.evict_if_same(&key, &feed);
-                    return upstream_refusal(&error, route);
-                }
+            Err(error) => {
+                state.feeds.finish_open(&key);
+                state.feeds.evict_if_same(&key, &feed);
+                return upstream_refusal(&error, route);
             }
         }
     }

@@ -1225,3 +1225,146 @@ async fn a_target_that_goes_away_mid_stream_fails_the_source() {
         "a target that goes away with no terminal frame is a failure, never a clean End"
     );
 }
+
+/// **S2: A TRACED GRANT STREAM OPEN WRITES ONE ALLOW PAIR CARRYING THE TRACE**: the entry-door
+/// dial (`dial_stream_grant_for_entry`) carries the shared 32-hex trace in the open payload, the
+/// target's one `terminal.read` allow pair carries the same `call` join key, and the stream's
+/// chunks relay under it (one pair for the whole stream, never per chunk).
+#[tokio::test]
+async fn a_traced_grant_stream_open_writes_one_allow_pair_carrying_the_trace() {
+    let (dialer_device, target, mut dialer, route, serving, session) =
+        stream_setup("mesh-stream-traced").await;
+    let key = signing().verifying_key();
+    target
+        .server
+        .terminal_registry()
+        .push_output_for_test(&session, b"traced-marker\n")
+        .expect("the ring takes the marker");
+    let grant = grant_for(
+        &target.peer_id(),
+        &["terminal.read"],
+        now_ms() as u64 + 60_000,
+    );
+    let trace = "0123456789abcdef0123456789abcdef";
+    let call = stream_call(
+        &dialer_device.peer_id(),
+        &target.peer_id(),
+        session.as_str(),
+    );
+    let dialed = timeout(
+        PATIENCE,
+        dialer.dial_stream_grant_for_entry(
+            &route,
+            &key,
+            None,
+            &grant,
+            None,
+            call,
+            trace,
+            "terminal.read",
+        ),
+    )
+    .await
+    .expect("the traced dial timed out")
+    .expect("the traced grant stream opens");
+    let mut source = MeshStreamSource::from_dialed("terminal.stream".to_owned(), dialed);
+    let chunk = timeout(PATIENCE, source.next_chunk())
+        .await
+        .expect("the chunk timed out")
+        .expect("a chunk arrives")
+        .expect("the chunk is not a failure");
+    let text = String::from_utf8_lossy(&chunk).into_owned();
+    assert!(text.contains("event: output"), "SSE shape: {text}");
+    assert!(text.contains("traced-marker"), "marker bytes: {text}");
+
+    // `exit` ends the shell naturally: the terminal `end` event and a clean stream end follow.
+    target
+        .server
+        .terminal_registry()
+        .write(&session, b"exit\n")
+        .await
+        .expect("the exit command writes");
+    loop {
+        match timeout(PATIENCE, source.next_chunk()).await {
+            Ok(Some(Ok(_bytes))) => {}
+            Ok(None) => break,
+            Ok(Some(Err(()))) => panic!("the traced stream failed after the marker"),
+            Err(_) => panic!("the traced stream never ended after exit"),
+        }
+    }
+    wait_for_audit_end(&target.config, "terminal.read", 1).await;
+    let lines = audit_lines(&target.config);
+    let begins: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["tool"] == "terminal.read" && line["event"] == "begin")
+        .collect();
+    assert_eq!(
+        begins.len(),
+        1,
+        "one allow begin for the traced stream: {lines:?}"
+    );
+    assert_eq!(begins[0]["decision"], "allow");
+    assert_eq!(
+        begins[0]["call"], trace,
+        "the allow begin carries the shared trace"
+    );
+    assert_eq!(begins[0]["transport"], "mesh");
+    let ends = audit_ends(&target.config, "terminal.read");
+    assert_eq!(
+        ends.len(),
+        1,
+        "one matching end, never per chunk: {lines:?}"
+    );
+    assert_eq!(ends[0]["ok"], true, "the natural end closes the pair ok");
+    assert_eq!(ends[0]["transport"], "mesh");
+    serving.abort();
+}
+
+/// **S2: A REFUSED STREAM OPEN WRITES ONE DENY PAIR CARRYING THE TRACE**: a raw open naming the
+/// trace and an unknown session is refused before any chunk; the target's one deny pair carries
+/// the same `call` join key the entry row would carry.
+#[tokio::test]
+async fn a_refused_stream_open_writes_one_deny_pair_carrying_the_trace() {
+    let mut pair = pair("mesh-stream-refused-trace").await;
+    let grant = grant_for(
+        &pair.target.peer_id(),
+        &["terminal.read"],
+        now_ms() as u64 + 60_000,
+    );
+    let trace = "fedcba9876543210fedcba9876543210";
+    let call = stream_call(
+        &pair._dialer.peer_id(),
+        &pair.target.peer_id(),
+        "session-999999",
+    );
+    let reply = send_raw_open(
+        &mut pair,
+        41,
+        1041,
+        call,
+        json!({ "grant": grant, "trace": trace }),
+    )
+    .await;
+    assert_unary_refusal(
+        &reply,
+        1041,
+        "the terminal stream cannot be opened",
+        "unknown session",
+    );
+    let lines = audit_lines(&pair.target.config);
+    let begins: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["tool"] == "terminal.read" && line["event"] == "begin")
+        .collect();
+    assert_eq!(begins.len(), 1, "one deny begin for the trace: {lines:?}");
+    assert_eq!(begins[0]["decision"], "deny");
+    assert_eq!(
+        begins[0]["call"], trace,
+        "the deny begin carries the shared trace"
+    );
+    assert_eq!(begins[0]["transport"], "mesh");
+    let ends = audit_ends(&pair.target.config, "terminal.read");
+    assert_eq!(ends.len(), 1, "one matching deny end: {lines:?}");
+    assert_eq!(ends[0]["ok"], false);
+    assert_eq!(ends[0]["error_kind"], "unknown_session");
+}

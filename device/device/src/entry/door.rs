@@ -80,12 +80,14 @@ pub struct DoorState {
     pub feeds: Arc<StreamRegistry>,
     /// The process-wide viewer cap every feed shares (N3 stream's `ViewerCaps`).
     pub viewer_caps: Arc<super::stream::ViewerCaps>,
-    /// The terminal stream's mesh opener (C5a-S3), when a wiring provides one.
+    /// The terminal stream's opener (C5a-S3 seam, production-wired by S2).
     ///
-    /// `None` is the transition default: the terminal handler falls back to the
-    /// console `stream_open` byte-for-byte. Production construction waits on S2
-    /// (device-addressed route lookup + dial credential material); until then
-    /// this seam stays unwired in the real door and exercised by fixtures.
+    /// The hub entry always sets it to
+    /// [`crate::entry::terminal::ProductionTerminalStreams`] when it has a control state: the
+    /// device-addressed mesh grant stream door, or the same target admission/producer in-process
+    /// for the hub's own device. `None` only for a direct fixture without control/auth: the
+    /// handler then answers the closed `503 entry_upstream_unavailable`. There is no console
+    /// fallback.
     pub terminal_streams: Option<Arc<dyn super::upstream::TerminalStreamOpener>>,
     /// S3b: the fleet the hub entry's `/events` follows (the hub's own journal plus one
     /// `events.follow` per online node). `None` is a closed 503 before any SSE byte — there is

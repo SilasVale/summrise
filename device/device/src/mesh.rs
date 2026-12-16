@@ -60,7 +60,7 @@ use crate::mcp::{Arrival, Caller, DeviceServer};
 use crate::remote::{self, RemoteFrame, RouteDoor};
 
 pub(crate) mod read;
-mod stream;
+pub(crate) mod stream;
 
 /// How long one authenticated QUIC handshake may take before the connection is closed.
 ///
@@ -661,6 +661,7 @@ impl Dialer {
             Some(CallAuthority::Grant(grant)),
             call,
             true,
+            None,
         )
         .await
     }
@@ -688,6 +689,38 @@ impl Dialer {
             Some(CallAuthority::Principal(Box::new(principal))),
             call,
             false,
+            None,
+        )
+        .await
+    }
+
+    /// Open one terminal stream with a one-tool child grant from the hub entry door (S2): the
+    /// grant-authority stream twin of [`Dialer::dial_grant_for_entry`]. The entry already wrote
+    /// its one `entry_route` row (`ingress = false`); the frame carries the shared 32-hex `trace`,
+    /// the child grant and its certificate, and the route with its own certificate. The open is
+    /// no-ack: a pre-open refusal arrives as a `Kind::Res` error frame on the read half.
+    #[allow(clippy::too_many_arguments)] // route, key and the two certificates are distinct facts
+    pub(crate) async fn dial_stream_grant_for_entry(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        route_subkey: Option<&summrise_protocol::SubkeyCertificate>,
+        grant: &summrise_protocol::GrantEnvelope,
+        grant_subkey: Option<&summrise_protocol::SubkeyCertificate>,
+        entry: summrise_protocol::EntryCall,
+        trace: &str,
+        call: &str,
+    ) -> Result<DialedStream, DialError> {
+        self.open_stream_with(
+            route,
+            key,
+            route_subkey,
+            grant_subkey,
+            entry,
+            Some(CallAuthority::Grant(grant.clone())),
+            call,
+            false,
+            Some(trace),
         )
         .await
     }
@@ -701,12 +734,13 @@ impl Dialer {
         &mut self,
         route: &RouteGrantEnvelope,
         key: &VerifyingKey,
-        certificate: Option<&summrise_protocol::SubkeyCertificate>,
-        principal_certificate: Option<&summrise_protocol::SubkeyCertificate>,
+        route_subkey: Option<&summrise_protocol::SubkeyCertificate>,
+        authority_subkey: Option<&summrise_protocol::SubkeyCertificate>,
         entry: summrise_protocol::EntryCall,
         authority: Option<CallAuthority>,
         call: &str,
         ingress: bool,
+        trace: Option<&str>,
     ) -> Result<DialedStream, DialError> {
         let (mut channel, _target) = self
             .open_channel_for_route(route, key, call, ingress)
@@ -723,21 +757,26 @@ impl Dialer {
             let (member, value) = authority.member()?;
             payload.insert(member.to_owned(), value);
         }
-        // The certificate that chained the principal assertion's signer rides at the top
-        // level of the payload - the frame's `subkey` member - while the route's sits
-        // inside the route value below: one frame, two slots, no collision. Absent, the
-        // payload is byte-identical to the root path.
-        if let Some(certificate) = principal_certificate {
+        // The certificate that chained the authority's signer (the principal assertion's or the
+        // child grant's) rides at the top level of the payload - the frame's `subkey` member -
+        // while the route's sits inside the route value below: one frame, two slots, no
+        // collision. Absent, the payload is byte-identical to the root path.
+        if let Some(certificate) = authority_subkey {
             payload.insert("subkey".to_owned(), certificate.to_value());
         }
         let mut route_value =
             serde_json::to_value(route).map_err(|_| DialError::UnexpectedAnswer)?;
-        if let Some(certificate) = certificate {
+        if let Some(certificate) = route_subkey {
             if let Some(member) = route_value.as_object_mut() {
                 member.insert("subkey".to_owned(), certificate.to_value());
             }
         }
         payload.insert("route".to_owned(), route_value);
+        // S2: the entry's stream trace is additive; absent (the S3/S5 console-grant and principal
+        // stream legs) the frame is byte-identical to today's payload.
+        if let Some(trace) = trace {
+            payload.insert("trace".to_owned(), Value::String(trace.to_owned()));
+        }
         let request = Frame {
             kind: Kind::Req,
             id,
@@ -1084,17 +1123,21 @@ async fn handle_channel(
                                 session,
                                 cursor,
                                 audit_id,
-                            } => tokio::spawn(stream::run_terminal_stream(
-                                server.clone(),
-                                peer.clone(),
-                                device_id.to_owned(),
-                                frame.id,
-                                session,
-                                cursor,
-                                audit_id,
-                                Arc::clone(&send),
-                                Arc::clone(&cancelled),
-                            )),
+                            } => {
+                                let sink: Arc<dyn stream::StreamSink> = Arc::new(
+                                    stream::MeshChannelSink::new(Arc::clone(&send), frame.id),
+                                );
+                                tokio::spawn(stream::run_terminal_stream(
+                                    server.clone(),
+                                    peer.clone(),
+                                    device_id.to_owned(),
+                                    session,
+                                    cursor,
+                                    audit_id,
+                                    sink,
+                                    Arc::clone(&cancelled),
+                                ))
+                            }
                             stream::OpenedStream::Events { cursor, audit_id } => {
                                 tokio::spawn(stream::run_event_follow(
                                     server.clone(),

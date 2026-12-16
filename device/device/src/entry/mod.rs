@@ -207,6 +207,10 @@ pub(crate) async fn serve_entry_with_mcp(
         None => Arc::new(mcp::audit::NoAudit),
     };
     let mesh = mcp_wiring.mesh.clone();
+    // S2: the terminal-stream opener needs the hub's own server (the in-process self target) and
+    // the mesh link (the remote grant stream dial) before `build_state` moves the wiring.
+    let terminal_mesh = mcp_wiring.mesh.clone();
+    let terminal_server = mcp_wiring.server.clone();
     // O18's page bridge writes `page_auth` after the entry auth state exists (below).
     let mut mcp_state = mcp::build_state(
         config,
@@ -234,6 +238,21 @@ pub(crate) async fn serve_entry_with_mcp(
             bus.clone(),
         ))
     });
+    // S2: the terminal stream's production opener. The hub entry always wires it when it has the
+    // control state to resolve/prepare against (a direct fixture with no control keeps `None`, and
+    // the handler answers the closed 503 — never the removed console fallback). A hub with control
+    // but no mesh link/server still wires it: its remote/self refusals are closed 503/502.
+    let audit = Arc::new(crate::mcp::Audit::new(&config.data));
+    let terminal_streams: Option<Arc<dyn upstream::TerminalStreamOpener>> =
+        control.as_ref().map(|control_state| {
+            Arc::new(terminal::ProductionTerminalStreams::production(
+                control_state.clone(),
+                &facts,
+                terminal_mesh,
+                terminal_server,
+                &config.data,
+            )) as Arc<dyn upstream::TerminalStreamOpener>
+        });
 
     let auth = Arc::new(auth::EntryAuth::new(
         sessions,
@@ -275,7 +294,7 @@ pub(crate) async fn serve_entry_with_mcp(
         auth: Some(auth),
         // The control router's one ingress row goes to the same audit log as every other door
         // row (the data directory `browser.rs`'s ingress row is built from).
-        audit: Arc::new(crate::mcp::Audit::new(&config.data)),
+        audit,
         // The hub audit index the `/audit*` reads answer from (`None` only in direct fixtures).
         audit_index,
         // The J-row read state: `None` only in direct fixtures with no control role.
@@ -286,9 +305,10 @@ pub(crate) async fn serve_entry_with_mcp(
         // The C3_6 streaming state (N5): one process-wide registry and viewer cap, empty at boot.
         feeds: Arc::new(door::StreamRegistry::default()),
         viewer_caps: Arc::new(stream::ViewerCaps::new(stream::MAX_VIEWERS_TOTAL)),
-        // No mesh terminal opener is wired in production yet (S2 pending): the
-        // terminal handler's console fallback is the live path (C5a-S3 seam).
-        terminal_streams: None,
+        // S2: the hub entry's device-addressed terminal-stream opener (mesh grant stream door or
+        // the hub's own in-process target admission/producer). `None` only for a direct fixture
+        // with no control state; the handler then answers the closed 503, never a console link.
+        terminal_streams,
         events,
     };
     let router = door::public_router(state);
