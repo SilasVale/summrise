@@ -1440,8 +1440,59 @@ test_deploy_hub
 test_mesh_infra
 test_nginx_switch
 test_exposure_audit
+test_m5_drill() {
+  local t="$WORK/m5-drill" script="$DEPLOY/c5b-m4m5-drill.sh"
+  local fixture_seed="3131313131313131313131313131313131313131313131313131313131313131"
+  [[ -x "$script" ]] || fail "c5b-m4m5-drill.sh is not executable"
+  for pat in '127.0.0.1' 'DRILL OK' 'trap cleanup EXIT' 'hub_store_locked' 'stale_epoch' \
+             'pin: pin_io' 'custody-t0-readiness.json' 'summrise-custody-t0-v1' \
+             'SUMMRISE_CONSOLE_GRANT_KEY' '--subkey-init' '--sign-subkey' '--designate-hub' \
+             '--control-bump-epoch' '--expect-epoch' 'root_anchor_mismatch' \
+             'subkey_chain_invalid' 'expect_epoch_mismatch' '--enroll'; do
+    contains "$script" "$pat"
+  done
+  not_contains_active "$script" '--allow-public-bind'
+  not_contains_active "$script" '0.0.0.0'
+  contains_active "$script" 'DRILL OK'
+  ok "c5b-m4m5-drill.sh: loopback-only, real ceremony/bump/enroll/P7 paths, fixture-derived T0 record"
+
+  # --help is usage only: no processes, no evidence, no fixture files.
+  need_ok "m5 drill --help" "$script" --help
+  contains "$WORK/out" 'c5b-m4m5-drill.sh'
+  contains "$WORK/out" '--evidence-dir'
+  ok "m5 drill --help prints usage and exits 0"
+
+  # An explicitly given non-empty evidence directory must be refused rather than mixed.
+  mkdir -p "$t/nonempty" "$t/bin"
+  printf 'existing\n' >"$t/nonempty/keep.txt"
+  expect_rc 2 "m5 drill refuses a non-empty evidence dir" "$script" --no-build --bin-dir "$t/bin" \
+    --ports-auto --evidence-dir "$t/nonempty"
+  [[ -f "$t/nonempty/keep.txt" ]] || fail "non-empty evidence guard removed existing content"
+  ok "m5 drill refuses a non-empty evidence directory"
+
+  # A binary without the fixture build pin is refused before any process starts.
+  printf '#!/bin/sh\nexit 0\n' >"$t/bin/summrise-device"
+  printf '#!/bin/sh\nexit 0\n' >"$t/bin/summrise-broker"
+  printf '#!/bin/sh\nexit 0\n' >"$t/bin/summrise-relay"
+  chmod +x "$t/bin/summrise-device" "$t/bin/summrise-broker" "$t/bin/summrise-relay"
+  expect_rc 1 "m5 drill refuses a non-fixture binary" "$script" --no-build --bin-dir "$t/bin" \
+    --ports-auto --evidence-dir "$t/ev"
+  contains "$WORK/err" 'not built with the fixture root pin'
+  [[ -f "$t/ev/drill-summary.json" ]] || fail "refused run did not record a failure summary"
+  contains "$t/ev/drill-summary.json" '"verdict": "fail"'
+  if grep -Rq -- "$fixture_seed" "$t/ev" "$WORK/out" "$WORK/err"; then
+    fail "fixture root seed leaked into output/evidence"
+  fi
+  ok "m5 drill refuses a production/non-fixture binary and records a fail verdict without leaking the fixture root seed"
+
+  expect_rc 2 "m5 drill unknown argument" "$script" --definitely-not-a-flag
+  contains "$WORK/err" 'unknown argument'
+  ok "m5 drill rejects unknown arguments with exit 2"
+}
+
 test_hub_acceptance
 test_hub_ceremony
 test_windows_scripts
+test_m5_drill
 
 printf 'SHELL_TOOLS_OK\n'

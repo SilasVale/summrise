@@ -9,8 +9,8 @@ use super::*;
 fn every_console_route_appears_once_in_the_matrix() {
     assert_eq!(
         INVENTORY.len(),
-        68,
-        "the inventory is 55 console pairs plus 13 control rows"
+        57,
+        "the inventory is 44 console pairs plus 13 control rows"
     );
     for (method, path) in INVENTORY {
         let rows: Vec<&Route> = MATRIX

@@ -23,9 +23,11 @@ mod pass;
 mod refusal;
 mod route;
 
+#[cfg(test)]
+pub(crate) use admission::admit_max_age_with;
 pub(crate) use admission::{
-    admit_max_age, admit_max_age_with, c1_verify_enabled, c4_epoch_confirm_enabled,
-    c4_max_age_enabled, grant_key_from_process, p5_mesh_enabled, GRANT_REFUSAL_CODE,
+    admit_max_age, c1_verify_enabled, c4_epoch_confirm_enabled, c4_max_age_enabled,
+    grant_key_from_process, p5_mesh_enabled, GRANT_REFUSAL_CODE,
 };
 pub(crate) use doors::{admit_principal, role_permitted, Admitted, PeerDoor, PrincipalDoor};
 pub(crate) use helpers::{jsonrpc_error, requested_tool};

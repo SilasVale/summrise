@@ -26,15 +26,6 @@ pub(super) const RETRY_AFTER_MS: u64 = 1_000;
 /// growing list. The oldest is dropped, which is the one a person is least likely to be using.
 pub(super) const MAX_SESSIONS: usize = 32;
 
-/// The largest body the standard MCP endpoint buffers, after the grant has been verified.
-///
-/// It matches the device's own `/mcp` cap: a body a client can send to one end must not be refused
-/// by the other for a reason that is not the tool's.
-pub(super) const MAX_STANDARD_MCP_BODY_BYTES: usize = 8 * 1024 * 1024;
-
-/// How long the console tells an operator's client to wait before retrying a busy device.
-pub(super) const BUSY_RETRY_AFTER_MS: u64 = 250;
-
 /// The clock the console reads, in Unix milliseconds.
 ///
 /// It is a value rather than a direct `SystemTime::now` call so a test can advance it: an expiry that

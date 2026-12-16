@@ -1,11 +1,11 @@
 //! The hub's login-link one-shot: mint one two-minute one-time code and print the entry URL.
 //!
 //! `summrise-device --login-link <entry-origin> --data <hub-data>` is an operator command run on
-//! the hub host while the hub is serving. It must not take `control.lock` (the serving hub holds
-//! it for the life of the process) and must not open a second control role: it resolves the same
-//! `role.json`, reads `<control>/workspace.json`, and writes `<control>/login.code` through the
-//! control crate's lock-free custody mint — the one file the hub's exchange spend reads. No
-//! second store, no token, no assertion, no listener.
+//! the hub host while the hub is serving. It must not take the control store's lock (the serving
+//! hub holds it for the life of the process) and must not open a second control role: it resolves
+//! the same `role.json`, reads `<control>/workspace.json`, and writes `<control>/login.code`
+//! through the control crate's lock-free custody mint — the one file the hub's exchange spend
+//! reads. No second store, no token, no assertion, no listener.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

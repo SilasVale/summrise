@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
-/// At most this many viewers share one feed (the console's `ops/frames.rs`).
+/// At most this many viewers share one feed (the console's terminal stream budget).
 pub(crate) const MAX_VIEWERS_PER_FEED: usize = 8;
 /// At most this many viewers across every feed in the process.
 pub(crate) const MAX_VIEWERS_TOTAL: usize = 16;

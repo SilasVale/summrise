@@ -338,12 +338,8 @@ fn the_mcp_request_hash_is_canonical_json_of_method_and_params() {
 }
 
 #[test]
-fn the_ops_and_page_request_hashes_follow_the_design() {
+fn the_page_request_hashes_follow_the_design() {
     let sha = |text: &str| encode(&Sha256::digest(text.as_bytes()));
-    assert_eq!(
-        RequestBinding::WsOpen("/ops/frames").hash(),
-        sha("ws-open\n/ops/frames")
-    );
     assert_eq!(
         RequestBinding::PageApi {
             method: "GET",

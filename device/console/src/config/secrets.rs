@@ -10,8 +10,7 @@ use ed25519_dalek::SigningKey;
 use crate::hex;
 
 use super::{
-    DATA_FLAG, GRANT_KEY_FLAG, OPERATOR_TOKEN_FLAG, OPS_DEVICE_TOKEN_FLAG, SUBKEY_CERTIFICATE_FLAG,
-    SUBKEY_KEY_FLAG,
+    DATA_FLAG, GRANT_KEY_FLAG, OPERATOR_TOKEN_FLAG, SUBKEY_CERTIFICATE_FLAG, SUBKEY_KEY_FLAG,
 };
 
 /// Why the service could not start.
@@ -196,33 +195,6 @@ pub(crate) fn load_subkey(
         certificate,
         min_epoch: subkey.min_epoch,
     }))
-}
-
-/// Read the device capability token sent on the frame upstream's handshake.
-///
-/// The file must be private like the other secrets: whoever can read it can watch the device's
-/// screen, so a group- or world-readable copy is refused rather than quietly used.
-pub(crate) fn load_ops_device_token(path: &Path) -> Result<String, StartupError> {
-    check_private_file(OPS_DEVICE_TOKEN_FLAG, path)?;
-    let bytes = fs::read(path).map_err(|source| StartupError::Unreadable {
-        flag: OPS_DEVICE_TOKEN_FLAG,
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| StartupError::BadSecret {
-        flag: OPS_DEVICE_TOKEN_FLAG,
-        path: path.to_path_buf(),
-        expected: "a text token the WebSocket handshake can carry",
-    })?;
-    let token = text.trim();
-    if token.is_empty() || axum::http::HeaderValue::from_str(token).is_err() {
-        return Err(StartupError::BadSecret {
-            flag: OPS_DEVICE_TOKEN_FLAG,
-            path: path.to_path_buf(),
-            expected: "a non-empty token the WebSocket handshake can carry",
-        });
-    }
-    Ok(token.to_owned())
 }
 
 fn parse_secret(flag: &'static str, path: &Path) -> Result<[u8; 32], StartupError> {

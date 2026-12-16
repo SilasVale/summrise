@@ -22,7 +22,6 @@
 mod activity;
 mod audit;
 mod auth;
-mod captures;
 mod channels;
 mod config;
 pub mod cutover;
@@ -34,7 +33,6 @@ mod http;
 mod jsonl;
 mod mcp;
 mod migration;
-mod running;
 mod setup;
 mod store;
 
@@ -53,8 +51,7 @@ pub use summrise_control::{
 };
 
 pub use config::{
-    Config, ConfigError, OpsPolicy, StartupError, SubkeyConfig, BIND_FLAG, DEFAULT_BIND,
-    DEFAULT_PORT,
+    Config, ConfigError, StartupError, SubkeyConfig, BIND_FLAG, DEFAULT_BIND, DEFAULT_PORT,
 };
 pub use devices::Device;
 pub use grants::{

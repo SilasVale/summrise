@@ -4,9 +4,9 @@
 //! Split from `http.rs` as one contiguous section. The router in `http.rs` still owns the path
 //! registration; this module owns the handler body and the shapes on its wire. Device registration
 //! (`POST /devices`), its one-time-code enrollment and its request/answer DTOs moved to
-//! `summrise-control` (C3b of C5b M3b); the channel handler stays console-owned until S5 deletes it
-//! with the channels. Its reach into the parent is the shared seams the handler uses: `AppState`,
-//! the channel/audit vocabulary and the C4 control-fact signer.
+//! `summrise-control` (C3b of C5b M3b); the channel handler stays console-owned until C5d deletes
+//! it with the channels. Its reach into the parent is the shared seams the handler uses:
+//! `AppState`, the channel/audit vocabulary and the C4 control-fact signer.
 
 use super::c4::signed_control_frame;
 use super::*;

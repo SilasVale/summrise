@@ -529,7 +529,7 @@ async fn the_stream_channel_is_bounded_and_a_full_one_deregisters_the_id() {
 async fn an_opened_stream_carries_the_uplink_writer_on_its_own_id() {
     let (outbound, mut written) = tokio::sync::mpsc::channel(8);
     let link = EntryLink::new(outbound);
-    let (id, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+    let (id, source) = open_stream_with_up(&link, &mut written, "terminal.stream").await;
     let up = source
         .up()
         .expect("the link's seam attaches the write half");
@@ -543,7 +543,7 @@ async fn an_opened_stream_carries_the_uplink_writer_on_its_own_id() {
 async fn the_uplink_writer_forwards_each_body_verbatim_on_the_same_id() {
     let (outbound, mut written) = tokio::sync::mpsc::channel(8);
     let link = EntryLink::new(outbound);
-    let (id, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+    let (id, source) = open_stream_with_up(&link, &mut written, "terminal.stream").await;
     let up = source.up().expect("a write half");
     for body in [
         json!({ "target": "dev1" }),
@@ -574,8 +574,8 @@ async fn the_uplink_writer_forwards_each_body_verbatim_on_the_same_id() {
 async fn a_cloned_uplink_writer_keeps_the_one_id_and_streams_do_not_share_it() {
     let (outbound, mut written) = tokio::sync::mpsc::channel(8);
     let link = EntryLink::new(outbound);
-    let (first_id, first) = open_stream_with_up(&link, &mut written, "ops.frames").await;
-    let (second_id, second) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+    let (first_id, first) = open_stream_with_up(&link, &mut written, "terminal.stream").await;
+    let (second_id, second) = open_stream_with_up(&link, &mut written, "terminal.stream").await;
     assert_ne!(first_id, second_id);
     let first_up = first.up().expect("a write half");
     let clone = first_up.clone();
@@ -597,7 +597,7 @@ async fn a_cloned_uplink_writer_keeps_the_one_id_and_streams_do_not_share_it() {
 async fn the_uplink_writer_is_refused_after_the_stream_is_forgotten() {
     let (outbound, mut written) = tokio::sync::mpsc::channel(8);
     let link = EntryLink::new(outbound);
-    let (id, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+    let (id, source) = open_stream_with_up(&link, &mut written, "terminal.stream").await;
     let up = source.up().expect("a write half");
     link.forget_stream(id);
     assert_eq!(
@@ -616,7 +616,7 @@ async fn the_uplink_writer_is_refused_after_the_stream_is_forgotten() {
 async fn the_uplink_writer_is_refused_after_the_source_drops() {
     let (outbound, mut written) = tokio::sync::mpsc::channel(8);
     let link = EntryLink::new(outbound);
-    let (_, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+    let (_, source) = open_stream_with_up(&link, &mut written, "terminal.stream").await;
     let up = source.up().expect("a write half");
     drop(source);
     assert_eq!(stream_count(&link), 0);
@@ -635,7 +635,7 @@ async fn the_uplink_writer_is_refused_after_the_source_drops() {
 async fn the_uplink_writer_is_refused_after_a_downstream_terminal() {
     let (outbound, mut written) = tokio::sync::mpsc::channel(8);
     let link = EntryLink::new(outbound);
-    let (id, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+    let (id, source) = open_stream_with_up(&link, &mut written, "terminal.stream").await;
     let up = source.up().expect("a write half");
     assert!(route_stream(Some(&link), &wire(id, &end(0))));
     assert_eq!(
@@ -653,7 +653,7 @@ async fn the_uplink_writer_is_refused_after_a_downstream_terminal() {
 async fn the_uplink_writer_is_refused_when_the_socket_closes() {
     let (outbound, mut written) = tokio::sync::mpsc::channel(8);
     let link = EntryLink::new(outbound);
-    let (_, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+    let (_, source) = open_stream_with_up(&link, &mut written, "terminal.stream").await;
     let up = source.up().expect("a write half");
     drop(written);
     assert_eq!(
@@ -672,7 +672,7 @@ async fn the_uplink_writer_is_refused_when_the_socket_closes() {
 async fn the_uplink_writer_refuses_a_malformed_or_over_cap_frame() {
     let (outbound, mut written) = tokio::sync::mpsc::channel(8);
     let link = EntryLink::new(outbound);
-    let (_, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+    let (_, source) = open_stream_with_up(&link, &mut written, "terminal.stream").await;
     let up = source.up().expect("a write half");
     assert_eq!(
         up.write(EntryStreamUp {
@@ -712,7 +712,7 @@ async fn the_production_stream_open_attaches_the_uplink_writer() {
     install(EntryLink::new(outbound));
     let source = stream_open(EntryCall::new(
         ENTRY_OP_STREAM_REQUEST,
-        stream_body("ops.frames"),
+        stream_body("terminal.stream"),
     ))
     .await
     .expect("a stream opens");

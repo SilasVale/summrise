@@ -323,25 +323,6 @@ async fn a_valid_cookie_is_verified_without_any_upstream_call() {
     assert_eq!(fixture.control.calls(), 0, "offline verification");
 }
 
-#[test]
-fn the_ws_gate_accepts_only_a_live_assertion() {
-    let fixture = fixture();
-    let gate = WsGate::new(Arc::clone(&fixture.auth), "/ops/frames".to_owned());
-    let live = encode_assertion(&fixture.live());
-    assert!(
-        gate.valid(Some(&live)),
-        "a live assertion opens the upgrade"
-    );
-    assert!(!gate.valid(None), "no assertion presented: refused");
-    assert!(
-        !gate.valid(Some("forged")),
-        "a malformed assertion: refused"
-    );
-    let expired = encode_assertion(&fixture.assertion(START - 1_200_000, START - 600_000));
-    assert!(!gate.valid(Some(&expired)), "an expired assertion: refused");
-    assert_eq!(fixture.control.calls(), 0, "the gate never calls upstream");
-}
-
 #[tokio::test]
 async fn an_expired_assertion_is_refused_and_clears_the_cookies() {
     let fixture = fixture();

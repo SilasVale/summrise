@@ -94,31 +94,6 @@ pub(crate) struct StartedDoor {
     _door: EntryDoor,
 }
 
-/// A served door that also has a real [`EntryAuth`]: the fixture's cookies verify, so a test
-/// can drive the gate of a WS route over a real loopback connection (GU-N7-5).
-pub(crate) struct ServedAuthDoor {
-    pub(crate) address: SocketAddr,
-    pub(crate) auth_door: AuthDoor,
-    /// Kept alive for the test's duration; dropping it stops the listener.
-    _door: EntryDoor,
-}
-
-/// Start the real hub entry over [`auth_door`]'s state (auth present, host `localhost`).
-pub(crate) async fn served_auth_door() -> ServedAuthDoor {
-    let auth_door = auth_door();
-    let door = door::serve(
-        "127.0.0.1:0".parse().expect("an address"),
-        door::public_router(auth_door.state.clone()),
-    )
-    .await
-    .expect("the door binds");
-    ServedAuthDoor {
-        address: door.address,
-        auth_door,
-        _door: door,
-    }
-}
-
 /// Start the real hub entry over the no-auth fixture state (auth present is `auth_door`'s, and
 /// `serve_entry`'s is covered by `entry::mod`'s role/startup tests).
 pub(crate) async fn start() -> StartedDoor {
@@ -336,29 +311,6 @@ pub(crate) async fn http_raw(address: SocketAddr, request: &str) -> Vec<u8> {
         .await
         .expect("the answer is read");
     answer
-}
-
-/// One raw HTTP exchange whose answer is read until the server closes or goes quiet.
-///
-/// An upgrade attempt keeps the connection alive even when it is refused (the request asked to
-/// upgrade), so the answer's end is the server's silence, not a close.
-pub(crate) async fn http_answer(address: SocketAddr, request: &str) -> String {
-    let mut tcp = tcp_connect(address).await;
-    tcp.write_all(request.as_bytes())
-        .await
-        .expect("the request is written");
-    let mut answer = Vec::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        match tokio::time::timeout(std::time::Duration::from_millis(500), tcp.read(&mut buffer))
-            .await
-        {
-            Ok(Ok(0)) | Err(_) => break,
-            Ok(Ok(read)) => answer.extend_from_slice(&buffer[..read]),
-            Ok(Err(_)) => break,
-        }
-    }
-    String::from_utf8_lossy(&answer).into_owned()
 }
 
 /// One raw HTTP exchange, as text. The binary asset routes need [`http_raw`].

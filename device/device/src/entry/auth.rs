@@ -35,7 +35,6 @@ use summrise_protocol::{AssertionEnvelope, PrincipalCredential};
 
 use super::sessions::{EntrySession, EntrySessions, REFRESH_LIFETIME_MS};
 use super::upstream::{self, ControlPlane, ExchangeCredential, UpstreamError};
-use super::ws::WsAssertionGate;
 use crate::principal::{AssertionContext, ReplayLog, RequestBinding};
 
 /// The assertion cookie. HttpOnly: the page never reads it.
@@ -525,31 +524,6 @@ impl EntryAuth {
             &self.replay,
             self.root_key.as_ref(),
         )
-    }
-}
-
-/// The C3-6 WebSocket seam ([`super::ws::WsAssertionGate`]) over this door's offline check:
-/// the presented assertion is verified exactly as a cookie is, bound to the upgrade's path.
-/// The C3-6 WS handler ([`super::frames`]) is its production caller; the tests below prove the
-/// gate against the real verifier too.
-pub(crate) struct WsGate {
-    auth: Arc<EntryAuth>,
-    path: String,
-}
-
-impl WsGate {
-    /// A gate for upgrades to `path` (the matrix row the handler will mount).
-    pub(crate) fn new(auth: Arc<EntryAuth>, path: String) -> WsGate {
-        WsGate { auth, path }
-    }
-}
-
-impl WsAssertionGate for WsGate {
-    fn valid(&self, assertion: Option<&str>) -> bool {
-        match assertion {
-            Some(cookie) => self.auth.verify(cookie, "GET", &self.path, None).is_ok(),
-            None => false,
-        }
     }
 }
 

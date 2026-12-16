@@ -666,6 +666,60 @@ runuser -u summrise -- /opt/summrise-hub/summrise-device \
   A node offline at boot/bump receives the current epoch fact on its reconnect retry or the
   heartbeat (5 s); retries after a failed round run every 500 ms.
 
+### Epoch-rotation drill (M5)
+
+Before the live M6 B7 rotation (see [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md)),
+the rotation is proven end to end against real processes on loopback:
+
+- **In-tree tests** — `device/device/tests/m5_drill.rs` (fixture in `tests/common/drill.rs`) starts a
+  real hub and two real nodes over the loopback broker/relay, performs the real ceremony
+  (`--subkey-init`, `--sign-subkey` for epochs 1 and 2, `--designate-hub`), enrolls both nodes
+  through the hub entry's `POST /devices`, rotates 1→2 with
+  `--control-bump-epoch --expect-epoch 1`, and asserts: P7 confirmation/pin persistence; no D3
+  refusal row for an admitted control fact (a forged fact is audited, a foreign-workspace fact
+  confirms nothing); pre-bump epoch-1 token 401 `stale_epoch` vs legacy 200 vs fresh epoch-2 200
+  (R3); rollback before confirmation restores epoch 1, after confirmation the below-floor fact is
+  refused `bad_grant` with the pin unchanged, and fix-forward restores epoch 2; a pin-write
+  failure (`workspace-pin.json.tmp` blocked) degrades `/api/health` and `/api/status` to 503
+  `pin: pin_io` and the drill verdict is fail until recovery with
+  `SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH=2`. `revocations/tests.rs` proves the revocation pin
+  ratchet/floor across a rotation — revocation facts do not travel over P7 (R1).
+- **Operator script** — `scripts/deploy/c5b-m4m5-drill.sh` performs the whole fixture drill with
+  the real binaries and ceremony CLI, loopback ports `17736/17737/18443/18444` (or `--ports-auto`),
+  enrolling two throwaway fixture nodes and writing machine-readable evidence under
+  `/mnt/build/lanes24/c5b-m4m5-drill/<UTC>/`: `drill.jsonl` (one line per check),
+  `drill-summary.json`, `custody-t0-readiness.json`, token-proof JSONs, pin snapshots, `role.json`
+  and logs. It builds with `SUMMRISE_CONSOLE_GRANT_KEY=<public O23 fixture root pub>` and
+  **refuses** a supplied binary that does not carry that pin, so a production/candidate binary is
+  never exercised against a test root. It exits 0 and prints `DRILL OK` only when every check
+  passed; a red run exits 1 and records the failed step. `--no-build --bin-dir DIR` reuses a
+  fixture-pinned build; `--keep` keeps the temp workdir; the fixture root seed lives only in the
+  temp workdir (0600, removed on exit) and never in the evidence. See `--help`.
+- **T0 boundary (R2)** — the script records the fixture T0 readiness: only the two root-signed
+  subkey certificates (`--sign-subkey`, anchor-chain maintenance) exist; there are zero root-signed
+  acceptance documents (the enrollment credentials are subkey-signed, tokens are store records, and
+  the fixture signs no revocation snapshot), so `last_root_signed_acceptance_issuance_utc` is
+  `null` and the fixture T0 is the drill start. The real
+  `/var/lib/summrise-hub/evidence/custody-t0.json` (`summrise-custody-t0-v1`) is written in the
+  M6 window after Drill A/B and soak, not by this script; the M4b cutover also needs a
+  holder-signed subkey certificate within the previous 7 days.
+- **Scope** — fixture/loopback only: it does not prove Windows/Electron, real nginx/TLS/origin,
+  systemd, holder custody, vm2/9VH or live fleet nodes. Pre-window Stage A (non-disruptive fixture
+  on vm2) and window-only Stage B (live B7) are planned in the M5 drill record and
+  [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md); do not run the script against
+  live hub state or on the `7736/7737/8443/8444` ports.
+
+```bash
+# fixture drill (builds with the fixture pin; writes evidence under /mnt/build/lanes24/c5b-m4m5-drill/)
+scripts/deploy/c5b-m4m5-drill.sh
+# reuse an existing fixture-pinned build
+scripts/deploy/c5b-m4m5-drill.sh --no-build --bin-dir /mnt/build/lanes24/target-m5drill/debug
+# the tests behind it
+cargo test --offline --manifest-path device/Cargo.toml -p summrise-device --test m5_drill
+cargo test --offline --manifest-path device/Cargo.toml -p summrise-device revocations
+bash scripts/deploy/test-shell-tools.sh
+```
+
 ### Browser sign-in, refresh and login-code custody
 
 A hub's browser signs in at the **hub entry**, never through a console link: there is no console
@@ -838,6 +892,7 @@ The full procedure, the evidence it must produce and the rollback are in [RELEAS
 |---|---|
 | publishing, deploying and proving a release | [RELEASE.md](RELEASE.md) |
 | deploying the 2.1.0 hub on `vm2`, switching origin, retiring 9VH, rolling back | this section; [deploy/runbooks/m6-cutover.md](../deploy/runbooks/m6-cutover.md), [rollback.md](../deploy/runbooks/rollback.md), [deploy/hub/README.md](../deploy/hub/README.md) |
+| rotating the workspace epoch (M5 fixture drill; M6 B7 live procedure) | [Epoch-rotation drill (M5)](#epoch-rotation-drill-m5); `scripts/deploy/c5b-m4m5-drill.sh`; [m6-cutover.md](../deploy/runbooks/m6-cutover.md) |
 | migrating the 9VH console state and backing up/restoring hub state | [control-store-migration.md](../deploy/runbooks/control-store-migration.md); `scripts/deploy/hub-state.py` |
 | deploying the legacy console and rolling it back (retiring with C5e) | [console-deploy.md](console-deploy.md) |
 | the device browser: pack, discovery, diagnostics | [operations/device-browser.md](operations/device-browser.md) |
