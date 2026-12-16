@@ -745,6 +745,51 @@ async fn a_cross_site_next_navigation_is_refused() {
     assert_eq!(fixture.control.calls(), 0);
 }
 
+/// Q2: `/next` without a code (or with an empty one) is a plain navigation to the page: 303 `/`,
+/// no cookie, and no exchange call.
+#[tokio::test]
+async fn a_next_without_a_code_lands_on_the_page() {
+    let fixture = fixture();
+    let router = fixture.router();
+    for path in ["/next", "/next?code="] {
+        let (status, headers, _body) = ask(&router, get(path, &[])).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(
+            headers
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("/"),
+            "{path}"
+        );
+        assert!(set_cookies(&headers).is_empty(), "{path} sets no cookie");
+        assert_eq!(
+            fixture.control.calls(),
+            0,
+            "{path} never reaches the control plane"
+        );
+    }
+}
+
+/// F2: a cross-site sign-in POST carrying a login code is refused before the code is spent.
+#[tokio::test]
+async fn a_cross_site_sign_in_code_post_is_refused_before_spend() {
+    let fixture = fixture();
+    let router = fixture.router();
+    let (status, headers, _body) = ask(
+        &router,
+        post(
+            "/auth",
+            &[],
+            Some("https://evil.test"),
+            &json!({ "code": "ab".repeat(32) }).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(set_cookies(&headers).is_empty(), "no cookie is minted");
+    assert_eq!(fixture.control.calls(), 0, "the code is never sent");
+}
+
 #[tokio::test]
 async fn no_assertion_appears_in_a_log_line_or_error_body() {
     let fixture = fixture();

@@ -49,7 +49,7 @@ page is the story.
 | `SUMMRISE_ENTRY_SUBKEY_MIN_EPOCH` | `device/device/src/entry/subkey.rs:19`; read through `device/device/src/node/epoch.rs:211` | unset: floor 0 (the persisted floor and `control.min_epoch` still apply) | decimal epoch `N` (a malformed value revokes nothing, floor 0) | The deployment floor for every epoch-subkey check (entry trust, principal/grant/control-fact admission, revocations); the effective floor is `max(this, persisted workspace-pin floor, control.min_epoch)`. Never lowers the persisted floor. | operator | unset + restart (raising only; the persisted floor is not lowered) |
 | `SUMMRISE_SUPERVISED` | `device/device/src/config.rs:373`; read by the installer at `device/installer/summrise.nsi:293,316` | unset = not supervised | `1` | Marks a child started by the launcher, so it may exit after a panel enrolment and trust it will be restarted; the installer relays its stop instead of killing itself. | system | n/a |
 
-## Hub role, root anchor and ceremony flags (M4a)
+## Hub role, root anchor and ceremony flags (M4a, B-7)
 
 The hub role and its custody ceremony are CLI flags and `role.json` facts, not environment
 variables; the procedure is in [OPERATIONS.md](OPERATIONS.md#the-hub-role-and-key-custody-m4a).
@@ -57,13 +57,14 @@ The flags are read once at startup (or by the one-shot ceremony mode) and have n
 
 | Flag / field | Read at | Values | What it does |
 |---|---|---|---|
-| `--root-public-key-file <file>` | `device/device/src/config/consts.rs:99`; `device/device/src/config/role_file.rs` (`ControlDeployment.root_public_key_file`) | path to one 64-lowercase-hex Ed25519 public key (optional trailing newline) | Configures the workspace root anchor for a hub (also the `--designate-hub` and `--control-bump-epoch` modes). Precedence: flag > `control.root_public_key_file` > compiled build pin; a configured anchor and a real build pin must be equal (`root_anchor_mismatch`). A node carrying the flag is refused as a misplaced hub fact. |
+| `--root-public-key-file <file>` | `device/device/src/config/consts.rs:99`; `device/device/src/config/role_file.rs` (`ControlDeployment.root_public_key_file`) | path to one 64-lowercase-hex Ed25519 public key (optional trailing newline) | Configures the workspace root anchor for a hub (also the `--designate-hub` and `--control-bump-epoch` modes; **not** required by `--set-workspace-mesh`, whose mesh record is admin state rather than epoch custody). Precedence: flag > `control.root_public_key_file` > compiled build pin; a configured anchor and a real build pin must be equal (`root_anchor_mismatch`). A node carrying the flag is refused as a misplaced hub fact. |
 | `control.root_public_key_file` | `device/device/src/config/role_file.rs` | path relative to `<data>` or absolute | The `role.json` form of the same configured anchor. |
 | `control.subkey_key_file`, `control.subkey_certificate_file`, `control.min_epoch`, `control.store_dir` | `device/device/src/config/role_file.rs` | paths / epoch | The hub's epoch subkey seed, root-signed certificate, accepted epoch floor and control store directory (defaults `control/subkey.seed`, `control/subkey.cert.json`, `0`, `control`). |
 | `--subkey-key-file`, `--subkey-certificate-file`, `--subkey-min-epoch` | `device/device/src/config/flags.rs` | hub role / ceremony only | Dev/test overrides of the custody paths and floor, fact by fact over `role.json`. |
-| `--subkey-init --epoch N --key-out <file> [--pub-out <file>]` | `device/device/src/ceremony.rs:35` | epoch >= 1; new file | One-shot: generates the epoch-N subkey seed (`0600`, refuses an existing file), prints or writes the public key, exit 0/2. |
-| `--sign-subkey --root-key-file <seed> --epoch N --subkey-public-key <64hex> [--issued-at-ms <ms>] --out <cert.json>` | `device/device/src/ceremony.rs:37` | holder root seed (owner-only), epoch, public key | Holder-side one-shot: signs the epoch certificate, writes `0600` JSON, never prints the seed. |
-| `--control-bump-epoch --data <data> --expect-epoch N` | `device/device/src/ceremony.rs:39` | stopped hub data dir | One-shot offline bump N -> N+1: holds `control.lock`, requires the store to be at N and the N+1 subkey certificate to chain under the floor, persists `grant_epoch = N+1` plus one audit row, prints the new epoch. Never hot-reloads a running hub. |
+| `--subkey-init --epoch N --key-out <file> [--pub-out <file>]` | `device/device/src/ceremony.rs:41` | epoch >= 1; new file | One-shot: generates the epoch-N subkey seed (`0600`, refuses an existing file), prints or writes the public key, exit 0/2. |
+| `--sign-subkey --root-key-file <seed> --epoch N --subkey-public-key <64hex> [--issued-at-ms <ms>] --out <cert.json>` | `device/device/src/ceremony.rs:43` | holder root seed (owner-only), epoch, public key | Holder-side one-shot: signs the epoch certificate, writes `0600` JSON, never prints the seed. |
+| `--control-bump-epoch --data <data> --expect-epoch N` | `device/device/src/ceremony.rs:45` | stopped hub data dir | One-shot offline bump N -> N+1: holds `control.lock`, requires the store to be at N and the N+1 subkey certificate to chain under the floor, persists `grant_epoch = N+1` plus one audit row, prints the new epoch. Never hot-reloads a running hub. |
+| `--set-workspace-mesh --data <data> (--broker <URL> --pin <hex> [--pin <hex>] \| --clear)` | `device/device/src/ceremony.rs:47` | stopped hub data dir; 1-2 64-lowercase-hex Ed25519 pins for a set; `--clear` takes no broker/pin | One-shot offline workspace mesh record: holds `control.lock` (`hub_store_locked` if the hub is running), requires the store hub-bound to this hub (`hub_unbound`/`hub_mismatch`), validates through `Workspace::set_mesh` (the mesh crate's policy: distinct Ed25519 pins, at most two; `https` needs a pin; plaintext only loopback/private and with no pin) or clears via `Workspace::clear_mesh`, persists `workspace.json` atomically plus one `workspace.mesh` audit row, and prints the public broker/pins (or the cleared record). No root anchor, subkey chain or epoch check; the epoch never moves. Closed refusals: `hub_store_locked`, `hub_store_invalid`, `hub_unbound`, `hub_mismatch`, `invalid_mesh_broker`, `invalid_mesh_pin`, `too_many_mesh_pins`, `workspace_persist_failed`; exit 0/2. |
 | `--designate-hub --data <data>` | `device/device/src/hub.rs` | hub data dir | One-shot: binds `workspace.hub` to this device's node id, self-enrolls the hub row, publishes the current epoch fact, prints the inventory and exits; no listener. |
 
 **Deployment tooling around those flags** (all shell/Python under `scripts/deploy/`, no product
@@ -71,12 +72,16 @@ runtime change): `install-hub.sh` renders `role.json` with `control.root_public_
 "secrets/root.pub"` (or `--no-root-anchor` for a build-pin-only deployment), copies a supplied
 `--root-public-key-file` to `<data>/secrets/root.pub` (0600) and refuses a silent replacement;
 `hub-ceremony.sh` wraps `--subkey-init`/`--sign-subkey`/`--install-cert`/`--control-bump-epoch`/
-`--check` (certificate JSON is `{"epoch","public_key","issued_at_ms","signature"}`, 7-day
+`--set-mesh`/`--clear-mesh`/`--check` (certificate JSON is `{"epoch","public_key","issued_at_ms","signature"}`, 7-day
 `MAX_SUBKEY_CERT_AGE_MS`, no `signed_epoch` field; renewal is same-epoch `--sign --from-cert` +
 `--install-cert`); `hub-state.py` backs up/verifies/restores the data dir (`control/`, `role.json`,
 `secrets/`, `identity.key`, `entry-sessions.json`, `events.jsonl`, `workspace/`, `mesh/broker.key`);
 `hub-acceptance.sh` B2 requires a named root anchor and a live 7-day certificate and allows
-`identity.key`; `mirror-pointer.py` verifies the static mirror pointer/leaf set against the final
+`identity.key`; its B2 also accepts only the verified post-import mesh record delta written by
+`--set-mesh` (pre-mesh `workspace.json` bytes must still hash to the import manifest), while C1
+stays strict (`mesh.broker` == broker URL; `--print-pin` in `mesh.pins`); `migrate-control-state.py`
+is import-only and never synthesizes a `mesh` record; `mirror-pointer.py` verifies the static mirror
+pointer/leaf set against the final
 8-role/22-asset (or C5e 3/12 interim) shape. Procedures: `docs/OPERATIONS.md` "Deploying the 2.1.0
 hub" and `deploy/runbooks/m6-cutover.md`. `SUMMRISE_MESH_RELAY` remains the only deployment env
 fact in the hub unit; no secret is ever put in the unit or argv.

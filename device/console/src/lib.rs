@@ -7,10 +7,9 @@
 //! `summrise-control` since C5b M3b; this crate keeps only the console rows the later slices still
 //! own (C5c sessions, the device channel, C5e installer, `/health`) until C5d retires the console.
 //! The J reads (`/audit*`, `/journal*`, `/denials`) retired here in T4b and are served by the hub
-//! entry (S4b). Storage is the atomic JSON files
-//! (`login.code`, `sessions.json`) plus the append-only records (`audit.db` for authenticated
-//! actions and `denials.db` for failed authentication); a legacy `audit.jsonl`/`denials.jsonl` is
-//! imported once on first open.
+//! entry (S4b). Storage is the atomic JSON file (`sessions.json`) plus the append-only records
+//! (`audit.db` for authenticated actions and `denials.db` for failed authentication); a legacy
+//! `audit.jsonl`/`denials.jsonl` is imported once on first open.
 //!
 //! The embedded page itself lives in `summrise-console-page` as a static role (the built page and
 //! its brand assets) and is served by the device entry at `/`, `/app`, the icon paths and `/events`;
@@ -60,7 +59,4 @@ pub use grants::{
 };
 pub use http::Console;
 pub use migration::{rollback, snapshot, MigrationError};
-pub use setup::{
-    new_login_code, run as setup, write_login_code, Setup, GRANT_SEED_FILE, OPERATOR_TOKEN_FILE,
-};
-pub use store::LoginCode;
+pub use setup::{run as setup, Setup, GRANT_SEED_FILE, OPERATOR_TOKEN_FILE};

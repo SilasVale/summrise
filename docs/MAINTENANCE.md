@@ -228,6 +228,7 @@ serves the origin from loopback `127.0.0.1:7736`. Procedures: `docs/OPERATIONS.m
 | Preflight / custody check | `scripts/deploy/hub-ceremony.sh --check` | flags, role, root anchor, seed/cert modes, cert epoch and 7-day lifetime; never prints secrets |
 | Renew epoch certificate (7-day lifetime) | holder `--sign-subkey --from-cert <old cert>` → `hub-ceremony.sh --install-cert --epoch N` | do before expiry; a stale cert fails `--check`, `hub-acceptance` B2 and `hub-state` |
 | Rotate epoch | `hub-ceremony.sh --bump --expect-epoch N --apply` with hub stopped | pre-place N+1 seed + holder-signed cert; dry-run first; restores `role.json` on refusal; restart after; no downgrade after any node confirms N+1 |
+| Set / clear workspace mesh record (B-7) | `hub-ceremony.sh --set-mesh --broker <url> --pin <hex> [--pin <hex>]` / `--clear-mesh` with hub stopped (offline `--set-workspace-mesh`) | takes `control.lock` (`hub_store_locked` if running), requires hub-bound store, validates through `Workspace::set_mesh` (mesh crate policy, 1-2 pins), persists `workspace.json` atomically + one `workspace.mesh` audit row; no root anchor needed; never hand-edit; migration does not synthesize the record; `hub-acceptance.sh` C1 stays strict and B2 accepts only the verified post-import mesh delta |
 | Hub state backup / restore | `scripts/deploy/hub-state.py backup|verify|restore` | backup refuses a running hub (`control.lock`), root seed, unknown custody files, stale cert; restore is dry-run unless `--apply`, `--force` archives replaced state to a sibling dir; kit is secret 0700/0600 |
 | Deploy / roll back binary + unit | `scripts/deploy/deploy-hub.sh --deploy` / `--rollback --previous` | backs up binary + unit, updates release facts, polls `/health`, auto-rolls back on failure |
 | Origin switch / rollback | `scripts/deploy/hub-nginx-switch.sh --to hub|console` | one active `proxy_pass` line, exact backup, `nginx -t`, reload, probe; `--restore <backup>` |
@@ -236,8 +237,8 @@ serves the origin from loopback `127.0.0.1:7736`. Procedures: `docs/OPERATIONS.m
 
 Do not restart DSH/cloudflared; do not hand-edit the pointer or a live control store; do not run the
 old console and the hub against the same origin/state. Known limits at 2.1.0: no STUN; certificate
-renewal needs the holder every 7 days; workspace `mesh` record admin path (B-7) must be confirmed
-before Phase D; `mirror-proof-entry.sh`/`smoke-*` are plain-HTTP hub smokes (no TLS entry).
+renewal needs the holder every 7 days; `mirror-proof-entry.sh`/`smoke-*` are plain-HTTP hub smokes
+(no TLS entry).
 
 ## Safety rules
 

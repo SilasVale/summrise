@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Hub custody ceremony helper for the M4a one-shot CLI (subkey init, holder signing, cert
-# install/renewal, stopped-hub epoch bump). No listener, no network; secrets are read from or
-# written to owner-only files and never printed or passed in argv except the public key.
+# install/renewal, stopped-hub epoch bump) and the B-7 stopped-hub workspace mesh record write
+# (`--set-mesh`/`--clear-mesh`). No listener, no network; secrets are read from or written to
+# owner-only files and never printed or passed in argv except the public key/pin.
 #
 #   scripts/deploy/hub-ceremony.sh --check [--hub-data DIR] [--role-json PATH] [--device-binary PATH]
 #   scripts/deploy/hub-ceremony.sh --init --epoch N [--hub-data DIR] [--user USER] [--device-binary PATH] [--key-out PATH] [--pub-out PATH]
 #   scripts/deploy/hub-ceremony.sh --sign --epoch N (--subkey-public-key HEX | --from-cert CERT) --root-key-file FILE --out FILE [--device-binary PATH] [--issued-at-ms MS]
 #   scripts/deploy/hub-ceremony.sh --install-cert --epoch N --cert FILE [--hub-data DIR] [--role-json PATH] [--cert-dest PATH] [--user USER]
 #   scripts/deploy/hub-ceremony.sh --bump --expect-epoch N [--hub-data DIR] [--role-json PATH] [--next-key-file PATH] [--next-cert-file PATH] [--user USER] [--device-binary PATH] [--apply]
+#   scripts/deploy/hub-ceremony.sh --set-mesh --broker URL --pin HEX [--pin HEX] [--hub-data DIR] [--role-json PATH] [--user USER] [--device-binary PATH]
+#   scripts/deploy/hub-ceremony.sh --clear-mesh [--hub-data DIR] [--role-json PATH] [--user USER] [--device-binary PATH]
 #
 # Modes:
-#   --check         Read-only preflight: the binary exposes the M4a flags (`--help`), role.json is a
+#   --check         Read-only preflight: the binary exposes the M4a/B-7 flags (`--help`), role.json is a
 #                   valid hub role with a safe root anchor, the epoch seed/cert obey the custody
 #                   modes, and the certificate names the workspace epoch and is inside its 7-day
 #                   lifetime (MAX_SUBKEY_CERT_AGE_MS). Warns when < 24h remain.
@@ -29,6 +32,16 @@
 #                   `min_epoch: N+1`, then run `--control-bump-epoch --expect-epoch N` (the device
 #                   takes control.lock and refuses a running hub). Dry-run unless `--apply`; on a
 #                   failed bump role.json is restored. Restart (not hot reload) is required after.
+#   --set-mesh      Stopped-hub workspace mesh record write: validate the broker URL and 1-2 public
+#                   pins, run the offline `--set-workspace-mesh` one-shot (the device takes
+#                   control.lock and refuses a running hub, validates the record through the mesh
+#                   crate's policy, persists workspace.json atomically and appends one
+#                   `workspace.mesh` audit row), then read workspace.json back and print the
+#                   public broker and pins. No root anchor or subkey chain is required; the write
+#                   relies on the device's atomic persist (take a hub-state.py kit before
+#                   maintenance for a rollback copy).
+#   --clear-mesh    Stopped-hub workspace mesh record clear through the same one-shot (`--clear`);
+#                   idempotent when the record is already absent (no file write, no audit row).
 #
 # Exit codes: 0 ok / check passed; 1 refusal or failure; 2 usage.
 set -euo pipefail
@@ -53,6 +66,8 @@ CERT_FILE=""
 CERT_DEST=""
 NEXT_KEY_FILE=""
 NEXT_CERT_FILE=""
+BROKER=""
+PINS=()
 APPLY=0
 MIN_CERT_HOURS=24
 
@@ -69,6 +84,8 @@ while [ $# -gt 0 ]; do
     --sign) MODE="sign" ;;
     --install-cert) MODE="install-cert" ;;
     --bump) MODE="bump" ;;
+    --set-mesh) MODE="set-mesh" ;;
+    --clear-mesh) MODE="clear-mesh" ;;
     --epoch) [ $# -ge 2 ] || usage_err "--epoch needs an integer"; EPOCH="$2"; shift ;;
     --expect-epoch) [ $# -ge 2 ] || usage_err "--expect-epoch needs an integer"; EXPECT_EPOCH="$2"; shift ;;
     --hub-data) [ $# -ge 2 ] || usage_err "--hub-data needs a path"; HUB_DATA="$2"; shift ;;
@@ -86,6 +103,8 @@ while [ $# -gt 0 ]; do
     --cert-dest) [ $# -ge 2 ] || usage_err "--cert-dest needs a path"; CERT_DEST="$2"; shift ;;
     --next-key-file) [ $# -ge 2 ] || usage_err "--next-key-file needs a path"; NEXT_KEY_FILE="$2"; shift ;;
     --next-cert-file) [ $# -ge 2 ] || usage_err "--next-cert-file needs a path"; NEXT_CERT_FILE="$2"; shift ;;
+    --broker) [ $# -ge 2 ] || usage_err "--broker needs a URL"; BROKER="$2"; shift ;;
+    --pin) [ $# -ge 2 ] || usage_err "--pin needs 64 lowercase hex"; PINS+=("$2"); shift ;;
     --min-cert-hours) [ $# -ge 2 ] || usage_err "--min-cert-hours needs a number"; MIN_CERT_HOURS="$2"; shift ;;
     --apply) APPLY=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -149,9 +168,9 @@ check_device_flags() {
   local help out rc=0
   out="$("$DEVICE_BINARY" --help 2>&1)" || rc=$?
   [[ "$rc" -eq 0 ]] || die "device --help failed (rc=$rc); the candidate binary is unusable"
-  for flag in --subkey-init --sign-subkey --control-bump-epoch --designate-hub --root-public-key-file; do
+  for flag in --subkey-init --sign-subkey --control-bump-epoch --set-workspace-mesh --designate-hub --root-public-key-file; do
     if ! printf '%s' "$out" | grep -Fq -- "$flag"; then
-      die "device --help lacks $flag: the candidate predates the M4a custody CLI (STOP)"
+      die "device --help lacks $flag: the candidate predates the M4a custody CLI or B-7 mesh CLI (STOP)"
     fi
   done
 }
@@ -512,6 +531,88 @@ PY
     [[ "$new_epoch" == "$N1" ]] || die "workspace grant_epoch is ${new_epoch:-<missing>} after bump, expected $N1; do not start the hub"
     check_role_custody || die "post-bump custody check failed; inspect before starting the hub"
     echo "hub-ceremony: BUMP_OK epoch $N -> $N1; restart the hub (systemctl restart summrise-hub) so it opens epoch $N1 and publishes the control fact"
+    ;;
+
+  set-mesh|clear-mesh)
+    if [[ "$MODE" == "set-mesh" ]]; then
+      [[ -n "$BROKER" ]] || usage_err "--set-mesh requires --broker <URL>"
+      [[ "${#PINS[@]}" -ge 1 ]] || usage_err "--set-mesh requires at least one --pin <64 lowercase hex>"
+      [[ "${#PINS[@]}" -le 2 ]] || usage_err "--set-mesh accepts at most two --pin values (the broker key and its rotation key)"
+      [[ "$BROKER" =~ ^https?://[^[:space:]]+$ ]] || usage_err "--broker must be an http(s) origin URL (the value from install-mesh-infra.sh)"
+      for p in "${PINS[@]}"; do
+        [[ "$p" =~ ^[0-9a-f]{64}$ ]] || usage_err "--pin must be 64 lowercase hex (the broker's public key from --print-pin)"
+      done
+    else
+      [[ -z "$BROKER" && "${#PINS[@]}" -eq 0 ]] || usage_err "--clear-mesh takes no --broker or --pin"
+    fi
+    check_device_flags
+    # The mesh record is admin state, not custody: the root anchor is not required for this
+    # mode. A configured anchor is still shape-checked when its file is present.
+    validate_role_and_anchor 0
+    store_rel="$(role_field "$ROLE_JSON" control.store_dir)"
+    [[ -n "$store_rel" ]] || die "role.json: control.store_dir missing"
+    ws="$HUB_DATA/$store_rel/workspace.json"
+    [[ -f "$ws" ]] || die "control store not migrated: $ws missing (import and designate before setting the mesh record)"
+    dev_args=(--set-workspace-mesh --data "$HUB_DATA")
+    if [[ "$MODE" == "set-mesh" ]]; then
+      dev_args+=(--broker "$BROKER")
+      for p in "${PINS[@]}"; do dev_args+=(--pin "$p"); done
+    else
+      dev_args+=(--clear)
+    fi
+    mesh_out=""
+    rc=0
+    mesh_out="$(run_device "${dev_args[@]}" 2>&1)" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      echo "$mesh_out" >&2 || true
+      die "device --set-workspace-mesh failed (rc=$rc); stop the hub (control.lock) and ensure the store is hub-bound"
+    fi
+    printf '%s\n' "$mesh_out"
+    if [[ "$MODE" == "set-mesh" ]]; then
+      grep -Fq 'workspace mesh set: workspace=' <<<"$mesh_out" || die "unexpected --set-workspace-mesh output: $mesh_out"
+      mesh_summary="$(python3 - "$ws" "$BROKER" "${PINS[@]}" <<'PY'
+import json, sys
+path, broker = sys.argv[1], sys.argv[2]
+pins = sys.argv[3:]
+try:
+    doc = json.load(open(path, encoding="utf-8"))
+except Exception as exc:
+    sys.exit(f"cannot read {path}: {exc}")
+mesh = doc.get("mesh") if isinstance(doc, dict) else None
+if not isinstance(mesh, dict):
+    sys.exit("workspace.json has no mesh record after the one-shot reported success")
+got_broker = mesh.get("broker")
+got_pins = mesh.get("pins")
+want_broker = broker.rstrip("/")
+if got_broker != want_broker:
+    sys.exit(f"mesh.broker={got_broker!r} != requested {want_broker!r}")
+if got_pins != pins:
+    sys.exit(f"mesh.pins={got_pins!r} != requested {pins!r}")
+print(f"workspace={doc.get('id', '')} broker={got_broker} pins={','.join(got_pins)}")
+PY
+)" || die "workspace mesh record did not verify after the one-shot; inspect $ws before starting the hub"
+      echo "hub-ceremony: MESH_OK $mesh_summary (record persisted; hub stopped; audit row workspace.mesh)"
+      echo "hub-ceremony: next: verify C1 with hub-acceptance.sh; restart the hub (systemctl start summrise-hub) when the window allows"
+    else
+      grep -Fq 'workspace mesh clear: workspace=' <<<"$mesh_out" || die "unexpected --set-workspace-mesh --clear output: $mesh_out"
+      mesh_summary="$(python3 - "$ws" <<'PY'
+import json, sys
+path = sys.argv[1]
+try:
+    doc = json.load(open(path, encoding="utf-8"))
+except Exception as exc:
+    sys.exit(f"cannot read {path}: {exc}")
+if not isinstance(doc, dict) or doc.get("mesh") is not None:
+    sys.exit("workspace.json still carries a mesh record after --clear")
+print(f"workspace={doc.get('id', '')}")
+PY
+)" || die "workspace mesh record did not clear; inspect $ws before starting the hub"
+      if grep -Fq 'cleared=true' <<<"$mesh_out"; then
+        echo "hub-ceremony: MESH_CLEARED $mesh_summary (record removed; audit row workspace.mesh)"
+      else
+        echo "hub-ceremony: MESH_ALREADY_CLEAR $mesh_summary (no record was present; nothing written)"
+      fi
+    fi
     ;;
 
   *) usage_err "unknown mode: $MODE" ;;

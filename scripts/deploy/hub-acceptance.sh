@@ -40,7 +40,9 @@
 #   B1 compare inventory report vs import report with migrate-control-state.py compare
 #   B2 control dir: matches the import report's after manifest (sha256/bytes; all present allowlist
 #      files — 5 on the real 9VH store, absent join-codes.json/peer-revocations.json = empty/0, not
-#      fabricated), 0600/0640 files, 0700 dir, owner --expected-owner; role.json valid (M4a:
+#      fabricated; workspace.json may differ only by the verified post-import mesh record added
+#      with --set-workspace-mesh, whose pre-mesh bytes still match the manifest), 0600/0640 files,
+#      0700 dir, owner --expected-owner; role.json valid (M4a:
 #      control.root_public_key_file anchor file when named, 64-lowercase-hex), store_dir ==
 #      control dir, min_epoch <= workspace grant_epoch, subkey seed/cert exist under hub data
 #      (outside the control store) owner-only; the epoch certificate is well-formed, names the
@@ -50,6 +52,8 @@
 #      allowed only in their documented paths)
 #   B8 no console sessions store (sessions.json / sessions.db*) under hub data
 #   C1 broker --print-pin equals a pin in workspace.mesh.pins; mesh.broker == expected broker URL
+#      (absent/stale record: set it with the hub stopped via
+#      `scripts/deploy/hub-ceremony.sh --set-mesh --broker <URL> --pin <pin>`; never hand-edit)
 #   C2 mesh binds tailnet-only (8443/8444), broker TLS /health answers (HTTP 200 JSON), units
 #   C5 no mesh-stun/MESH_STUN in unit files or hub data; STUN absence recorded as a 2.1.0 limit
 #
@@ -193,7 +197,7 @@ run_assert() { # run_assert <row-id> <assert.py args...>
 }
 
 cat >"$TMP/assert.py" <<'PY'
-import json, os, re, stat, sys, pwd, time
+import hashlib, json, os, re, stat, sys, pwd, time
 from pathlib import Path
 
 
@@ -388,6 +392,126 @@ def report_manifest(path):
     return doc.get("files", {}).get("manifest", [])
 
 
+def report_mesh_present_at_import(path):
+    """The import report's `after.workspace.mesh_present` (False = the source had no mesh)."""
+    try:
+        doc = load_json(path)
+    except Exception:
+        return None
+    after = doc.get("after") if isinstance(doc, dict) else None
+    workspace = after.get("workspace") if isinstance(after, dict) else None
+    value = workspace.get("mesh_present") if isinstance(workspace, dict) else None
+    return value if isinstance(value, bool) else None
+
+
+def workspace_mesh_delta(path, want):
+    """Whether workspace.json is the imported pre-mesh state plus only a valid mesh record.
+
+    `--set-workspace-mesh` rewrites workspace.json through the control store's whole-file JSON
+    write, so the only change is the added `mesh` member. The raw bytes of that member (and its
+    separating comma) are spliced out without re-serializing anything; the remaining bytes must
+    hash and count to the import report's workspace.json manifest entry exactly. The added record
+    must also have the public broker/0-2-pin shape (C1 then requires the broker URL and printed
+    pin to match). Any other delta fails B2.
+    """
+    def skip_string(text, i):
+        i += 1
+        while i < len(text):
+            if text[i] == "\\":
+                i += 2
+            elif text[i] == '"':
+                return i + 1
+            else:
+                i += 1
+        raise ValueError("unterminated JSON string")
+
+    def top_level_members(text):
+        spans = {}
+        i, n = 0, len(text)
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n or text[i] != "{":
+            return spans
+        i += 1
+        while i < n:
+            while i < n and text[i].isspace():
+                i += 1
+            if i >= n or text[i] == "}":
+                break
+            if text[i] == ",":
+                i += 1
+                continue
+            key_start = i
+            if text[i] != '"':
+                return {}
+            i = skip_string(text, i)
+            key = json.loads(text[key_start:i])
+            while i < n and text[i].isspace():
+                i += 1
+            if i >= n or text[i] != ":":
+                return {}
+            i += 1
+            while i < n and text[i].isspace():
+                i += 1
+            depth = 0
+            while i < n:
+                c = text[i]
+                if c == '"':
+                    i = skip_string(text, i)
+                    continue
+                if c in "{[":
+                    depth += 1
+                elif c in "}]":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif c == "," and depth == 0:
+                    break
+                i += 1
+            spans[key] = (key_start, i)
+            if i < n and text[i] == ",":
+                i += 1
+            elif i < n and text[i] == "}":
+                break
+            else:
+                return {}
+        return spans
+
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+        doc = json.loads(text)
+    except Exception:
+        return False
+    if not isinstance(doc, dict) or not isinstance(doc.get("mesh"), dict):
+        return False
+    mesh = doc["mesh"]
+    broker, pins = mesh.get("broker"), mesh.get("pins")
+    if not isinstance(broker, str) or not broker.strip():
+        return False
+    if not isinstance(pins, list) or len(pins) > 2:
+        return False
+    if any(not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin) for pin in pins):
+        return False
+    spans = top_level_members(text)
+    if "mesh" not in spans:
+        return False
+    key_start, value_end = spans["mesh"]
+    start, end = key_start, value_end
+    j = key_start - 1
+    while j >= 0 and text[j].isspace():
+        j -= 1
+    if j >= 0 and text[j] == ",":
+        start = j
+    else:
+        k = value_end
+        while k < len(text) and text[k].isspace():
+            k += 1
+        if k < len(text) and text[k] == ",":
+            end = k + 1
+    pre = (text[:start] + text[end:]).encode("utf-8")
+    return hashlib.sha256(pre).hexdigest() == want[0] and len(pre) == want[1]
+
+
 def control_manifest(control_dir, report):
     try:
         want = report_manifest(report)
@@ -396,25 +520,38 @@ def control_manifest(control_dir, report):
     if not want:
         finish(False, "migration report has no after.files.manifest")
     want_map = {row["path"]: (row["sha256"], row["bytes"]) for row in want}
+    mesh_at_import = report_mesh_present_at_import(report)
     root = Path(control_dir)
     got = {}
     for p in sorted(root.rglob("*")):
         if p.is_file():
             data = p.read_bytes()
-            import hashlib
             got[str(p.relative_to(root))] = (hashlib.sha256(data).hexdigest(), len(data))
     probs = []
+    mesh_delta = False
     for name in sorted(set(want_map) - set(got)):
         probs.append(f"missing {name}")
     for name in sorted(set(got) - set(want_map)):
         probs.append(f"unexpected {name}")
     for name in sorted(set(got) & set(want_map)):
+        if (
+            name == "workspace.json"
+            and got[name] != want_map[name]
+            and mesh_at_import is False
+            and workspace_mesh_delta(root / name, want_map[name])
+        ):
+            # The documented post-import `--set-workspace-mesh` write: only the mesh record was
+            # added, and the pre-mesh bytes still match the import manifest exactly.
+            mesh_delta = True
+            continue
         if got[name][0] != want_map[name][0]:
             probs.append(f"sha mismatch {name}")
         elif got[name][1] != want_map[name][1]:
             probs.append(f"size mismatch {name}")
     if probs:
         finish(False, "; ".join(probs[:8]))
+    if mesh_delta:
+        finish(True, f"{len(got)} control files match the import report after-manifest; workspace.json's only delta is the verified post-import mesh record (pre-mesh bytes match)")
     finish(True, f"{len(got)} control files match the import report after-manifest (sha256 + bytes)")
 
 
@@ -695,7 +832,9 @@ def mesh_pin_check(workspace_path, pin, broker_url, expected_pin):
         finish(False, f"workspace.json unreadable: {exc}")
     mesh = ws.get("mesh") if isinstance(ws, dict) else None
     if not isinstance(mesh, dict):
-        finish(False, "workspace.json has no mesh record (must be set via the control role after migration)")
+        finish(False, "workspace.json has no mesh record; set it offline with the hub stopped: "
+                      "scripts/deploy/hub-ceremony.sh --set-mesh --broker <broker-url> --pin <pin> "
+                      "(broker URL from install-mesh-infra.sh, pin from --print-pin), then restart the hub")
     probs = []
     if mesh.get("broker") != broker_url:
         probs.append(f"mesh.broker={mesh.get('broker')!r} != {broker_url!r}")
