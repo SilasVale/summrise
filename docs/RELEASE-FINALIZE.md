@@ -30,11 +30,20 @@ The Electron desktop payload and the native helper are standalone assets **and**
 `summrise-console-*` asset or role** (`--forbid-retired-roles` refuses both). R1 pins helper
 revision-9 (`49479614e46da554677f73f03d9789f7c98d4a7351f8bb4b51114a38a9df5486`, 19,615 bytes,
 2026-12-17) and the copy-2 trusted CLI (`699b0763…`, 1,229,752 bytes), and pins six release-source
-files (the release entry's `main.rs`/`commands.rs` split is covered). The pre-C5e P2 interim was the
+files (the release entry's `main.rs`/`commands.rs` split is covered; `.gitattributes` keeps all
+seven pinned paths LF). The rev-9 helper path is hardcoded in `finalize_validate/core.rs` and
+`scripts/finalize-release.py`:
+`/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/release-bundle-prep/revision-9/helper/stage-release-bundle.py`.
+It is gitignored, so a clean host must restore the byte-identical repo copy
+`scripts/stage-release-bundle.py` to that exact path (mode 555), verify sha256
+`49479614…5486` and 19,615 bytes, and keep it immutable; a host backup is
+`/mnt/build/r1-revision-9-helper/stage-release-bundle.py`. Do not edit rev-9 — a change needs a new
+revision. The pre-C5e P2 interim was the
 4-role / 14-asset set (console retained), C5e was the interim 3-role / 12-asset set, and the legacy
 2.0.x records below keep their historical 16 assets (console + shell). Deploy D3 accepts 8/22 and
-the 6-role / 18-asset fallback (`launch,device,setup,hub,broker,relay`); D16 accepts 7/20 without
-hub/broker/relay. Rollback pointer: the previous signed 2.0.x release (its installer and assets stay
+the 6-role / 18-asset fallback (`launch,device,setup,hub,broker,relay`); D16 accepts 7/20 with
+`desktop` omitted (hub/broker/relay/helper retained; separate, unselected option). Rollback pointer:
+the previous signed 2.0.x release (its installer and assets stay
 on the mirror); the executor procedure is `final-deploy` §6 phase 7/§8.2 and the rollback evidence is
 pinned by `--rollback-manifest` below.
 

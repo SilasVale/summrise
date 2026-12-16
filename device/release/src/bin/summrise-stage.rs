@@ -2,7 +2,7 @@
 //! `scripts/*.py` release helpers). Each subcommand is a hand-parsed argv
 //! front-end over the `summrise-release` library; the workspace has no
 //! argument-parsing dependency, so this bin follows the same precedent as
-//! `summrise-release.rs`.
+//! the `summrise-release` binary (`main.rs`/`commands.rs`).
 //!
 //! `check-versioninfo` is a byte-exact port of
 //! `scripts/check-windows-versioninfo.py` (see `pe_version`). The console staging

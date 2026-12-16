@@ -103,8 +103,10 @@ mirror-pointer rollback check; it uses fixture bytes and proves only the layout/
   commands carried by the Linux hub asset, not helper flags.
 - **Policy wasm was not rebuilt.** `device/summrise-shell-policy` and `device/summrise-url-policy`
   still ship the committed wasm/glue; a policy Rust change must rebuild and re-pin.
-- **`scripts/test-helper-producers.mjs`** is a local pre-P1 harness, not in CI; it was already red
-  at the missing desktop-electron fixture before R1 and is not an R1 gate.
+- **`scripts/test-helper-producers.mjs`** is a stale local pre-P1 (five-role) harness, not in CI; it
+  was already red before R1, and R1's 8-role publisher now fails earlier in that synthetic non-git
+  temp root (`git -C "$root" rev-parse HEAD`, `fatal: not a git repository`). It is not an R1 gate;
+  updating or retiring it is a post-2.1.0 test-debt follow-up.
 - **Loopback HTTP exception.** Helper rev-9 allows an `http://` mirror only for loopback hosts for
   the local rehearsal; any other non-HTTPS mirror is still refused.
 

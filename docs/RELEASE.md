@@ -63,6 +63,11 @@ own asset. There is no `summrise-shell-*` and no `summrise-console-*` asset or r
   loopback HTTP for the rehearsal fixture (`localhost`, `127.*`, `::1`); any other non-HTTPS mirror
   is still refused with the same message. The trusted CLI stays copy-2
   (`699b0763…`, 1,229,752 bytes); it accepts the 8-role names for sidecar/verify-artifact.
+  The pinned path is
+  `/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/release-bundle-prep/revision-9/helper/stage-release-bundle.py`
+  (mode 555, immutable); a clean clone restores the byte-identical repo copy
+  `scripts/stage-release-bundle.py` there and verifies the sha256 before finalize. A host backup
+  lives at `/mnt/build/r1-revision-9-helper/stage-release-bundle.py` (same bytes, 555).
 - **Release-source pins are six files**: `src/verify.rs`, `src/lib.rs`, `src/document.rs`,
   `src/bin/summrise-release/main.rs`, `src/bin/summrise-release/commands.rs`, `tests/cli.rs` (plus
   `Cargo.lock`). The entry split into `main.rs`/`commands.rs` on 2026-12-15; R1's end-to-end
@@ -83,8 +88,9 @@ own asset. There is no `summrise-shell-*` and no `summrise-console-*` asset or r
   directory), and an offline `build-finalize-config` + `validate_config` proof from a
   production-origin copy of the staged 22 (only the inventory mirror is rewritten and re-signed).
 - **Deploy handoff**: D3 accepts 8 roles / 22 assets and the 6-role / 18-asset fallback
-  (`launch,device,setup,hub,broker,relay`); D16 accepts 7 roles / 20 assets without
-  hub/broker/relay. `candidate-check.py` and `mirror-pointer.py` already take `--roles` /
+  (`launch,device,setup,hub,broker,relay`); D16 accepts 7 roles / 20 assets with `desktop`
+  omitted (hub/broker/relay/helper retained; it is a separate, unselected option).
+  `candidate-check.py` and `mirror-pointer.py` already take `--roles` /
   `--expect-assets`; the rehearsal records pointer checks as SKIP rather than pretending to run
   them. `--login-link` and `--set-workspace-mesh` are device/hub one-shot commands carried by the
   Linux hub asset (and hub ceremony tooling), not helper flags; their help text is unchanged.
